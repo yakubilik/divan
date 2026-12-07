@@ -3,7 +3,12 @@
 import type { Ticket } from './ustabasi';
 import type { TicketUsage } from './usage';
 
-export type Provider = 'claude' | 'codex';
+export type Provider = 'claude' | 'codex' | 'gemini';
+/** Every tool, in the order the panel lists them. One list, so a tool added
+ *  to the union is not left out of the menus that walk it. */
+export const PROVIDERS: Provider[] = ['claude', 'codex', 'gemini'];
+/** A tool's name as a person reads it. */
+export const TOOL_NAMES: Record<Provider, string> = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' };
 export type ChatStatus = 'idle' | 'running' | 'awaiting_approval';
 
 /** The glyph and colour a chat that runs as an agent wears instead of its
@@ -82,7 +87,8 @@ export interface Group { id: string; name: string; sort: number; created_at: num
 export interface HostInfo {
   name: string; os: string; os_version: string; daemon_version: string;
   uptime_s: number; active_sessions: number; connected_devices: number;
-  versions: { claude: string | null; codex: string | null };
+  /** A computer from before a tool existed does not name it at all. */
+  versions: { claude: string | null; codex: string | null; gemini?: string | null };
   roots: string[];
   /** The folder a new chat opens in when nothing more specific was chosen —
    *  the computer's one answer, the same the phone reads (`newChatCwd`).
@@ -789,12 +795,12 @@ export interface Resident {
   home_chat_id: string | null;
   provider: string | null;
   account_id: string | null;
-  /** What its routine runs start on, unless a routine names its own. */
-  model?: string | null;
-  effort?: string | null;
   proactivity: 'off' | 'low' | 'normal' | 'high';
   quiet_hours: string | null;
   paused: boolean;
+  /** What its routines run on when they name none; null is the tool's default. */
+  model?: string | null;
+  effort?: string | null;
   /** Deciding on its own routines, in the first run of its life. */
   settling?: boolean;
   routines: number;

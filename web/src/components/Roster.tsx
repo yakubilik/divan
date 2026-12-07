@@ -15,9 +15,9 @@ import { C, R } from '../lib/theme';
 import { Icon, P } from '../ui/kit';
 import { Modal } from './Modal';
 import { useFleet } from '../lib/fleet';
-import { agentArt } from '../lib/actions';
-import type { AgentLook, Presence, PresenceState, Provider, Resident, Routine, RoutineRun } from '../lib/protocol';
 import { modelEfforts } from '../lib/model-settings';
+import { agentArt } from '../lib/actions';
+import type { AgentLook, Presence, PresenceState, Provider, ProviderCatalog, Resident, Routine, RoutineRun } from '../lib/protocol';
 import { locale as uiLocale, t as tl } from '../lib/i18n';
 
 const NO_LOOKS: AgentLook[] = [];
@@ -321,6 +321,30 @@ function SpeaksUp({ value, onPick }: { value: Resident['proactivity']; onPick: (
   );
 }
 
+/** The model and effort its routines run on; "Default" is the tool's own. */
+function RunsOn({ cat, model, effort, onPick }: {
+  cat: ProviderCatalog | null | undefined; model: string | null; effort: string | null;
+  onPick: (data: { model?: string; effort?: string }) => void;
+}) {
+  const models = cat?.models ?? [];
+  const efforts = modelEfforts(cat, model ?? models[0]?.id ?? null);
+  return (
+    <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 6 }}>
+      <select aria-label="Model" value={model ?? ''} onChange={(e) => onPick({ model: e.target.value })} style={field}>
+        <option value="">Default</option>
+        {models.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+        {model && !models.some((m) => m.id === model) && <option value={model}>{model} (no longer offered)</option>}
+      </select>
+      <select aria-label="Effort" value={effort ?? ''} onChange={(e) => onPick({ effort: e.target.value })}
+        disabled={!efforts.length && !effort} style={field}>
+        <option value="">Default effort</option>
+        {efforts.map((x) => <option key={x} value={x}>{x}</option>)}
+        {effort && !efforts.includes(effort) && <option value={effort}>{effort}</option>}
+      </select>
+    </div>
+  );
+}
+
 function when(t: number | null): string {
   if (!t) return '–';
   const d = new Date(t * 1000);
@@ -376,7 +400,7 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat, onOpenRun }: {
   const usedByOthers = useMemo(() => Object.fromEntries((everyone ?? [])
     .filter((x) => x.agent_id !== agentId && x.character).map((x) => [x.character as string, x.label || ''])), [everyone, agentId]);
   const call = useFleet((s) => s.call);
-  const cat = useFleet((s) => s.hosts[hostKey]?.catalog?.[(r?.provider ?? 'claude') as Provider] ?? null);
+  const catalog = useFleet((s) => s.hosts[hostKey]?.catalog);
   const [routines, setRoutines] = useState<Routine[]>([]);
   const [runs, setRuns] = useState<RoutineRun[]>([]);
   const [err, setErr] = useState('');
@@ -394,9 +418,6 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat, onOpenRun }: {
   };
   useEffect(() => { void load(); }, [agentId, r?.routines, r?.presence?.state]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!r) return null;
-  const model = r.model ?? null;
-  const models = cat?.models ?? [];
-  const efforts = modelEfforts(cat, model);
   const fail = (e: any) => setErr(e?.message ?? String(e));
   const set = (data: Record<string, unknown>) =>
     call(hostKey, 'resident.set', { agent_id: agentId, ...data }).then(() => { setErr(''); load(); }).catch(fail);
@@ -491,21 +512,9 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat, onOpenRun }: {
         <Label>{tl('rosterSpeaksUp')}</Label>
         <SpeaksUp value={r.proactivity} onPick={(v) => void set({ proactivity: v })} />
 
-        <Label>MODEL</Label>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <select aria-label="Model" value={model ?? ''} onChange={(e) => void set({ model: e.target.value })} style={field}>
-            {!model && <option value="">Default</option>}
-            {model && !models.some((m) => m.id === model) && <option value={model}>{model}</option>}
-            {models.map((m) => <option key={m.id} value={m.id}>{m.label || m.id}</option>)}
-          </select>
-          <select aria-label="Effort" value={r.effort ?? ''} disabled={!model || !efforts.length}
-            onChange={(e) => void set({ model, effort: e.target.value })} style={{ ...field, width: 140 }}>
-            {!r.effort && <option value="">Default</option>}
-            {r.effort && !efforts.includes(r.effort) && <option value={r.effort}>{r.effort}</option>}
-            {efforts.map((x) => <option key={x} value={x}>{x}</option>)}
-          </select>
-        </div>
-        <div style={{ fontSize: 12, color: C.mute, marginTop: 6 }}>What its routines run on, unless a routine names its own.</div>
+        <Label>RUNS ON</Label>
+        <RunsOn cat={catalog?.[(r.provider || 'claude') as Provider]} model={r.model ?? null} effort={r.effort ?? null}
+          onPick={(data) => void set(data)} />
 
         <Label>{tl('rosterQuietHours2')}</Label>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13, color: C.text }}>

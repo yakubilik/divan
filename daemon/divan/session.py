@@ -22,12 +22,16 @@ from .providers.base import CANCELLED_NOTE, EXPIRED, EXPIRED_NOTE, Provider, Pro
 from .providers.claude import ClaudeProvider
 from .providers.codex import CodexProvider
 from .providers.demo import DemoProvider
+from .providers.gemini import GeminiProvider
 
 log = logging.getLogger("rac.session")
 
 _summaries = asyncio.Semaphore(2)
 
-PROVIDERS: dict[str, type[Provider]] = {"claude": ClaudeProvider, "codex": CodexProvider}
+PROVIDERS: dict[str, type[Provider]] = {"claude": ClaudeProvider, "codex": CodexProvider,
+                                        "gemini": GeminiProvider}
+# How a session is told which tool a chat came from.
+TOOL_NAMES = {"claude": "Claude Code", "codex": "Codex", "gemini": "Gemini CLI"}
 NEW_CHAT_TITLE = "New chat"
 # Every title says which project it is about, first. A list of forty chats is
 # read by scanning it, and "Fix the login redirect" is the same sentence in
@@ -124,6 +128,30 @@ RESUME_NOTE = (
     "last turn. The limit has reset and this is the same session, so nothing is "
     "lost. Carry on from where it stopped: check what was already done before "
     "redoing any of it, then finish what the user asked for."
+)
+
+# A chat that moves to another tool starts there with nothing of its own
+# history. A short tail of the chat's log (`_build_recap`) loses every tool
+# call and file the old tool read; its own transcript has all of it, so the
+# new tool is pointed at that file and reads it itself (owner, 7 Dec 2026).
+def handoff_note(path: str, tool: str) -> str:
+    name = TOOL_NAMES.get(tool, tool)
+    return (
+        f"[Divan] This chat ran on {name} until now and has moved to you. Everything said "
+        f"and done in it so far, every message, tool call and result, is in {name}'s own "
+        f"transcript at {path} . Before anything else, read that file with your file tool "
+        "(it can be long: read its end first, then earlier parts as you need them). Do not "
+        "ask the user to repeat what is in it, and do not look for other transcripts: that "
+        "file is this chat.\n\n"
+    )
+
+
+# What a session that picked a chat up from another tool is told to do with
+# that transcript, when the move came part-way through a turn rather than with
+# a new message.
+MOVED_NOTE = (
+    "Carry on from where that transcript stops. What it shows as done is done: look "
+    "before you redo any of it, then finish what the user asked for."
 )
 
 # After a limit is said to reset, a little longer: the reset time is the
@@ -233,6 +261,9 @@ class ChatSession:
         # transcript to hand a freshly opened CLI session, built once per provider
         self._recap_pending = False
         self._recap: str | None = None
+        # `handoff_note` for a chat that just came from another tool, given
+        # with the next prompt in place of the recap.
+        self._handoff: str | None = None
         # The environment of the chat's own account for auxiliary calls, set by the
         # manager; and the asking itself, while one is in the air.
         self.naming_env = None
@@ -572,6 +603,8 @@ class ChatSession:
         anything new, so what follows the transcript is an instruction rather
         than a message from the user.
         """
+        if self._handoff:
+            return None         # the old tool's whole transcript is read instead
         last = self.db.last_seq(self.chat_id)
         if last <= 0:
             return None
@@ -800,8 +833,11 @@ class ChatSession:
         instead of waking up blank behind a long conversation.
         """
         was = chat.get("account_id")
-        # A dict from the pool also moves the chat to another provider.
-        fields = account_id if isinstance(account_id, dict) else {"account_id": account_id}
+        # A dict from the pool also moves the chat to another provider, and
+        # says where the old one's transcript is (`handoff_note`).
+        fields = dict(account_id) if isinstance(account_id, dict) else {"account_id": account_id}
+        if isinstance(account_id, dict):
+            self._handoff = fields.pop("handoff", None)
         updated = self.db.update_chat(self.chat_id, provider_session_id=None, **fields) or chat
         await self.emit("account.switched", {
             "from": was, "to": fields["account_id"], "reason": reason,
@@ -871,6 +907,8 @@ class ChatSession:
             # line saying what happened is all it needs.
             if chat.get("account_id") == was and chat.get("provider_session_id"):
                 return RESUME_NOTE
+            if self._handoff:
+                return MOVED_NOTE
             recap = self._build_recap(HANDOVER_NOTE, handover=True)
             return f"{recap}{HANDOVER_NOTE}" if recap else HANDOVER_NOTE
         if account_id is None:
@@ -887,8 +925,15 @@ class ChatSession:
         await self._swap_provider(chat)
         self._recap = None
         await self._set_status("running")
+        if self._handoff:
+            return MOVED_NOTE
         recap = self._build_recap(HANDOVER_NOTE, handover=True)
         return f"{recap}{HANDOVER_NOTE}" if recap else HANDOVER_NOTE
+
+    def hand_off(self, note: str | None) -> None:
+        """The person moved this chat to another tool: its next prompt says
+        where the old one's transcript is (`handoff_note`)."""
+        self._handoff = note
 
     def archived_by_hand(self) -> None:
         """Somebody archived this chat. With a turn still running, the events
@@ -1433,7 +1478,8 @@ class ChatSession:
             # What the agent's routines delivered here since its last turn, so
             # the person's answer to a report reaches an agent that has read it.
             lead = residents.notes_block(residents.pop_notes(self.db, self.chat_id))
-            prompt, self._recap = f"{self._recap or ''}{lead}{text}", None
+            handoff, self._handoff = self._handoff, None
+            prompt, self._recap = f"{handoff or self._recap or ''}{lead}{text}", None
             note = getattr(self.provider, "skills_note", None)
             if note:
                 # Behind the message, as Hermes delivers it: the system prompt

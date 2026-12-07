@@ -63,8 +63,12 @@ export function useAnswered(parts: readonly FirstAnswer[],
   const string = useDrawnToString();
   // Before the fleet has booted there are no rows to owe anything, and nothing
   // is known yet either: the paired computers are read in an effect, after
-  // the first render.
-  const owed = useFleet((s) => !s.ready || (hosts ?? s.order).some((k) => !!k && owes(s.hosts[k], parts)));
+  // the first render. Nor while the computer picked last time is still on its
+  // way from the directory (`pending`): what is focused meanwhile is the one
+  // that served the page, and drawing it first was a whole second panel
+  // before the right one (7 Dec 2026).
+  const owed = useFleet((s) => !s.ready || !!s.pending
+    || (hosts ?? s.order).some((k) => !!k && owes(s.hosts[k], parts)));
   const [late, setLate] = useState(() => sinceOpened() >= FIRST_PASS_MS);
   const drawn = useRef(false);
   useEffect(() => {

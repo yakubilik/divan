@@ -1,4 +1,4 @@
-"""Finding and installing the `claude` and `codex` CLIs.
+"""Finding and installing the `claude`, `codex` and `gemini` CLIs.
 
 Two problems this solves on a fresh machine (Windows especially):
 
@@ -23,8 +23,9 @@ from typing import Awaitable, Callable
 from .errors import Err
 from .processes import owned
 
-PACKAGES = {"claude": "@anthropic-ai/claude-code", "codex": "@openai/codex"}
-BIN_NAMES = {"claude": "claude", "codex": "codex"}
+PACKAGES = {"claude": "@anthropic-ai/claude-code", "codex": "@openai/codex",
+            "gemini": "@google/gemini-cli"}
+BIN_NAMES = {"claude": "claude", "codex": "codex", "gemini": "gemini"}
 INSTALL_TIMEOUT = 15 * 60
 
 _cache: dict[str, str] = {}

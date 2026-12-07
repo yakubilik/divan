@@ -79,5 +79,5 @@ export const em = (size: number, e: number) => size * e;
 
 /** The provider's two-letter mark, as the design draws it. */
 export function providerMark(provider: string): string {
-  return provider === 'codex' ? 'Cx' : 'Cl';
+  return provider === 'codex' ? 'Cx' : provider === 'gemini' ? 'Ge' : 'Cl';
 }

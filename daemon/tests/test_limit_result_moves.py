@@ -199,7 +199,7 @@ def test_a_refusal_the_windows_do_not_show_moves_through_the_real_pool():
         host._credential_writes = set()
         host.pool = Pool(Settings.from_dict({"enabled": True}), lambda: accounts, lambda _key: [])
         for name in ("_pool_on", "_pool_pick", "_pool_plan", "_pool_next", "_pool_next_for",
-                     "_recheck_blocked", "_pool_codex"):
+                     "_recheck_blocked", "_pool_other_tool", "_handoff_note"):
             setattr(host, name, getattr(Server, name).__get__(host))
         s.pool_next = host._pool_next_for
         s._provider_quota_generation = db.quota_generation("claude-a")

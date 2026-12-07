@@ -21,6 +21,28 @@ may have been added to it since; read it for what is NEW, then carry on.
 
 """
 
+def handoff_note(path: str, tool: str) -> str:
+    """Put first in a worker run whose ticket last ran on another tool (Claude Code or Gemini
+    CLI, when every Claude account was limited, or one was free again). A recap would lose every
+    tool call and file that session read; its own transcript has all of it, so the run is
+    pointed at a copy and reads it itself, as a Divan chat that changes tool does."""
+    return (f"[SUPERVISOR] The latest work on this ticket ran on {tool}, in a session of its own. "
+            f"Everything said and done in it, every message, tool call and result, is in {tool}'s "
+            f"own transcript at {path} . Before anything else, read that file with your file tool "
+            "(it can be long: read its end first, then earlier parts as you need them). What it "
+            "shows as done is done: look at the worktree before you redo any of it, do not revert "
+            "it, and carry on from where it stops.\n\n")
+
+
+def report_instruction(schema: dict) -> str:
+    """How a run on Gemini CLI reports. It has no --json-schema, so the schema is in the prompt
+    and the supervisor takes the report out of the run's last words (supervisor._report_in)."""
+    return ("[SUPERVISOR] How to report: when you are finished, end your final message with your "
+            "report, one JSON object that matches the JSON schema below, in a ```json fenced "
+            "block, with nothing after it. A program reads it: a report that is missing or does "
+            "not match the schema counts as no report at all.\n" + json.dumps(schema))
+
+
 #: What every question that reaches the owner's phone is held to. The owner reads it on a lock screen
 #: and answers in a line; on 6 Oct 2026 a card asked them nothing in particular in a paragraph
 #: of branch names, paths and a git command, and they could not tell what it wanted.

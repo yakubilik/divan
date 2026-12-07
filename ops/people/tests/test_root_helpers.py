@@ -209,6 +209,8 @@ async def _protocol(cfg, typ, data):
         acc[data["account_id"]]["label"] = data["label"]
     elif typ == "account.login":
         acc.setdefault(data["account_id"], {"label": ""})["logged_in"] = data["api_key"] == "sk-ant-oat-good"
+    elif typ == "account.import":
+        acc[data["account_id"]]["logged_in"] = data["credentials"]["refresh_token"] == "1//good"
     elif typ == "account.delete":
         acc.pop(data["account_id"])
     json.dump(st, open(STATE, "w"))
@@ -239,6 +241,13 @@ check(r.returncode == 0 and calls == ["account.list", "account.create", "account
       and "signed in" in r.stdout,
       "--add makes account ID called LABEL and signs it in with the token on stdin", r.stdout + r.stderr + str(got))
 check(got["argv"] == [["--add", "claude-aa11bb", "Team token"]], "and the token is in no command line", got["argv"])
+r, calls, got = account(["--add", "gemini-cc22dd", "Ultra"], "1//good\n")
+check(r.returncode == 0 and calls == ["account.list", "account.create", "account.import", "account.list"]
+      and got["calls"][1][1]["provider"] == "gemini"
+      and got["calls"][2][1] == {"account_id": "gemini-cc22dd",
+                                 "credentials": {"refresh_token": "1//good", "token_type": "Bearer"}},
+      "a gemini- ID is a Gemini account, given its Google refresh token as a copied sign-in",
+      r.stdout + r.stderr + str(got))
 r, calls, _ = account(["--add", "claude-aa11bb", "Team token"], "sk-ant-oat-good",
                       have={"claude-aa11bb": {"label": "Old", "logged_in": True}})
 check(r.returncode == 0 and calls == ["account.list", "account.rename", "account.login", "account.list"],

@@ -63,7 +63,7 @@ socket, not as the device connecting and disconnecting.
 | `ping` | – | `{ts}` — the client's heartbeat. A socket can die without either end being told (the computer slept, a NAT dropped an idle flow) and the client goes on reporting it open while the turn it is watching silently stops arriving. Both clients ask every 15 s and give up on the socket after 10 s of silence (the phone after two such misses). The phone also pings with a 2 s limit before sending a request on a socket that has said nothing for longer than a heartbeat, and on a foreground return; a socket that has been silent that long on a foreground return is replaced without asking |
 | `host.info` | – | host information |
 | `client.note` | `{kind, data?}` | `{logged}` — something a client saw that only it could see, written into the daemon's log and nowhere else: `kind` is a short name (`send.lost`: a tap on the send button that no press followed, with where the finger was and how far the press got), `data` a small JSON of numbers and flags, never message text. Capped at 600 characters and twenty a minute per device (`logged: false` past that). Not an event, and nothing acts on it; a daemon from before this answers `unknown type`, which the client ignores |
-| `host.models` | – | `{claude: {models, efforts, perm_modes, default_perm_mode}, codex: {...}}` — `default_perm_mode` is what a chat opens in when `chat.create` names none, and what both clients offer first; it is `bypass` for every tool |
+| `host.models` | – | `{claude: {models, efforts, perm_modes, default_perm_mode}, codex: {...}, gemini: {...}}` — `default_perm_mode` is what a chat opens in when `chat.create` names none, and what both clients offer first; it is `bypass` for every tool |
 | `host.projects` | – | `{projects: [{path,name,is_git}], roots}` |
 | `host.default_cwd` | `{cwd?}` | `{cwd, chosen}` — the folder a new chat opens in when nothing more specific was chosen (no product page, no folder picked): the one answer both clients use, and what `chat.create` without a `cwd` opens in. With `cwd`, sets it (written to config.toml as `default_cwd`, told to every client as `host.status`); an empty or null `cwd` goes back to the first root. A folder outside the roots or not there is refused. `chosen` is whether one was set; `host.info` carries the same pair as `default_cwd` and `default_cwd_chosen`. A chosen folder that later disappears falls back to the first root |
 | `host.git` | `{paths?}` | `{repos: {<path>: {is_git, branch, dirty, staged, untracked, subject, author, committed_at}}}` — read-only git status, for the desktop panel's project grid. Without `paths`, every allowed project. Runs in a thread pool behind a 20 s cache. `host.projects` does not carry this: the phone's folder picker would have to wait on dozens of git calls every time it opened. |
@@ -200,7 +200,7 @@ the current catalog before saving any fields.
 `max_turns` and `max_budget_usd` are Claude-only limits for each provider
 request, not cumulative chat limits. Turns must be a positive integer and the
 budget a positive finite number (`invalid_limit` otherwise). `null` clears a
-limit. Setting or changing a non-null limit for Codex returns
+limit. Setting or changing a non-null limit for Codex or Gemini returns
 `unsupported_limits` before any changes are saved. An older client may echo
 unchanged saved Codex caps on an unrelated update: valid numeric values equal
 to the stored values are ignored, including integer or float budget values.
@@ -211,7 +211,8 @@ unless new, supported caps are explicitly supplied. Existing Codex rows may
 retain old caps on unrelated updates; these are not enforced.
 
 Automatic titles and recaps use the chat's provider and account (Haiku for
-Claude, the selected model at low reasoning effort for Codex). Blocked and
+Claude, the selected model at low reasoning effort for Codex; Gemini chats get
+neither, and keep the title their first message gave them). Blocked and
 metered sign-ins skip automatic auxiliary calls. At most two title
 or recap jobs run concurrently. They read bounded opening/latest message
 samples and the prior recap, not the complete conversation.
@@ -673,12 +674,12 @@ refused with `background_chat` when that, or `chat_id`, is a routine's own run.
 
 | type | data | returns |
 |---|---|---|
-| `resident.list` | – | `{residents: [{agent_id, home_chat_id, provider, account_id, proactivity, quiet_hours, paused, settling, routines, label, description, character, color, glyph, last, presence}]}` — `routines` counts the enabled ones; `quiet_hours` is `"22:00-08:00"` or null. `settling` is true while the agent is deciding on its own routines. `character` is the id of the look the agent is drawn as, one of `agent.looks`. `last` is the home chat's last line. Two residents that would look alike (an older database, an agent made elsewhere) are told apart on the way out: the newer one is given the first free character. A computer whose roster is empty starts it with Hermes, when Hermes is installed, with no home until it is opened |
+| `resident.list` | – | `{residents: [{agent_id, home_chat_id, provider, account_id, proactivity, quiet_hours, paused, model, effort, settling, routines, label, description, character, color, glyph, last, presence}]}` — `routines` counts the enabled ones; `quiet_hours` is `"22:00-08:00"` or null. `settling` is true while the agent is deciding on its own routines. `character` is the id of the look the agent is drawn as, one of `agent.looks`. `last` is the home chat's last line. Two residents that would look alike (an older database, an agent made elsewhere) are told apart on the way out: the newer one is given the first free character. A computer whose roster is empty starts it with Hermes, when Hermes is installed, with no home until it is opened |
 | `agent.create` | `{name, label?, description?, character?, color?, prompt?, proactivity?, quiet_hours?, provider?, account_id?, cwd?}` | `{resident, chat_id}` — an agent made on the panel: its definition is written into the panel's own agents folder (`<DIVAN_HOME>/panel-agents`), which every sign-in reads after its own, so the agent outlives a change of account; a name any agents folder on the computer already has is refused, it becomes a resident and its home chat is opened. `prompt` is its character in the person's words. The agent settles in by itself from there (below). `bad_agent` (no name, a character `agent.looks` does not list), `agent_exists`, `character_taken` (no two agents look alike: a character another resident has is refused, and with none named the first free one is given) |
 | `agent.looks` | – | `{version, looks: [{id, label, posed, head, poses}]}` — every look an agent can be drawn as: the daemon's defaults with this computer's own pack over them ([AGENT-ART.md](AGENT-ART.md)), in the order a new agent is given one. `poses` maps a pose to a file name: `face` always, and for a `posed` look `front` (thinking), `back` (a routine running) and `walk-front` (news) where it has them; a client draws `face` for a pose a look lacks. `head` is the file for a face in a list. `version` changes whenever the pack does: a client keeps the pictures by it, and asks for the list again with the roster |
 | `resident.home` | `{agent_id \| chat_id, account_id?, provider?}` | `{resident, chat_id}` — the agent's home chat, opened (and the agent made a resident) the first time |
 | `resident.notice` | `{agent_id, title, text, key?}` | `{chat_id, seq, posted}` — words this computer has for the owner (a new production request, from `divan-people requests notify`), said by the agent in its home chat as a message of its own, without a turn: delivered the way a routine's report is (below), with `origin` `{kind: "notice", title, key?}` and a `segment` of 2000000 or more. Answered once it is written; a turn running in the home chat is waited for up to a minute first. The same `key` again in that chat posts nothing and answers `posted: false` with the first one's `seq`, so a caller that lost the answer asks again safely. `text` is 1-20000 characters, `title` one line of at most 120; no control characters but line breaks and tabs, and no format characters (`bad_notice`). Refused from a routine's own run chat (`background_chat`) |
-| `resident.set` | `{agent_id \| chat_id, proactivity?, quiet_hours?, paused?}` | `{resident}` — `proactivity` is `off`, `low`, `normal` or `high`: `off` stops checks and leaves tasks, the others set how high the bar for reporting is. `quiet_hours: "off"` or null clears them. `paused` stops every routine. `bad_proactivity`, `bad_quiet_hours` |
+| `resident.set` | `{agent_id \| chat_id, proactivity?, quiet_hours?, paused?, model?, effort?}` | `{resident}` — `proactivity` is `off`, `low`, `normal` or `high`: `off` stops checks and leaves tasks, the others set how high the bar for reporting is. `quiet_hours: "off"` or null clears them. `paused` stops every routine. `model` and `effort` are what a routine with no model of its own runs on (and the home chat opens with), checked against the catalog `chat.create` uses for the resident's tool; `""` clears either, back to the tool's default. A new model that lacks the stored effort clears the effort. `bad_proactivity`, `bad_quiet_hours`, `unknown_model`, `unknown_effort` |
 | `agent.remove_resident` | `{agent_id}` | `{removed}` — an agent off the roster with its routines; a panel-made agent's definition is deleted too. Its home chat stays as an ordinary chat, unpinned |
 | `agent.get` | `{agent_id}` | `{agent_id, label, description, character, color, persona, editable}` — what an agent's sheet edits. `persona` is the personality as the person wrote it; `editable` is false for an agent not made on this panel (installed, shared, or a person's own file), which is shown and not changed |
 | `agent.update` | `{agent_id, label?, description?, character?, color?, persona?}` | `{resident}` — change an agent made here; only what is sent changes. For an agent not made here (Hermes from the store) only `label` and `character` are taken, and kept on the roster rather than in its file. Its home chat takes the new definition on its next turn. `agent_not_yours`, `no_agent`, `bad_agent` |
@@ -793,15 +794,15 @@ than on the list.
 | `text.delta` | – | `{segment, text}` — the same `segment` appends to the same bubble |
 | `thinking.delta` | – | `{text}` |
 | `message.assistant` | ✓ | `{segment, text, attachments?}` — the segment's final form; replace the live text with this. `attachments` lists the files the text names by local path (see below) |
-| `tool.use` | ✓ | `{id, tool, input}` — a `tool` named `mcp__divan-widgets__<name>` is a card (see *Widgets* below): `input` is the card's content, uncut, on Codex too |
+| `tool.use` | ✓ | `{id, tool, input}` — a `tool` named `mcp__divan-widgets__<name>` is a card (see *Widgets* below): `input` is the card's content, uncut, on Codex too. Gemini chats are not given the cards: its protocol shows a tool's title, never its arguments. On Gemini `input` is what the title says (`command` for a shell, `file_path` for a file tool) |
 | `tool.result` | ✓ | `{id, output, is_error}` |
 | `approval.request` | ✓ | `{request_id, tool, input, preview, danger, reason, hazard?}`. `hazard` is on a shell command's request: what the command guard found in the folder the shell stood in, before the machine's `ask_for` was applied (null: nothing). `reason` and `danger` say what a person is asked about; `hazard` is what a voice on a call must not approve |
 | `approval.resolved` | ✓ | `{request_id, decision, why?, note?}` — `decision: "expired"` carries `why` (`timeout`, or `restart` when a daemon restart dropped it) and a plain-words `note` |
 | `turn.done` | ✓ | `{cost_usd, usage, duration_ms, num_turns, stop_reason}` |
 | `turn.error` | ✓ | `{message, code?}` — `code: "daemon_stopped"` is written on the way *back up*, for a turn that was running when the process ended. Nothing else could write it: `text.delta` is not durable and the answer only lands as `message.assistant` once it is whole, so without this line an interrupted turn is a question with silence after it and a chat that reads as idle |
-| `limits` | – | `{account_id, provider, window, status, utilization, resets_at, overage_status, overage_resets_at, overage_disabled_reason, is_using_overage, windows: [...], windows_complete}` — what is left of the plan. Only Claude sends it, only while a turn is running, and the account it describes is the provider's fixed `account_id`, even if the chat settings changed during the turn. Older daemons omit that identity; clients then fall back to the chat row. `windows` is every window; the fields beside it describe only the one the tool singled out. **`windows_complete` says whether `windows` is the whole plan.** It matters because a one-window list cannot be told from a complete list of one: where it is true, a window missing from the list is a window the plan no longer has and the stored copy must be dropped — an overage allowance that was spent stops being reported at all, and a client that merges instead of replacing draws a full ring from it for days. Where it is false or absent, the report adds to what is known and says nothing about what it omits |
+| `limits` | – | `{account_id, provider, window, status, utilization, resets_at, overage_status, overage_resets_at, overage_disabled_reason, is_using_overage, windows: [...], windows_complete}` — what is left of the plan. Claude sends it while a turn is running; Gemini sends one `daily` window as `rejected` when a turn is refused for its quota (held for an hour, or to midnight Pacific time if sooner, since the CLI says the same for a minute's limit and a day's). Only while a turn is running, and the account it describes is the provider's fixed `account_id`, even if the chat settings changed during the turn. Older daemons omit that identity; clients then fall back to the chat row. `windows` is every window; the fields beside it describe only the one the tool singled out. **`windows_complete` says whether `windows` is the whole plan.** It matters because a one-window list cannot be told from a complete list of one: where it is true, a window missing from the list is a window the plan no longer has and the stored copy must be dropped — an overage allowance that was spent stops being reported at all, and a client that merges instead of replacing draws a full ring from it for days. Where it is false or absent, the report adds to what is known and says nothing about what it omits |
 | `limits.changed` | – | `{accounts: {<account_id>: [window, …]}}` — every plan as `limits.get` gives it, sent when the daemon's own poll of the service (every three minutes while a device is connected) found one that moved. Replaces the client's copy |
-| `account.switched` | ✓ | `{from, to, reason, provider}` — the pool moved this chat to another sign-in |
+| `account.switched` | ✓ | `{from, to, reason, provider}` — the pool moved this chat to another sign-in; `provider` is the tool it is on now, which may be another tool (see *The account pool*) |
 | `pool.exhausted` | ✓ | `{account_id, window, until}` — the plan is spent and there was nowhere to move to |
 | `handover.open` | ✓ | `{handover_id, reason, url, title, deadline}` — an agent of this chat ran `divan handover` and waits on a person (see *Handovers*). `reason` is `captcha`, `login` or `code`; `url` is the tab's address without its query or fragment |
 | `handover.closed` | ✓ | `{handover_id, reason, state}` — it is over. `state` is `done`, `cancelled`, `timeout`, or `dropped` when the daemon stopped while it was open (written by the next start, once) |
@@ -1163,6 +1164,41 @@ is a peer's, relayed.
 | full-auto | on-failure | workspace-write |
 | bypass | untrusted (the daemon auto-approves anything not flagged dangerous) | danger-full-access |
 
+## Gemini mapping
+
+Gemini CLI runs as `gemini --acp` (the Agent Client Protocol), one process per
+chat, in the account's `GEMINI_CLI_HOME`. Its permission modes are Claude's
+names, so the clients label them the same way; it has no effort levels.
+
+| perm_mode | --approval-mode | who answers |
+|---|---|---|
+| ask | default | the phone, for every command, file write and fetch |
+| accept-edits | default | the daemon allows file writes; the phone the rest |
+| plan | default, then `session/set_mode` plan | the CLI keeps it read-only, and the daemon refuses every command and write |
+| bypass | default | the daemon, except the destructive list (as on Codex) |
+
+In `default` the CLI asks before every command, file write and fetch, so each
+one comes to the daemon, which answers only ever "allow once": "allow for this
+session" is kept by the daemon, never handed to the CLI (whose own would allow
+every later command with the same first word). Before that, the computer's own
+Claude Code `PreToolUse` hooks (from its `settings.json` and
+`settings.local.json`) are run on each command and file write as Claude Code
+would run them, with the folder the command runs in as `cwd` (the CLI says it
+beside the command; a command whose folder cannot be read is refused). One
+that refuses, fails or does not answer in time refuses the call. No folder is trusted (`GEMINI_CLI_TRUST_WORKSPACE=false`, the CLI's
+restricted mode), so a project's own `.gemini/settings.json`, policies, hooks
+and MCP servers never load; the project's instruction files (`CLAUDE.md`,
+`AGENTS.md`, `GEMINI.md` of the folder and the folders above it) are handed over
+by the daemon with the preamble instead. An account Divan made is set, at every
+start, to the Google sign-in, no usage statistics or telemetry, and never
+buying AI credits when the plan runs out; its `GEMINI.md` is the computer's
+own `CLAUDE.md` with its `@` imports written out. The computer's own Gemini
+account keeps its own settings and `GEMINI.md`; that `CLAUDE.md` comes with a
+new session's first prompt instead.
+
+The preamble and an agent's definition ride on a new session's first prompt:
+the protocol has no system prompt.
+
 ## Accounts and tools
 
 `expires_at` is when a sign-in has to be made again — the long-lived token's own
@@ -1174,9 +1210,9 @@ has no date says nothing about one rather than guessing.
 | type | data | returns |
 |---|---|---|
 | `account.list` | – | `{accounts: [{id, provider, label, logged_in, detail, plan, imported, has_key, expires_at, shared_with, is_default}], sharing?: {people}}` — `sharing` only where `account.share` would be answered (see *Sharing a sign-in*) |
-| `account.create` | `{provider, label, account_id?}` | account. `account_id` (`claude-` and hex) is a shared sign-in's id on the admin's daemon; `bad_request` when taken |
+| `account.create` | `{provider, label, account_id?}` | account. `account_id` (the provider, `-` and hex) is a shared sign-in's id on the admin's daemon; `bad_request` when taken |
 | `account.login` | `{account_id, method?, email?, api_key?}` | `{started, provider, needs_code}` — the prompt goes **only to the asking socket**. `method` is one of the tool's `login_methods` ids, the first by default |
-| `account.login.submit` | `{account_id, code}` | – (Claude only) |
+| `account.login.submit` | `{account_id, code}` | – (Claude, and Gemini's `google` method: the code Google's page shows at the end) |
 | `account.login.cancel` | `{account_id}` | – |
 | `account.logout` | `{account_id}` | account |
 | `account.delete` | `{account_id}` | – (chats bound to it are released) |
@@ -1186,7 +1222,7 @@ has no date says nothing about one rather than guessing.
 | `account.forget` | legacy | Always `cleanup_failed` with an update/manual-review instruction; never deletes credentials |
 | `account.share` | `{account_id, people?}` | `{account, failed: {name: why}}` — gives a token sign-in to the people of a shared Mac; see *Sharing a sign-in* |
 | `account.unshare` | `{account_id, people?}` | `{account, failed: {name: why}}` — takes it back from them |
-| `tool.status` | – | `{tools: [{provider, version, path}], npm}` |
+| `tool.status` | – | `{tools: [{provider, version, path, login_methods}], npm}` — one row per provider in `host.models` |
 | `tool.install` | `{provider, force?}` | `{provider, version, path}` — output streams |
 
 ## The account pool
@@ -1215,7 +1251,7 @@ is reported `on_overage`, not blocked — unless `use_overage` is `"never"`. An
 account nobody has run is `unknown`: it is tried, not assumed full.
 
 Automatic account selection never picks a metered API account: not the pool,
-not authentication recovery, not a never-run Claude chat moving to Codex, and
+not authentication recovery, not a Claude chat moving to Codex or Gemini, and
 not even when the pool is off. There is no switch for it. OAuth setup tokens
 remain subscription sign-ins. Selecting an API account for a chat by hand is
 still supported.
@@ -1278,14 +1314,27 @@ After a bounded number of reset waits, a still-blocked account stops instead
 of being retried through the block.
 
 Only Claude reports plan windows, so only Claude can be moved before it hits a
-limit; Codex cannot be proactively moved on a plan-window report. Authentication
-failures and explicit limit refusals can still trigger account recovery.
+limit; Codex and Gemini cannot be proactively moved on a plan-window report.
+Authentication failures and explicit limit refusals can still trigger account
+recovery.
+
+When every Claude sign-in is spent for longer than `wait_under_s`, or with no
+reset in sight, and the chat's own sign-in is recorded as spent (a refusal
+nothing on record backs stops as before), a Claude chat moves to another tool
+instead of waiting: one that
+has never run to a Codex subscription, and one with a conversation (or with no
+Codex to go to) to a Gemini subscription. The move is an `account.switched`
+whose `provider` names the new tool. A chat that moves to Gemini, or that a
+person switches to or from Gemini in its settings, is told on its next prompt
+where the old tool's own transcript is (Claude Code's session JSONL, Gemini
+CLI's session file) and to read it before anything else, in place of the short
+recap a dropped session gets. A chat of an agent does not move to Gemini.
 
 ### Moving a sign-in to another computer
 
 When the browser flow cannot be finished from the phone, a sign-in can be moved
-off a computer that already has one. **It is a move, not a copy:** both CLIs use
-single-use refresh tokens — whichever machine refreshes first gets the new
+off a computer that already has one. **It is a move, not a copy:** Claude's and
+Codex's CLIs use single-use refresh tokens — whichever machine refreshes first gets the new
 token and the other copy dies (Codex says so outright: `your refresh token was
 already used`). So the order is:
 
@@ -1399,7 +1448,14 @@ carries it.
 On a Mac where every person has a daemon of their own (docs/MULTIUSER.md), the
 admin gives a token sign-in to the others with `account.share`: each person's
 daemon gets an account with the same id and label, signed in with the token
-(`divan-person account NAME --add ID LABEL`, the token on its stdin).
+(`divan-person account NAME --add ID LABEL`, the token on its stdin). A Gemini
+sign-in is shared too: what goes is its Google refresh token, which Google keeps
+valid across renewals, so the copies work side by side; the person's daemon takes
+it with `account.import` (`{credentials: {refresh_token, token_type}}`). Every
+copy spends the same Google plan, and also carries the Google account's Cloud
+access (the CLI's sign-in has the `cloud-platform` scope): `account.unshare`
+deletes the copies Divan knows of, but only removing Gemini CLI's access in the
+Google account revokes the token. Both clients say so before sharing one.
 `account.unshare` deletes that account from theirs (`--remove ID`). `people`
 defaults to everyone `divan-person list` names; a name not among them is
 `no_person`. Each person's daemon is asked separately: the ones it did not work
@@ -1409,7 +1465,7 @@ have it.
 Only the admin may ask: the asking device is config.people's first name's (any
 device where nobody is listed), and this daemon can run
 `sudo -n /usr/local/sbin/divan-person list` — a person's daemon cannot, and one whose
-user is on that list is a person's even where its sudo can. Otherwise `not_allowed`. Only a token or key the daemon keeps can be shared; a browser
+user is on that list is a person's even where its sudo can. Otherwise `not_allowed`. Only a token or key the daemon keeps, or a Gemini sign-in, can be shared; a Claude or Codex browser
 sign-in is `needs_token` (its refresh token is single-use, so two daemons with
 copies sign each other out), and the computer's own account is `default_account`.
 
