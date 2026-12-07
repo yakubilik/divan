@@ -35,7 +35,7 @@ while True: time.sleep(.01)
 ''')
     async def run():
         task = asyncio.create_task(updater._run_child(
-            sys.executable, str(parent), str(tmp_path), timeout=5 if cancel else .5))
+            sys.executable, str(parent), str(tmp_path), timeout=5 if cancel else 3))
         try:
             if cancel:
                 async with asyncio.timeout(3):

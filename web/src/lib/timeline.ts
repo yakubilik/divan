@@ -8,7 +8,9 @@ import type { ConnStatus } from './ws';
  *  which is the only description of a chat that exists: there is no message
  *  table, just `events` ordered by seq. */
 export type Item =
-  | { kind: 'user'; id: string; ts: number; text: string; attachments: any[]; queued: boolean; legacy?: 'active' | 'pending' | 'blocked' | 'done' }
+  | { kind: 'user'; id: string; ts: number; text: string; attachments: any[]; queued: boolean; legacy?: 'active' | 'pending' | 'blocked' | 'done';
+      /** Set on a note another agent's chat sent (`divan chat send`): drawn as one line, not a bubble. */
+      from?: { chat: string; name: string } }
   | { kind: 'assistant'; id: string; ts: number; segment: number; text: string; done: boolean; attachments?: any[];
       /** Set on what an agent's routine delivered on its own (docs/RESIDENTS.md). */
       origin?: { kind: string; title?: string; status?: string } }
@@ -119,6 +121,7 @@ export function apply(items: Item[], ev: RacEvent): Item[] {
         legacy: d.delivery_state == null ? (!d.queued ? 'active' : d.held ||
           items.some((item) => item.kind === 'user' && item.legacy && item.legacy !== 'done') ? 'pending' : 'blocked') : undefined,
         queued: d.delivery_state == null ? !!d.queued : d.queued !== false && (d.delivery_state === 'pending' || d.delivery_state === 'held'),
+        ...(d.from_chat ? { from: { chat: String(d.from_chat), name: String(d.from_name || 'another agent') } } : {}),
       }];
 
     case 'text.delta': {
