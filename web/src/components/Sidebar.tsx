@@ -117,6 +117,10 @@ function HostCard({ hosts, order, focus, allHosts, onFocus, onAll }: {
   onAll: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  // The card says whose list this is, so it waits like the list does: drawn
+  // as each answer came, it named the computer that served the page, then
+  // the one picked last time by its address, then by its own name.
+  const named = useAnswered(['info'], [focus]);
   const slot = focus ? hosts[focus] : null;
   const online = slot?.status === 'online';
   const many = order.length > 1;
@@ -138,6 +142,7 @@ function HostCard({ hosts, order, focus, allHosts, onFocus, onAll }: {
         type="button" onClick={() => many && setOpen((o) => !o)}
         data-host-card aria-expanded={many ? open : undefined}
         style={{
+          visibility: named ? undefined : 'hidden',
           display: 'flex', alignItems: 'center', gap: 10, width: '100%', padding: '10px 12px',
           background: 'transparent', border: 'none',
           cursor: many ? 'pointer' : 'default', textAlign: 'left',

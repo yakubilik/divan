@@ -640,13 +640,14 @@ function attach(cfg: HostConfig, set: Setter, get: () => FleetState) {
             unheard: slot.unheard && { ...slot.unheard, info: false },
           }));
         })
-        .then(() => get().refresh(key))
-        .then(() => loadDirectory(key, set, get))
+        // The directory beside the lists, not after them: the computer picked
+        // last time may be in it, and the panel waits for that one.
+        .then(() => Promise.all([get().refresh(key), loadDirectory(key, set, get)]))
         .catch((e) => {
           console.warn('rac: greeting', key, 'failed', e);
           // Whatever the greeting was to bring is not coming on this socket.
           patch(set, key, (slot) => (slot.unheard ? { ...slot, unheard: {} } : slot));
-          // The directory is asked at the end of that chain: it was not.
+          // The directory is asked after the greeting: it was not.
           if (get().pending && directoryKey(get()) === key) set(() => ({ pending: null }));
         });
       // Turkish is the one other language the panel speaks; its words are the
