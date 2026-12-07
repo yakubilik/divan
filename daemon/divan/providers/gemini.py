@@ -20,6 +20,7 @@ import json
 import logging
 import mimetypes
 import os
+import re
 import tempfile
 import time
 from pathlib import Path
@@ -28,17 +29,24 @@ from typing import Any
 from ..errors import Err
 from ..security import asked, destructive_reason, prints_secret, redact
 from .. import accounts as acct, legacy, tools, widgets
+from ..config import machine_home
 from .base import Provider, ProviderConfig, TurnResult
 
 log = logging.getLogger("rac.gemini")
 
 # perm_mode -> the CLI's --approval-mode. Divan's own names, so the pickers
-# label them as they do Claude's. Bypass keeps "default", so every command
-# still comes to the daemon, which answers it itself unless it is on the
-# destructive list — as Codex's bypass does. The CLI's own "yolo" would run
-# that list unasked.
-PERM_MODES: dict[str, str] = {"ask": "default", "accept-edits": "auto_edit",
+# label them as they do Claude's. Everything but plan runs the CLI in
+# "default", where it asks before every command, file write and fetch: so each
+# one comes to the daemon, which answers it itself where the mode says so
+# (`_decide`), after the destructive list and the computer's Claude hooks. The
+# CLI's own "auto_edit" and "yolo" would answer those itself.
+PERM_MODES: dict[str, str] = {"ask": "default", "accept-edits": "default",
                               "plan": "plan", "bypass": "default"}
+# The instruction files a project keeps for agents, read from the chat's
+# folder and every folder above it (`_project_instructions`), and how much of
+# them a session is given.
+INSTRUCTION_FILES = ("CLAUDE.md", "AGENTS.md", "GEMINI.md")
+INSTRUCTIONS_MAX = 40_000
 # Only reached when `gemini models list` cannot be asked: the CLI's own
 # router, which is also what it picks when nobody chose.
 FALLBACK_MODELS = [{"id": "auto", "label": "Auto", "hint": "default"}]
@@ -68,8 +76,9 @@ class GeminiError(RuntimeError):
         super().__init__(error.get("message") or "Gemini request failed")
         self.code = error.get("code")
         # -32000 is the protocol's "authentication required", the answer to a
-        # session opened on a sign-in that is gone.
-        self.auth_failed = self.code in (-32000, 401, 403)
+        # session opened on a sign-in that is gone. A 403 is a refusal of one
+        # thing, not a lost sign-in.
+        self.auth_failed = self.code in (-32000, 401)
         message = str(error.get("message") or "").lower()
         self.quota = self.code == 429 or "quota" in message or "resource_exhausted" in message
 
@@ -100,7 +109,9 @@ async def live_models(env: dict[str, str] | None = None, timeout: float = 20) ->
     proc = await asyncio.create_subprocess_exec(
         cli, "models", "list", "--output-format", "json",
         # A folder that is the same every time: the CLI files each one it runs in.
-        cwd=tempfile.gettempdir(), env={**(env or os.environ), "NO_BROWSER": "true"},
+        cwd=tempfile.gettempdir(),
+        env={**acct.scrub_gemini_env(dict(env or os.environ), added=bool(env and env.get("GEMINI_CLI_HOME"))),
+             "GEMINI_CLI_TRUST_WORKSPACE": "false"},
         stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL)
     try:
@@ -161,14 +172,83 @@ def _tool_of(u: dict) -> tuple[str, dict]:
 
 
 def _answer(options: list, decision: str) -> dict:
-    """The option the CLI offered that says what was decided, by its kind."""
-    want = {"allow": ("allow_once", "allow_always"),
-            "allow_session": ("allow_always", "allow_once")}.get(decision, ("reject_once", "reject_always"))
+    """The option the CLI offered that says what was decided, by its kind.
+    Never its "allow always": for a command that allows every later one with
+    the same first word (rm, git), for an MCP tool every tool of its server,
+    unasked. What a person allows for the session Divan remembers itself."""
+    want = ("allow_once",) if decision in ("allow", "allow_session") else ("reject_once", "reject_always")
     for kind in want:
         for o in options or []:
             if isinstance(o, dict) and o.get("kind") == kind and o.get("optionId"):
                 return {"outcome": {"outcome": "selected", "optionId": o["optionId"]}}
     return {"outcome": {"outcome": "cancelled"}}
+
+
+def _project_instructions(cwd: str) -> str:
+    """The instruction files of the chat's folder and of every folder above it,
+    outermost first, as Claude Code reads its CLAUDE.md files. The CLI reads
+    none of them itself: the folder is not trusted (`_env`), which is what
+    keeps a project's own settings, policies and hooks out of its sessions."""
+    parts, size = [], 0
+    here = Path(cwd).resolve()
+    for folder in reversed([here, *here.parents]):
+        for name in INSTRUCTION_FILES:
+            f = folder / name
+            try:
+                text = f.read_text(encoding="utf-8").strip() if f.is_file() else ""
+            except OSError:
+                text = ""
+            if text and size + len(text) <= INSTRUCTIONS_MAX:
+                parts.append(f"--- {f} ---\n{text}")
+                size += len(text)
+    if not parts:
+        return ""
+    return ("<project-instructions>\nThe instruction files of this folder and the folders above "
+            "it. Follow them as you follow GEMINI.md.\n\n" + "\n\n".join(parts) + "\n</project-instructions>")
+
+
+async def _claude_hook_refusal(tool: str, args: dict, cwd: str) -> str | None:
+    """Why the computer's own Claude Code PreToolUse hooks refuse this call, or
+    None. Every write and command of a Gemini chat comes through `_decide`, so
+    the guards set up for Claude Code (this Mac's main-checkout guard) hold on
+    Gemini too. A hook is handed what Claude Code hands it; exit 2, or an
+    answer that blocks or denies, refuses the call."""
+    try:
+        groups = json.loads((machine_home("claude") / "settings.json").read_text())["hooks"]["PreToolUse"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    payload = json.dumps({"hook_event_name": "PreToolUse", "tool_name": tool,
+                          "tool_input": args, "cwd": cwd}).encode()
+    for group in groups if isinstance(groups, list) else []:
+        matcher = str(group.get("matcher") or "*") if isinstance(group, dict) else ""
+        try:
+            hit = matcher == "*" or re.fullmatch(matcher, tool)
+        except re.error:
+            hit = False
+        for hook in (group.get("hooks") or []) if hit else []:
+            if not isinstance(hook, dict) or hook.get("type") != "command" or not hook.get("command"):
+                continue
+            proc = await asyncio.create_subprocess_shell(
+                str(hook["command"]), cwd=cwd, stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            try:
+                out, err = await asyncio.wait_for(proc.communicate(payload), float(hook.get("timeout") or 60))
+            except asyncio.TimeoutError:
+                proc.kill()
+                await proc.wait()
+                continue
+            if proc.returncode == 2:
+                return err.decode("utf-8", "replace").strip() or "refused by a hook"
+            try:
+                answer = json.loads(out or b"{}")
+            except ValueError:
+                answer = {}
+            spec = answer.get("hookSpecificOutput") if isinstance(answer, dict) else None
+            spec = spec if isinstance(spec, dict) else {}
+            if isinstance(answer, dict) and (answer.get("decision") == "block"
+                                             or spec.get("permissionDecision") == "deny"):
+                return str(answer.get("reason") or spec.get("permissionDecisionReason") or "refused by a hook")
+    return None
 
 
 class GeminiProvider(Provider):
@@ -189,6 +269,9 @@ class GeminiProvider(Provider):
         self._fresh = False
         self._unasked: set[tuple[str, str]] = set()
         self._session_allow_cmds = False
+        # Tools the person allowed for the rest of this session, by the name
+        # they were asked about: kept here, never handed to the CLI (`_answer`).
+        self._session_allowed: set[str] = set()
         # Updates outside a turn are the history `session/load` replays.
         self._in_turn = False
         self._segment = 0
@@ -205,15 +288,20 @@ class GeminiProvider(Provider):
 
     # ── process / rpc ──────────────────────────────────────────────────────
     def _env(self) -> dict[str, str]:
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTHROPIC"))}
-        env.pop("GEMINI_CLI_HOME", None)
-        env.update({k: v for k, v in self.cfg.account_env.items()
-                    if not k.startswith(("CLAUDE", "ANTHROPIC"))})
+        # The account's environment is the daemon's with what must not reach
+        # the CLI taken out; it is scrubbed again after the merge, so nothing
+        # of the daemon's own comes back in with it.
+        base = self.cfg.account_env or os.environ
+        env = {k: v for k, v in base.items() if not k.startswith(("CLAUDE", "ANTHROPIC"))}
+        if not self.cfg.account_env:
+            env.pop("GEMINI_CLI_HOME", None)
         if self.cfg.account_home:
             env["GEMINI_CLI_HOME"] = self.cfg.account_home
-        # The chat's folder is the person's choice, as it is for the other
-        # tools; a sign-in that is gone fails instead of opening a browser.
-        env.update({"GEMINI_CLI_TRUST_WORKSPACE": "true", "NO_BROWSER": "true"})
+        acct.scrub_gemini_env(env, added=bool(self.cfg.account_home))
+        # Restricted mode: no folder is trusted, so a project's own
+        # .gemini/settings.json, policies, hooks and MCP servers never load
+        # (they could change the sign-in, or allow tools past `_decide`).
+        env["GEMINI_CLI_TRUST_WORKSPACE"] = "false"
         if self.cfg.chat_id:
             env["DIVAN_CHAT_ID"] = self.cfg.chat_id
             env.update(legacy.chat_env(self.cfg.chat_id))
@@ -229,6 +317,14 @@ class GeminiProvider(Provider):
         if not cli:
             raise Err("cli_missing", "the gemini CLI is not installed")
         env = self._env()
+        if self.cfg.account_home:
+            # An account Divan made is set again as it starts: an account from
+            # before a setting was pinned gets it, and the computer's
+            # instructions are read as they are now.
+            mine = acct.Account(id=self.cfg.account_id or "gemini", provider="gemini", label="",
+                                home=self.cfg.account_home)
+            acct.write_gemini_settings(mine)
+            acct.write_gemini_instructions(mine)
         folder = Path(env.get("GEMINI_CLI_HOME") or Path.home()) / ".gemini"
         auth = (acct._read_json(folder / "settings.json").get("security") or {}).get("auth") or {}
         if (isinstance(auth, dict) and auth.get("selectedType") == acct.GOOGLE_LOGIN
@@ -366,11 +462,18 @@ class GeminiProvider(Provider):
         mcp = ((call.get("_meta") or {}).get("gemini-cli") or {}).get("mcp") or {}
         if mcp:
             server, tool = mcp.get("server_name"), mcp.get("tool_name")
-            if bypass or (server, tool) in self._unasked:
+            name = f"mcp__{server}__{tool}"
+            if bypass or (server, tool) in self._unasked or name in self._session_allowed:
                 return "allow"
-            return await self.approval(f"mcp__{server}__{tool}", {"description": call.get("title")}, None)
-        if call.get("kind") == "execute":
-            cmd = str(call.get("title") or "")
+            return self._remember(name, await self.approval(name, {"description": call.get("title")}, None))
+        tool, args = _tool_of(call)
+        if tool in ("Bash", "Edit"):
+            refused = await _claude_hook_refusal(tool, args, self.cfg.cwd)
+            if refused:
+                log.warning("gemini %s refused by a Claude Code hook: %s", tool, refused[:300])
+                return "deny"
+        if tool == "Bash":
+            cmd = args["command"]
             hazard = destructive_reason(cmd, self.cfg.cwd, None, self.scratch_dir())
             reason = asked(hazard, self.cfg.ask_for)
             if bypass and not self.cfg.bypass_asks:
@@ -385,10 +488,14 @@ class GeminiProvider(Provider):
             if decision == "allow_session" and reason is None:
                 self._session_allow_cmds = True
             return decision
-        if bypass:
+        if bypass or tool in self._session_allowed or (tool == "Edit" and self.cfg.perm_mode == "accept-edits"):
             return "allow"
-        tool, args = _tool_of(call)
-        return await self.approval(tool, args, None)
+        return self._remember(tool, await self.approval(tool, args, None))
+
+    def _remember(self, tool: str, decision: str) -> str:
+        if decision == "allow_session":
+            self._session_allowed.add(tool)
+        return decision
 
     # ── updates → events ───────────────────────────────────────────────────
     async def _flush(self) -> None:
@@ -433,7 +540,8 @@ class GeminiProvider(Provider):
                               self._error_detail(f"gemini could not start: {exc}"), auth_failed=_auth_failed(exc))
         if self.stop_event is not None and self.stop_event.is_set():
             return TurnResult(self._session_id, None, None, None, None, stop_reason="interrupted")
-        instructions = "\n\n".join(p for p in (self.cfg.preamble, self.cfg.agent_prompt) if p)
+        instructions = "\n\n".join(p for p in (self.cfg.preamble, self.cfg.agent_prompt,
+                                              self._fresh and _project_instructions(self.cfg.cwd)) if p)
         text = f"{instructions}\n\n---\n\n{prompt}" if self._fresh and instructions else prompt
         blocks: list[dict] = [{"type": "text", "text": text}]
         for a in attachments or []:

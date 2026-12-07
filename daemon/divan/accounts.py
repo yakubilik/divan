@@ -130,6 +130,35 @@ LOGIN_METHODS: dict[str, list[dict]] = {
 # What a Gemini account's settings say it signs in with when it is the Google
 # sign-in (the CLI's `security.auth.selectedType`).
 GOOGLE_LOGIN = "oauth-personal"
+# What every Gemini account Divan made is set to, whatever was there: the
+# Google sign-in; no usage statistics or telemetry sent to Google; never AI
+# credits bought when the plan runs out (API usage is never automatic, Yakup,
+# 5 Dec 2026); and the instruction files Claude and Codex read as well.
+GEMINI_SETTINGS = {"security": {"auth": {"selectedType": GOOGLE_LOGIN}},
+                   "privacy": {"usageStatisticsEnabled": False},
+                   "telemetry": {"enabled": False},
+                   "billing": {"overageStrategy": "never"},
+                   "context": {"fileName": ["GEMINI.md", "CLAUDE.md", "AGENTS.md"]}}
+# What the daemon's environment must not hand a Gemini CLI. Its keychain store
+# is one item for every home, so only the file keeps two sign-ins apart; and a
+# key, Vertex AI or credentials file named here would sign an account Divan
+# added in as somebody else (the computer's own may use them).
+GEMINI_ALWAYS_SCRUB = ("GEMINI_FORCE_ENCRYPTED_FILE_STORAGE",)
+GEMINI_ADDED_SCRUB = ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI",
+                      "GOOGLE_GENAI_USE_GCA", "GOOGLE_CLOUD_ACCESS_TOKEN",
+                      "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT",
+                      "GOOGLE_CLOUD_PROJECT_ID", "GOOGLE_CLOUD_LOCATION", "GOOGLE_GEMINI_BASE_URL")
+
+
+def scrub_gemini_env(env: dict[str, str], added: bool) -> dict[str, str]:
+    """`env` without what would sign a Gemini CLI in as anybody else, and set
+    so that a sign-in that is gone fails instead of opening a browser on the
+    computer for nobody to see. `added`: an account Divan made, not the
+    computer's own."""
+    for k in GEMINI_ALWAYS_SCRUB + (GEMINI_ADDED_SCRUB if added else ()):
+        env.pop(k, None)
+    env["NO_BROWSER"] = "true"
+    return env
 # The config folder variable each tool reads.
 HOME_VARS = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "gemini": "GEMINI_CLI_HOME"}
 
@@ -305,17 +334,7 @@ class Account:
             Path(home).mkdir(parents=True, exist_ok=True)
             e[HOME_VARS[self.provider]] = home
         if self.provider == "gemini":
-            # Its keychain store is one item for every home: the file is what
-            # keeps two sign-ins apart. A key or Vertex setting inherited from
-            # the daemon's shell would sign an added account in as somebody else.
-            e.pop("GEMINI_FORCE_ENCRYPTED_FILE_STORAGE", None)
-            if self.home:
-                for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI",
-                          "GOOGLE_GENAI_USE_GCA", "GOOGLE_CLOUD_ACCESS_TOKEN"):
-                    e.pop(k, None)
-            # A sign-in that is gone fails, instead of opening a browser on
-            # the computer for nobody to see.
-            e["NO_BROWSER"] = "true"
+            scrub_gemini_env(e, added=bool(self.home))
         if self.provider == "claude":
             # an inherited key or token would silently sign in an account that is not
             e.pop("ANTHROPIC_API_KEY", None)
@@ -474,26 +493,81 @@ def _gemini_status(acc: Account) -> tuple[bool, str, str]:
     folder = _cred_path(acc).parent
     kind = (_read_json(folder / "settings.json").get("security") or {}).get("auth") or {}
     kind = kind.get("selectedType") if isinstance(kind, dict) else None
-    if kind not in (None, GOOGLE_LOGIN):
-        # A key or Vertex AI, set up on the computer by hand: billed per call.
-        return True, str(kind), "api"
-    if not _read_json(_cred_path(acc)).get("refresh_token"):
-        return False, "", ""
-    return True, str(_read_json(folder / "google_accounts.json").get("active") or "Google account"), ""
+    if kind == GOOGLE_LOGIN:
+        if not _read_json(_cred_path(acc)).get("refresh_token"):
+            return False, "", ""
+        return True, str(_read_json(folder / "google_accounts.json").get("active") or "Google account"), ""
+    # A key or Vertex AI, billed per call. With no type at all the CLI opens a
+    # session as an API key's, whatever Google token lies beside it. An
+    # account Divan made always has one (`write_gemini_settings`).
+    keyed = kind is not None or (not acc.home and bool(os.environ.get("GEMINI_API_KEY")))
+    return keyed, str(kind or "API key") if keyed else "", "api" if keyed else ""
 
 
-def _write_gemini_settings(acc: Account) -> None:
-    """Set a Gemini account's CLI to the Google sign-in, where nothing else was
-    chosen. The CLI reads which sign-in to use from here and never from the
-    environment: without it a session is opened as an API key's, and fails."""
+def write_gemini_settings(acc: Account) -> None:
+    """Pin `GEMINI_SETTINGS` in the settings of a Gemini account Divan made.
+    The CLI reads which sign-in to use from here and never from the
+    environment. The computer's own account is the person's: it is only set to
+    the Google sign-in, once one was installed into it here."""
     path = _cred_path(acc).parent / "settings.json"
     data = _read_json(path)
-    auth = data.setdefault("security", {}).setdefault("auth", {})
-    if auth.get("selectedType"):
+    pinned = GEMINI_SETTINGS if acc.home else {"security": {"auth": {"selectedType": GOOGLE_LOGIN}}}
+    merged = _deep_set(json.loads(json.dumps(data)), pinned)
+    if merged == data and path.exists():
         return
-    auth["selectedType"] = GOOGLE_LOGIN
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    path.write_text(json.dumps(merged, indent=2), encoding="utf-8")
+
+
+def _deep_set(data: dict, pinned: dict) -> dict:
+    for k, v in pinned.items():
+        if isinstance(v, dict):
+            data[k] = _deep_set(data[k] if isinstance(data.get(k), dict) else {}, v)
+        else:
+            data[k] = v
+    return data
+
+
+IMPORT_RE = re.compile(r"^@(\S+)\s*$")
+
+
+def write_gemini_instructions(acc: Account) -> None:
+    """The computer's own instructions for Claude (machine CLAUDE.md) as the
+    GEMINI.md of a Gemini account Divan made, read again at every start. Its
+    whole-line `@path` imports are written out in place: Gemini resolves an
+    import only inside the importing file's own folder tree, and the rules
+    these files import live elsewhere (/opt/brain)."""
+    if not acc.home:
+        return
+    src = machine_home("claude") / "CLAUDE.md"
+    text = _expand_imports(src, 0, set()) if src.is_file() else ""
+    dst = _cred_path(acc).parent / "GEMINI.md"
+    try:
+        if dst.is_symlink() or not dst.is_file() or dst.read_text(encoding="utf-8") != text:
+            dst.unlink(missing_ok=True)
+            dst.write_text(text, encoding="utf-8")
+    except OSError as exc:
+        log.warning("could not write the instructions of %s: %s", acc.id, exc)
+
+
+def _expand_imports(path: Path, depth: int, seen: set) -> str:
+    try:
+        real = path.resolve()
+        text = real.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    if real in seen or depth > 5:
+        return ""
+    seen.add(real)
+    out = []
+    for line in text.splitlines():
+        m = IMPORT_RE.match(line.strip())
+        if m:
+            target = Path(m.group(1)).expanduser()
+            out.append(_expand_imports(target if target.is_absolute() else real.parent / target, depth + 1, seen))
+        else:
+            out.append(line)
+    return "\n".join(out) + "\n"
 
 
 def _read_json(path: Path) -> dict:
@@ -638,10 +712,10 @@ class LoginSession:
         env.update({"TERM": "xterm-256color", "FORCE_COLOR": "0", "NO_COLOR": "1"})
         if self.account.provider == "gemini":
             # Set to the Google sign-in, the CLI asks for it as it starts
-            # instead of showing its menu of ways; and it is not to stop at
-            # whether the daemon's own folder is trusted.
-            _write_gemini_settings(self._candidate)
-            env["GEMINI_CLI_TRUST_WORKSPACE"] = "true"
+            # instead of showing its menu of ways; and the daemon's own folder
+            # is not trusted with settings of its own (restricted mode).
+            write_gemini_settings(self._candidate)
+            env["GEMINI_CLI_TRUST_WORKSPACE"] = "false"
         if self.spec.get("here"):
             # the point of this method is the browser opening on the computer
             env.pop("BROWSER", None)
@@ -1087,8 +1161,10 @@ class LoginSession:
 # subscription sees the same instructions, skills and MCP servers as the first.
 SHARED_CLAUDE = ["CLAUDE.md", "settings.json", "skills", "agents", "commands", "plugins"]
 SHARED_CODEX = ["config.toml", "AGENTS.md", "prompts", "skills"]
-# Not settings.json: an account's says which sign-in it uses.
-SHARED_GEMINI = ["GEMINI.md", "commands", "skills", "extensions"]
+# Not settings.json (an account's is Divan's, `GEMINI_SETTINGS`), not
+# GEMINI.md (`write_gemini_instructions`), and not extensions, which bring MCP
+# servers, hooks and policies of their own past Divan's approvals.
+SHARED_GEMINI = ["commands", "skills"]
 
 
 def _link_shared(provider: str, home: Path) -> None:
@@ -1139,7 +1215,10 @@ def new_account(provider: str, label: str, aid: str | None = None) -> Account:
     home = (ACCOUNTS_DIR / aid).resolve()          # absolute, no "~": the keychain
     home.mkdir(parents=True, exist_ok=True)        # item name hashes this string
     _link_shared(provider, home)
-    return Account(id=aid, provider=provider, label=label or provider.capitalize(), home=str(home))
+    acc = Account(id=aid, provider=provider, label=label or provider.capitalize(), home=str(home))
+    if provider == "gemini":
+        write_gemini_settings(acc)
+    return acc
 
 
 def logout(acc: Account) -> None:
@@ -1554,7 +1633,7 @@ def _install_credentials(acc: Account, blob: dict) -> None:
     # Install the file before removing that item; a failed write must leave
     # the active login alone. If removal fails, restore the previous file too.
     if acc.provider == "gemini":
-        _write_gemini_settings(acc)
+        write_gemini_settings(acc)
     service = keychain_service(acc)
     if acc.provider != "claude" or not _keychain_exists(service):
         _write_credentials(acc, blob)

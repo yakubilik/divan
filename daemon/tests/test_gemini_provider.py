@@ -5,6 +5,9 @@ Guarded here:
     prompt only, and a shell command in "ask" mode goes to the phone and the
     phone's answer reaches the CLI as the option it offered;
   * a resumed session's replayed history is not shown as a new answer;
+  * the CLI is only ever told "allow once": what a person allows for the
+    session stays with Divan, and the computer's Claude Code hooks (the
+    main-checkout guard) refuse a command before anybody is asked;
   * a spent plan is reported as the sign-in's limit, in the words the session
     hands a turn to the pool by.
 """
@@ -12,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import stat
 import tempfile
 from pathlib import Path
@@ -31,19 +35,24 @@ def fake_gemini(monkeypatch):
     logf = Path(tempfile.mkdtemp(prefix="dv-fakegm-")) / "cli.jsonl"
     monkeypatch.setenv("DIVAN_GEMINI_CLI", str(FAKE))
     monkeypatch.setenv("FAKE_LOG", str(logf))
+    # The computer's Claude folder (its hooks and CLAUDE.md), the tests' own.
+    monkeypatch.setenv("DIVAN_CLAUDE_HOME", tempfile.mkdtemp(prefix="dv-claude-"))
     return logf
 
 
-def provider(events: list, asked: list, perm: str = "ask", session_id=None) -> GeminiProvider:
+def provider(events: list, asked: list, perm: str = "ask", session_id=None,
+             answer: str = "allow") -> GeminiProvider:
     async def emit(kind, data, persist):
         events.append((kind, data))
 
     async def approval(tool, inp, reason, hazard=None):
         asked.append((tool, inp))
-        return "allow"
+        return answer
+    home = Path(tempfile.mkdtemp(prefix="dv-gemhome-"))
+    (home / ".gemini").mkdir()
+    (home / ".gemini" / "oauth_creds.json").write_text(json.dumps({"refresh_token": "1//test"}))
     pc = ProviderConfig(model="auto", effort=None, perm_mode=perm, cwd=tempfile.mkdtemp(prefix="dv-cwd-"),
-                        session_id=session_id, preamble="PREAMBLE",
-                        account_home=tempfile.mkdtemp(prefix="dv-gemhome-"))
+                        session_id=session_id, preamble="PREAMBLE", account_home=str(home))
     return GeminiProvider(pc, emit, approval)
 
 
@@ -77,6 +86,29 @@ def test_a_turn_streams_and_asks_before_a_command(fake_gemini):
         assert not res.is_error and "OLD ANSWER" not in said(events2), said(events2)
         assert not sent(fake_gemini)[-1]["params"]["prompt"][0]["text"].startswith("PREAMBLE")
         await p2.close()
+    asyncio.run(go())
+
+
+def test_the_cli_is_only_told_allow_once_and_claude_hooks_guard_it(fake_gemini):
+    async def go():
+        events, asked = [], []
+        p = provider(events, asked, answer="allow_session")
+        await asyncio.wait_for(p.run("ASK"), 20)
+        assert "decision proceed_once" in said(events) and "Bash" not in p._session_allowed
+        assert p._session_allow_cmds and len(asked) == 1
+        await p.close()
+
+        hook = Path(tempfile.mkdtemp(prefix="dv-hook-")) / "guard.sh"
+        hook.write_text("#!/bin/sh\necho 'that is a main checkout' >&2\nexit 2\n")
+        hook.chmod(0o755)
+        (Path(os.environ["DIVAN_CLAUDE_HOME"]) / "settings.json").write_text(json.dumps(
+            {"hooks": {"PreToolUse": [{"matcher": "Edit|Write|Bash",
+                                       "hooks": [{"type": "command", "command": str(hook)}]}]}}))
+        events, asked = [], []
+        p = provider(events, asked, perm="bypass")
+        await asyncio.wait_for(p.run("ASK"), 20)
+        assert "decision cancel" in said(events) and not asked
+        await p.close()
     asyncio.run(go())
 
 
