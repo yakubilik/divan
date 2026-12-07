@@ -799,8 +799,28 @@ recording's samples 128 at a time at the pace they were spoken. Everything
 after that is the panel's and the daemon's. The browser's own capture, a few
 tens of milliseconds on a real microphone, is not in these numbers.
 
-**With an image model on the GPU** (a FLUX batch held the GPU the whole hour;
-load average 10-31). 12 dictations:
+**With the GPU free** (no other job on it, load average 8-11), 8 dictations
+one after the other:
+
+| | measured |
+|---|---|
+| tap to the start sound | 1-3 ms |
+| tap to `ready` | 43-142 ms (median 77), the daemon's part 0-2 ms; 2-6 frames heard before `ready`, all sent once it came, in order |
+| frames | `pcm16`, 20 ms, numbered from 1 with no gap in all 8 |
+| first words in the box | 802-1429 ms after the first word (median 807; the 1429 is the first dictation after a quiet half hour), then a preview about every half second: 13-14 while the 7 s were spoken |
+| last word to the final's arrival | 593-754 ms (median 655). The engine's own count, from where its VAD put the end of speech (64 ms after the last loud frame), was 497-671 ms; the frames' and the words' way between the page and the engine is the other 19-32 ms |
+| last word to the final in the box | **594-779 ms (median 687)**: the reveal added 1-51 ms, the previews having shown nearly all of it |
+| stop tap to the stop sound | 0 ms (the same press) |
+| stop tap to `done` | 2-69 ms |
+| the words | right but for "open a branch" (below) |
+
+The phone's script against the same daemon in the same minutes: first words
+777-816 ms after the first word, 14 previews, the final 685-878 ms after the
+last word. The panel's dictation is the phone's, a word at a time and under a
+second from the last word to the final text in the box.
+
+**With an image model on the GPU** (a FLUX batch held the GPU for an hour
+before; load average 10-31). 12 dictations:
 
 | | measured |
 |---|---|
