@@ -79,7 +79,14 @@ export default function AccountLogin() {
     if (!prompt?.url) return;
     // Google refuses to sign in inside an app's own browser, so Gemini's page
     // opens in Safari; its last page shows the code to paste back here.
-    if (provider === 'gemini') { void Linking.openURL(prompt.url).catch(() => {}); return; }
+    if (provider === 'gemini') {
+      // Google's own sign-in page only, whatever else the computer printed.
+      let u: URL;
+      try { u = new URL(prompt.url); } catch { return; }
+      if (u.protocol !== 'https:' || u.hostname !== 'accounts.google.com' || u.port || u.username || prompt.url.includes('\\')) return;
+      void Linking.openURL(prompt.url).catch(() => {});
+      return;
+    }
     router.push({ pathname: '/login-web',
                   params: { id: id! } });
   }, [prompt?.url, id, provider]); // eslint-disable-line react-hooks/exhaustive-deps

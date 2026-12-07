@@ -158,7 +158,8 @@ export default function Accounts() {
   }
 
   function confirmShare(a: CliAccount) {
-    alert(T('acShareTitle', { name: a.label }), T('acShareBody'), [
+    // A Google sign-in carries the account's Cloud access, and a copy cannot be taken back from here.
+    alert(T('acShareTitle', { name: a.label }), T(a.provider === 'gemini' ? 'acShareGeminiBody' : 'acShareBody'), [
       { text: T('cancel'), style: 'cancel' },
       { text: T('acShare'), onPress: () => void shareAccount(a.id).then(reportShare, shareErr) },
     ]);

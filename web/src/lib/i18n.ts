@@ -150,6 +150,7 @@ const en = {
   accountSharedWith: 'Shared with {names}', accountSharedEveryone: 'Shared with everyone',
   accountShareTitle: 'Share {name}?',
   accountShareBody: '{names} get this sign-in in their own Divan, and their chats spend its plan. Stop sharing takes it back.',
+  accountShareGeminiBody: '{names} get this Google sign-in and its plan. It also gives them this Google account\'s Cloud access, which Stop sharing cannot take back: only removing Gemini CLI\'s access in the Google account does. Use a Google account with no Cloud projects or billing.',
   accountShareFailed: 'It did not work for {list}',
   nameTaken: 'That name is taken',
   ranTools: 'Ran {n} commands', nFailed: '{n} failed',

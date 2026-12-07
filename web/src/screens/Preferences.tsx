@@ -1064,10 +1064,12 @@ function AccountsSection({ hostKey, slot, tools, onTools, now = Date.now() / 100
         />
       )}
 
+      {/* A Google sign-in carries the account's Cloud access, and a copy cannot be taken back from here. */}
       {toShare && (
         <Confirm
           title={t('accountShareTitle', { name: accountName(toShare) })}
-          body={t('accountShareBody', { names: (slot.accountSharing?.people ?? []).join(', ') })}
+          body={t(toShare.provider === 'gemini' ? 'accountShareGeminiBody' : 'accountShareBody',
+                  { names: (slot.accountSharing?.people ?? []).join(', ') })}
           action={t('accountShare')}
           onConfirm={() => share(toShare, 'account.share')}
           onClose={() => setToShare(null)}

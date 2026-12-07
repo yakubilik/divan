@@ -877,6 +877,7 @@ const en = {
   acShare: 'Share with everyone', acUnshare: 'Stop sharing',
   acShareTitle: 'Share {name} with everyone?',
   acShareBody: 'Everyone on this Mac gets this sign-in in their own Divan, and their chats use its plan.',
+  acShareGeminiBody: 'Everyone on this Mac gets this Google sign-in and its plan. It also gives them this Google account\'s Cloud access, and only removing Gemini CLI\'s access in the Google account takes it back. Use a Google account with no Cloud projects or billing.',
   acShareSome: 'Not everyone was reached',
   acSharedWith: 'Shared with {names}', acSharedEveryone: 'Shared with everyone',
   acShowSignedOut: 'Signed out ({n})', acHideSignedOut: 'Hide signed out',
