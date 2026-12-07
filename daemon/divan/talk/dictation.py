@@ -354,7 +354,7 @@ class DictationCall:
         tail += self.TRADE
         room = self.HINT_CHARS - len(", ".join(tail))
         kept: list[str] = []
-        for name in (n for n in projects if n):
+        for name in (n for n in projects if n and n not in tail):
             if len(name) + 2 > room:
                 break
             kept.append(name)
