@@ -1176,12 +1176,16 @@ class Server:
         A chat of an agent the Codex sign-in cannot find stays, or it would
         quietly stop being that agent; Gemini has none of those agents. Only
         a subscription is moved to, never a key that bills per call (Yakup,
-        5 Dec 2026)."""
+        5 Dec 2026). And only off a sign-in recorded as spent: a refusal that
+        nothing on record backs ("usage limit" text and no window behind it)
+        stops where it is, as it did before."""
         if not (isinstance(plan, poolmod.Stop) or (
                 isinstance(plan, poolmod.Wait) and not plan.stay
                 and plan.until - time.time() > self.pool.settings.wait_under_s)):
             return plan
-        if (chat.get("provider") or "claude") != "claude":
+        provider = chat.get("provider") or "claude"
+        current = chat.get("account_id") or acct.DEFAULT_ID + "-" + provider
+        if provider != "claude" or not self.pool.state(current, provider).blocked:
             return plan
         agent_id = chat.get("agent_id")
         spoken = self.db.tail_events(chat["id"], self.SPOKEN, 1)
@@ -4457,6 +4461,9 @@ class Server:
         chat = self.db.update_chat(cid, **fields)
         if handoff:
             self.sessions.get(cid).hand_off(handoff)
+        elif switching_provider and self.sessions.peek(cid):
+            # A note still waiting from the tool before is about another move.
+            self.sessions.peek(cid).hand_off(None)
         s = self.sessions.peek(cid)
         if s and PROVIDER_FIELDS & fields.keys():
             await s.reconfigure()

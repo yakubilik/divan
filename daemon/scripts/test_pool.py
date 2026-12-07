@@ -1288,6 +1288,9 @@ async def scenario_gemini_when_spent(db) -> None:
             db.append_event(chat["id"], "turn.done", {})
             sessions: dict = {}
             host = stub_host(db, accounts, sessions, order={"claude": ["acct-2", "acct-3"]})
+            plan = await host._pool_other_tool(db.get_chat(chat["id"]), poolmod.Stop())
+            check(isinstance(plan, poolmod.Stop),
+                  "a refusal no spent window backs does not move the chat to another tool", str(plan))
             host.limits.update({"acct-2": spent, "acct-3": spent})
             s, built, events, _ = make_session(db, db.get_chat(chat["id"]), host._pool_pick, host._pool_next_for)
             sessions[chat["id"]] = s
