@@ -736,7 +736,7 @@ a.dv-wg-row:hover{background:var(--dv-s2)}
 .dv-cb-card{position:relative;border-radius:var(--radius-md);background:var(--lane-card);box-shadow:0 0 0 1px var(--glass-edge);padding:9px 12px 8px}
 .dv-cb-card h3{font-size:13.5px;line-height:19px;font-weight:500;overflow-wrap:anywhere}
 .dv-cb-card .labels{margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;line-height:16px;color:var(--lane-card-ink-3)}
-.dv-cb-card .label{display:inline;padding:0;border-radius:0;box-shadow:none;color:inherit;overflow:visible}
+.dv-cb-card .label,.dv-cb-card .label.more{display:inline;padding:0;border-radius:0;box-shadow:none;color:inherit;overflow:visible}
 .dv-cb-card .label+.label::before{content:", "}
 .dv-cb-card .label.more::before{content:" "}
 .dv-cb-card .foot{margin-top:7px;height:20px;display:flex;align-items:center;gap:6px}
