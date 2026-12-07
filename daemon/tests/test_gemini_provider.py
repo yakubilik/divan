@@ -7,7 +7,10 @@ Guarded here:
   * a resumed session's replayed history is not shown as a new answer;
   * the CLI is only ever told "allow once": what a person allows for the
     session stays with Divan, and the computer's Claude Code hooks (the
-    main-checkout guard) refuse a command before anybody is asked;
+    main-checkout guard) refuse a command before anybody is asked, told the
+    folder it runs in, and a hook that fails refuses too;
+  * plan is set on the session (the CLI ignores it as a flag in an untrusted
+    folder) and commands are refused in it;
   * a spent plan is reported as the sign-in's limit, in the words the session
     hands a turn to the pool by.
 """
@@ -71,7 +74,7 @@ def test_a_turn_streams_and_asks_before_a_command(fake_gemini):
         res = await asyncio.wait_for(p.run("hello ASK"), 20)
         assert not res.is_error, res.error
         assert res.session_id == "gs1" and res.usage["total_tokens"] == 10
-        assert asked == [("Bash", {"command": "touch /tmp/fake-gemini", "cwd": p.cfg.cwd})]
+        assert asked == [("Bash", {"command": "touch /tmp/fake-gemini", "cwd": str(Path(p.cfg.cwd).resolve())})]
         assert "decision proceed_once" in said(events)
         assert ("tool.use", {"id": "run-1", "tool": "Bash", "input": {"command": "touch /tmp/fake-gemini"}}) in events
         await asyncio.wait_for(p.run("again"), 20)
@@ -108,6 +111,34 @@ def test_the_cli_is_only_told_allow_once_and_claude_hooks_guard_it(fake_gemini):
         p = provider(events, asked, perm="bypass")
         await asyncio.wait_for(p.run("ASK"), 20)
         assert "decision cancel" in said(events) and not asked
+        await p.close()
+    asyncio.run(go())
+
+
+def test_a_hook_is_told_where_a_command_runs_and_one_that_fails_refuses(fake_gemini):
+    async def go():
+        seen = Path(tempfile.mkdtemp(prefix="dv-hook-")) / "seen.json"
+        hook = seen.with_name("guard.sh")
+        hook.write_text(f"#!/bin/sh\ncat > {seen}\nexit 1\n")
+        hook.chmod(0o755)
+        (Path(os.environ["DIVAN_CLAUDE_HOME"]) / "settings.json").write_text(json.dumps(
+            {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": str(hook)}]}]}}))
+        events, asked = [], []
+        p = provider(events, asked, perm="bypass")
+        await asyncio.wait_for(p.run("ASKIN"), 20)
+        assert json.loads(seen.read_text())["cwd"] == str((Path(p.cfg.cwd) / "sub").resolve())
+        assert "decision cancel" in said(events) and not asked
+        await p.close()
+    asyncio.run(go())
+
+
+def test_plan_is_set_on_the_session_and_refuses_commands(fake_gemini):
+    async def go():
+        events, asked = [], []
+        p = provider(events, asked, perm="plan")
+        await asyncio.wait_for(p.run("ASK"), 20)
+        modes = [m["params"]["modeId"] for m in sent(fake_gemini) if m.get("method") == "session/set_mode"]
+        assert modes == ["plan"] and "decision cancel" in said(events) and not asked
         await p.close()
     asyncio.run(go())
 

@@ -4,8 +4,9 @@
 Answers initialize, session/new and session/load (which first replays an old
 answer as an update, as the real one streams the history back), and plays a
 prompt as updates: an answer in a few chunks, a shell command it asks about
-when the prompt says ASK (and says which option it got), or, when the prompt
-says QUOTA, the error the CLI gives for a spent plan. Every line it reads goes
+when the prompt says ASK (and says which option it got; ASKIN runs it in a
+`dir_path` of `sub`), or, when the prompt says QUOTA, the error the CLI gives
+for a spent plan. session/set_mode is answered and only logged. Every line it reads goes
 to $FAKE_LOG; its arguments are the first line.
 """
 import json
@@ -46,8 +47,9 @@ def prompt(rid, sid: str, text: str) -> None:
     for w in ("g1 ", "g2 ", "g3"):
         chunk(sid, w)
     if "ASK" in text:
-        call = {"toolCallId": "run-1", "status": "pending", "title": "touch /tmp/fake-gemini",
-                "kind": "execute", "content": [], "locations": []}
+        where = "[in sub] (make a file)" if "ASKIN" in text else f"[current working directory {os.getcwd()}]"
+        call = {"toolCallId": "run-1", "status": "pending", "title": "touch /tmp/fake-gemini", "kind": "execute",
+                "content": [{"type": "content", "content": {"type": "text", "text": where}}], "locations": []}
         update(sid, {"sessionUpdate": "tool_call", **call})
         ask = "srv-ask-1"
         say({"id": ask, "method": "session/request_permission", "params": {
@@ -81,6 +83,8 @@ for raw in sys.stdin:
             say({"id": rid, "result": {"sessionId": "gs1"}})
         elif meth == "session/load":
             chunk(p["sessionId"], "OLD ANSWER")
+            say({"id": rid, "result": {}})
+        elif meth == "session/set_mode":
             say({"id": rid, "result": {}})
         elif meth == "session/prompt":
             text = " ".join(b.get("text", "") for b in p.get("prompt") or [])

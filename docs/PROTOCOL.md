@@ -1174,23 +1174,27 @@ names, so the clients label them the same way; it has no effort levels.
 |---|---|---|
 | ask | default | the phone, for every command, file write and fetch |
 | accept-edits | default | the daemon allows file writes; the phone the rest |
-| plan | plan | the CLI keeps it read-only; the phone the rest |
+| plan | default, then `session/set_mode` plan | the CLI keeps it read-only, and the daemon refuses every command and write |
 | bypass | default | the daemon, except the destructive list (as on Codex) |
 
 In `default` the CLI asks before every command, file write and fetch, so each
 one comes to the daemon, which answers only ever "allow once": "allow for this
 session" is kept by the daemon, never handed to the CLI (whose own would allow
 every later command with the same first word). Before that, the computer's own
-Claude Code `PreToolUse` hooks (from its `settings.json`) are run on each
-command and file write as Claude Code would run them; one that refuses refuses
-the call. No folder is trusted (`GEMINI_CLI_TRUST_WORKSPACE=false`, the CLI's
+Claude Code `PreToolUse` hooks (from its `settings.json` and
+`settings.local.json`) are run on each command and file write as Claude Code
+would run them, with the folder the command runs in as `cwd` (the CLI says it
+beside the command; a command whose folder cannot be read is refused). One
+that refuses, fails or does not answer in time refuses the call. No folder is trusted (`GEMINI_CLI_TRUST_WORKSPACE=false`, the CLI's
 restricted mode), so a project's own `.gemini/settings.json`, policies, hooks
 and MCP servers never load; the project's instruction files (`CLAUDE.md`,
 `AGENTS.md`, `GEMINI.md` of the folder and the folders above it) are handed over
 by the daemon with the preamble instead. An account Divan made is set, at every
 start, to the Google sign-in, no usage statistics or telemetry, and never
 buying AI credits when the plan runs out; its `GEMINI.md` is the computer's
-own `CLAUDE.md` with its `@` imports written out.
+own `CLAUDE.md` with its `@` imports written out. The computer's own Gemini
+account keeps its own settings and `GEMINI.md`; that `CLAUDE.md` comes with a
+new session's first prompt instead.
 
 The preamble and an agent's definition ride on a new session's first prompt:
 the protocol has no system prompt.

@@ -539,8 +539,7 @@ def write_gemini_instructions(acc: Account) -> None:
     these files import live elsewhere (/opt/brain)."""
     if not acc.home:
         return
-    src = machine_home("claude") / "CLAUDE.md"
-    text = _expand_imports(src, 0, set()) if src.is_file() else ""
+    text = machine_instructions()
     dst = _cred_path(acc).parent / "GEMINI.md"
     try:
         if dst.is_symlink() or not dst.is_file() or dst.read_text(encoding="utf-8") != text:
@@ -548,6 +547,13 @@ def write_gemini_instructions(acc: Account) -> None:
             dst.write_text(text, encoding="utf-8")
     except OSError as exc:
         log.warning("could not write the instructions of %s: %s", acc.id, exc)
+
+
+def machine_instructions() -> str:
+    """The computer's own CLAUDE.md with its whole-line `@path` imports written
+    out in place; empty where there is none."""
+    src = machine_home("claude") / "CLAUDE.md"
+    return _expand_imports(src, 0, set()) if src.is_file() else ""
 
 
 def _expand_imports(path: Path, depth: int, seen: set) -> str:

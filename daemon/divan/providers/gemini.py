@@ -40,8 +40,11 @@ log = logging.getLogger("rac.gemini")
 # one comes to the daemon, which answers it itself where the mode says so
 # (`_decide`), after the destructive list and the computer's Claude hooks. The
 # CLI's own "auto_edit" and "yolo" would answer those itself.
+# Plan too: the CLI starts every untrusted folder in "default" whatever it is
+# told, so plan is set on the session once it is open (`_ensure`), and
+# `_decide` refuses commands and writes in it besides.
 PERM_MODES: dict[str, str] = {"ask": "default", "accept-edits": "default",
-                              "plan": "plan", "bypass": "default"}
+                              "plan": "default", "bypass": "default"}
 # The instruction files a project keeps for agents, read from the chat's
 # folder and every folder above it (`_project_instructions`), and how much of
 # them a session is given.
@@ -156,6 +159,8 @@ def _tool_of(u: dict) -> tuple[str, dict]:
                  if isinstance(loc, dict) and loc.get("path")), None)
     if kind == "execute":
         return "Bash", {"command": title}
+    if kind == "edit" and title.startswith("Writing to "):
+        return "Write", {"file_path": path or title[len("Writing to "):]}
     if kind in ("edit", "delete", "move"):
         diff = next((c for c in u.get("content") or [] if isinstance(c, dict) and c.get("type") == "diff"), None)
         args = {"file_path": path or title}
@@ -169,6 +174,24 @@ def _tool_of(u: dict) -> tuple[str, dict]:
     if kind == "fetch":
         return "WebFetch", {"url": title}
     return (title.split(" (", 1)[0] or "Tool")[:80], {"description": title}
+
+
+# Where a shell command runs, as the CLI writes it beside the command: its
+# own `dir_path`, or the folder the CLI itself stands in.
+SHELL_DIR_RE = re.compile(r"^\[(?:in|current working directory) (.+?)\](?= \(| \[background\]|$)", re.S)
+
+
+def _shell_dir(call: dict, cwd: str) -> str | None:
+    """The folder a shell command will run in, or None when the request does
+    not say so in a form this can read. The title is only the command; a
+    `dir_path` the model chose is said in the text beside it."""
+    for c in call.get("content") or []:
+        inner = c.get("content") if isinstance(c, dict) else None
+        text = inner.get("text") if isinstance(inner, dict) else None
+        m = SHELL_DIR_RE.match(text.strip()) if isinstance(text, str) else None
+        if m:
+            return str((Path(cwd) / m.group(1)).resolve())
+    return None
 
 
 def _answer(options: list, decision: str) -> dict:
@@ -207,19 +230,34 @@ def _project_instructions(cwd: str) -> str:
             "it. Follow them as you follow GEMINI.md.\n\n" + "\n\n".join(parts) + "\n</project-instructions>")
 
 
-async def _claude_hook_refusal(tool: str, args: dict, cwd: str) -> str | None:
+def _pre_tool_hooks() -> list:
+    """The computer's Claude Code PreToolUse hook groups, from its settings and
+    its local settings."""
+    groups: list = []
+    for name in ("settings.json", "settings.local.json"):
+        path = machine_home("claude") / name
+        if not path.exists():
+            continue
+        try:
+            found = (json.loads(path.read_text(encoding="utf-8")).get("hooks") or {}).get("PreToolUse") or []
+        except (OSError, ValueError, AttributeError) as exc:
+            log.warning("gemini: the Claude Code hooks in %s cannot be read: %s", path, exc)
+            continue
+        groups += found if isinstance(found, list) else []
+    return groups
+
+
+async def _claude_hook_refusal(tool: str, args: dict, at: str, project: str) -> str | None:
     """Why the computer's own Claude Code PreToolUse hooks refuse this call, or
     None. Every write and command of a Gemini chat comes through `_decide`, so
     the guards set up for Claude Code (this Mac's main-checkout guard) hold on
-    Gemini too. A hook is handed what Claude Code hands it; exit 2, or an
-    answer that blocks or denies, refuses the call."""
-    try:
-        groups = json.loads((machine_home("claude") / "settings.json").read_text())["hooks"]["PreToolUse"]
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
+    Gemini too. A hook is handed what Claude Code hands it, with `at` (where a
+    command runs) as its cwd. Exit 2, or an answer that blocks or denies,
+    refuses the call; so does a hook that cannot say, by failing or not
+    answering in time: a guard that is not working is not a yes."""
     payload = json.dumps({"hook_event_name": "PreToolUse", "tool_name": tool,
-                          "tool_input": args, "cwd": cwd}).encode()
-    for group in groups if isinstance(groups, list) else []:
+                          "tool_input": args, "cwd": at}).encode()
+    for group in _pre_tool_hooks():
         matcher = str(group.get("matcher") or "*") if isinstance(group, dict) else ""
         try:
             hit = matcher == "*" or re.fullmatch(matcher, tool)
@@ -228,17 +266,27 @@ async def _claude_hook_refusal(tool: str, args: dict, cwd: str) -> str | None:
         for hook in (group.get("hooks") or []) if hit else []:
             if not isinstance(hook, dict) or hook.get("type") != "command" or not hook.get("command"):
                 continue
-            proc = await asyncio.create_subprocess_shell(
-                str(hook["command"]), cwd=cwd, stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            try:
+                proc = await asyncio.create_subprocess_shell(
+                    str(hook["command"]), cwd=project, env={**os.environ, "CLAUDE_PROJECT_DIR": project},
+                    stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE)
+            except OSError as exc:
+                log.warning("gemini: a Claude Code hook could not start: %s", exc)
+                return "a hook could not be run"
             try:
                 out, err = await asyncio.wait_for(proc.communicate(payload), float(hook.get("timeout") or 60))
             except asyncio.TimeoutError:
                 proc.kill()
                 await proc.wait()
-                continue
+                log.warning("gemini: a Claude Code hook did not answer in time: %s", hook["command"])
+                return "a hook did not answer in time"
+            said = err.decode("utf-8", "replace").strip()
             if proc.returncode == 2:
-                return err.decode("utf-8", "replace").strip() or "refused by a hook"
+                return said or "refused by a hook"
+            if proc.returncode != 0:
+                log.warning("gemini: a Claude Code hook failed (exit %s): %s", proc.returncode, said[-500:])
+                return said or f"a hook failed (exit {proc.returncode})"
             try:
                 answer = json.loads(out or b"{}")
             except ValueError:
@@ -360,15 +408,18 @@ class GeminiProvider(Provider):
             try:
                 await self._call("session/load", {"sessionId": self._session_id, **base}, timeout=180)
                 log.info("gemini resumed session %s", self._session_id)
-                return
             except Exception as exc:
                 # A new session here would silently forget the visible chat.
                 raise RuntimeError("Gemini could not resume this chat; its history was preserved. "
                                    "Retry, or explicitly start a new chat. " + redact(str(exc))) from exc
-        r = await self._call("session/new", base, timeout=180)
-        self._session_id = r["sessionId"]
-        self._fresh = True
-        log.info("gemini started session %s cwd=%s model=%s", self._session_id, self.cfg.cwd, self.cfg.model)
+        else:
+            r = await self._call("session/new", base, timeout=180)
+            self._session_id = r["sessionId"]
+            self._fresh = True
+            log.info("gemini started session %s cwd=%s model=%s", self._session_id, self.cfg.cwd, self.cfg.model)
+        if self.cfg.perm_mode == "plan":
+            # Allowed at runtime in an untrusted folder, where the flag is not.
+            await self._call("session/set_mode", {"sessionId": self._session_id, "modeId": "plan"})
 
     async def _read_stderr(self) -> None:
         assert self._proc and self._proc.stderr
@@ -467,14 +518,21 @@ class GeminiProvider(Provider):
                 return "allow"
             return self._remember(name, await self.approval(name, {"description": call.get("title")}, None))
         tool, args = _tool_of(call)
-        if tool in ("Bash", "Edit"):
-            refused = await _claude_hook_refusal(tool, args, self.cfg.cwd)
+        if tool in ("Bash", "Edit", "Write"):
+            if self.cfg.perm_mode == "plan":
+                return "deny"       # read-only, whatever the CLI's own mode is
+            at = _shell_dir(call, self.cfg.cwd) if tool == "Bash" else self.cfg.cwd
+            if at is None:
+                # Where it would run is the guard's whole question.
+                log.warning("gemini: a command with no folder it can be judged in, refused: %s", args)
+                return "deny"
+            refused = await _claude_hook_refusal(tool, args, at, self.cfg.cwd)
             if refused:
                 log.warning("gemini %s refused by a Claude Code hook: %s", tool, refused[:300])
                 return "deny"
         if tool == "Bash":
             cmd = args["command"]
-            hazard = destructive_reason(cmd, self.cfg.cwd, None, self.scratch_dir())
+            hazard = destructive_reason(cmd, self.cfg.cwd, at, self.scratch_dir())
             reason = asked(hazard, self.cfg.ask_for)
             if bypass and not self.cfg.bypass_asks:
                 reason = None
@@ -484,11 +542,11 @@ class GeminiProvider(Provider):
                 return "deny"       # a printed key is at the provider already
             if reason is None and (bypass or self._session_allow_cmds):
                 return "allow"
-            decision = await self.approve("Bash", {"command": cmd, "cwd": self.cfg.cwd}, reason, hazard)
+            decision = await self.approve("Bash", {"command": cmd, "cwd": at}, reason, hazard)
             if decision == "allow_session" and reason is None:
                 self._session_allow_cmds = True
             return decision
-        if bypass or tool in self._session_allowed or (tool == "Edit" and self.cfg.perm_mode == "accept-edits"):
+        if bypass or tool in self._session_allowed or (tool in ("Edit", "Write") and self.cfg.perm_mode == "accept-edits"):
             return "allow"
         return self._remember(tool, await self.approval(tool, args, None))
 
@@ -540,8 +598,13 @@ class GeminiProvider(Provider):
                               self._error_detail(f"gemini could not start: {exc}"), auth_failed=_auth_failed(exc))
         if self.stop_event is not None and self.stop_event.is_set():
             return TurnResult(self._session_id, None, None, None, None, stop_reason="interrupted")
-        instructions = "\n\n".join(p for p in (self.cfg.preamble, self.cfg.agent_prompt,
-                                              self._fresh and _project_instructions(self.cfg.cwd)) if p)
+        # The computer's own account keeps the person's own GEMINI.md, so the
+        # machine's instructions come with the first prompt instead.
+        machine = self._fresh and not self.cfg.account_home and acct.machine_instructions()
+        instructions = "\n\n".join(p for p in (
+            self.cfg.preamble, self.cfg.agent_prompt,
+            machine and f"<machine-instructions>\n{machine}</machine-instructions>",
+            self._fresh and _project_instructions(self.cfg.cwd)) if p)
         text = f"{instructions}\n\n---\n\n{prompt}" if self._fresh and instructions else prompt
         blocks: list[dict] = [{"type": "text", "text": text}]
         for a in attachments or []:
