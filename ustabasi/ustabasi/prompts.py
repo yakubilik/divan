@@ -35,8 +35,8 @@ def handoff_note(path: str, tool: str) -> str:
 
 
 def report_instruction(schema: dict) -> str:
-    """How a run on Gemini CLI reports. It has no --json-schema, so the schema is in the prompt
-    and the supervisor takes the report out of the run's last words (supervisor._report_in)."""
+    """How a run on Gemini (agy) reports: the schema in the prompt besides --json-schema, and
+    the supervisor takes the report out of the run's last words (supervisor._report_in)."""
     return ("[SUPERVISOR] How to report: when you are finished, end your final message with your "
             "report, one JSON object that matches the JSON schema below, in a ```json fenced "
             "block, with nothing after it. A program reads it: a report that is missing or does "

@@ -31,7 +31,7 @@ _summaries = asyncio.Semaphore(2)
 PROVIDERS: dict[str, type[Provider]] = {"claude": ClaudeProvider, "codex": CodexProvider,
                                         "gemini": GeminiProvider}
 # How a session is told which tool a chat came from.
-TOOL_NAMES = {"claude": "Claude Code", "codex": "Codex", "gemini": "Gemini CLI"}
+TOOL_NAMES = {"claude": "Claude Code", "codex": "Codex", "gemini": "Gemini (Antigravity)"}
 NEW_CHAT_TITLE = "New chat"
 # Every title says which project it is about, first. A list of forty chats is
 # read by scanning it, and "Fix the login redirect" is the same sentence in

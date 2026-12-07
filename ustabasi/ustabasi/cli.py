@@ -885,7 +885,7 @@ def cmd_attach(a) -> None:
     else:
         print("\nopen the conversation with:")
     if acct.get("provider") == "gemini":
-        print(f"  cd {where} && GEMINI_CLI_HOME={acct['dir']} {cfg['gemini_bin']} --resume {sid}")
+        print(f"  cd {where} && HOME={acct['dir']} {cfg['gemini_bin']} --conversation {sid}")
         return
     cfg_dir = supervisor.config_dir_env(acct["dir"])
     prefix = f"CLAUDE_CONFIG_DIR={cfg_dir} " if cfg_dir else ""

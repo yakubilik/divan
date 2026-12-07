@@ -159,6 +159,8 @@ interface State {
   accountSharing: AccountSharing | null;
   tools: ToolStatus[];
   npmAvailable: boolean;
+  /** Homebrew on the computer: what installs Gemini (agy). Unknown from an older daemon. */
+  brewAvailable: boolean;
   loginPrompt: LoginPrompt | null;
   loginDone: LoginDone | null;
   // a sign-in is running somewhere: the CLI drives one browser session at a
@@ -1244,7 +1246,7 @@ export const useStore = create<State>((set, get) => {
 
   return {
     ready: false, hosts: [], activeHostId: null, host: null, conn: 'idle', linkGen: 0, switching: false, hostInfo: null, catalog: null, device: null,
-    projects: [], accounts: [], accountSharing: null, tools: [], npmAvailable: true, loginPrompt: null, loginDone: null,
+    projects: [], accounts: [], accountSharing: null, tools: [], npmAvailable: true, brewAvailable: true, loginPrompt: null, loginDone: null,
     loginBusy: false, loginSubmitting: false, installLog: '',
     defaults: DEFAULTS, defaultsByHost: {}, prefs: PREFS, locked: false, authAvailable: false, pushToken: null,
     compose: NO_DRAFT, drafts: {},
@@ -2194,7 +2196,7 @@ export const useStore = create<State>((set, get) => {
 
     loadTools: async () => {
       const r = await client.call('tool.status', {});
-      set({ tools: r.tools, npmAvailable: r.npm });
+      set({ tools: r.tools, npmAvailable: r.npm, brewAvailable: r.brew ?? true });
     },
 
     installTool: async (provider) => {

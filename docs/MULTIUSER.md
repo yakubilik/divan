@@ -20,9 +20,10 @@ way a brand pack is ([BRANDING.md](BRANDING.md)).
 | Their secrets | `~/Library/Keychains/divan.keychain-db`, opened by `divan-serve`, named to the daemon as `DIVAN_KEYCHAIN` | theirs |
 | The shared code | `paths.code` (`/opt/divan`): the admin's checkout, mirrored on the admin's commit | the admin's; people read |
 | The shared Hermes | `paths.hermes`: the admin's Hermes, on the admin's commit; each person's home is their `~/.hermes` | the admin's; people read |
-| The shared brain | `paths.brain`: rules, skills and project memory every agent reads | the admin's; people read |
+| The shared brain | `paths.brain`: rules, skills and project memory every agent reads; `memory/index.md` imports every product's memory, so the brain's `CLAUDE.md` can import them all at once | the admin's; people read |
 | The memory inbox | `paths.memory_inbox/<product>/`: notes for the project memory, left by the review after a turn ([below](#shared-project-memory)) | the admin's; people add to it, never delete from it, by an ACL |
 | The company repos | `paths.repos`: bare read-only mirrors of `repos.conf` | the admin's; people read |
+| Their clones | `~/projects/<name>`: one clone of each mirror (`divan-person repos`), fetched on every update and moved forward when clean on its default branch | theirs |
 | Production requests | `paths.requests/NAME`: one folder per person | theirs, and the admin's by an ACL |
 | The board door | `paths.board_door/NAME.sock`: one Unix socket per person, made by the admin's daemon ([below](#the-company-board)) | the admin's; `NAME`, and no other person, may use it, by an ACL |
 | The team door | `door.py` on `door.port`: an Access-signed mail picks the daemon | the admin's |
@@ -64,10 +65,10 @@ Run as the admin, from the admin's checkout (LaunchAgents `com.divan.people.*`):
 
 | Job | Script | When |
 |---|---|---|
-| `update` | `update-people.sh` | every `schedule.update_seconds`: mirrors, shared code, shared Hermes, restarts, and a note when the root helpers fall behind |
+| `update` | `update-people.sh` | every `schedule.update_seconds`: mirrors, everyone's clones of them, shared code, shared Hermes, restarts, and a note when the root helpers fall behind |
 | `health` | `health.sh` | nightly at `schedule.health`: `divan-person check` for everybody |
 | `disk` | `disk-limits.sh` | every `schedule.disk_seconds`: limits from `limits.conf` |
-| `memory` | `memory-keeper.sh` | nightly at `schedule.memory`: the inbox notes into the brain's memory ([below](#shared-project-memory)) |
+| `memory` | `memory-keeper.sh` | nightly at `schedule.memory`: the inbox notes into the brain's memory ([below](#shared-project-memory)), and `memory/index.md` rewritten |
 | `door` | `door.py` | always (only when the pack has `doors.json`) |
 | `requests`, `requests-watch` | `divan-people requests notify` / `watch` | when a person's request folder changes |
 
@@ -216,6 +217,7 @@ sudo divan-person list                       # name port state listening-address
 sudo divan-person check NAME                 # the isolation probes, as NAME
 sudo divan-person door NAME TEAM AUD MAIL    # let them in from outside (and add them to doors.json)
 sudo divan-person account NAME               # sign their own account in (token on stdin)
+sudo divan-person repos NAME                 # clone the company repos into their projects folder (add does it)
 sudo divan-person inbox NAME                 # their reviews leave notes for the shared project memory
 python3 ops/people/divan-people requests list --new
 python3 ops/people/divan-people requests approve NAME/ID

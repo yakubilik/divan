@@ -712,16 +712,11 @@ def sessions_file() -> Path:
 
 def session_file(chat: dict, sid: str, home: str | None) -> Path | None:
     """The tool's own record of one of a chat's sessions, as Hermes's
-    importer reads it: Claude Code's transcript, or Codex's rollout; and
-    Gemini CLI's, which only a chat moving between tools reads
-    (`session.handoff_note`)."""
+    importer reads it: Claude Code's transcript, or Codex's rollout."""
     if not sid:
         return None
     if chat.get("provider") == "gemini":
-        from .config import machine_home
-        root = (Path(home) / ".gemini" if home else machine_home("gemini")) / "tmp"
-        found = sorted(root.glob(f"*/chats/session-*-{sid[:8]}.jsonl")) if root.is_dir() else []
-        return found[-1] if found else None
+        return None     # agy keeps no transcript a reader can open (server._log_transcript)
     if chat.get("provider") == "codex":
         from .config import machine_home
         root = Path(home or machine_home("codex")) / "sessions"
