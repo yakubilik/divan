@@ -461,10 +461,17 @@ computers and relays to them (`daemon/divan/fleet.py`).
   `account.export` and `account.import` are refused there as well, answered
   `forbidden` by the gateway itself and never forwarded: a sign-in is moved
   from the phone over the tailnet, not by whoever holds the gateway.
-  `/peer/<id>/talk` relays a dictation (below, "Dictation") and nothing else:
-  its first frame must be a `hello` with `mode: "dictate"`, or the socket is
-  closed before anything the browser sent reaches the peer. A call is never relayed: it acts
-  on the computer, and the gateway's credential is shared.
+  `/peer/<id>/talk` relays a call (below, "The call") or a dictation
+  ("Dictation"), whichever its `hello` asks for, under exactly the rule of
+  `/peer/<id>/ws`: the browser's token as on `/ws`, and a peer that browser's
+  person may reach; a browser that may not is closed (1008) before the peer is
+  dialled. Its first frame must be a `hello`, or the socket is closed before
+  anything the browser sent reaches the peer. A call acts on the computer no
+  more than `/peer/<id>/ws` already lets the same browser act (a message to a
+  chat, an answer to an approval), and asks its yes before the rest; the peer
+  holds it under the gateway's credential, by its own rules for what a voice
+  may do. Every browser behind one gateway is that one device to the peer, so
+  the third call at once through the same gateway is refused (`4429`).
 
 The peer Office frame uses `/peer/<id>/office/`. Its JS, WASM, font and
 `/peer/<id>/office-steps.js` are public build assets served by the gateway.
@@ -958,6 +965,14 @@ computer where calls were switched on and can run; a client draws no call
 button without it. A third call from one device is refused (`4429`), and a
 call whose device is revoked is closed like any other socket of that device.
 
+Two clients hold calls: the phone (`app/modules/talk`), and the web panel
+(`web/src/lib/call.ts`; docs/TALK.md, "Calls in the web panel"). The panel
+sends and plays `pcm16` and offers only that (`codecs: ["pcm16"]`): a page has
+no Opus encoder every browser shares. Where it reaches the computer through
+another one, it calls through `/peer/<id>/talk` on that one (see "the
+gateway"). Everything below binds the panel as it binds the phone; where it
+says "phone", read "client".
+
 Text frames are JSON objects with a `t`; binary frames are audio, one codec
 packet of 20 ms each:
 
@@ -975,7 +990,7 @@ Phone to daemon:
 | `t` | fields | meaning |
 |---|---|---|
 | `hello` | `{v: 1, kind: "general" \| "chat", chat_id?, lang, codecs, resume?}` | first frame. `lang` is the language the caller is expected to speak (`tr`, `en`); English is always understood too. `resume` is a call id from an earlier `ready`: the same call is taken up again if it is still alive (25 s after a socket is lost) |
-| `first` | `{utt, ms}` | the first sound of utterance `utt` reached the speaker `ms` after the caller's last word (`eos_t` of that `utt`), on the phone's clock. Logged per call by the daemon |
+| `first` | `{utt, ms, t_ms?}` | the first sound of utterance `utt` reached the speaker `ms` after the caller's last word (`eos_t` of that `utt`), on the phone's clock. Logged per call by the daemon. `t_ms`, which the web panel adds, is that moment on the capture clock; the daemon needs only `ms` |
 | `played` | `{utt, t_ms?}` | utterance `utt` finished playing at `t_ms` on the microphone capture clock, including output latency. Voice confirmation must start after that time and belong to the same proposal. Older clients without the timestamp use a conservative 500 ms capture margin and may need to repeat an immediate answer |
 | `confirm` | `{yes, id}` | the caller tapped yes or no on what is `pending`. `id` is that proposal's; a tap that names another, or none, is ignored |
 | `stats` | `{...}` | the phone's own numbers for the call, sent before `bye` and written into the call log as they are |

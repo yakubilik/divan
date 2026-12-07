@@ -12,7 +12,8 @@ this computer, and you can talk over it.
 This is the design, what it was chosen over, and the numbers both rest on.
 Everything was measured on the computer it was built for (Apple M2 Max, 32 GB,
 macOS 26), on 2 and 4 December 2026; the wire format is in `docs/PROTOCOL.md`
-("The call"), the code in `daemon/divan/talk/` and `app/modules/talk/`.
+("The call"), the code in `daemon/divan/talk/` and `app/modules/talk/`. The
+web panel places the same calls from a browser ("Calls in the web panel").
 
 ## The shape
 
@@ -35,7 +36,9 @@ likes.
 
 **One WebSocket, through the doors the app already has.** `/talk` is
 authenticated exactly as `/ws` is, so a call works wherever the app works: on
-the tailnet, through the link door, and through a Cloudflare tunnel.
+the tailnet, through the link door, and through a Cloudflare tunnel. The web
+panel is a call client on the same socket, and its gateway relays a call to
+a computer it reaches as it relays that computer's `/ws`.
 
 **The models that hear and speak are a process of their own.** The talk
 engine owns them and nothing else; the daemon starts one on the first call and
@@ -372,6 +375,118 @@ phone condition and 17.0 % in the noisy one, against 9.8 % and 14.6 % for the
 recogniser alone on the full sets; three of forty utterances were split in two
 by a pause, and one lost a part to the noise checks.
 
+
+## Calls in the web panel
+
+The web panel is a call client too, beside the phone (`web/src/lib/call.ts`
+for the audio and the wire, `web/src/components/Call.tsx` for the button and
+the window). It speaks the protocol of docs/PROTOCOL.md ("The call") by the
+same rules as the phone; what differs is what a browser has.
+
+**Where a call is placed.** A chat's head has a Call button about that chat
+(`kind: "chat"`, its `chat_id`), dialled to the chat's own computer: not to
+the computer that hears its dictation (`listener()`), which may be another
+one. The Machines page has one general call per computer (`kind: "general"`).
+A button is drawn only where that computer is connected and its
+`host.status` says `talk: true`; none where it says `false` or nothing. The
+panel holds one call at a time, and every other call button waits while it is
+on. A computer the panel reaches through another one is called through
+`/peer/<id>/talk` there, under the rule of `/peer/<id>/ws` (docs/PROTOCOL.md,
+"the gateway"). The `hello` carries the dictation language from Settings
+(`tr`, `en`, ...; `en` for one Whisper does not know) and offers only
+`pcm16`.
+
+**The window** stands in the corner over every page rather than being a page
+of its own: what the call is doing (connecting, listening, hearing you,
+thinking, speaking, reconnecting, ended), the last six lines said on both
+sides as they come, and the median of its first-sound numbers once there are
+any. What the computer proposes and waits for a yes to (`pending`) is shown
+in full, the whole command or file, with yes and no as buttons that send
+`confirm` with that proposal's id; `verb: null` takes it away. An approval
+that cannot be answered by voice (`open`) takes the panel to that chat, with
+its approval up, and the call goes on beside it. Mute stops the frames; hang
+up sends the panel's numbers (`stats`) and `bye`. A page that is closed hangs
+up too, rather than leave the computer waiting for a socket that is not
+coming back. The start sound plays once the microphone is open, as the call
+is dialled, and the stop sound when it ends: the files dictation uses.
+
+**The microphone** is `getUserMedia` with the browser's echo canceller, noise
+suppression and gain control on. It and the speaker are one `AudioContext`,
+so they run on one clock: a small AudioWorklet hands every block of the
+microphone over with its frame number, which, less the track's input latency,
+is the capture clock `t_ms` counts from. The sound is taken down to 16 kHz
+and sent as 20 ms `pcm16` frames, numbered from 1, continuously while the
+call is open and not muted. Nothing is kept from before `ready`: the call
+starts with the computer's greeting, not with the caller's words.
+
+**The answer** comes as 24 kHz `pcm16` frames, kept by utterance and played
+through Web Audio, scheduled a little ahead of the speaker in 20 ms pieces so
+that when each sample sounds is known. An utterance starts once 40 ms of it
+are here or `utt_end` has come. `hold` takes back what was scheduled and not
+yet heard and keeps it; `resume` plays on from the same sample; `flush` drops
+everything buffered up to and including the utterance it names, and frames
+that still come for those are dropped too. `first` goes once an utterance's
+first sample is at the speaker, with `ms` from its `eos_t` and the moment
+itself on the capture clock (`t_ms`); `played` once its last one was, with
+`t_ms` the end of that sample plus the output latency, which is what a
+spoken yes is judged against. A flushed utterance, or one the computer
+ended as cut, is never reported played.
+
+**A lost socket** (closed without `bye`) is dialled again with `resume`
+while the microphone stays open, sooner at first and then every 1.5 s, for
+22 s (12 s for a call that never opened); then the call says it was lost.
+A `4401` ends it at once: the browser is no longer paired.
+
+Not done here: Opus from a browser (the daemon always speaks `pcm16`: 256
+kbit/s up and 384 down, which a tailnet or a tunnel carries); calls
+through one gateway count as that gateway's one device to the peer, so the
+third at once is refused (`4429`); and the browser's echo canceller has not
+been heard against a laptop's own speakers. The computer does not rely on it
+alone ("Echo and interruption").
+
+`web/scripts/test-call.mjs` drives the buttons and the window against a
+stand-in `/talk` in the page, with a fake microphone and a speaker that
+records what it is given: the `hello`, the frames and their clock, the
+buffer, `hold`, `resume` and `flush` to the sample, `first` and `played`,
+the pending yes and no, `open`, hanging up and coming back.
+`daemon/tests/test_panel_dictation.py` holds the relay.
+`web/scripts/e2e-call-browser.mjs` times a real call (below).
+
+### A call from the panel, measured
+
+7 December 2026, this computer, a throwaway daemon on loopback (its own
+`DIVAN_HOME`, `talk = true`) on the computer's shared engine, warm, with
+Claude answering on the signed-in subscription; the panel built from this
+tree and opened in headless Chrome 158 by `web/scripts/e2e-call-browser.mjs`.
+The load average was 10 to 17 from other jobs, with no image model on the
+GPU. The script gives the page a microphone before the panel's code runs, as
+the dictation's script does (a headless Chrome here has no audio device), and
+a speaker that keeps each piece the panel schedules (when, how long, how
+loud) instead of sounding it, so "first sound" is when the first piece of an
+answer was set to start, plus 20 ms of output latency. The caller is three
+Turkish recordings made with macOS `say`, each given once the last answer
+was played out: "how are you" (1.6 s), "what is happening on this computer
+now" (2.5 s) and "all right, thank you, bye" (2.8 s).
+
+| | measured |
+|---|---|
+| the `hello` | `kind: "general"`, `lang: "tr"`, `codecs: ["pcm16"]`, from the Machines page |
+| press to `ready` | 409 ms |
+| press to the greeting's first sound | 722 ms |
+| frames up | 1615, `pcm16`, 20 ms, numbered from 1 with no gap, `t_ms` 20 apart |
+| frames down | 915, every one scheduled to the speaker |
+| last word to first sound | **1621 ms and 1539 ms**, the two answers |
+| the panel's own `first` (from `eos_t`, as the phone counts) | 1573 and 1422 ms; the engine's first audio out (`out_ms`, from the same `eos_t`) was 1513 and 1370 ms, so the socket, the panel's 40 ms buffer and the output latency added 52-60 ms |
+| where the rest went | recognition 374 and 351 ms, Claude's first words 666 and 618 ms, the voice's first audio 197 and 117 ms, no hold waited |
+| the words | all three heard right, and answered to the point (it is well; the computer is quiet, no chat open, nothing waiting for approval) |
+| the end | the goodbye was answered with a goodbye, the panel reported it played, and the computer ended the call (`bye`); the panel did not dial again |
+
+The phone's script measured a median of 1321 ms over 18 answers on loopback
+with the GPU free (above, "What was measured"), counted from `eos_t` as the
+panel's own `first` is, with Claude's first words at a median of 573 ms. The
+panel's 1422 and 1573 ms are two answers, too few for a median, on a busier
+computer with Claude's first words at 618 and 666 ms; what the panel itself
+adds after the engine is the 52-60 ms above.
 
 ## Nothing by accident
 

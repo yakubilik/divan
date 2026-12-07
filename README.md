@@ -83,8 +83,9 @@ are the current app; there is deliberately no picture of the remote screen,
 for the reason in
 [docs/screenshots/README.md](docs/screenshots/README.md).
 
-- **A call to the computer.** Tap the handset and talk: what is running, what
-  a chat is doing, what is waiting for you. Tell a chat what to do, start new
+- **A call to the computer.** Tap the handset on the phone, or Call in the web
+  panel, and talk: what is running, what a chat is doing, what is waiting for
+  you. Tell a chat what to do, start new
   work, allow an ordinary approval, stop a chat. It answers out loud in about a
   second and you can talk over it. Everything runs on your computer (speech
   recognition, the model that answers, the voice); nothing is sent or run
