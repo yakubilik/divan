@@ -55,9 +55,11 @@ log = logging.getLogger("divan.boarddoor")
 
 READS = frozenset({"board.snapshot", "board.item.get"})
 WRITES = frozenset({"board.item.create", "board.item.update", "board.item.move", "board.comment"})
-#: All a person's socket answers. The admin's own (`board.answer`,
-#: `board.request.decide`) are not here, and neither is anything that is not
-#: the board's.
+#: Extra board requests answered only for people listed in `board_admins`.
+ADMIN_WRITES = frozenset({"board.answer", "board.request.decide"})
+#: All a non-admin person's socket answers. The admin's own (`board.answer`,
+#: `board.request.decide`) are answered only for `board_admins`, and nothing
+#: outside the board is ever answered here.
 TYPES = READS | WRITES
 MAX_BODY = 64 * 1024
 #: The request line and the headers together.
@@ -90,10 +92,11 @@ class Caller:
     """Who a request through the door is from, handed to the board's handlers
     where a paired `Device` would be. Made from the socket's own name only."""
     key: str
+    admin: bool = False
 
     @property
     def actor(self) -> dict:
-        return {"key": self.key, "name": self.key.capitalize(), "admin": False}
+        return {"key": self.key, "name": self.key.capitalize(), "admin": self.admin}
 
 
 # ── the folder and the sockets in it ────────────────────────────────────────
@@ -340,13 +343,15 @@ class Rpc:
         typ = req.get("type") if isinstance(req, dict) else None
         if not isinstance(typ, str):
             raise Err("bad_request", "a request is an object with a string type")
-        if typ not in TYPES:
+        caller = self.door.caller(self.caller.key)
+        allowed = TYPES | ADMIN_WRITES if caller.admin else TYPES
+        if typ not in allowed:
             raise Err("not_allowed", f"{typ[:60]!r} is not answered through this socket")
         data = req.get("data") or {}
         if not isinstance(data, dict):
             raise Err("bad_request", "a request's data is an object")
-        self.door.count(self.caller.key, typ)
-        return await getattr(self.door.srv, "h_" + typ.replace(".", "_"))(self.caller, data)
+        self.door.count(caller.key, typ)
+        return await getattr(self.door.srv, "h_" + typ.replace(".", "_"))(caller, data)
 
     @staticmethod
     async def _body(receive) -> bytes:
@@ -442,11 +447,16 @@ class BoardDoor:
             if name not in self.opened:
                 await self._open(folder, name)
 
+    def caller(self, key: str) -> Caller:
+        """The caller for `key`, with admin rights when `board_admins` names them."""
+        self.srv.cfg.refresh_tunnel()
+        return Caller(key, admin=key in self.srv.cfg.board_admins)
+
     def count(self, key: str, typ: str) -> None:
         """One more request by `key`, or the refusal of one too many: changes
         and reads each have a count of their own. Kept here, not behind the
         socket, so a socket made again starts no new count."""
-        write, now = typ in WRITES, time.monotonic()
+        write, now = (typ in WRITES or typ in ADMIN_WRITES), time.monotonic()
         most, what = (WRITES_PER_MIN, "changes") if write else (READS_PER_MIN, "reads")
         recent = [t for t in self._asked.get((key, write), []) if now - t < 60]
         self._asked[key, write] = recent
