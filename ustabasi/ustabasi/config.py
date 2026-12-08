@@ -146,6 +146,11 @@ DEFAULTS = {
     # account is back; the tick clears the flag (night watch A89, 6 Nov 2026: `ls` said "main
     # needs /login" for 35 h while chats ran on it, because no ticket ran to prove it). "" = off.
     "divan_db": str(DIVAN_HOME / "db.sqlite"),
+    # Pre-flight Claude usage threshold read from `divan_db` `limits` (0..1; 0 disables).
+    # Any Claude account whose active five-hour or seven-day window is rejected or at/above
+    # this utilization is skipped before starting a run so tickets pick a subscription with
+    # headroom instead of stopping mid-way.
+    "claude_limit_threshold": 0.90,
     # a finished ticket whose merge finds the main checkout busy (uncommitted changes, another
     # branch checked out) retries on every tick for this long before anybody is told: the
     # checkout is usually somebody's chat mid-commit, and #105 sat red 18 minutes for that

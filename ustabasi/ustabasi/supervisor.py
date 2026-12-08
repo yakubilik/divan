@@ -1702,16 +1702,89 @@ def is_gemini(cfg: dict, name: str | None) -> bool:
     return any(a.get("name") == name for a in cfg.get("gemini_accounts") or [])
 
 
+def _claude_account_key(account: dict) -> str | None:
+    """Divan's `limits.account_key` for a Claude account config entry."""
+    d = account.get("dir")
+    if not d:
+        return None
+    name = Path(d).name
+    return "default-claude" if name == ".claude" else name
+
+
+def _claude_divan_limits(cfg: dict, claude_accts: list[dict]) -> dict[str, float]:
+    """Pre-flight Claude limits read from Divan's `limits` table: account name -> epoch
+    until which that account is rejected or at/above `claude_limit_threshold`.
+
+    Only fresh windows that have not yet reset are considered; missing/unreadable DBs
+    return an empty dict so the queue never blocks on a read error."""
+    path = cfg.get("divan_db")
+    try:
+        threshold = float(cfg.get("claude_limit_threshold", 0.90))
+    except (TypeError, ValueError):
+        threshold = 0.90
+    if not path or threshold <= 0 or not claude_accts or not Path(path).exists():
+        return {}
+    key_to_names: dict[str, list[str]] = {}
+    for a in claude_accts:
+        key = _claude_account_key(a)
+        if key:
+            key_to_names.setdefault(key, []).append(a["name"])
+    if not key_to_names:
+        return {}
+    import sqlite3
+    now = db.now()
+    try:
+        dv = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+        try:
+            placeholders = ",".join("?" for _ in key_to_names)
+            rows = dv.execute(
+                f"SELECT account_key, window, payload, at FROM limits "
+                f"WHERE account_key IN ({placeholders}) AND window IN ('five_hour', 'seven_day')",
+                tuple(key_to_names),
+            ).fetchall()
+        finally:
+            dv.close()
+    except sqlite3.Error as e:
+        log(f"could not read Divan's Claude limits: {e!r}")
+        return {}
+    blocked: dict[str, float] = {}
+    for account_key, _window, raw_payload, at in rows:
+        try:
+            payload = json.loads(raw_payload or "{}")
+        except ValueError:
+            continue
+        if not isinstance(payload, dict):
+            continue
+        resets_raw = payload.get("resets_at")
+        resets_at = float(resets_raw) if isinstance(resets_raw, (int, float)) else None
+        if resets_at is not None and resets_at <= now:
+            continue
+        if resets_at is None and (not isinstance(at, (int, float)) or now - float(at) > 3600):
+            continue
+        status = str(payload.get("status") or "").lower()
+        util_raw = payload.get("utilization")
+        util = float(util_raw) if isinstance(util_raw, (int, float)) else None
+        if status == "rejected" or (util is not None and util >= threshold):
+            until = resets_at if resets_at is not None else now + 300
+            for name in key_to_names.get(account_key, ()):
+                blocked[name] = max(blocked.get(name, 0.0), until)
+    return blocked
+
+
 def account_limits(conn, cfg: dict) -> dict[str, float | None]:
     """name -> epoch until which that account is known to be limited (None = usable)."""
     out = {}
-    for a in accounts(cfg) + gemini_accounts(cfg):
+    claude_accts = accounts(cfg)
+    preflight = _claude_divan_limits(cfg, claude_accts)
+    for a in claude_accts + gemini_accounts(cfg):
         until = db.meta_get(conn, f"limit_until:{a['name']}")
         out[a["name"]] = float(until) if until and db.now() < float(until) else None
         if a.get("provider") == "gemini" and out[a["name"]] is None:
             until, signed_out = _gemini_usage_state(cfg, a)
             # a sign-in Google refuses would stop the run to ask for a code: asked again later
             out[a["name"]] = db.now() + GEMINI_USAGE_TTL_S if signed_out else until
+        elif a.get("provider") != "gemini" and out[a["name"]] is None and a["name"] in preflight:
+            out[a["name"]] = preflight[a["name"]]
     return out
 
 
