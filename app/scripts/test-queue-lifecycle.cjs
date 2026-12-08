@@ -79,7 +79,9 @@ const { apply } = require(path.join(web, 'lib/timeline.ts'));
 const py = require('./ws-live-kit.cjs').python();
 assert(py, 'Set PY to the daemon Python for the real queue fixture');
 const wire = spawnSync(py, [path.join(__dirname, 'queue-wire.py')], {
-  encoding: 'utf8', timeout: 20000,
+  // Importing the daemon alone takes ~15 s of wall time on a busy Mac (check.sh runs
+  // its parts side by side); 20 s timed out there with nothing wrong.
+  encoding: 'utf8', timeout: 60000,
   env: { ...process.env, PYTHONPATH: process.env.QUEUE_DAEMON || path.resolve(__dirname, '../../daemon') },
 });
 assert.equal(wire.status, 0, wire.stderr || String(wire.error));
