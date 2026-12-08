@@ -79,7 +79,7 @@ export function PriorityGlyph({ priority, size = 12 }: { priority: BoardPriority
   );
 }
 
-/** A state or a priority in its circle. */
+/** A state or a priority in its circle, as a list row has it. */
 export function Disc({ label, size, children }: { label: string; size: number; children: React.ReactNode }) {
   return (
     <span role="img" aria-label={label} title={label} className="dv-cb-disc"
@@ -91,8 +91,18 @@ export const StateDisc = ({ icon, size, why }: { icon: StateIcon; size: number; 
   <Disc label={why || iconName(icon)} size={size}><StateGlyph icon={icon} size={size > 24 ? 14 : 13} /></Disc>
 );
 
-export const PriorityDisc = ({ priority, size }: { priority: BoardPriority; size: number }) => (
-  <Disc label={`${t('boardPriority')}: ${priorityName(priority)}`} size={size}><PriorityGlyph priority={priority} size={13} /></Disc>
+/** The same marks with nothing round them, as a card's foot has them: the
+ *  glyph alone, which says what it is under the pointer. */
+function Mark({ label, children }: { label: string; children: React.ReactNode }) {
+  return <span role="img" aria-label={label} title={label} className="dv-cb-mark">{children}</span>;
+}
+
+export const StateMark = ({ icon, why }: { icon: StateIcon; why?: string }) => (
+  <Mark label={why || iconName(icon)}><StateGlyph icon={icon} /></Mark>
+);
+
+export const PriorityMark = ({ priority }: { priority: BoardPriority }) => (
+  <Mark label={`${t('boardPriority')}: ${priorityName(priority)}`}><PriorityGlyph priority={priority} size={13} /></Mark>
 );
 
 /** The amber dot, and who it is about: the admin, who answers and approves. */

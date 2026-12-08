@@ -206,9 +206,9 @@ const ready = (async () => {
   {
     stand();
     const page = R.render('dark', h(Conversation, { id: 'c1' }));
-    checks.push(['chat: an open login handover is a card in the thread, with its title, its site and keys, not a box to type in',
-      page.includes(T('hoLogin').toUpperCase()) && page.includes('shop.example') && page.includes(T('hoKeyboard'))
-      && page.includes(T('hoPaste')) && page.includes(T('hoTab')) && page.includes(T('hoExpand')) && !page.includes('Type the text')]);
+    checks.push(['chat: an open login handover is a card in the thread, with its title, its site, Paste and Full screen, no box to type in and no next-field key',
+      page.includes(T('hoLogin').toUpperCase()) && page.includes('shop.example')
+      && page.includes(T('hoPaste')) && page.includes(T('hoExpand')) && !page.includes('Next field') && !page.includes('Type the text')]);
     checks.push(['chat: a closed one is a single line saying how it ended',
       page.includes('Captcha solved') && !page.includes(T('hoCaptcha').toUpperCase())]);
     checks.push(['chat: a turn waiting on a handover does not also say it is working',
@@ -253,12 +253,11 @@ const ready = (async () => {
     await press('Backspace', 'h');
     await act(async () => { keysOf(card()).props.onSubmitEditing(); });
     await press('Backspace');
-    await act(async () => { byLabel({ root: card() }, T('hoTab'))[0].props.onPress(); });
     await flush();
     const inputs = WS.calls.filter(([t]) => t === 'handover.input');
     const typed = inputs.flatMap(([, d]) => d.actions.map((a) => a.text ?? a.key));
     checks.push([`live: each key reaches the page as it is pressed, a Backspace with nothing typed too, and with no frame for a newer picture to refuse (${typed.join(',')})`,
-      typed.join(',') === 'h,2,Backspace,Enter,Backspace,Tab' && inputs.every(([, d]) => d.id === 'hl' && d.frame === undefined)]);
+      typed.join(',') === 'h,2,Backspace,Enter,Backspace' && inputs.every(([, d]) => d.id === 'hl' && d.frame === undefined)]);
 
     // A finger on the picture: the list stops scrolling until it lifts.
     const pic = card().findAll((n) => typeof n.props?.onTouchStart === 'function')[0];
@@ -343,8 +342,9 @@ const ready = (async () => {
     const fullField = keysOf(full.root);
     checks.push([`views: Full screen over the card draws the same still page, not "${T('capWaiting')}"`,
       picsOf(full.root).includes('data:image/jpeg;base64,AAAA') && !fullWords.includes(T('capWaiting'))]);
-    checks.push(['views: …titled for a sign-in, the password field masked, with the next-field key',
-      fullWords.includes(T('hoLoginTitle')) && fullField?.props.secureTextEntry === true && fullWords.includes(T('hoTab'))]);
+    checks.push(['views: …titled for a sign-in, the password field masked, with no next-field or keyboard key',
+      fullWords.includes(T('hoLoginTitle')) && fullField?.props.secureTextEntry === true && !fullWords.includes('Next field')
+      && !fullWords.includes(T('hoKeyboard'))]);
     checks.push([`views: the card and the full screen each name their own view (${viewers().size} names)`,
       viewers().size === 2 && !viewers().has(undefined)]);
 
@@ -390,9 +390,9 @@ const ready = (async () => {
       await wait(300);
       const w = strings(scr.toJSON()).join(' ');
       const f = keysOf(scr.root);
-      checks.push([`full screen, no chat, reason ${label}: titled "${T('hoLoginTitle')}", password masked, next-field key`,
+      checks.push([`full screen, no chat, reason ${label}: titled "${T('hoLoginTitle')}", password masked`,
         w.includes(T('hoLoginTitle')) && !w.includes(T('capTitle')) && f?.props.secureTextEntry === true
-        && f.props.textContentType === 'password' && w.includes(T('hoTab'))]);
+        && f.props.textContentType === 'password']);
       await act(async () => { scr.unmount(); });
     }
   }
