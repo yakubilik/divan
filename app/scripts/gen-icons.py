@@ -72,8 +72,6 @@ USED = [
     ('monitor', 17, 300), ('group', 17, 300), ('terminal', 17, 300),
     ('screen_share', 17, 300), ('key', 17, 300), ('speed', 17, 300),
     ('shield', 17, 300), ('settings', 17, 300),
-    # The call's three round buttons.
-    ('volume_up', 30, 400), ('call_end', 32, 400), ('mic_off', 30, 400),
 ]
 
 

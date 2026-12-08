@@ -55,6 +55,7 @@ struct TalkRing: View {
   var body: some View {
     var style = VoiceStyle()
     style.theme = dark ? .dark : .light
+    style.paused = state == .idle              // an ended call's ring stops drawing
     let speaking = state == .speaking
     return GeometryReader { g in
       VoiceRing(.ring, state: state, source: .level {
