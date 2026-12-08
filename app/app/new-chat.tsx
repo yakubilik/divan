@@ -82,7 +82,7 @@ function Body() {
   // Asked on every open, not only the first: a tool signed in since the list
   // was read (on another device, or in a terminal) joins the tool cards when the
   // answer lands, and the cards already drawn stay until then.
-  useEffect(() => { void loadAccounts().catch(() => {}); }, [loadAccounts]);
+  useEffect(() => { void loadAccounts({ recent: true }).catch(() => {}); }, [loadAccounts]);
 
   const cat = catalog?.[provider];
   // Each tool brings its own models, efforts and modes: a choice the new one

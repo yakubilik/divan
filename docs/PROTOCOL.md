@@ -209,7 +209,8 @@ own model when it is not among them), then a More row opening every model in
 A tool with no `logged_in` account in `account.list` is left out of the
 picker, and of New chat's choice of tool, unless the chat or setting is on
 that tool or no tool has one. No event says a sign-in changed, so a client
-asks `account.list` again as such a picker opens.
+asks `account.list` again as such a picker opens; lists that overlap are
+answered from one round of checks.
 `models` itself keeps its order: its first row is what a new chat opens on.
 A catalog without `top`, or with an empty one, is shown from its first four
 models. Claude's `older_models` are the older versions of its aliased

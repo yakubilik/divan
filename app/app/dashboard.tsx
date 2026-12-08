@@ -512,7 +512,7 @@ function DashComposer({ view, lock = null }: {
             // The sign-ins are asked again on every open: a tool signed in since
             // they were read (on another device, or in a terminal) joins this
             // open menu when the answer lands, and the old list stays till then.
-            void loadAccounts().then(() => replaceMenu(menu(), shown)).catch(() => {});
+            void loadAccounts({ recent: true }).then(() => replaceMenu(menu(), shown)).catch(() => {});
             return shown;
           },
           onPick: (v) => pick({ model: v }), onReset: () => reset('model'),
