@@ -379,12 +379,19 @@ def _resolve(target: str, here: Path | None) -> Path | None:
         t = home + t[1:]
     if t.startswith(("$", "~")):
         return None
+    if os.name == "nt":
+        t = _drive(t)
     if not os.path.isabs(t):
         if here is None:
             return None
         t = os.path.join(here, t)
     # normpath first: `..` is taken at face value, then links are followed.
     return Path(os.path.realpath(os.path.normpath(t)))
+
+
+def _drive(t: str) -> str:
+    """Translate a Git Bash drive prefix to an absolute Windows drive path."""
+    return re.sub(r"^/([A-Za-z])(?:/|$)", lambda m: m[1].upper() + ":/", t)
 
 
 def _inside(p: Path, root: Path) -> bool:

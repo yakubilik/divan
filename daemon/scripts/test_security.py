@@ -279,6 +279,9 @@ def test_classifier(cwd: str) -> None:
         check(reason is None, f"allows   {cmd}", str(reason))
     check(destructive_reason(HEREDOC_JSON, "/tmp") is None,
           "the 15 Oct heredoc in /tmp does not ask", str(destructive_reason(HEREDOC_JSON, "/tmp")))
+    for target, expected in (("/c/Users/y/p", "C:/Users/y/p"), ("/d", "D:/"),
+                             ("/tmp/x", "/tmp/x"), ("//host/share", "//host/share")):
+        check(security._drive(target) == expected, f"Windows drive path: {target}")
 
 
 def _daemon_home() -> str:
