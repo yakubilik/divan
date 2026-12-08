@@ -102,7 +102,9 @@ private struct CallButton: View {
   @ViewBuilder private var circle: some View {
     if #available(iOS 26.0, *) {
       let button = Button(action: action) {
-        Image(systemName: symbol).font(.title2).frame(width: 64, height: 64)
+        // White glass leaves the symbol white too: the call screen's is dark.
+        Image(systemName: symbol).font(.title2).frame(width: 60, height: 60)
+          .foregroundStyle(on ? Color.black : Color.white)
       }
       .buttonBorderShape(.circle)
       if red {
