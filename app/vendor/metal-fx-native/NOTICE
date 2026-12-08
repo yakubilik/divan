@@ -20,3 +20,14 @@ Specifically:
     through `ShaderMount`, which owns its own canvas and animation loop.
 
 No changes were made to either shader's source.
+
+----------------------------------------------------------------------------
+Added by Divan, for this copy of the React Native port (metal-fx-native):
+
+The statements above describe the web library. In this port the
+`liquidMetal` fragment shader is not consumed unmodified: src/shader.ts is
+a port of it to Skia SkSL (react-native-skia runtime effects), modified
+from the original (paper-design/shaders @ 0.0.80) to run as a runtime
+effect, with the stripe anti-aliasing computed by a finite difference in
+place of derivative intrinsics. The Apache License 2.0 under which Paper
+Shaders is licensed is in LICENSE-APACHE-2.0 beside this file.

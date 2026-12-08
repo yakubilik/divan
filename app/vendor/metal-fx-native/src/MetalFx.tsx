@@ -14,9 +14,8 @@ import {
   RuntimeShader,
   Shader,
   Skia,
-  useClock,
 } from '@shopify/react-native-skia';
-import { useDerivedValue, useSharedValue, type SharedValue } from 'react-native-reanimated';
+import { useDerivedValue, useFrameCallback, useSharedValue, type SharedValue } from 'react-native-reanimated';
 import { EDGE_LENS_SKSL, LIQUID_METAL_SKSL } from './shader';
 import { materialUniforms, presetMaterial, sampleLuminance, sampleMaterial, sheetMapping, type MetalPreset, type MetalTheme } from './material';
 import { bandPath, outlinePath, roundRectOutline, rrPerim, shapeKind, shapePerim, type Deform } from './geometry';
@@ -44,7 +43,17 @@ function edgeLensEffect() {
 
 /** Material time in seconds, shared across instances, pause-aware. */
 export function useMetalTime(paused: boolean): SharedValue<number> {
-  const clock = useClock();
+  // Divan: Skia's useClock ticks every frame for as long as it is mounted,
+  // paused or not; this clock is a frame callback that stops while paused,
+  // so a paused ring costs nothing per frame.
+  const clock = useSharedValue(0);
+  const start = useSharedValue(-1);
+  const tick = useFrameCallback((info) => {
+    'worklet';
+    if (start.value < 0) start.value = info.timestamp;
+    clock.value = info.timestamp - start.value;
+  }, !paused);
+  useEffect(() => { tick.setActive(!paused); }, [paused, tick]);
   const mountOffset = useMemo(() => Date.now() - CLOCK_EPOCH, []);
   const pause = useSharedValue({ at: -1, total: 0 });
   useEffect(() => {

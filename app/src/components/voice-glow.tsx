@@ -11,7 +11,8 @@
  *  The lobe sizes, the palettes and the per-theme opacities are the
  *  library's (`styles.ts`), authored for a ~350-point chat box and scaled
  *  to this one's width. */
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
+import { useReducedMotion } from '../reduced-motion';
 import { StyleSheet } from 'react-native';
 import { useDerivedValue, useFrameCallback, useSharedValue, withTiming, type SharedValue } from 'react-native-reanimated';
 import { Blur, Canvas, Group, Oval, rrect, rect } from '@shopify/react-native-skia';
@@ -40,7 +41,7 @@ const IDLE = 0.18;
 /** Room around the box for the bloom, points. */
 const PAD = 72;
 
-export function VoiceGlow({ level, active, width, height, radius, dark }: {
+type GlowProps = {
   level: SharedValue<number>;
   active: boolean;
   /** The box's size and corner radius. */
@@ -48,18 +49,39 @@ export function VoiceGlow({ level, active, width, height, radius, dark }: {
   height: number;
   radius: number;
   dark: boolean;
-}) {
+};
+
+/** Mounted only while the box dictates, and for its fade out after: at rest
+ *  there is no canvas and nothing runs per frame. */
+export function VoiceGlow(props: GlowProps) {
+  const [on, setOn] = useState(props.active);
+  useEffect(() => {
+    if (props.active) { setOn(true); return; }
+    const t = setTimeout(() => setOn(false), FADE_OUT + 30);
+    return () => clearTimeout(t);
+  }, [props.active]);
+  return on ? <Glow {...props} /> : null;
+}
+
+const FADE_OUT = 420;
+
+function Glow({ level, active, width, height, radius, dark }: GlowProps) {
+  // Under Reduce Motion the glow stands still at a middling height.
+  const still = useReducedMotion();
   const shown = useSharedValue(0);
-  useEffect(() => { shown.value = withTiming(active ? 1 : 0, { duration: active ? 260 : 420 }); }, [active, shown]);
+  useEffect(() => {
+    shown.value = withTiming(active ? 1 : 0, { duration: still ? 0 : active ? 260 : FADE_OUT });
+  }, [active, shown, still]);
   // The level on an envelope, fast up and slower down, and a clock.
-  const env = useSharedValue(0);
+  const env = useSharedValue(still ? 0.35 : 0);
   const t = useSharedValue(0);
-  useFrameCallback((f) => {
+  const frames = useFrameCallback((f) => {
     const dt = (f.timeSincePreviousFrame ?? 16) / 1000;
     t.value += dt;
     const target = level.value;
     env.value += (target - env.value) * Math.min(1, dt / (target > env.value ? 0.06 : 0.32));
-  });
+  }, !still);
+  useEffect(() => { frames.setActive(!still); }, [still, frames]);
 
   const s = width / 350;
   const theme = dark ? THEME.dark : THEME.light;

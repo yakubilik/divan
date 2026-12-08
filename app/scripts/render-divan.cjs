@@ -189,7 +189,7 @@ const ReactNative = {
   useWindowDimensions: () => ({ width: 390, height: 844 }),
   AppState: { addEventListener: () => ({ remove() {} }) },
   // The app's own dialog closes the keyboard before it comes up.
-  Keyboard: { dismiss: () => {}, addListener: () => ({ remove() {} }) },
+  Keyboard: { dismiss: () => {}, addListener: () => ({ remove() {} }), isVisible: () => false },
   Platform: { OS: 'ios', select: (o) => o.ios ?? o.default },
 };
 

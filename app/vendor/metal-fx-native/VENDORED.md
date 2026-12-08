@@ -11,15 +11,27 @@ here from the library's own repository:
 - `LICENSE` and `NOTICE` are `packages/metal-fx/LICENSE` and
   `packages/metal-fx/NOTICE` from the same commit.
 
-`README.md`, `package.json`, `tsconfig.json` and every file in `src/` but one
-are byte for byte the upstream files. The port asks for react-native-worklets
-0.7 or later; the app is on Expo SDK 54's 0.5.1 and runs it as it is, but for
-one thing: in `src/MetalFx.tsx` the ring's glow was masked with `<Mask>`
-(half the light everywhere, all of it on the band), which on the app's
-react-native-skia 2.2 drew the catch-light as a dark rectangle. The same light
-is drawn twice instead, at half everywhere and the other half clipped to the
-band; the lines are marked `Divan:`.
+`README.md`, `package.json`, `tsconfig.json` and the files in `src/` are the
+upstream files but for three changes, each marked `Divan:` where it is made.
+The port asks for react-native-worklets 0.7 or later; the app is on Expo SDK
+54's 0.5.1 and runs it as it is, but for these:
+
+- `src/MetalFx.tsx`, the glow: it was masked with `<Mask>` (half the light
+  everywhere, all of it on the band), which on the app's react-native-skia 2.2
+  drew the catch-light as a dark rectangle. The same light is drawn twice
+  instead, at half everywhere and the other half clipped to the band.
+- `src/MetalFx.tsx`, `useMetalTime`: the material's clock was Skia's
+  `useClock`, which ticks every frame while mounted, paused or not. It is a
+  Reanimated frame callback now that stops while `paused`.
+- `src/bend.ts`, `useTilt`: the gravity sensor was registered whether or not
+  the tilt was on. It is let go when the tilt is off.
+
+`NOTICE` has a paragraph added at its end: the upstream text describes the
+web library, which uses Paper Shaders' `liquidMetal` shader unmodified, while
+this port's `src/shader.ts` is a modified port of it to Skia SkSL.
+`LICENSE-APACHE-2.0` is the Apache License 2.0 that shader is licensed under,
+which the notice asks to be shipped with it.
 
 The app reaches it only through `src/components/send-button.tsx`. To update
-it, copy the upstream folder again over this one, make the same change, and
+it, copy the upstream folder again over this one, make the same changes, and
 change the commit above.

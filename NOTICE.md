@@ -90,10 +90,11 @@ elsewhere is a question for Anthropic.
   Antalik. The chat box's send button is its React Native port,
   `metal-fx-native`, copied into `app/vendor/metal-fx-native/` with its
   licence and notice beside it (`VENDORED.md` there says what was changed).
-  Its liquid-metal material is Paper Design's `liquidMetal` shader from
+  Its liquid-metal material (`src/shader.ts` there) is a port to Skia SkSL,
+  modified from the original, of Paper Design's `liquidMetal` shader from
   **Paper Shaders** (<https://github.com/paper-design/shaders>), licensed under
-  the Apache License 2.0, Copyright (c) Paper Design, Inc.; the copied
-  `NOTICE` says which parts.
+  the Apache License 2.0, Copyright (c) Paper Design, Inc.; the licence text is
+  `LICENSE-APACHE-2.0` there, and the copied `NOTICE` says which parts.
 - **Voice** (`voice-glow`) by Jakub Antalik (<https://libraries.dev/voice>,
   Libraries.dev), licensed under the MIT License, Copyright (c) 2026 Jakub
   Antalik. The glow under the chat box while it dictates

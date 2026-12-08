@@ -90,6 +90,9 @@ interface TiltState { bx: number; by: number; has: boolean; last: number }
  */
 export function useTilt(enabled: boolean, override?: SharedValue<{ dx: number; dy: number } | null>): SharedValue<{ dx: number; dy: number }> {
   const gravity = useAnimatedSensor(SensorType.GRAVITY, { interval: 16 });
+  // Divan: the sensor is registered whether or not the tilt is on; let it go
+  // when it is not, so a ring without tilt reads no sensor at all.
+  useEffect(() => { if (!enabled) gravity.unregister(); }, [enabled, gravity]);
   const tilt = useSharedValue({ dx: 0, dy: 0 });
   const state = useSharedValue<TiltState>({ bx: 0, by: 0, has: false, last: 0 });
   const baselineSeconds = 4;

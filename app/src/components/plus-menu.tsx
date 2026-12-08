@@ -25,6 +25,7 @@ import { Pressable, StyleSheet, View } from 'react-native';
 import Animated, { Easing, runOnJS, useAnimatedStyle, useDerivedValue, useSharedValue, withDelay, withTiming,
   type SharedValue } from 'react-native-reanimated';
 import { Blur, Canvas, Circle, ColorMatrix, Group, Paint } from '@shopify/react-native-skia';
+import { useReducedMotion } from '../reduced-motion';
 import { useColors } from '../theme';
 import { Icon } from './ui';
 
@@ -78,16 +79,19 @@ export function PlusMenu({ at, open, actions, closeLabel, onClose, onClosed, onP
   const turn = useSharedValue(0);
   const n = Math.min(actions.length, FAN.length);
 
+  // Under Reduce Motion the droplets are simply there, and simply gone.
+  const still = useReducedMotion();
   useEffect(() => {
+    const go = (t: typeof OPEN) => (still ? { ...t, duration: 0 } : t);
     for (let i = 0; i < n; i++) {
       p[i].value = open
-        ? withDelay(i * 45, withTiming(1, OPEN))
-        : withDelay((n - 1 - i) * 25, withTiming(0, CLOSE, (done) => {
+        ? withDelay(still ? 0 : i * 45, withTiming(1, go(OPEN)))
+        : withDelay(still ? 0 : (n - 1 - i) * 25, withTiming(0, go(CLOSE), (done) => {
           // The first droplet is the last one home.
           if (done && i === 0) runOnJS(onClosed)();
         }));
     }
-    turn.value = withTiming(open ? 1 : 0, TURN);
+    turn.value = withTiming(open ? 1 : 0, go(TURN));
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const ox = -MIN_X;
@@ -95,7 +99,8 @@ export function PlusMenu({ at, open, actions, closeLabel, onClose, onClosed, onP
   const r = PLUS_DISC / 2;
   const plusTurn = useAnimatedStyle(() => ({ transform: [{ rotate: `${turn.value * 45}deg` }] }));
   return (
-    <View style={StyleSheet.absoluteFill} pointerEvents={open ? 'auto' : 'none'}>
+    <View style={StyleSheet.absoluteFill} pointerEvents={open ? 'auto' : 'none'}
+      accessibilityViewIsModal={open} onAccessibilityEscape={onClose}>
       <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessible={false} />
       <Canvas pointerEvents="none" style={{ position: 'absolute', left: at.x + r + MIN_X, top: at.y + r + MIN_Y,
                                             width: MAX_X - MIN_X, height: MAX_Y - MIN_Y }}>
@@ -114,7 +119,7 @@ export function PlusMenu({ at, open, actions, closeLabel, onClose, onClosed, onP
         <Droplet key={a.key} p={p[i]} f={FAN[i]} at={at} label={a.label} icon={a.icon} delay={130 + i * 45}
           open={open} onPress={() => onPick(a)} />
       ))}
-      <Pressable accessibilityLabel={closeLabel} onPress={onClose}
+      <Pressable accessibilityRole="button" accessibilityLabel={closeLabel} onPress={onClose}
         style={{ position: 'absolute', left: at.x, top: at.y, width: PLUS_DISC, height: PLUS_DISC,
                  alignItems: 'center', justifyContent: 'center' }}>
         <Animated.View style={plusTurn}><Icon name="add" size={20} weight={400} /></Animated.View>
@@ -147,7 +152,8 @@ function Droplet({ p, f, at, label, icon, delay, open, onPress }: {
   }));
   return (
     <Animated.View style={[{ position: 'absolute', left: at.x, top: at.y, width: PLUS_DISC, height: PLUS_DISC }, style]}>
-      <Pressable accessibilityLabel={label} accessibilityElementsHidden={!open} onPress={onPress} disabled={!open}
+      <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityElementsHidden={!open}
+        onPress={onPress} disabled={!open}
         style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
         <Icon name={icon} size={18} weight={400} />
       </Pressable>

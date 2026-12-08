@@ -546,14 +546,20 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
 
   /** The + opens into its droplets where it is drawn on the screen. */
   const openPlus = () => {
-    const plus = plusRef.current, screen = screenRef.current;
-    if (!plus || !screen) return;
-    screen.measureInWindow((sx, sy) => plus.measureInWindow((x, y) => {
-      Keyboard.dismiss();
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-      setPlusAt({ x: x - sx, y: y - sy });
-      setPlusOpen(true);
-    }));
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    const open = () => {
+      const plus = plusRef.current, screen = screenRef.current;
+      if (!plus || !screen) return;
+      screen.measureInWindow((sx, sy) => plus.measureInWindow((x, y) => {
+        setPlusAt({ x: x - sx, y: y - sy });
+        setPlusOpen(true);
+      }));
+    };
+    // The box moves down as the keyboard goes: the + is measured where it
+    // ends up, once the keyboard is gone and the screen has been laid out.
+    if (!Keyboard.isVisible()) { open(); return; }
+    const sub = Keyboard.addListener('keyboardDidHide', () => { sub.remove(); requestAnimationFrame(open); });
+    Keyboard.dismiss();
   };
   const openModelSheet = () => go(() => router.push({ pathname: '/model-sheet', params: { id } }));
 

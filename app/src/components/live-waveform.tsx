@@ -9,6 +9,7 @@ import React, { useEffect, useState } from 'react';
 import { View, type LayoutChangeEvent } from 'react-native';
 import { useFrameCallback, useSharedValue, useDerivedValue, type SharedValue } from 'react-native-reanimated';
 import { Canvas, LinearGradient, Path, Skia, vec } from '@shopify/react-native-skia';
+import { useReducedMotion } from '../reduced-motion';
 
 const BAR = 3;
 const GAP = 2;
@@ -28,8 +29,18 @@ export function LiveWaveform({ level, processing, color, height = 28 }: {
   const busy = useSharedValue(processing ? 1 : 0);
   useEffect(() => { busy.value = processing ? 1 : 0; }, [processing, busy]);
   const t = useSharedValue(0);
+  // Under Reduce Motion the bars stand still in their resting shape.
+  const still = useReducedMotion();
+  useEffect(() => {
+    if (!still) return;
+    const mid = (n - 1) / 2;
+    bars.value = Array.from({ length: n }, (_, i) => {
+      const d = mid > 0 ? (i - mid) / mid : 0;
+      return 0.35 * (0.22 + 0.78 * Math.exp(-d * d * 2.2));
+    });
+  }, [still, n, bars]);
 
-  useFrameCallback((f) => {
+  const frames = useFrameCallback((f) => {
     const dt = (f.timeSincePreviousFrame ?? 16) / 1000;
     t.value += dt;
     const now = t.value;
@@ -52,7 +63,8 @@ export function LiveWaveform({ level, processing, color, height = 28 }: {
       next[i] = was + (target - was) * (target > was ? 0.45 : 0.14);
     }
     bars.value = next;
-  });
+  }, !still);
+  useEffect(() => { frames.setActive(!still); }, [still, frames]);
 
   const path = useDerivedValue(() => {
     const p = Skia.Path.Make();
@@ -67,7 +79,7 @@ export function LiveWaveform({ level, processing, color, height = 28 }: {
   });
 
   const onLayout = (e: LayoutChangeEvent) => setWidth(Math.floor(e.nativeEvent.layout.width));
-  const clear = color + '00';
+  const clear = transparent(color);
   return (
     <View style={{ flex: 1, height }} onLayout={onLayout} pointerEvents="none">
       {width > 0 && (
@@ -80,4 +92,10 @@ export function LiveWaveform({ level, processing, color, height = 28 }: {
       )}
     </View>
   );
+}
+
+/** `color` at no opacity, for the fade at the ends: any colour Skia reads. */
+function transparent(color: string): string {
+  const c = Skia.Color(color);
+  return `rgba(${Math.round(c[0] * 255)}, ${Math.round(c[1] * 255)}, ${Math.round(c[2] * 255)}, 0)`;
 }
