@@ -194,7 +194,7 @@ export function DraftHead({ hostKey, picks, onPicks }: {
         </div>
       )}
       {menu === 'model' ? (
-        <ModelMenu catalog={slot.catalog} value={modelValue(draft.provider, draft.model)}
+        <ModelMenu catalog={slot.catalog} accounts={slot.accounts} value={modelValue(draft.provider, draft.model)}
           empty={t('draftHeaThisComputerHasNot')} onPick={pickModel} style={MENU_UP} />
       ) : menu !== null && menu !== 'all' && <Options {...options[menu]} />}
     </span>

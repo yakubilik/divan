@@ -63,7 +63,8 @@ const isChosen = (chosen: Chosen, provider: Provider, m: { id: string; model_id?
  *  opens the rest of that tool's models in the same order. The order is the
  *  daemon's (`modelGroups`); every tool's every model in one list was a wall
  *  (owner, 8 Dec 2026). `only` draws one tool, for a screen that picks the tool
- *  above it. */
+ *  above it. A tool none of the computer's sign-ins (the store's, the computer
+ *  the catalog is from) is signed in to is left out (`modelGroups`). */
 export function ModelGroups({ catalog, chosen, only, onPick }: {
   catalog: Partial<Record<Provider, ProviderCatalog>> | null | undefined;
   /** The model in use: checked, and kept in sight where it is not one of the first. */
@@ -73,10 +74,11 @@ export function ModelGroups({ catalog, chosen, only, onPick }: {
 }) {
   const T = useT();
   const t = useTokens();
+  const accounts = useStore((s) => s.accounts);
   const [open, setOpen] = React.useState<Provider[]>([]);
   return (
     <View style={{ gap: 14 }}>
-      {modelGroups(catalog, chosen, open, only).map((g) => (
+      {modelGroups(catalog, chosen, open, only, accounts).map((g) => (
         <ListGroup key={g.provider}>
           <View accessibilityRole="header"
             style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingTop: 12, paddingHorizontal: 20, paddingBottom: 6 }}>
@@ -105,7 +107,7 @@ export function modelMenuItems(catalog: Partial<Record<Provider, ProviderCatalog
                                chosen: Chosen, onPick: (provider: Provider, model: string) => void,
                                more: string, only?: Provider, open: Provider[] = []): MenuItem[] {
   const items: MenuItem[] = [];
-  for (const g of modelGroups(catalog, chosen, open, only)) {
+  for (const g of modelGroups(catalog, chosen, open, only, useStore.getState().accounts)) {
     items.push({ kind: 'heading', label: TOOL_NAMES[g.provider] ?? g.provider, lead: <ProviderBadge provider={g.provider} size={18} /> });
     for (const m of g.shown) {
       items.push({ label: m.label || m.id, checked: isChosen(chosen, g.provider, m), onPress: () => onPick(g.provider, m.id) });

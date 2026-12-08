@@ -306,7 +306,7 @@ export function Composer({ view, onAsk, inputRef, lock = null }: ComposerProps) 
           <Picker name="Model" label={t('pickModel')} value={modelLabel} changed={picks.model !== undefined}
             open={menu === 'model'} onOpen={() => setMenu(menu === 'model' ? null : 'model')}
             onReset={() => reset('model')}>
-            <ModelMenu catalog={slot?.catalog} value={model} empty={t('draftHeaThisComputerHasNot')}
+            <ModelMenu catalog={slot?.catalog} accounts={slot?.accounts} value={model} empty={t('draftHeaThisComputerHasNot')}
               onPick={(v) => pick({ model: v })} />
           </Picker>
           </>)}
