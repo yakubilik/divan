@@ -199,11 +199,10 @@ const STUBS = {
   'react-native': ReactNative,
   // The board face is Plane in a web view: drawn as a tag carrying its address.
   'react-native-webview': { WebView: (props) => React.createElement('iframe', { 'data-webview': props.source?.uri || '' }) },
-  // The call screen's ground and its glass buttons, as tags.
+  // The call screen's ground, as tags.
   '@shopify/react-native-skia': { Canvas: host('div', 'Canvas'), Rect: host('div', 'Rect'),
                                   LinearGradient: host('div', 'LinearGradient'), RadialGradient: host('div', 'RadialGradient'),
                                   vec: (x, y) => ({ x, y }) },
-  'expo-glass-effect': { GlassView: host('div', 'GlassView'), isLiquidGlassAvailable: () => false },
   'react-native-svg': { __esModule: true, default: host('span', 'Svg'), Svg: host('span', 'Svg'), Path: host('span', 'Path'),
                          SvgXml: host('span', 'SvgXml') },
   'react-native-safe-area-context': {

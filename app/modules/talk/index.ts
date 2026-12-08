@@ -121,3 +121,10 @@ export const talkRingAvailable = native?.ringAvailable === true;
  *  levels, read natively every frame; only the phase and the theme come from here. */
 export const TalkRing: React.ComponentType<ViewProps & { phase: TalkPhase; dark: boolean }> | null =
   talkRingAvailable ? requireNativeViewManager('DivanTalk') : null;
+
+/** The call's three buttons, drawn natively as the iPhone's call screen draws
+ *  them; the taps come back as events. */
+export const TalkControls: React.ComponentType<ViewProps & {
+  speakerOn: boolean; muted: boolean; labels: { speaker: string; end: string; mute: string };
+  onSpeaker: () => void; onMute: () => void; onEnd: () => void;
+}> | null = native ? requireNativeViewManager('DivanTalk', 'TalkControlsView') : null;

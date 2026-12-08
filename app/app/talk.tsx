@@ -1,8 +1,7 @@
 import { useIsFocused } from '@react-navigation/native';
 import React from 'react';
-import { AppState, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { AppState, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { Canvas, LinearGradient, RadialGradient, Rect, vec } from '@shopify/react-native-skia';
-import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useStore, useT } from '../src/store';
@@ -11,14 +10,13 @@ import { wsUrl } from '../src/ws';
 import { hasLang } from '../src/lang';
 import { ForceScheme, useScheme, useTokens } from '../src/theme';
 import { Button } from '../src/components/divan';
-import { Icon } from '../src/components/icon';
 import { AgentOrb } from '../src/components/orb';
 import { orbOfTalk } from '../src/orb';
 import { Text } from '../src/components/text';
 import type { Key } from '../src/i18n';
 import { talkClock, talkMs, talkUrl, withCaption, type TalkLineOfText } from '../src/talk';
 import {
-  confirmTalk, onTalk, setTalkStartAllowed, setTalkMuted, setTalkSpeaker, setTalkUrl, startTalk, stopTalk, talkAvailable, TalkRing,
+  confirmTalk, onTalk, setTalkStartAllowed, setTalkMuted, setTalkSpeaker, setTalkUrl, startTalk, stopTalk, talkAvailable, TalkControls, TalkRing,
   type TalkNumbers, type TalkPhase,
 } from '../modules/talk';
 
@@ -243,13 +241,16 @@ function Call() {
           <Button label={T('talkClose')} face="ink" tall onPress={close} style={{ flex: 1 }} />
         </View>
       ) : (
-        <View style={{ flexDirection: 'row', justifyContent: 'space-evenly', marginTop: 18, marginBottom: 22 }}>
-          <CallButton icon="volume_up" label={T('talkSpeaker')} on={speaker}
-            onPress={() => { setTalkSpeaker(!speaker); setSpeaker(!speaker); }} />
-          <CallButton icon="call_end" label={T('talkEnd')} end onPress={() => void stopTalk(lineRef.current)} />
-          <CallButton icon="mic_off" label={T('talkMute')} on={muted}
-            onPress={() => { setTalkMuted(!muted); setMuted(!muted); }} />
-        </View>
+        TalkControls ? (
+          <TalkControls style={{ height: 104, marginTop: 18, marginBottom: 22, marginHorizontal: 14 }}
+            speakerOn={speaker} muted={muted}
+            labels={{ speaker: T('talkSpeaker'), end: T('talkEnd'), mute: T('talkMute') }}
+            onSpeaker={() => { setTalkSpeaker(!speaker); setSpeaker(!speaker); }}
+            onMute={() => { setTalkMuted(!muted); setMuted(!muted); }}
+            onEnd={() => void stopTalk(lineRef.current)} />
+        ) : (
+          <Button label={T('talkEnd')} face="ink" tall onPress={() => void stopTalk(lineRef.current)} style={{ marginTop: 14 }} />
+        )
       )}
     </View>
   );
@@ -271,34 +272,5 @@ function Backdrop() {
         <RadialGradient c={vec(w, h * 0.2)} r={w * 0.8} colors={['rgba(170,182,200,0.28)', 'rgba(170,182,200,0)']} />
       </Rect>
     </Canvas>
-  );
-}
-
-/** The hang-up red, glass-tinted, as on a phone's call screen. */
-const HANG_UP = '#e8352b';
-/** Liquid Glass is iOS 26 and later; below it, a translucent circle. */
-const GLASS = isLiquidGlassAvailable();
-
-/** One of the call's three round buttons, as a phone's call screen draws
- *  them: a circle of glass, tinted light while its switch is on, or the red
- *  hang-up glass, with its name underneath. */
-function CallButton({ icon, label, on, end, onPress }: {
-  icon: string; label: string; on?: boolean; end?: boolean; onPress: () => void;
-}) {
-  const tint = end ? HANG_UP : on ? 'rgba(255,255,255,0.5)' : undefined;
-  const circle = { width: 68, height: 68, borderRadius: 34, alignItems: 'center', justifyContent: 'center' } as const;
-  const glyph = <Icon name={icon} size={end ? 32 : 30} weight={400} color="#ffffff" />;
-  return (
-    <Pressable onPress={onPress} accessibilityRole={end ? 'button' : 'switch'} accessibilityLabel={label}
-      accessibilityState={end ? undefined : { checked: !!on }}
-      style={({ pressed }) => ({ alignItems: 'center', gap: 8, width: 96, opacity: pressed && !GLASS ? 0.7 : 1 })}>
-      {GLASS ? (
-        <GlassView isInteractive glassEffectStyle="regular" colorScheme="dark" tintColor={tint} style={circle}>{glyph}</GlassView>
-      ) : (
-        <View style={[circle, { borderWidth: 1, borderColor: 'rgba(255,255,255,0.25)',
-                                backgroundColor: end ? HANG_UP : on ? 'rgba(255,255,255,0.35)' : 'rgba(255,255,255,0.10)' }]}>{glyph}</View>
-      )}
-      <Text style={{ fontSize: 14, color: '#ffffff' }}>{label}</Text>
-    </Pressable>
   );
 }

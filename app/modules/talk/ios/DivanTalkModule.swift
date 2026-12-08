@@ -34,6 +34,13 @@ public class DivanTalkModule: Module {
       Prop("dark") { (view, dark: Bool) in view.dark = dark }
     }
 
+    View(TalkControlsView.self) {
+      Events("onSpeaker", "onMute", "onEnd")
+      Prop("speakerOn") { (view, on: Bool) in view.speakerOn = on }
+      Prop("muted") { (view, on: Bool) in view.muted = on }
+      Prop("labels") { (view, labels: [String: String]) in view.labels = labels }
+    }
+
     Function("setStartAllowed") { (on: Bool) in
       self.q.sync {
         self.startAllowed = on
