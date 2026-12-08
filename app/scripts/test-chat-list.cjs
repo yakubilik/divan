@@ -332,6 +332,48 @@ const ready = (async () => {
     unread: count('data-label="lightUnread"'), failed: count('data-label="lightFailed"') };
   checks.push([`driven: a row says what is still running in the background (its own words, or "a helper"), marks a finished turn nobody read green and a failed one red, and a read one plainly — ${JSON.stringify(what)}`,
     what.build === 1 && what.helper === 1 && what.unread === 1 && what.failed === 1]);
+
+  // ── a row is two lines: no model, effort or permission pills ────────────
+  {
+    const CHIP = 'borderRadius&quot;:999,&quot;paddingVertical&quot;:2,&quot;paddingHorizontal&quot;:7';
+    const ROW = 'flexDirection&quot;:&quot;row&quot;,&quot;gap&quot;:4,&quot;flexWrap&quot;:&quot;wrap&quot;';
+    const tag = (id) => ({ model: `mdl-${id}`, effort: `eff-${id}`, perm_mode: `prm-${id}` });
+    const rows = [
+      chat('c1', 'Grouped idle', { group_id: 'g1', ...tag('c1') }),
+      chat('c2', 'Loose running', { status: 'running', ...tag('c2') }),
+      chat('c3', 'Unknown group waiting', { group_id: 'gone', status: 'awaiting_approval', ...tag('c3') }),
+      chat('c4', 'Nameless group back', { group_id: 'g4', bg: [{ id: 't', kind: 'local_bash', label: 'b', since: NOW }], ...tag('c4') }),
+      chat('c5', 'Bare one', { model: '', effort: null, perm_mode: undefined }),
+      chat('c6', 'Shelved one', { group_id: 'g1', archived: 1, ...tag('c6') }),
+    ];
+    const draw = (chatView) => {
+      machine.stand();
+      R.store.set({
+        chats: Object.fromEntries(rows.map((c) => [c.id, c])), people: MINI.people, showArchived: true,
+        groups: [{ id: 'g1', name: 'Quire', sort: 0 }, { id: 'g4', name: '', sort: 1 }], prefs: { chatView, voiceIds: {} },
+      });
+      const m = R.render('light', h(Chats, {}));
+      const chips = [...m.matchAll(new RegExp(`${CHIP}[^>]*><span[^>]*>([^<]*)<`, 'g'))].map((x) => x[1]);
+      return { m, chips, wrappers: m.split(ROW).length - 1, tags: /mdl-|eff-|prm-/.test(m),
+        all: rows.every((c) => m.includes(c.title)) };
+    };
+    const flatView = draw('flat');
+    const grouped = draw('grouped');
+    checks.push([`rows: Flat view shows only a known group's chip, never model, effort or permission, at any status — chips ${JSON.stringify(flatView.chips)}, ${flatView.wrappers} chip row(s)`,
+      flatView.all && !flatView.tags && flatView.chips.join() === 'Quire,Quire' && flatView.wrappers === 2]);
+    checks.push([`rows: Grouped view draws no chip row at all, running and waiting ones included — chips ${JSON.stringify(grouped.chips)}, ${grouped.wrappers} chip row(s)`,
+      grouped.all && !grouped.tags && grouped.chips.length === 0 && grouped.wrappers === 0]);
+
+    machine.stand();
+    R.store.set({ chats: {}, chatsLoaded: false, conn: 'online', prefs: { chatView: 'flat', voiceIds: {} } });
+    const sk = R.render('light', h(Chats, {}));
+    // Every Skeleton is an Animated.View with a height; the screen's own fade has none.
+    const bars = (sk.match(/data-rn="Animated.View" data-style="[^"]*"/g) ?? []).filter((b) => b.includes('height&quot;'));
+    const avatars = bars.filter((b) => b.includes('width&quot;:26,&quot;height&quot;:26')).length;
+    const pills = bars.filter((b) => b.includes('borderRadius&quot;:999')).length;
+    checks.push([`loading: the skeleton draws two-line rows with no chip bars — ${avatars} rows, ${bars.length} bars, ${pills} pill(s)`,
+      avatars === 5 && bars.length === 15 && pills === 0]);
+  }
 })();
 
 module.exports = { ready, checks, STUDIO };
