@@ -2,10 +2,10 @@ import ExpoModulesCore
 import SwiftUI
 import UIKit
 
-/// The call's three buttons as the iPhone's own call screen draws them:
-/// circles of Liquid Glass (iOS 26 and later; a thin material below) with SF
-/// Symbols, the speaker and mute switches tinted white while on, the hang-up
-/// tinted red, each named underneath. The taps go back to JavaScript, which
+/// The call's three buttons as the iPhone's own call screen draws them: the
+/// system's own glass buttons (iOS 26 and later; a thin material below) with
+/// SF Symbols, the speaker and mute switches prominent white while on, the
+/// hang-up prominent red, each named underneath. The taps go back to JavaScript, which
 /// owns the call.
 final class TalkControlsView: ExpoView {
   let onSpeaker = EventDispatcher()
@@ -57,58 +57,72 @@ struct TalkControls: View {
   let onMute: () -> Void
 
   var body: some View {
-    HStack(spacing: 0) {
-      button("speaker.wave.2.fill", speaker, on: speakerOn, switch: true, action: onSpeaker)
-      button("phone.down.fill", end, on: false, switch: false, red: true, action: onEnd)
-      button("mic.slash.fill", mute, on: muted, switch: true, action: onMute)
+    Group {
+      if #available(iOS 26.0, *) {
+        GlassEffectContainer { row }
+      } else {
+        row
+      }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .environment(\.colorScheme, .dark)
   }
 
-  private func button(_ symbol: String, _ label: String, on: Bool, switch isSwitch: Bool, red: Bool = false,
-                      action: @escaping () -> Void) -> some View {
-    Button(action: action) {
-      VStack(spacing: 8) {
-        Image(systemName: symbol)
-          .font(.system(size: 24, weight: .semibold))
-          .foregroundStyle(on ? Color.black : Color.white)
-          .frame(width: 72, height: 72)
-          .modifier(CallGlass(on: on, red: red))
-        Text(label)
-          .font(.system(size: 13))
-          .foregroundStyle(.white)
-          .lineLimit(1)
-      }
+  private var row: some View {
+    HStack(spacing: 0) {
+      CallButton(symbol: "speaker.wave.2.fill", label: speaker, on: speakerOn, isSwitch: true, action: onSpeaker)
+      CallButton(symbol: "phone.down.fill", label: end, red: true, action: onEnd)
+      CallButton(symbol: "mic.slash.fill", label: mute, on: muted, isSwitch: true, action: onMute)
     }
-    .buttonStyle(.plain)
-    .frame(maxWidth: .infinity)
-    .accessibilityElement(children: .ignore)
-    .accessibilityLabel(label)
-    .accessibilityAddTraits(isSwitch && on ? [.isButton, .isSelected] : .isButton)
   }
 }
 
-/// The hang-up red of the iPhone's call screen.
-private let HANG_UP = Color(red: 0.91, green: 0.2, blue: 0.17)
+private struct CallButton: View {
+  let symbol: String
+  let label: String
+  var on = false
+  var isSwitch = false
+  var red = false
+  let action: () -> Void
 
-/// The circle behind a symbol: Liquid Glass where the system has it.
-private struct CallGlass: ViewModifier {
-  let on: Bool
-  let red: Bool
+  var body: some View {
+    VStack(spacing: 8) {
+      circle
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(isSwitch && on ? .isSelected : [])
+      Text(label)
+        .font(.system(size: 13))
+        .foregroundStyle(.white)
+        .lineLimit(1)
+        .accessibilityHidden(true)
+    }
+    .frame(maxWidth: .infinity)
+  }
 
-  func body(content: Content) -> some View {
+  @ViewBuilder private var circle: some View {
     if #available(iOS 26.0, *) {
-      content
-        .glassEffect(red ? .regular.tint(HANG_UP).interactive() : on ? .regular.tint(.white).interactive()
-                       : .regular.tint(.white.opacity(0.14)).interactive(), in: .circle)
-        // the bright edge the call screen's glass has against a dark ground
-        .overlay(Circle().strokeBorder(.white.opacity(red ? 0.18 : 0.3), lineWidth: 0.75))
+      let button = Button(action: action) {
+        Image(systemName: symbol).font(.title2).frame(width: 64, height: 64)
+      }
+      .buttonBorderShape(.circle)
+      if red {
+        button.buttonStyle(.glassProminent).tint(.red)
+      } else if on {
+        button.buttonStyle(.glassProminent).tint(.white)
+      } else {
+        button.buttonStyle(.glass)
+      }
     } else {
-      content
-        .background(red ? AnyShapeStyle(HANG_UP) : on ? AnyShapeStyle(Color.white) : AnyShapeStyle(.ultraThinMaterial),
-                    in: Circle())
-        .overlay(Circle().strokeBorder(Color.white.opacity(0.3), lineWidth: 0.5))
+      Button(action: action) {
+        Image(systemName: symbol)
+          .font(.title2)
+          .foregroundStyle(on ? Color.black : Color.white)
+          .frame(width: 72, height: 72)
+          .background(red ? AnyShapeStyle(Color.red) : on ? AnyShapeStyle(Color.white) : AnyShapeStyle(.ultraThinMaterial),
+                      in: Circle())
+          .overlay(Circle().strokeBorder(Color.white.opacity(0.3), lineWidth: 0.5))
+      }
+      .buttonStyle(.plain)
     }
   }
 }

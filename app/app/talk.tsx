@@ -256,8 +256,9 @@ function Call() {
   );
 }
 
-/** The call's ground: deep blue, lighter toward the top corners, as a
- *  phone's call screen is. Glass over flat black shows nothing. */
+/** The call's ground: deep blue with soft lighter patches toward the
+ *  corners, as a phone's call screen is. Glass over a flat ground shows
+ *  nothing. */
 function Backdrop() {
   const { width: w, height: h } = useWindowDimensions();
   return (
@@ -270,6 +271,12 @@ function Backdrop() {
       </Rect>
       <Rect x={0} y={0} width={w} height={h}>
         <RadialGradient c={vec(w, h * 0.2)} r={w * 0.8} colors={['rgba(170,182,200,0.28)', 'rgba(170,182,200,0)']} />
+      </Rect>
+      <Rect x={0} y={0} width={w} height={h}>
+        <RadialGradient c={vec(0, h * 0.88)} r={w * 0.75} colors={['rgba(150,166,196,0.26)', 'rgba(150,166,196,0)']} />
+      </Rect>
+      <Rect x={0} y={0} width={w} height={h}>
+        <RadialGradient c={vec(w * 0.95, h * 0.66)} r={w * 0.6} colors={['rgba(150,166,196,0.18)', 'rgba(150,166,196,0)']} />
       </Rect>
     </Canvas>
   );
