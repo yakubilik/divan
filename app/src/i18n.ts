@@ -908,16 +908,14 @@ const en = {
   shareWait: 'Link kept', shareWaitBody: "Divan isn't connected to {host} yet. The link opens in a new chat as soon as it is.",
   shareFailed: "Couldn't open the link", shareDiscard: 'Discard link',
   // a captcha an agent handed over (app/captcha.tsx)
-  capTitle: 'Captcha', capHint: 'Tap and drag on the box as you would on the page.',
+  capTitle: 'Captcha',
   capDone: 'Done', capGiveUp: 'Give up',
   capSolved: 'Solved. The agent carries on.', capClosed: 'This captcha is no longer waiting.',
   capWaiting: 'Waiting for the box…',
   // a handover in the chat: a captcha, a site sign-in or a code (src/components/handover.tsx)
   hoCaptcha: 'A captcha for you to solve', hoLogin: 'A sign-in for you', hoCode: 'A code for you to enter',
   hoLoginTitle: 'Sign in', hoCodeTitle: 'Code',
-  hoLoginHint: 'Tap a field and type. What you type goes to the page only; the agent never sees it.',
-  hoCodeHint: 'Tap the code field and type the code. The agent never sees it.',
-  hoTab: 'Next field', hoKeyboard: 'Keyboard', hoPaste: 'Paste',
+  hoKeyboard: 'Keyboard', hoPaste: 'Paste',
   hoExpand: 'Full screen', hoSolved: 'Captcha solved', hoSignedIn: 'Signed in', hoCodeIn: 'Code entered',
   hoGaveUp: 'Given up', hoTimedOut: 'Nobody came in time', hoDropped: 'Ended when the computer restarted',
   errStaleFrame: 'That frame has expired. Wait for a fresh frame.',

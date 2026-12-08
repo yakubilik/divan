@@ -1735,6 +1735,44 @@ def test_an_agent_made_without_an_account_is_not_put_on_a_metered_default(host):
     asyncio.run(go())
 
 
+@pytest.mark.parametrize("mid_turn", [False, True])
+def test_unanswered_chat_with_expired_claude_moves_to_codex(host, tmp_path, monkeypatch, mid_turn):
+    async def go():
+        chat, s = chat_session(host, tmp_path)
+        for account in host.accounts.values():
+            account.logged_in = False
+        host.accounts['default-codex'] = acct.Account('default-codex', 'codex', 'Codex', logged_in=True)
+        s.live_account = host._live_account
+        if mid_turn:
+            monkeypatch.setattr(sessions, 'AUTH_RETRY_MAX', 0)
+            refused = TurnResult(None, None, None, None, None, is_error=True, auth_failed=True)
+            s._build_provider = Mock(return_value=AsyncMock())
+            s._run_provider = AsyncMock(return_value=TurnResult('ok', None, None, 1, 1))
+            result, _ = await s._past_auth_failure(refused, 'claude:a', 'Hello', 'Hello', None)
+            assert not result.is_error and s._run_provider.await_args.args[0].endswith('Hello')
+            updated = host.db.get_chat(chat['id'])
+        else:
+            updated = await s._pool_before_turn(chat)
+        assert (updated['provider'], updated['account_id']) == ('codex', 'default-codex')
+        await s.close()
+    asyncio.run(go())
+
+
+def test_a_sign_in_move_to_another_tool_sends_its_transcript_note(host, tmp_path, monkeypatch):
+    async def go():
+        chat, s = chat_session(host, tmp_path)
+        monkeypatch.setattr(sessions, 'AUTH_RETRY_MAX', 0)
+        s.live_account = AsyncMock(return_value={
+            'account_id': 'default-gemini', 'provider': 'gemini', 'handoff': 'NOTE\n'})
+        refused = TurnResult(None, None, None, None, None, is_error=True, auth_failed=True)
+        s._build_provider = Mock(return_value=AsyncMock())
+        s._run_provider = AsyncMock(return_value=TurnResult('ok', None, None, 1, 1))
+        await s._past_auth_failure(refused, 'claude:a', 'Hello', 'Hello', None)
+        assert s._run_provider.await_args.args[0] == 'NOTE\nHello' and s._handoff is None
+        await s.close()
+    asyncio.run(go())
+
+
 def test_a_sign_in_check_never_shows_a_signed_in_account_as_signed_out(monkeypatch, tmp_path):
     # Read while its CLI runs (an overlapping list, a chat choosing its
     # sign-in), the account still says what it said before the check.
