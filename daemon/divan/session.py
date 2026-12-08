@@ -1665,7 +1665,10 @@ class ChatSession:
                 log.warning("chat %s: account=%s cannot authenticate; moving to account=%s",
                             self.chat_id, chat.get("account_id"), aid)
                 chat = await self._rebind(chat, nxt, "auth")
-                recap = self._build_recap(text or "", handover=text is None)
+                # A move to another tool brings the old one's transcript note,
+                # which this path sends itself (only `_turn` reads `_handoff`).
+                handoff, self._handoff = self._handoff, None
+                recap = handoff or self._build_recap(text or "", handover=text is None)
                 body = text if text is not None else REVIVE_PROMPT
                 again = f"{recap}{body}" if recap else body
             if await self._retry_needs_handover(chat):
