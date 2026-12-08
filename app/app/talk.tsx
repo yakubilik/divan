@@ -263,7 +263,7 @@ function Backdrop() {
   return (
     <Canvas style={StyleSheet.absoluteFill} pointerEvents="none">
       <Rect x={0} y={0} width={w} height={h}>
-        <LinearGradient start={vec(0, 0)} end={vec(0, h)} colors={['#3a4a66', '#1c2944', '#121a2e']} positions={[0, 0.45, 1]} />
+        <LinearGradient start={vec(0, 0)} end={vec(0, h)} colors={['#3e4f6c', '#24345a', '#1a2643']} positions={[0, 0.45, 1]} />
       </Rect>
       <Rect x={0} y={0} width={w} height={h}>
         <RadialGradient c={vec(0, 0)} r={w * 0.9} colors={['rgba(170,182,200,0.38)', 'rgba(170,182,200,0)']} />

@@ -71,7 +71,7 @@ struct TalkControls: View {
     Button(action: action) {
       VStack(spacing: 8) {
         Image(systemName: symbol)
-          .font(.system(size: 26, weight: .semibold))
+          .font(.system(size: 24, weight: .semibold))
           .foregroundStyle(on ? Color.black : Color.white)
           .frame(width: 72, height: 72)
           .modifier(CallGlass(on: on, red: red))
@@ -89,6 +89,9 @@ struct TalkControls: View {
   }
 }
 
+/// The hang-up red of the iPhone's call screen.
+private let HANG_UP = Color(red: 0.91, green: 0.2, blue: 0.17)
+
 /// The circle behind a symbol: Liquid Glass where the system has it.
 private struct CallGlass: ViewModifier {
   let on: Bool
@@ -96,11 +99,14 @@ private struct CallGlass: ViewModifier {
 
   func body(content: Content) -> some View {
     if #available(iOS 26.0, *) {
-      content.glassEffect(red ? .regular.tint(.red).interactive() : on ? .regular.tint(.white).interactive()
-                            : .regular.interactive(), in: .circle)
+      content
+        .glassEffect(red ? .regular.tint(HANG_UP).interactive() : on ? .regular.tint(.white).interactive()
+                       : .regular.tint(.white.opacity(0.14)).interactive(), in: .circle)
+        // the bright edge the call screen's glass has against a dark ground
+        .overlay(Circle().strokeBorder(.white.opacity(red ? 0.18 : 0.3), lineWidth: 0.75))
     } else {
       content
-        .background(red ? AnyShapeStyle(Color.red) : on ? AnyShapeStyle(Color.white) : AnyShapeStyle(.ultraThinMaterial),
+        .background(red ? AnyShapeStyle(HANG_UP) : on ? AnyShapeStyle(Color.white) : AnyShapeStyle(.ultraThinMaterial),
                     in: Circle())
         .overlay(Circle().strokeBorder(Color.white.opacity(0.3), lineWidth: 0.5))
     }
