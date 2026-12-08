@@ -75,8 +75,15 @@ elsewhere is a question for Anthropic.
   Antalik. The web panel installs the `thinking-orbs` package from npm; the app
   installs the same package for its geometry and ships the library's React
   Native port, `thinking-orbs-native`, copied unchanged into
-  `app/vendor/thinking-orbs-native/` with its licence beside it. Only the MIT
-  library is used, nothing else from Libraries.dev.
+  `app/vendor/thinking-orbs-native/` with its licence beside it. From
+  Libraries.dev only its MIT libraries are used (this one and Voice ring).
+- **Voice ring** by Jakub Antalik (<https://libraries.dev/voice-ring>,
+  Libraries.dev), licensed under the MIT License, Copyright (c) 2026 Jakub
+  Antalik. The call screen's ring is its SwiftUI port, whose `VoiceCore` and
+  `VoiceRingKit` sources are copied into `app/modules/talk/ios/VoiceRingKit/`
+  with its licence beside them (`VENDORED.md` there lists the two kinds of
+  line changed to build them in the app). Neither of its models (emotion,
+  Voice position) is used.
 - **React Native Skia** (`@shopify/react-native-skia`, MIT, Copyright
   2021-present Shopify Inc.) and Software Mansion's **Reanimated** and
   **Worklets** (`react-native-reanimated`, `react-native-worklets`, MIT), which
