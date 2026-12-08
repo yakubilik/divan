@@ -79,6 +79,13 @@ for (const f of readdirSync(out, { recursive: true, withFileTypes: true })) {
     )));
 }
 
+// A picture is a URL to the bundler; to node it is a module that says which.
+// The model pickers draw each tool's icon (components/ModelGroups.tsx).
+mkdirSync(join(out, 'web', 'src', 'assets'), { recursive: true });
+for (const f of readdirSync(join(web, 'src', 'assets'))) {
+  if (f.endsWith('.png')) writeFileSync(join(out, 'web', 'src', 'assets', `${f}.js`), `export default ${JSON.stringify(`/assets/${f}`)};\n`);
+}
+
 // ── a browser, as far as a static render needs one ──────────────────────────
 
 const html = { dataset: {} };
@@ -794,8 +801,10 @@ group('a sentence in the bar starts a chat on the page it was typed on');
       .every((word) => settled.includes(word)),
     ['this computer', 'Opus 5', 'high', 'default', 'projects/quire']
       .filter((w) => !settled.includes(w)).join(', '));
+  // Counted by the chips' own title: the box under them has a button that
+  // opens something too (its + menu).
   ok('…and every one of them can be pressed for the list behind it',
-    (settled.match(/aria-expanded="false"/g) ?? []).length === 5
+    (settled.match(/aria-expanded="false" title="[^"]* — press to change"/g) ?? []).length === 5
     && /Account — press to change/.test(settled) && /Model — press to change/.test(settled));
   ok('…while the question beside it is still open: one corner, both kinds',
     withChat.includes('Use the live ones now') && withChat.includes('asks you'));
@@ -1055,6 +1064,12 @@ group('Web14 W6 and W8, with no branch on either');
     && page.includes('Live') && page.includes('Executor')
     && page.includes('Agent face') && !!shut && !/\sopen(=|\s|>)/.test(shut)
     && !above.includes(AGENT.goal) && !above.includes(AGENT.verify_cmd));
+  // Every block says what it is, as on the item over the board: the words under
+  // Description, and the side column a box headed Details.
+  ok('the ticket page heads its words Description and its side column Details',
+    /id="t-description"[^>]*>Description<\/h3>/.test(page) && page.indexOf('id="t-description"') < page.indexOf(card.summary)
+    && /<section[^>]*data-side=""[^>]*aria-labelledby="t-details"><h3[^>]*id="t-details"[^>]*>Details<\/h3>/.test(page),
+    page.slice(page.indexOf('dv-ticket-title'), page.indexOf('dv-ticket-title') + 400));
   // The one failure this page could have that nobody would notice: the box
   // reads perfectly well with the agent's goal in it, and it is the wrong text.
   ok('nothing an agent wrote is on the human face',

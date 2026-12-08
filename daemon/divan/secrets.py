@@ -30,7 +30,8 @@ log = logging.getLogger("rac.secrets")
 # regular expressions; without the pack only the English ones are known.
 _TR = lang.load("tr", "daemon/secrets")
 _TR_APP_WORDS = "".join(p + "|" for p in _TR.get("app_password_words") or ())
-_TR_SAID = (str(_TR["password_said"]) + "|") if _TR.get("password_said") else ""
+_TR_SAID_ONLY = str(_TR.get("password_said") or "")
+_TR_SAID = (_TR_SAID_ONLY + "|") if _TR_SAID_ONLY else ""
 # Lowercase stems of those words, for a cheap "could there be one here" test.
 SAID_STEMS = tuple(_TR.get("password_stems") or ())
 # Letters a word may be made of beside ASCII: the Turkish capitals and small
@@ -56,17 +57,20 @@ class Family:
     check: Callable[[str], bool] | None = None
 
 
+def _typed_value(value: str) -> bool:
+    """Four characters or more, not starting the way a path, a flag, a variable
+    or a placeholder does."""
+    v = value.rstrip(".,;:)")
+    return len(v) >= 4 and v[0] not in "/~$-<{[(%`\\" and "://" not in v
+
+
 def _password_like(value: str) -> bool:
     """A value someone typed as a password, not a word, a path or a shell expansion.
 
     It has a digit or a symbol in it (a full stop or an underscore does not
-    count: `process.env.DB_PASSWORD` is a name), and it does not start the way
-    a path, a flag, a variable or a placeholder does.
+    count: `process.env.DB_PASSWORD` is a name), and it passes `_typed_value`.
     """
-    v = value.rstrip(".,;:)")
-    if len(v) < 4 or v[0] in "/~$-<{[(%`\\" or "://" in v:
-        return False
-    return any(not (c.isalpha() or c in "._") for c in v)
+    return _typed_value(value) and any(not (c.isalpha() or c in "._") for c in value.rstrip(".,;:)"))
 
 
 # Earlier wins where two would claim the same characters: sk-ant- before sk-,
@@ -119,6 +123,14 @@ FAMILIES: list[Family] = [
         r"passw(?:or)?d(?:\s*[:=]\s*|\s+is\s+)"
         r"|(?:pwd|pw|pass)\s*[:=]\s*)"
         r"['\"]?(?P<v>[^\s'\"]{4,}?)['\"]?(?=[.,;:)]*(?:\s|$))"), check=_password_like),
+    # The pack's words followed by `=` or `:`: the person wrote outright that a
+    # password comes next, so a value of letters alone counts as well. The
+    # English words are left out, `password: string` being code. The lookbehind
+    # keeps only the pack's `:`/`=` separator, not its space-separated forms.
+    *([Family("password", re.compile(
+        r"(?i)(?<![A-Za-z0-9" + _TR_LETTERS + r"\-])(?:" + _TR_SAID_ONLY + r")(?<=[:=])\s*"
+        r"['\"]?(?P<v>[^\s'\"]{4,}?)['\"]?(?=[.,;:)]*(?:\s|$))"), check=_typed_value)]
+      if _TR_SAID_ONLY else []),
 ]
 
 # Spans nothing is looked for in: an inline image is long, random, and not a

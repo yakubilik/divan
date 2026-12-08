@@ -24,6 +24,7 @@ from ..security import asked, destructive_reason, prints_secret, redact
 from .. import held, hermes, legacy, tools, structured_approval, widgets
 from .base import Provider, ProviderConfig, TurnResult
 from .settings import model_effort
+from .strength import version
 
 log = logging.getLogger("rac.codex")
 
@@ -68,6 +69,12 @@ FALLBACK_MODELS = [
     {"id": "gpt-6-luna", "label": "GPT-6-Luna", "hint": "fast"},
 ]
 _live_models: list[dict] | None = None
+# Codex's families, strongest first, for the pickers (`strength.py`). model/list
+# says which is the default but not how they compare; its own descriptions do:
+# Astra "most capable", Sol the "go-to", Terra "efficient", Luna "fast and
+# affordable" (codex-cli 0.172). An id is `gpt-<version>-<family>`.
+FAMILIES = ("astra", "sol", "terra", "luna")
+_ID = re.compile(r"gpt-(\d+(?:\.\d+)*)-([a-z]+)")
 
 
 def _default_model() -> str:
@@ -185,6 +192,13 @@ class CodexProvider(Provider):
         # meant to run on its own, and the picker is there for the exceptions.
         return {"models": models, "efforts": EFFORTS, "perm_modes": list(PERM_MODES.keys()),
                 "default_perm_mode": "bypass"}
+
+    @staticmethod
+    def strength(model: dict) -> tuple | None:
+        hit = _ID.fullmatch(str(model.get("id")))
+        if not hit or hit[2] not in FAMILIES:
+            return None
+        return FAMILIES.index(hit[2]), version(hit[1])
 
     # ── process / rpc ──────────────────────────────────────────────────────
     def _env(self) -> dict[str, str]:

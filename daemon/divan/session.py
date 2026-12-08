@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager, nullcontext
 from typing import Awaitable, Callable
 
 from . import workers
-from .accounts import DEFAULT_ID
+from .accounts import DEFAULT_ID, USAGE_LIMIT_RE
 from .config import Config
 from .db import DB, new_id
 from .errors import Err
@@ -22,12 +22,16 @@ from .providers.base import CANCELLED_NOTE, EXPIRED, EXPIRED_NOTE, Provider, Pro
 from .providers.claude import ClaudeProvider
 from .providers.codex import CodexProvider
 from .providers.demo import DemoProvider
+from .providers.gemini import GeminiProvider
 
 log = logging.getLogger("rac.session")
 
 _summaries = asyncio.Semaphore(2)
 
-PROVIDERS: dict[str, type[Provider]] = {"claude": ClaudeProvider, "codex": CodexProvider}
+PROVIDERS: dict[str, type[Provider]] = {"claude": ClaudeProvider, "codex": CodexProvider,
+                                        "gemini": GeminiProvider}
+# How a session is told which tool a chat came from.
+TOOL_NAMES = {"claude": "Claude Code", "codex": "Codex", "gemini": "Gemini (Antigravity)"}
 NEW_CHAT_TITLE = "New chat"
 # Every title says which project it is about, first. A list of forty chats is
 # read by scanning it, and "Fix the login redirect" is the same sentence in
@@ -99,7 +103,7 @@ AUTH_RETRY_DELAY_S = 1.5
 # limit … resets 12am" and the same sign-in answered their next message within
 # minutes; one waited for a "??" (night watch A91). A limit the windows confirm
 # goes to the pool as before; this is only for the refusal nothing else backs.
-LIMIT_BLIP_RE = re.compile(r"hit your (?:\w+ )*limit|spend limit|usage limit", re.I)
+LIMIT_BLIP_RE = USAGE_LIMIT_RE
 LIMIT_BLIP_DELAY_S = 60.0
 
 # A limit refusal that comes back as the turn's own result (past the quiet
@@ -124,6 +128,30 @@ RESUME_NOTE = (
     "last turn. The limit has reset and this is the same session, so nothing is "
     "lost. Carry on from where it stopped: check what was already done before "
     "redoing any of it, then finish what the user asked for."
+)
+
+# A chat that moves to another tool starts there with nothing of its own
+# history. A short tail of the chat's log (`_build_recap`) loses every tool
+# call and file the old tool read; its own transcript has all of it, so the
+# new tool is pointed at that file and reads it itself (owner, 7 Dec 2026).
+def handoff_note(path: str, tool: str) -> str:
+    name = TOOL_NAMES.get(tool, tool)
+    return (
+        f"[Divan] This chat ran on {name} until now and has moved to you. Everything said "
+        f"and done in it so far, every message, tool call and result, is in {name}'s own "
+        f"transcript at {path} . Before anything else, read that file with your file tool "
+        "(it can be long: read its end first, then earlier parts as you need them). Do not "
+        "ask the user to repeat what is in it, and do not look for other transcripts: that "
+        "file is this chat.\n\n"
+    )
+
+
+# What a session that picked a chat up from another tool is told to do with
+# that transcript, when the move came part-way through a turn rather than with
+# a new message.
+MOVED_NOTE = (
+    "Carry on from where that transcript stops. What it shows as done is done: look "
+    "before you redo any of it, then finish what the user asked for."
 )
 
 # After a limit is said to reset, a little longer: the reset time is the
@@ -233,6 +261,9 @@ class ChatSession:
         # transcript to hand a freshly opened CLI session, built once per provider
         self._recap_pending = False
         self._recap: str | None = None
+        # `handoff_note` for a chat that just came from another tool, given
+        # with the next prompt in place of the recap.
+        self._handoff: str | None = None
         # The environment of the chat's own account for auxiliary calls, set by the
         # manager; and the asking itself, while one is in the air.
         self.naming_env = None
@@ -313,6 +344,12 @@ class ChatSession:
                 self._job = False
                 if payload.get("phone"):
                     self._asked_at = time.time()
+                elif payload.get("from_chat") and not payload.get("queued"):
+                    # A note from another agent starts a turn of its own; an
+                    # earlier phone message already answered is not owed a
+                    # push at its end. Queued behind the person's turn, the
+                    # push the person is owed still comes when the chat idles.
+                    self._asked_at = None
             if type_ in WAKES_ARCHIVED or not (self._archived_mid_turn or self._job):
                 self._archived_mid_turn = False
                 chat = self.db.unarchive(self.chat_id)
@@ -572,6 +609,8 @@ class ChatSession:
         anything new, so what follows the transcript is an instruction rather
         than a message from the user.
         """
+        if self._handoff:
+            return None         # the old tool's whole transcript is read instead
         last = self.db.last_seq(self.chat_id)
         if last <= 0:
             return None
@@ -800,8 +839,11 @@ class ChatSession:
         instead of waking up blank behind a long conversation.
         """
         was = chat.get("account_id")
-        # A dict from the pool also moves the chat to another provider.
-        fields = account_id if isinstance(account_id, dict) else {"account_id": account_id}
+        # A dict from the pool also moves the chat to another provider, and
+        # says where the old one's transcript is (`handoff_note`).
+        fields = dict(account_id) if isinstance(account_id, dict) else {"account_id": account_id}
+        if isinstance(account_id, dict):
+            self._handoff = fields.pop("handoff", None)
         updated = self.db.update_chat(self.chat_id, provider_session_id=None, **fields) or chat
         await self.emit("account.switched", {
             "from": was, "to": fields["account_id"], "reason": reason,
@@ -871,6 +913,8 @@ class ChatSession:
             # line saying what happened is all it needs.
             if chat.get("account_id") == was and chat.get("provider_session_id"):
                 return RESUME_NOTE
+            if self._handoff:
+                return MOVED_NOTE
             recap = self._build_recap(HANDOVER_NOTE, handover=True)
             return f"{recap}{HANDOVER_NOTE}" if recap else HANDOVER_NOTE
         if account_id is None:
@@ -887,8 +931,15 @@ class ChatSession:
         await self._swap_provider(chat)
         self._recap = None
         await self._set_status("running")
+        if self._handoff:
+            return MOVED_NOTE
         recap = self._build_recap(HANDOVER_NOTE, handover=True)
         return f"{recap}{HANDOVER_NOTE}" if recap else HANDOVER_NOTE
+
+    def hand_off(self, note: str | None) -> None:
+        """The person moved this chat to another tool: its next prompt says
+        where the old one's transcript is (`handoff_note`)."""
+        self._handoff = note
 
     def archived_by_hand(self) -> None:
         """Somebody archived this chat. With a turn still running, the events
@@ -901,7 +952,8 @@ class ChatSession:
         return self.running is not None and not self.running.done()
 
     async def send(self, text: str, attachments: list[dict] | None,
-                   client_id: str | None = None, silent: bool = False, phone: bool = False) -> bool:
+                   client_id: str | None = None, silent: bool = False, phone: bool = False,
+                   sender: dict | None = None) -> bool:
         """Start a turn, or queue the message behind the one already running.
 
         Returns True when the message went to the back of the queue. Waiting for
@@ -920,8 +972,11 @@ class ChatSession:
 
         `phone`: sent from a phone that takes pushes, which makes the answer
         worth one (`DONE_PUSH_AFTER_S`).
+
+        `sender`: the mark of a note from another agent's chat (`from_chat`,
+        `from_name`), kept on the message; the turn it starts is not pushed.
         """
-        said = {"client_id": client_id} if client_id else {}
+        said = {**({"client_id": client_id} if client_id else {}), **(sender or {})}
         if phone:
             said["phone"] = True
         text = await self._capture_secrets(text)
@@ -1038,9 +1093,10 @@ class ChatSession:
         return True
 
     async def hold(self, text: str, attachments: list[dict] | None,
-                   client_id: str | None = None, phone: bool = False) -> tuple[str, list[dict]]:
+                   client_id: str | None = None, phone: bool = False,
+                   sender: dict | None = None) -> tuple[str, list[dict]]:
         """Accept durably during a restart without opening a provider turn."""
-        said = {"client_id": client_id} if client_id else {}
+        said = {**({"client_id": client_id} if client_id else {}), **(sender or {})}
         if phone:
             said["phone"] = True
         text = await self._capture_secrets(text)
@@ -1165,7 +1221,25 @@ class ChatSession:
                             {scope: self.db.last_tool_use(self.chat_id, hermes.written_by(scope))
                              for scope in hermes.WRITES})
         if scopes:
-            self._reviewing = asyncio.create_task(self._review(self.provider, brain, scopes))
+            notes = self._shared_notes() if "memory" in scopes else None
+            self._reviewing = asyncio.create_task(self._review(self.provider, brain, scopes, notes))
+
+    def _shared_notes(self) -> dict | None:
+        """Where this chat's memory review may leave a note for everybody on
+        the product it is filed under (`hermes.shared_notes`): only on a
+        shared Mac whose daemon names the inbox (`memory_inbox`), and only for
+        one of the company's products. A person's daemon is known by its
+        board (`board_home`) or, without one, by its user being one of the
+        people: a config that lost its board never makes a person's own
+        products the company's."""
+        inbox = self.cfg.memory_inbox
+        if not inbox:
+            return None
+        chat = self.db.get_chat(self.chat_id)
+        pid = (chat or {}).get("project_id")
+        product = self.db.divan.get_project(pid) if pid else None
+        person = bool(self.cfg.board_home) or hermes.among_people(self.cfg.board_group)
+        return hermes.shared_notes(inbox, person, product)
 
     def _note_skills(self) -> None:
         """Ask Hermes, off the turn's path, whether the chat's skills changed
@@ -1198,12 +1272,12 @@ class ChatSession:
         except Exception:
             log.exception("skills note of chat %s failed", self.chat_id)
 
-    async def _review(self, provider, brain, scopes: set[str]) -> None:
+    async def _review(self, provider, brain, scopes: set[str], notes: dict | None = None) -> None:
         try:
             if self.naming_env is not None and self.naming_env({
                     "provider": provider.name, "account_id": provider.cfg.account_id}) is None:
                 return
-            actions = await hermes.review(provider, brain, scopes)
+            actions = await hermes.review(provider, brain, scopes, notes)
             # Not through `emit`: a note about the chat is not something
             # happening in it, and does not bring an archived chat back.
             if self.db.get_chat(self.chat_id) is not None:
@@ -1433,7 +1507,8 @@ class ChatSession:
             # What the agent's routines delivered here since its last turn, so
             # the person's answer to a report reaches an agent that has read it.
             lead = residents.notes_block(residents.pop_notes(self.db, self.chat_id))
-            prompt, self._recap = f"{self._recap or ''}{lead}{text}", None
+            handoff, self._handoff = self._handoff, None
+            prompt, self._recap = f"{handoff or self._recap or ''}{lead}{text}", None
             note = getattr(self.provider, "skills_note", None)
             if note:
                 # Behind the message, as Hermes delivers it: the system prompt
@@ -1582,14 +1657,18 @@ class ChatSession:
                         nxt = await self.live_account(chat, True)
                     except Exception:
                         log.exception("could not find another sign-in")
-                if not nxt or nxt == chat.get("account_id") or nxt in moved:
+                aid = nxt["account_id"] if isinstance(nxt, dict) else nxt
+                if not aid or aid == chat.get("account_id") or aid in moved:
                     break
-                moved.add(nxt)
+                moved.add(aid)
                 tries = AUTH_RETRY_MAX     # a new sign-in is not retried on its own
                 log.warning("chat %s: account=%s cannot authenticate; moving to account=%s",
-                            self.chat_id, chat.get("account_id"), nxt)
+                            self.chat_id, chat.get("account_id"), aid)
                 chat = await self._rebind(chat, nxt, "auth")
-                recap = self._build_recap(text or "", handover=text is None)
+                # A move to another tool brings the old one's transcript note,
+                # which this path sends itself (only `_turn` reads `_handoff`).
+                handoff, self._handoff = self._handoff, None
+                recap = handoff or self._build_recap(text or "", handover=text is None)
                 body = text if text is not None else REVIVE_PROMPT
                 again = f"{recap}{body}" if recap else body
             if await self._retry_needs_handover(chat):

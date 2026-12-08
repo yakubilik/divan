@@ -176,6 +176,10 @@ def _ticket(row: sqlite3.Row, last_event: dict | None,
         # a ticket in babysee/app belongs to babysee. The wall groups by it.
         "project": project,
         "branch": row["branch"],
+        # The branch it starts from. A production request's ticket starts from
+        # the request's own, which is how the board knows it is not everybody's
+        # to read (`divan.request_of_base`).
+        "base": _col(row, "base_branch") or "",
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
         "started_at": row["started_at"],
@@ -231,6 +235,12 @@ def _ticket(row: sqlite3.Row, last_event: dict | None,
         # out of the events. Nothing else answers "what is it doing now" —
         # `stage` and `round` say where it is, not how it got there.
         "steps": steps,
+        # Whether the queue merges it once the verifier passes it. Not one it
+        # ends done with its branch kept, for a person to merge or drop: a
+        # comparison run (`"merge": false`, `ustabasi add --no-merge`), the
+        # same ticket on another engine beside it, or a card saying `no-merge`.
+        "merges": not (card.get("merge") is False or "no-merge" in (card.get("allowed") or [])),
+        "comparison": card.get("merge") is False,
     }
 
 
@@ -254,6 +264,41 @@ def trim_closed(snap: dict, limit=None) -> dict:
     return {**snap,
             "tickets": [t for t in tickets if t.get("status") not in CLOSED or id(t) in kept],
             "closed_total": len(closed)}
+
+
+#: The events that open or close a step (`_steps`), as SQL.
+STEP_KINDS = ("'start', 'check', 'report', 'done', 'failed', 'blocked',"
+              " 'cancelled', 'requeue', 'stuck', 'crash', 'limit'")
+
+
+def ticket_steps(ticket_id: int) -> list[dict]:
+    """One ticket's steps, oldest first, exactly as `snapshot` reports them on
+    that ticket — read from the queue when asked, never copied anywhere. Empty
+    where there is no queue or no such ticket."""
+    if not available():
+        return []
+    with _connect() as conn:
+        row = conn.execute("SELECT status FROM tickets WHERE id=?",
+                           (int(ticket_id),)).fetchone()
+        if row is None:
+            return []
+        events = conn.execute(
+            "SELECT ticket_id, ts, kind, msg FROM events "
+            f"WHERE ticket_id=? AND kind IN ({STEP_KINDS}) ORDER BY id",
+            (int(ticket_id),)).fetchall()
+    return _steps(events, row["status"])
+
+
+def tickets_by_base() -> dict[str, list[int]]:
+    """Every ticket's number, oldest first, under the branch it starts from.
+    A production request's ticket starts from the request's own branch, and
+    that is how it is known to be that request's (`golive`)."""
+    out: dict[str, list[int]] = {}
+    if available():
+        with _connect() as conn:
+            for row in conn.execute("SELECT id, base_branch FROM tickets ORDER BY id"):
+                out.setdefault(row["base_branch"] or "", []).append(row["id"])
+    return out
 
 
 def snapshot(project_for: Callable[[str], str | None] | None = None,
@@ -288,8 +333,7 @@ def snapshot(project_for: Callable[[str], str | None] | None = None,
         # in one query for the whole wall rather than one per ticket.
         history = conn.execute(
             "SELECT ticket_id, ts, kind, msg FROM events "
-            "WHERE kind IN ('start', 'check', 'report', 'done', 'failed', 'blocked',"
-            " 'cancelled', 'requeue', 'stuck', 'crash', 'limit') ORDER BY id"
+            f"WHERE kind IN ({STEP_KINDS}) ORDER BY id"
         ).fetchall()
         # And the newest merge event of every ticket, for whether its work is
         # in the base: a finished ticket says so on the Work page.
@@ -368,6 +412,36 @@ async def _cli(*args: str, stdin: str | None = None) -> str:
         if proc.returncode != 0:
             raise ValueError(msg or "ustabasi refused")
         return msg
+
+
+#: Letters only Turkish uses among the languages a title is likely to be typed
+#: in, as the queue's own `cli.check_title` lists them. Escapes, so this file
+#: carries none of them.
+TURKISH_LETTERS = frozenset("\u00e7\u011f\u0131\u00f6\u015f\u00fc"
+                            "\u00c7\u011e\u0130\u00d6\u015e\u00dc")
+
+
+def check_title(title: str) -> str | None:
+    """Why the queue would refuse this title, or None: its `cli.check_title`,
+    asked before anything is filed.
+
+    A ticket's title becomes its branch name and its merge commit, so a queue
+    whose `artifact_language` is English (the default) takes no title with a
+    Turkish letter in it. Said again here rather than imported because the
+    queue is another program and may not be in this checkout at all;
+    `tests/test_board_language.py` holds the two to the same answers.
+    """
+    # The config the CLI itself will read: it inherits this daemon's environment.
+    cfg = _queue_config(os.environ.get("USTABASI_CONFIG"))
+    language = str(cfg.get("artifact_language") or "").strip()
+    if language.lower() != "en" and language not in ("", "English"):
+        return None
+    found = sorted(set(title) & TURKISH_LETTERS)
+    if not found:
+        return None
+    return ("a ticket's title is in English, because it becomes the branch name and the"
+            f" merge commit: this one contains {' '.join(found)}")
+
 
 # What `add` prints when it has queued something: `#41 queued: the title …`.
 QUEUED = re.compile(r"#(\d+)\s+queued\b")
@@ -464,15 +538,32 @@ async def prioritise(ticket_id: int, priority: int = 1) -> dict:
 # events are a checklist — which steps are behind it, which one it is on, and
 # which of the ones behind it were turned down.
 
-# `worker round 1 pid 26328 model claude-opus-5 account main`, which is the
-# queue writing to its own log. Every field after the round is optional: an
-# older queue wrote fewer of them, and a step with no pid is still a step.
+# `worker round 1 pid 26328 model claude-opus-5 account main engine claude`,
+# which is the queue writing to its own log. Every field after the round is
+# optional: an older queue wrote fewer of them, and a step with no pid is still
+# a step. The engine is the tool the run went through: `claude`, or `gemini`
+# for a run through Antigravity on a Gemini account.
 START_LINE = re.compile(
     r"^\s*(\w+)\s+round\s+(\d+)"
     r"(?:.*?\bpid\s+(\d+))?"
     r"(?:.*?\bmodel\s+(\S+))?"
     r"(?:.*?\baccount\s+(\S+))?"
+    r"(?:.*?\bengine\s+(\S+))?"
 )
+
+
+def _engine(said: str | None, model: str | None) -> str | None:
+    """The engine a run went through: the queue's word for it, or, from a queue
+    that wrote none, what its model id says (`claude-…`, `gemini-…`). None
+    where neither says (a check, a model id of neither family, or a Gemini run
+    on agy's default model from before engines were written): a step carries
+    no key it has nothing to say with."""
+    if said and said != "-":
+        return said
+    for engine in ("claude", "gemini"):
+        if (model or "").startswith(f"{engine}-"):
+            return engine
+    return None
 
 # What ended the step that was running, in the word the checklist marks it with.
 # `ok` is a step that did what it was for; `rejected` is a verifier sending the
@@ -527,12 +618,14 @@ def _steps(events: list[sqlite3.Row], status: str) -> list[dict]:
             if not m:
                 continue
             close(ev["ts"], "stopped")
+            model = None if m.group(4) == "-" else m.group(4)
             out.append(step(
                 stage=m.group(1), round=int(m.group(2)), at=ev["ts"],
                 pid=int(m.group(3)) if m.group(3) else None,
-                # The queue writes a dash for the two a check has none of.
-                model=None if m.group(4) == "-" else m.group(4),
+                # The queue writes a dash for the ones a check has none of.
+                model=model,
                 account=None if m.group(5) == "-" else m.group(5),
+                engine=_engine(m.group(6), model),
             ))
         elif kind == "check":
             # The check's own words on how it went. It is usually a step that
@@ -1020,6 +1113,22 @@ def _ticket_runs(row: sqlite3.Row) -> list[tuple[Path, int, str, float]]:
     return sorted(out, key=lambda r: (r[3], r[0].name))
 
 
+def _run_engine(path: Path) -> tuple[str | None, str | None]:
+    """(engine, model) a run went through, off the command the queue started it
+    with (`cmd.json`): `gemini` for a run through Antigravity on a Gemini
+    account, `claude` for any other, and the `--model` it was given — none for
+    a Gemini run left on agy's own default. (None, None) where it cannot be read."""
+    try:
+        spec = json.loads((path / "cmd.json").read_text())
+    except (OSError, ValueError):
+        return None, None
+    argv = [str(a) for a in spec.get("argv") or []] if isinstance(spec, dict) else []
+    env = (spec.get("env") if isinstance(spec, dict) else None) or {}
+    engine = "gemini" if env.get("USTABASI_PROVIDER") == "gemini" else "claude"
+    model = argv[argv.index("--model") + 1] if "--model" in argv[:-1] else None
+    return engine, model
+
+
 def telemetry(ticket_id: int) -> dict | None:
     """How long this ticket's runs took and what they used, run by run and
     added up. None where there is no queue, no such ticket, or no run of it
@@ -1077,10 +1186,14 @@ def telemetry(ticket_id: int) -> dict | None:
                 for k, v in r["turn"].items():
                     tokens[k] += v
 
+        # Which engine and model it ran on: the same ticket is run on Claude and
+        # on Gemini side by side to compare them, and this says which was which.
+        engine, model_name = (None, None) if shell else _run_engine(path)
         runs.append({
             "run": path.name, "stage": stage, "round": round_no,
             "started_at": started, "ended_at": ended, "live": live,
             "model": not shell, "session": log["session"],
+            "engine": engine, "model_name": model_name,
             "tokens": {k: int(v) for k, v in tokens.items()} if tokens is not None else None,
             "cost_usd": round(cost, 6) if cost is not None else None,
         })
@@ -1234,10 +1347,11 @@ def wants_chat(kind: str) -> bool:
     return bool(kind) and kind not in QUIET_KINDS
 
 
-def _queue_config() -> dict:
-    """The queue's config.json, next to its CLI; empty when there is none."""
+def _queue_config(path: str | None = None) -> dict:
+    """The queue's config.json, next to its CLI unless `path` names another;
+    empty when there is none."""
     try:
-        return json.loads((CLI.parent.parent / "config.json").read_text()) or {}
+        return json.loads(Path(path or CLI.parent.parent / "config.json").read_text()) or {}
     except (OSError, ValueError):
         return {}
 

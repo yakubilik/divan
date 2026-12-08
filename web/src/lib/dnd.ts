@@ -58,3 +58,21 @@ export function readSectionDrag(dt: DataTransfer | null): string | null {
 export function hasSectionDrag(dt: DataTransfer | null): boolean {
   return !!dt && Array.from(dt.types).includes(SECTION_DND);
 }
+
+// ── an item on the board ────────────────────────────────────────────────────
+
+/** Dragging an item within a column of the board or into another. A type of its
+ *  own for the reason above. What the drag means — who may start one, which
+ *  place a drop is — is `lib/board.ts`; this is only the payload. */
+export const CARD_DND = 'application/x-rac-card';
+
+export function setCardDrag(dt: DataTransfer, id: string): void {
+  dt.setData(CARD_DND, id);
+  // As above: Firefox will not start a drag that carries nothing it knows.
+  dt.setData('text/plain', id);
+  dt.effectAllowed = 'move';
+}
+
+export function hasCardDrag(dt: DataTransfer | null): boolean {
+  return !!dt && Array.from(dt.types).includes(CARD_DND);
+}

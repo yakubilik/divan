@@ -48,6 +48,45 @@ or moves to the next account in `claude_accounts` when one is spent, and records
 cost (`ustabasi show N`). `slots` (1) is how many tickets run at once; raising it multiplies
 the burn.
 
+**When every Claude account is spent**, a ticket can carry on on Gemini, run with Google's
+Antigravity CLI (`agy`, Homebrew's `antigravity-cli` cask) instead of the queue pausing: list
+Google sign-ins in `gemini_accounts` (an account Divan added has its folder in
+`~/.divan/accounts/gemini-<hex>`, agy's HOME for the run; the person's git and gh settings are
+named for it). Only a Google sign-in is used, the quota a Google AI subscription pays for,
+never an API key: keys, Application Default Credentials, Vertex and other credentials from the
+environment are emptied for the run. The worker and the verifier run there (`agy -p` reading
+the prompt as a stream-json message on stdin, never on its command line, where every user of the
+computer could read it; its stream-json out, the report held to `--json-schema`); triage stays
+on Claude, so a blocked question goes straight to you meanwhile. The worker approves its own
+tools as Claude's worker does, past a guard Ustabasi puts in the account's agy hooks
+(`agy_guard.py`): before every call that runs or changes something it runs the computer's
+Claude Code `PreToolUse` hooks (the main-checkout guard among them) and refuses the call when
+one refuses or cannot answer, and refuses any change to the account's own agy folder; it runs
+with root's Python where that works, so Divan's chats on the same account recognize it. The
+verifier only reads (agy set to ask before every edit and
+command, and nobody answers a print-mode run). Gemini is not used for a repository with agy
+customizations that run code of their own (`hooks.json`, `plugins.json`, `plugins/`,
+`mcp_config.json` or `mcp.json` in `.agents/` or `.agent/`, up to the repository's root): a
+hook there could approve a call past the guard, so the ticket waits for a Claude account; so
+does an account whose own agy folder has another hook, MCP servers, plugins or allow rules. An
+account `agy usage` says is not signed in, or that Google still wants verified, is not run. The first run after a Claude account is free again goes back to
+Claude. On each move the run starts by reading the transcript of the session the ticket leaves
+(a copy in the ticket's scratch folder: Claude Code's session, or the stream-json log of the
+Gemini run, since agy keeps no transcript a model reads), and the session it had on the tool it
+returns to is resumed, as a Divan chat does when it changes tool. A Gemini account whose
+models' 5-hour or weekly bucket is spent (`agy usage --json`, asked every three minutes at
+most) waits for that bucket's reset like a limited Claude account. Such a fallback run gets
+the model `gemini_models` names for its role; empty leaves agy on its own default.
+
+**A ticket can run on Gemini by choice**, to compare it with Claude on real work: a Gemini
+model id for the worker or the verifier (`ustabasi add --model gemini-4-neon-xhigh`) runs
+that role through agy on a Gemini account with that model, under the same guards, while the
+other roles stay on Claude; while no Gemini account is free the ticket waits by itself. `add`
+refuses a model the configured Gemini accounts do not offer (`agy models`). File the same
+ticket a second time with `--no-merge`: a comparison run ends done with its branch kept,
+never merged and never pushed, and `ustabasi show` and the board say which engine and model
+each run used.
+
 ## What it needs
 
 - macOS or Linux, Python 3.11 or newer (standard library only, no venv), `git`.
@@ -87,6 +126,8 @@ the same path for both the queue and the daemon.
    | `slots` | 1 | tickets running at the same time |
    | `default_allowed` | `["merge"]` | `[]` to merge nothing by yourself |
    | `claude_accounts` | `[]` (`~/.claude`) | accounts in priority order, `{name, dir}` |
+   | `gemini_accounts` | `[]` | Gemini (agy) Google sign-ins used while every Claude account is spent, or for a ticket's own Gemini model, `{name, dir}` |
+   | `gemini_models` | empty | the agy model a fallback run on Gemini gets, `{"worker": …, "verifier": …}` |
    | `owner_language` | `en` | the language agents write their questions to you in |
    | `owner_only_words` | `[]` | your language's words for keys and money (they skip triage) |
    | `notify_cmd` | `[]` | a command that gets each message on stdin |

@@ -120,6 +120,24 @@ the chat's own tool and sign-in.
 - **What shows.** What it changed, in Hermes's words ("User profile
   updated"), as one line on the chat's timeline (`hermes.review`). A review
   that changed nothing shows nothing.
+- **Notes for a company product.** On a shared Mac whose daemon names the
+  memory inbox (`memory_inbox` in its `config.toml`), the memory review of a
+  chat filed under one of the company's products (any product on the admin's
+  daemon; on a person's, only the company's copies its board door keeps) is
+  given one tool that is not Hermes's: `shared_note(topic, text)`, served by
+  `hermes_host.py` beside the others. The review's prompt gets a paragraph
+  more, after Hermes's: call it only for a lasting fact everybody on that
+  product needs (a decision, how a part of it works, a pitfall), and never for
+  anything personal, a secret or key, or who said what. The tool writes one
+  plain-text note for the chat's own product into the inbox,
+  `<inbox>/<product>/<user>-<YYYY-MM-DD>-<topic>.md`, which the admin's memory
+  keeper works into the brain's memory of that product every night; it can
+  write nowhere else, never overwrites and follows no link. Each note it left
+  shows as "Shared note left for everyone on PRODUCT". A chat on no product, or
+  on a person's own, and a skill review, are not given it.
+  [MULTIUSER.md](MULTIUSER.md#shared-project-memory) has the rest, and how to
+  turn it on; the rule in the shared brain that asks an agent to write such a
+  note itself stays, as the fallback for what no review leaves.
 
 A review spends the chat's sign-in like a turn does. The Codex review has not
 been run against a signed-in Codex.

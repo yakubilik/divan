@@ -1,4 +1,5 @@
 import { ApprovalForm } from './ApprovalForm';
+import { HandoverCard } from './Handover';
 import { structuredInput, type ApprovalResponse } from '../lib/approval-input';
 import { memo, useCallback, useId, useMemo, useRef, useState } from 'react';
 import { C, MEDIA, R } from '../lib/theme';
@@ -264,13 +265,67 @@ function Attachments({ list, hostKey }: { list: any[]; hostKey: string }) {
   );
 }
 
-function UserBubble({ item, hostKey }: { item: Extract<Item, { kind: 'user' }>; hostKey: string }) {
+function UserBubble({ item, hostKey, onTicket }: {
+  item: Extract<Item, { kind: 'user' }>; hostKey: string; onTicket?: ((id: number) => void) | null;
+}) {
+  if (item.from) return <AgentNote item={item} hostKey={hostKey} />;
+  return <PersonBubble item={item} hostKey={hostKey} onTicket={onTicket} />;
+}
+
+/** A message another agent sent into this chat (`divan chat send`): not the
+ *  person talking, so one quiet line naming the sender, opened on a click.
+ *  The answer it started is drawn as any other. */
+function AgentNote({ item, hostKey }: { item: Extract<Item, { kind: 'user' }>; hostKey: string }) {
+  const [open, setOpen] = useState(false);
+  const detail = `agent-note-${useId()}`;
+  const name = item.from!.name;
+  return (
+    <div
+      data-agent-note={item.from!.chat}
+      style={{
+        alignSelf: 'stretch', minWidth: 0, background: C.surface, border: `1px solid ${C.border}`,
+        borderRadius: R.card, overflow: 'hidden',
+      }}
+    >
+      <button
+        type="button" className="dv-hit" onClick={() => setOpen((o) => !o)}
+        aria-expanded={open} aria-controls={detail} title={`Note from ${name}`}
+        style={{
+          display: 'flex', alignItems: 'center', gap: 8, width: '100%', minHeight: 36,
+          padding: '0 12px', background: 'transparent', border: 'none', cursor: 'pointer',
+          textAlign: 'left', fontSize: 13, lineHeight: '19px', color: C.text2,
+        }}
+      >
+        <Icon path={P.agent} size={13} color={C.mute} />
+        <span data-agent-note-title style={{
+          flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+          color: C.text,
+        }}>Note from {name}</span>
+        {item.queued && <span style={{ ...mono, flexShrink: 0, fontSize: 11, color: C.mute }}>queued</span>}
+        <Icon path={open ? P.chevronDown : P.chevronRight} size={12} color={C.faint} />
+      </button>
+      {open && (
+        <div id={detail} role="region" aria-label={`Note from ${name}`} style={{
+          borderTop: `1px solid ${C.border}`, padding: '10px 12px 12px',
+          fontSize: 14, lineHeight: '21px', whiteSpace: 'pre-wrap', color: C.text,
+        }}>
+          <Attachments list={item.attachments} hostKey={hostKey} />
+          {withSecrets(item.text)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PersonBubble({ item, hostKey, onTicket }: {
+  item: Extract<Item, { kind: 'user' }>; hostKey: string; onTicket?: ((id: number) => void) | null;
+}) {
   const notice = useMemo(
     () => (item.attachments?.length ? null : ticketNotice(item.text)), [item.text, item.attachments]);
   if (notice) {
     return (
       <>
-        <Notice notice={notice} queued={item.queued} />
+        <Notice notice={notice} queued={item.queued} onTicket={onTicket} />
         {notice.after && <Bubble>{withSecrets(notice.after)}</Bubble>}
       </>
     );
@@ -292,8 +347,11 @@ function UserBubble({ item, hostKey }: { item: Extract<Item, { kind: 'user' }>; 
  *
  *  One capsule row — its badge, number, title and pill — and the report behind
  *  it. The paragraph that tells the agent what to do is part of the stored
- *  message and of what the agent read; it is not drawn here at all. */
-function Notice({ notice, queued }: { notice: TicketNotice; queued: boolean }) {
+ *  message and of what the agent read; it is not drawn here at all. Where the
+ *  screen can open tickets, the report ends with the way to the ticket itself. */
+function Notice({ notice, queued, onTicket }: {
+  notice: TicketNotice; queued: boolean; onTicket?: ((id: number) => void) | null;
+}) {
   const word = tl(NOTICE_KEY[notice.state]);
   return (
     <TaskRow state={NOTICE_ROW[notice.state]} title={notice.title} meta={`#${notice.ticket}`} word={word}
@@ -310,6 +368,8 @@ function Notice({ notice, queued }: { notice: TicketNotice; queued: boolean }) {
           ? <div className="dv-task-text">{withSecrets(notice.report)}</div>
           : <div className="dv-task-text is-quiet">{tl('timelineNoReportCameWith')}</div>,
         ...notice.facts.map((f, i) => <div key={i} className="dv-task-fact">{withSecrets(f, `f${i}`)}</div>),
+        onTicket ? <button type="button" className="dv-btn dv-btn--primary dv-hit" data-go-details={notice.ticket}
+          onClick={() => onTicket(notice.ticket)}>{tl('timelineGoDetails')}</button> : null,
       ]} />
   );
 }
@@ -614,18 +674,20 @@ function CardLink({ filed, link, index }: { filed: Filed; link: TicketLink; inde
   );
 }
 
-const Row = memo(function Row({ item, prevTs, hostKey, chatId, onRespond }: {
+const Row = memo(function Row({ item, prevTs, hostKey, chatId, onRespond, onTicket }: {
   item: Exclude<Item, Step>; prevTs: number | null; hostKey: string; chatId?: string; onRespond: Respond;
+  onTicket?: ((id: number) => void) | null;
 }) {
   const gap = prevTs == null || item.ts - prevTs > 1800;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       {gap && <Divider ts={item.ts} />}
-      {item.kind === 'user' && <UserBubble item={item} hostKey={hostKey} />}
+      {item.kind === 'user' && <UserBubble item={item} hostKey={hostKey} onTicket={onTicket} />}
       {item.kind === 'assistant' && <Assistant item={item} hostKey={hostKey} chatId={chatId} />}
       {item.kind === 'approval' && (
         <Approval item={item} onRespond={(d, response) => onRespond(item.requestId, d, response)} />
       )}
+      {item.kind === 'handover' && <HandoverCard hostKey={hostKey} item={item} />}
       {item.kind === 'turn' && <TurnSummary item={item} />}
       {item.kind === 'error' && <Failure item={item} />}
     </div>
@@ -770,6 +832,9 @@ export function Timeline({ items, hostKey, chatId, onRespond, onSend, tickets, b
     open: (id) => ticketsNow.current?.open(id),
     describe: (id) => ticketsNow.current?.describe(id) ?? null,
   } : null), [!!tickets, told]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A ticket notice only opens its ticket; it must not redraw when a card moves.
+  const openTicket = useMemo(() => (tickets ? (id: number) => ticketsNow.current?.open(id) : null),
+    [!!tickets]); // eslint-disable-line react-hooks/exhaustive-deps
   // The handler is rebuilt on every render of the screen above; a row must not
   // redraw because of that, so what the rows hold is a stable stand-in for it.
   const latest = useRef(onRespond);
@@ -834,7 +899,8 @@ export function Timeline({ items, hostKey, chatId, onRespond, onSend, tickets, b
             </CardBoundary>
           );
         }
-        return <Row key={b.item.id} item={b.item} hostKey={hostKey} chatId={chatId} onRespond={respond} prevTs={before} />;
+        return <Row key={b.item.id} item={b.item} hostKey={hostKey} chatId={chatId} onRespond={respond} prevTs={before}
+                    onTicket={openTicket} />;
       })}
       {waiting && <Waiting lang={lang} since={prevTs ?? mounted} />}
       {writing && <Waiting lang={lang} since={writing.ts} writing={writing} />}

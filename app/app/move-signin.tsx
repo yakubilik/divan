@@ -9,8 +9,8 @@ import { alert } from '../src/components/overlay';
 import { callHost } from '../src/reach';
 import { clearCleanup, cleanupComputer, cleanupSource, finishCleanup, readCleanup, type SignInCleanup } from '../src/signin-cleanup';
 import type { CliAccount, Provider } from '../src/protocol';
+import { TOOL_NAMES } from '../src/protocol';
 
-const NAMES: Record<string, string> = { claude: 'Claude', codex: 'Codex' };
 
 /** One signed-in account on some other paired computer. */
 type Source = { hostId: string; hostName: string; account: CliAccount };
@@ -205,7 +205,7 @@ export default function MoveSignIn() {
                       {s.hostName} · {s.account.is_default ? name : <Text style={{ fontWeight: '600' }}>{name}</Text>}
                     </Text>
                     <Text numberOfLines={1} style={{ fontSize: 12, color: c.muted }}>
-                      {[NAMES[s.account.provider], s.account.detail].filter(Boolean).join(' · ')}
+                      {[TOOL_NAMES[s.account.provider], s.account.detail].filter(Boolean).join(' · ')}
                     </Text>
                   </View>
                 </Pressable>

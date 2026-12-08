@@ -601,7 +601,9 @@ class DB:
 
     def _file_unfiled(self) -> None:
         """File every chat whose product is still a guess: the ones from before
-        chats were filed at all, and the ones only their folder filed. At start."""
+        chats were filed at all, and the ones only their folder filed. At start,
+        and when the company's products or their folders changed
+        (`Server.sync_company`)."""
         before = self._c.execute("SELECT id, cwd, project_id FROM chats "
                                  "WHERE project_by='before'").fetchall()
         if before:

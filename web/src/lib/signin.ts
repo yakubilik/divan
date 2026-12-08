@@ -66,6 +66,9 @@ export function step(s: SignIn, e: Step): SignIn {
       return s.stage === 'done' ? s : { ...START, problem: e.why };
     case 'prompt':
       if (s.stage === 'done' || s.stage === 'method') return s;
+      // Signed in, and Google wants the account verified first (Gemini): its
+      // page to open, then a wait, whatever stage the sheet had reached.
+      if (e.prompt.verify) return { ...s, prompt: e.prompt, stage: 'waiting', problem: null };
       // The computer has the authorization code from its own browser.
       if (e.prompt.finishing) return { ...s, prompt: e.prompt, stage: 'finishing', problem: null };
       // A mail sign-in asks again when the e-mailed code did not work; a

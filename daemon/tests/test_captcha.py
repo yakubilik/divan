@@ -63,6 +63,17 @@ def test_a_drag_is_pressed_moved_and_released():
     asyncio.run(run())
 
 
+
+def test_a_scroll_turns_the_wheel_inside_the_box_and_no_further():
+    async def run():
+        desk = captcha.Desk(lambda *_: asyncio.sleep(0))
+        c = _case(desk, {"x": 0, "y": 100, "w": 800, "h": 600})
+        await desk.input("c1", [{"type": "scroll", "x": 0.5, "y": 2, "dx": 0, "dy": 99999}], 1)
+        (m, p), = c.page.sent
+        assert (m, p["type"], p["x"], p["y"]) == ("Input.dispatchMouseEvent", "mouseWheel", 400, 700)
+        assert (p["deltaX"], p["deltaY"]) == (0, captcha.SCROLL_MAX)
+    asyncio.run(run())
+
 def test_finish_tells_once_and_input_is_refused_after():
     async def run():
         told = []
@@ -96,6 +107,68 @@ def test_unknown_frame_is_rejected_before_any_page_input(frame):
         assert error.value.code == "stale_frame"
         assert c.page.sent == []
         assert c.sent == {}
+    asyncio.run(run())
+
+
+def test_keys_are_typed_whatever_frame_they_name_and_a_tap_is_not():
+    """Keys go to the focused field. Refusing them for a frame gone by while
+    they queued would drop letters the person's own field had already counted;
+    a tap still belongs to the picture it was made on."""
+    async def run():
+        desk = captcha.Desk(lambda *_: asyncio.sleep(0))
+        c = _case(desk, {"x": 0, "y": 0, "w": 100, "h": 100})
+        await desk.input(c.id, [{"type": "text", "text": "pw"}, {"type": "key", "key": "Enter"}], 99)
+        assert c.page.sent[0] == ("Input.insertText", {"text": "pw"})
+        assert [p["key"] for m, p in c.page.sent if m == "Input.dispatchKeyEvent"] == ["Enter", "Enter"]
+        c.page.sent.clear()
+        await desk.input(c.id, [{"type": "key", "key": "Tab", "shift": True}, {"type": "key", "key": "Tab"}])
+        assert [p["modifiers"] for _, p in c.page.sent] == [8, 8, 0, 0]       # Shift+Tab goes back a field
+        with pytest.raises(captcha.CaptchaError) as error:
+            await desk.input(c.id, [{"type": "text", "text": "x"}, {"type": "tap", "x": 0.5, "y": 0.5}], 99)
+        assert error.value.code == "stale_frame"
+    asyncio.run(run())
+
+
+def test_a_sign_in_page_is_shown_whole_and_left_where_it_was_scrolled():
+    """A sign-in page is the whole page, never closed in on the focused field,
+    which is only marked on it (never its value), so the person taps the next
+    field as on a page of their own. The focused field is brought back into
+    the window when it leaves it, but not after a scroll, until a tap or a key."""
+    class FieldPage(StubPage):
+        def __init__(self):
+            super().__init__()
+            self.field = {"x": 600, "y": 500, "w": 200, "h": 30, "secret": False}
+            self.follow = []
+
+        async def viewport(self):
+            return {"w": 1280, "h": 800, "px": 0, "py": 0, "dpr": 1}
+
+        async def focused(self, follow=True):
+            self.follow.append(follow)
+            return dict(self.field)
+
+        async def __call__(self, method, **params):
+            return {"data": str(self.field["y"])} if method == "Page.captureScreenshot" else {}
+
+    async def run():
+        desk = captcha.Desk(lambda *_: asyncio.sleep(0))
+        c = _case(desk, {"x": 0, "y": 0, "w": 1280, "h": 800})
+        c.page, c.whole, c.reason = FieldPage(), True, "login"
+
+        async def frame():
+            c.box_at = 0.0          # past BOX_FRESH_S: the focus is looked at again
+            return await desk.frame(c.id, 720, "v")
+        whole = {"x": 0, "y": 0, "w": 1280, "h": 800}
+        first = await frame()
+        assert c.box == whole and c.page.follow[-1] is True
+        assert first["focus"] == {"x": 600 / 1280, "y": 500 / 800, "w": 200 / 1280, "h": 30 / 800, "secret": False}
+        await desk.input(c.id, [{"type": "scroll", "x": 0.5, "y": 0.5, "dx": 0, "dy": 300}], c.seq)
+        c.page.field["y"] = 200     # the page moved under the wheel
+        await frame()
+        assert c.box == whole and c.page.follow[-1] is False
+        await desk.input(c.id, [{"type": "tap", "x": 0.5, "y": 0.5}], c.seq)
+        await frame()
+        assert c.box == whole and c.page.follow[-1] is True
     asyncio.run(run())
 
 
@@ -150,19 +223,6 @@ def test_until_is_read_or_refused():
         with pytest.raises(captcha.CaptchaError) as error:
             captcha.parse_until(bad)
         assert error.value.code == "bad_until"
-
-
-def test_the_view_follows_the_focused_field_and_stays_in_the_page():
-    vp = {"w": 1280, "h": 800}
-    assert captcha.around(None, vp) == {"x": 0, "y": 0, "w": 1280, "h": 800}
-    box = captcha.around({"x": 600, "y": 400, "w": 200, "h": 30}, vp)
-    assert box["w"] == captcha.FOCUS_MIN_W and box["x"] <= 600 and box["x"] + box["w"] >= 800
-    assert box["y"] <= 400 and box["y"] + box["h"] >= 430
-    corner = captcha.around({"x": 1250, "y": 790, "w": 20, "h": 8}, vp)
-    assert corner["x"] + corner["w"] == 1280 and corner["y"] + corner["h"] == 800
-    mark = captcha._within({"x": 600, "y": 400, "w": 200, "h": 30, "secret": True}, box)
-    assert 0 <= mark["x"] <= 1 and 0 <= mark["y"] <= 1 and mark["secret"] is True
-    assert set(mark) == {"x", "y", "w", "h", "secret"}       # never the field's value
 
 
 def test_a_password_manager_paste_is_typed_whole():

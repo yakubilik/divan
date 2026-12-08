@@ -915,7 +915,7 @@ export const SheetBar = _SheetBar;
  *  `secret` is a token: the app has always hidden one behind an eye rather than
  *  printing it on a screen somebody is holding up to a camera. */
 export function FieldRow({ label, value, onChange, placeholder, keyboard, secret, shown, onShow,
-                          first, style }: {
+                          multiline, right, first, style }: {
   label: string;
   value: string;
   onChange: (next: string) => void;
@@ -925,6 +925,11 @@ export function FieldRow({ label, value, onChange, placeholder, keyboard, secret
   /** …and whether it is being shown right now. */
   shown?: boolean;
   onShow?: () => void;
+  /** A value that is lines rather than a word: a password's notes. A one-line
+   *  box would drop the line breaks of what it was handed. */
+  multiline?: boolean;
+  /** A control at the end, after the eye: a small button that fills the box. */
+  right?: React.ReactNode;
   first?: boolean;
   style?: StyleProp<ViewStyle>;
 }) {
@@ -937,13 +942,16 @@ export function FieldRow({ label, value, onChange, placeholder, keyboard, secret
         <TextInput mono value={value} onChangeText={onChange} placeholder={placeholder}
           placeholderTextColor={t.ink3} autoCapitalize="none" autoCorrect={false}
           keyboardType={keyboard ?? 'default'} secureTextEntry={!!secret && !shown}
-          style={{ fontSize: 15, color: t.ink, letterSpacing: secret && !shown ? 2 : 0 }} />
+          multiline={multiline} textAlignVertical={multiline ? 'top' : undefined}
+          style={[{ fontSize: 15, color: t.ink, letterSpacing: secret && !shown ? 2 : 0 },
+                  multiline ? { minHeight: 15 * 1.4 * 3 } : null]} />
       </View>
       {!!secret && (
         <Pressable accessibilityLabel={label} onPress={onShow} hitSlop={10} style={dim}>
           <Icon name={shown ? 'visibility_off' : 'visibility'} size={20} color={t.ink3} />
         </Pressable>
       )}
+      {right}
     </View>
   );
 }

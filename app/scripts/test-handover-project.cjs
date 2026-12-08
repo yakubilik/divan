@@ -79,24 +79,23 @@ const count = (markup, re) => (markup.match(re) ?? []).length;
 
 const checks = [];
 
-// 2 · the head, and the segment that is three addresses
+// 2 · the head, and the segment: two addresses of this page, and the board's own
 {
   const page = stand({ project: 'quire' });
   R.pressOn('bdBoard');
-  const toBoard = R.params.get().tab;
-  const board = draw();
+  const toBoard = R.nav.pushed();
   R.pressOn('pjChats');
   const toChats = R.params.get().tab;
   const chats = draw();
   R.pressOn('overview');
   const toOverview = R.params.get().tab;
-  const reloaded = ['board', 'chats'].map((tab) => stand({ project: 'quire', tab }));
-  checks.push(['the head is monogram, name, one sentence and a meta line with the stage as a word, no stage bar; the segment switches the view and each view is its own address that a redraw lands on',
+  const reloaded = stand({ project: 'quire', tab: 'chats' });
+  checks.push(['the head is monogram, name, one sentence and a meta line with the stage as a word, no stage bar; the segment switches the view, each view is its own address that a redraw lands on, and Board opens the board on this product',
     R.styles(page).some((s) => s.width === 44 && s.height === 44) && page.includes('>Quire<')
     && page.includes('SaaS · client portals for studios') && page.includes('>pjSince · pjRunsOn<')
     && !/prRail|stageBar|bdIdea|bdGrowth/.test(page)
-    && toBoard === 'board' && board.includes('>plNone<') && toChats === 'chats' && chats.includes('>pjNoChats<')
-    && toOverview === '' && reloaded[0].includes('>plNone<') && reloaded[1].includes('>pjNoChats<')]);
+    && JSON.stringify(toBoard) === '["/board?project=quire"]' && toChats === 'chats' && chats.includes('>pjNoChats<')
+    && toOverview === '' && reloaded.includes('>pjNoChats<')]);
 }
 
 // 3 · the board summary

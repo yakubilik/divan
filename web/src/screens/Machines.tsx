@@ -23,6 +23,7 @@ import { useDivanStore } from '../lib/divan';
 import { T } from '../lib/theme';
 import type { View } from '../lib/shell';
 import { Button, Card, EmptyState, Quoted, SectionHeader, Write } from '../ui/divan';
+import { CallButton } from '../components/Call';
 
 /** How long ago it answered, the way W12 says it: `12s ago` while it is still
  *  seconds, and the panel's own `2h 14m` after that. */
@@ -151,6 +152,8 @@ export function Machines({ view, onView, onFocus }: {
                       {a === 'remove' && confirming === m.key ? t('machinesSure') : ACTION_LABEL[a]}
                     </button>
                   ))}
+                  {/* A call to this computer about everything on it. */}
+                  <CallButton hostKey={m.key} />
                 </div>
                 {confirming === m.key && <p>{t(hosts[m.key]?.cfg.via ? 'removeHostDirectory'
                   : hosts[m.key]?.status === 'online' ? 'removeHostOnline' : 'removeHostOffline')}</p>}

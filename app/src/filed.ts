@@ -31,13 +31,6 @@ export function ticketRoute(cards: { id: string; host: string; ustabasi_id: numb
   return card ? `/card/${card.id}?host=${card.host}&from=chat` : `/ticket/${id}?from=chat`;
 }
 
-/** The product a chat is filed under, by the name the board gives it. */
-export function filedUnder(projects: { name: string; ids: Record<string, string> }[],
-                           host: string | null | undefined, projectId: string | null | undefined): string | null {
-  if (!host || !projectId) return null;
-  return projects.find((p) => p.ids[host] === projectId)?.name ?? null;
-}
-
 /** The word on a filed ticket's chip in the chat.
  *
  *  The board card's column where a board has a card for the ticket: that is

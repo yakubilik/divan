@@ -189,7 +189,7 @@ const ReactNative = {
   useWindowDimensions: () => ({ width: 390, height: 844 }),
   AppState: { addEventListener: () => ({ remove() {} }) },
   // The app's own dialog closes the keyboard before it comes up.
-  Keyboard: { dismiss: () => {}, addListener: () => ({ remove() {} }) },
+  Keyboard: { dismiss: () => {}, addListener: () => ({ remove() {} }), isVisible: () => false },
   Platform: { OS: 'ios', select: (o) => o.ios ?? o.default },
 };
 
@@ -199,6 +199,18 @@ const STUBS = {
   'react-native': ReactNative,
   // The board face is Plane in a web view: drawn as a tag carrying its address.
   'react-native-webview': { WebView: (props) => React.createElement('iframe', { 'data-webview': props.source?.uri || '' }) },
+  // The + menu's droplets (plus-menu.tsx): still, at their resting places.
+  'react-native-reanimated': {
+    __esModule: true, default: { View: host('div', 'Animated.View') },
+    useSharedValue: (v) => ({ value: v }), useDerivedValue: (fn) => ({ value: fn() }), useAnimatedStyle: () => ({}),
+    withTiming: (v) => v, withDelay: (_d, v) => v, runOnJS: (fn) => fn, Easing: { bezier: () => (t) => t },
+  },
+  // Skia's drawing (the call's ground, the + menu's goo), as tags.
+  '@shopify/react-native-skia': { Canvas: host('div', 'Canvas'), Rect: host('div', 'Rect'), Circle: host('div', 'Circle'),
+                                  Group: host('div', 'Group'), Paint: host('div', 'Paint'), Blur: host('div', 'Blur'),
+                                  ColorMatrix: host('div', 'ColorMatrix'),
+                                  LinearGradient: host('div', 'LinearGradient'), RadialGradient: host('div', 'RadialGradient'),
+                                  vec: (x, y) => ({ x, y }) },
   'react-native-svg': { __esModule: true, default: host('span', 'Svg'), Svg: host('span', 'Svg'), Path: host('span', 'Path'),
                          SvgXml: host('span', 'SvgXml') },
   'react-native-safe-area-context': {
@@ -295,6 +307,11 @@ const camera = {
  *  of a plain object a check can fill in first (`store.set`). Left empty, every
  *  selector answers `undefined`, which is what it did before there was one. */
 const STATE = {};
+/** …but for what the line over every place and the board it opens read, as in a
+ *  store that has just started: nothing paired, and no computer has said that it
+ *  has a company board. */
+const FRESH = { hosts: [], boardDoors: {}, boards: {}, boardAt: { host: null, project: null }, boardItem: null };
+Object.assign(STATE, FRESH);
 /** What `useT()` answers: the key, so a check reads the one thing a typo cannot
  *  fake — unless a picture wants the sentences (`words.real()`). */
 const WORDS = { t: (key) => key };
@@ -334,7 +351,7 @@ const STORE = {
 /** What a screen being rendered will find in the store, and in the address. */
 const store = {
   set(patch) { Object.assign(STATE, patch); },
-  reset() { for (const k of Object.keys(STATE)) delete STATE[k]; },
+  reset() { for (const k of Object.keys(STATE)) delete STATE[k]; Object.assign(STATE, FRESH); },
 };
 const params = {
   set(patch) { Object.assign(PARAMS, patch); },
@@ -362,6 +379,17 @@ Module._load = function (request, parent, isMain) {
       && path.resolve(path.dirname(parent.filename), request) === path.join(root, 'vendor/thinking-orbs-native/src')) {
     return ORB_PORT;
   }
+  // The send button's liquid metal and the dictation's waveform and glow are
+  // Skia drawn on animation frames too: their boxes stand in.
+  if (request.startsWith('.') && parent
+      && path.resolve(path.dirname(parent.filename), request) === path.join(root, 'vendor/metal-fx-native/src')) {
+    return { MetalFx: ({ children }) => children };
+  }
+  if (request.startsWith('.') && parent) {
+    const at = path.resolve(path.dirname(parent.filename), request);
+    if (at === path.join(root, 'src/components/live-waveform')) return { LiveWaveform: host('div', 'LiveWaveform') };
+    if (at === path.join(root, 'src/components/voice-glow')) return { VoiceGlow: host('div', 'VoiceGlow') };
+  }
   if (request.startsWith('.') && parent
       && path.resolve(path.dirname(parent.filename), request) === path.join(root, 'src/store')) return STORE;
   if (request.startsWith('.') && parent && !OVERLAY_LOADING
@@ -370,7 +398,9 @@ Module._load = function (request, parent, isMain) {
       OVERLAY_LOADING = true;
       try {
         const real = realLoad.call(this, request, parent, isMain);
+        // A submenu swaps the open menu's items in place: recorded as the next menu.
         OVERLAY = { ...real, openMenu: (spec) => { MENUS.push(spec); },
+                    replaceMenu: (items) => { MENUS.push({ ...MENUS[MENUS.length - 1], items }); },
                     measure: () => Promise.resolve({ x: 0, y: 0, width: 0, height: 0 }) };
       } finally { OVERLAY_LOADING = false; }
     }
@@ -446,5 +476,5 @@ function paint(markup) {
 /** What the last render's viewfinders would do with a code they read. */
 function scans() { return SCANS.slice(); }
 
-module.exports = { React, theme, parts, ui, gallery, render, styles, paint, flatten,
+module.exports = { React, theme, parts, ui, gallery, render, styles, paint, flatten, state: () => STATE,
                    store, params, nav, camera, presses, pressOn, holds, buzzes, typeInto, menus, words, scans };

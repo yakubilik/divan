@@ -9,7 +9,7 @@ import { Pressable, ScrollView, View } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { usePathname, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useT } from '../store';
+import { useStore, useT } from '../store';
 import { useNavGuard } from '../nav';
 import { em, useTokens } from '../theme';
 import { Pill, StatusDot } from './divan';
@@ -19,7 +19,8 @@ import { useDivanShown } from '../queue';
 import { machineWords, quotaWords, systemLine } from '../dashboard';
 import { since } from '../tickets';
 import { WARN_AT } from '../machine';
-import { HOME, HOME_PLACE, PLACE_ICON, PLACE_LABEL, PLACE_ROUTE, placeOf, type Chip, type Place } from '../shell';
+import { boardHost } from '../board';
+import { BOARD_ICON, BOARD_ROUTE, HOME, HOME_PLACE, PLACE_ICON, PLACE_LABEL, PLACE_ROUTE, placeOf, type Chip, type Place } from '../shell';
 
 /** A place: the thin line over it, and its own content under it (HANDOVER §1,
  *  §3 `dv-topline`; DashboardPhone).
@@ -28,8 +29,9 @@ import { HOME, HOME_PLACE, PLACE_ICON, PLACE_LABEL, PLACE_ROUTE, placeOf, type C
  *  to the chat list from a place — or the word `divan` on the chat list itself.
  *  On the right what the fleet is: machines answering out of paired, and the
  *  quota left as a ring and its figure (absent where nothing measured one),
- *  then Machine as a 44 pt button. The tab bar is gone; both of its
- *  other places are one press away from every screen, as they were.
+ *  then the company board, where a paired computer has one, and Machine, as
+ *  44 pt buttons. The tab bar is gone; both of its other places are one press
+ *  away from every screen, as they were.
  *
  *  `top` is the status bar's room. The chat place does not take it, because
  *  the chat screen has always drawn its own. */
@@ -50,6 +52,7 @@ export function Shell({ place, top = true, back, children }: {
   const T = useT();
   const path = (usePathname() || '/').split('?')[0];
   const here = placeOf(path) ?? place;
+  const board = useStore((s) => !!boardHost(s.hosts, s.boardDoors));
   // A screen pushed over a place (a card, the waiting list) goes back to what
   // it was pushed from; a place goes back to the chat list, where the app opens.
   const root = path === '/' || path === PLACE_ROUTE[here];
@@ -60,16 +63,19 @@ export function Shell({ place, top = true, back, children }: {
   return (
     <View style={{ flex: 1, backgroundColor: t.bg, paddingTop: top ? insets.top : 0 }}>
       <Topline back={leave} here={here}
+        onBoard={board ? () => go(() => router.push(BOARD_ROUTE)) : null}
         onPlace={(p) => { if (p !== here) go(() => router.replace(PLACE_ROUTE[p])); }} />
       <View style={{ flex: 1, minHeight: 0 }}>{children}</View>
     </View>
   );
 }
 
-/** `divan · ● 2/2 · ◔ 64% · Chat · Machine`. */
-export function Topline({ back, here, onPlace }: {
+/** `divan · ● 2/2 · ◔ 64% · Board · Machine`. */
+export function Topline({ back, here, onBoard = null, onPlace }: {
   back: { label: string; onPress: () => void } | null;
   here: Place;
+  /** The company board; null where no paired computer has one. */
+  onBoard?: (() => void) | null;
   onPlace: (place: Place) => void;
 }) {
   const t = useTokens();
@@ -111,8 +117,15 @@ export function Topline({ back, here, onPlace }: {
             {low && <Text style={{ fontSize: 12, color: t.amber }}>{T('cmLow')}</Text>}
           </View>
         )}
+        {!!onBoard && (
+          <Pressable accessibilityRole="button" accessibilityLabel={T('bdBoard')} onPress={onBoard}
+            style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}>
+            <Icon name={BOARD_ICON} size={22} color={t.ink2} />
+          </Pressable>
+        )}
         {/* The chat list is home and has the word on the left; Machine is
-            the one other place, one press away. */}
+            the one other place, one press away. It is last, so it stays where
+            it is when a computer says it has a board. */}
         {(['machine'] as Place[]).map((p) => (
           <Pressable key={p} accessibilityRole="button" accessibilityLabel={T(PLACE_LABEL[p])}
             accessibilityState={{ selected: here === p }} onPress={() => onPlace(p)}

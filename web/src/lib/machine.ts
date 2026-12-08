@@ -268,7 +268,7 @@ export interface SignInSource {
   /** Which CLIs that computer actually has. A sign-in to a tool the machine
    *  has not installed is not a sign-in you can renew — it is a tool to
    *  install — and the computer says which it has (`host.info`). */
-  versions?: { claude: string | null; codex: string | null } | null;
+  versions?: Partial<Record<Provider, string | null>> | null;
   /** what is open on that computer, for "used by" and "last used" */
   chats: Pick<Chat, 'account_id' | 'updated_at' | 'status'>[];
 }
@@ -309,7 +309,7 @@ export interface SignIn {
   wants: boolean;
 }
 
-const PROVIDER_MARK: Record<string, string> = { claude: 'CL', codex: 'CX' };
+const PROVIDER_MARK: Record<string, string> = { claude: 'CL', codex: 'CX', gemini: 'GE' };
 
 /** When a sign-in stops working, where the computer says. Null on a sign-in
  *  that has no end — an API key, and a tool that does not report one. */
@@ -361,7 +361,7 @@ export function signIns(sources: SignInSource[], now: number, ago: Ago, stamp: S
   const rows: SignIn[] = [];
   for (const s of sources) {
     for (const a of s.accounts) {
-      const has = s.versions ? !!s.versions[a.provider as 'claude' | 'codex'] : undefined;
+      const has = s.versions ? !!s.versions[a.provider] : undefined;
       const state = signInState(a, now, has);
       const used = s.chats.filter((c) => (c.account_id ?? '') === (a.is_default ? '' : a.id));
       // The default sign-in reports its windows under `default-<tool>`, which

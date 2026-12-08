@@ -80,6 +80,9 @@ group('a sign-in on a page, with a code to bring back');
   ok('done says who is signed in, and nothing is in flight', done.stage === 'done' && done.ok
     && done.detail === 'you@example.com' && !inFlight(done));
   ok('…and it stays done whatever arrives after', step(step(done, page()), { type: 'unsent', why: 'x' }).stage === 'done');
+  const verify = step(sent, page({ needs_code: false, verify: true, url: 'https://accounts.google.com/v' }));
+  ok('Google asking to verify the account after the code is a page to open and a wait, not a finish',
+    verify.stage === 'waiting' && verify.prompt?.url === 'https://accounts.google.com/v' && inFlight(verify));
   const failed = step(sent, { type: 'done', ok: false, why: 'signed in as a@x, not b@x' });
   ok('a sign-in that failed says why', failed.stage === 'done' && !failed.ok && failed.problem === 'signed in as a@x, not b@x');
   ok('Try again starts from the top', step(failed, { type: 'again' }).stage === 'method'

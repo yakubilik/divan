@@ -20,7 +20,7 @@ const ROUTES = [
   ['dashboard', '/'], ['waiting', '/waiting'],
   ['project', '/p/quire'], ['project-dormant', '/p/hush'], ['board', '/p/quire/board'],
   ['project-chat', '/p/quire/chat/c1'], ['ticket', '/p/quire/c/k1'],
-  ['chat', '/chats'],
+  ['chat', '/chats'], ['company-board', '/board'], ['company-board-item', '/board/i66'],
   ...['machines', 'executors', 'terminal', 'settings', 'screen', 'accounts', 'quota', 'admin', 'fleet',
       'projects', 'update', 'preferences'].map((v) => [`machine-${v}`, `/machine/${v}`]),
 ];
@@ -28,6 +28,7 @@ const ROUTES = [
 const OVER = [
   ['dashboard-picker', '/', `[...document.querySelectorAll('button')].find((e) => e.getAttribute('aria-label') === 'Agent: Hermes').click();`],
   ['dashboard-palette', '/', `window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true }));`],
+  ['company-board-new', '/board', `document.querySelector('.dv-cb-add').click();`],
 ];
 const THEMES = [['dark', 'night'], ['light', 'day']];
 const WIDTHS = [1440, 390];

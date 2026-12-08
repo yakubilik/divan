@@ -290,3 +290,10 @@ class Provider(ABC):
     @staticmethod
     @abstractmethod
     def catalog() -> dict: ...
+
+    @staticmethod
+    def strength(model: dict) -> tuple | None:
+        """Where one catalog row stands among this tool's models: its family's
+        rank, 0 the strongest, and how new it is, larger newer
+        (`strength.rank`). None leaves it unranked, under a picker's More."""
+        return None

@@ -39,9 +39,9 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 from . import __version__
 from .supervisor import supervisor
 from .updater import Updater
-from .config import CONFIG_DIR, Config, DB_PATH, SEEN_ADDRS_MAX, UPLOAD_DIR, Device
+from .config import CONFIG_DIR, Config, DB_PATH, SEEN_ADDRS_MAX, UPLOAD_DIR, Device, chat_scratch
 from .db import DB
-from . import agent_memory, askpass, hermes, secret_share, secret_values
+from . import agent_memory, askpass, hermes, secret_share, secret_values, vault as vaultmod
 from .talk.service import TalkService, can_run as talk_can_run
 from . import lang as langmod
 from . import brand as brandmod
@@ -69,11 +69,14 @@ from . import term as termmod
 from . import ustabasi as ustabasimod
 from . import residents as residentsmod
 from . import divan as divanmod
+from . import golive as golivemod
+from . import boarddoor
 from .session import (NEW_CHAT_TITLE, PROVIDER_FIELDS, PROVIDERS, TITLE_MAX, TITLE_SEP, SessionManager,
-                      approval_gone, plain,
+                      approval_gone, handoff_note, plain,
                       with_project)
 from .providers.claude_models import live_models as claude_live_models
 from .providers.codex import live_models as codex_live_models
+from .providers import gemini as geminimod, strength
 from .providers.demo import DemoProvider
 from .providers.settings import model_effort, validate_limits
 
@@ -188,6 +191,21 @@ def push_words(table: dict, pack_key: str, lang: str | None):
 # for what it missed, which is a round trip, not a dead chat.
 OUTBOX_MAX = 1024
 REQUESTS_MAX = 32
+#: How often a read of the company board (`board.*`) runs the queue mirror. The
+#: board is polled every few seconds by every screen that shows it, and a
+#: ticket's status does not need reading more often than this to move its card.
+BOARD_MIRROR_EVERY_S = 5.0
+#: How many writes to the company board one person may send in a minute, the
+#: admin included. Nobody's hands are this fast; a loop in somebody's agent is,
+#: and what it writes is everybody's board.
+BOARD_WRITES_PER_MIN = 60
+#: How often a person's daemon on a shared Mac asks its board socket for the
+#: company's products (`sync_company`). With the revision it last had, so a
+#: board nobody changed costs a few bytes; a new clone is seen within this.
+COMPANY_EVERY_S = 30.0
+#: How long the account list believes the answer to whether this daemon may
+#: share a sign-in with the people of its Mac (`Server._mac_people`).
+SHARE_RECHECK_S = 10 * 60
 #: Every method a dev server may be asked with through /preview/<port>/.
 PREVIEW_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 
@@ -216,6 +234,8 @@ PART_CHARS = 32 * 1024
 # Answers that say "this socket is alive" and nothing else. They go out ahead of
 # whatever is queued for the client (see Outbox).
 URGENT_TYPES = {"ping"}
+#: Answers that carry a secret on purpose, so the keychain masker leaves them alone.
+UNSCRUBBED_TYPES = {"secret.copy", "vault.reveal"}
 
 
 async def _body_chunks(request: Request, limit: int):
@@ -395,6 +415,9 @@ class Server:
         # Whether the items chats shared before this start are watched again
         # (`_keep_secret_values`).
         self._shares_seeded = False
+        # The person's passwords, on the Vaultwarden account `[vault]` names.
+        self.vault = vaultmod.Vault(lambda: self.cfg.vault)
+        self._vault_shown: dict[str, str] = {}  # item id -> the password last revealed, to mask
         self.policy = PathPolicy(cfg.allowed_roots, cfg.denied_paths)
         self.sessions = SessionManager(self.db, cfg, self.broadcast, self.notify,
                                        resolve_account=self._resolve_account_home,
@@ -553,6 +576,7 @@ class Server:
         # and the HTTP routes above, relayed with this daemon's credential on
         # that computer (fleet.py). Before the panel, which would take any path.
         self.app.websocket("/peer/{peer_id}/ws")(self.peer_ws)
+        self.app.websocket("/peer/{peer_id}/talk")(self.peer_talk)
         self.app.api_route("/peer/{peer_id}/{rest:path}", methods=["GET", "POST"])(self.peer_http)
         # A dev server on this computer's loopback, through this door
         # (preview.py, docs/PREVIEW.md). Before the panel, which would take any path.
@@ -568,6 +592,19 @@ class Server:
         # over one database connection is what left the board a poll behind
         # with a card in the wrong column.
         self._mirror_lock = asyncio.Lock()
+        # The company board (`board.*`): a board read runs the mirror at most
+        # every `BOARD_MIRROR_EVERY_S` on this clock, and reads the production
+        # requests at most every `golive.READ_EVERY_S`.
+        self._board_clock = time.monotonic
+        self._board_mirrored_at: float | None = None
+        self._board_said: str | None = None
+        # person's key -> when each of their recent writes arrived, same clock.
+        self._board_writes: dict[str, list[float]] = {}
+        self.golive = golivemod.GoLive(self.db.divan)
+        # A person's daemon: the company board's revision and products as its
+        # socket last said them (`sync_company`), and the last refusal logged.
+        self._company: tuple[object, list[dict]] | None = None
+        self._company_said = ""
         self._versions: dict | None = None
         # Whether transcription is installed, worked out on a thread: see
         # transcribe.available and learn_transcription.
@@ -703,12 +740,12 @@ class Server:
         tools.forget()
         return {"tools": [{"provider": p, "version": await tools.version_async(p),
                            "path": await tools.find_cli_async(p),
-                           "login_methods": acct.methods_for(p)} for p in ("claude", "codex")],
-                "npm": tools.npm_available()}
+                           "login_methods": acct.methods_for(p)} for p in PROVIDERS],
+                "npm": tools.npm_available(), "brew": tools.brew_available()}
 
     async def h_tool_install(self, dev: Device, d: dict, ws: WebSocket) -> dict:
         provider = d.get("provider", "")
-        if provider not in tools.PACKAGES:
+        if provider not in tools.PACKAGES and provider not in tools.CASKS:
             raise Err("unknown_tool", "unknown tool")
         if self._installing:
             raise Err("install_running", "an installation is already running")
@@ -749,7 +786,10 @@ class Server:
             a.id: {k: v for k, v in
                    {"provider": a.provider, "label": a.label, "home": a.home,
                     "created_at": a.created_at, "imported": a.imported,
-                    "api_key": a.api_key, "expected_email": a.expected_email}.items() if v is not None}
+                    "api_key": a.api_key, "expected_email": a.expected_email,
+                    # the end of that key, which is nothing without it
+                    "key_expires_at": a.key_expires_at if a.api_key else None,
+                    "shared_with": a.shared_with or None}.items() if v is not None}
             # The built-in account has no folder of its own, but its key or
             # rejected login identity must outlive a restart all the same.
             for a in self.accounts.values() if a.home or a.api_key or a.expected_email
@@ -937,7 +977,7 @@ class Server:
         generation = self.db.quota_generation(key)
         self._usage_asked[key] = now
         try:
-            rows = await asyncio.wait_for(asyncio.to_thread(usagemod.read, a), usagemod.TIMEOUT_S + 1)
+            rows = await asyncio.wait_for(asyncio.to_thread(usagemod.read, a), usagemod.wait_s(a))
         except Exception:
             return
         if (not rows or generation != self.db.quota_generation(key)
@@ -1037,7 +1077,7 @@ class Server:
                 continue
             try:
                 before = marks()
-                keys = [k for k, a in self.accounts.items() if a.provider == "claude"]
+                keys = [k for k, a in self.accounts.items() if a.provider in ("claude", "gemini")]
                 await asyncio.gather(*(self._fresh_usage(k) for k in keys), return_exceptions=True)
                 if marks() != before:
                     await self.broadcast({"seq": None, "chat_id": None, "event": "limits.changed",
@@ -1051,7 +1091,7 @@ class Server:
         turn that ran on that sign-in, and the account picker showed a
         five-hour window from the day before as `104% used`."""
         if d.get("fresh"):
-            keys = [k for k, a in self.accounts.items() if a.provider == "claude"]
+            keys = [k for k, a in self.accounts.items() if a.provider in ("claude", "gemini")]
             await asyncio.gather(*(self._fresh_usage(k) for k in keys), return_exceptions=True)
         return {"accounts": {k: sorted(v.values(), key=lambda x: str(x.get("window")))
                              for k, v in self.limits.items()}}
@@ -1110,12 +1150,7 @@ class Server:
         if not self.pool.state(current, provider, seen).blocked:
             return None
         plan = await self._pool_plan(provider, current, blocked_at=seen)
-        # A wait no longer than the one the person accepts on a sign-in
-        # (`wait_under_s`) is waited out: moving to another tool is for good.
-        if (isinstance(plan, poolmod.Wait) and not plan.stay
-                and plan.until - time.time() > self.pool.settings.wait_under_s):
-            return await self._pool_codex(chat) or plan
-        return plan
+        return await self._pool_other_tool(chat, plan)
 
     # A Claude permission mode, as the nearest Codex one that allows no more.
     CODEX_PERM = {"ask": "suggest", "plan": "suggest", "accept-edits": "auto-edit",
@@ -1123,30 +1158,115 @@ class Server:
     # Anything in the log that says the model already answered or acted here.
     SPOKEN = ("turn.done", "message.assistant", "tool.use")
 
-    async def _pool_codex(self, chat: dict) -> dict | None:
-        """A Claude chat that has never run opens on Codex when every Claude
-        sign-in is spent (Yakup, 4 Dec 2026). It has no conversation a move
-        could lose; waiting hours for a reset is what lost the 3 Dec posts.
+    async def _pool_other_tool(self, chat: dict, plan, *, signed_out: bool = False):
+        """`plan`, or another tool for a Claude chat whose every sign-in is
+        spent for longer than the person waits on one (`wait_under_s`), or
+        with no reset in sight: moving to another tool is for good.
 
-        "Never run" is read off the log, not off `turn.done` alone: a first
-        turn that ended in an error, or was taken off its sign-in mid-way,
-        has a conversation all the same. A chat of an agent the Codex sign-in
-        cannot find stays, or it would quietly stop being that agent; and only
-        a Codex subscription is moved to, never a key that bills per call
-        (Yakup, 5 Dec 2026)."""
-        if (chat.get("provider") or "claude") != "claude" or self.db.tail_events(chat["id"], self.SPOKEN, 1):
-            return None
-        aid = await self._pool_next("codex", set())
-        if not aid:
-            return None
+        A chat that has never run opens on Codex (Yakup, 4 Dec 2026). It has
+        no conversation a move could lose; waiting hours for a reset is what
+        lost the 3 Dec posts. "Never run" is read off the log, not off
+        `turn.done` alone: a first turn that ended in an error, or was taken
+        off its sign-in mid-way, has a conversation all the same.
+
+        One that has a conversation, or finds no Codex, carries on on Gemini
+        (owner, 7 Dec 2026), told to read the chat's Claude transcript first
+        (`handoff_note`), so nothing it did or read is lost.
+
+        A chat of an agent the Codex sign-in cannot find stays, or it would
+        quietly stop being that agent; Gemini has none of those agents. Only
+        a subscription is moved to, never a key that bills per call (Yakup,
+        5 Dec 2026). And only off a sign-in recorded as spent: a refusal that
+        nothing on record backs ("usage limit" text and no window behind it)
+        stops where it is, as it did before. A confirmed missing sign-in can
+        use the same destinations without a quota reading."""
+        if not signed_out and not (isinstance(plan, poolmod.Stop) or (
+                isinstance(plan, poolmod.Wait) and not plan.stay
+                and plan.until - time.time() > self.pool.settings.wait_under_s)):
+            return plan
+        provider = chat.get("provider") or "claude"
+        current = chat.get("account_id") or acct.DEFAULT_ID + "-" + provider
+        if provider != "claude" or (not signed_out and not self.pool.state(current, provider).blocked):
+            return plan
         agent_id = chat.get("agent_id")
-        if agent_id and (agent_id == agents.CREATOR_ID
-                         or not agents.find(agent_id, self.accounts[aid].home, chat.get("cwd"))):
+        spoken = self.db.tail_events(chat["id"], self.SPOKEN, 1)
+        for tool in ("gemini",) if spoken else ("codex", "gemini"):
+            if tool == "gemini" and agent_id:
+                continue
+            aid = await self._pool_next(tool, set())
+            if not aid:
+                continue
+            if tool == "gemini":
+                return {"account_id": aid, "provider": "gemini", "model": geminimod._default_model(),
+                        "effort": None, "handoff": self._handoff_note(chat),
+                        "perm_mode": chat.get("perm_mode") if chat.get("perm_mode") in geminimod.PERM_MODES else "ask"}
+            if agent_id and (agent_id == agents.CREATOR_ID
+                             or not agents.find(agent_id, self.accounts[aid].home, chat.get("cwd"))):
+                return plan
+            from .providers import codex
+            return {"account_id": aid, "provider": "codex", "model": codex._default_model(),
+                    "effort": chat.get("effort") if chat.get("effort") in codex.EFFORTS else None,
+                    "perm_mode": self.CODEX_PERM.get(chat.get("perm_mode"), "suggest")}
+        return plan
+
+    def _handoff_note(self, chat: dict) -> str | None:
+        """`handoff_note` for the transcript of the session the chat is on now,
+        or None where it has none on disk (the recap is used then).
+
+        A copy in the chat's own scratch folder is what the note names: the
+        transcript sits in the old account's folder, where Gemini's file tools
+        cannot reach, and the scratch folder is in its workspace."""
+        provider = chat.get("provider") or "claude"
+        account = chat.get("account_id") or acct.DEFAULT_ID + "-" + provider
+        try:
+            sid = chat.get("provider_session_id") or json.loads(
+                chat.get("session_ids") or "{}").get(f"{provider}:{account}")
+        except ValueError:
+            sid = None
+        a = self.accounts.get(account)
+        if provider == "gemini":
+            # agy keeps a conversation as protobuf rows in SQLite, nothing a
+            # model reads: the chat's own log, tool calls and results included,
+            # is what is handed on instead.
+            return self._log_transcript(chat) if sid else None
+        path = hermes.session_file(chat, sid, a.home if a else None) if sid else None
+        if path is None:
             return None
-        from .providers import codex
-        return {"account_id": aid, "provider": "codex", "model": codex._default_model(),
-                "effort": chat.get("effort") if chat.get("effort") in codex.EFFORTS else None,
-                "perm_mode": self.CODEX_PERM.get(chat.get("perm_mode"), "suggest")}
+        copy = chat_scratch(chat["id"]) / f"handoff-{provider}-{path.name}"
+        try:
+            shutil.copyfile(path, copy)
+        except OSError as exc:
+            log.warning("chat %s: could not copy its %s transcript: %s", chat["id"], provider, exc)
+            return None
+        return handoff_note(str(copy), provider)
+
+    #: How much of a chat's own log is written out for the tool it moves to.
+    LOG_TRANSCRIPT_EVENTS = 2000
+
+    def _log_transcript(self, chat: dict) -> str | None:
+        """`handoff_note` for the chat's own log written out as a transcript in
+        its scratch folder: what was said, and every tool call with its result
+        as far as the log keeps it."""
+        lines = []
+        for e in self.db.recent_events(chat["id"], self.LOG_TRANSCRIPT_EVENTS):
+            d = e.get("data") or {}
+            if e["event"] == "message.user":
+                lines.append(f"## User\n{d.get('text') or ''}")
+            elif e["event"] == "message.assistant":
+                lines.append(f"## Assistant\n{d.get('text') or ''}")
+            elif e["event"] == "tool.use":
+                lines.append(f"### Tool call {d.get('tool')}\n{json.dumps(d.get('input'), ensure_ascii=False)}")
+            elif e["event"] == "tool.result":
+                lines.append(f"### Result{' (error)' if d.get('is_error') else ''}\n{d.get('output') or ''}")
+        if not lines:
+            return None
+        copy = chat_scratch(chat["id"]) / f"handoff-gemini-{chat['id']}.md"
+        try:
+            copy.write_text("\n\n".join(lines) + "\n", encoding="utf-8")
+        except OSError as exc:
+            log.warning("chat %s: could not write its transcript: %s", chat["id"], exc)
+            return None
+        return handoff_note(str(copy), "gemini")
 
     async def _recheck_blocked(self, provider: str, keys: list[str]) -> None:
         """Ask the service again about every one of these sign-ins whose stored
@@ -1245,8 +1365,8 @@ class Server:
         a = self.accounts.get(acct.DEFAULT_ID + "-" + provider)
         return a is not None and acct.is_metered(a)
 
-    async def _live_account(self, chat: dict, failed: bool = False) -> str | None:
-        """The sign-in a chat should run on instead of its own, or None to stay.
+    async def _live_account(self, chat: dict, failed: bool = False) -> str | dict | None:
+        """The replacement sign-in or provider for a chat, or None to stay.
 
         A chat never runs on a sign-in that cannot authenticate: one the CLI
         says is signed out, the computer's own when nobody signed it in, or one
@@ -1270,6 +1390,8 @@ class Server:
         if nxt is None:
             log.warning("chat %s: account=%s is not signed in and no other %s account is",
                         chat.get("id"), current, provider)
+            if chat.get("id") and self._pool_on(chat) and current not in getattr(self, "_credential_writes", set()):
+                return await self._pool_other_tool(chat, None, signed_out=True)
         return nxt
 
     async def _pool_next_for(self, chat: dict) -> "str | poolmod.Wait | poolmod.Stop | None":
@@ -1288,7 +1410,7 @@ class Server:
             # The refusal belongs to the provider that was stopped, not
             # necessarily to the newly verified sign-in now in its slot.
             return await self._pool_pick(chat) or current
-        return await self._pool_plan(provider, current)
+        return await self._pool_other_tool(chat, await self._pool_plan(provider, current))
 
     async def _pool_next(self, provider: str, exclude: set[str]) -> str | None:
         """The next sign-in worth moving to, confirmed to still be signed in.
@@ -1863,7 +1985,7 @@ class Server:
 
         A known keychain value is blanked in it (secret_values.py): a chat
         list or a history stored before the value was known is sent without
-        it too. `scrub=False` is for the `secret.copy` answer alone.
+        it too. `scrub=False` is for the answers in UNSCRUBBED_TYPES alone.
         """
         if label is None:
             label = (f"event {payload.get('event')}" if payload.get("type") == "event"
@@ -3416,6 +3538,77 @@ class Server:
             dev.last_seen = time.time()
             log.info("device %s (%s) left peer %s (%s)", dev.name, dev.id, peer.name, peer.id)
 
+    async def peer_talk(self, ws: WebSocket, peer_id: str) -> None:
+        """A browser's `/talk` to a registered peer, relayed: its sound up, the
+        peer's words and voice back. A dictation or a call, whichever its
+        `hello` asks for (docs/PROTOCOL.md, "The call").
+
+        Let in and turned away as `peer_ws` is, by the same rule: the browser's
+        device must be allowed that peer (`_peer_for`). That rule already lets
+        the same browser send messages to the peer's chats and answer their
+        approvals over `/peer/<id>/ws`, so a call, which can do no more than
+        that and asks for a yes before it does the rest, adds nothing the
+        relay did not give. The peer holds the call, under this computer's
+        credential, with its own rules for what a voice may do.
+        """
+        dev, why = self._auth(ws)
+        if why == FORGED:
+            await ws.close(code=1008)
+            return
+        if dev is None:
+            await ws.accept()
+            await ws.close(code=4401, reason=why)
+            return
+        peer = self._peer_for(dev, peer_id)
+        if peer is None:
+            await ws.close(code=1008)
+            return
+        if self.peer_backoff.wait(peer.id) > 0 or (peer.link and not self.link_peers.listening(peer)):
+            await ws.close(code=1013)
+            return
+        try:
+            up = await fleetmod.dial_talk(peer)
+        except fleetmod.PeerError:
+            await ws.close(code=1013)
+            return
+
+        async def down() -> None:
+            async for msg in up:
+                await (ws.send_text(msg) if isinstance(msg, str) else ws.send_bytes(msg))
+
+        async def upward() -> None:
+            hello = await asyncio.wait_for(ws.receive_text(), 10)
+            asked = json.loads(hello)
+            # The first frame is a `hello`, as `/talk` itself insists; what it
+            # opens, a dictation or a call, is the peer's to hold.
+            if not isinstance(asked, dict) or asked.get("t") != "hello":
+                return
+            await up.send(hello)
+            while True:
+                msg = await ws.receive()
+                if msg["type"] == "websocket.disconnect":
+                    return
+                await up.send(msg["bytes"] if msg.get("bytes") is not None else msg.get("text") or "")
+
+        tasks: list[asyncio.Task] = []
+        try:
+            await ws.accept()
+            # Where `close_revoked` finds it, beside the browser's other sockets.
+            self.peer_socks[ws] = dev
+            tasks = [asyncio.create_task(down()), asyncio.create_task(upward())]
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            self.peer_socks.pop(ws, None)
+            await fleetmod._close(up)
+            try:
+                # The peer's end or the browser's, never this browser's token: not 4401.
+                await ws.close(code=1000)
+            except Exception:
+                pass
+
     async def peer_http(self, request: Request, peer_id: str, rest: str) -> Response:
         """Files, dictation, Office and a board pass on a peer, relayed.
 
@@ -3704,9 +3897,13 @@ class Server:
         data = req.get("data") or {}
         handler = getattr(self, "h_" + typ.replace(".", "_"), None)
         try:
-            if handler is None:
+            # The company board of a shared Mac lives on the admin's daemon.
+            board_home = self._board_home() if typ.startswith("board.") else ""
+            if board_home:
+                result = await boarddoor.forward(board_home, typ, data)
+            elif handler is None:
                 raise ValueError(f"unknown type: {typ}")
-            if "ws" in inspect.signature(handler).parameters:
+            elif "ws" in inspect.signature(handler).parameters:
                 result = await handler(dev, data, ws)
             else:
                 result = await handler(dev, data)
@@ -3715,9 +3912,9 @@ class Server:
             log.warning("%s failed: %s", typ, exc)
             out = {"id": rid, "type": "error",
                    "data": {"message": str(exc), "code": getattr(exc, "code", None)}}
-        # `secret.copy` answers with a shared key's value: that is what it is for.
+        # `secret.copy` and `vault.reveal` answer with a value: that is what they are for.
         await self.send_to(ws, out, urgent=typ in URGENT_TYPES, label=f"{typ} {out['type']}",
-                           scrub=typ != "secret.copy")
+                           scrub=typ not in UNSCRUBBED_TYPES)
 
     # ── handlers ───────────────────────────────────────────────────────────
     async def h_secret_copy(self, dev: Device, d: dict) -> dict:
@@ -3734,6 +3931,42 @@ class Server:
             raise secret_share.ShareError("that key is no longer in the keychain", "secret_gone")
         log.info("chat %s: shared key %s copied on %s", chat_id, service, dev.name)
         return {"value": value, "expires": shared + secret_share.TTL_S}
+
+    async def h_vault_list(self, dev: Device, d: dict) -> dict:
+        """The person's login items and the collections they may share into,
+        without a single password (`vault.py`)."""
+        return await self.vault.listing()
+
+    async def h_vault_reveal(self, dev: Device, d: dict) -> dict:
+        """One item's password and notes, answered on this socket only: never
+        logged, never an event."""
+        item_id = str(d.get("id") or "")
+        answer = await self.vault.reveal(item_id)
+        # The password is masked from now on wherever else it turns up: an
+        # agent that printed `divan vault get` in a tool result, a message that
+        # quotes it. One former password per item stays masked beside it. Not
+        # the notes: a short note is an ordinary phrase, blanked everywhere.
+        before, now = self._vault_shown.get(item_id), answer["password"]
+        if before and before != now:
+            secret_values.set_value(f"vault:{item_id}:former", before)
+        if now:
+            self._vault_shown[item_id] = now
+            secret_values.set_value(f"vault:{item_id}", now)
+        log.info("vault item %s opened on %s", item_id, dev.name)
+        return answer
+
+    async def h_vault_save(self, dev: Device, d: dict) -> dict:
+        """Add an item (into a collection, to share it), or change one. A
+        socket that drops mid-save does not cut the write short."""
+        answer = await asyncio.shield(self.vault.save(d))
+        log.info("vault item %s %s on %s", answer["id"], "changed" if d.get("id") else "added", dev.name)
+        return answer
+
+    async def h_vault_delete(self, dev: Device, d: dict) -> dict:
+        item_id = str(d.get("id") or "")
+        await asyncio.shield(self.vault.delete(item_id))
+        log.info("vault item %s moved to the trash on %s", item_id, dev.name)
+        return {}
 
     #: Notes a client may write into the daemon's log in a minute, per device.
     NOTES_PER_MIN = 20
@@ -4074,6 +4307,7 @@ class Server:
         if agent_id and agent_id not in (agents.CREATOR_ID, agent_memory.DIGEST_ID) \
                 and not agents.find(agent_id, self._account(account_id, provider).home, cwd):
             raise Err("no_agent", "that agent is not on this computer")
+        project_id = self._heading_project(d)
         chat = self.db.create_chat(
             account_id=account_id, agent_id=agent_id, pool_pinned=1 if d.get("pool_pinned") else 0,
             provider=provider, model=model, effort=effort, perm_mode=perm,
@@ -4086,9 +4320,21 @@ class Server:
             # the person's own archive (26 Nov 2026).
             background=1 if d.get("background") else 0,
         )
+        if project_id:
+            chat = self.db.set_project(chat["id"], project_id)
         await self.broadcast({"seq": None, "chat_id": chat["id"], "event": "chat.created",
                               "data": chat, "ts": time.time()})
         return chat
+
+    def _heading_project(self, d: dict) -> str | None:
+        """The product a heading's + names for a new chat, checked before the
+        chat exists so a bad id leaves nothing behind. The chat is then filed
+        there as a person files one, so what its first turn touches cannot move
+        it elsewhere."""
+        pid = d.get("project_id") or None
+        if pid and not self.db.divan.get_project(pid):
+            raise Err("no_project", "no such project")
+        return pid
 
     async def _demo_chat_create(self, d: dict) -> dict:
         """A chat on a demo machine: the demo tool, whatever the client named.
@@ -4101,6 +4347,7 @@ class Server:
         cwd = d.get("cwd") or self.new_chat_cwd()
         if err := self.policy.cwd_error(cwd):
             raise Err(err, "that folder cannot be opened")
+        project_id = self._heading_project(d)
         cat = DemoProvider.catalog()
         models = [m["id"] for m in cat["models"]]
         chat = self.db.create_chat(
@@ -4113,6 +4360,8 @@ class Server:
                                self.policy.project_for(cwd)),
             max_turns=None, max_budget_usd=None,
         )
+        if project_id:
+            chat = self.db.set_project(chat["id"], project_id)
         await self.broadcast({"seq": None, "chat_id": chat["id"], "event": "chat.created",
                               "data": chat, "ts": time.time()})
         return chat
@@ -4240,6 +4489,25 @@ class Server:
             new_key = f"{provider}:{fields['account_id']}"
             fields["provider_session_id"] = ids.get(new_key) if switching_provider else None
             fields["session_ids"] = json.dumps(ids)
+        # To or from Gemini, the next prompt points at the old tool's whole
+        # transcript (`handoff_note`), even on a session restored above, which
+        # has not seen what happened meanwhile. Claude and Codex between them
+        # keep the recap they had.
+        handoff = (self._handoff_note(prev) if switching_provider
+                   and "gemini" in (provider, prev["provider"]) else None)
+        # An agy session keeps the folder it was opened in: a chat that moves
+        # starts Gemini afresh there, handed its own log, and a Gemini session
+        # kept for later belongs to the old folder.
+        moved = "cwd" in fields and fields["cwd"] != prev["cwd"]
+        if moved:
+            ids = json.loads(fields.get("session_ids") or prev.get("session_ids") or "{}")
+            stale = [k for k in ids if k.startswith("gemini:")]
+            if stale:
+                fields["session_ids"] = json.dumps({k: v for k, v in ids.items() if k not in stale})
+            if provider == "gemini":
+                fields["provider_session_id"] = None
+                if not switching_provider and prev.get("provider_session_id"):
+                    handoff = self._handoff_note(prev)
         if "project_id" in fields:
             # A person filing the chat by hand; the computer never refiles it after.
             try:
@@ -4247,6 +4515,12 @@ class Server:
             except ValueError:
                 raise Err("no_project", "no such project") from None
         chat = self.db.update_chat(cid, **fields)
+        if (switching_provider and "gemini" in (provider, prev["provider"])) or (moved and provider == "gemini"):
+            # Also with no note: one still waiting from the move before is
+            # about another tool (Claude to Gemini, and back before it ran).
+            live = self.sessions.get(cid) if handoff else self.sessions.peek(cid)
+            if live:
+                live.hand_off(handoff)
         s = self.sessions.peek(cid)
         if s and PROVIDER_FIELDS & fields.keys():
             await s.reconfigure()
@@ -4292,6 +4566,7 @@ class Server:
         if not text:
             raise Err("empty_message", "empty message")
         chat_id = d["chat_id"]
+        sender = self._sender(chat_id, d.get("from_chat"))
         client_id = str(d.get("client_id") or "")[:100] or None
         key = (chat_id, client_id)
         answer = None
@@ -4308,7 +4583,9 @@ class Server:
             await self.resume_interrupted(chat_id)
             async with self._send_locks.setdefault(chat_id, asyncio.Lock()):
                 s = self.sessions.get(chat_id)
-                phone = dev is not None and bool(dev.push_token)
+                # A note from another agent is not the person asking: its
+                # turn is not pushed, whichever device carried it.
+                phone = dev is not None and bool(dev.push_token) and sender is None
                 existing = self.db.delivery(chat_id, client_id) if client_id else None
                 if existing:
                     if existing["state"] == "failed":
@@ -4328,7 +4605,7 @@ class Server:
                 else:
                     await self._route_first(chat_id, text)
                     if self.draining:
-                        ack = await self._hold(s, chat_id, text, d.get("attachments"), client_id, phone)
+                        ack = await self._hold(s, chat_id, text, d.get("attachments"), client_id, phone, sender)
                     else:
                         # Older unstarted work keeps its order, but a failed
                         # preparation must not block or revive on a fresh send.
@@ -4340,7 +4617,8 @@ class Server:
                                 (prev.get("done_at") or 0) > (prev.get("seen_at") or 0):
                             self.db.mark_chat(chat_id, seen_at=time.time())
                         queued = await s.send(text, d.get("attachments"), client_id=client_id,
-                                              silent=bool(d.get("silent")) and not client_id, phone=phone)
+                                              silent=bool(d.get("silent")) and not client_id and sender is None,
+                                              phone=phone, sender=sender)
                         ack = {"accepted": True, "queued": queued,
                                **({"client_id": client_id} if client_id else {})}
             if answer is not None:
@@ -4359,6 +4637,27 @@ class Server:
                 if self._sent[old].done():
                     self._sent.pop(old)
         return dict(ack)
+
+    def _sender(self, chat_id: str, from_chat) -> dict | None:
+        """The mark a message from another agent's chat carries (`divan chat
+        send --from-chat`): that chat's id and the name the screens show for
+        it, the agent's own name where the chat has one. None for the person."""
+        if not from_chat:
+            return None
+        src = self.db.get_chat(from_chat) if isinstance(from_chat, str) else None
+        if src is None:
+            raise Err("no_chat", "the sending chat does not exist")
+        if src["id"] == chat_id:
+            raise Err("same_chat", "a chat cannot send a note to itself")
+        name = ""
+        aid = src.get("agent_id")
+        if aid and not self.cfg.demo and aid != agents.CREATOR_ID:
+            try:
+                a = agents.find(aid, self._account(src.get("account_id"), src["provider"]).home, src.get("cwd"))
+                name = (a or {}).get("label") or (a or {}).get("name") or ""
+            except Exception:
+                log.exception("could not look up the agent of chat %s", src["id"])
+        return {"from_chat": src["id"], "from_name": (name or src.get("title") or "another agent")[:80]}
 
     #: The agents a chat's first message may be handed over from: none, or
     #: the general one the phone opens chats with.
@@ -4392,8 +4691,8 @@ class Server:
                               "data": chat, "ts": time.time()})
 
     async def _hold(self, s, chat_id: str, text: str, attachments, client_id: str | None,
-                    phone: bool = False) -> dict:
-        await s.hold(text, attachments, client_id=client_id, phone=phone)
+                    phone: bool = False, sender: dict | None = None) -> dict:
+        await s.hold(text, attachments, client_id=client_id, phone=phone, sender=sender)
         return {"accepted": True, "queued": True, "held": True,
                 **({"client_id": client_id} if client_id else {})}
 
@@ -4451,13 +4750,29 @@ class Server:
         return {}
 
     # ── accounts ───────────────────────────────────────────────────────────
+    # The round of sign-in checks an `account.list` is waiting on, shared by
+    # lists that overlap (h_account_list).
+    _accounts_reading: asyncio.Future | None = None
+
     async def h_account_list(self, dev: Device, d: dict) -> dict:
         # Each refresh shells out to a CLI, so asking them one after another
         # made the list take as long as the slowest tool times the account count.
-        await asyncio.gather(*(asyncio.to_thread(acct.refresh, a) for a in self.accounts.values()))
-        order = {"claude": 0, "codex": 1}
+        # Lists that overlap (every picker asks again as it opens) share one
+        # round rather than asking every CLI once per caller; shielded, so a
+        # caller that goes away does not cancel it under the others.
+        if self._accounts_reading is None or self._accounts_reading.done():
+            self._accounts_reading = asyncio.gather(
+                *(asyncio.to_thread(acct.refresh, a) for a in self.accounts.values()))
+        await asyncio.shield(self._accounts_reading)
+        order = {p: i for i, p in enumerate(PROVIDERS)}
         items = sorted(self.accounts.values(), key=lambda a: (order.get(a.provider, 9), a.home is not None, a.created_at))
-        return {"accounts": [a.public() for a in items]}
+        out: dict = {"accounts": [a.public() for a in items]}
+        # Said only where `account.share` would be answered: the admin's own
+        # device, on the admin's daemon of a shared Mac.
+        people = await self._mac_people()
+        if people is not None and self._admin_device(dev):
+            out["sharing"] = {"people": people}
+        return out
 
     def _check_label(self, provider: str, label: str, skip: str = "") -> None:
         """Two accounts with the same name on one tool are indistinguishable in
@@ -4486,8 +4801,18 @@ class Server:
 
     async def h_account_create(self, dev: Device, d: dict) -> dict:
         label = str(d.get("label") or "").strip()[:40]
+        aid = d.get("account_id")
+        if aid is not None and (not isinstance(aid, str) or aid in self.accounts):
+            raise Err("bad_request", "that account id is taken")
+        if aid is not None:
+            # A sign-in the admin shares is nobody's choice of name here: one
+            # already taken gets a number rather than refusing the share.
+            base, n = label[:37], 2
+            while any(a.provider == d.get("provider") and a.label.strip().casefold() == label.casefold()
+                      for a in self.accounts.values()):
+                label, n = f"{base} {n}", n + 1
         self._check_label(d.get("provider", ""), label)
-        a = acct.new_account(d.get("provider", ""), label)
+        a = acct.new_account(d.get("provider", ""), label, aid)
         self.accounts[a.id] = a
         self._save_accounts()
         return a.public()
@@ -4520,14 +4845,7 @@ class Server:
         if method == "api_key":
             if not key:
                 raise Err("key_required", "paste the key for that sign-in method")
-            async with self._credential_write(a):
-                a, ok, why = await asyncio.to_thread(acct.login_with_key, a, key)
-                if ok:
-                    self.accounts[a.id] = a
-                    self._replace_account_quota(a.id, previous_identity)
-                    self._save_accounts()
-                    await self._refresh_account_chats(a.id)
-                    await self._discard_staged_signins(a)
+            a, ok, why = await self._keep_key(a, key, previous_identity)
             log.info("key sign-in account=%s ok=%s", a.id, ok)
             await emit("account.login.done", {
                 "account_id": a.id, "ok": ok, "detail": a.detail,
@@ -4545,11 +4863,29 @@ class Server:
                 await self._refresh_account_chats(a.id)
                 await self._discard_staged_signins(self.accounts[a.id])
 
+        async def keep_key(token, expires_at):
+            # Minutes later: the account as it is now, renamed or not.
+            return await self._keep_key(self.accounts.get(a.id, a), token, previous_identity, expires_at)
+
         s = acct.LoginSession(a, emit, email=email, method=method, api_key=key,
-                              captchas=self.captchas, install=install)
+                              captchas=self.captchas, install=install, keep_key=keep_key)
         self.logins[a.id] = s
         await s.start()
         return {"started": True, "provider": a.provider, "needs_code": s.needs_code}
+
+    async def _keep_key(self, a: acct.Account, key: str, previous_identity: str | None,
+                        expires_at: float | None = None) -> tuple[acct.Account, bool, str]:
+        """Sign `a` in with a key, or with the token the token method made,
+        and keep it if the service takes it."""
+        async with self._credential_write(a):
+            a, ok, why = await asyncio.to_thread(acct.login_with_key, a, key, expires_at)
+            if ok:
+                self.accounts[a.id] = a
+                self._replace_account_quota(a.id, previous_identity)
+                self._save_accounts()
+                await self._refresh_account_chats(a.id)
+                await self._discard_staged_signins(a)
+        return a, ok, why
 
     @account_operation
     async def h_account_login_submit(self, dev: Device, d: dict) -> dict:
@@ -4671,6 +5007,18 @@ class Server:
             raise Err("account_gone", "that account was removed")
         if not a.home:
             raise Err("default_account", "this computer's own account cannot be removed")
+        everyone = await self._mac_people(fresh=True) if a.shared_with else None
+        if everyone is not None:
+            # Gone from here, it could no longer be taken back from them. Who
+            # has left the Mac has nothing left to take back; where the helper
+            # cannot be run at all, nothing can be, and the delete goes on.
+            done, failed = await self._person_accounts(
+                [p for p in a.shared_with if p in everyone], "--remove", a.id)
+            a.shared_with = [p for p in a.shared_with if p in everyone and p not in done]
+            if failed:
+                self._save_accounts()
+                raise Err("still_shared", "could not take it back from "
+                          + ", ".join(f"{p} ({why})" for p, why in failed.items()))
         await asyncio.to_thread(acct.invalidate_transfers, a)
         await self._cancel_account_login(a.id)
         await self._release_chats(a.id)
@@ -4678,6 +5026,101 @@ class Server:
         self.accounts.pop(a.id, None)
         self._save_accounts()
         return {}
+
+    # ── a sign-in for everyone on a shared Mac ─────────────────────────────
+    def _admin_device(self, dev: Device) -> bool:
+        """Whether `dev` is the admin's: config.people's first name, and with
+        nobody listed every device is the owner's (`cfg.person_of`)."""
+        names = self.cfg.person_names()
+        return not names or self.cfg.person_of(dev.id) == names[0]
+
+    async def _mac_people(self, fresh: bool = False) -> list[str] | None:
+        """`acct.mac_people`, asked again only now and then: the account list
+        asks on every reconnect, and on a person's daemon each answer is a
+        sudo refusal written to the system's log. Being able to share comes
+        and goes with the admin installing the helper, so a no is believed
+        for longer than a yes."""
+        now = time.monotonic()
+        at, people = self.__dict__.get("_mac_people_seen", (None, None))
+        if fresh or at is None or now - at > (SHARE_RECHECK_S if people is not None else SHARE_RECHECK_S * 6):
+            people = await acct.mac_people()
+            self._mac_people_seen = (now, people)
+        return people
+
+    async def _share_request(self, dev: Device, d: dict) -> tuple[acct.Account, list[str]]:
+        """The account and the people an `account.share`/`unshare` is about,
+        once the asker is the admin and this daemon may run the helper."""
+        if not self._admin_device(dev):
+            raise Err("not_allowed", "only the admin shares a sign-in")
+        people = await self._mac_people(fresh=True)
+        if people is None:
+            raise Err("not_allowed", "only the admin's daemon on a shared Mac shares a sign-in")
+        a = self.accounts.get(d.get("account_id", ""))
+        if a is None:
+            raise Err("account_gone", "that account was removed")
+        asked = d.get("people")
+        if asked is not None:
+            if not isinstance(asked, list) or any(p not in people for p in asked):
+                raise Err("no_person", "nobody by that name has a Divan on this Mac")
+            people = list(dict.fromkeys(asked))
+        return a, people
+
+    async def _person_accounts(self, people: list[str], *args: str,
+                               stdin: str | None = None) -> tuple[list[str], dict[str, str]]:
+        """`divan-person account NAME <args>` for each person at once: who it
+        worked for, and why not for the others."""
+        results = await asyncio.gather(*(acct.person_tool("account", p, *args, stdin=stdin)
+                                         for p in people), return_exceptions=True)
+        done, failed = [], {}
+        for person, r in zip(people, results):
+            if isinstance(r, BaseException):
+                failed[person] = str(r)[:200]
+            elif r[0] != 0:
+                # The helper's own last line only says it failed; the line
+                # before it, from that person's daemon, says why.
+                said = (r[2].strip() or r[1].strip()).splitlines()
+                why = [s for s in said if not s.startswith("divan-person:")] or said
+                failed[person] = (why[-1] if why else f"divan-person exited {r[0]}")[:200]
+            else:
+                done.append(person)
+        if stdin:
+            failed = {p: why.replace(stdin.strip(), "[token]") for p, why in failed.items()}
+        return done, failed
+
+    @account_operation
+    async def h_account_share(self, dev: Device, d: dict) -> dict:
+        """Give this sign-in to the people of this Mac: each one's own daemon
+        gets an account by the same id, signed in with its token."""
+        a, people = await self._share_request(dev, d)
+        if not a.home:
+            raise Err("default_account", "share an account you added, not this computer's own")
+        # Copies of a browser sign-in log each other out: its refresh token is
+        # good for one use (see "moving a sign-in" in accounts). Google's is
+        # not, so a Gemini sign-in goes as its refresh token.
+        secret = (acct.google_refresh_token(a) if a.provider == "gemini"
+                  else a.api_key if a.provider == "claude" else None)
+        if not secret:
+            raise Err("needs_token", "only a token sign-in can be shared; sign this account in with a token first")
+        done, failed = await self._person_accounts(
+            people, "--add", a.id, acct.person_label(a.label, a.id), stdin=secret + "\n")
+        a.shared_with = sorted({*a.shared_with, *done})
+        self._save_accounts()
+        log.warning("sign-in shared: account=%s with=%s failed=%s device=%s",
+                    a.id, done, sorted(failed), dev.name)
+        return {"account": a.public(), "failed": failed}
+
+    @account_operation
+    async def h_account_unshare(self, dev: Device, d: dict) -> dict:
+        """Take this sign-in back from the people of this Mac."""
+        a, people = await self._share_request(dev, d)
+        done, failed = await self._person_accounts(people, "--remove", a.id)
+        # Somebody who has left the Mac is not somebody it is shared with.
+        everyone = await self._mac_people() or []
+        a.shared_with = [p for p in a.shared_with if p in everyone and p not in done]
+        self._save_accounts()
+        log.warning("sign-in unshared: account=%s from=%s failed=%s device=%s",
+                    a.id, done, sorted(failed), dev.name)
+        return {"account": a.public(), "failed": failed}
 
     # ── the ustabasi wall ──────────────────────────────────────────────────
     async def h_ustabasi_list(self, dev: Device, d: dict) -> dict:
@@ -5007,6 +5450,9 @@ class Server:
         project = board.find_project(ref)
         if project is None:
             raise Err("no_such_project", "no such project")
+        if project["company"]:
+            raise Err("company_project", "this is the company's product: it is changed"
+                                         " on the admin's computer")
         fields = {k: v for k, v in d.items() if k not in ("project_id", "project")}
         if "repos" in fields:
             # Outside the `try`, as on the card handlers: `Err` is a `ValueError`
@@ -5132,36 +5578,11 @@ class Server:
                                       d.get("position"))
         except ValueError as exc:
             raise Err("bad_move", str(exc))
-        error = None
-        if divanmod.wants_bumping(card):
-            # The queue already holds this one, so the drag cannot start it —
-            # there are only so many slots, and what runs is the queue's
-            # decision. What it can say is *which one is next*, which is what a
-            # person dragging a card to the front of In Progress means. The
-            # card stays where the thumb put it (`agent_column`) until the
-            # ticket really moves, so the board does not spring back a second
-            # later and read as a drag that did nothing.
-            try:
-                await ustabasimod.prioritise(int(card["ustabasi_id"]))
-                self.db.divan.placed_by_hand(card_id, "in_progress")
-                card = self.db.divan.get_card(card_id) or card
-            except (ValueError, OSError, sqlite3.Error) as exc:
-                log.warning("divan: prioritising %s: %s", card_id, exc)
-                error = str(exc)
-        elif divanmod.wants_ustabasi(card):
-            try:
-                card = await divanmod.file_with_ustabasi(
-                    self.db.divan, card_id, is_allowed=self.policy.is_allowed_cwd)
-            except (ValueError, OSError, sqlite3.Error) as exc:
-                # Every way the other program can decline, including not being
-                # runnable at all, and every way the board can refuse to record
-                # what it said. The move has already happened and stays: a card
-                # that springs back under a thumb is worse than one carrying a
-                # line saying why nothing started.
-                log.warning("divan: filing %s with ustabasi: %s", card_id, exc)
-                error = str(exc)
-                card = self.db.divan.get_card(card_id) or card
-        return {"card": card, "error": error}
+        # What the move starts, if anything: one rule for this request and
+        # `board.item.move` (`divan.after_move`).
+        card, error, code = await divanmod.after_move(
+            self.db.divan, card, is_allowed=self.policy.is_allowed_cwd, warn=log.warning)
+        return {"card": card, "error": error, "code": code}
 
     async def h_divan_card_update(self, dev: Device, d: dict) -> dict:
         """Rewrite a card's faces. Only the fields sent are touched.
@@ -5218,6 +5639,338 @@ class Server:
             out["usage"] = await asyncio.to_thread(
                 ustabasimod.telemetry, card["ustabasi_id"])
         return out
+
+    # ── the company board ──────────────────────────────────────────────────
+    #
+    # The same Board as `divan.*`, under names of its own: a person's daemon
+    # has a local `divan.*` board, so the company's must be asked for by names
+    # a relay can forward whole. Every request here asks `divan.may` before it
+    # reads or writes anything, and a refusal is the daemon's, never only a
+    # button a client hid.
+
+    def _board_admin(self) -> dict:
+        """The admin: the first name in config.people (`owner` where there is
+        none), called what `owner_name` says, else by that key."""
+        names = self.cfg.person_names()
+        key = names[0] if names else "owner"
+        return {"key": key, "name": (self.cfg.owner_name or "").strip() or key}
+
+    def _board_home(self) -> str:
+        """The socket this daemon's `board.*` requests go through, as
+        config.toml says now; empty when the board is its own."""
+        self.cfg.refresh_tunnel()
+        return self.cfg.board_home
+
+    async def sync_company(self) -> None:
+        """On a person's daemon (`board_home` set): the company's products,
+        brought up to date as this board's read-only copies
+        (`Board.adopt_company`), with this person's clones of their
+        repositories as their folders; and the chats whose product was only a
+        guess filed again when that changed. A socket that does not answer
+        leaves the copies as they were last seen."""
+        home = self._board_home()
+        if not home:
+            self._company = None
+            return
+        rev = self._company[0] if self._company else None
+        try:
+            answer = await boarddoor.forward(home, "board.snapshot",
+                                             {} if rev is None else {"since": rev})
+        except Err as exc:
+            if str(exc) != self._company_said:
+                self._company_said = str(exc)
+                log.warning("the company's products: %s", exc)
+            if self._company is None:
+                return
+        else:
+            self._company_said = ""
+            if not answer.get("same"):
+                self._company = (answer.get("rev"), boarddoor.products(answer))
+        if self._company is None:
+            return
+        found = await asyncio.to_thread(boarddoor.clones, list(self.cfg.allowed_roots))
+        if await asyncio.to_thread(self.db.divan.adopt_company, self._company[1], found):
+            log.info("the company's products: %s",
+                     ", ".join(p["slug"] for p in self._company[1]) or "none")
+            await asyncio.to_thread(self.db._file_unfiled)
+
+    async def company_loop(self) -> None:
+        """`sync_company` every `COMPANY_EVERY_S`, for as long as the daemon runs."""
+        while True:
+            try:
+                await self.sync_company()
+            except Exception:
+                log.exception("the company's products could not be brought up to date")
+            await asyncio.sleep(COMPANY_EVERY_S)
+
+    def _board_actor(self, dev: Device | boarddoor.Caller | None) -> dict:
+        """Who is asking, as `divan.may` reads it: `{key, name, admin}`.
+
+        Every device paired with this daemon is its owner's, and the owner is
+        the admin. The people who reach the company board from daemons of
+        their own come through a socket each, and the socket says who they are
+        (`boarddoor.Caller`); nothing below asks anything else of the caller.
+        """
+        if isinstance(dev, boarddoor.Caller):
+            return dev.actor
+        return {**self._board_admin(), "admin": True}
+
+    def _board_people(self) -> list[dict]:
+        """Everyone the board can name, admin first: config.people, then anyone
+        a card or its history names (who has it, who wrote it down, who said
+        something under it, who sent a request)."""
+        admin = self._board_admin()
+        out, seen = [admin], {admin["key"]}
+        for key in [*self.cfg.person_names(), *sorted(self.db.divan.people_keys())]:
+            if key not in seen:
+                seen.add(key)
+                out.append({"key": key, "name": key})
+        return out
+
+    async def _board_fresh(self) -> None:
+        """What a board read runs first: the queue mirror, at most every
+        `BOARD_MIRROR_EVERY_S`, so an agent's card moves with nothing open but
+        the board; and the production requests, at most every
+        `golive.READ_EVERY_S`. Neither can fail the read."""
+        now = self._board_clock()
+        if (self._board_mirrored_at is None
+                or now - self._board_mirrored_at >= BOARD_MIRROR_EVERY_S):
+            self._board_mirrored_at = now
+            await self._mirrored_queue(git=False)
+        await self.golive.read()
+
+    def _board_card(self, d: dict, actor: dict, action: str) -> dict:
+        """The card a request names, once `action` on it is allowed."""
+        card = self.db.divan.get_card(str(d.get("item_id") or ""), agent=True)
+        if card is None:
+            raise Err("no_such_item", "no such item")
+        if not divanmod.may(actor, action, card):
+            raise Err("not_allowed", f"you may not {action} this item")
+        return card
+
+    def _board_write(self, actor: dict) -> None:
+        """Count a write by `actor`, or refuse it with `rate_limited` once they
+        have sent `BOARD_WRITES_PER_MIN` in the last minute. Asked after the
+        rights, so what somebody may not do is `not_allowed` at any speed, and
+        a refused write does not push the next one further away."""
+        key, now = str(actor.get("key") or ""), self._board_clock()
+        recent = [t for t in self._board_writes.get(key, []) if now - t < 60]
+        if len(recent) >= BOARD_WRITES_PER_MIN:
+            self._board_writes[key] = recent
+            raise Err("rate_limited", "too many changes to the board in a minute; try again shortly")
+        self._board_writes[key] = recent + [now]
+
+    def _board_known(self, key: str) -> None:
+        """Refuse an assignee who is not one of the people: config.people and
+        the admin, exactly as written there. Not `_board_people`, which also
+        lists whoever a card already names: a key nobody has is how an item
+        comes to say it is the admin's."""
+        if key and key not in (self._board_admin()["key"], *self.cfg.person_names()):
+            raise Err("no_person", "nobody by that name is on this board")
+
+    def _board_item(self, card: dict) -> dict:
+        """One card as the company board draws it."""
+        names = {p["key"]: p["name"] for p in self._board_people()}
+        request = self.db.divan.request_state(card["id"]) if card.get("request_ref") else None
+        return divanmod.item_view(card, names, request)
+
+    async def h_board_snapshot(self, dev: Device, d: dict) -> dict:
+        """The whole company board, or `{rev, same: true}` when nothing on it
+        changed since the `since` the caller holds."""
+        actor = self._board_actor(dev)
+        await self._board_fresh()
+        board = self.db.divan
+        people = self._board_people()
+        # The people are not in the board's tables, so a change in them is a
+        # new revision said by hand. Not the caller: two people polling the
+        # same board must not make each other's `since` stale.
+        said = json.dumps([people, self.cfg.host_name], sort_keys=True)
+        if said != self._board_said:
+            self._board_said = said
+            board.touch()
+        rev = board.rev
+        since = d.get("since")
+        if since is not None and str(since) == str(rev):
+            return {"rev": rev, "same": True}
+        names = {p["key"]: p["name"] for p in people}
+
+        def build() -> tuple[list[dict], list[dict]]:
+            projects, cards = board.company(self.golive.projects)
+            states = board.request_states()
+            return projects, [divanmod.item_view(c, names, states.get(c["id"]))
+                              for c in cards if divanmod.may(actor, "read", c)]
+
+        projects, items = await asyncio.to_thread(build)
+        return {"rev": rev, "home": self.cfg.host_name, "you": actor,
+                "admin": self._board_admin(), "people": people,
+                "projects": projects, "items": items}
+
+    async def h_board_item_get(self, dev: Device, d: dict) -> dict:
+        """One item: its description, the agent's face, the question it is
+        asking, the request it is, and what happened to it."""
+        actor = self._board_actor(dev)
+        await self._board_fresh()
+        card = self._board_card(d, actor, "read")
+        board = self.db.divan
+        agent = divanmod.is_agent_item(card)
+        activity = await asyncio.to_thread(board.events, card["id"])
+        if agent and card["ustabasi_id"]:
+            # The ticket's steps, read off the queue now and never copied:
+            # the queue is where they are true.
+            steps = await asyncio.to_thread(ustabasimod.ticket_steps, card["ustabasi_id"])
+            activity += [{"id": None, "at": step.get("at"), "kind": "step", "who": "",
+                          "data": step} for step in steps]
+        activity.sort(key=lambda e: (e["at"] or 0))
+        recorded = board.request_state(card["id"]) if card["request_ref"] else None
+        return {
+            "item": self._board_item(card),
+            "summary": card["summary"],
+            "ticket_title": card["ticket_title"],
+            "agent": ({"goal": card["agent"]["goal"],
+                       "done_criteria": card["agent"]["done_criteria"]} if agent else None),
+            "question": ({"text": card["agent_detail"], "since": card["agent_status_at"]}
+                         if card["agent_status"] == divanmod.ASKING else None),
+            "request": (self.golive.block(card, recorded) if card["request_ref"] else None),
+            "activity": activity[-divanmod.MAX_ACTIVITY:],
+        }
+
+    async def h_board_item_create(self, dev: Device, d: dict) -> dict:
+        """An item, for a person or for the agent. Anyone may write one down;
+        one written by somebody who is not the admin lands in the Backlog
+        whatever column was asked for."""
+        actor = self._board_actor(dev)
+        board = self.db.divan
+        project = board.get_project(str(d.get("project_id") or ""))
+        if project is None or project["hidden"] or project["archived"]:
+            raise Err("no_such_project", "no such project")
+        self._board_write(actor)
+        try:
+            executor, assignee = divanmod.item_assignee(d.get("assignee"))
+            self._board_known(assignee)
+            column = str(d.get("column") or "ice_box")
+            draft = {"column": column, "executor": executor, "assignee": assignee,
+                     "created_by": actor["key"]}
+            if not divanmod.may(actor, "create", draft):
+                column = "ice_box"
+            card = board.create_card(
+                project["id"], title=" ".join(str(d.get("title") or "").split()),
+                summary=str(d.get("summary") or ""), column=column, executor=executor,
+                machine=self.cfg.host_name, assignee=assignee,
+                priority=d.get("priority"), labels=d.get("labels"),
+                created_by=actor["key"], ticket_title=d.get("ticket_title"))
+        except Err:                     # a code of its own, not `bad_card`
+            raise
+        except ValueError as exc:
+            raise Err("bad_card", str(exc))
+        return {"item": self._board_item(card)}
+
+    async def h_board_item_update(self, dev: Device, d: dict) -> dict:
+        """Change an item's title, description, ticket title, assignee,
+        priority or labels. Only what is sent is touched. Handed to the agent
+        by anybody but the admin, it goes to the Backlog, where one they create
+        for the agent lands."""
+        actor = self._board_actor(dev)
+        card = self._board_card(d, actor, "edit")
+        self._board_write(actor)
+        fields = {k: d[k] for k in ("title", "summary", "ticket_title", "assignee",
+                                    "priority", "labels") if k in d}
+        try:
+            if "assignee" in fields:
+                _, key = divanmod.item_assignee(fields["assignee"], card["executor"])
+                if key != card["assignee"]:     # who has it already may keep it
+                    self._board_known(key)
+            card = self.db.divan.edit_item(card["id"], actor["key"],
+                                           admin=bool(actor.get("admin")), **fields)
+        except Err:                     # a code of its own, not `bad_card`
+            raise
+        except ValueError as exc:
+            raise Err("bad_card", str(exc))
+        return {"item": self._board_item(card)}
+
+    async def h_board_item_move(self, dev: Device, d: dict) -> dict:
+        """Move an item to a column, at a place in it. Into In Progress on the
+        agent, it is filed with the queue, by the same rule as
+        `divan.card.move`: a change of column files it, putting In Progress in
+        order does not. That half failing leaves the move standing and says
+        why in `error`. The one thing asked first is a title the queue will
+        take: without one the item is refused where it is, so the client can
+        ask for the English title and send the same move again."""
+        actor = self._board_actor(dev)
+        card = self._board_card(d, actor, "move")
+        self._board_write(actor)
+        column = str(d.get("column") or "")
+        if (divanmod.wants_ustabasi({**card, "column": column})
+                and (card["column"] != column or self.db.divan.start_owed(card["id"]))):
+            divanmod.filing_title(card)             # raises `needs_english_title`
+        try:
+            card = self.db.divan.move(card["id"], column, d.get("position"),
+                                      who=actor["key"])
+        except (ValueError, TypeError) as exc:
+            raise Err("bad_move", str(exc))
+        card, error, code = await divanmod.after_move(
+            self.db.divan, card, is_allowed=self.policy.is_allowed_cwd, warn=log.warning)
+        if code:                        # the title was changed while it was being filed
+            raise Err(code, error)
+        return {"item": self._board_item(card), "error": error}
+
+    async def h_board_comment(self, dev: Device, d: dict) -> dict:
+        """A comment under an item. Anyone who can read it may say something."""
+        actor = self._board_actor(dev)
+        card = self._board_card(d, actor, "comment")
+        text = str(d.get("text") or "").strip()[:divanmod.MAX_COMMENT]
+        if not text:
+            raise Err("bad_card", "a comment needs something in it")
+        self._board_write(actor)
+        event = self.db.divan.add_event(card["id"], "comment", actor["key"], {"text": text})
+        return {"event": event}
+
+    async def h_board_answer(self, dev: Device, d: dict) -> dict:
+        """Answer the agent on an item whose ticket is asking: the queue's
+        note, then an `answer` event. The admin's alone."""
+        actor = self._board_actor(dev)
+        card = self._board_card(d, actor, "answer")
+        text = str(d.get("text") or "").strip()
+        if not text:
+            raise Err("bad_card", "an answer needs something in it")
+        self._board_write(actor)
+        if not card["ustabasi_id"]:
+            raise Err("not_asking", "this item has no ticket asking anything")
+        # Asked of the queue as it is now, not as the last board read saw it:
+        # a ticket answered a second ago from the wall is no longer asking.
+        await self._mirrored_queue(git=False)
+        card = self.db.divan.get_card(card["id"]) or card
+        if card["agent_status"] != divanmod.ASKING:
+            raise Err("not_asking", "the agent is not asking anything now")
+        try:
+            await ustabasimod.note(int(card["ustabasi_id"]), text)
+        except ValueError as exc:
+            raise Err("ustabasi_refused", str(exc))
+        event = self.db.divan.add_event(card["id"], "answer", actor["key"], {"text": text})
+        return {"item": self._board_item(self.db.divan.get_card(card["id"]) or card),
+                "event": event}
+
+    async def h_board_request_decide(self, dev: Device, d: dict) -> dict:
+        """Approve or reject the production request an item is, through
+        `divan-people requests`; the tool's own words when it says no."""
+        actor = self._board_actor(dev)
+        card = self._board_card(d, actor, "decide")
+        if not card["request_ref"]:
+            raise Err("bad_card", "this item is not a production request")
+        decision = str(d.get("decision") or "")
+        if decision not in golivemod.DECISIONS:
+            raise Err("bad_card", "a decision is approve or reject")
+        note = " ".join(str(d.get("note") or "").split())
+        if decision == "reject" and not note:
+            raise Err("bad_card", "say why: the person reads the note")
+        self._board_write(actor)
+        try:
+            await self.golive.decide(card["request_ref"], decision, note)
+        except golivemod.Refused as exc:
+            raise Err("request_refused", str(exc))
+        # Read straight away, so the card moves now and its activity says who
+        # decided, rather than whoever's board read comes next.
+        await self.golive.read(force=True, decided_by={card["request_ref"]: actor["key"]})
+        return {"item": self._board_item(self.db.divan.get_card(card["id"]) or card)}
 
     @staticmethod
     def _quota_identity(account: acct.Account) -> str | None:
@@ -5351,6 +6104,11 @@ class Server:
         for name, models in self._models.items():
             if models and name in cat:
                 cat[name]["models"] = models
+        # What a picker shows first, ranked here for both clients, over the list
+        # that is actually sent; `models` keeps its own order, because its
+        # first row is what a new chat opens on.
+        for name, c in cat.items():
+            c.update(strength.rank(c["models"] + c.get("older_models", []), PROVIDERS[name].strength))
         return cat
 
     async def catalog_async(self) -> dict:
@@ -5369,8 +6127,11 @@ class Server:
         its model the way the picker would have shown it."""
         if self.cfg.demo:
             return          # no CLI to ask, and none in the catalog
+        # agy lists models only for a signed-in account.
+        signed = next((a for a in self.accounts.values() if a.provider == "gemini" and a.logged_in), None)
         await asyncio.gather(self._warm_models("codex", codex_live_models),
-                             self._warm_models("claude", claude_live_models))
+                             self._warm_models("claude", claude_live_models),
+                             self._warm_models("gemini", lambda: geminimod.live_models(signed)))
 
     async def _warm_models(self, name: str, fetch) -> None:
         """One provider's model fetch: at most one in flight, waited on only
@@ -5407,7 +6168,7 @@ class Server:
         install asks each CLI its version, a subprocess apiece: that runs in a
         thread, so the event loop answers the phone's pings meanwhile."""
         if self._versions is None and not self.cfg.demo:
-            versions = {p: await tools.version_async(p) for p in ("claude", "codex")}
+            versions = {p: await tools.version_async(p) for p in PROVIDERS}
             if self._versions is None:
                 self._versions = versions
         return self.host_info()
@@ -5418,8 +6179,8 @@ class Server:
         if self._versions is None:
             # A demo machine starts no CLI, not even to ask its version — the
             # SDK carries a claude binary of its own that would answer.
-            self._versions = ({p: None for p in ("claude", "codex")} if self.cfg.demo
-                              else {p: tools.version(p) for p in ("claude", "codex")})
+            self._versions = ({p: None for p in PROVIDERS} if self.cfg.demo
+                              else {p: tools.version(p) for p in PROVIDERS})
         return {
             "name": self.cfg.host_name, "os": platform.system(), "os_version": _os_version(),
             "daemon_version": __version__, "uptime_s": int(time.time() - self.started),
@@ -5441,6 +6202,9 @@ class Server:
             "auto_archive_h": self.cfg.auto_archive_h,
             # Who the empty chat greets by name (config.toml `owner_name`).
             "owner_name": self.cfg.owner_name.strip(),
+            # Where `board.*` is answered from: this daemon's own board, or the
+            # company's on the admin's daemon (config.toml `board_home`).
+            "board": "relay" if self.cfg.board_home else "home",
             # The language a client opens in when its person picked none
             # (config.toml `default_lang`); null, it follows the device.
             "default_lang": self.cfg.default_lang if self.cfg.default_lang in DEVICE_LANGS else None,

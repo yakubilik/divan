@@ -47,6 +47,11 @@ export function wsUrl(host: string, port: number, token: string, via?: string): 
   return `${scheme}://${host}:${port}${peerPath(via)}/ws?token=${encodeURIComponent(token)}`;
 }
 
+/** The socket the panel dictates over (`lib/talk.ts`), by the same rule. */
+export function talkUrl(host: string, port: number, token: string, via?: string): string {
+  return wsUrl(host, port, token, via).replace('/ws?', '/talk?');
+}
+
 /** Where `/upload`, `/files` and `/screen.jpg` live, by the same rule. */
 export function httpBase(host: string, port: number, via?: string): string {
   return `${overTunnel(host) ? 'https' : 'http'}://${host}:${port}${peerPath(via)}`;
@@ -398,9 +403,11 @@ export class RacClient {
     });
   }
 
-  async call<T = any>(type: string, data: Record<string, any> = {}): Promise<T> {
+  /** `timeoutMs` is how long the computer is given to answer, where the usual
+   *  half minute is not enough. */
+  async call<T = any>(type: string, data: Record<string, any> = {}, timeoutMs?: number): Promise<T> {
     await this.ready();
-    return this.request<T>(type, data);
+    return this.request<T>(type, data, timeoutMs);
   }
 
   /** One request on the socket as it stands — no waiting for a reconnect. The

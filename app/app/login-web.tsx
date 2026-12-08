@@ -66,6 +66,8 @@ export function isSignInPage(url: string): boolean {
 const LOGIN_HOSTS = {
   claude: ['claude.ai', 'claude.com', 'www.claude.com', 'platform.claude.com', 'console.anthropic.com', 'auth.anthropic.com'],
   codex: ['auth.openai.com', 'chatgpt.com', 'platform.openai.com'],
+  // Never opened here (Google refuses an app's own browser); listed for the type.
+  gemini: [] as string[],
 };
 
 /** Only the live provider request may supply the initial browser destination. */

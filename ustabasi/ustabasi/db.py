@@ -114,6 +114,9 @@ MIGRATIONS = [
     ("tickets", "triage_round", "INTEGER NOT NULL DEFAULT 0"),
     ("tickets", "session_id", "TEXT"),
     ("tickets", "session_account", "TEXT"),
+    # JSON [session_id, account]: the ticket's session on the other tool (Claude or Gemini),
+    # kept while it runs on this one and resumed when it moves back (supervisor._session_args)
+    ("tickets", "other_session", "TEXT"),
     ("tickets", "grace_at", "REAL"),
     ("tickets", "lane", "TEXT"),
     ("tickets", "depends_on", "INTEGER"),

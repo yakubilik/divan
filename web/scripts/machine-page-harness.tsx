@@ -67,7 +67,7 @@ const page = which === 'chat' ? (
       </div>
       <ChatView chat={chat({ project_id: 'p-quire', title: 'Refund page' }) as any} hostKey="studio" log={log}
         groupName={null} groups={[]} accountLabel="you@…" accountUsage={0.36} accountLimits={undefined}
-        now={NOW} liveTokens={null} liveContext={null} sending={false} filedUnder="Quire"
+        now={NOW} liveTokens={null} liveContext={null} sending={false}
         tickets={{ open: () => {}, describe: () => ({ column: 'Ice Box', title: 'Refund policy page' }) }}
         onPopOut={() => {}} onSend={() => {}} onInterrupt={() => {}} onRespond={() => {}} onEdit={() => {}}
         onUpdate={() => {}} onNewGroup={async () => {}} onDelete={() => {}} onUpload={async () => null} />

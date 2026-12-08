@@ -8,9 +8,8 @@ import { Card, Icon, Label, Note, Segmented, Text, Toggle } from '../src/compone
 import { alert } from '../src/components/overlay';
 import { LargeTitlePage } from '../src/components/page';
 import type { PoolAccount, Provider } from '../src/protocol';
+import { PROVIDERS, TOOL_NAMES } from '../src/protocol';
 
-const PROVIDERS: Provider[] = ['claude', 'codex'];
-const NAMES: Record<Provider, string> = { claude: 'Claude', codex: 'Codex' };
 const LINES = ['0.9', '0.95', '0.99', '1'];
 // The window the five-hour line is stored under; every other window falls
 // back to `threshold`, which is what the weekly control edits.
@@ -46,6 +45,9 @@ export default function PoolScreen() {
 
   // Only a tool with a second sign-in has anywhere to move a chat to. One
   // account is not a pool, and saying so beats an order list of one.
+  // A tool nobody is signed in to is not one that needs a second sign-in.
+  const accounts = useStore((s) => s.accounts);
+  const used = (p: Provider) => accounts.some((a) => a.provider === p && a.logged_in);
   const counts = useMemo(() => Object.fromEntries(PROVIDERS.map((p) => [p, poolAccounts.filter((a) => a.provider === p).length])), [poolAccounts]);
 
   const save = (patch: any) => setPool(patch).catch((e: any) => alert(T('error'), e.message));
@@ -81,8 +83,8 @@ export default function PoolScreen() {
           </View>
           <Text style={{ fontSize: 13, color: c.muted, lineHeight: 13 * 1.45 }}>{T('poolHint')}</Text>
         </Card>
-        {PROVIDERS.filter((p) => counts[p] < 2).map((p) => (
-          <Note key={p} icon="warning">{T('poolNeedsTwo', { p: NAMES[p] })}</Note>
+        {PROVIDERS.filter((p) => counts[p] < 2 && used(p)).map((p) => (
+          <Note key={p} icon="warning">{T('poolNeedsTwo', { p: TOOL_NAMES[p] })}</Note>
         ))}
 
         {on && (
@@ -116,7 +118,7 @@ export default function PoolScreen() {
 
             {PROVIDERS.filter((p) => counts[p] > 0).map((provider) => (
               <View key={provider} style={{ gap: 6 }}>
-                <Label style={{ paddingTop: 10 }}>{T('poolOrderOf', { p: NAMES[provider] })}</Label>
+                <Label style={{ paddingTop: 10 }}>{T('poolOrderOf', { p: TOOL_NAMES[provider] })}</Label>
                 <Card>
                   {poolAccounts.filter((a) => a.provider === provider).map((a, i, all) => {
                     const s = standing(a, T, c);

@@ -1,0 +1,16 @@
+%% audit: language-data — the diagram a person sent in a screenshot, cut off at the right
+sequenceDiagram
+  participant T as Tarayici
+  participant C as Centrifugo
+  participant A as Bizim API
+  participant D as Postgres
+  T->>C: WebSocket ile baglan
+  C->>A: Bu kim? (oturum cerezi)
+  T->>C: Yayin kanalina abone ol
+  C->>A: Bu kisi bu yayini gorebilir mi?
+  T->>C: Mesaj gonder
+  C->>A: Gecsin mi? (yetki, susturma, slow mode, kufur)
+  A->>D: Mesaji kaydet
+  A-->>C: Tamam
+  C-->>T: Kanaldaki herkese dagit
+%% audit: end-language-data

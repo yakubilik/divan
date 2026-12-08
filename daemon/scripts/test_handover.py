@@ -125,7 +125,7 @@ class SignInTab:
         if method == "DOM.querySelector":
             return {"nodeId": 7 if p.get("selector") == "#welcome" and self.url.endswith("/home") else 0}
         if method == "Runtime.evaluate":
-            if p.get("expression") == captcha.FOCUS_JS and self.focus:
+            if str(p.get("expression")).startswith(captcha.FOCUS_JS) and self.focus:
                 x, y, w, h = self.FIELDS[self.focus]
                 return {"result": {"type": "object", "value": {
                     "x": x, "y": y, "w": w, "h": h, "secret": self.focus == "password"}}}
@@ -308,7 +308,7 @@ async def sign_in(phone: Phone, chat_id: str, tab_port: int, env: dict, url_part
     f = await phone.frame(hid)
     check(isinstance(f.get("focus"), dict) and f["focus"]["secret"] is False,
           "a tap on the user name field focuses it, and the card is told where it is", str(f.get("focus")))
-    check(f["w"] < w, "the view closes in on the focused field", f"{f['w']} of {w}")
+    check(f["w"] == w, "the view stays the whole page with a field focused", f"{f['w']} of {w}")
     await phone.call("handover.input", {"id": hid, "frame": f["frame"], "actions": [{"type": "text", "text": USER}]})
     await phone.call("handover.input", {"id": hid, "frame": f["frame"], "actions": [{"type": "key", "key": "Tab"}]})
     await asyncio.sleep(0.8)

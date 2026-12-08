@@ -515,7 +515,7 @@ def stub_host(db, accounts, sessions, **settings):
     host._sweep_later = host.swept.append
     for name in ("_limit_rows", "_sessions_on", "_pool_next", "_pool_next_for", "_pool_plan",
                  "_pool_on", "_pool_pick", "_pool_sweep", "_remember_limits", "_fresh_usage",
-                 "_recheck_blocked", "_pool_codex"):
+                 "_recheck_blocked", "_pool_other_tool", "_handoff_note"):
         setattr(host, name, getattr(Server, name).__get__(host))
     host._learn_steps = Server._learn_steps          # a staticmethod, not bound
     host.CODEX_PERM, host.SPOKEN = Server.CODEX_PERM, Server.SPOKEN
@@ -1259,6 +1259,57 @@ async def scenario_codex_when_spent(db) -> None:
         server_mod.acct.refresh = real_refresh
 
 
+async def scenario_gemini_when_spent(db) -> None:
+    """Every Claude sign-in spent for hours: a chat with a conversation carries
+    on on a Gemini subscription, pointed at its Claude transcript (7 Dec 2026)."""
+    print("\na chat with a conversation goes to Gemini when Claude is spent")
+    import divan.server as server_mod
+    from divan import claude_memory
+    real_refresh, real_scratch = server_mod.acct.refresh, server_mod.chat_scratch
+    server_mod.acct.refresh = lambda a: (setattr(a, "logged_in", True), a)[1]
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            scratch = Path(tmp) / "scratch"
+            scratch.mkdir()
+            server_mod.chat_scratch = lambda _cid: scratch
+            accounts = {
+                "acct-2": Account(id="acct-2", provider="claude", label="second", home=f"{tmp}/a2", created_at=2),
+                "acct-3": Account(id="acct-3", provider="claude", label="third", home=f"{tmp}/a3", created_at=3),
+                "gm": Account(id="gm", provider="gemini", label="Gemini", home=f"{tmp}/gm", created_at=4),
+            }
+            transcript = Path(tmp) / "a2" / "projects" / claude_memory.sanitize("/tmp") / "sess-1.jsonl"
+            transcript.parent.mkdir(parents=True)
+            transcript.write_text('{"said": "before"}\n')
+            spent = {"five_hour": {"window": "five_hour", "status": "rejected", "utilization": 1.0,
+                                   "resets_at": time.time() + 4 * HOUR, "at": time.time()}}
+            chat = db.create_chat(title="t", provider="claude", model="opus", effort="high",
+                                  perm_mode="ask", cwd="/tmp", account_id="acct-2")
+            db.update_chat(chat["id"], provider_session_id="sess-1")
+            db.append_event(chat["id"], "turn.done", {})
+            sessions: dict = {}
+            host = stub_host(db, accounts, sessions, order={"claude": ["acct-2", "acct-3"]})
+            plan = await host._pool_other_tool(db.get_chat(chat["id"]), poolmod.Stop())
+            check(isinstance(plan, poolmod.Stop),
+                  "a refusal no spent window backs does not move the chat to another tool", str(plan))
+            host.limits.update({"acct-2": spent, "acct-3": spent})
+            s, built, events, _ = make_session(db, db.get_chat(chat["id"]), host._pool_pick, host._pool_next_for)
+            sessions[chat["id"]] = s
+            await s.send("hello", None)
+            await asyncio.wait_for(s.running, 2)
+            chat = db.get_chat(chat["id"])
+            check(chat["provider"] == "gemini" and chat["account_id"] == "gm" and chat["perm_mode"] == "ask",
+                  "it moves to the Gemini sign-in, asking first as before", f"{chat['provider']} {chat['account_id']}")
+            check(any(e == "account.switched" and d.get("provider") == "gemini" for e, d in events),
+                  "and says so on the timeline")
+            prompt = built[-1].prompts[0] if built and built[-1].prompts else ""
+            copy = scratch / "handoff-claude-sess-1.jsonl"
+            check(str(copy) in prompt and prompt.endswith("hello") and copy.read_text() == transcript.read_text(),
+                  "its first prompt points at a copy of the Claude transcript in the chat's own folder, "
+                  "then the message", prompt[:200])
+    finally:
+        server_mod.acct.refresh, server_mod.chat_scratch = real_refresh, real_scratch
+
+
 async def scenario_codex_edges(db) -> None:
     """Where a never-run chat must not go to Codex, or must arrive right."""
     print("\nthe edges of a new chat going to Codex")
@@ -1354,6 +1405,7 @@ async def main() -> None:
         await scenario_wait_it_out(db)
         await scenario_codex_when_spent(db)
         await scenario_codex_edges(db)
+        await scenario_gemini_when_spent(db)
         await scenario_killed(db)
         await scenario_auth(db)
     print()

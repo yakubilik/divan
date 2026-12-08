@@ -181,6 +181,7 @@ way — a Cloudflare tunnel, with `web --at` for the panel (docs/TUNNEL.md).
 | `providers/` | `claude.py` and `codex.py` — the two adapters, behind one interface; `demo.py`, the scripted one a demo machine runs. |
 | `security.py` | Dangerous-command patterns, the path check for opening a chat, secret redaction. |
 | `config.py` | `config.toml`, devices, token hashes, `allowed_roots`. |
+| `boarddoor.py` | The company board on a shared Mac: the admin's socket per person, and a person's daemon forwarding to it (docs/MULTIUSER.md). |
 | `agents.py` | Agent definitions, and the store that lists them. |
 | `updater.py` | Follows `origin/main` and lets the supervisor restart it. |
 | `push.py`, `transcribe.py`, `errors.py`, `preamble.py`, `db.py` | The rest. |

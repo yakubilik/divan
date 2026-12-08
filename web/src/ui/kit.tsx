@@ -341,6 +341,8 @@ export const P = {
   agent: 'M12 4a4 4 0 0 1 4 4v1h1a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2h1V8a4 4 0 0 1 4-4zM9 14v.1M15 14v.1',
   clock: 'M12 4a8 8 0 1 1 0 16 8 8 0 0 1 0-16zM12 8v4l3 2',
   image: 'M4 5h16v14H4zM4 16l4-4 4 4 3-3 5 5M15 9v.1',
+  // Lucide's `paperclip`: Attach file in a chat box's + menu.
+  clip: 'm21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48',
   download: 'M12 4v11M8 11l4 4 4-4M5 19h14',
   mic: 'M9 4h6v8H9zM5 11a7 7 0 0 0 14 0M12 18v3',
   expand: 'M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3',

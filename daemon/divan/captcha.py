@@ -28,8 +28,8 @@ Two things that matter and are easy to undo by accident:
 The same desk serves every *handover* (`divan handover`): a captcha, a site's
 sign-in page where the person types their own password (`login`), and a page
 asking for a code from an authenticator app or an e-mail (`code`). A login or
-a code is shown as the whole visible page, closing in on the field that has
-the focus, and typed text goes in with Input.insertText. What the person typed
+a code is shown as the whole visible page, as the person would see it in a
+browser of their own, and typed text goes in with Input.insertText. What the person typed
 goes to the page and nowhere else: not into a log line, an event, an answer or
 the agent's output. The agent hears only how it ended.
 """
@@ -97,6 +97,8 @@ VIEWER_IDLE_S = 3.0
 #: The most text one input action may carry. A password manager's generated
 #: passwords run to 64 characters and more, a passphrase longer still.
 TEXT_MAX = 1024
+#: The most one scroll moves the page, in CSS pixels each way: a few screens.
+SCROLL_MAX = 3000
 
 #: What a person can be handed. A captcha is the box alone; the other two are
 #: the page, for the person's own sign-in details or a one-time code.
@@ -106,27 +108,29 @@ REASONS = ("captcha", "login", "code")
 OUTCOMES = {"solved": "done", "cancelled": "cancelled", "timeout": "timeout", "gone": "cancelled"}
 
 # The field the page has the focus on, where it is in the viewport, and whether
-# it is a password field. Never its value. A field scrolled out of the window
-# is brought back into it first, so the view can follow the person from field
-# to field on a long form.
-FOCUS_JS = """(() => {
+# it is a password field. Never its value. Called with `follow`, a field
+# scrolled out of the window is brought back into it first, so the page
+# follows the person from field to field on a long form; without it (after the
+# person scrolled the page) it is left where they put it. A field inside a
+# frame of another site (an Apple ID sign-in) cannot be read from here: the
+# frame stands for it, so the phone's keyboard still comes up for it.
+FOCUS_JS = """((follow) => {
   let e = document.activeElement;
   while (e && e.shadowRoot && e.shadowRoot.activeElement) e = e.shadowRoot.activeElement;
   if (!e || e === document.body) return null;
   const tag = (e.tagName || '').toLowerCase();
-  if (!(tag === 'input' || tag === 'textarea' || e.isContentEditable)) return null;
+  if (!(tag === 'input' || tag === 'textarea' || tag === 'iframe' || e.isContentEditable)) return null;
   let r = e.getBoundingClientRect();
-  if (r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth) {
+  if (follow && (r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth)) {
     e.scrollIntoView({block: 'center', inline: 'nearest'});
     r = e.getBoundingClientRect();
   }
   return {x: r.left, y: r.top, w: r.width, h: r.height,
           secret: tag === 'input' && (e.type || '').toLowerCase() === 'password'};
 })()"""
-#: The least of the page shown around a focused field, in CSS pixels: enough
-#: to see the label above it and the button under it.
-FOCUS_MIN_W = 480
-FOCUS_PAD = 80
+#: What lands at a place on the picture, and so belongs to the frame it was
+#: made on. A key or text goes to the focused field whatever was shown since.
+PLACED = ("tap", "drag", "scroll")
 
 
 def parse_until(until: str | None) -> tuple[str, str] | None:
@@ -307,11 +311,12 @@ class Page:
             return False
         return bool(r.get("nodeId"))
 
-    async def focused(self) -> dict | None:
+    async def focused(self, follow: bool = True) -> dict | None:
         """The rectangle of the field with the focus, in viewport CSS pixels,
         and whether it takes a password; None when no field has it."""
         try:
-            r = await self("Runtime.evaluate", expression=FOCUS_JS, returnByValue=True, timeout=5)
+            r = await self("Runtime.evaluate", expression=f"{FOCUS_JS}({'true' if follow else 'false'})",
+                           returnByValue=True, timeout=5)
         except CaptchaError as exc:
             if exc.code == "browser_gone":
                 raise
@@ -328,22 +333,6 @@ class Page:
             return bool((r.get("result") or {}).get("value"))
         except Exception:
             return False
-
-
-def around(focus: dict | None, vp: dict) -> dict:
-    """The part of the viewport a login or code shows: all of it until a field
-    has the focus, then a piece of it centred on that field, wide enough for
-    the form around it and at most the viewport. A touch outside it cannot
-    land, so the person moves to the next field with Tab or a tap inside."""
-    W, H = vp["w"], vp["h"]
-    if not focus or not W or not H:
-        return {"x": 0, "y": 0, "w": W, "h": H}
-    w = min(W, max(FOCUS_MIN_W, focus["w"] + 2 * FOCUS_PAD))
-    h = min(H, max(w * 0.75, focus["h"] + 2 * FOCUS_PAD))
-    cx, cy = focus["x"] + focus["w"] / 2, focus["y"] + focus["h"] / 2
-    x = min(max(0.0, cx - w / 2), W - w)
-    y = min(max(0.0, cy - h / 2), H - h)
-    return {"x": x, "y": y, "w": w, "h": h}
 
 
 def _within(focus: dict | None, box: dict) -> dict | None:
@@ -403,6 +392,9 @@ class Case:
     until: tuple[str, str] | None = None
     start_url: str = ""
     focus: dict | None = None        # the focused field, viewport CSS px (login, code)
+    # The person scrolled the page: it is left where they put it, rather than
+    # the focused field being brought back into the window, until a tap or a key.
+    free: bool = False
 
     @property
     def outcome(self) -> str | None:
@@ -595,12 +587,13 @@ class Desk:
             return {"state": c.state}
         async with c.page.lock:
             vp = await c.page.viewport()
-            if c.whole and c.reason != "captcha":
-                if time.monotonic() - c.box_at >= BOX_FRESH_S or not c.box:
-                    c.focus = await c.page.focused()
+            if c.whole:
+                # A login or a code is the page as it is, never closed in on a
+                # field: the person taps the next one as on a page of their
+                # own. The focused field is only marked on it.
+                if c.reason != "captcha" and (time.monotonic() - c.box_at >= BOX_FRESH_S or not c.box):
+                    c.focus = await c.page.focused(follow=not c.free)
                     c.box_at = time.monotonic()
-                box = around(c.focus, vp)
-            elif c.whole:
                 box = {"x": 0, "y": 0, "w": vp["w"], "h": vp["h"]}
             elif c.box and time.monotonic() - c.box_at < BOX_FRESH_S:
                 box = c.box     # walking the whole DOM every frame halves the rate
@@ -650,7 +643,12 @@ class Desk:
         c = self.get(cid)
         if c.state != "open":
             raise CaptchaError("closed", "that captcha is already done")
-        if frame is not None:
+        actions = actions[:20]
+        # Only what lands at a place is held to the picture it was made on.
+        # Keys go to the focused field: refusing them for a frame gone by
+        # (twelve are kept, for every open view together) would drop letters
+        # the person's own field had already counted.
+        if frame is not None and any(a.get("type") in PLACED for a in actions):
             box = c.shown.get(frame) if type(frame) is int else None
             if box is None:
                 # Never reinterpret an expired frame using a different crop.
@@ -669,8 +667,11 @@ class Desk:
             return box["x"] + nx * box["w"], box["y"] + ny * box["h"]
 
         pg = c.page
-        for a in actions[:20]:
+        for a in actions:
             kind = a.get("type")
+            # A scroll leaves the page where the person moved it; a tap or a
+            # key is back at a field, which is brought into the window again.
+            c.free = kind == "scroll"
             if kind == "tap":
                 x, y = at((a.get("x", 0), a.get("y", 0)))
                 # A pointer that arrives from somewhere, the way a hand's does.
@@ -701,6 +702,12 @@ class Desk:
                              button="left", buttons=1)
                 await pg("Input.dispatchMouseEvent", type="mouseReleased", x=x, y=y,
                          button="left", buttons=0, clickCount=1)
+            elif kind == "scroll":
+                # The wheel, over the spot it was turned at: a consent page
+                # whose button is below the fold, from a desktop panel.
+                x, y = at((a.get("x", 0.5), a.get("y", 0.5)))
+                dx, dy = (max(-SCROLL_MAX, min(SCROLL_MAX, float(a.get(k) or 0))) for k in ("dx", "dy"))
+                await pg("Input.dispatchMouseEvent", type="mouseWheel", x=x, y=y, deltaX=dx, deltaY=dy)
             elif kind == "text":
                 text = str(a.get("text") or "")[:TEXT_MAX]
                 if text:
@@ -708,8 +715,10 @@ class Desk:
             elif kind == "key" and a.get("key") in ("Enter", "Backspace", "Tab"):
                 k = a["key"]
                 code = {"Enter": 13, "Backspace": 8, "Tab": 9}[k]
+                # Shift+Tab goes back a field, as on a keyboard of one's own.
+                shift = 8 if k == "Tab" and a.get("shift") else 0
                 for t in ("keyDown", "keyUp"):
-                    await pg("Input.dispatchKeyEvent", type=t, key=k, code=k,
+                    await pg("Input.dispatchKeyEvent", type=t, key=k, code=k, modifiers=shift,
                              windowsVirtualKeyCode=code, nativeVirtualKeyCode=code,
                              **({"text": "\r"} if k == "Enter" and t == "keyDown" else {}))
             await asyncio.sleep(0.03)

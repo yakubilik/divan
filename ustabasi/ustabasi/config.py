@@ -305,6 +305,26 @@ DEFAULTS = {
     # Empty by default: the one account Claude Code itself uses (claude_config_dir).
     # For example [{"name": "main", "dir": "~/.claude"}, {"name": "second", "label": "Work"}].
     "claude_accounts": [],
+    # Gemini accounts in priority order, run with Google's Antigravity CLI (`agy`), named the
+    # same way ({name, dir} or {name, label}; a name no Claude account has). They are used only
+    # while every Claude account is limited or signed out, and only those signed in with Google,
+    # whose quota a Google AI subscription pays for: never an API key. The worker and the
+    # verifier run there instead of the queue pausing, and the first run after a Claude account
+    # is free again goes back to Claude; on each move the run reads the transcript of the session
+    # the ticket leaves (the owner, 7 Dec 2026). An account whose Gemini models' 5-hour or weekly
+    # bucket is spent (`agy usage`) waits for it like a limited Claude account. Triage stays on
+    # Claude: it runs as a Claude agent. An account Divan added has its folder in
+    # ~/.divan/accounts/gemini-<hex>, which is agy's HOME for the run.
+    # A ticket may also name a Gemini model for its worker or verifier itself (card.models,
+    # `ustabasi add --model gemini-4-neon-xhigh`): that role then runs only here, with that
+    # model, and the ticket waits while no Gemini account is free (supervisor.gemini_role).
+    "gemini_accounts": [],
+    # the model (`agy --model`) a fallback run on a Gemini account gets, by role, when the
+    # ticket names none of its own; empty leaves agy on its own default. The ids are agy's
+    # (`agy models`), each with its thinking level, e.g.
+    # {"worker": "gemini-4-neon-xhigh", "verifier": "gemini-4-neon-high"}.
+    "gemini_models": {"worker": "", "verifier": ""},
+    "gemini_bin": "agy",
     "divan_accounts_py": "",
     "divan_config": str(DIVAN_HOME / "config.toml"),
     # single-account setting; used only when claude_accounts is empty. Claude Code's default.

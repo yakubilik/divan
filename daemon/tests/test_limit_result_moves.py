@@ -26,6 +26,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from divan import session as sessmod  # noqa: E402
@@ -44,8 +46,8 @@ def _ok() -> TurnResult:
     return TurnResult("s-ok", 0.01, {}, 10, 1)
 
 
-def _refused() -> TurnResult:
-    return TurnResult("s-x", None, None, None, None, is_error=True, error=LIMIT)
+def _refused(message=LIMIT) -> TurnResult:
+    return TurnResult("s-x", None, None, None, None, is_error=True, error=message)
 
 
 class FakeProvider:
@@ -103,9 +105,10 @@ def _setup(answers: list[TurnResult], nexts: list):
     return db, s, calls, events
 
 
-def test_a_refused_continuation_carries_on_on_the_next_sign_in():
+@pytest.mark.parametrize("message", [LIMIT, "You've hit your 5-hour limit · resets 2:30am (Europe/Amsterdam)"])
+def test_a_refused_continuation_carries_on_on_the_next_sign_in(message):
     async def go():
-        db, s, calls, events = _setup([_refused(), _ok()], ["claude-b"])
+        db, s, calls, events = _setup([_refused(message), _ok()], ["claude-b"])
         await s._run(None, None, continuation=True)
         chat = db.get_chat(s.chat_id)
         assert chat["account_id"] == "claude-b"
@@ -199,7 +202,7 @@ def test_a_refusal_the_windows_do_not_show_moves_through_the_real_pool():
         host._credential_writes = set()
         host.pool = Pool(Settings.from_dict({"enabled": True}), lambda: accounts, lambda _key: [])
         for name in ("_pool_on", "_pool_pick", "_pool_plan", "_pool_next", "_pool_next_for",
-                     "_recheck_blocked", "_pool_codex"):
+                     "_recheck_blocked", "_pool_other_tool", "_handoff_note"):
             setattr(host, name, getattr(Server, name).__get__(host))
         s.pool_next = host._pool_next_for
         s._provider_quota_generation = db.quota_generation("claude-a")

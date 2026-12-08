@@ -197,6 +197,13 @@ def cmd_serve(args: argparse.Namespace) -> None:
         # Plane's board and the queue: a queue-labelled item moved to In Progress
         # is filed, and what the queue does with it comes back (plane_sync.py).
         planer = asyncio.create_task(srv.plane_sync.loop()) if cfg.plane.get("url") else None
+        # The company board for the people who share this Mac: a socket each,
+        # while config.toml names a folder for them (`board_door`).
+        from .boarddoor import BoardDoor
+        people_door = asyncio.create_task(BoardDoor(srv).run())
+        # …and on a person's daemon (`board_home`), the company's products as
+        # its own read-only copies, for its home page and its chats.
+        company = asyncio.create_task(srv.company_loop())
         warmer = asyncio.create_task(srv.warm_models())
         # A loop that wakes seconds late is a phone that gives up on its ping.
         watch = asyncio.create_task(LoopWatch().run())
@@ -235,6 +242,8 @@ def cmd_serve(args: argparse.Namespace) -> None:
             routines.cancel()
             if planer is not None:
                 planer.cancel()
+            people_door.cancel()
+            company.cancel()
             warmer.cancel()
             watch.cancel()
             learner.cancel()
@@ -247,7 +256,8 @@ def cmd_serve(args: argparse.Namespace) -> None:
                 await door.close()
             # Wait for helper owners to reap their children before the loop
             # can cancel the cleanup tasks themselves during final teardown.
-            await asyncio.gather(*(t for t in (planer, routines) if t is not None), return_exceptions=True)
+            await asyncio.gather(*(t for t in (planer, routines, people_door) if t is not None),
+                                 return_exceptions=True)
             requests = list(srv._dispatches)
             for task in requests:
                 task.cancel()
@@ -340,6 +350,23 @@ def cmd_routine(args: argparse.Namespace) -> None:
         print(_routine_line(call("routine.update", data)))
 
 
+def cmd_chat(args: argparse.Namespace) -> None:
+    """`divan chat send --to CHAT [--from-chat CHAT] TEXT`: one agent writes to
+    another agent's chat. The message is marked as coming from the sending
+    chat, so the screens fold it into one line and its turn sends no push."""
+    sender = args.from_chat or os.environ.get("DIVAN_CHAT_ID")
+    if not sender:
+        raise SystemExit("run this from inside a Divan chat, or name the sending chat with --from-chat")
+    text = " ".join(args.text).strip()
+    if text == "-" or not text:
+        text = sys.stdin.read().strip()
+    if not text:
+        raise SystemExit("empty message; nothing was sent")
+    r = asyncio.run(_protocol(Config.load(), "chat.send",
+                              {"chat_id": args.to, "text": text, "from_chat": sender}))
+    print(f"sent to {args.to}" + (" (queued behind its running turn)" if r.get("queued") else ""))
+
+
 def cmd_resident(args: argparse.Namespace) -> None:
     """`divan resident set|show`: how forward the agent is, and when it keeps quiet."""
     cfg = Config.load()
@@ -379,6 +406,31 @@ def cmd_secret(args: argparse.Namespace) -> None:
         print(f"not kept: {exc if isinstance(exc, ValueError) else type(exc).__name__}", file=sys.stderr)
         raise SystemExit(1)
     print(secret_share.token(service, args.label))
+
+
+def cmd_vault(args: argparse.Namespace) -> None:
+    """`divan vault list` / `divan vault get NAME`: an agent's way to the
+    person's passwords, through this computer's daemon (vault.py). `list`
+    never prints a password. `get` prints one item's password alone, without
+    a newline, for a pipe or `$(...)`; `--notes` prints its notes instead."""
+    cfg = Config.load()
+    listing = asyncio.run(_protocol(cfg, "vault.list", {}))
+    items = listing.get("items") or []
+    if args.what == "list":
+        for i in items:
+            where = ", ".join(i.get("collections") or []) or ("shared" if i.get("shared") else "own")
+            print(f"{i['id']}  {i['name']}  {i.get('username') or '-'}  {i.get('uri') or '-'}  [{where}]")
+        return
+    if not args.name:
+        raise SystemExit("name the item: divan vault get NAME (or its id from `divan vault list`)")
+    hits = [i for i in items if i["id"] == args.name] or [
+        i for i in items if i["name"].casefold() == args.name.casefold()]
+    if not hits:
+        raise SystemExit(f"no item is named {args.name!r}; see `divan vault list`")
+    if len(hits) > 1:
+        raise SystemExit(f"{len(hits)} items are named {args.name!r}; give the id from `divan vault list`")
+    answer = asyncio.run(_protocol(cfg, "vault.reveal", {"id": hits[0]["id"]}))
+    sys.stdout.write(str(answer.get("notes" if args.notes else "password") or ""))
 
 
 def cmd_handover(args: argparse.Namespace) -> None:
@@ -1290,6 +1342,13 @@ def main() -> None:
         if name == "list":
             q.add_argument("--runs", action="store_true", help="the newest runs too")
     s.set_defaults(fn=cmd_routine)
+    s = sub.add_parser("chat", help="write to another agent's chat, marked as a note from this one")
+    ch = s.add_subparsers(dest="what", required=True)
+    q = ch.add_parser("send")
+    q.add_argument("--to", required=True, help="the id of the chat to write to")
+    q.add_argument("--from-chat", help="the sending chat, when DIVAN_CHAT_ID is not set")
+    q.add_argument("text", nargs="*", help="the message; '-' or nothing reads stdin")
+    s.set_defaults(fn=cmd_chat)
     s = sub.add_parser("resident", help="an agent's proactivity, quiet hours, pause, model and effort")
     rs = s.add_subparsers(dest="what", required=True)
     for name in ("set", "show"):
@@ -1309,6 +1368,11 @@ def main() -> None:
     s.add_argument("name", help="a-z, 0-9 and '-': the item becomes rac-secret-<name>")
     s.add_argument("--label", default="", help="what the chip in the chat says, e.g. 'OpenAI key'")
     s.set_defaults(fn=cmd_secret)
+    s = sub.add_parser("vault", help="the person's passwords: list the items, or print one item's password")
+    s.add_argument("what", choices=["list", "get"])
+    s.add_argument("name", nargs="?", default="", help="for get: the item's name or id")
+    s.add_argument("--notes", action="store_true", help="for get: print the item's notes instead")
+    s.set_defaults(fn=cmd_vault)
     s = sub.add_parser("captcha", help="hand a captcha in a browser to the phone and wait until it is solved")
     s.add_argument("--port", type=int, help="the browser's DevTools port (default: every one found)")
     s.add_argument("--url", help="only a tab whose address contains this")

@@ -79,6 +79,10 @@ DEFAULTS: dict = {
         "requests": "/opt/divan-requests",
         "documents": "/Users/Shared/divan/documents",
         "memory_inbox": "/Users/Shared/divan/inbox/memory",
+        # Where the admin's daemon keeps one socket per person for the company
+        # board (its config.toml `board_door`, the same path); empty is no
+        # board for people on this computer.
+        "board_door": "/Users/Shared/divan/board",
         "state": "~/.divan/people",
         "hermes_source": "~/.hermes/hermes-agent",
     },
@@ -318,7 +322,7 @@ def check(s: dict) -> None:
     if p["default_lang"] not in ("", "en", "tr"):
         raise SiteError("people.default_lang: en, tr or empty")
     for k, v in s["paths"].items():
-        if k == "chrome_app" and v == "":
+        if k in ("chrome_app", "board_door") and v == "":
             continue
         if not isinstance(v, str) or not PATH_RE.match(v) or "/../" in v + "/" or "//" in v:
             raise SiteError(f"paths.{k}: {v!r} is not a plain absolute path")
@@ -415,7 +419,7 @@ def conf_values(s: dict, pack: Path) -> Dict[str, str]:
         "CODE": p["code"], "HERMES": p["hermes"], "BRAIN": p["brain"], "BROWSERS": p["browsers"],
         "CHROME": p["browsers"] + "/chrome-bin", "CHROME_APP": p["chrome_app"],
         "REPOS": p["repos"], "SPOOL": p["requests"], "DOCUMENTS": p["documents"],
-        "INBOX": p["memory_inbox"], "STATE": p["state"], "HERMES_SOURCE": p["hermes_source"],
+        "INBOX": p["memory_inbox"], "BOARD_DOOR": p["board_door"], "STATE": p["state"], "HERMES_SOURCE": p["hermes_source"],
         "GUARD_PORTS": f["guard_ports"], "DEVTOOLS_PORTS": f["devtools_ports"],
         "BROWSER_BASE": str(f["browser_base"]), "BROWSER_SPAN": str(f["browser_span"]),
         "BROWSER_PORTS": f["browser_ports"], "UID_MIN": str(f["uid_min"]), "UID_MAX": str(f["uid_max"]),

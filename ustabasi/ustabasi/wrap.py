@@ -151,6 +151,8 @@ def is_own_result(line: bytes) -> bool:
         obj = json.loads(line)
     except ValueError:
         return b'"type":"result"' in line or b'"type": "result"' in line
+    if isinstance(obj, dict) and obj.get("event") == "result":
+        return True          # agy's closing event: it reprints nothing on a resume
     if not isinstance(obj, dict) or obj.get("type") != "result":
         return False
     if "num_turns" not in obj and "duration_api_ms" not in obj:
@@ -158,7 +160,7 @@ def is_own_result(line: bytes) -> bool:
     return bool(obj.get("num_turns") or obj.get("duration_api_ms"))
 
 
-def _end_on_result(stdout_path: Path, wfd: int, proc: subprocess.Popen, state: dict) -> None:
+def _end_on_result(stdout_path: Path, wfd: int | None, proc: subprocess.Popen, state: dict) -> None:
     """End the run once it has reported: close the input, then make sure it really stops.
 
     A stream input has no end of its own, so the session would otherwise sit waiting for
@@ -187,7 +189,8 @@ def _end_on_result(stdout_path: Path, wfd: int, proc: subprocess.Popen, state: d
             time.sleep(1.0)          # let the result line be flushed in full
             state["reported"] = True
             try:
-                os.close(wfd)
+                if wfd is not None:
+                    os.close(wfd)
             except OSError:
                 pass
             for _ in range(EXIT_GRACE_SECONDS):
@@ -204,6 +207,40 @@ def _end_on_result(stdout_path: Path, wfd: int, proc: subprocess.Popen, state: d
                         return
                     time.sleep(1.0)
             return
+        time.sleep(2.0)
+
+
+def _stop_on(run_dir: Path, needles: list[str], proc: subprocess.Popen) -> None:
+    """End a run that prints one of `needles` outside its JSON events: a CLI that waits for a
+    sign-in nobody is there to give (agy) would otherwise wait until the runtime ceiling."""
+    want = [n.encode() for n in needles]
+    seen = {"stdout.log": 0, "stderr.log": 0}
+    while proc.poll() is None:
+        for name in seen:
+            try:
+                with open(run_dir / name, "rb") as fh:
+                    fh.seek(seen[name])
+                    chunk = fh.read()
+            except OSError:
+                continue
+            seen[name] += len(chunk)
+            for line in chunk.splitlines():
+                if line.lstrip().startswith(b"{"):
+                    continue          # an event: the model's own words, not the CLI's
+                hit = next((n for n in want if n in line), None)
+                if hit:
+                    with open(run_dir / "stderr.log", "ab") as err:
+                        err.write(b"wrap: stopped, the run waits for a sign-in: " + line[:300] + b"\n")
+                    for stop in (proc.terminate, proc.kill):
+                        try:
+                            stop()
+                        except OSError:
+                            pass
+                        for _ in range(5):
+                            if proc.poll() is not None:
+                                return
+                            time.sleep(1.0)
+                    return
         time.sleep(2.0)
 
 
@@ -292,11 +329,12 @@ def main() -> int:
     spec = json.loads((run_dir / "cmd.json").read_text())
     env = run_env(spec)
     if env.get("USTABASI_KEYCHAIN_KEY"):
-        # paid API-key account: the key is read here, at exec time, and never written to the run dir
+        # an API key or a `claude setup-token` token: read here, at exec time, and never written
+        # to the run dir. The CLI refuses a token as an API key; it wants CLAUDE_CODE_OAUTH_TOKEN.
         key = subprocess.run(["security", "find-generic-password", "-s", env["USTABASI_KEYCHAIN_KEY"], "-w"],
                              capture_output=True, text=True).stdout.strip()
         if key:
-            env["ANTHROPIC_API_KEY"] = key
+            env["CLAUDE_CODE_OAUTH_TOKEN" if key.startswith("sk-ant-oat") else "ANTHROPIC_API_KEY"] = key
     _install_relay()
     with open(run_dir / "stdout.log", "ab") as out, open(run_dir / "stderr.log", "ab") as err:
         stdin = subprocess.DEVNULL
@@ -315,8 +353,13 @@ def main() -> int:
                     os.close(rfd)    # the child has its own copy; ours would delay EOF
                 for text in spec.get("stdin_messages") or []:
                     os.write(wfd, user_message(text).encode())
+            if wfd is not None or spec.get("stdin_file"):
+                # a run fed from a file (agy) ends by itself, unless something it
+                # started keeps it alive after it has reported: the same watch ends it then
                 threading.Thread(target=_end_on_result, args=(run_dir / "stdout.log", wfd, proc, state),
                                  daemon=True).start()
+            if spec.get("stop_on"):
+                threading.Thread(target=_stop_on, args=(run_dir, list(spec["stop_on"]), proc), daemon=True).start()
             if spec.get("watch_browsers"):
                 threading.Thread(target=_watch_browsers,
                                  args=(run_dir, proc, float(spec.get("browser_watch_seconds") or BROWSER_WATCH_SECONDS)),

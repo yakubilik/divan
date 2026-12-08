@@ -1,4 +1,8 @@
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 from divan import secrets
 
@@ -9,6 +13,19 @@ def test_short_password_said_with_the_word_is_found():
 
 def test_short_plain_word_after_password_is_not_a_secret():
     assert secrets.find("password: none") == []
+
+
+def test_pack_word_with_equals_takes_a_value_of_letters_alone(tmp_path):
+    pack = tmp_path / "lang" / "tr" / "daemon"
+    pack.mkdir(parents=True)
+    (pack / "secrets.json").write_text(json.dumps({"password_said": r"codeword(?:\s*[:=]\s*|\s+)"}))
+    script = ("from divan import secrets\n"
+              "print([h.value for h in secrets.find('codeword=onlyletters')],"
+              " secrets.find('codeword onlyletters'), secrets.find('password: onlyletters'))")
+    env = {**os.environ, "DIVAN_LANG_DIR": str(tmp_path / "lang"),
+           "PYTHONPATH": str(Path(__file__).resolve().parents[1])}
+    out = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=30)
+    assert out.stdout.strip() == "['onlyletters'] [] []", out.stderr
 
 
 def test_password_piped_into_sudo_is_found():

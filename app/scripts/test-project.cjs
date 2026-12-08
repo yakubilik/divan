@@ -839,7 +839,7 @@ for (const scheme of ['dark', 'light']) {
     ['no screen and no part of one pushes, replaces or links to a branch route',
       [...every, ...components].every((text) => !/['"`]\/branch\b/.test(text))],
     ['…and nothing pressable on any face of a product leads to one',
-      ['', 'board', 'chats'].every((tab) => {
+      ['', 'chats'].every((tab) => {
         draw('dark', [STUDIO], 'quire');
         if (tab) R.params.set({ tab });
         R.render('dark', h(Dashboard));
@@ -858,7 +858,7 @@ for (const scheme of ['dark', 'light']) {
         };
         const row = quire.cards.find((c) => page.includes(`>${c.title}<`));
         return !!row
-          && pressed((x) => x.text === 'pjOpen').params.tab === 'board'
+          && eq(pressed((x) => x.text === 'pjOpen').pushed, ['/board?project=quire'])
           && pressed((x) => x.text === 'pjChats').params.tab === 'chats'
           && eq(pressed((x) => x.text.includes(row.title)).pushed, [`/card/${row.id}?host=h1&from=project`]);
       })()],

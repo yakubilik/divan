@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { C, R } from '../lib/theme';
 import { Icon, P, Radio, Label } from '../ui/kit';
 import { Modal, ModalHead } from './Modal';
+import { ModelGroups } from './ModelGroups';
 import {
   FIELD_LABEL, accountName, fieldRows, fieldValue, type Field,
 } from '../lib/fields';
@@ -81,7 +82,14 @@ export function FieldSheet({ field, chat, catalog, projects, accounts, accountsL
         </div>
       )}
       <div style={{ overflowY: 'auto' }}>
-        {rows.map((r) => (
+        {field === 'model' && rows.length ? (
+          // The chat's own tool as the pickers draw it: its first models, and More.
+          <ModelGroups catalog={catalog} only={chat.provider} chosen={{ provider: chat.provider, model: chat.model }}
+            row={(_, m) => (
+              <Radio key={m.id} label={m.label || m.id} hint={m.hint} right={m.id}
+                on={m.id === current} onPick={() => pick(m.id)} />
+            )} />
+        ) : rows.map((r) => (
           <Radio
             key={r.value} label={r.label} hint={r.hint} right={r.right}
             on={r.value === current} onPick={() => pick(r.value)}
