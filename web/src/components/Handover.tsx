@@ -17,12 +17,13 @@
  *     keyboard, on a phone too for a sign-in or a code page, where a tap is
  *     for a field. Tab, Shift+Tab, Enter and the paste shortcut are the
  *     page's, so there is nothing to press but the page itself; a phone,
- *     whose keyboard has no paste key, has Paste under it.
+ *     whose keyboard has no paste key, has Paste under it, and Keyboard for
+ *     a captcha, whose taps are on pictures.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { onAnyEvent, useFleet } from '../lib/fleet';
-import { capPoints, inputQueue, typedActions, type CapPoint } from '../lib/captcha';
+import { capPoints, inputQueue, swipeToScroll, typedActions, type CapPoint } from '../lib/captcha';
 import type { Item } from '../lib/timeline';
 import { errText, t, type Key } from '../lib/i18n';
 import { C, MEDIA, R, useTheme } from '../lib/theme';
@@ -198,8 +199,9 @@ export function HandoverView({ hostKey, id, rpc = 'handover', reason: given, ful
   const paste = () => {
     navigator.clipboard.readText().then((text) => v.send(typedActions('', text))).catch(() => {});
   };
-  // Paste acts on the page's field, so the keys go back to it: a button left
-  // with the focus would take the next Enter or Space and press itself again.
+  // Keyboard and Paste act on the page's field, so the keys go back to it: a
+  // button left with the focus would take the next Enter or Space and press
+  // itself again.
   const toKeys = () => keys.current?.focus({ preventScroll: true });
 
   // The wheel over the page scrolls it, gathered for a tenth of a second so a
@@ -262,11 +264,7 @@ export function HandoverView({ hostKey, id, rpc = 'handover', reason: given, ful
     if (!out) return;
     // A finger swiped over a page is a scroll there, as in a phone's own
     // browser; over a captcha it stays a drag, for a slider.
-    if (out.type === 'drag' && e.pointerType !== 'mouse' && reason !== 'captcha') {
-      const [x0, y0] = got[0];
-      const [x1, y1] = got[got.length - 1];
-      out = { type: 'scroll', x: x0, y: y0, dx: Math.round((x0 - x1) * f.w), dy: Math.round((y0 - y1) * f.h) };
-    }
+    if (e.pointerType !== 'mouse' && reason !== 'captcha') out = swipeToScroll(out, f.w, f.h);
     v.send([out]);
     if (out.type !== 'tap') return;
     // A click is a new place to type. A mouse has a keyboard beside it; on a
@@ -286,7 +284,8 @@ export function HandoverView({ hostKey, id, rpc = 'handover', reason: given, ful
   // A hidden field has no menu to paste from, and a phone keyboard no paste
   // key; on a desktop the paste shortcut goes through the field by itself.
   // The clipboard can be read only on a page served securely.
-  const canPaste = !!navigator.clipboard?.readText && !!window.matchMedia?.('(pointer: coarse)').matches;
+  const touch = !!window.matchMedia?.('(pointer: coarse)').matches;
+  const canPaste = touch && !!navigator.clipboard?.readText;
 
   if (v.ended) {
     return (
@@ -357,6 +356,9 @@ export function HandoverView({ hostKey, id, rpc = 'handover', reason: given, ful
           keyboard stays up on a phone, and the keys stay with the page. */}
       <div onMouseDown={(e) => e.preventDefault()}
         style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+        {touch && reason === 'captcha' && (
+          <Chip onClick={() => { if (typing) keys.current?.blur(); else { clearKeys(); toKeys(); } }}>{t('hoKeyboard')}</Chip>
+        )}
         {canPaste && <Chip onClick={() => { paste(); toKeys(); }}>{t('hoPaste')}</Chip>}
         {!!onExpand && (
           <Chip onClick={onExpand}><Icon path={P.expand} size={12} color={C.mute} />{t('hoExpand')}</Chip>

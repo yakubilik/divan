@@ -111,13 +111,15 @@ OUTCOMES = {"solved": "done", "cancelled": "cancelled", "timeout": "timeout", "g
 # it is a password field. Never its value. Called with `follow`, a field
 # scrolled out of the window is brought back into it first, so the page
 # follows the person from field to field on a long form; without it (after the
-# person scrolled the page) it is left where they put it.
+# person scrolled the page) it is left where they put it. A field inside a
+# frame of another site (an Apple ID sign-in) cannot be read from here: the
+# frame stands for it, so the phone's keyboard still comes up for it.
 FOCUS_JS = """((follow) => {
   let e = document.activeElement;
   while (e && e.shadowRoot && e.shadowRoot.activeElement) e = e.shadowRoot.activeElement;
   if (!e || e === document.body) return null;
   const tag = (e.tagName || '').toLowerCase();
-  if (!(tag === 'input' || tag === 'textarea' || e.isContentEditable)) return null;
+  if (!(tag === 'input' || tag === 'textarea' || tag === 'iframe' || e.isContentEditable)) return null;
   let r = e.getBoundingClientRect();
   if (follow && (r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth)) {
     e.scrollIntoView({block: 'center', inline: 'nearest'});
