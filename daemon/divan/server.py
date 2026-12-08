@@ -1158,7 +1158,7 @@ class Server:
     # Anything in the log that says the model already answered or acted here.
     SPOKEN = ("turn.done", "message.assistant", "tool.use")
 
-    async def _pool_other_tool(self, chat: dict, plan):
+    async def _pool_other_tool(self, chat: dict, plan, *, signed_out: bool = False):
         """`plan`, or another tool for a Claude chat whose every sign-in is
         spent for longer than the person waits on one (`wait_under_s`), or
         with no reset in sight: moving to another tool is for good.
@@ -1178,14 +1178,15 @@ class Server:
         a subscription is moved to, never a key that bills per call (Yakup,
         5 Dec 2026). And only off a sign-in recorded as spent: a refusal that
         nothing on record backs ("usage limit" text and no window behind it)
-        stops where it is, as it did before."""
-        if not (isinstance(plan, poolmod.Stop) or (
+        stops where it is, as it did before. A confirmed missing sign-in can
+        use the same destinations without a quota reading."""
+        if not signed_out and not (isinstance(plan, poolmod.Stop) or (
                 isinstance(plan, poolmod.Wait) and not plan.stay
                 and plan.until - time.time() > self.pool.settings.wait_under_s)):
             return plan
         provider = chat.get("provider") or "claude"
         current = chat.get("account_id") or acct.DEFAULT_ID + "-" + provider
-        if provider != "claude" or not self.pool.state(current, provider).blocked:
+        if provider != "claude" or (not signed_out and not self.pool.state(current, provider).blocked):
             return plan
         agent_id = chat.get("agent_id")
         spoken = self.db.tail_events(chat["id"], self.SPOKEN, 1)
@@ -1364,8 +1365,8 @@ class Server:
         a = self.accounts.get(acct.DEFAULT_ID + "-" + provider)
         return a is not None and acct.is_metered(a)
 
-    async def _live_account(self, chat: dict, failed: bool = False) -> str | None:
-        """The sign-in a chat should run on instead of its own, or None to stay.
+    async def _live_account(self, chat: dict, failed: bool = False) -> str | dict | None:
+        """The replacement sign-in or provider for a chat, or None to stay.
 
         A chat never runs on a sign-in that cannot authenticate: one the CLI
         says is signed out, the computer's own when nobody signed it in, or one
@@ -1389,6 +1390,8 @@ class Server:
         if nxt is None:
             log.warning("chat %s: account=%s is not signed in and no other %s account is",
                         chat.get("id"), current, provider)
+            if chat.get("id") and self._pool_on(chat) and current not in getattr(self, "_credential_writes", set()):
+                return await self._pool_other_tool(chat, None, signed_out=True)
         return nxt
 
     async def _pool_next_for(self, chat: dict) -> "str | poolmod.Wait | poolmod.Stop | None":

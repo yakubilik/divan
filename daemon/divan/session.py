@@ -1657,12 +1657,13 @@ class ChatSession:
                         nxt = await self.live_account(chat, True)
                     except Exception:
                         log.exception("could not find another sign-in")
-                if not nxt or nxt == chat.get("account_id") or nxt in moved:
+                aid = nxt["account_id"] if isinstance(nxt, dict) else nxt
+                if not aid or aid == chat.get("account_id") or aid in moved:
                     break
-                moved.add(nxt)
+                moved.add(aid)
                 tries = AUTH_RETRY_MAX     # a new sign-in is not retried on its own
                 log.warning("chat %s: account=%s cannot authenticate; moving to account=%s",
-                            self.chat_id, chat.get("account_id"), nxt)
+                            self.chat_id, chat.get("account_id"), aid)
                 chat = await self._rebind(chat, nxt, "auth")
                 recap = self._build_recap(text or "", handover=text is None)
                 body = text if text is not None else REVIVE_PROMPT

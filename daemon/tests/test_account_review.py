@@ -1733,3 +1733,26 @@ def test_an_agent_made_without_an_account_is_not_put_on_a_metered_default(host):
             host.accounts.pop(aid)
         assert await host._unmetered_account('claude') is None
     asyncio.run(go())
+
+
+@pytest.mark.parametrize("mid_turn", [False, True])
+def test_unanswered_chat_with_expired_claude_moves_to_codex(host, tmp_path, monkeypatch, mid_turn):
+    async def go():
+        chat, s = chat_session(host, tmp_path)
+        for account in host.accounts.values():
+            account.logged_in = False
+        host.accounts['default-codex'] = acct.Account('default-codex', 'codex', 'Codex', logged_in=True)
+        s.live_account = host._live_account
+        if mid_turn:
+            monkeypatch.setattr(sessions, 'AUTH_RETRY_MAX', 0)
+            refused = TurnResult(None, None, None, None, None, is_error=True, auth_failed=True)
+            s._build_provider = Mock(return_value=AsyncMock())
+            s._run_provider = AsyncMock(return_value=TurnResult('ok', None, None, 1, 1))
+            result, _ = await s._past_auth_failure(refused, 'claude:a', 'Hello', 'Hello', None)
+            assert not result.is_error and s._run_provider.await_args.args[0].endswith('Hello')
+            updated = host.db.get_chat(chat['id'])
+        else:
+            updated = await s._pool_before_turn(chat)
+        assert (updated['provider'], updated['account_id']) == ('codex', 'default-codex')
+        await s.close()
+    asyncio.run(go())
