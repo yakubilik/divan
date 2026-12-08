@@ -800,3 +800,40 @@ def test_the_last_seen_products_stay_while_the_socket_is_down(
         # Archived, not deleted: a chat filed under it keeps its name.
         assert srv.db.divan.get_project(divan["id"])["archived"]
     run(main())
+
+
+def test_board_admins_can_answer_and_keep_non_board_rpcs_closed(world, door, monkeypatch, tmp_path):  # noqa: F811
+    async def main():
+        world.board.create_project("Divan", repos=[str(world.root / "divan")])
+        world.ticket(1, "Merge it", str(world.root / "divan"), "blocked",
+                     escalation="Shall I merge it by hand?")
+        door.srv.cfg.board_admins = [ME]
+        async with opened(door) as folder:
+            admin_sock = folder / f"{ME}.sock"
+            other_sock = folder / f"{OTHER}.sock"
+            snap = await rpc(admin_sock, {"type": "board.snapshot", "data": {}})
+            assert snap["you"] == {"key": ME, "name": ME.capitalize(), "admin": True}
+            item = snap["items"][0]
+            # Someone not in board_admins is still refused.
+            other_snap = await rpc(other_sock, {"type": "board.snapshot", "data": {}})
+            assert other_snap["you"]["admin"] is False
+            assert await rpc(other_sock, {"type": "board.answer",
+                                          "data": {"item_id": item["id"], "text": "No"}}) == {"error": "not_allowed"}
+            # Non-board RPCs stay refused even for a board admin.
+            for typ in ("chat.send", "ustabasi.list", "divan.snapshot"):
+                assert await rpc(admin_sock, {"type": typ, "data": {}}) == {"error": "not_allowed"}, typ
+            # The board admin's answer reaches the queue under their own name.
+            got = await rpc(admin_sock, {"type": "board.answer",
+                                         "data": {"item_id": item["id"], "text": "Yes, merge it"}})
+            assert got["event"]["kind"] == "answer" and got["event"]["who"] == ME
+            assert world.notes(1) == ["Yes, merge it"]
+            # Changing board_admins in config.toml persists on save and is re-read.
+            monkeypatch.setattr(config, "CONFIG_PATH", tmp_path / "config.toml")
+            monkeypatch.setattr(config, "CONFIG_DIR", tmp_path)
+            monkeypatch.setattr(config, "LOG_DIR", tmp_path / "logs")
+            config.CONFIG_PATH.write_text(f'board_admins = ["{ME}", "  {OTHER.upper()}  "]\n')
+            os.utime(config.CONFIG_PATH, (1, 1))
+            door.srv.cfg.save()
+            again = Config.load()
+            assert again.board_admins == sorted([ME, OTHER])
+    run(main())

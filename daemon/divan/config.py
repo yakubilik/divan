@@ -361,6 +361,7 @@ class Config:
     # re-read like the tunnel's settings.
     board_door: str = ""
     board_group: str = BOARD_GROUP
+    board_admins: list[str] = field(default_factory=list)
     board_home: str = ""
     # Shared project memory on a shared Mac (docs/MULTIUSER.md): the inbox
     # folder (the site pack's `paths.memory_inbox`) the admin's memory keeper
@@ -540,6 +541,7 @@ class Config:
             # Only where the computer is shared and somebody wrote them.
             **({"board_door": self.board_door} if self.board_door else {}),
             **({"board_group": self.board_group} if self.board_group != BOARD_GROUP else {}),
+            **({"board_admins": self.board_admins} if self.board_admins else {}),
             **({"board_home": self.board_home} if self.board_home else {}),
             **({"memory_inbox": self.memory_inbox} if self.memory_inbox else {}),
             "owner_name": self.owner_name,
@@ -844,11 +846,16 @@ class Config:
         return True
 
     def _read_board(self, raw: dict) -> None:
-        """The shared Mac's settings as the file has them now: the three
-        `board_*`, and `memory_inbox`, which is an absolute path or nothing."""
+        """The shared Mac's settings as the file has them now: the `board_*`
+        keys, and `memory_inbox`, which is an absolute path or nothing."""
         for key, default in (("board_door", ""), ("board_group", BOARD_GROUP), ("board_home", "")):
             value = raw.get(key)
             setattr(self, key, value.strip() if isinstance(value, str) and value.strip() else default)
+        admins = raw.get("board_admins")
+        self.board_admins = sorted({
+            a.strip().lower() for a in admins
+            if isinstance(a, str) and a.strip()
+        }) if isinstance(admins, list) else []
         inbox = raw.get("memory_inbox")
         inbox = inbox.strip() if isinstance(inbox, str) else ""
         self.memory_inbox = inbox if os.path.isabs(inbox) else ""
