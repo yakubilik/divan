@@ -1,7 +1,8 @@
-"""Dictation on the call's audio path: words into the phone's text box, nothing said back.
+"""Dictation on the call's audio path: words into a text box, nothing said back.
 
 The phone opens `/talk` with `mode: "dictate"` (docs/PROTOCOL.md, "Dictation")
-and streams the same 20 ms Opus frames a call does. The daemon opens a
+and streams the same 20 ms Opus frames a call does; the web panel does the same
+with PCM frames (web/src/lib/talk.ts). The daemon opens a
 dictation on the talk engine instead of a call: no Claude, no voice, no
 read-backs. The engine already holds Whisper large-v3-turbo warm, so the words
 of a phrase are known about a third of a second after it ends, where the old
@@ -60,13 +61,19 @@ def _norm(text: str) -> str:
     return " ".join(re.sub(r"[^\w\s]", " ", text).split())
 
 
+def _words(h: models.Heard) -> str:
+    """What is written down of a phrase: none of it in a script its language
+    is not written in."""
+    return models.own_script(h.text, h.lang).strip()
+
+
 def screen(h: models.Heard, speech_ms: int, noise: set[str]) -> str | None:
     """Why a recognised phrase is not words the person said, or None.
 
     Looser than a call's screen: nothing is done with dictated words but
     reading them, and a word that is dropped is a word the person has to say
     again. What is dropped is what Whisper is known to write over silence."""
-    text = _norm(h.text)
+    text = _norm(_words(h))
     if not text:
         return "empty"
     if speech_ms < MIN_SPEECH_MS:
@@ -89,7 +96,10 @@ class Dictation:
         self.id = str(cfg.get("call") or "?")
         self.lang = cfg.get("lang") or "en"
         self.langs = tuple(cfg.get("langs") or (self.lang,))
-        self.hint = str(cfg.get("hint") or "")[:300]
+        # 600: a panel's own list of names is as long as `POST /dictate`
+        # takes it; the daemon cuts the computer's own at 300 (`DictationCall`).
+        # Whisper keeps the end of a long prompt, nearest the audio.
+        self.hint = str(cfg.get("hint") or "")[:600]
         self.noise = {_norm(x) for x in cfg.get("noise") or []}
         self.dec = codecs.decoder(cfg.get("codec") or "opus", wire.UP_RATE)
         self.vad = models.Vad()
@@ -195,7 +205,7 @@ class Dictation:
         if screen(h, self.speech_windows * WIN_MS, self.noise):
             return
         self.shown = upto
-        self.emit("interim", n=self.n + 1, text=h.text.strip())
+        self.emit("interim", n=self.n + 1, text=_words(h))
 
     def _preview(self) -> None:
         self.previewing, self.since_preview = True, 0
@@ -252,7 +262,7 @@ class Dictation:
             except Exception:
                 pass
         drop = "lost" if h is None else screen(h, speech_ms, self.noise)
-        text = "" if drop else h.text.strip()
+        text = "" if drop else _words(h)
         if text:
             self.said.append(text)
             if h.lang in self.langs:
@@ -281,7 +291,7 @@ class Dictation:
 
 # ── the daemon's side ──────────────────────────────────────────────────────
 class DictationCall:
-    """A phone dictating, as the daemon sees it: the phone's socket on one
+    """A phone or a panel dictating, as the daemon sees it: its socket on one
     side, a dictation on the talk engine on the other, and the words passed
     back. Nothing is answered, nothing is done and nothing is kept: the words
     land in the phone's text box and are sent, or not, by the person.
@@ -292,6 +302,10 @@ class DictationCall:
 
     kind = "dictation"
     PROMPT_NAMES = 20
+    HINT_CHARS = 300
+    # A panel's list, as long as `POST /dictate` takes it (server.py): its
+    # work words come last, and a cut at 300 lost them.
+    PANEL_HINT_CHARS = 600
 
     def __init__(self, service, dev, hello: dict):
         import uuid
@@ -306,6 +320,7 @@ class DictationCall:
         self.lang = lang
         self.codec = codec_mod.pick(hello.get("codecs"))
         self.chat_id = hello.get("chat_id") if isinstance(hello.get("chat_id"), str) else None
+        self.prompt = hello["prompt"].strip() if isinstance(hello.get("prompt"), str) else ""
         self.engine = None
         self.ws = None
         self.closing: str | None = None
@@ -321,20 +336,36 @@ class DictationCall:
     def _hint(self) -> str:
         """The names Whisper should spell right: the computer's projects, the
         chat's title and the work's own words. Dictated words are about the
-        work on this computer."""
-        names: list[str] = []
+        work on this computer. A panel sends its own list (`prompt`, the one
+        `POST /dictate` takes): it sees the projects of every computer it is
+        paired with, and the box may be another computer's."""
+        if self.prompt:
+            return self.prompt[:self.PANEL_HINT_CHARS]
+        projects: list[str] = []
         try:
-            names += [p["name"] for p in self.server.policy.list_projects()[: self.PROMPT_NAMES]]
+            projects += [p["name"] for p in self.server.policy.list_projects()[: self.PROMPT_NAMES]]
         except Exception:
             pass
+        tail: list[str] = []
         if self.chat_id:
             try:
                 chat = self.server.db.get_chat(self.chat_id)
                 if chat and chat.get("title"):
-                    names.append(str(chat["title"])[:60])
+                    tail.append(str(chat["title"])[:60])
             except Exception:
                 pass
-        return ", ".join(dict.fromkeys([*(n for n in names if n), *self.TRADE]))[:300]
+        # The chat's title and the work's own words are always kept; the
+        # projects fill what room is left in front of them. Cut at the end, a
+        # computer with twenty projects lost "branch" said inside Turkish.
+        tail += self.TRADE
+        room = self.HINT_CHARS - len(", ".join(tail))
+        kept: list[str] = []
+        for name in (n for n in projects if n and n not in tail):
+            if len(name) + 2 > room:
+                break
+            kept.append(name)
+            room -= len(name) + 2
+        return ", ".join(dict.fromkeys([*kept, *tail]))
 
     async def tell(self, t: str, **data) -> None:
         import json

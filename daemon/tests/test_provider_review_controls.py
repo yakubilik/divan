@@ -518,3 +518,30 @@ def test_routines_from_a_plain_chat_make_no_agent(server):
         await server._resident_for({'chat_id': agent['id']}, create=True)
         assert server.db.get_chat(agent['id'])['pinned']
     asyncio.run(go())
+
+
+def test_a_gemini_chat_that_changes_folder_starts_afresh_with_its_log(server, tmp_path):
+    """An agy session keeps the folder it was opened in: a Gemini chat that moves opens a new
+    one there, pointed at its own log, and a Gemini session kept for later is dropped too."""
+    async def run():
+        server.catalog = lambda: {**CAT, 'gemini': {'models': [{'id': 'gemini-4-neon-high', 'efforts': []}],
+                                                    'efforts': [], 'perm_modes': ['bypass']}}
+        server.accounts['default-gemini'] = SimpleNamespace(
+            id='default-gemini', provider='gemini', home=None, plan='', api_key=None, env=lambda: {})
+        handed = []
+        server.sessions = SimpleNamespace(peek=lambda cid: None,
+                                          get=lambda cid: SimpleNamespace(hand_off=handed.append))
+        (tmp_path / 'a').mkdir()
+        (tmp_path / 'b').mkdir()
+        chat = server.db.create_chat(provider='gemini', model='gemini-4-neon-high', effort=None,
+                                     perm_mode='bypass', cwd=str(tmp_path / 'a'), provider_session_id='gs1',
+                                     account_id='default-gemini')
+        server.db.update_chat(chat['id'], session_ids=json.dumps({'gemini:other': 'gs0', 'claude:x': 'c1'}))
+        server.db.append_event(chat['id'], 'message.user', {'text': 'make the plan'})
+        moved = await server.h_chat_update(None, {'chat_id': chat['id'], 'cwd': str(tmp_path / 'b')})
+        assert moved['provider_session_id'] is None
+        assert json.loads(moved['session_ids']) == {'claude:x': 'c1'}
+        assert len(handed) == 1 and 'handoff-gemini-' in handed[0]
+        log = Path(handed[0].split(' transcript at ', 1)[1].split(' .', 1)[0])
+        assert 'make the plan' in log.read_text()
+    asyncio.run(run())

@@ -69,7 +69,7 @@ The quoted words are the check's own name.
 | Ask about a product | Project command bar | Composer locked to the product | `chat.create`, `chat.send` | drive: "the Composer at the foot of a project carries that project" |
 | A product's chats | Chat tab | The list down the left of the product's page; one opens in the middle | `chat.create` | drive: "a chat started there starts in the product’s repository" |
 | Open a branch | Branch cards | The card's Branch label; a kept branch link opens its product (ustabasi #147) | — | drive: "a product with branches draws no Branches section, branch link or branch picker" |
-| Move a card | Board drag | Plane itself, framed in the Board tab and in Board on the line | — | drive: "the Board tab of a product is Plane itself, in the page, through the computer" |
+| Move a card | Board drag | Plane itself, framed in the Board tab; Board on the line is the company board (`web/src/screens/Board.tsx`) | — | drive: "the Board tab of a product is Plane itself, in the page, through the computer" |
 | Quota refusal on a drop | Board | The machine's quota thresholds, read where work starts | — | machine: "under the 70% you set" |
 | Answer from the board | Press an asking card | The asking window, Waiting on you and the ticket | `ustabasi.note` | drive: "an answer sends ustabasi.note and the card leaves the asking state" |
 | Open a card | Press a card | Same, ticket page | `divan.card.get` | drive: "a card that nobody is waiting on opens as its own page" |
@@ -112,6 +112,7 @@ The quoted words are the check's own name.
 | Accounts: add, rename, sign out | Settings › This computer | Machine › Settings › This computer › Accounts | `tool.status`, `account.create`, `account.rename`, `account.logout` | actions: "the accounts page reads tool.status, and Add sends account.create with the name typed" |
 | Sign in, enter the code, cancel a sign-in | Same | Same | `account.login`, `account.login.submit`, `account.login.cancel` | actions: "Sign in sends account.login, the code goes as account.login.submit, and leaving the sheet sends account.login.cancel" |
 | Delete an account | Same | Same | `account.delete` | drive: "account.login and account.delete still go out" |
+| Share a token sign-in with everyone on a shared Mac, and stop sharing it | — (new, 7 Dec 2026) | Same, on the admin's own accounts only | `account.share`, `account.unshare` | share: "…then sends account.share for that account" |
 | Quota thresholds | Quota page | Machine › Settings › Quota thresholds | — | machine: "quota thresholds are still settable with nothing paired" |
 | Default account and model | — (per chat only) | Machine › Settings | — | drive: "the default account and model set in Machine › Settings are what the composer’s chips show" |
 | File a chat under a product by hand (main, #132) | Chat list: drop on a product heading | Same list in the Chats place | `chat.update` | drive: "dropping a chat on a product heading sends that product’s id, and takes it out of its group" |
@@ -129,7 +130,12 @@ The quoted words are the check's own name.
 | Pick agent / account / model | New chat sheet | Composer chips; the sheet behind More options | `chat.create` | phone: "four chips show the defaults, list what the computer reports" |
 | New chat with every option | Pen / sheet | More options | `chat.create` | phone: "New chat with every option starts one through createChat" |
 | Answer an asking agent | Waiting / card page | Needs you amber answer; ticket question card | `ustabasi.note` | phone: "the amber answer sends the Waiting screen’s note in one press" |
-| Move a card | Board long-press drag | Plane, in the Board tab's web view | — | phone: "the board is the product's Plane page, in a web view" |
+| Open the company board | — | The board icon on the top line, beside Machine; a product's Board face opens it on that product | `board.snapshot` | phone: "the switcher lists the products, and the holding place only while something waits in it" |
+| Move a card | Board long-press drag | The state pill on the item's page | `board.item.move` | phone: "the state pill of an item that is yours moves it" |
+| Change an item's assignee, priority or labels | Card page | The three dots on the item's page | `board.item.update` | phone: "the three dots open the assignee, priority, labels and project, each a control where the daemon takes it" |
+| Write an item down | — | + on the board | `board.item.create` | phone: "+ writes one down: for the agent, by somebody who is not the admin, in the backlog with no other choice" |
+| Answer the agent, approve or reject a request | — | The item's page, for the admin | `board.answer`, `board.request.decide` | phone: "the admin answers the agent with the words found in its question, or their own" |
+| Comment on an item | — | The box at the foot of the item's page | `board.comment` | phone: "the comment box is pinned under the page, on the keyboard" |
 | New ticket | + ticket | Board + / project + New ticket | `divan.card.create` | phone: "Ice Box files the card into Ice Box and Start now into In Progress" |
 | Say something to the run | Card note box | Ticket › Live say box | `ustabasi.note` | phone: "a sentence typed into Say one sentence to the agent is sent as ustabasi.note" |
 | What the queue sent (inbox) | Inbox row on the dashboard (added on `main`, a50ee2c) | Inbox row on the Dashboard above the queue row; `/inbox` | `ustabasi.notifications` | phone: "the screens ask the computer for these and no more" — names the call only; the row itself is not pressed in a test |

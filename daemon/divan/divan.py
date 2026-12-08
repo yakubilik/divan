@@ -60,6 +60,7 @@ in `backend-v2` — must be neither matched nor renamed by a folder name.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import os
 import re
@@ -73,6 +74,7 @@ from datetime import datetime
 from typing import Any, Callable
 
 from . import ustabasi as ustabasimod
+from .errors import Err
 
 # ── the vocabulary ───────────────────────────────────────────────────────────
 
@@ -171,6 +173,9 @@ def column_for(ticket: dict) -> str:
 MAX_TITLE = 160
 MAX_SUMMARY = 600
 
+#: The refusal of a card that would be filed with a title that is not English.
+NEEDS_ENGLISH_TITLE = "needs_english_title"
+
 #: The slug of the one row in `projects` that is not a product: where a card
 #: goes when no product owns its repository and no product answers to the name
 #: the path suggests. Seeded by the migration — never by the mirror — and
@@ -227,7 +232,58 @@ MAX_MILESTONE_NOTE = 240
 #: first is the key two machines match a product by and the second is what marks
 #: the row that is not a product at all.
 PROJECT_FIELDS = frozenset({"name", "summary", "purpose", "kind", "started_at",
-                            "stage", "sort", "archived", "repos"})
+                            "stage", "sort", "archived", "repos", "key"})
+
+# ── the company board ────────────────────────────────────────────────────────
+# What a small company needs on top of the board above to run its work from it:
+# a short number to say out loud (DIV-12), who has a card, how urgent it is, a
+# few words to filter by, and a thread under every card. Stored as kinds and
+# values only: the clients put them into words, in their own language.
+
+#: A product's short key: what its cards' numbers are said with. Two to six
+#: capitals or digits, unique, read off the slug on the day it is made.
+KEY_RE = re.compile(r"^[A-Z0-9]{2,6}$")
+
+#: How urgent a card is, worst first. `none` is a value: most cards never say,
+#: and every card the queue mirror imports says nothing.
+PRIORITIES = ("urgent", "high", "medium", "low", "none")
+
+#: Labels are a few short words to filter by, not a second description.
+MAX_LABELS = 5
+MAX_LABEL = 24
+
+#: A person on the board: a stable key, matched as written. The display name
+#: is the daemon's to give (`Server._board_people`), never stored on a card.
+PERSON_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$")
+
+#: What `card_events` holds. A comment is a person's words; every other kind
+#: is a fact about the card, stored as values (`{from, to}`, `{state, note}`)
+#: and never as a sentence.
+EVENT_KINDS = ("created", "moved", "comment", "assignee", "priority", "labels",
+               "answer", "request")
+
+#: How much of an item's history `board.item.get` sends: the newest hundred
+#: entries, oldest first.
+MAX_ACTIVITY = 100
+
+#: The kinds somebody who is not the admin can write without end: a comment,
+#: and a request's note, which is the sender's own file. Each card keeps the
+#: newest `MAX_COMMENTS` of either.
+CAPPED_EVENTS = ("comment", "request")
+
+#: Where a production request stands, in the words of `divan-people requests`.
+REQUEST_STATES = ("new", "approved", "rejected", "queued", "done")
+
+#: The end of a production request's branch, `<prefix><person>-<id>`. The prefix
+#: is the site's, so here it is anything that cannot be part of the name: what
+#: this decides is who may NOT read a ticket, and the mirror has to know that
+#: before anybody has asked the admin's tool what the prefix is. Whose ticket it
+#: is, is the exact branch's to say (`golive`).
+REQUEST_BASE_RE = re.compile(
+    r"(?:^|[^a-z0-9])([a-z][a-z0-9]{1,14})-([0-9]{8}-[0-9]{6}-[0-9a-f]{6})$")
+
+#: What a person may do on the company board, by name (`may`).
+BOARD_ACTIONS = ("read", "comment", "create", "move", "edit", "answer", "decide")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS projects (
@@ -255,7 +311,19 @@ CREATE TABLE IF NOT EXISTS projects (
   -- a row in this table that is not a product. Exactly one, seeded by the
   -- migration, holding the cards no product has claimed.
   hidden INTEGER DEFAULT 0,
-  created_at REAL, updated_at REAL
+  created_at REAL, updated_at REAL,
+  -- the short key its cards are numbered with (DIV, GRI): 2 to 6 capitals or
+  -- digits, unique, read off the slug and changeable by hand. Uniqueness is the
+  -- index after the column pass (`INDEXES`), since an older table gains this
+  -- column there.
+  key TEXT DEFAULT '',
+  -- the number the next card on this product gets. Only ever goes up: a
+  -- number said out loud once is never somebody else's.
+  next_seq INTEGER DEFAULT 1,
+  -- 1 on a person's daemon of a shared Mac for the company's product, copied
+  -- from the admin's board (`Board.adopt_company`): read-only here, and kept
+  -- as the admin's says it is.
+  company INTEGER DEFAULT 0
 );
 -- A product may be several repositories, and a repository belongs to one
 -- product. Kept beside the project rather than on it so that "which project is
@@ -325,7 +393,29 @@ CREATE TABLE IF NOT EXISTS cards (
   -- the column the mirror last placed the card in by its ticket's status;
   -- NULL on a card the mirror has never placed
   agent_column TEXT,
-  created_at REAL, updated_at REAL, moved_at REAL
+  created_at REAL, updated_at REAL, moved_at REAL,
+  -- its number within its product, said with the product's key: DIV-12.
+  -- Given once, oldest first on the migration, and never given again.
+  seq INTEGER,
+  -- the person who has it, by key; empty for nobody. The coding agent is not
+  -- a person: its cards say so with `executor` = coding_agent.
+  assignee TEXT DEFAULT '',
+  -- urgent, high, medium, low or none (`PRIORITIES`)
+  priority TEXT DEFAULT 'none',
+  -- a JSON list of at most five short words
+  labels TEXT DEFAULT '[]',
+  -- who wrote it down, by key; empty for a card the mirror made
+  created_by TEXT DEFAULT '',
+  -- `person/id` of the production request this card is, unique where set
+  request_ref TEXT,
+  -- `person/id` of the production request its ticket starts from, on a card
+  -- the mirror made for that ticket. Not unique and not the request's card: it
+  -- says who may read it (`request_person`)
+  request_of TEXT DEFAULT '',
+  -- the title its ticket is filed with, in English. The human face may be in
+  -- the owner's language; a ticket's title ends up in git. Empty where the
+  -- card's own title is English already (`filing_title`).
+  ticket_title TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_cards_board ON cards(project_id, column, position);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_cards_ustabasi ON cards(ustabasi_id)
@@ -360,6 +450,31 @@ CREATE TABLE IF NOT EXISTS open_items (
   created_at REAL, updated_at REAL, closed_at REAL
 );
 CREATE INDEX IF NOT EXISTS idx_open_project ON open_items(project_id, sort);
+-- What happened to a card, and what was said under it: comments, and the
+-- board's own events (created, moved, assignee, priority, labels, answer,
+-- request). Append-only: a row is written once and never changed, so two
+-- people commenting at the same moment are two rows rather than one list read,
+-- changed and written back over the other's. `data` is JSON values, never a
+-- sentence: the clients say it in their own language.
+CREATE TABLE IF NOT EXISTS card_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  card_id TEXT NOT NULL,
+  at REAL NOT NULL,
+  kind TEXT NOT NULL,
+  who TEXT DEFAULT '',
+  data TEXT DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_card_events ON card_events(card_id, id);
+"""
+
+#: Indexes on columns an older table only gains in the column pass, so they are
+#: made after it: in `SCHEMA` they would fail on a database from before them.
+INDEXES = """
+CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_key ON projects(key) WHERE key != '';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_cards_seq ON cards(project_id, seq)
+  WHERE seq IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_cards_request ON cards(request_ref)
+  WHERE request_ref IS NOT NULL;
 """
 
 #: Columns a database may predate. Same shape as `db.DB._migrate`: the table is
@@ -367,10 +482,15 @@ CREATE INDEX IF NOT EXISTS idx_open_project ON open_items(project_id, sort);
 #: IF NOT EXISTS` cannot do this — it does nothing at all to a table that is
 #: already there — and rebuilding the table would mean rewriting a board.
 ADDED_COLUMNS = {
-    "cards": (("agent_detail", "TEXT DEFAULT ''"), ("agent_column", "TEXT")),
+    "cards": (("agent_detail", "TEXT DEFAULT ''"), ("agent_column", "TEXT"),
+              ("seq", "INTEGER"), ("assignee", "TEXT DEFAULT ''"),
+              ("priority", "TEXT DEFAULT 'none'"), ("labels", "TEXT DEFAULT '[]'"),
+              ("created_by", "TEXT DEFAULT ''"), ("request_ref", "TEXT"),
+              ("ticket_title", "TEXT DEFAULT ''"), ("request_of", "TEXT DEFAULT ''")),
     "projects": (("summary", "TEXT DEFAULT ''"), ("kind", "TEXT DEFAULT ''"),
                  ("started_at", "REAL"), ("hidden", "INTEGER DEFAULT 0"),
-                 ("stage", "TEXT DEFAULT ''")),
+                 ("stage", "TEXT DEFAULT ''"), ("key", "TEXT DEFAULT ''"),
+                 ("next_seq", "INTEGER DEFAULT 1"), ("company", "INTEGER DEFAULT 0")),
 }
 
 
@@ -533,6 +653,228 @@ def _lines(value) -> list[str]:
     return [str(v).strip() for v in value if str(v).strip()]
 
 
+# ── the company board's values ───────────────────────────────────────────────
+
+
+def key_for(slug: str, taken) -> str:
+    """A product's short key, read off its slug: `divan` is DIV, `grikoc` GRI.
+
+    The first three letters or digits, in capitals; a slug with fewer than two
+    is filled out with X. A key already taken gets a digit, DIV2, DIV3, and so
+    on: two products may begin with the same three letters, and a number said
+    out loud must still name one card.
+    """
+    base = re.sub(r"[^A-Z0-9]", "", (slug or "").upper())[:3]
+    while len(base) < 2:
+        base += "X"
+    if base not in taken:
+        return base
+    for n in range(2, 1000):
+        candidate = f"{base}{n}"
+        if candidate not in taken:
+            return candidate
+    raise ValueError("no free key for this project")                # pragma: no cover
+
+
+#: A repository's name as the company's mirrors carry it (`/opt/repos/<name>.git`),
+#: and as a production request names it (`golive`).
+REPO_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
+
+
+def repo_names(paths: list[str], under: str) -> list[str]:
+    """The names of the repositories at `paths` that are checked out right in
+    `under`: `<under>/<name>` is `name`, the way a production request's
+    repository is found the other way round (`golive.sync`). Anything deeper
+    or elsewhere has no name a mirror could carry."""
+    under = repo_path(under)
+    out = []
+    for path in paths:
+        head, _, name = repo_path(path).rpartition("/")
+        if under and head == under and REPO_NAME.match(name) and name not in out:
+            out.append(name)
+    return out
+
+
+def project_key(value) -> str:
+    """A key somebody typed, checked: 2 to 6 capitals or digits."""
+    text = ("" if value is None else str(value)).strip().upper()
+    if not KEY_RE.match(text):
+        raise ValueError("a key is 2 to 6 capitals or digits, like DIV")
+    return text
+
+
+def card_priority(value) -> str:
+    """One of `PRIORITIES`; nothing said is `none`."""
+    text = ("" if value is None else str(value)).strip().lower() or "none"
+    if text not in PRIORITIES:
+        raise ValueError(f"{text!r} is not a priority — try {', '.join(PRIORITIES)}")
+    return text
+
+
+def card_labels(value) -> list[str]:
+    """At most five short words, each at most 24 characters, said once each."""
+    if value is None:
+        return []
+    if isinstance(value, str) or not isinstance(value, (list, tuple)):
+        raise ValueError("labels are a list of short words")
+    out: list[str] = []
+    for raw in value:
+        if not isinstance(raw, str):
+            raise ValueError("labels are a list of short words")
+        word = " ".join(raw.split())
+        if not word:
+            continue
+        if len(word) > MAX_LABEL:
+            raise ValueError(f"a label is at most {MAX_LABEL} characters")
+        if word not in out:
+            out.append(word)
+    if len(out) > MAX_LABELS:
+        raise ValueError(f"a card has at most {MAX_LABELS} labels")
+    return out
+
+
+def person_key(value) -> str:
+    """A person's key as the board stores it; empty is nobody."""
+    text = ("" if value is None else str(value)).strip()
+    if text and not PERSON_KEY_RE.match(text):
+        raise ValueError(f"{text!r} is not a person's key")
+    return text
+
+
+def item_assignee(value, executor: str | None = None) -> tuple[str | None, str]:
+    """`{kind: person|agent, key?}` as the two fields a card keeps it in:
+    `(executor, assignee)`.
+
+    The agent is the coding queue and nobody else, so it is `executor`
+    coding_agent and no person. A person's card keeps an executor it already had
+    other than the coding agent's (a branch agent's, an assistant's) and is
+    `human` otherwise; `key` empty or absent is a person's card nobody has yet.
+    """
+    if value is None:
+        value = {"kind": "person"}
+    if not isinstance(value, dict):
+        raise ValueError("assignee is {kind: person|agent, key?}")
+    kind = str(value.get("kind") or "").strip()
+    if kind == "agent":
+        return "coding_agent", ""
+    if kind == "person":
+        keep = executor if executor not in (None, "coding_agent") else "human"
+        return keep, person_key(value.get("key"))
+    raise ValueError("an assignee is a person or the agent")
+
+
+def card_ticket_title(value) -> str:
+    """The English title a card's ticket is filed with; empty is none.
+
+    Refused here with `needs_english_title`, and not only when the card is
+    filed: whoever is typing it is the one who can write it again.
+    """
+    text = " ".join(str(value or "").split())[:MAX_TITLE]
+    problem = ustabasimod.check_title(text)
+    if problem:
+        raise Err(NEEDS_ENGLISH_TITLE, problem)
+    return text
+
+
+def is_agent_item(card: dict) -> bool:
+    return (card.get("executor") or "") == "coding_agent"
+
+
+def request_of_base(base) -> str:
+    """`person/id` of the production request whose branch `base` is, or ''."""
+    m = REQUEST_BASE_RE.search(base) if isinstance(base, str) else None
+    return f"{m[1]}/{m[2]}" if m else ""
+
+
+def request_person(card: dict) -> str:
+    """Who sent the production request a card is, or whose ticket it was made
+    for; '' on any other card."""
+    ref = card.get("request_ref") or card.get("request_of") or ""
+    return ref.split("/", 1)[0] if ref else ""
+
+
+def may(actor: dict, action: str, card: dict | None) -> bool:
+    """Whether `actor` may do `action` to `card`: the whole of the company
+    board's rights, in one place, asked by every `board.*` request.
+
+    `actor` is `{key, name, admin}`; `card` is a card as the board returns one,
+    or for `create` the draft of one (`{column, ...}`). Pure: no database, no
+    clock, no config, so the rule reads the same on every daemon.
+
+      * Everyone reads and comments — except a production request and the
+        ticket filed for it, which only the admin and the person who sent it
+        read.
+      * Everyone creates; a card a person who is not the admin creates lands
+        in `ice_box` (`create` answers no for any other column, and the
+        handler puts it there). It may be for a person or for the agent.
+      * Moving and editing: the admin, anything. Anybody else only a person's
+        card (not the agent's, not a request) that is assigned to them, or that
+        they wrote down and nobody has yet. Handing one to the agent puts it
+        back in `ice_box` (`Board.edit_item`): what starts an agent is the
+        admin moving its card, and nobody else puts one where that is done.
+      * Answering the agent and deciding a request: the admin only.
+
+    Anything this does not name is refused.
+    """
+    admin = bool(actor.get("admin"))
+    key = str(actor.get("key") or "")
+    if action == "create":
+        return admin or (card or {}).get("column", "ice_box") == "ice_box"
+    if card is None:
+        return False
+    if action in ("read", "comment"):
+        sender = request_person(card)
+        return admin or not sender or (bool(key) and sender == key)
+    if action in ("answer", "decide"):
+        return admin
+    if action in ("move", "edit"):
+        if admin:
+            return True
+        if is_agent_item(card) or request_person(card):
+            return False
+        assignee = card.get("assignee") or ""
+        return bool(key) and (assignee == key
+                              or (not assignee and (card.get("created_by") or "") == key))
+    return False
+
+
+def item_view(card: dict, names: dict | None = None, request: dict | None = None) -> dict:
+    """A card as the company board draws it.
+
+    The human face's title only, with the marks a board row carries: its
+    number, where it is, who has it, how urgent, its labels, what the agent on
+    it is doing and the two flags that mean somebody has to look — the agent is
+    asking, or a request waits for the admin. `request` is the latest request
+    event's values on a request card (`Board.request_states`).
+    """
+    names = names or {}
+    status = card.get("agent_status")
+    key = card.get("assignee") or ""
+    if is_agent_item(card):
+        assignee = {"kind": "agent"}
+    elif key:
+        assignee = {"kind": "person", "key": key, "name": names.get(key) or key}
+    else:
+        assignee = None
+    state = (request or {}).get("state") if card.get("request_ref") else None
+    return {
+        "id": card["id"], "ref": card.get("ref"), "seq": card.get("seq"),
+        "project_id": card["project_id"], "title": card["title"],
+        "column": card["column"], "position": card["position"],
+        "priority": card.get("priority") or "none", "labels": card.get("labels") or [],
+        "assignee": assignee, "created_by": card.get("created_by") or "",
+        "status": status, "ticket": card.get("ustabasi_id"),
+        "asking": status == ASKING,
+        # Not once it has its ticket: that is the approval, whatever the
+        # sender's own file still says.
+        "waiting_approval": state in ("new", "approved") and not card.get("ustabasi_id"),
+        "request_state": state,
+        "cancelled": status == "cancelled" or state == "rejected",
+        "created_at": card.get("created_at"), "updated_at": card.get("updated_at"),
+        "moved_at": card.get("moved_at"),
+    }
+
+
 def migrate(conn: sqlite3.Connection) -> None:
     """Make an older database carry the board.
 
@@ -549,7 +891,53 @@ def migrate(conn: sqlite3.Connection) -> None:
             if col not in have:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
     _seed_unfiled(conn)
+    _key_projects(conn)
+    _number_cards(conn)
     conn.commit()
+    conn.executescript(INDEXES)
+    conn.commit()
+
+
+def _key_projects(conn: sqlite3.Connection) -> None:
+    """A key for every project that has none, oldest first.
+
+    Oldest first so the product that was here first keeps the plain key and a
+    later one with the same three letters gets the digit; the holding place
+    last, for the same reason — it is not a product.
+    """
+    taken = {r[0] for r in conn.execute("SELECT key FROM projects WHERE key != ''")}
+    rows = conn.execute(
+        "SELECT id, slug FROM projects WHERE key IS NULL OR key = ''"
+        " ORDER BY hidden, created_at, rowid").fetchall()
+    for pid, slug in rows:
+        key = key_for(slug, taken)
+        taken.add(key)
+        conn.execute("UPDATE projects SET key=? WHERE id=?", (key, pid))
+
+
+def _number_cards(conn: sqlite3.Connection) -> None:
+    """A number for every card that has none, oldest first within its product.
+
+    Only ever fills a gap, and starts above everything already given: a card an
+    older daemon wrote beside this one is numbered on the next start, after the
+    ones that were already said out loud. Moves no card and changes nothing
+    else about it.
+    """
+    rows = conn.execute("SELECT id, project_id FROM cards WHERE seq IS NULL"
+                        " ORDER BY created_at, rowid").fetchall()
+    if not rows:
+        return
+    after: dict[str, int] = {}
+    for pid in dict.fromkeys(r[1] for r in rows):
+        top = conn.execute("SELECT COALESCE(MAX(seq), 0) FROM cards WHERE project_id=?",
+                           (pid,)).fetchone()[0]
+        have = conn.execute("SELECT next_seq FROM projects WHERE id=?", (pid,)).fetchone()
+        after[pid] = max(int(top) + 1, int((have[0] if have else None) or 1))
+    for cid, pid in rows:
+        conn.execute("UPDATE cards SET seq=? WHERE id=?", (after[pid], cid))
+        after[pid] += 1
+    for pid, n in after.items():
+        conn.execute("UPDATE projects SET next_seq=? WHERE id=?", (n, pid))
 
 
 def _seed_unfiled(conn: sqlite3.Connection) -> None:
@@ -587,6 +975,13 @@ def _seed_unfiled(conn: sqlite3.Connection) -> None:
         (new_id(), BRANCH_NAMES["engineering"], now, UNFILED))
 
 
+#: Every read of a card goes through this: the card, the kind of branch it is
+#: on, and its product's key, which its number is said with (`ref`).
+_CARD_SELECT = ("SELECT c.*, b.kind AS branch, p.key AS project_key FROM cards c"
+                " JOIN branches b ON b.id = c.branch_id"
+                " LEFT JOIN projects p ON p.id = c.project_id")
+
+
 class Board:
     """Every read and write of the Divan model, on the daemon's own connection.
 
@@ -615,6 +1010,31 @@ class Board:
         #
         # Re-entrant because a pass calls methods that take it again.
         self._sync = threading.RLock()
+        # The company board's revision: a number that changes on every write
+        # through this object, the mirror's included, so `board.snapshot
+        # {since}` can answer "nothing changed" without sending the board.
+        # Started from the clock in milliseconds rather than from zero, so a
+        # restarted daemon never hands out a number a client already holds.
+        self._revs = itertools.count(int(time.time() * 1000))
+        self.rev = next(self._revs)
+
+    def _commit(self) -> None:
+        """Commit, and say the board changed."""
+        self._c.commit()
+        self.rev = next(self._revs)
+
+    def touch(self) -> int:
+        """A new revision with nothing written: something the board snapshot
+        carries changed outside these tables (the people)."""
+        self.rev = next(self._revs)
+        return self.rev
+
+    @property
+    def mirror_lock(self) -> threading.RLock:
+        """Held across a whole pass of anything that files cards from outside
+        (the queue mirror, the production requests), so two of them never
+        decide about the same card at once."""
+        return self._sync
 
     # ── projects and branches ──────────────────────────────────────────────
 
@@ -673,10 +1093,12 @@ class Board:
                        started_at: Any = None) -> dict:
         """A product, with its branches, its repositories and what it is.
 
-        **The only thing on this computer that writes a row into `projects`.**
-        Nothing derives a product from a folder any more: the mirror files the
-        work it finds and a product exists because somebody said it does, which
-        is this call and the one request that reaches it.
+        **The only thing on this computer that makes a product.** Nothing
+        derives one from a folder any more: the mirror files the work it finds
+        and a product exists because somebody said it does, which is this call
+        and the one request that reaches it. (A person's daemon on a shared Mac
+        also keeps copies of the company's, which the admin made this way:
+        `adopt_company`.)
 
         Everything past the name is optional and stays empty on the four
         products that predate it. `kind` is a word (`PROJECT_KINDS` is the list
@@ -706,12 +1128,17 @@ class Board:
                "summary": (summary or "").strip()[:MAX_SUMMARY],
                "kind": project_kind(kind), "started_at": parse_when(started_at),
                "sort": 0, "archived": 0, "hidden": 0,
-               "created_at": now, "updated_at": now}
+               "created_at": now, "updated_at": now, "key": "", "next_seq": 1}
         cols = ",".join(row)
         vals = ",".join(":" + k for k in row)
         with self._lock:
+            # The short key is read off the slug here, under the lock that
+            # also guards every other project write, so two products made at
+            # once cannot both be given DIV.
+            row["key"] = key_for(key, {r[0] for r in self._c.execute(
+                "SELECT key FROM projects WHERE key != ''")})
             self._c.execute(f"INSERT INTO projects ({cols}) VALUES ({vals})", row)
-            self._c.commit()
+            self._commit()
         kinds = list(BRANCH_KINDS) + [k for k in (branches or []) if k not in BRANCH_KINDS]
         for i, kind_name in enumerate(kinds):
             self.ensure_branch(row["id"], kind_name, sort=i)
@@ -767,13 +1194,25 @@ class Board:
                 raise ValueError("sort is a number")
         if "archived" in fields:
             out["archived"] = 1 if fields["archived"] else 0
+        if "key" in fields:
+            # Every card's number is said with it, so a new key renames them
+            # all at once (DIV-12 becomes DVN-12); the numbers themselves stay.
+            out["key"] = project_key(fields["key"])
+            if self._c.execute("SELECT 1 FROM projects WHERE key=? AND id!=?",
+                               (out["key"], project_id)).fetchone():
+                raise ValueError(f"another project has the key {out['key']}")
         if out:
             out["updated_at"] = time.time()
             sets = ",".join(f"{k}=:{k}" for k in out)
             out["id"] = project_id
             with self._lock:
-                self._c.execute(f"UPDATE projects SET {sets} WHERE id=:id", out)
-                self._c.commit()
+                try:
+                    self._c.execute(f"UPDATE projects SET {sets} WHERE id=:id", out)
+                except sqlite3.IntegrityError:
+                    # Another write took the key between the look and this.
+                    self._c.rollback()
+                    raise ValueError(f"another project has the key {out.get('key')}")
+                self._commit()
         if "repos" in fields:
             paths = [repo_path(x) for x in _lines(fields["repos"])]
             with self._lock:
@@ -783,7 +1222,7 @@ class Board:
                     [(project_id, x) for x in paths if x])
                 self._c.execute("UPDATE projects SET updated_at=? WHERE id=?",
                                 (time.time(), project_id))
-                self._c.commit()
+                self._commit()
         return self.get_project(project_id)
 
     def project_for_repo(self, repo: str) -> dict | None:
@@ -837,7 +1276,7 @@ class Board:
             self._c.execute(
                 "INSERT OR IGNORE INTO project_repos (project_id, path) VALUES (?,?)",
                 (project_id, path))
-            self._c.commit()
+            self._commit()
 
     # ── what has happened to a product, dated ──────────────────────────────
 
@@ -881,13 +1320,13 @@ class Board:
             self._c.execute(
                 "INSERT INTO milestones (id,project_id,at,title,note,kind,created_at)"
                 " VALUES (:id,:project_id,:at,:title,:note,:kind,:created_at)", row)
-            self._c.commit()
+            self._commit()
         return {k: row[k] for k in ("id", "at", "title", "note", "kind")}
 
     def delete_milestone(self, milestone_id: str) -> None:
         with self._lock:
             self._c.execute("DELETE FROM milestones WHERE id=?", (milestone_id,))
-            self._c.commit()
+            self._commit()
 
     def set_milestones(self, project_id: str, rows: list[dict]) -> list[dict]:
         """The whole history at once, replacing whatever was there.
@@ -901,7 +1340,7 @@ class Board:
             raise ValueError("no such project")
         with self._lock:
             self._c.execute("DELETE FROM milestones WHERE project_id=?", (project_id,))
-            self._c.commit()
+            self._commit()
         return [self.add_milestone(project_id, r.get("at"), r.get("title", ""),
                                    r.get("note", ""), r.get("kind", ""))
                 for r in rows]
@@ -965,7 +1404,7 @@ class Board:
                 "  created_at,updated_at,closed_at)"
                 " VALUES (:id,:project_id,:title,:body,:state,:owner,:area,:sort,"
                 " :comments,:created_at,:updated_at,:closed_at)", row)
-            self._c.commit()
+            self._commit()
         return self.get_open_item(row["id"])
 
     OPEN_FIELDS = ("title", "body", "state", "owner", "area")
@@ -1006,7 +1445,7 @@ class Board:
         args.append(item_id)
         with self._lock:
             self._c.execute(f"UPDATE open_items SET {', '.join(sets)} WHERE id=?", args)
-            self._c.commit()
+            self._commit()
         return self.get_open_item(item_id)
 
     def comment_open_item(self, item_id: str, text: str, who: str = "you") -> dict:
@@ -1024,13 +1463,13 @@ class Board:
         with self._lock:
             self._c.execute("UPDATE open_items SET comments=?, updated_at=? WHERE id=?",
                             (json.dumps(thread[-MAX_COMMENTS:]), time.time(), item_id))
-            self._c.commit()
+            self._commit()
         return self.get_open_item(item_id)
 
     def delete_open_item(self, item_id: str) -> None:
         with self._lock:
             self._c.execute("DELETE FROM open_items WHERE id=?", (item_id,))
-            self._c.commit()
+            self._commit()
 
     def branches(self, project_id: str) -> list[dict]:
         rows = self._c.execute(
@@ -1055,7 +1494,7 @@ class Board:
             self._c.execute(
                 "INSERT INTO branches (id,project_id,kind,name,summary,summary_at,sort,created_at)"
                 " VALUES (:id,:project_id,:kind,:name,:summary,:summary_at,:sort,:created_at)", row)
-            self._c.commit()
+            self._commit()
         return self.branch(project_id, kind)
 
     # ── the board ──────────────────────────────────────────────────────────
@@ -1066,8 +1505,8 @@ class Board:
         if project is None:
             raise ValueError("no such project")
         rows = self._c.execute(
-            "SELECT c.*, b.kind AS branch FROM cards c JOIN branches b ON b.id = c.branch_id"
-            " WHERE c.project_id=? ORDER BY c.column, c.position", (project_id,)).fetchall()
+            _CARD_SELECT
+            + " WHERE c.project_id=? ORDER BY c.column, c.position", (project_id,)).fetchall()
         cards = [self._card(r) for r in rows]
         columns = {col: [c for c in cards if c["column"] == col] for col in COLUMNS}
         return {"project": project,
@@ -1075,7 +1514,7 @@ class Board:
                 "columns": columns}
 
     def cards(self, project_id: str | None = None) -> list[dict]:
-        q = ("SELECT c.*, b.kind AS branch FROM cards c JOIN branches b ON b.id = c.branch_id")
+        q = _CARD_SELECT
         args: tuple = ()
         if project_id:
             q += " WHERE c.project_id=?"
@@ -1085,14 +1524,14 @@ class Board:
 
     def get_card(self, card_id: str, agent: bool = True) -> dict | None:
         r = self._c.execute(
-            "SELECT c.*, b.kind AS branch FROM cards c JOIN branches b ON b.id = c.branch_id"
-            " WHERE c.id=?", (card_id,)).fetchone()
+            _CARD_SELECT
+            + " WHERE c.id=?", (card_id,)).fetchone()
         return self._card(r, agent=agent) if r else None
 
     def card_by_ustabasi(self, ticket_id: int) -> dict | None:
         r = self._c.execute(
-            "SELECT c.*, b.kind AS branch FROM cards c JOIN branches b ON b.id = c.branch_id"
-            " WHERE c.ustabasi_id=?", (int(ticket_id),)).fetchone()
+            _CARD_SELECT
+            + " WHERE c.ustabasi_id=?", (int(ticket_id),)).fetchone()
         return self._card(r) if r else None
 
     def create_card(self, project_id: str, title: str, summary: str = "",
@@ -1100,7 +1539,10 @@ class Board:
                     executor: str | None = None, machine: str | None = None,
                     repo: str | None = None, agent: dict | None = None,
                     ustabasi_id: int | None = None,
-                    position: int | None = 0) -> dict:
+                    position: int | None = 0, *, assignee: str = "",
+                    priority: Any = "none", labels: Any = None,
+                    created_by: str = "", request_ref: str | None = None,
+                    request_of: str = "", ticket_title: Any = "") -> dict:
         """A card, from the human face alone.
 
         Everything but the project and the title is optional, which is the
@@ -1113,6 +1555,10 @@ class Board:
         and in both the thing just written down is the thing on your mind. The
         import passes `None` instead, which is the bottom: those cards are
         older than the board and arrive oldest first.
+
+        It takes the next number of its product (`seq`, said as DIV-12) and
+        writes a `created` event saying who wrote it down: `created_by`, empty
+        for a card the mirror made.
         """
         title = (title or "").strip()
         if not title:
@@ -1128,6 +1574,10 @@ class Board:
         if b is None:
             raise ValueError(f"no such branch: {branch}")
         agent = agent or {}
+        marks = {"assignee": person_key(assignee), "priority": card_priority(priority),
+                 "labels": json.dumps(card_labels(labels)),
+                 "created_by": person_key(created_by), "request_ref": request_ref or None,
+                 "request_of": request_of or "", "ticket_title": card_ticket_title(ticket_title)}
         now = time.time()
         row = {
             "id": new_id(), "project_id": project_id, "branch_id": b["id"],
@@ -1144,32 +1594,140 @@ class Board:
             "ustabasi_id": ustabasi_id, "agent_status": None, "agent_status_at": None,
             "agent_detail": "",
             "created_at": now, "updated_at": now, "moved_at": now,
+            "seq": None, **marks,
         }
         cols = ",".join(row)
         vals = ",".join(":" + k for k in row)
         with self._lock:
-            n = self._c.execute("SELECT COUNT(*) FROM cards WHERE project_id=? AND column=?",
-                                (project_id, column)).fetchone()[0]
-            row["position"] = n if position is None else max(0, min(int(position), n))
-            self._c.execute("UPDATE cards SET position = position + 1"
-                            " WHERE project_id=? AND column=? AND position >= ?",
-                            (project_id, column, row["position"]))
-            self._c.execute(f"INSERT INTO cards ({cols}) VALUES ({vals})", row)
-            self._c.commit()
+            try:
+                n = self._c.execute("SELECT COUNT(*) FROM cards WHERE project_id=? AND column=?",
+                                    (project_id, column)).fetchone()[0]
+                row["position"] = n if position is None else max(0, min(int(position), n))
+                self._c.execute("UPDATE cards SET position = position + 1"
+                                " WHERE project_id=? AND column=? AND position >= ?",
+                                (project_id, column, row["position"]))
+                row["seq"] = self._take_seq(project_id)
+                self._c.execute(f"INSERT INTO cards ({cols}) VALUES ({vals})", row)
+                self._event(row["id"], "created", row["created_by"],
+                            {"column": column}, at=now)
+            except sqlite3.Error:
+                # A unique index said no (a ticket or a request that has its
+                # card already): nothing of this attempt may be committed by
+                # the next write, the positions it opened least of all.
+                self._c.rollback()
+                raise
+            self._commit()
         return self.get_card(row["id"])
 
-    def move(self, card_id: str, column: str, position: int | None = None) -> dict:
+    def _take_seq(self, project_id: str) -> int:
+        """The next number on a product, taken. Called under the lock, inside
+        the write that uses it. Never lower than one already given, whatever
+        `next_seq` says."""
+        have = self._c.execute("SELECT next_seq FROM projects WHERE id=?",
+                               (project_id,)).fetchone()
+        top = self._c.execute("SELECT COALESCE(MAX(seq), 0) FROM cards WHERE project_id=?",
+                              (project_id,)).fetchone()[0]
+        seq = max(int(top) + 1, int((have[0] if have else None) or 1))
+        self._c.execute("UPDATE projects SET next_seq=? WHERE id=?", (seq + 1, project_id))
+        return seq
+
+    def _event(self, card_id: str, kind: str, who: str, data: dict,
+               at: float | None = None) -> dict:
+        """One line of a card's history, written inside the caller's write."""
+        if kind not in EVENT_KINDS:
+            raise ValueError(f"no such event: {kind}")
+        row = {"card_id": card_id, "at": at or time.time(), "kind": kind,
+               "who": who or "", "data": json.dumps(data or {}, ensure_ascii=False)}
+        cur = self._c.execute(
+            "INSERT INTO card_events (card_id, at, kind, who, data)"
+            " VALUES (:card_id, :at, :kind, :who, :data)", row)
+        if kind in CAPPED_EVENTS:
+            self._c.execute(
+                "DELETE FROM card_events WHERE card_id=? AND kind=? AND id NOT IN"
+                " (SELECT id FROM card_events WHERE card_id=? AND kind=?"
+                " ORDER BY id DESC LIMIT ?)", (card_id, kind, card_id, kind, MAX_COMMENTS))
+        return {"id": cur.lastrowid, "at": row["at"], "kind": kind, "who": row["who"],
+                "data": data or {}}
+
+    def add_event(self, card_id: str, kind: str, who: str, data: dict) -> dict:
+        """One line of a card's history, on its own: a comment, an answer, a
+        request's new state. Appended, never rewritten; of comments and of a
+        request's states the newest `MAX_COMMENTS` are kept."""
+        with self._lock:
+            ev = self._event(card_id, kind, who, data)
+            self._commit()
+        return ev
+
+    def events(self, card_id: str, limit: int = MAX_ACTIVITY) -> list[dict]:
+        """The newest `limit` lines of a card's history, oldest first."""
+        rows = self._c.execute(
+            "SELECT id, at, kind, who, data FROM card_events WHERE card_id=?"
+            " ORDER BY id DESC LIMIT ?", (card_id, int(limit))).fetchall()
+        return [{"id": r["id"], "at": r["at"], "kind": r["kind"], "who": r["who"] or "",
+                 "data": _json(r["data"], {})} for r in reversed(rows)]
+
+    def request_states(self) -> dict[str, dict]:
+        """The latest `request` event's values, by card: where each production
+        request stands as this board last wrote it down."""
+        rows = self._c.execute(
+            "SELECT card_id, data FROM card_events WHERE id IN"
+            " (SELECT MAX(id) FROM card_events WHERE kind='request' GROUP BY card_id)"
+        ).fetchall()
+        return {r["card_id"]: _json(r["data"], {}) for r in rows}
+
+    def request_state(self, card_id: str) -> dict | None:
+        r = self._c.execute(
+            "SELECT data FROM card_events WHERE card_id=? AND kind='request'"
+            " ORDER BY id DESC LIMIT 1", (card_id,)).fetchone()
+        return _json(r["data"], {}) if r else None
+
+    def start_owed(self, card_id: str) -> bool:
+        """Whether a card in In Progress is there by a move that asked for it
+        to be started: its last change of column was into In Progress, and it
+        has not changed hands on the company board since.
+
+        True right after such a move, and still true when the filing it asked
+        for failed, which is how sending the same move again files it. Not
+        true of a card that became the agent's while it was already sitting
+        there: nobody moved an agent's card, so putting the column in order
+        starts nothing."""
+        r = self._c.execute(
+            "SELECT kind, data FROM card_events WHERE card_id=? AND kind IN"
+            " ('moved', 'assignee') ORDER BY id DESC LIMIT 1", (card_id,)).fetchone()
+        return (r is not None and r["kind"] == "moved"
+                and _json(r["data"], {}).get("to") == "in_progress")
+
+    def card_by_request(self, ref: str) -> dict | None:
+        r = self._c.execute(_CARD_SELECT + " WHERE c.request_ref=?", (ref,)).fetchone()
+        return self._card(r) if r else None
+
+    def people_keys(self) -> set[str]:
+        """Every person the board names somewhere: who has a card, who wrote
+        one down, who said something under one."""
+        keys: set[str] = set()
+        for sql in ("SELECT DISTINCT assignee FROM cards",
+                    "SELECT DISTINCT created_by FROM cards",
+                    "SELECT DISTINCT who FROM card_events"):
+            keys.update(r[0] for r in self._c.execute(sql) if r[0])
+        return keys
+
+    def move(self, card_id: str, column: str, position: int | None = None,
+             who: str = "") -> dict:
         """Put a card in a column, at a place in it. The one human action.
 
         This is the only method that writes `column` or `position`, and nothing
         the mirror does calls it. That is the rule the whole board rests on: a
         worker that starts, stalls, asks or fails at four in the morning leaves
-        every card exactly where it was left.
+        every card exactly where it was left. (The writes are `_place`'s, which
+        `edit_item` shares for the one edit that is also a move.)
 
         `position` is an index in the target column after the card has left
         wherever it was — `0` is the top, past the end is the bottom, and
         omitting it means the bottom of a column the card is arriving in and
         no move at all within the one it is already in.
+
+        A move to another column is a `moved` event, `{from, to}`, by `who`:
+        a person's key, or empty for the mirror following a ticket.
         """
         if column not in COLUMNS:
             raise ValueError(f"no such column: {column}")
@@ -1179,26 +1737,35 @@ class Board:
         same = card["column"] == column
         if same and position is None:
             return card
-        now = time.time()
+        if position is not None:
+            position = int(position)            # refused here, before anything is written
         with self._lock:
-            # Close the gap the card leaves behind, then open one where it goes.
-            self._c.execute(
-                "UPDATE cards SET position = position - 1"
-                " WHERE project_id=? AND column=? AND position > ?",
-                (card["project_id"], card["column"], card["position"]))
-            n = self._c.execute(
-                "SELECT COUNT(*) FROM cards WHERE project_id=? AND column=? AND id!=?",
-                (card["project_id"], column, card_id)).fetchone()[0]
-            at = n if position is None else max(0, min(int(position), n))
-            self._c.execute(
-                "UPDATE cards SET position = position + 1"
-                " WHERE project_id=? AND column=? AND position >= ? AND id!=?",
-                (card["project_id"], column, at, card_id))
-            self._c.execute(
-                "UPDATE cards SET column=?, position=?, updated_at=?, moved_at=? WHERE id=?",
-                (column, at, now, now, card_id))
-            self._c.commit()
+            self._place(card, column, position, who, time.time())
+            self._commit()
         return self.get_card(card_id)
+
+    def _place(self, card: dict, column: str, position: int | None, who: str,
+               now: float) -> None:
+        """`move`'s own writes, under the lock and inside the caller's write."""
+        # Close the gap the card leaves behind, then open one where it goes.
+        self._c.execute(
+            "UPDATE cards SET position = position - 1"
+            " WHERE project_id=? AND column=? AND position > ?",
+            (card["project_id"], card["column"], card["position"]))
+        n = self._c.execute(
+            "SELECT COUNT(*) FROM cards WHERE project_id=? AND column=? AND id!=?",
+            (card["project_id"], column, card["id"])).fetchone()[0]
+        at = n if position is None else max(0, min(position, n))
+        self._c.execute(
+            "UPDATE cards SET position = position + 1"
+            " WHERE project_id=? AND column=? AND position >= ? AND id!=?",
+            (card["project_id"], column, at, card["id"]))
+        self._c.execute(
+            "UPDATE cards SET column=?, position=?, updated_at=?, moved_at=? WHERE id=?",
+            (column, at, now, now, card["id"]))
+        if card["column"] != column:
+            self._event(card["id"], "moved", who, {"from": card["column"], "to": column},
+                        at=now)
 
     def set_executor(self, card_id: str, executor: str | None,
                      machine: str | None = None) -> dict:
@@ -1216,7 +1783,7 @@ class Board:
             self._c.execute(
                 "UPDATE cards SET executor=?, machine=COALESCE(?, machine), updated_at=?"
                 " WHERE id=?", (executor, machine, time.time(), card_id))
-            self._c.commit()
+            self._commit()
         return self.get_card(card_id)
 
     def update_card(self, card_id: str, **fields: Any) -> dict:
@@ -1253,26 +1820,99 @@ class Board:
         out["id"] = card_id
         with self._lock:
             self._c.execute(f"UPDATE cards SET {sets} WHERE id=:id", out)
-            self._c.commit()
+            self._commit()
+        return self.get_card(card_id)
+
+    def edit_item(self, card_id: str, who: str = "", admin: bool = False,
+                  **fields: Any) -> dict:
+        """The company board's edit: the human face and the marks a board row
+        carries — `title`, `summary`, `ticket_title`, `assignee` (`{kind:
+        person|agent, key?}`), `priority`, `labels`. Only what is sent is
+        touched.
+
+        Each mark that changes is an event, `{from, to}`, by `who`; the face is
+        not, because a title somebody fixed a typo in is not news. A card the
+        queue already holds a ticket for stays the agent's: handing it to a
+        person would leave a worker running on a card that says nobody is.
+
+        Handed to the agent by anybody but the admin, a card goes to the top of
+        `ice_box` in the same write, as one they create for the agent does: an
+        agent's card is never anywhere else by their doing, not for a moment.
+        """
+        card = self.get_card(card_id)
+        if card is None:
+            raise ValueError("no such card")
+        out: dict[str, Any] = {}
+        events: list[tuple[str, dict]] = []
+        if "title" in fields:
+            title = " ".join(str(fields["title"] or "").split())
+            if not title:
+                raise ValueError("a card needs a title")
+            out["title"] = title[:MAX_TITLE]
+        if "summary" in fields:
+            out["summary"] = str(fields["summary"] or "").strip()[:MAX_SUMMARY]
+        if "ticket_title" in fields:
+            out["ticket_title"] = card_ticket_title(fields["ticket_title"])
+        if "assignee" in fields:
+            executor, key = item_assignee(fields["assignee"], card["executor"])
+            if card["ustabasi_id"] and executor != "coding_agent":
+                raise ValueError("this card has a ticket in the queue; it stays the agent's")
+            was = {"kind": "agent"} if is_agent_item(card) else {"kind": "person",
+                                                                  "key": card["assignee"]}
+            now = {"kind": "agent"} if executor == "coding_agent" else {"kind": "person",
+                                                                        "key": key}
+            if was != now:
+                out["executor"], out["assignee"] = executor, key
+                events.append(("assignee", {"from": was, "to": now}))
+        if "priority" in fields:
+            priority = card_priority(fields["priority"])
+            if priority != card["priority"]:
+                out["priority"] = priority
+                events.append(("priority", {"from": card["priority"], "to": priority}))
+        if "labels" in fields:
+            labels = card_labels(fields["labels"])
+            if labels != card["labels"]:
+                out["labels"] = json.dumps(labels, ensure_ascii=False)
+                events.append(("labels", {"from": card["labels"], "to": labels}))
+        if not out:
+            return card
+        out["updated_at"] = time.time()
+        sets = ",".join(f"{k}=:{k}" for k in out)
+        out["id"] = card_id
+        with self._lock:
+            self._c.execute(f"UPDATE cards SET {sets} WHERE id=:id", out)
+            for kind, data in events:
+                self._event(card_id, kind, who, data, at=out["updated_at"])
+            if (not admin and out.get("executor") == "coding_agent"
+                    and card["column"] != "ice_box"):
+                self._place(card, "ice_box", 0, who, out["updated_at"])
+            self._commit()
         return self.get_card(card_id)
 
     def attach_ustabasi(self, card_id: str, ticket_id: int) -> dict:
-        """Write the queue's number on the card. Said once, when it is filed.
+        """Write the queue's number on the card, which is the agent's from then
+        on. Said once, when it is filed.
 
         The mirror may have got there first. Filing is: hand the spec to the
         CLI, wait for it, then write the number back — and an `ustabasi.list`
         poll landing in that gap sees a ticket with no card and imports it,
         which is precisely what the mirror is for. Left alone that ends as two
         cards for one ticket and a unique index refusing the second, so the
-        import's card is folded into the one somebody actually dragged: it is
-        seconds old, nothing on it was written by a person, and what it does
-        carry — the status the queue had already reached — comes across.
+        import's card is folded into the one somebody actually dragged. What it
+        carries comes across: the status the queue had already reached, and
+        whatever was said under it (a production request's ticket can have
+        waited on a card of its own for longer than seconds, `golive`).
+
+        A ticket that is on another production request's card stays there:
+        `ValueError`, and nothing is written.
         """
         now = time.time()
         with self._lock:
             dup = self._c.execute(
                 "SELECT * FROM cards WHERE ustabasi_id=? AND id!=?",
                 (int(ticket_id), card_id)).fetchone()
+            if dup is not None and dup["request_ref"]:
+                raise ValueError(f"ticket #{int(ticket_id)} is another request's")
             # A card dragged into In Progress and filed is a queued ticket in a
             # column the person chose. `agent_column` is set to what the status
             # would have chosen, so the next poll sees nothing has changed and
@@ -1280,24 +1920,31 @@ class Board:
             # change — a worker picking it up — moves it, and by then that is
             # the same column.
             status, detail, placed = "queued", "", STATUS_COLUMN["queued"]
-            if dup is not None:
-                status = dup["agent_status"] or status
-                detail = dup["agent_detail"] or ""
-                placed = dup["agent_column"] or placed
-                self._c.execute("DELETE FROM cards WHERE id=?", (dup["id"],))
-                # The gap it leaves, closed here rather than by `delete_card`:
-                # this lock is not re-entrant and the whole fold has to be one
-                # transaction, or a reader sees the board with neither card on
-                # it.
+            try:
+                if dup is not None:
+                    status = dup["agent_status"] or status
+                    detail = dup["agent_detail"] or ""
+                    placed = dup["agent_column"] or placed
+                    self._c.execute("UPDATE card_events SET card_id=? WHERE card_id=?"
+                                    " AND kind IN ('comment', 'answer')", (card_id, dup["id"]))
+                    self._c.execute("DELETE FROM card_events WHERE card_id=?", (dup["id"],))
+                    self._c.execute("DELETE FROM cards WHERE id=?", (dup["id"],))
+                    # The gap it leaves, closed here rather than by `delete_card`:
+                    # this lock is not re-entrant and the whole fold has to be one
+                    # transaction, or a reader sees the board with neither card on
+                    # it.
+                    self._c.execute(
+                        "UPDATE cards SET position = position - 1"
+                        " WHERE project_id=? AND column=? AND position > ?",
+                        (dup["project_id"], dup["column"], dup["position"]))
                 self._c.execute(
-                    "UPDATE cards SET position = position - 1"
-                    " WHERE project_id=? AND column=? AND position > ?",
-                    (dup["project_id"], dup["column"], dup["position"]))
-            self._c.execute(
-                "UPDATE cards SET ustabasi_id=?, agent_status=?, agent_detail=?,"
-                " agent_status_at=?, agent_column=?, updated_at=? WHERE id=?",
-                (int(ticket_id), status, detail, now, placed, now, card_id))
-            self._c.commit()
+                    "UPDATE cards SET ustabasi_id=?, executor='coding_agent', agent_status=?,"
+                    " agent_detail=?, agent_status_at=?, agent_column=?, updated_at=? WHERE id=?",
+                    (int(ticket_id), status, detail, now, placed, now, card_id))
+            except sqlite3.Error:
+                self._c.rollback()              # half a fold is not a fold
+                raise
+            self._commit()
         return self.get_card(card_id)
 
     def placed_by_hand(self, card_id: str, column: str) -> dict | None:
@@ -1315,7 +1962,7 @@ class Board:
             self._c.execute(
                 "UPDATE cards SET agent_column=?, updated_at=? WHERE id=?",
                 (column, time.time(), card_id))
-            self._c.commit()
+            self._commit()
         return self.get_card(card_id)
 
     def delete_card(self, card_id: str) -> None:
@@ -1328,7 +1975,7 @@ class Board:
                 "UPDATE cards SET position = position - 1"
                 " WHERE project_id=? AND column=? AND position > ?",
                 (card["project_id"], card["column"], card["position"]))
-            self._c.commit()
+            self._commit()
 
     # ── the mirror ─────────────────────────────────────────────────────────
 
@@ -1360,6 +2007,12 @@ class Board:
         whole of what this writes is cards and the marks on them. What it cannot
         place goes to the holding place, and `filed` counts the cards it was
         able to move out of there afterwards, once a product claimed their path.
+
+        A ticket that starts from a production request's branch carries the
+        sender's words in its goal, so its card is that request's private one
+        (`request_of`) from the write that makes it, and a card an older daemon
+        made without the mark gets it here, before the read that asked is
+        answered. Which card ends up holding the ticket is `golive`'s.
         """
         if not snapshot.get("available"):
             return {"imported": 0, "mirrored": 0, "filed": 0}
@@ -1373,6 +2026,9 @@ class Board:
                         continue
                     imported += 1
                     continue
+                request = request_of_base(ticket.get("base"))
+                if request and not request_person(card):
+                    self._keep_private(card["id"], request)
                 if self._refile(card, ticket, project_for):
                     filed += 1
                     card = self.get_card(card["id"]) or card
@@ -1416,7 +2072,8 @@ class Board:
                 executor="coding_agent", machine=machine, repo=ticket.get("repo"),
                 agent={"goal": ticket.get("goal") or "",
                        "done_criteria": ticket.get("done_criteria") or []},
-                ustabasi_id=ticket["id"], position=None)
+                ustabasi_id=ticket["id"], position=None,
+                request_of=request_of_base(ticket.get("base")))
         except sqlite3.IntegrityError:
             # The index refused it: the ticket has a card already.
             return None
@@ -1425,8 +2082,15 @@ class Board:
                 "UPDATE cards SET agent_status=?, agent_status_at=?, agent_detail=?,"
                 " agent_column=? WHERE id=?",
                 (status, time.time(), detail, card["column"], card["id"]))
-            self._c.commit()
+            self._commit()
         return self.get_card(card["id"])
+
+    def _keep_private(self, card_id: str, request: str) -> None:
+        """Mark a card as one production request's: the admin's and the
+        sender's to read, and nobody else's."""
+        with self._lock:
+            self._c.execute("UPDATE cards SET request_of=? WHERE id=?", (request, card_id))
+            self._commit()
 
     def _import_branch(self, project: dict) -> dict | None:
         """The branch an imported card lands on.
@@ -1457,26 +2121,35 @@ class Board:
         project = self.project_for_ticket(ticket, project_for)
         if project["id"] == card["project_id"]:
             return False
+        return self.rehome(card, project)
+
+    def rehome(self, card: dict, project: dict) -> bool:
+        """A card out of the holding place, onto the product that claims it.
+
+        The bottom of the column it is already in: the column was read off the
+        ticket's status (or the request's state) when it was filed and is still
+        the truest thing said about it, and the order of a column it is
+        arriving in is not this side's to guess at. It takes that product's
+        next number: a card in the holding place was never on anybody's board,
+        so the number it had there was never said on one.
+        """
         branch = self._import_branch(project)
         if branch is None:
             return False
         with self._lock:
-            # The bottom of the column it is already in: the column was read off
-            # the ticket's status when it was imported and is still the truest
-            # thing said about it, and the order of a column it is arriving in
-            # is not this side's to guess at.
             n = self._c.execute(
                 "SELECT COUNT(*) FROM cards WHERE project_id=? AND column=?",
                 (project["id"], card["column"])).fetchone()[0]
+            seq = self._take_seq(project["id"])
             self._c.execute(
-                "UPDATE cards SET project_id=?, branch_id=?, position=?, updated_at=?"
-                " WHERE id=?", (project["id"], branch["id"], n, time.time(), card["id"]))
+                "UPDATE cards SET project_id=?, branch_id=?, position=?, seq=?, updated_at=?"
+                " WHERE id=?", (project["id"], branch["id"], n, seq, time.time(), card["id"]))
             # …and the gap it left behind in the holding place.
             self._c.execute(
                 "UPDATE cards SET position = position - 1"
                 " WHERE project_id=? AND column=? AND position > ?",
                 (card["project_id"], card["column"], card["position"]))
-            self._c.commit()
+            self._commit()
         return True
 
     def _mirror(self, card: dict, ticket: dict) -> bool:
@@ -1489,6 +2162,9 @@ class Board:
         somewhere. A card with no `agent_column` yet has never been placed:
         it is placed now, wherever its status says, which is how boards from
         before this rule come right on their first poll.
+
+        Never the title: the card's is a person's, in their language, and the
+        ticket's is the English one it was filed with (`filing_title`).
         """
         status, detail = self._status_of(ticket)
         target = column_for(ticket)
@@ -1501,7 +2177,7 @@ class Board:
             if said:
                 with self._lock:
                     self._c.execute("UPDATE cards SET summary=? WHERE id=?", (said, card["id"]))
-                    self._c.commit()
+                    self._commit()
                 card = dict(card, summary=said)
         moved = False
         if card["agent_column"] != target:
@@ -1517,7 +2193,7 @@ class Board:
                 "UPDATE cards SET agent_status=?, agent_detail=?, agent_status_at=?,"
                 " agent_column=? WHERE id=?",
                 (status, detail, time.time(), target, card["id"]))
-            self._c.commit()
+            self._commit()
         return True
 
     @staticmethod
@@ -1541,14 +2217,17 @@ class Board:
             "SELECT path FROM project_repos WHERE project_id=? ORDER BY path",
             (r["id"],)).fetchall()]
         return {"id": r["id"], "name": r["name"], "slug": r["slug"],
+                "key": r["key"] or "",
                 "summary": r["summary"] or "", "kind": r["kind"] or "",
                 "started_at": r["started_at"], "stage": r["stage"] or "",
                 "sort": r["sort"],
                 "archived": bool(r["archived"]), "hidden": bool(r["hidden"]),
+                "company": bool(r["company"]),
                 "repos": repos,
                 "created_at": r["created_at"], "updated_at": r["updated_at"]}
 
     def _card(self, r: sqlite3.Row, agent: bool = False) -> dict:
+        key = r["project_key"] if "project_key" in r.keys() else ""
         out = {
             "id": r["id"], "project_id": r["project_id"], "branch_id": r["branch_id"],
             "branch": r["branch"],
@@ -1561,6 +2240,17 @@ class Board:
             "agent_column": r["agent_column"],
             "created_at": r["created_at"], "updated_at": r["updated_at"],
             "moved_at": r["moved_at"],
+            # The company board's marks. `ref` is the number as it is said,
+            # KEY-seq; null on a card the migration has not numbered yet.
+            "seq": r["seq"],
+            "ref": f"{key}-{r['seq']}" if key and r["seq"] is not None else None,
+            "assignee": r["assignee"] or "",
+            "priority": r["priority"] or "none",
+            "labels": _json(r["labels"], []),
+            "created_by": r["created_by"] or "",
+            "request_ref": r["request_ref"],
+            "request_of": r["request_of"] or "",
+            "ticket_title": r["ticket_title"] or "",
         }
         if agent:
             # The second face, and only where it was asked for. A board of forty
@@ -1702,6 +2392,92 @@ class Board:
             # open: the phone draws the two differently.
             "pulls": pulls_of([path for p in projects for path in p["repos"]]),
         }
+
+    def company(self, under: str = "") -> tuple[list[dict], list[dict]]:
+        """What the company board draws: every product, and the cards on them.
+
+        The holding place comes last, flagged `hidden`: a production request
+        whose repository no product owns waits there, and it has to be
+        somewhere the admin can see it. Done reaches back as far as on
+        `snapshot` (`DONE_WINDOW_S`): the column is this month's, and the
+        rest of a product's finished work is history rather than a board.
+
+        Each product's `repos` are the names of its repositories, never their
+        paths (`repo_names`, with `under` the folder they are checked out in):
+        a person's daemon reads them to know which of its clones are the
+        product's (`adopt_company`).
+        """
+        shown = self.list_projects() + [self.unfiled_project()]
+        ids = {p["id"] for p in shown}
+        recent = time.time() - DONE_WINDOW_S
+        cards = [c for c in self.cards()
+                 if c["project_id"] in ids
+                 and (c["column"] != "done" or (c["moved_at"] or 0) >= recent)]
+        return ([{"id": p["id"], "key": p["key"], "name": p["name"], "slug": p["slug"],
+                  "summary": p["summary"], "kind": p["kind"], "sort": p["sort"],
+                  "hidden": p["hidden"], "repos": repo_names(p["repos"], under)}
+                 for p in shown], cards)
+
+    def adopt_company(self, products: list[dict], clones: dict[str, list[str]]) -> bool:
+        """The company's products, as this board's read-only copies: what a
+        person's daemon on a shared Mac makes of what its board socket says
+        (`Server.sync_company`), so its home page lists them and its chats are
+        filed under them. True when anything changed.
+
+        Same id, slug and key as on the admin's board, so every screen and
+        every chat here names the product the company board does. Their
+        folders are this person's own clones of the product's repositories:
+        `clones` is repository name -> paths here. A product the admin no
+        longer has is archived rather than deleted, so a chat filed under it
+        keeps its name. One that would take the slug of a product of this
+        daemon's own is left out, and that product stays as it is; one that
+        would only take its key comes without a key here (the person's own
+        product got it first, and the company board numbers the cards).
+        """
+        changed, seen = False, set()
+        with self._lock:
+            for p in products:
+                seen.add(p["id"])
+                row = self._c.execute("SELECT * FROM projects WHERE id=?", (p["id"],)).fetchone()
+                if row is not None and not row["company"]:
+                    continue
+                said = {k: p[k] for k in ("name", "slug", "key", "summary", "kind", "sort")}
+                if said["key"] and self._c.execute("SELECT 1 FROM projects WHERE key=? AND id!=?",
+                                                   (said["key"], p["id"])).fetchone():
+                    said["key"] = ""
+                try:
+                    if row is None:
+                        now = time.time()
+                        self._c.execute(
+                            "INSERT INTO projects (id, name, slug, key, summary, kind, sort,"
+                            " archived, hidden, company, created_at, updated_at)"
+                            " VALUES (:id, :name, :slug, :key, :summary, :kind, :sort,"
+                            " 0, 0, 1, :now, :now)", {**said, "id": p["id"], "now": now})
+                        changed = True
+                    elif row["archived"] or any(row[k] != v for k, v in said.items()):
+                        sets = ",".join(f"{k}=:{k}" for k in said)
+                        self._c.execute(f"UPDATE projects SET {sets}, archived=0, updated_at=:now"
+                                        " WHERE id=:id", {**said, "id": p["id"], "now": time.time()})
+                        changed = True
+                except sqlite3.IntegrityError:
+                    continue
+                paths = sorted({repo_path(x) for name in p["repos"] for x in clones.get(name, ())} - {""})
+                have = sorted(r[0] for r in self._c.execute(
+                    "SELECT path FROM project_repos WHERE project_id=?", (p["id"],)))
+                if paths != have:
+                    self._c.execute("DELETE FROM project_repos WHERE project_id=?", (p["id"],))
+                    self._c.executemany("INSERT OR IGNORE INTO project_repos (project_id, path)"
+                                        " VALUES (?,?)", [(p["id"], x) for x in paths])
+                    changed = True
+            for row in self._c.execute(
+                    "SELECT id FROM projects WHERE company=1 AND archived=0").fetchall():
+                if row["id"] not in seen:
+                    self._c.execute("UPDATE projects SET archived=1, updated_at=? WHERE id=?",
+                                    (time.time(), row["id"]))
+                    changed = True
+            if changed:
+                self._commit()
+        return changed
 
     def _agent_view(self, card: dict, machine: str, project: str) -> dict:
         """An agent at work right now, as a line on a dashboard: who is doing
@@ -2061,6 +2837,9 @@ def wants_ustabasi(card: dict) -> bool:
     In progress, on the coding executor, and not already filed. Everything else
     — a card the branch agent has, a card that is yours, a card that was filed
     on an earlier drag and dragged back — is a move and nothing more.
+
+    Necessary and not enough: the card has to have been moved there
+    (`Board.start_owed`), or putting In Progress in order would start it.
     """
     return (card["column"] == "in_progress"
             and card["executor"] == "coding_agent"
@@ -2112,6 +2891,21 @@ def _constraints(written) -> list[str]:
     return out + [c for c in METHOD_CONSTRAINTS if c not in out]
 
 
+def filing_title(card: dict) -> str:
+    """The title a card's ticket is filed with, in English: its `ticket_title`,
+    else its own title where that will do.
+
+    A ticket's title becomes the branch name and the merge commit. A card whose
+    own title is in the owner's language and that nobody gave an English one is
+    refused with `needs_english_title`, and nothing is filed.
+    """
+    title = (card.get("ticket_title") or "").strip() or card["title"]
+    problem = ustabasimod.check_title(title)
+    if problem:
+        raise Err(NEEDS_ENGLISH_TITLE, f"{problem}. Give the card an English ticket title.")
+    return title
+
+
 def ticket_spec(card: dict, project: dict) -> dict:
     """The card, in the shape the queue's `add` takes.
 
@@ -2123,12 +2917,20 @@ def ticket_spec(card: dict, project: dict) -> dict:
     on falls back to the title — which is, after all, what done means on a card
     somebody wrote in a sentence.
 
+    The title is `filing_title`'s everywhere in here, and a summary that is not
+    in English stands in for nothing: what an agent is handed is English
+    whatever language the human face is in.
+
     The constraints are the card's own plus `METHOD_CONSTRAINTS`, which is the
     only place this daemon gets to say anything to the worker itself.
     """
     face = card.get("agent") or {}
-    goal = (face.get("goal") or "").strip() or (card["summary"] or "").strip() or card["title"]
-    done = list(face.get("done_criteria") or []) or [card["title"]]
+    title = filing_title(card)
+    summary = (card["summary"] or "").strip()
+    if ustabasimod.check_title(summary):
+        summary = ""
+    goal = (face.get("goal") or "").strip() or summary or title
+    done = list(face.get("done_criteria") or []) or [title]
     repo = card.get("repo") or (project.get("repos") or [None])[0]
     if not repo:
         raise ValueError("this project has no repository to work in")
@@ -2139,7 +2941,7 @@ def ticket_spec(card: dict, project: dict) -> dict:
     notes = (face.get("notes") or "").strip()
     if notes:
         card_spec["notes"] = notes
-    return {"title": card["title"], "repo": repo, "base_branch": "main",
+    return {"title": title, "repo": repo, "base_branch": "main",
             "card": card_spec}
 
 
@@ -2182,3 +2984,49 @@ async def file_with_ustabasi(board: Board, card_id: str,
             raise ValueError("that folder is outside the allowed roots")
         ticket_id = await ustabasimod.add(spec)
         return board.attach_ustabasi(card_id, ticket_id)
+
+
+async def after_move(board: Board, card: dict,
+                     is_allowed: Callable[[str], bool] | None = None,
+                     warn: Callable[..., None] | None = None,
+                     ) -> tuple[dict, str | None, str | None]:
+    """What a move starts, once the card is where the finger put it: the one
+    filing rule, shared by `divan.card.move` and `board.item.move`.
+
+    Into In Progress on the coding executor, a card the queue already holds asks
+    for it next (`wants_bumping`), and one it does not hold is filed
+    (`wants_ustabasi`) — when a change of column is what put it there
+    (`Board.start_owed`), not when it was only moved up or down in In Progress.
+    Either can fail on its own — no queue here, the CLI saying no — and then the
+    move stands and the second value says why: a card that springs back under a
+    thumb is worse than one carrying a line saying why nothing started. The
+    third value is the refusal's code where it has one: `needs_english_title`,
+    which a client can put right by asking.
+    """
+    error = code = None
+    if wants_bumping(card):
+        # The queue already holds this one, so the drag cannot start it —
+        # there are only so many slots, and what runs is the queue's decision.
+        # What it can say is *which one is next*. The card stays where the
+        # thumb put it (`agent_column`) until the ticket really moves.
+        try:
+            await ustabasimod.prioritise(int(card["ustabasi_id"]))
+            board.placed_by_hand(card["id"], "in_progress")
+            card = board.get_card(card["id"]) or card
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            if warn:
+                warn("divan: prioritising %s: %s", card["id"], exc)
+            error = str(exc)
+    elif wants_ustabasi(card) and board.start_owed(card["id"]):
+        try:
+            card = await file_with_ustabasi(board, card["id"], is_allowed=is_allowed)
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            # Every way the other program can decline, including not being
+            # runnable at all, and every way the board can refuse to record
+            # what it said.
+            if warn:
+                warn("divan: filing %s with ustabasi: %s", card["id"], exc)
+            error = str(exc)
+            code = exc.code if isinstance(exc, Err) else None
+            card = board.get_card(card["id"]) or card
+    return card, error, code

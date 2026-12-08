@@ -9,6 +9,11 @@
  *  living on it in every state the roster draws, and a product with one agent
  *  running that the daemon counted but sent no row for. Every request a screen makes of the computer is
  *  answered here and recorded on `window.__asked`.
+ *
+ *  The company board (`board-fixture.js`) is the admin's, with `'member'`
+ *  somebody else's, with `'long'` one longer than the window, and with
+ *  `'old-board'` a daemon that has never heard of one; `window.__board` is the
+ *  computer's side of it.
  */
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -20,6 +25,7 @@ import { Fallback } from '../src/components/Fallback';
 import { answered, silent, useDivanStore } from '../src/lib/divan';
 import { useFleet } from '../src/lib/fleet';
 import { useLogs } from '../src/lib/timeline';
+import { company } from './board-fixture.js';
 import { empty, mini, studio } from './divan-fixture.js';
 import { chat, host, items } from './panel-fixture.js';
 import { ticket, wall } from './ticket-fixture.js';
@@ -78,9 +84,16 @@ const snapshot: any = bare ? empty() : studio();
 // without naming an agent.
 if (fixture === 'states') snapshot.agents = [];
 
+const board = company({ you: fixture === 'member' ? 'bora' : 'ada', at, extra: fixture === 'long' ? 24 : 0 });
+(window as any).__board = board;
+
 const answer = async (key: string, type: string, data: any = {}) => {
   asked.push({ key, type, data });
   if (key === 'mini') throw new Error('That computer did not answer');
+  if (type.startsWith('board.')) {
+    if (fixture === 'old-board') throw new Error(`unknown type: ${type}`);
+    return board.answer(type, data);
+  }
   switch (type) {
     case 'chat.send': return { accepted: true, queued: false, client_id: data.client_id };
     case 'divan.snapshot': return snapshot;

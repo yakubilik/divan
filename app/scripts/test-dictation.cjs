@@ -52,10 +52,11 @@ checks.push(['the reveal adds one word at a time',
   && D.revealStep('one', 'one two three') === 'one two'
   && D.revealStep('one two', 'one two three') === 'one two three'
   && D.revealStep('one two three', 'one two three') === 'one two three']);
-checks.push(['a word that grows in the next preview is finished in place',
-  D.revealStep('payment page', 'payment pages are') === 'payment pages']);
-checks.push(['a preview worded differently is redrawn from the word where it parts',
-  D.revealStep('Open The Payment', 'Open the payment page') === 'Open the']);
+checks.push(['a word the next preview worded differently changes in place, and the next word follows',
+  D.revealStep('payment page', 'payment pages are') === 'payment pages are'
+  && D.revealStep('Open The Payment', 'Open the payment page') === 'Open the payment page']);
+checks.push(['a capital or a comma that comes and goes types nothing out again',
+  D.revealStep('Then open the branch and', 'then open the branch, and deploy') === 'then open the branch, and deploy']);
 checks.push(['a preview the final shortened is cut back',
   D.revealStep('run the tests now please', 'run the tests.') === 'run the tests.']);
 checks.push(['a long final catches up several words a step',

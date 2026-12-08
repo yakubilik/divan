@@ -31,7 +31,7 @@ import {
 import { ago, clock, cost, tilde, toolSummary, until, uptime, windowName } from '../lib/format';
 import { hostAddr, onAnyEvent, selectRunning, useFleet, type HostSlot, type Running } from '../lib/fleet';
 import { interrupt } from '../lib/actions';
-import type { LimitWindow } from '../lib/protocol';
+import { TOOL_NAMES, type LimitWindow } from '../lib/protocol';
 import { refusalText } from '../lib/refusal';
 import { locale as uiLocale, t } from '../lib/i18n';
 
@@ -154,7 +154,7 @@ function sessionRow(r: Running, live: Live, now: number,
       <NameCell title={chat.title || t('newChat')} note={tilde(chat.cwd)} />,
       <Cell text={r.hostName} style={{ color: T.ink2 }} />,
       <>
-        <Tag label={chat.provider === 'claude' ? 'Claude' : 'Codex'} />
+        <Tag label={TOOL_NAMES[chat.provider] ?? chat.provider} />
         <Cell text={chat.effort ? `${chat.model} · ${chat.effort}` : chat.model} />
       </>,
       <Tag label={chat.perm_mode || t('fleetAsksFirst')} tone={permTone(chat.perm_mode)} />,
@@ -324,7 +324,9 @@ export function Fleet({ onOpenChat, onNewChat }: FleetProps) {
               />,
               <Cell
                 text={info?.versions
-                  ? t('fleetClaudeCodex', { v1: info.versions.claude ?? 'absent', v2: info.versions.codex ?? 'absent' })
+                  ? t('fleetToolVersions', {
+                    v1: info.versions.claude ?? 'absent', v2: info.versions.codex ?? 'absent', v3: info.versions.gemini ?? 'absent',
+                  })
                   : t('machineNotReported')}
                 tone={info?.versions ? undefined : 'ink3'}
               />,

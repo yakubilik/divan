@@ -672,7 +672,7 @@ def test_a_call_never_runs_on_a_key_that_bills_per_call(tmp_path, monkeypatch):
         server._account = lambda account_id, provider: SimpleNamespace(env=lambda: {"ACCOUNT": account_id})
         server._default_metered = lambda provider: True
 
-        async def unmetered(provider):
+        async def unmetered(provider, exclude=frozenset()):
             return subscription
         server._unmetered_account = unmetered
 
@@ -685,6 +685,45 @@ def test_a_call_never_runs_on_a_key_that_bills_per_call(tmp_path, monkeypatch):
     assert envs == [{"ACCOUNT": "sub"}]
     asyncio.run(go(None))
     assert envs == [{"ACCOUNT": "sub"}], "no subscription: no answering model on the key"
+
+
+def test_a_call_does_not_open_on_a_spent_sign_in(tmp_path, monkeypatch):
+    """The computer's own sign-in out of plan (7 Dec 2026: every line of every
+    call was "the usage limit has been reached") is passed over for one with
+    room."""
+    from divan.talk import service
+    envs = []
+
+    class Talker:
+        def __init__(self, system, env):
+            envs.append(env)
+
+        async def start(self):
+            raise RuntimeError("stop here")
+
+        async def close(self):
+            pass
+    monkeypatch.setattr(service, "Talker", Talker)
+
+    async def go(blocked):
+        call, server, _ = make_call(tmp_path)
+        server._account = lambda account_id, provider: SimpleNamespace(
+            id=account_id or "default-claude", env=lambda: {"ACCOUNT": account_id or "default-claude"})
+        server._default_metered = lambda provider: False
+        server.pool = SimpleNamespace(state=lambda aid, provider: SimpleNamespace(blocked=blocked))
+
+        async def unmetered(provider, exclude=frozenset()):
+            return "roomy"
+        server._unmetered_account = unmetered
+
+        async def open_(cfg):
+            raise RuntimeError("no engine here")
+        call.svc.link = SimpleNamespace(open=open_, done=lambda: None)
+        with pytest.raises(RuntimeError):
+            await call.start()
+    asyncio.run(go(True))
+    asyncio.run(go(False))
+    assert envs == [{"ACCOUNT": "roomy"}, {"ACCOUNT": "default-claude"}]
 
 
 def test_what_waited_to_be_said_when_the_caller_spoke_over_is_reported_unsaid(monkeypatch):

@@ -6,6 +6,7 @@ import { BADGE_POLL_MS, oldHost, POLL_MS, redCount, RUN_POLL_MS, wall, type Wall
 import { attach, silence, trim, turns, type RunSilence, type Turn } from './transcript';
 import { DIVAN_POLL_MS, entries, merge, type DivanView } from './divan';
 import { opening, type Open } from './card';
+import { BOARD_POLL_MS, NO_BOARD, unfinished, type HostBoard, type OpenBoardItem } from './board';
 import type { Ticket, UstabasiSnapshot } from './protocol';
 
 /** The ustabasi queue, kept fresh for as long as a screen is looking at it.
@@ -99,6 +100,54 @@ export function useQueueWhile(on: boolean): UstabasiSnapshot | null {
   }, [on, conn, old, loadUstabasi]));
 
   return snapshot;
+}
+
+/** The company board on one computer, kept fresh while a screen of it is open.
+ *
+ *  `visit` changes when the first answer since the screen came up is in: the
+ *  moment the board may be dealt afresh, because nobody has read it yet. Every
+ *  poll after that only changes what a card says, never where it is
+ *  (`board.ts holding`). */
+export function useBoard(host: string | null): HostBoard & { visit: number } {
+  const board = useStore((s) => (host ? s.boards[host] : undefined)) ?? NO_BOARD;
+  const loadBoard = useStore((s) => s.loadBoard);
+  // The computer on the socket answers only once the socket is up.
+  const online = useStore((s) => s.conn) === 'online';
+  const [visit, setVisit] = useState(0);
+
+  useFocusEffect(useCallback(() => {
+    if (!host) return;
+    let on = true;
+    const arrive = () => void loadBoard(host).then(() => { if (on) setVisit((v) => v + 1); });
+    arrive();
+    const timer = setInterval(() => void loadBoard(host), BOARD_POLL_MS);
+    const sub = AppState.addEventListener('change', (st) => { if (st === 'active') arrive(); });
+    return () => { on = false; clearInterval(timer); sub.remove(); };
+  }, [host, loadBoard, online]));
+
+  return useMemo(() => ({ ...board, visit }), [board, visit]);
+}
+
+/** …and one item on it. The board is asked what changed, and the item is read
+ *  again when something did. A ticket that is still being worked on is read on
+ *  the same clock anyway: its steps are the queue's, and the board's number
+ *  does not move for them. */
+export function useBoardItem(host: string | null, id: string): { board: HostBoard; open: OpenBoardItem | null } {
+  const board = useBoard(host);
+  const open = useStore((s) => (s.boardItem && s.boardItem.host === host && s.boardItem.id === id ? s.boardItem : null));
+  const loadBoardItem = useStore((s) => s.loadBoardItem);
+  const rev = board.snap?.rev;
+  const live = unfinished(open?.detail?.item);
+
+  useFocusEffect(useCallback(() => {
+    if (!host) return;
+    void loadBoardItem(host, id);
+    if (!live) return;
+    const timer = setInterval(() => void loadBoardItem(host, id), BOARD_POLL_MS);
+    return () => clearInterval(timer);
+  }, [host, id, rev, live, loadBoardItem]));
+
+  return { board, open };
 }
 
 /** A clock for the "twelve minutes in this state" lines, in seconds. Nothing

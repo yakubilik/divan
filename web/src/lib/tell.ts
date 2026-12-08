@@ -195,6 +195,8 @@ export interface ToldPicks {
   cwd?: string;
   /** A group heading's + files the chat in that group. */
   group_id?: string;
+  /** A product heading's + files it under that product, for good. */
+  project_id?: string;
 }
 
 const sending = new Map<string, Promise<Told>>();
@@ -250,6 +252,7 @@ async function startTell(text: string, scope: Scoped | null | undefined, picks: 
     account_id: account || undefined,
     cwd: cwd ?? undefined,
     group_id: picks.group_id,
+    project_id: picks.project_id,
     title,
     ...(agent ? { agent_id: agent } : {}),
   });

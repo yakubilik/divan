@@ -209,6 +209,31 @@ def test_silence_and_noise_phrases_write_nothing(monkeypatch):
     asyncio.run(go())
 
 
+def test_an_unsure_recogniser_keeps_its_likeliest_guess_in_the_languages_letters():
+    """Unsure at every temperature, the warmest guess used to be the one kept,
+    and Turkish dictation showed Chinese (7 Dec 2026)."""
+    guesses = iter([("the weather \u5f88\u597d is fine", -1.2), ("the weather is fine", -1.3), ("the whether is fun", -1.6)])
+
+    class Mel:
+        def astype(self, _):
+            return self
+
+        def __getitem__(self, _):
+            return self
+    stt = models.Stt.__new__(models.Stt)
+    stt._mx = SimpleNamespace(float16=None)
+    stt._audio = SimpleNamespace(N_SAMPLES=0, N_FRAMES=0, log_mel_spectrogram=lambda *a, **k: Mel(),
+                                 pad_or_trim=lambda mel, *a, **k: mel)
+    stt._dec = SimpleNamespace(DecodingOptions=lambda **k: k, decode=lambda *a: [
+        SimpleNamespace(text=t, avg_logprob=lp, no_speech_prob=0.0, compression_ratio=1.2) for t, lp in [next(guesses)]])
+    stt.model = SimpleNamespace(dims=SimpleNamespace(n_mels=128), embed_audio=lambda mel: mel)
+    h = stt.hear(np.zeros(16000, np.float32), ("en",), "en", None)
+    assert h.text == "the weather \u5f88\u597d is fine", "the likeliest guess, not the last"
+    assert dict_mod._words(h) == "the weather is fine", "and dictation writes down none of the Chinese"
+    russian, bengali = "\u043f\u0440\u0438\u0432\u0435\u0442 commit", "\u0986\u099b\u09bf\u0964 \u09a4\u09c1\u09ae\u09bf"
+    assert models.own_script(russian, "ru") == russian and models.own_script(bengali, "bn") == bengali
+
+
 # ── the daemon's side ──────────────────────────────────────────────────────
 @pytest.mark.skipif(sys.platform == "win32", reason="unix sockets")
 def test_a_dictation_needs_an_engine_that_can_dictate():

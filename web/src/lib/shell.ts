@@ -48,7 +48,10 @@ export type View =
   // …and the five pages that are one level under one of those rows
   | 'fleet' | 'projects' | 'update' | 'preferences'
   // …and three sections of one computer's preferences, as pages of Settings
-  | 'tools' | 'security' | 'about';
+  | 'tools' | 'security' | 'about'
+  // …and the passwords in the vault that computer signs in to, the first of
+  // the pages at Settings' foot
+  | 'passwords';
 
 /** What each place is drawn with. The frames use Lucide's `layout-grid`,
  *  `message-circle` and `server`; these are the three paths out of the panel's
@@ -143,6 +146,7 @@ export const MACHINE_ASIDE: MachineAside[] = [
   { view: 'tools', under: 'settings', get label() { return tl('shellTools'); } },
   { view: 'security', under: 'settings', get label() { return tl('shellSecurity'); } },
   { view: 'about', under: 'settings', get label() { return tl('shellAbout'); } },
+  { view: 'passwords', under: 'settings', get label() { return tl('shellPasswords'); } },
 ];
 
 /** Which row of the drawer is filled while a page is on screen: its own, or —
@@ -323,12 +327,14 @@ export interface MachineTab {
  *  row's Screen and Folders, the quota's Change and Plan limits, the
  *  executors' All. Settings is
  *  one page: General, This computer with its tools and security, and the
- *  update. The old addresses still open their page. */
+ *  update. The old addresses still open their page. At its foot, under
+ *  `more`, are the pages that are not part of it, as on the phone: the
+ *  passwords first. */
 export const MACHINE_TABS: MachineTab[] = [
   { key: 'machines', get label() { return tl('shellComputers'); }, pages: ['machines', 'screen', 'projects', 'fleet', 'quota', 'executors'] },
   { key: 'accounts', get label() { return tl('accounts'); }, pages: ['accounts'] },
   { key: 'terminal', get label() { return tl('shellTerminal'); }, pages: ['terminal'] },
-  { key: 'settings', get label() { return tl('settings'); }, pages: ['settings', 'about', 'tools', 'security', 'update'] },
+  { key: 'settings', get label() { return tl('settings'); }, pages: ['settings', 'about', 'tools', 'security', 'update', 'passwords'] },
 ];
 
 /** Which tab a page is under. A view no tab names is the first tab's, which is

@@ -25,6 +25,9 @@ import { Projects } from './Projects';
 import { Screen } from './Screen';
 import { Update } from './Update';
 import { Preferences, type SectionId } from './Preferences';
+import { Passwords } from './Passwords';
+import { Card, Row, SectionHeader } from '../ui/divan';
+import { P } from '../ui/kit';
 import { t as tl } from '../lib/i18n';
 
 export interface MachineProps {
@@ -66,7 +69,7 @@ export function machineNote(fleet: DivanView): string {
  *  the seven sections of one computer's own settings. */
 const DRAWN_HERE = new Set<View>([
   'machines', 'executors', 'accounts', 'quota', 'admin', 'settings',
-  'fleet', 'projects', 'update', 'tools', 'security', 'about',
+  'fleet', 'projects', 'update', 'tools', 'security', 'about', 'passwords',
 ]);
 
 /** HANDOVER §4.9: four tabs — Computers · Accounts · Terminal · Settings — each
@@ -202,6 +205,20 @@ function Mark({ red }: { red?: boolean }) {
   );
 }
 
+/** The pages under Settings that are not part of it, at its foot under
+ *  `more`, the way the phone draws them: one press away. */
+function More({ onView }: { onView: MachineProps['onView'] }) {
+  return (
+    <>
+      <SectionHeader kind="mark" title={tl('machineMore')} style={{ marginTop: 10 }} />
+      <Card inset={false}>
+        <Row first icon={P.key} title={tl('shellPasswords')} note={tl('vaultNote')} chevron
+          onClick={() => onView('passwords')} />
+      </Card>
+    </>
+  );
+}
+
 function Page(props: MachineProps) {
   const { view, onView, fleet, onOpenChat, onNewChat, onNewChatIn, onPeek } = props;
   const setFocus = useFleet.getState().setFocus;
@@ -246,9 +263,13 @@ function Page(props: MachineProps) {
       <>
         <Preferences only={['defaults', 'appearance', 'about', 'tools', 'security']} />
         <Update only={fs.order.filter((k) => k === only || updateWaiting(fs.hosts[k]?.info?.update))} />
+        <More onView={onView} />
       </>
     );
   }
+  // The passwords in the vault the picked computer signs in to; another
+  // computer picked is another vault, so the page starts over.
+  if (view === 'passwords') return only ? <Passwords key={only} hostKey={only} /> : null;
   if (view === 'fleet') return <Fleet onOpenChat={onOpenChat} onNewChat={onNewChat} />;
   if (view === 'projects') return <Projects onNewChatIn={onNewChatIn} onOpenChat={onOpenChat} />;
   if (view === 'update') return <Update />;

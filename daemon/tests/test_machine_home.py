@@ -25,7 +25,7 @@ def test_a_named_folder_is_where_the_builtin_account_lives(monkeypatch, tmp_path
     monkeypatch.setenv("DIVAN_CLAUDE_HOME", str(hers))
     monkeypatch.setenv("DIVAN_CODEX_HOME", str(tmp_path / "hers" / ".codex"))
     where = str(hers.resolve())
-    claude, codex = acct.default_accounts()
+    claude, codex = acct.default_accounts()[:2]
     assert claude.home is None                      # still the built-in one
     assert claude.env()["CLAUDE_CONFIG_DIR"] == where
     assert codex.env()["CODEX_HOME"] == str((tmp_path / "hers" / ".codex").resolve())

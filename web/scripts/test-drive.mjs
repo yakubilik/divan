@@ -838,7 +838,7 @@ group('what needs a person opens itself as a conversation');
   ok('the window has the chat’s own box, with a send you can press',
     inWindow('textarea[name="composer"]').length === 1
     && inWindow('button[title="Send"], button[title="Stop"]').length === 1
-    && inWindow('button[title="Attach a file"]').length === 1,
+    && inWindow('button[title="Attach file"]').length === 1,
     inWindow('button').map((b) => b.getAttribute('title')).join(' | '));
   queueAsks.length = 0;
   await type(inWindow('textarea[name="composer"]')[0], 'and one more thing');
@@ -961,13 +961,14 @@ group('the board is Plane, one press away');
   ok('…still on the Dashboard, and still the page the bar is over',
     place() === 'Dashboard' && head() === 'Quire', `${place()} · ${head()}`);
 
-  // The Board app on the line: the whole workspace, the page under the line.
+  // The Board app on the line: the company board (screens/Board.tsx), which is
+  // the panel's own page and no frame. This computer's daemon has none to send.
   await click(labelledBtn('Board'));
   for (let i = 0; i < 3; i++) await act(async () => {});
-  ok('Board on the line opens the workspace, framed, under its own address',
-    w.location.pathname === '/board'
-    && framed() === 'http://100.1.2.3:8791/skola/projects/',
-    `${w.location.pathname} · ${frame()?.getAttribute('src')}`);
+  ok('Board on the line opens the computer’s own board under its own address, with no Plane in it',
+    w.location.pathname === '/board' && !!doc.querySelector('[data-board-screen]') && !doc.querySelector('iframe')
+    && asked.some((a) => a.type === 'board.snapshot') && text().includes('No board on '),
+    `${w.location.pathname} · ${frame()?.getAttribute('src')} · ${text().slice(0, 200)}`);
 
   // A computer that cannot serve it: Plane in a tab of its own, as before.
   gate = null;
@@ -2771,9 +2772,8 @@ group('Chat and Machine (HANDOVER §4.8, §4.9), and where a branch link leads')
     said && half && whole && bubble && plainText && stopped && allowed && picture && mic,
     JSON.stringify({ said, half, whole, bubble, plainText, stopped, allowed, picture, mic }));
 
-  // 2 · filed under, and the card it filed: a press opens the card in the
-  // chat, and only its Go details leaves for that ticket's own page.
-  const rule = doc.querySelector('.dv-filed')?.textContent?.trim();
+  // 2 · the card it filed: a press opens the card in the chat, and only its
+  // Go details leaves for that ticket's own page.
   const entry = (id) => doc.querySelector(`.dv-cardlink[data-ticket="${id}"]`);
   const cardOf = (id) => doc.querySelector(`[data-ticket-card="${id}"]`);
   const linkText = entry(41)?.textContent ?? '';
@@ -2837,10 +2837,10 @@ group('Chat and Machine (HANDOVER §4.8, §4.9), and where a branch link leads')
   await settle();
   const backFromCard = w.location.pathname === '/chats/c1' && place() === 'Chat';
   ok('a filed card is an entry under its message: a press opens the card in the chat and stays, Go details opens that ticket, Back returns to the chat',
-    rule === 'filed under Quire' && linkText.includes('In Progress') && linkText.includes('Webhook retry policy')
+    linkText.includes('In Progress') && linkText.includes('Webhook retry policy')
     && stayed && inline && goWord === 'Go details' && toQueue && backWord.includes('Chats') && returned
     && one41 && toCard && backFromCard,
-    JSON.stringify({ rule, linkText, stayed, inline, goWord, toQueue, backWord, returned, one41, toCard, backFromCard }));
+    JSON.stringify({ linkText, stayed, inline, goWord, toQueue, backWord, returned, one41, toCard, backFromCard }));
 
   // …a second press folds it away, the keyboard drives the same two steps,
   // and a plain link in a message is still a plain link.

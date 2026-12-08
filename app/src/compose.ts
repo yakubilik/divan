@@ -23,6 +23,8 @@
 //     (`createCard`); the reading is here, where it can be checked.
 import type { DivanView, HostDivan, MergedProject } from './divan';
 import type { CliAccount, Defaults, DivanCard, DivanColumn, LimitWindow, Provider, ProviderCatalog } from './protocol';
+import { PROVIDERS } from './protocol';
+import { modelRows } from './model-settings';
 import { t, type Key } from './i18n';
 
 /** How long the card's own sentences are allowed to be. S9 counts `108 / 220`
@@ -264,8 +266,8 @@ export function readModel(value: string | undefined): { provider: Provider; mode
 export function modelOptions(catalog: Partial<Record<Provider, ProviderCatalog>> | null | undefined):
   { value: string; label: string }[] {
   const out: { value: string; label: string }[] = [];
-  for (const provider of ['claude', 'codex'] as Provider[]) {
-    for (const m of catalog?.[provider]?.models ?? []) out.push({ value: modelValue(provider, m.id), label: m.label || m.id });
+  for (const provider of PROVIDERS) {
+    for (const m of modelRows(catalog?.[provider])) out.push({ value: modelValue(provider, m.id), label: m.label || m.id });
   }
   return out;
 }

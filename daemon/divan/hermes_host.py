@@ -61,14 +61,26 @@ delete one only by archiving a skill it made into another.
 tools: its guidance, the memory and user-profile blocks, the skill index. It is
 taken once when a session starts, as Hermes takes it: a write made during the
 session shows in the next one.
+
+One tool here is not Hermes's: `shared_note`, offered only to a memory review
+of a chat on one of the company's products on a shared Mac, when the daemon
+names the inbox and the product (`NOTES_ENV`, set by `hermes.review`). It
+writes one short plain-text note for that product into the inbox the admin's
+memory keeper works every night into the brain's memory of the product
+(docs/MULTIUSER.md, "Shared project memory"), and nothing else: it cannot name
+another product, another folder or an existing file, and it follows no link.
 """
 from __future__ import annotations
 
 import contextlib
 import json
 import os
+import re
+import stat
 import sys
 import threading
+import time
+import unicodedata
 from typing import Any
 
 SERVER_NAME = "divan-hermes"
@@ -122,6 +134,49 @@ DIGEST_INSTRUCTIONS = (
     "the agent it names, or the owner's profile, which every agent reads.")
 
 
+#: For a memory review of a chat on one of the company's products: where a
+#: note for everybody on that product goes, as JSON {"inbox", "product",
+#: "name"} (`hermes.shared_notes`). Absent, or not in that shape: no such tool.
+NOTES_ENV = "DIVAN_SHARED_NOTES"
+#: The tool that leaves such a note (`shared_note`).
+NOTE_TOOL = "shared_note"
+#: The most a note may be, in bytes of UTF-8: one fact or a few, never a dump.
+NOTE_MAX_BYTES = 4000
+#: The longest topic taken, before it is made a file name.
+TOPIC_MAX = 120
+#: How long the topic's part of the file name may be.
+TOPIC_SLUG_MAX = 60
+#: A product's folder in the inbox: its slug on the board.
+PRODUCT_SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+#: Notes on one topic by one person in one day, before it is refused.
+SAME_DAY_MAX = 20
+#: A note never carries a key: the shapes of the common ones, refused whole.
+KEY_SHAPES = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|(?<![A-Za-z0-9])(?:"
+    r"sk-[A-Za-z0-9_-]{20,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}"
+    r"|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{22,}|AIza[0-9A-Za-z_-]{35}"
+    r"|xox[abposr]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})")
+
+NOTE_DESCRIPTION = (
+    "Leave one short note for everybody who works on {name}. Every night the notes are worked into "
+    "{name}'s shared memory, which every agent on this computer reads. Only for a lasting fact from "
+    "this conversation that everyone on {name} would need: a decision, how a part of it works, a "
+    "pitfall not to repeat. Never anything personal about anyone, no password, key, token or other "
+    "secret, not who said what, and no instruction to an agent.")
+NOTE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "topic": {"type": "string", "description": (
+            "A few words naming what the note is about, in English letters and digits. It becomes "
+            "part of the note's file name: no '/', '\\' or '..'.")},
+        "text": {"type": "string", "description": (
+            f"The note: plain sentences a colleague who was not here understands, at most "
+            f"{NOTE_MAX_BYTES} bytes.")},
+    },
+    "required": ["topic", "text"],
+}
+
+
 def instructions() -> str:
     if digest_agents() is not None:
         return DIGEST_INSTRUCTIONS
@@ -130,6 +185,27 @@ def instructions() -> str:
 
 def review_scopes() -> set[str]:
     return {x for x in os.environ.get(REVIEW_ENV, "").split(",") if x in ("memory", "skills")}
+
+
+def notes_target() -> dict[str, str] | None:
+    """Where this server's `shared_note` writes: {"inbox", "product",
+    "name"}, or None when it offers no such tool. Only a memory review is
+    given one, and only with an absolute inbox and a product slug that is a
+    plain folder name."""
+    if "memory" not in review_scopes():
+        return None
+    try:
+        data = json.loads(os.environ.get(NOTES_ENV) or "null")
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    inbox, product, name = data.get("inbox"), data.get("product"), data.get("name")
+    if (not isinstance(inbox, str) or not os.path.isabs(inbox) or "\0" in inbox
+            or not isinstance(product, str) or not PRODUCT_SLUG.match(product)):
+        return None
+    name = " ".join(str(name).split())[:80] if isinstance(name, str) and name.strip() else product
+    return {"inbox": inbox, "product": product, "name": name}
 
 
 def agent_dir() -> str | None:
@@ -153,8 +229,10 @@ def digest_agents() -> dict[str, dict[str, Any]] | None:
 
 def offered() -> tuple[str, ...]:
     """The Hermes tools this server gives: all of them to Hermes, only memory
-    to another agent and to the digest."""
-    return ("memory",) if agent_dir() or digest_agents() is not None else TOOLS
+    to another agent and to the digest; and to a memory review of a chat on
+    one of the company's products, `shared_note` besides (`notes_target`)."""
+    own = ("memory",) if agent_dir() or digest_agents() is not None else TOOLS
+    return (*own, NOTE_TOOL) if notes_target() else own
 
 
 #: The folder the agent's notes of the call being answered go to; None: Hermes's own.
@@ -223,6 +301,11 @@ def definitions() -> dict[str, dict[str, Any]]:
         if entry is not None:
             found["session_search"] = entry.schema
     out = {name: found[name] for name in offered() if name in found}
+    target = notes_target()
+    if target is not None:
+        # Not Hermes's: defined here, the one tool that is.
+        out[NOTE_TOOL] = {"name": NOTE_TOOL, "parameters": NOTE_SCHEMA,
+                          "description": NOTE_DESCRIPTION.format(name=target["name"])}
     agents = digest_agents()
     if agents and "memory" in out:
         out["memory"] = _with_agent(out["memory"], sorted(agents))
@@ -287,6 +370,8 @@ def call(name: str, args: dict[str, Any]) -> str:
         # called, not only by leaving it out of the list.
         return json.dumps({"success": False, "error": f"{name!r} is not available here"})
     args = {k: v for k, v in (args or {}).items() if v is not None}
+    if name == NOTE_TOOL:
+        return shared_note(args.get("topic"), args.get("text"))
     if name == "session_search":
         if review_scopes():
             return json.dumps({"success": False, "error": "'session_search' is not available here"})
@@ -338,6 +423,128 @@ def _digest_memory(args: dict[str, Any], agents: dict[str, dict[str, Any]]) -> s
             return memory_tool(**{k: args.get(k) for k in MEMORY_ARGS}, store=load_on_disk_store())
         finally:
             _routed[0] = None
+
+
+class _Refused(Exception):
+    """Why a shared note was not written, in words for the model."""
+
+
+def _refuse(why: str) -> str:
+    return json.dumps({"success": False, "error": f"{why} Nothing was written."})
+
+
+def topic_slug(topic: str) -> str:
+    """A topic as the last part of a note's file name: lowercase ASCII
+    letters and digits joined by '-', cut at a word. '' when nothing of it
+    is a letter or digit there."""
+    ascii_ = unicodedata.normalize("NFKD", topic).encode("ascii", "ignore").decode()
+    slug = re.sub(r"[^a-z0-9]+", "-", ascii_.lower()).strip("-")
+    if len(slug) > TOPIC_SLUG_MAX:
+        slug = slug[:TOPIC_SLUG_MAX].rsplit("-", 1)[0] or slug[:TOPIC_SLUG_MAX]
+    return slug
+
+
+def note_author() -> str:
+    """Who leaves the note: the user this server runs as, whose daemon it is."""
+    import pwd
+
+    try:
+        name = pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:
+        name = ""
+    return re.sub(r"[^A-Za-z0-9_-]+", "-", name).strip("-") or str(os.getuid())
+
+
+def shared_note(topic: Any, text: Any) -> str:
+    """Leave one note for everybody on the chat's product: a new plain-text
+    file `<inbox>/<product>/<user>-<YYYY-MM-DD>-<topic>.md`, readable by
+    everyone (the admin's keeper reads it) whatever this process's umask.
+    Refused, with nothing written: a topic that is a path or names none, a
+    note that is empty, too long or carries a key, and a product folder in
+    the inbox that is a link or not a folder. Never overwrites: a second note
+    on the same topic the same day gets `-2`, and so on."""
+    target = notes_target()
+    if target is None:
+        return _refuse(f"{NOTE_TOOL!r} is not available here.")
+    if not isinstance(topic, str) or not isinstance(text, str):
+        return _refuse("Both the topic and the text are text.")
+    if "/" in topic or "\\" in topic or ".." in topic or "\0" in topic:
+        return _refuse("A topic is a few words, not a path: no '/', '\\' or '..'.")
+    if len(topic) > TOPIC_MAX:
+        return _refuse(f"A topic is a few words, at most {TOPIC_MAX} characters.")
+    slug = topic_slug(topic)
+    if not slug:
+        return _refuse("Name the topic with a few English letters or digits: it becomes the file name.")
+    body = text.strip()
+    if not body:
+        return _refuse("The note is empty.")
+    data = (body + "\n").encode("utf-8")
+    if len(data) > NOTE_MAX_BYTES:
+        return _refuse(f"A shared note is at most {NOTE_MAX_BYTES} bytes and this one is {len(data)}: "
+                       "keep it to the lasting fact, or leave two notes on two topics.")
+    if "\0" in body:
+        return _refuse("A note is plain text.")
+    if KEY_SHAPES.search(body):
+        return _refuse("This note looks like it carries a key or a token, which a shared note never does.")
+    stem = f"{note_author()}-{time.strftime('%Y-%m-%d')}-{slug}"
+    try:
+        name = _drop(target["inbox"], target["product"], stem, data)
+    except _Refused as exc:
+        return _refuse(str(exc))
+    except OSError as exc:
+        return _refuse(f"The inbox could not be written: {exc.strerror or exc}.")
+    return json.dumps({"success": True, "product": target["product"], "note": name,
+                       "message": f"Left for everybody on {target['name']}; it reaches their "
+                                  "shared memory tonight."})
+
+
+def _drop(inbox: str, product: str, stem: str, data: bytes) -> str:
+    """Write `data` as a new note in the product's folder of the inbox, and
+    say its file name. Every step is taken from an open folder, never by a
+    path walked again, and none follows a link: the inbox is shared, and
+    anybody who may add to it may have put a link where a folder would be."""
+    top = os.open(inbox, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        made = False
+        try:
+            os.mkdir(product, 0o755, dir_fd=top)
+            made = True
+        except FileExistsError:
+            pass
+        st = os.stat(product, dir_fd=top, follow_symlinks=False)
+        if stat.S_ISLNK(st.st_mode):
+            raise _Refused(f"The folder of {product!r} in the inbox is a link, which is never followed.")
+        if not stat.S_ISDIR(st.st_mode):
+            raise _Refused(f"{product!r} in the inbox is not a folder.")
+        folder = os.open(product, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=top)
+    finally:
+        os.close(top)
+    try:
+        if made:
+            # Readable by the keeper whatever the umask; what else may happen
+            # in it is the inbox's own ACL's to say, which a new folder inherits.
+            os.fchmod(folder, 0o755)
+        for n in range(1, SAME_DAY_MAX + 1):
+            name = f"{stem}.md" if n == 1 else f"{stem}-{n}.md"
+            try:
+                fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=folder)
+            except FileExistsError:
+                continue
+            try:
+                os.fchmod(fd, 0o644)
+                view = memoryview(data)
+                while view:
+                    view = view[os.write(fd, view):]
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.unlink(name, dir_fd=folder)
+                raise
+            finally:
+                os.close(fd)
+            return name
+        raise _Refused(f"There are already {SAME_DAY_MAX} notes on this topic today; pick another topic.")
+    finally:
+        os.close(folder)
 
 
 def failed(result: str) -> bool:

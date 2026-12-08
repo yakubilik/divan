@@ -184,6 +184,14 @@ def listing(account_home: str | None = None, cwd: str | None = None) -> list[dic
             if a:
                 seen.add(f.stem)
                 out.append(a)
+    # Hermes as the computer's own account installed it, for a sign-in added
+    # later that has none of its own. Its skills and memory are Hermes's
+    # (hermes.py), not the sign-in's, so it needs nothing of that account; a
+    # chat that changed sign-in otherwise lost Hermes for plain Claude.
+    if account_home and "hermes" not in seen and (DEFAULT_AGENTS / "hermes.md").is_file():
+        a = _one(DEFAULT_AGENTS / "hermes.md", "user")
+        if a:
+            out.append(a)
     out.sort(key=lambda a: a["label"].lower())
     _mark_families(out)
     # The one agent that is always there: it is the way to get the others.

@@ -1,21 +1,22 @@
 import { useIsFocused } from '@react-navigation/native';
 import React from 'react';
-import { AppState, ScrollView, View } from 'react-native';
+import { AppState, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { Canvas, LinearGradient, RadialGradient, Rect, vec } from '@shopify/react-native-skia';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useStore, useT } from '../src/store';
 import { reach } from '../src/reach';
 import { wsUrl } from '../src/ws';
 import { hasLang } from '../src/lang';
-import { useTokens } from '../src/theme';
-import { Button, Pill } from '../src/components/divan';
+import { ForceScheme, useScheme, useTokens } from '../src/theme';
+import { Button } from '../src/components/divan';
 import { AgentOrb } from '../src/components/orb';
 import { orbOfTalk } from '../src/orb';
 import { Text } from '../src/components/text';
 import type { Key } from '../src/i18n';
 import { talkClock, talkMs, talkUrl, withCaption, type TalkLineOfText } from '../src/talk';
 import {
-  confirmTalk, onTalk, setTalkStartAllowed, setTalkMuted, setTalkSpeaker, setTalkUrl, startTalk, stopTalk, talkAvailable,
+  confirmTalk, onTalk, setTalkStartAllowed, setTalkMuted, setTalkSpeaker, setTalkUrl, startTalk, stopTalk, talkAvailable, TalkControls, TalkRing,
   type TalkNumbers, type TalkPhase,
 } from '../modules/talk';
 
@@ -38,7 +39,13 @@ interface Pending { verb: string; title: string; text: string; id: string }
  *  said, what the computer proposes to do (with the same yes and no as
  *  buttons), and three controls. When the call ends it says what the phone
  *  measured: the time from the caller's last word to the first sound back. */
+/** A phone's call screen is dark whatever the phone's theme: the glass
+ *  buttons and the ring's light are drawn for it. */
 export default function Talk() {
+  return <ForceScheme scheme="dark"><Call /></ForceScheme>;
+}
+
+function Call() {
   const router = useRouter();
   const T = useT();
   const t = useTokens();
@@ -59,7 +66,6 @@ export default function Talk() {
   const [appChat, setAppChat] = React.useState<string | null>(null);
   const [muted, setMuted] = React.useState(false);
   const [speaker, setSpeaker] = React.useState(true);
-  const [level, setLevel] = React.useState({ mic: 0, out: 0 });
   const [numbers, setNumbers] = React.useState<TalkNumbers | null>(null);
   const [problem, setProblem] = React.useState<string | null>(null);
   const [seconds, setSeconds] = React.useState(0);
@@ -94,7 +100,6 @@ export default function Talk() {
         setPending(e.verb ? { verb: e.verb, title: e.title || '', text: e.text || '', id: e.id || '' } : null);
       }
       else if (e.type === 'open') setAppChat(e.chatId);
-      else if (e.type === 'level') setLevel({ mic: e.mic, out: e.out });
       else if (e.type === 'numbers') setNumbers(e.numbers);
       else if (e.type === 'ended') {
         setPhase('ended'); setPending(null); setNumbers(e.numbers); clearInterval(clock);
@@ -158,15 +163,16 @@ export default function Talk() {
   const ended = phase === 'ended';
   /** A problem is one of this screen's own strings, or the computer's words as they came. */
   const say = (k: string) => (/^talk[A-Z]\w+$/.test(k) ? T(k as Key) : k);
-  const big = 96 + 56 * Math.max(level.mic, level.out);
-  const ring = phase === 'speaking' ? t.amber : phase === 'hearing' ? t.run : t.ink3;
-  // What the call is doing, at the size the orb is the subject: hearing you is
-  // `listening`, thinking `solving`, getting the line back `connecting`.
+  const scheme = useScheme();
+  // Below iOS 17 there is no ring: what the call is doing, as the orb that is
+  // the subject. Hearing you is `listening`, thinking `solving`, getting the
+  // line back `connecting`.
   const orb = orbOfTalk(phase);
 
   return (
     <View style={{ flex: 1, backgroundColor: t.bg, paddingTop: insets.top + 18, paddingBottom: insets.bottom + 18,
                    paddingHorizontal: 22 }}>
+      <Backdrop />
       <View style={{ flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between' }}>
         <Text style={{ fontSize: 22, fontWeight: '600', color: t.ink, flexShrink: 1 }} numberOfLines={1}>
           {chatId ? title || T('talkTitleChat') : T('talkTitle')}
@@ -176,11 +182,10 @@ export default function Talk() {
       <Text style={{ fontSize: 14, color: t.ink3, marginTop: 4 }}>{host?.name ?? ''}</Text>
 
       <View style={{ height: 190, alignItems: 'center', justifyContent: 'center' }}>
-        <View style={{ width: big, height: big, borderRadius: big / 2, borderWidth: 2, borderColor: ring,
-                       opacity: ended ? 0.35 : 1, alignItems: 'center', justifyContent: 'center' }}>
-          {orb ? <AgentOrb state={orb} size={64} label={T(PHASE_KEY[phase])} />
-            : <View style={{ width: 64, height: 64, borderRadius: 32, backgroundColor: ended ? t.s2 : ring }} />}
-        </View>
+        {TalkRing ? (
+          <TalkRing phase={phase} dark={scheme === 'dark'} style={{ width: 190, height: 190, opacity: ended ? 0.35 : 1 }} />
+        ) : orb ? <AgentOrb state={orb} size={64} label={T(PHASE_KEY[phase])} />
+          : <View style={{ width: 64, height: 64, borderRadius: 32, backgroundColor: t.s2 }} />}
       </View>
       <Text style={{ fontSize: 15, fontWeight: '500', color: t.ink2, textAlign: 'center' }}>
         {T(PHASE_KEY[phase])}
@@ -236,16 +241,43 @@ export default function Talk() {
           <Button label={T('talkClose')} face="ink" tall onPress={close} style={{ flex: 1 }} />
         </View>
       ) : (
-        <View style={{ gap: 12, marginTop: 14 }}>
-          <View style={{ flexDirection: 'row', gap: 10, justifyContent: 'center' }}>
-            <Pill label={T(muted ? 'talkMuted' : 'talkMute')} face={muted ? 'ink' : 'surface'}
-              onPress={() => { setTalkMuted(!muted); setMuted(!muted); }} />
-            <Pill label={T(speaker ? 'talkSpeaker' : 'talkEarpiece')} face={speaker ? 'ink' : 'surface'}
-              onPress={() => { setTalkSpeaker(!speaker); setSpeaker(!speaker); }} />
-          </View>
-          <Button label={T('talkEnd')} face="ink" tall onPress={() => void stopTalk(lineRef.current)} />
-        </View>
+        TalkControls ? (
+          <TalkControls style={{ height: 104, marginTop: 18, marginBottom: 22, marginHorizontal: 14 }}
+            speakerOn={speaker} muted={muted}
+            labels={{ speaker: T('talkSpeaker'), end: T('talkEnd'), mute: T('talkMute') }}
+            onSpeaker={() => { setTalkSpeaker(!speaker); setSpeaker(!speaker); }}
+            onMute={() => { setTalkMuted(!muted); setMuted(!muted); }}
+            onEnd={() => void stopTalk(lineRef.current)} />
+        ) : (
+          <Button label={T('talkEnd')} face="ink" tall onPress={() => void stopTalk(lineRef.current)} style={{ marginTop: 14 }} />
+        )
       )}
     </View>
+  );
+}
+
+/** The call's ground: deep blue with soft lighter patches toward the
+ *  corners, as a phone's call screen is. Glass over a flat ground shows
+ *  nothing. */
+function Backdrop() {
+  const { width: w, height: h } = useWindowDimensions();
+  return (
+    <Canvas style={StyleSheet.absoluteFill} pointerEvents="none">
+      <Rect x={0} y={0} width={w} height={h}>
+        <LinearGradient start={vec(0, 0)} end={vec(0, h)} colors={['#3e4f6c', '#24345a', '#1a2643']} positions={[0, 0.45, 1]} />
+      </Rect>
+      <Rect x={0} y={0} width={w} height={h}>
+        <RadialGradient c={vec(0, 0)} r={w * 0.9} colors={['rgba(170,182,200,0.38)', 'rgba(170,182,200,0)']} />
+      </Rect>
+      <Rect x={0} y={0} width={w} height={h}>
+        <RadialGradient c={vec(w, h * 0.2)} r={w * 0.8} colors={['rgba(170,182,200,0.28)', 'rgba(170,182,200,0)']} />
+      </Rect>
+      <Rect x={0} y={0} width={w} height={h}>
+        <RadialGradient c={vec(0, h * 0.88)} r={w * 0.75} colors={['rgba(150,166,196,0.26)', 'rgba(150,166,196,0)']} />
+      </Rect>
+      <Rect x={0} y={0} width={w} height={h}>
+        <RadialGradient c={vec(w * 0.95, h * 0.66)} r={w * 0.6} colors={['rgba(150,166,196,0.18)', 'rgba(150,166,196,0)']} />
+      </Rect>
+    </Canvas>
   );
 }

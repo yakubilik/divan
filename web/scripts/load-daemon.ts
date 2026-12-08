@@ -24,6 +24,13 @@ const STUDIO = { host: '127.0.0.1', port: 8765, token: 's'.repeat(32), name: 'st
 const MINI = { host: '127.0.0.1', port: 8766, token: 'm'.repeat(32), name: 'mini' };
 export const STUDIO_KEY = `${STUDIO.host}:${STUDIO.port}`;
 
+/** A third computer, in the studio's directory and reached through it, when a
+ *  check asks for one by setting `load.far` (`test-load-remembered-ui.mjs`):
+ *  the steady load keeps its two. It answers with chats and an agent of its
+ *  own, so a list drawn from the studio's is told apart from its own. */
+const FAR = localStorage.getItem('load.far') === '1';
+const FAR_PEER = { id: 'far', name: 'far.local', host: '10.0.0.9', port: 8765, addr: '10.0.0.9:8765' };
+
 /** What a person who has used the panel has kept in this browser: the two
  *  pairings, and the panes they left open. Nothing the computers say is kept,
  *  so everything else arrives over the socket. */
@@ -70,6 +77,11 @@ const residents = [
       home_chat_id: 'h2', detail: '' } },
 ];
 
+const farInfo = { ...base.info, name: 'far', owner_name: 'Ada' };
+const farChats = Array.from({ length: 4 }, (_, i) => chat({ id: `f${i + 1}`, title: `Far thread ${i + 1}`,
+  updated_at: at - 600 * (i + 1), last_preview: 'Done.' }));
+const farResidents = [{ ...residents[0], home_chat_id: 'fh1', label: 'Hermes on far' }];
+
 /** A conversation long enough to scroll: what a chat that has been used for a
  *  while reads back as, oldest first. */
 function history(id: string) {
@@ -89,12 +101,21 @@ function history(id: string) {
   return events;
 }
 
-function answer(type: string, data: any): any {
+function answer(type: string, data: any, far = false): any {
+  if (far) {
+    switch (type) {
+      case 'hello': return { host: farInfo, catalog: base.catalog, device: { id: 'd2', name: 'panel' } };
+      case 'host.info': return farInfo;
+      case 'chat.list': return { chats: farChats, groups: [], agent_marks: {}, project_marks: {}, people: { names: [], me: null } };
+      case 'resident.list': return { residents: farResidents };
+      case 'fleet.list': return { peers: [] };
+    }
+  }
   switch (type) {
     case 'hello': return { host: info, catalog: base.catalog, device: { id: 'd1', name: 'panel' } };
     case 'lang.get': return { packs: {} };
     case 'brand.get': return { version: '', brand: {}, assets: {} };
-    case 'fleet.list': return { peers: [] };
+    case 'fleet.list': return { peers: FAR ? [FAR_PEER] : [] };
     case 'chat.list': return { chats, groups: base.groups, agent_marks: {}, project_marks: {}, people: { names: [], me: null } };
     case 'host.projects': return { projects: base.projects };
     case 'host.info': return info;
@@ -130,8 +151,10 @@ class FakeSocket {
   onclose: ((e: { code: number; reason: string }) => void) | null = null;
   onerror: (() => void) | null = null;
   private off: boolean;
+  private far: boolean;
   constructor(public url: string) {
     this.off = url.includes(`:${MINI.port}/`);
+    this.far = url.includes(`/peer/${FAR_PEER.id}/`);
     if (this.off) {
       setTimeout(() => { this.readyState = 3; this.onclose?.({ code: 1006, reason: '' }); }, 60);
       return;
@@ -143,7 +166,7 @@ class FakeSocket {
     asked.push(type);
     setTimeout(() => {
       if (this.readyState !== 1) return;
-      this.onmessage?.({ data: JSON.stringify({ type: 'ok', id, data: answer(type, data ?? {}) }) });
+      this.onmessage?.({ data: JSON.stringify({ type: 'ok', id, data: answer(type, data ?? {}, this.far) }) });
     }, LATE[type] ?? 100);
   }
   close() { this.readyState = 3; }

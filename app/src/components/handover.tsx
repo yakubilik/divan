@@ -1,11 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Image, Pressable, View, type LayoutChangeEvent } from 'react-native';
+import { Image, Pressable, TextInput, View, type LayoutChangeEvent } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import { useStore, useT } from '../store';
 import { errText, type Key } from '../i18n';
 import { em, useColors } from '../theme';
 import { useHandover } from '../use-handover';
-import { Icon, Spinner, Text, TextInput } from './ui';
+import { Icon, Spinner, Text } from './ui';
 
 /** A handover in the chat: an agent's browser stopped at a captcha, a site's
  *  sign-in page or a page asking for a code, and the person does that part by
@@ -14,8 +14,10 @@ import { Icon, Spinner, Text, TextInput } from './ui';
  *  Drawn from the chat's `handover.open` / `handover.closed` events
  *  (store.ts `buildTimeline`), so it sits in the thread and comes back after a
  *  reconnect. While open it is the page, live: a tap or a drag on the picture
- *  goes to the page, the field under it types into the page. Once over it is
- *  one line saying how it ended.
+ *  goes to the page, and a tap on a field opens the keyboard, whose keys go
+ *  to that field as they are pressed (use-handover.ts `keys`), as on a page
+ *  of one's own: the next field is a tap on it. Once over it is one line
+ *  saying how it ended.
  *
  *  While a finger is on the picture the chat must not scroll, or a slider
  *  dragged sideways turns into a scroll: `onHold` tells the list. A card that
@@ -26,7 +28,9 @@ export type HandoverReason = 'captcha' | 'login' | 'code';
 
 const TITLE: Record<HandoverReason, Key> = { captcha: 'hoCaptcha', login: 'hoLogin', code: 'hoCode' };
 const ICON: Record<HandoverReason, string> = { captcha: 'shield', login: 'key', code: 'lock' };
-const HINT: Record<HandoverReason, Key> = { captcha: 'capHint', login: 'hoLoginHint', code: 'hoCodeHint' };
+
+/** The field the keyboard types into: there, focusable, never seen. */
+export const HIDDEN = { position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0 } as const;
 
 /** The one line a closed handover collapses to. */
 export function closedLine(reason: string | undefined, state: string): { key: Key; ok: boolean } {
@@ -60,7 +64,6 @@ export function HandoverCard({ id, reason: raw, url, title, closed, onHold, onEx
   // Not while the chat is under the full screen: that one is asking for frames.
   const focused = useIsFocused();
   const [width, setWidth] = useState(0);
-  const [text, setText] = useState('');
   const [over, setOver] = useState<string | null>(null);
   const done = closed ?? over;
   const holding = useRef(false);
@@ -95,22 +98,16 @@ export function HandoverCard({ id, reason: raw, url, title, closed, onHold, onEx
   }
 
   const f = v.frame;
-  const shownW = width;
-  const shownH = f ? Math.min(460, (shownW * f.h) / Math.max(1, f.w)) : 160;
+  // The page at its own shape, short enough to leave the buttons on screen.
+  let shownW = width;
+  let shownH = f ? (width * f.h) / Math.max(1, f.w) : 160;
+  if (f && shownH > 460) { shownH = 460; shownW = (460 * f.w) / f.h; }
   const secret = reason === 'login' && !!f?.focus?.secret;
-  const typeKey: Key = reason === 'code' ? 'hoCodeField' : secret ? 'hoPassword' : 'capType';
-  const key = (k: 'Tab' | 'Enter' | 'Backspace') => v.send([{ type: 'key', key: k }]);
-  const sendText = () => {
-    if (!text) return;
-    v.send([{ type: 'text', text }]);
-    setText('');
-  };
-  const chip = (label: string, onPress: () => void, strong = false) => (
+  const chip = (label: string, onPress: () => void) => (
     <Pressable key={label} onPress={onPress} accessibilityLabel={label}
       style={({ pressed }) => [{ paddingHorizontal: 12, height: 32, borderRadius: 16, justifyContent: 'center',
-                                 borderWidth: strong ? 0 : 1, borderColor: c.lineStrong,
-                                 backgroundColor: strong ? c.accent : 'transparent' }, pressed && { opacity: 0.6 }]}>
-      <Text style={{ fontSize: 13, fontWeight: '600', color: strong ? '#FFFFFF' : c.ink }}>{label}</Text>
+                                 borderWidth: 1, borderColor: c.lineStrong }, pressed && { opacity: 0.6 }]}>
+      <Text style={{ fontSize: 13, fontWeight: '600', color: c.ink }}>{label}</Text>
     </Pressable>
   );
 
@@ -127,7 +124,7 @@ export function HandoverCard({ id, reason: raw, url, title, closed, onHold, onEx
       </View>
 
       <View onLayout={(e: LayoutChangeEvent) => setWidth(Math.round(e.nativeEvent.layout.width))}
-        style={{ borderRadius: 8, overflow: 'hidden', backgroundColor: '#000', minHeight: 120 }}>
+        style={{ borderRadius: 8, overflow: 'hidden', backgroundColor: '#000', minHeight: 120, alignItems: 'center' }}>
         {f ? (
           <View {...v.panHandlers} onLayout={v.onLayout}
             onTouchStart={() => hold(true)} onTouchEnd={() => hold(false)} onTouchCancel={() => hold(false)}
@@ -138,6 +135,10 @@ export function HandoverCard({ id, reason: raw, url, title, closed, onHold, onEx
               <View pointerEvents="none" style={{ position: 'absolute', left: f.focus.x * shownW - 3, top: f.focus.y * shownH - 3,
                 width: f.focus.w * shownW + 6, height: f.focus.h * shownH + 6, borderRadius: 6, borderWidth: 2, borderColor: c.accent }} />
             )}
+            <TextInput key={v.field} {...v.keys} secureTextEntry={secret} accessibilityLabel={T('hoKeyboard')}
+              textContentType={reason === 'code' ? 'oneTimeCode' : secret ? 'password' : reason === 'login' ? 'username' : 'none'}
+              autoComplete={reason === 'code' ? 'one-time-code' : secret ? 'current-password' : 'off'}
+              pointerEvents="none" style={HIDDEN} />
           </View>
         ) : (
           <View style={{ height: 160, alignItems: 'center', justifyContent: 'center', gap: 8 }}>
@@ -148,23 +149,14 @@ export function HandoverCard({ id, reason: raw, url, title, closed, onHold, onEx
       </View>
 
       {!!v.error && <Text style={{ fontSize: 12, color: c.danger }}>{v.error}</Text>}
-      <Text style={{ fontSize: 12, color: c.muted }}>{T(HINT[reason])}</Text>
 
-      <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
-        <TextInput value={text} onChangeText={setText} placeholder={T(typeKey)} accessibilityLabel={T(typeKey)}
-          autoCapitalize="none" autoCorrect={false} spellCheck={false} maxLength={1024}
-          secureTextEntry={secret}
-          textContentType={reason === 'code' ? 'oneTimeCode' : secret ? 'password' : reason === 'login' ? 'username' : 'none'}
-          autoComplete={reason === 'code' ? 'one-time-code' : secret ? 'current-password' : 'off'}
-          onSubmitEditing={sendText} returnKeyType="send"
-          style={{ flex: 1, height: 40, borderRadius: 10, paddingHorizontal: 12, backgroundColor: c.fill, color: c.ink }} />
-        {chip(T('capSend'), sendText, true)}
-      </View>
-
+      {/* No box to type in: the keyboard's own keys go to the page, and it
+          comes up for a tap on a page's field by itself. A captcha's taps
+          are on pictures, so Keyboard brings it there; a hidden field has no
+          menu to paste from. */}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-        {reason !== 'captcha' && chip(T('hoTab'), () => key('Tab'))}
-        {chip(T('hoEnter'), () => key('Enter'))}
-        {chip(T('hoErase'), () => key('Backspace'))}
+        {reason === 'captcha' && chip(T('hoKeyboard'), v.type)}
+        {chip(T('hoPaste'), v.paste)}
         {!!onExpand && chip(T('hoExpand'), onExpand)}
       </View>
 

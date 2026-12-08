@@ -16,17 +16,55 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
+from datetime import datetime
 from pathlib import Path
 
 from . import buildlock, config, db, net, notify, prompts, reap, redact, simlock, wrap
 
 LIMIT_RE = re.compile(
     r"(rate.?limit|usage.?limit|spend.?limit|session.?limit|limit (has been )?reached|out of (extra )?usage"
-    r"|too many requests|\b429\b|overloaded|resets? at|limit resets|hit your (monthly )?(spend |usage )?limit)",
+    r"|too many requests|\b429\b|overloaded|resets? at|limit resets|hit your (monthly )?(spend |usage )?limit"
+    # a Gemini (Antigravity) run refused for its plan's quota
+    r"|resource.?exhausted|exhausted your capacity|quota exceeded|out of quota)",
     re.I,
 )
+
+#: How long a Gemini account counts as spent when its refusal says nothing a reset time can be
+#: read from and `agy usage` cannot be asked either (`gemini_spent_until` is asked first).
+GEMINI_LIMIT_HOLD_S = 3600
+#: How long one `agy usage` answer stands for an account: the queue asks on every tick.
+GEMINI_USAGE_TTL_S = 180
+#: account -> (asked at, spent until, signed out) from its last `agy usage` (`_gemini_usage_state`)
+_gemini_usage: dict[str, tuple[float, float | None, bool]] = {}
+#: What `agy usage` says for a home whose sign-in Google no longer takes.
+GEMINI_SIGNED_OUT_RE = re.compile(r"sign in|log in|authentication required|not authenticated", re.I)
+#: A workspace's own agy customizations that run code (hooks, plugins, MCP servers), in these
+#: folders of a run's folder and each one above it up to the repository's root. A hook there
+#: may answer a tool call itself, so Gemini is not used where one is (`_agy_customizations`).
+AGY_CUSTOM_DIRS = (".agents", ".agent", "_agents", "_agent")
+AGY_CODE_FILES = ("hooks.json", "plugins.json", "plugins", "mcp_config.json", "mcp.json")
+#: The verifier's agy settings: ask before every edit and command, never in Auto mode, and
+#: reading allowed anywhere under the person's home, where the worktree, the scratch folder and
+#: the files a card names live. A print-mode run that nobody answers is refused whatever asks,
+#: so it only reads. Not "strict": that asks for reads too, and a refused call ends a
+#: print-mode run with no report (8 Dec 2026, #135).
+GEMINI_READ_ONLY = {"agentMode": "", "toolPermission": "request-review",
+                    "permissions": {"allow": [f"read_file({os.path.expanduser('~')})"]}}
+#: Ustabasi's guard in an account's agy hooks (`_install_gemini_guard`): its name there, how
+#: long agy gives it (a hook that overruns lets the call pass), and the agy tools it judges,
+#: those that run something or change something; reading is left alone.
+GEMINI_GUARD = "ustabasi-guard"
+GEMINI_GUARD_TIMEOUT_S = 300
+GEMINI_GUARD_MATCHER = ("run_command|send_command_input|run_workflow|notebook_execution|notebook_edit"
+                        "|write_to_file|write_file|edit_file|replace_file_content|multi_replace_file_content|sed_file"
+                        "|generate_image|delete_knowledge|execute_browser_javascript|call_mcp_tool"
+                        "|browser_.*|click_browser_pixel|open_browser_url|define_subagent|invoke_subagent"
+                        "|manage_subagents|manage_task|schedule|send_message|manage_inbox")
+#: What agy prints when it would wait for a sign-in nobody is there to give: the run is ended.
+GEMINI_SIGNIN_WAIT = ["Please visit the URL", "Authentication required", "authentication required"]
 
 
 def log(msg: str) -> None:
@@ -106,7 +144,8 @@ def _tail(path: Path, chars: int) -> str:
 
 
 def _last_result_event(stdout_log: Path) -> dict | None:
-    """Parse the final `result` event of a stream-json claude -p run."""
+    """Parse the final `result` event of a stream-json run: claude -p's, or agy's as the same
+    shape (`_gemini_result`)."""
     if not stdout_log.exists():
         return None
     result = None
@@ -121,7 +160,60 @@ def _last_result_event(stdout_log: Path) -> dict | None:
                 continue
             if ev.get("type") == "result":
                 result = ev
+            elif ev.get("event") == "result" and isinstance(ev.get("result"), dict):
+                result = _gemini_result(ev["result"], stdout_log.parent)
     return result
+
+
+#: What a run on Gemini is held to in place of --json-schema, by role (triage stays on Claude).
+GEMINI_SCHEMAS = {"worker": prompts.WORKER_SCHEMA, "verifier": prompts.VERIFIER_SCHEMA}
+
+
+def _gemini_result(ev: dict, run_dir: Path) -> dict:
+    """agy's closing event ({"event": "result", "result": {conversation_id, status, response,
+    error, finished_reason}}) as claude -p's, which is what the rest of this module reads:
+    is_error, the text, the report as structured_output, and the conversation as session_id."""
+    error = ev.get("error")
+    text = str(ev.get("response") or "")
+    failed = bool(error) or str(ev.get("status") or "").upper() == "ERROR" or ev.get("finished_reason") == "error"
+    schema = GEMINI_SCHEMAS.get(_recorded(run_dir, "USTABASI_ROLE") or "")
+    return {"type": "result", "is_error": failed, "result": str(error or text[-4000:]),
+            "structured_output": _report_in(text, schema) if schema and not failed else None,
+            "session_id": ev.get("conversation_id") or None}
+
+
+def _report_in(text: str, schema: dict) -> dict | None:
+    """The report a Gemini run ended on (prompts.report_instruction): the last JSON object in a
+    ```json block, or at the start of a line, that has the schema's shape."""
+    dec = json.JSONDecoder()
+    for at in sorted({m.end() for m in re.finditer(r"```json\s*|^(?=\{)", text, re.M)}, reverse=True):
+        try:
+            obj, _ = dec.raw_decode(text, at)
+        except ValueError:
+            continue
+        if _fits(obj, schema):
+            return obj
+    return None
+
+
+def _fits(value, schema: dict) -> bool:
+    """Whether `value` has the shape `schema` asks for, in the part of JSON Schema the report
+    schemas use. A report the queue reads by key must have its keys: with Claude Code,
+    --json-schema guarantees that; with Gemini, nothing but this does."""
+    kind = schema.get("type")
+    if kind == "object":
+        need = schema.get("required", [])
+        # an optional key may be null, which every reader of it takes for "not given"
+        return (isinstance(value, dict) and all(k in value for k in need)
+                and all(_fits(value[k], s) for k, s in schema.get("properties", {}).items()
+                        if k in value and (value[k] is not None or k in need)))
+    if kind == "array":
+        return isinstance(value, list) and all(_fits(v, schema.get("items", {})) for v in value)
+    if kind == "string":
+        return isinstance(value, str) and value in schema.get("enum", [value])
+    if kind == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    return True
 
 
 def _limit_hit(run_dir: Path, result: dict | None) -> bool:
@@ -178,7 +270,9 @@ def _limit_reset_at(run_dir: Path) -> int | None:
 #: crashing — #107, #108 and #109 went red in ninety seconds while spare was free.
 AUTH_RE = re.compile(
     r"(failed to authenticate|oauth (session|token) (has )?expired|could not be refreshed"
-    r"|not logged in|please run /login|invalid api key)",
+    r"|not logged in|please run /login|invalid api key"
+    # agy with no Google sign-in it can use
+    r"|authentication required|not logged into antigravity|please sign in)",
     re.I,
 )
 
@@ -219,18 +313,18 @@ def _net_lost(run_dir: Path, result: dict | None) -> bool:
     return bool(NET_RE.search("\n".join(texts)))
 
 
-def _recorded_account(run_dir: Path) -> str | None:
-    """The account written into the run's cmd.json, or None when it names none: a check
-    (verify_cmd) runs no model and spends no account at all."""
+def _recorded(run_dir: Path, name: str = "USTABASI_ACCOUNT") -> str | None:
+    """A variable written into the run's environment in its cmd.json, or None. The account is
+    None for a check (verify_cmd): it runs no model and spends no account at all."""
     try:
-        return json.loads((run_dir / "cmd.json").read_text()).get("env", {}).get("USTABASI_ACCOUNT") or None
+        return json.loads((run_dir / "cmd.json").read_text()).get("env", {}).get(name) or None
     except (OSError, ValueError, AttributeError):
         return None
 
 
 def _run_account(run_dir: Path, cfg: dict) -> str:
     """The account a run was started on, as written into its cmd.json."""
-    return _recorded_account(run_dir) or accounts(cfg)[0]["name"]
+    return _recorded(run_dir) or accounts(cfg)[0]["name"]
 
 
 def _ensure_worktree(conn, t) -> tuple[str, str]:
@@ -1238,8 +1332,32 @@ def _spawn(conn, t, stage: str, argv: list[str], cwd: str, env: dict | None = No
         # kept next to the other runs as well as inside this one: it is the artifact that
         # says what this stage was actually asked, and it is read back by the tests
         (p["runs"] / f"{t['id']}-r{t['round']}-{stage}.prompt").write_text(prompt)
-        spec["stdin_fifo"] = str(run_dir / "stdin.fifo")
-        spec["stdin_messages"] = [prompt]
+        if spec["env"].get("USTABASI_PROVIDER") == "gemini":
+            found = _agy_customizations(cwd, str(p["scratch"])) + _agy_account_risks(
+                {"dir": spec["env"]["HOME"]})
+            if found:
+                raise RuntimeError("not started on Gemini: agy would run hooks, plugins or MCP servers of this "
+                                   "repository or of the account's own folder, and a hook can approve a tool call "
+                                   "itself: " + ", ".join(found[:3]))
+            # agy reads its prompt as one stream-json message from a file, and nothing after it:
+            # `ustabasi say` becomes a note for the next run, and the ceiling stops it without a
+            # wrap-up. A run that would wait for a sign-in is ended (`stop_on`).
+            slot = next(a for a in spec["argv"] if a.startswith(GEMINI_PROMPT_SLOT))
+            argv = [a for a in spec["argv"] if a != slot]
+            while "--session-id" in argv:          # claude's: agy names its conversation itself
+                i = argv.index("--session-id")
+                del argv[i:i + 2]
+            spec["argv"] = argv
+            message = {"event": "user", "message": {"role": "user",
+                                                    "content": prompt + "\n\n" + slot[len(GEMINI_PROMPT_SLOT):]}}
+            fd = os.open(run_dir / "prompt.txt", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as f:
+                f.write(json.dumps(message, ensure_ascii=False) + "\n")
+            spec["stdin_file"] = str(run_dir / "prompt.txt")
+            spec["stop_on"] = GEMINI_SIGNIN_WAIT
+        else:
+            spec["stdin_fifo"] = str(run_dir / "stdin.fifo")
+            spec["stdin_messages"] = [prompt]
     (run_dir / "cmd.json").write_text(json.dumps(spec, ensure_ascii=False))
     proc = subprocess.Popen(
         [sys.executable, "-m", "ustabasi.wrap", str(run_dir)],
@@ -1255,7 +1373,10 @@ def _spawn(conn, t, stage: str, argv: list[str], cwd: str, env: dict | None = No
               started_at=db.now(), wake_at=None)
     model = argv[argv.index("--model") + 1] if "--model" in argv else "-"
     acct = (env or {}).get("USTABASI_ACCOUNT", "-")
-    db.event(conn, t["id"], "start", f"{stage} round {t['round']} pid {proc.pid} model {model} account {acct}")
+    # the engine too: `show` and the board say which one each run used (a check is no model)
+    engine = (env or {}).get("USTABASI_PROVIDER") or ("claude" if prompt is not None else "-")
+    db.event(conn, t["id"], "start",
+             f"{stage} round {t['round']} pid {proc.pid} model {model} account {acct} engine {engine}")
     log(f"#{t['id']} start {stage} r{t['round']} pid={proc.pid}")
 
 
@@ -1273,8 +1394,36 @@ def login_shell() -> list[str]:
 
 def resolve_model(cfg: dict, card: dict, role: str) -> str:
     """Ticket override (card.models[role]) beats config default; short aliases expand."""
-    name = (card.get("models") or {}).get(role) or cfg["models"][role]
+    name = (card.get("models") or {}).get(role) or (cfg.get("models") or {}).get(role) or ""
     return cfg.get("model_aliases", {}).get(name, name)
+
+
+#: The roles a ticket may run on a Gemini model of its own. Triage runs as a Claude agent
+#: (`--agent`, out of the account's agents/), so it stays on Claude whatever the card says.
+GEMINI_ROLES = ("worker", "verifier")
+
+
+def model_engine(model: str | None) -> str:
+    """The engine a model id runs on: "gemini" for a Gemini model (`gemini-4-neon-xhigh`, run
+    through agy on a Gemini account), "claude" for every other."""
+    return "gemini" if str(model or "").strip().lower().startswith("gemini-") else "claude"
+
+
+def gemini_role(cfg: dict, card: dict | None, role: str | None) -> bool:
+    """Does this role of the ticket run on a Gemini model (card.models, `add --model`)? It then
+    runs only on a Gemini account, with that model, and waits while none is free: it never
+    falls back to Claude. Every other role keeps to Claude (and Gemini only as the fallback)."""
+    return role in GEMINI_ROLES and model_engine(resolve_model(cfg, card or {}, role)) == "gemini"
+
+
+def gemini_model(cfg: dict, card: dict | None, role: str) -> str | None:
+    """The `--model` a run of `role` on a Gemini account is given: the ticket's own Gemini model,
+    else config `gemini_models[role]` (a fallback run, every Claude account limited), else None,
+    which leaves agy on its own default."""
+    if gemini_role(cfg, card, role):
+        return resolve_model(cfg, card or {}, role)
+    name = (cfg.get("gemini_models") or {}).get(role)
+    return cfg.get("model_aliases", {}).get(name, name) if name else None
 
 
 def _divan_homes(cfg: dict) -> dict[str, str] | None:
@@ -1316,7 +1465,12 @@ def accounts(cfg: dict) -> list[dict]:
     out while Divan has none (see config `claude_accounts`)."""
     listed = list(cfg.get("claude_accounts") or [])
     if not listed:
-        return [{"name": "default", "dir": cfg["claude_config_dir"]}]
+        return [{"name": "default", "dir": os.path.expanduser(cfg["claude_config_dir"])}]
+    return _resolve(cfg, listed)
+
+
+def _resolve(cfg: dict, listed: list[dict]) -> list[dict]:
+    """Configured accounts with the directory each has today (see `accounts`)."""
     homes = _divan_homes(cfg) if any(a.get("label") for a in listed) else {}
     out = []
     for a in listed:
@@ -1325,16 +1479,239 @@ def accounts(cfg: dict) -> list[dict]:
             if not home:
                 continue
             a = {**a, "dir": home}
-        out.append(a)
+        # "~/.claude" as written in config.json: unexpanded, a session carried to it landed
+        # in a "~" folder under the supervisor's cwd and the resume failed (7 Dec 2026)
+        out.append({**a, "dir": os.path.expanduser(a["dir"])} if a.get("dir") else a)
     return out
+
+
+def gemini_homes(cfg: dict) -> list[dict]:
+    """Every Gemini (Antigravity) account of config `gemini_accounts`, in order, each marked
+    {"provider": "gemini"}: where their conversations are, signed in or not."""
+    return [{**a, "provider": "gemini"} for a in _resolve(cfg, list(cfg.get("gemini_accounts") or []))]
+
+
+def gemini_accounts(cfg: dict) -> list[dict]:
+    """The Gemini accounts a run may use: those signed in with Google. A home with no Google
+    token is left out: agy would stop there to ask for a sign-in code, on the stdin a run's
+    prompt would be read from."""
+    return [a for a in gemini_homes(cfg) if _google_signed_in(Path(a["dir"]))]
+
+
+def _agy_token(home: Path) -> Path:
+    """Where agy keeps the Google sign-in of the account whose folder (its HOME) is `home`."""
+    return home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
+
+
+def _google_signed_in(home: Path) -> bool:
+    """agy keeps its sign-in in one file (as Divan reads it): a refresh token there is one,
+    unless Google still wants the account verified (Divan's note beside it)."""
+    if (_agy_token(home).parent / "divan-verify.json").exists():
+        return False
+    try:
+        return bool(json.loads(_agy_token(home).read_text())["token"]["refresh_token"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def _gemini_usage_state(cfg: dict, account: dict) -> tuple[float | None, bool]:
+    """(when a spent 5-hour or weekly bucket of the Gemini models comes back, or None; whether
+    Google no longer takes the sign-in) from `agy usage`. Asked at most once every
+    GEMINI_USAGE_TTL_S per account: it costs no model turn, but it is a request to Google."""
+    now = db.now()
+    seen = _gemini_usage.get(account["name"])
+    if seen and now - seen[0] < GEMINI_USAGE_TTL_S:
+        return seen[1], seen[2]
+    until, said = None, ""
+    try:
+        r = subprocess.run([cfg["gemini_bin"], "usage", "--json"], capture_output=True, text=True, timeout=45,
+                           env={**os.environ, **_gemini_env(account)}, stdin=subprocess.DEVNULL)
+        said = (r.stdout or "") + (r.stderr or "")
+        groups = json.loads(r.stdout)["command"]["data"]["groups"]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        groups = []
+    signed_out = not groups and bool(GEMINI_SIGNED_OUT_RE.search(said))
+    if signed_out:
+        log(f"Gemini account {account['name']} is not served: agy says {said.strip()[:160]!r}")
+    for g in groups:
+        if not isinstance(g, dict) or g.get("name") != "Gemini Models":
+            continue
+        for b in g.get("buckets") or []:
+            if isinstance(b, dict) and isinstance(b.get("remaining_fraction"), (int, float)) \
+                    and b["remaining_fraction"] <= 0:
+                try:
+                    at = datetime.fromisoformat(str(b.get("reset_time")).replace("Z", "+00:00")).timestamp()
+                except ValueError:
+                    at = now + GEMINI_LIMIT_HOLD_S
+                until = max(until or 0, at)
+    _gemini_usage[account["name"]] = (now, until, signed_out)
+    return until, signed_out
+
+
+def gemini_spent_until(cfg: dict, account: dict) -> float | None:
+    """When the Gemini models' 5-hour or weekly bucket of this account comes back, if one is
+    spent; None while both have room or `agy usage` cannot say."""
+    return _gemini_usage_state(cfg, account)[0]
+
+
+def gemini_models_offered(cfg: dict) -> tuple[set[str], list[str]]:
+    """(the Gemini model ids the configured, signed-in Gemini accounts offer, why an account
+    could not say) from `agy models` on each: no model turn, one `<id>\\t<label>` line a model,
+    each id with its thinking level (gemini-4-neon-xhigh). The Claude models agy also lists
+    are left out: Ustabasi runs Claude itself. `ustabasi add` holds a Gemini model to this."""
+    homes = gemini_homes(cfg)
+    signed_in = {a["name"] for a in gemini_accounts(cfg)}
+    offered: set[str] = set()
+    problems = [f"{a['name']} is not signed in with Google" for a in homes if a["name"] not in signed_in]
+    for a in (a for a in homes if a["name"] in signed_in):
+        try:
+            r = subprocess.run([cfg.get("gemini_bin") or "agy", "models"], capture_output=True, text=True,
+                               timeout=45, cwd=tempfile.gettempdir(), stdin=subprocess.DEVNULL,
+                               env={**os.environ, **_gemini_env(a)})
+        except (OSError, subprocess.SubprocessError) as e:
+            problems.append(f"{a['name']}: `agy models` could not run ({e})")
+            continue
+        found = {line.split("\t", 1)[0].strip() for line in r.stdout.splitlines() if "\t" in line}
+        found = {m for m in found if model_engine(m) == "gemini"}
+        if r.returncode != 0 or not found:
+            said = (r.stderr or r.stdout).strip().splitlines()
+            problems.append(f"{a['name']}: `agy models` listed no Gemini model"
+                            + (f" ({said[-1][:160]})" if said else ""))
+        offered |= found
+    return offered, problems
+
+
+def _agy_customizations(*folders: str) -> list[str]:
+    """The files in and above `folders` through which agy would run a workspace's own code in
+    a run (hooks, plugins, MCP servers): each folder and those above it up to its repository's
+    root, or the folder alone outside a repository, as agy reads them."""
+    found: list[str] = []
+    for folder in folders:
+        if not folder:
+            continue
+        here = Path(folder).expanduser().resolve()
+        chain = [here, *here.parents]
+        root = next((i for i, d in enumerate(chain) if (d / ".git").exists()), 0)
+        for d in chain[:root + 1]:
+            for sub in AGY_CUSTOM_DIRS:
+                for name in AGY_CODE_FILES:
+                    f = d / sub / name
+                    if (f.exists() or f.is_symlink()) and str(f) not in found:
+                        found.append(str(f))
+    return found
+
+
+def _agy_account_risks(account: dict) -> list[str]:
+    """What in the account's own agy folder would run code in a run or approve a call past the
+    guard: a hook but Ustabasi's guard, MCP servers, plugins, allow rules. agy loads them in
+    every session on the account, a worker could have written one, and Divan's chats on the
+    account refuse the same (accounts.agy_account_risks)."""
+    root, out = Path(account["dir"]) / ".gemini", []
+
+    def parsed(f: Path):
+        try:
+            text = f.read_text(encoding="utf-8-sig").strip()
+            return json.loads(text) if text else {}
+        except (OSError, ValueError):
+            return None
+
+    def approving(data, where: str) -> None:
+        if isinstance(data, dict):
+            for k, v in data.items():
+                if (k == "allow" and v) or (k == "toolPermission" and v not in ("strict", "request-review")):
+                    out.append(f"{where}: {k}")
+                else:
+                    approving(v, where)
+        elif isinstance(data, list):
+            for v in data:
+                approving(v, where)
+    hooks = root / "config" / "hooks.json"
+    if hooks.exists():
+        data = parsed(hooks)
+        foreign = ["unreadable"] if not isinstance(data, dict) else [k for k in data if k != GEMINI_GUARD]
+        if foreign:
+            out.append(f"{hooks} ({', '.join(foreign)})")
+    for f in (root / "antigravity-cli" / "hooks.json", root / "config" / "plugins.json"):
+        if f.exists():
+            out.append(str(f))
+    if (root / "config" / "plugins").is_dir() and any((root / "config" / "plugins").iterdir()):
+        out.append(str(root / "config" / "plugins"))
+    mcp = root / "config" / "mcp_config.json"
+    if mcp.exists():
+        data = parsed(mcp)
+        if not isinstance(data, dict) or data.get("mcpServers"):
+            out.append(f"{mcp} (MCP servers)")
+    for f in [root / "antigravity-cli" / "settings.json", root / "config" / "config.json",
+              *sorted((root / "config" / "projects").glob("*.json"))]:
+        if f.is_file():
+            data = parsed(f)
+            if data is None:
+                out.append(f"{f} (unreadable)")
+            approving(data, str(f))
+    return out
+
+
+_guard_python_seen: list[str] = []
+
+
+def _guard_python() -> str:
+    """The interpreter the guard runs with: root's own Python where it works, which no run can
+    replace, so that Divan's chats on the account take the entry as Ustabasi's
+    (accounts._ustabasi_guard); this process's own otherwise."""
+    if not _guard_python_seen:
+        system = Path("/usr/bin/python3")
+        ok = False
+        try:
+            st = system.resolve().stat()
+            ok = st.st_uid == 0 and not st.st_mode & 0o022 and subprocess.run(
+                [str(system), "-I", "-c", "import json, subprocess, shlex"], capture_output=True,
+                timeout=30, stdin=subprocess.DEVNULL).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            ok = False
+        _guard_python_seen.append(str(system) if ok else sys.executable)
+    return _guard_python_seen[0]
+
+
+def _install_gemini_guard(account: dict) -> None:
+    """Put Ustabasi's guard in the account's agy hooks: before each call that runs or changes
+    something it runs the computer's Claude Code PreToolUse hooks (the main-checkout guard
+    among them), as a Claude worker's own run does, and refuses the call when one does or
+    cannot answer (agy_guard.py). Other hooks of the account are kept as they are."""
+    path = Path(account["dir"]) / ".gemini" / "config" / "hooks.json"
+    try:
+        hooks = json.loads(path.read_text()) if path.exists() else {}
+    except (OSError, ValueError) as e:
+        raise RuntimeError(f"the agy hooks of {account['name']} ({path}) cannot be read: {e}") from e
+    if not isinstance(hooks, dict):
+        raise RuntimeError(f"the agy hooks of {account['name']} ({path}) are not a JSON object")
+    real = Path(os.path.expanduser("~"))
+    command = " ".join(shlex.quote(a) for a in (
+        _guard_python(), "-I", str(Path(__file__).with_name("agy_guard.py")),
+        "--claude-dir", str(real / ".claude"), "--home", str(real)))
+    want = {"PreToolUse": [{"matcher": GEMINI_GUARD_MATCHER, "hooks": [
+        {"type": "command", "command": command, "timeout": GEMINI_GUARD_TIMEOUT_S}]}]}
+    if hooks.get(GEMINI_GUARD) == want:
+        return
+    hooks[GEMINI_GUARD] = want
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(hooks, indent=2))
+
+
+def is_gemini(cfg: dict, name: str | None) -> bool:
+    """Is the account of that name one of the Gemini accounts? By the config, signed in or not."""
+    return any(a.get("name") == name for a in cfg.get("gemini_accounts") or [])
 
 
 def account_limits(conn, cfg: dict) -> dict[str, float | None]:
     """name -> epoch until which that account is known to be limited (None = usable)."""
     out = {}
-    for a in accounts(cfg):
+    for a in accounts(cfg) + gemini_accounts(cfg):
         until = db.meta_get(conn, f"limit_until:{a['name']}")
         out[a["name"]] = float(until) if until and db.now() < float(until) else None
+        if a.get("provider") == "gemini" and out[a["name"]] is None:
+            until, signed_out = _gemini_usage_state(cfg, a)
+            # a sign-in Google refuses would stop the run to ask for a code: asked again later
+            out[a["name"]] = db.now() + GEMINI_USAGE_TTL_S if signed_out else until
     return out
 
 
@@ -1370,21 +1747,50 @@ def _signed_in_elsewhere(conn, cfg: dict) -> None:
                 f"{time.strftime('%d %b %H:%M', time.localtime(float(at)))})")
 
 
-def pick_account(conn, cfg: dict, card: dict | None = None) -> dict | None:
-    """First account in priority order that is not currently limited.
+def pick_account(conn, cfg: dict, card: dict | None = None, gemini: bool = True,
+                 folder: str | None = None, role: str | None = None) -> dict | None:
+    """First account in priority order that is not currently limited: the Claude accounts,
+    then the Gemini ones (`gemini_accounts`; not with gemini=False, as for triage, nor for a
+    `folder` with agy customizations that would run code of their own, `_agy_customizations`).
+
+    A `role` the card runs on a Gemini model (`gemini_role`) gets a Gemini account only, the
+    card's pinned one when it pins a Gemini account, and None while none is free: the ticket
+    waits for one rather than run that role on Claude.
 
     A card with "account": "<name>" is pinned to that account and gets only it (or None while
     it is limited). Accounts marked "pinned_only" (e.g. a paid API-key account) are never
     picked for unpinned tickets."""
     limits = account_limits(conn, cfg)
     want = (card or {}).get("account")
+    if gemini_role(cfg, card, role):
+        return _free_gemini(cfg, limits, folder, want if is_gemini(cfg, want) else None)
     if want:
         a = next((a for a in accounts(cfg) if a["name"] == want), None)
         return a if a and limits.get(a["name"]) is None else None
     for a in accounts(cfg):
-        if limits[a["name"]] is None and not a.get("pinned_only"):
+        if limits.get(a["name"]) is None and not a.get("pinned_only"):
             return a
-    return None
+    return _free_gemini(cfg, limits, folder) if gemini else None
+
+
+def _free_gemini(cfg: dict, limits: dict, folder: str | None, want: str | None = None) -> dict | None:
+    """The first Gemini account a run may use now (`pick_account`): signed in, not limited, not
+    `pinned_only` unless it is the pinned one (`want`), with no agy folder of its own that would
+    run or approve calls, in a `folder` without agy customizations that run code."""
+    free = [a for a in gemini_accounts(cfg)
+            if limits.get(a["name"]) is None and (a["name"] == want if want else not a.get("pinned_only"))]
+    for a in list(free):
+        risks = _agy_account_risks(a)
+        if risks:
+            log(f"Gemini account {a['name']} not used: its agy folder would run or approve calls itself "
+                f"({'; '.join(risks[:3])})")
+            free.remove(a)
+    found = _agy_customizations(folder) if free and folder else []
+    if found:
+        log(f"Gemini not used in {folder}: agy would run its own hooks, plugins or MCP servers "
+            f"({', '.join(found[:3])})")
+        return None
+    return free[0] if free else None
 
 
 def triage_agent_file(cfg: dict, account: dict) -> Path:
@@ -1398,13 +1804,13 @@ def triage_account(conn, cfg: dict) -> dict | None:
     7-12 Nov 2026 the first account was re-added without agents/hermes.md and every block
     went straight to the phone ten times, while two other accounts had the agent."""
     limits = account_limits(conn, cfg)
-    return next((a for a in accounts(cfg) if limits[a["name"]] is None and not a.get("pinned_only")
+    return next((a for a in accounts(cfg) if limits.get(a["name"]) is None and not a.get("pinned_only")
                  and triage_agent_file(cfg, a).exists()), None)
 
 
 def triage_blocker(conn, cfg: dict) -> str | None:
     """Why triage cannot run on this machine right now, or None when it can."""
-    if pick_account(conn, cfg) is None:
+    if pick_account(conn, cfg, gemini=False) is None:
         return "no Claude account available"
     if triage_account(conn, cfg) is None:
         names = ", ".join(a["name"] for a in accounts(cfg) if not a.get("pinned_only"))
@@ -1491,11 +1897,19 @@ def _transcript(account: dict, session_id: str) -> Path | None:
 
     Found by name rather than by rebuilding Claude's per-directory slug: the slug rules are
     not ours to guess, and a wrong guess would silently look like "no session to resume".
+    agy keeps a conversation as protobuf rows in SQLite, nothing a model reads: a Gemini
+    session's transcript is the stream-json log of the last run that was in it, which carries
+    its conversation id.
     """
-    root = Path(account["dir"]) / "projects"
+    if account.get("provider") == "gemini":
+        hits = sorted((p for p in config.paths()["runs"].glob("*/*/stdout.log")
+                       if f'"conversation_id":"{session_id}"' in p.read_text(errors="replace").replace(" ", "")),
+                      key=lambda p: p.stat().st_mtime)
+        return hits[-1] if hits else None
+    root, pattern = Path(account["dir"]) / "projects", f"*/{session_id}.jsonl"
     if not root.exists():
         return None
-    hits = sorted(root.glob(f"*/{session_id}.jsonl"))
+    hits = sorted(root.glob(pattern))
     return hits[-1] if hits else None
 
 
@@ -1511,17 +1925,20 @@ def _carry_session(t, account: dict, cfg: dict) -> bool:
         return False
     if _transcript(account, sid):
         return True
+    if account.get("provider") == "gemini":
+        # agy finds a conversation only in the account that has it: another Gemini account
+        # starts anew and reads this one (`_handoff`)
+        return held == account["name"]
     # the account that recorded it first, then anywhere else it may have been left
-    order = sorted(accounts(cfg), key=lambda a: a["name"] != held)
-    for a in order:
-        src = _transcript(a, sid)
-        if src:
-            dst = Path(account["dir"]) / "projects" / src.parent.name / src.name
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dst)
-            log(f"#{t['id']} session {sid[:8]} copied {a['name']} -> {account['name']}")
-            return True
-    return False
+    found = _session_file(cfg, sid, held)
+    if not found or found[1].get("provider") == "gemini":
+        return False
+    src, a = found
+    dst = Path(account["dir"]) / "projects" / src.parent.name / src.name
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dst)
+    log(f"#{t['id']} session {sid[:8]} copied {a['name']} -> {account['name']}")
+    return True
 
 
 def _spawn_fresh(conn, t, argv: list[str], wt: str, env: dict, prompt: str, account: dict, what: str,
@@ -1653,23 +2070,80 @@ def _trim_diff(d: str, limit: int) -> str:
     return d if len(d) <= limit else d[:limit] + f"\n... [diff truncated at {limit} chars; read the files directly]"
 
 
-def _session_args(conn, t, account: dict, cfg: dict) -> tuple[list[str], str]:
-    """Flags that put this run in the ticket's own Claude session, and that session's id.
+def _session_file(cfg: dict, sid: str | None, held: str | None) -> tuple[Path, dict] | None:
+    """The transcript of session `sid` and the account it was found in, on whichever tool:
+    the account that recorded it first, then anywhere else it may have been left."""
+    for a in sorted(accounts(cfg) + gemini_homes(cfg), key=lambda a: a["name"] != held):
+        src = _transcript(a, sid) if sid else None
+        if src:
+            return src, a
+    return None
+
+
+def _handoff(t, cfg: dict, sid: str | None, held: str | None) -> str:
+    """`prompts.handoff_note` for that session's transcript, copied into the ticket's scratch
+    folder: Gemini's file tools refuse a path outside its workspace, and that folder is in it
+    (`_gemini_argv`). "" when there is no transcript to hand over."""
+    found = _session_file(cfg, sid, held)
+    if not found:
+        return ""
+    src, a = found
+    tool = "Gemini (Antigravity)" if a.get("provider") == "gemini" else "Claude Code"
+    dst = scratch_dir(t) / f"handoff-{tool.split()[0].lower()}-{src.name}"
+    try:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+    except OSError as e:     # a run without the transcript beats a ticket that cannot start
+        log(f"#{t['id']} could not copy the transcript {src} for the next run: {e!r}")
+        return ""
+    return prompts.handoff_note(str(dst), tool)
+
+
+def _session_args(conn, t, account: dict, cfg: dict) -> tuple[list[str], str, str]:
+    """Flags that put this run in the ticket's own session, that session's id, and what the
+    run is to read first ("" for nothing).
 
     A worker that was interrupted — runtime ceiling, usage limit, crash — comes back into
     the same conversation, so it still knows what it tried and does not repeat it. Only
     when there is no transcript to go back to does it get a new session.
+
+    A ticket that changes tool (every Claude account limited, or one free again) does what a
+    Divan chat does: the session it had on the tool it goes to is resumed where it can be, the
+    one it leaves is kept for the way back (`other_session`), and the run is pointed at the
+    transcript of the one it leaves, which holds what happened meanwhile. So is a run that
+    cannot resume on this account (another Gemini sign-in's session).
     """
+    leaving = None
+    if t["session_id"] and is_gemini(cfg, t["session_account"]) != (account.get("provider") == "gemini"):
+        leaving = [t["session_id"], t["session_account"]]
+        back = json.loads(t["other_session"] or "null") or [None, None]
+        db.update(conn, t["id"], session_id=back[0], session_account=back[1], other_session=json.dumps(leaving))
+        t = db.get(conn, t["id"])
+    gemini = account.get("provider") == "gemini"
     if _carry_session(t, account, cfg):
-        return ["--resume", t["session_id"]], t["session_id"]
-    sid = str(uuid.uuid4())
-    db.update(conn, t["id"], session_id=sid, session_account=account["name"])
-    return ["--session-id", sid], sid
+        flags, tried = ["--conversation" if gemini else "--resume", t["session_id"]], [leaving]
+        sid = t["session_id"]
+    else:
+        # a session that never wrote a transcript (its first run could not sign in, or was
+        # refused for quota) hands on the one before it, kept in `other_session`
+        tried = [leaving or [t["session_id"], t["session_account"]], json.loads(t["other_session"] or "null")]
+        # agy takes no id for a new conversation: it says its own when the run ends (`handle_finished`)
+        sid = None if gemini else str(uuid.uuid4())
+        flags = [] if gemini else ["--session-id", sid]
+        db.update(conn, t["id"], session_id=sid, session_account=account["name"])
+    found = next(((s, n) for s in tried if s and s[0] and (n := _handoff(t, cfg, *s))), None)
+    if not found:
+        return flags, sid, ""
+    db.event(conn, t["id"], "session", f"{account['name']} is pointed at the transcript of session "
+                                       f"{found[0][0][:8]} ({found[0][1]}) first")
+    return flags, sid, found[1]
 
 
 def _claude_argv(cfg: dict, role: str, schema: dict, card: dict, account: dict) -> tuple[list[str], dict]:
     """The prompt is fed on stdin, never in argv: several claude flags are variadic and
     would swallow a trailing positional prompt."""
+    if account.get("provider") == "gemini":
+        return _gemini_argv(cfg, role, schema, account, gemini_model(cfg, card, role))
     argv = [cfg["claude_bin"], "-p", "--output-format", "stream-json", "--verbose",
             "--model", resolve_model(cfg, card, role),
             "--json-schema", json.dumps(schema),
@@ -1698,10 +2172,69 @@ def _claude_argv(cfg: dict, role: str, schema: dict, card: dict, account: dict) 
                          ("bash_max_timeout_ms", "BASH_MAX_TIMEOUT_MS")):
             if cfg.get(key):
                 env[var] = str(cfg[key])
+    return argv, _with_extra_path(cfg, env)
+
+
+def _with_extra_path(cfg: dict, env: dict) -> dict:
     extra = [str(Path(d).expanduser()) for d in cfg.get("extra_path", []) if Path(d).expanduser().is_dir()]
     if extra:
         env["PATH"] = ":".join(extra + [os.environ.get("PATH", "")])
-    return argv, env
+    return env
+
+
+#: What could sign a Gemini run in as anything but its home's Google sign-in: an API key,
+#: Application Default Credentials, Vertex AI, a gateway, or other Google credentials. Each is
+#: set empty in the run's environment.
+GEMINI_FOREIGN_AUTH = ("GEMINI_API_KEY", "GOOGLE_API_KEY", "AGY_ADC_AUTH", "AGY_ACCOUNT", "GOOGLE_GENAI_USE_GCA",
+                       "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_GEMINI_BASE_URL", "GOOGLE_CLOUD_ACCESS_TOKEN",
+                       "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_PROJECT_ID",
+                       "GOOGLE_CLOUD_LOCATION", "GOOGLE_CLOUD_QUOTA_PROJECT")
+#: Where `_spawn` puts the ticket's prompt in an agy run's argv: agy takes it as `-p`'s value.
+GEMINI_PROMPT_SLOT = "\0prompt"
+
+
+def _gemini_env(account: dict) -> dict:
+    """What an agy run on `account` is given over the queue's own environment. agy takes no
+    folder flag in print mode, so HOME is the account's folder; the person's git and gh
+    settings are named outright, or the worker's commits would have no author."""
+    real = Path(os.path.expanduser("~"))
+    env = {**{name: "" for name in GEMINI_FOREIGN_AUTH}, "HOME": account["dir"],
+           **{name: "" for name in os.environ if name.startswith("AGY_LLM_GATEWAY_")},
+           # Homebrew updates it (`brew upgrade`): a binary replacing itself under a run is not one to run
+           "AGY_CLI_DISABLE_AUTO_UPDATE": "true",
+           # the sign-in stays in the home's token file, never in the login keychain all homes share
+           "AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "true"}
+    if (real / ".gitconfig").exists():
+        env["GIT_CONFIG_GLOBAL"] = str(real / ".gitconfig")
+    if (real / ".config" / "gh").is_dir():
+        env["GH_CONFIG_DIR"] = str(real / ".config" / "gh")
+    return env
+
+
+def _gemini_argv(cfg: dict, role: str, schema: dict, account: dict,
+                 model: str | None = None) -> tuple[list[str], dict]:
+    """A headless Gemini (Antigravity) run: `agy -p` reading one stream-json message on stdin,
+    the prompt and then the report instruction (`_spawn` writes it there from the
+    GEMINI_PROMPT_SLOT entry, which it takes out of argv: an argv is readable by every user of
+    the computer), and the report held to `schema`. The worker approves its own tools as
+    Claude's worker does, past Ustabasi's guard (`_install_gemini_guard`); the verifier only
+    reads. `model` (`gemini_model`) is passed as --model; without one agy picks its own."""
+    _install_gemini_guard(account)
+    argv = [cfg["gemini_bin"], "-p=", "--input-format", "stream-json", "--output-format", "stream-json",
+            "--json-schema", json.dumps(schema),
+            # its file tools see only the workspace; the ticket's scratch folder, with the
+            # handoff transcript and the run's TMPDIR, is under this one
+            "--add-dir", str(config.paths()["scratch"])]
+    if model:
+        argv += ["--model", model]
+    if role == "worker":
+        argv.append("--dangerously-skip-permissions")     # Claude's worker runs the same way
+    else:
+        argv += ["--settings", json.dumps(GEMINI_READ_ONLY)]
+    argv.append(GEMINI_PROMPT_SLOT + prompts.report_instruction(schema))
+    env = {**_gemini_env(account), "USTABASI_ROLE": role, "USTABASI_ACCOUNT": account["name"],
+           "USTABASI_PROVIDER": "gemini"}
+    return argv, _with_extra_path(cfg, env)
 
 
 # ---------------------------------------------------------------- lanes and dependencies
@@ -1790,9 +2323,12 @@ def start_stage(conn, t, cfg: dict) -> None:
     card = json.loads(t["card"])
     notes = json.loads(t["notes"])
     stage = t["stage"]
-    account = pick_account(conn, cfg, card) if stage != "check" else None
+    account = (pick_account(conn, cfg, card, gemini=stage != "triage", folder=t["worktree"] or t["repo"],
+                            role=stage)
+               if stage != "check" else None)
     if stage != "check" and account is None:
-        raise RuntimeError("all Claude accounts are limited")
+        raise RuntimeError("no Gemini account is free" if gemini_role(cfg, card, stage)
+                           else "all Claude accounts are limited")
     if stage == "worker":
         wt, _ = _ensure_worktree(conn, t)
         t = db.get(conn, t["id"])
@@ -1825,10 +2361,11 @@ def start_stage(conn, t, cfg: dict) -> None:
                          f"{t['session_cache_read'] / 1e6:.0f}M cached tokens, over {limit / 1e6:.0f}M)",
                          followup=True)
             return
-        session_argv, sid = _session_args(conn, t, account, cfg)
-        if "--resume" in session_argv:
+        session_argv, sid, handoff = _session_args(conn, t, account, cfg)
+        if "--resume" in session_argv or "--conversation" in session_argv:
             prompt = prompts.RESUMED_PREFIX + prompt
             db.event(conn, t["id"], "session", f"resuming session {sid[:8]} on {account['name']}")
+        prompt = handoff + prompt
         db.update(conn, t["id"], session_account=account["name"], grace_at=None)
         _spawn(conn, t, "worker", argv + session_argv, wt, env, prompt=prompt)
     elif stage == "triage":
@@ -1859,7 +2396,12 @@ def start_stage(conn, t, cfg: dict) -> None:
         if not cmd:
             db.update(conn, t["id"], stage="verifier", status="queued")
             db.event(conn, t["id"], "check", "no verify_cmd, skipping to verifier")
-            start_stage(conn, db.get(conn, t["id"]), cfg)
+            t = db.get(conn, t["id"])
+            if pick_account(conn, cfg, card, folder=t["worktree"] or t["repo"], role="verifier") is None:
+                # no account for it now (a verifier on a Gemini model, no Gemini account free):
+                # it waits in the queue, where the next pass holds it, rather than fail to start
+                return
+            start_stage(conn, t, cfg)
             return
         _check_lock_taken(conn, t)
         # marks the check's own processes, so a build its verify_cmd runs under `build-lock`
@@ -2753,13 +3295,34 @@ def ticket_allowed(cfg: dict, card: dict) -> list[str]:
 
     The card's list used to replace the default. On 7 Oct 2026 #113-#116 listed only the
     installs they needed, which silently dropped `merge`, and all four finished unmerged.
-    A card now only adds; the one way to take merge away is to say `no-merge`."""
+    A card now only adds; the one way to take merge away is to say `no-merge`, or to be a
+    comparison run (`"merge": false`, `add --no-merge`, `is_comparison`)."""
     extra = [str(a) for a in card.get("allowed") or []]
     out = list(cfg.get("default_allowed") or [])
     out += [a for a in extra if a not in out]
     if NO_MERGE in extra:
         out = [a for a in out if a != "merge"]
+    if is_comparison(card):
+        out = [a for a in out if a not in ("merge", "push")]
     return out
+
+
+def is_comparison(card: dict) -> bool:
+    """A comparison run (`"merge": false`, `ustabasi add --no-merge`): the same ticket on another
+    engine or model beside it, and only the better branch is merged, by hand. It goes through
+    worker, check and verifier as any ticket and ends done with its branch kept, never merged
+    and never pushed, whatever `allowed` and `default_allowed` say."""
+    return card.get("merge") is False
+
+
+def kept_line(t, cfg: dict) -> str | None:
+    """What `show`, the done message and the events say about a finished ticket that is not
+    merged by the queue: why, and that its branch is kept. None for one that is merged."""
+    card = json.loads(t["card"])
+    if "merge" in ticket_allowed(cfg, card):
+        return None
+    why = "comparison run" if is_comparison(card) else "no merge allowed"
+    return f"not merged ({why}): branch {t['branch'] or '-'} kept, not merged and not pushed"
 
 
 def _operation_in_progress(repo: str) -> str | None:
@@ -3650,6 +4213,13 @@ def _finish_done(conn, t, cfg: dict, verdict: dict) -> None:
         if auto:
             merge_line += (f"🤝 ustabasi resolved the conflict with {t['base_branch']} itself "
                            f"(merge round {t['round']}), nobody waited.\n")
+    else:
+        # said out loud: a done ticket whose work is not in the base is the owner's to merge
+        # or drop (a comparison run: the better of the two branches)
+        kept = kept_line(t, cfg)
+        if not (retrying or rechecked):
+            db.event(conn, t["id"], "kept", kept)
+        merge_line = f"🌿 {kept}\n"
     # the work is in the base now, so the checkout it was done in is only disk
     where = f"worktree {t['worktree']}"
     try:
@@ -3736,13 +4306,26 @@ def _account_signed_out(conn, t, cfg: dict, used: str, stage: str) -> None:
     if first:
         db.meta_set(conn, f"auth_lost:{used}", db.now())
     db.update(conn, t["id"], status="queued", pid=None)
-    nxt = pick_account(conn, cfg, json.loads(t["card"]))
+    fix = "a new Google sign-in in Divan" if is_gemini(cfg, used) else "`claude /login`"
+    card = json.loads(t["card"])
+    nxt = pick_account(conn, cfg, card, gemini=stage != "triage", role=stage)
+    if not nxt and gemini_role(cfg, card, stage):
+        # its own Gemini model: it waits for a Gemini account by itself, the queue is not paused
+        db.event(conn, t["id"], "auth", f"account {used} cannot sign in; {stage} runs on "
+                                        f"{resolve_model(cfg, card, stage)}, so it waits for a Gemini account")
+        log(f"#{t['id']} account {used} cannot sign in; {stage} waits for a Gemini account")
+        if first:
+            notify.send(f"#{t['id']} 🔑 account {used} was signed out and no other Gemini account is free; "
+                        f"this ticket's {stage} runs on a Gemini model, so it waits (the other tickets carry on). "
+                        f"{used} needs {fix}.",
+                        conn=conn, ticket_id=t["id"], kind="auth", title=t["title"])
+        return
     if nxt:
         db.event(conn, t["id"], "auth", f"account {used} cannot sign in; switching to {nxt['name']}")
         log(f"#{t['id']} account {used} cannot sign in; next runs use {nxt['name']}")
         if first:
             notify.send(f"#{t['id']} 🔑 account {used} was signed out (OAuth expired). The queue moved to "
-                        f"{nxt['name']} ({stage} carries on). {used} needs `claude /login`; "
+                        f"{nxt['name']} ({stage} carries on). {used} needs {fix}; "
                         f"the queue tries it again every {cfg['auth_retry_minutes']} minutes.",
                         conn=conn, ticket_id=t["id"], kind="auth", title=t["title"])
         return
@@ -3755,7 +4338,7 @@ def _account_signed_out(conn, t, cfg: dict, used: str, stage: str) -> None:
     log(f"#{t['id']} account {used} cannot sign in, no account free; paused until {hhmm}")
     if first:
         notify.send(f"#{t['id']} 🔑 account {used} was signed out (OAuth expired) and no other account is free. "
-                    f"The queue is paused until {hhmm}, then tries again; {used} needs `claude /login`.",
+                    f"The queue is paused until {hhmm}, then tries again; {used} needs {fix}.",
                     conn=conn, ticket_id=t["id"], kind="auth", title=t["title"])
 
 
@@ -3845,15 +4428,32 @@ def handle_finished(conn, t, cfg: dict) -> None:
     if stage != "check" and _limit_hit(run_dir, result):
         # prefer the exact reset time claude reported (+2 min slack); fall back to the config pause
         reset, kind = _limit_window(run_dir)
-        until = max(reset + 120 if reset else 0, db.now() + 5 * 60) if reset else db.now() + cfg["limit_pause_minutes"] * 60
+        used = _run_account(run_dir, cfg)
+        if not reset and is_gemini(cfg, used):
+            # agy's own buckets say when; asked afresh, the cached answer is from before the run
+            _gemini_usage.pop(used, None)
+            reset = next((gemini_spent_until(cfg, a) for a in gemini_homes(cfg) if a["name"] == used), None)
+        until = (max(reset + 120 if reset else 0, db.now() + 5 * 60) if reset
+                 else db.now() + (GEMINI_LIMIT_HOLD_S if is_gemini(cfg, used) else cfg["limit_pause_minutes"] * 60))
         hhmm = notify.when(until)
         what, what_phone = LIMIT_KINDS.get(kind or "", LIMIT_KIND_UNKNOWN)
-        used = _run_account(run_dir, cfg)
         db.meta_set(conn, f"limit_until:{used}", until)
         db.update(conn, t["id"], status="queued", pid=None)
+        # A limit read only off the run's words has no reset time and is waited out for
+        # `limit_pause_minutes`. Refused the same way right after that wait, the window is a
+        # long one: the second in a row moves on (to Gemini when no Claude account is free)
+        # instead of waiting again, for ever.
+        blind = None if reset else db.meta_get(conn, f"limit_blind:{used}")
+        again = bool(blind) and db.now() < float(blind) + cfg["limit_pause_minutes"] * 60
+        if not reset:
+            db.meta_set(conn, f"limit_blind:{used}", until)
+        card = json.loads(t["card"])
+        # a role on a Gemini model of its own goes to another Gemini account or waits for one,
+        # by itself: never to Claude, and never a pause of the queue the Claude tickets run in
+        own_model = gemini_role(cfg, card, stage)
         # a window that reopens in a few minutes is worth waiting for: switching accounts
         # means moving the session across, and waiting costs nothing but the wait.
-        if until - db.now() <= cfg["limit_wait_minutes"] * 60:
+        if until - db.now() <= cfg["limit_wait_minutes"] * 60 and not again and not own_model:
             db.meta_set(conn, "paused_until", until)
             db.event(conn, t["id"], "limit", f"account {used} {what} until {hhmm}; waiting it out")
             log(f"#{t['id']} {what} on {used} until {hhmm}; waiting rather than switching")
@@ -3861,10 +4461,12 @@ def handle_finished(conn, t, cfg: dict) -> None:
                         f"so the queue waits instead of switching accounts ({stage} carries on in the same session).",
                         conn=conn, ticket_id=t["id"], kind="limit", title=t["title"])
             return
-        nxt = pick_account(conn, cfg, json.loads(t["card"]))
-        if stage == "worker" and t["worktree"] and not (nxt and _carry_session(t, nxt, cfg)):
-            # the session could not travel to the next account, so the next worker is a
-            # stranger: what this note says is the only thing it will know
+        nxt = pick_account(conn, cfg, card, gemini=stage != "triage", role=stage)
+        if (stage == "worker" and t["worktree"] and not (own_model and not nxt)
+                and not (nxt and _session_file(cfg, t["session_id"], t["session_account"]))):
+            # neither the session nor its transcript (`_handoff`) can travel to the next
+            # account, so the next worker is a stranger: what this note says is the only thing
+            # it will know
             dirty = _git(t["worktree"], "status", "--short", check=False).strip()
             commits = _git(t["worktree"], "log", "--oneline", f"{t['base_branch']}..HEAD", check=False).strip()
             db.add_note(conn, t["id"],
@@ -3877,8 +4479,22 @@ def handle_finished(conn, t, cfg: dict) -> None:
         if nxt:
             db.event(conn, t["id"], "limit", f"account {used} {what} until {hhmm}; switching to {nxt['name']}")
             log(f"#{t['id']} {what} on {used} until {hhmm}; next runs use {nxt['name']}")
-            notify.send(f"#{t['id']} ⏭ {what_phone} on account {used} (until {hhmm}); the queue moved to "
-                        f"{nxt['name']} ({stage} carries on, no answer needed).",
+            moved = f"the queue moved to {nxt['name']} ({stage} carries on, no answer needed)."
+            if nxt.get("provider") == "gemini" and not is_gemini(cfg, used):
+                moved = (f"no Claude account is free, so the queue moved to Gemini ({nxt['name']}): {stage} "
+                         f"carries on there{' from the Claude session' if stage == 'worker' else ''} and goes "
+                         "back to Claude when an account is free, no answer needed.")
+            notify.send(f"#{t['id']} ⏭ {what_phone} on account {used} (until {hhmm}); {moved}",
+                        conn=conn, ticket_id=t["id"], kind="limit", title=t["title"])
+            return
+        if own_model:
+            model = resolve_model(cfg, card, stage)
+            db.event(conn, t["id"], "limit", f"account {used} {what} until {hhmm}; {stage} runs on {model}, "
+                                             "so it waits for a Gemini account")
+            log(f"#{t['id']} {what} on {used} until {hhmm}; {stage} waits for a Gemini account")
+            notify.send(f"#{t['id']} ⏸ {what_phone} on Gemini account {used} (until {hhmm}). Its {stage} runs on "
+                        f"{model}, so this ticket waits for a Gemini account; the other tickets carry on "
+                        "(no answer needed).",
                         conn=conn, ticket_id=t["id"], kind="limit", title=t["title"])
             return
         limits = [v for v in account_limits(conn, cfg).values() if v]
@@ -3900,8 +4516,14 @@ def handle_finished(conn, t, cfg: dict) -> None:
     if stage != "check" and _auth_lost(run_dir, result):
         _account_signed_out(conn, t, cfg, _run_account(run_dir, cfg), stage)
         return
+    if (stage == "worker" and result and result.get("session_id") and is_gemini(cfg, _run_account(run_dir, cfg))
+            and not t["session_id"]):
+        # agy names a new conversation only when the run ends; the next worker resumes it
+        db.update(conn, t["id"], session_id=result["session_id"], session_account=_run_account(run_dir, cfg))
+        t = db.get(conn, t["id"])
     if stage != "check" and result and not result.get("is_error"):
         used = _run_account(run_dir, cfg)
+        db.meta_set(conn, f"limit_blind:{used}", None)
         if db.meta_get(conn, f"auth_soft:{used}"):
             db.meta_set(conn, f"auth_soft:{used}", None)
         if db.meta_get(conn, f"auth_lost:{used}"):
@@ -6277,10 +6899,16 @@ def tick() -> None:
                 # not a block: skipped, not broken out of, so the tickets behind it still run
                 held.append(f"#{t['id']} {hold}")
                 continue
-            if t["stage"] != "check" and pick_account(conn, cfg, json.loads(t["card"])) is None:
+            if t["stage"] != "check" and pick_account(conn, cfg, json.loads(t["card"]), gemini=t["stage"] != "triage",
+                                                      folder=t["worktree"] or t["repo"], role=t["stage"]) is None:
                 if t["stage"] == "triage":
                     # a blocked ticket waiting behind a queue pause helps nobody: ask the owner now
                     _triage_failed(conn, t, "no Claude account available")
+                    continue
+                if gemini_role(cfg, json.loads(t["card"]), t["stage"]):
+                    # a role on a Gemini model waits for a Gemini account by itself: the
+                    # tickets behind it run on Claude meanwhile, and the queue is not paused
+                    held.append(f"#{t['id']} {t['stage']} waits for a Gemini account")
                     continue
                 limits = [v for v in account_limits(conn, cfg).values() if v]
                 if limits:

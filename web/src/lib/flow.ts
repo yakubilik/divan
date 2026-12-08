@@ -19,7 +19,7 @@
  *  what to do about a worker that stopped — so it is drawn where it happened
  *  and never as something still to come.
  */
-import type { Status, Ticket } from './ustabasi';
+import { runsOn, type Status, type Ticket } from './ustabasi';
 import { t as tl } from './i18n';
 
 /** The three stages every round walks, in the order it walks them. */
@@ -46,6 +46,8 @@ export interface Step {
   /** Which model and sign-in the last attempt ran on, where the queue said. */
   model: string | null;
   account: string | null;
+  /** And through which engine: `claude`, or `gemini` (Antigravity). */
+  engine: string | null;
 }
 
 export interface Round {
@@ -63,6 +65,7 @@ interface RawStep {
   outcome?: string | null;
   model?: string | null;
   account?: string | null;
+  engine?: string | null;
 }
 
 const RED: Status[] = ['blocked', 'failed'];
@@ -92,6 +95,7 @@ export function flow(t: Ticket): Round[] {
       last.outcome = s.outcome ?? null;
       last.model = s.model ?? last.model;
       last.account = s.account ?? last.account;
+      last.engine = s.engine ?? last.engine;
       last.state = stepState(s, t);
     } else {
       list.push({
@@ -103,6 +107,7 @@ export function flow(t: Ticket): Round[] {
         tries: 1,
         model: s.model ?? null,
         account: s.account ?? null,
+        engine: s.engine ?? null,
       });
     }
     rounds.set(n, list);
@@ -132,7 +137,7 @@ export function flow(t: Ticket): Round[] {
 
 const ahead = (stage: string): Step => ({
   stage, state: 'waiting', outcome: null, at: null, endedAt: null,
-  tries: 1, model: null, account: null,
+  tries: 1, model: null, account: null, engine: null,
 });
 
 function stepState(s: RawStep, t: Ticket): StepState {
@@ -167,6 +172,13 @@ export function stepNote(s: Step): string {
   if (s.outcome && s.outcome !== 'ok') bits.push(s.outcome);
   if (s.tries > 1) bits.push(tl('nGoes', { n: s.tries }));
   return bits.join(' · ');
+}
+
+/** What a step ran on, `Gemini · gemini-4-neon-xhigh` (`runsOn`): the
+ *  engine and model of its last attempt. Empty for a check and a step that
+ *  has not run. */
+export function stepOn(s: Step): string {
+  return runsOn(s.engine, s.model);
 }
 
 /** The mark in front of a step. A character rather than a colour alone: the

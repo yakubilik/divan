@@ -763,7 +763,7 @@ group('every screen renders with nothing, with something stale and with a machin
   ok('every screen of the shell stands up in all five states of the fleet',
     broken.length === 0, [...new Set(broken)].slice(0, 6).join('\n    '));
   ok('…and there were enough of them for that to mean something',
-    Object.keys(drawn).length === 5 * 2 * (4 + 8 + 7), `${Object.keys(drawn).length} renders`);
+    Object.keys(drawn).length === 5 * 2 * (4 + 8 + 8), `${Object.keys(drawn).length} renders`);
   ok('…none of them painting a value of its own', strayed.length === 0,
     [...new Set(strayed)].slice(0, 6).join(', '));
   ok('…so every colour on every one of them exists in both themes',

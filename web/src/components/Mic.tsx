@@ -12,7 +12,7 @@
  */
 import { t } from '../lib/i18n';
 import { useEffect, useMemo, useRef } from 'react';
-import { dictate, warmDictation } from '../lib/actions';
+import { dictate, dictateTalk, warmDictation } from '../lib/actions';
 import { appendSpeech, dictateLang, langName, listener, useDictation, type Dictation } from '../lib/dictate';
 import { useFleet } from '../lib/fleet';
 import { C } from '../lib/theme';
@@ -38,30 +38,34 @@ export function useMic({ hostKey, folder, onCommit, scopeKey }: {
       out.add(slot.cfg.name);
       for (const pr of slot.projects) out.add(pr.name);
     }
-    if (folder) out.add(folder);
     return [...out];
-  }, [hosts, folder]);
+  }, [hosts]);
 
   const ear = hostKey ? listener(hosts, hostKey) : null;
+  // …and over which of its two doors it hears.
+  const talks = !!ear && hosts[ear]?.info?.talk === true;
   const mic = useDictation({
     names,
+    keep: folder ? [folder] : [],
     scopeKey: `${hostKey ?? ''}/${scopeKey ?? ''}`,
     onCommit,
     whisper: ear
       ? {
         warm: () => warmDictation(ear),
         send: (pcm, prompt, lang, context, peek) => dictate(ear, pcm, prompt, lang, context, peek),
+        talk: talks ? () => dictateTalk(ear) : undefined,
       }
       : undefined,
   });
 
   // Esc gives up on a dictation — the mouse pressed the button, so the key
-  // cannot be the box's. Only bound while it is running.
+  // cannot be the box's. Only bound while it is running, and heard before
+  // anything else: it is not also the Esc that closes what the box is in.
   useEffect(() => {
     if (mic.state === 'idle' && !mic.needsConsent) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') mic.cancel(); };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); mic.cancel(); } };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [mic.state, mic.needsConsent, mic.cancel]);
 
   return mic;
@@ -138,6 +142,7 @@ export function DictatingComposer({ hostKey, value, onChange, placeholder, ...re
         {...rest}
         value={mic.interim ? appendSpeech(value, mic.interim) : value}
         onChange={onChange}
+        readOnly={mic.locked}
         placeholder={listening ? t('micListening') : placeholder}
         onSend={rest.onSend && (() => { if (mic.state !== 'idle') { mic.stop(); return; } rest.onSend!(); })}
         after={<MicButton mic={mic} size={40} />}

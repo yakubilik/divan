@@ -5,7 +5,7 @@ import { brandVersion, setBrand } from './brand';
 import { RacClient, dialable, type ConnStatus } from './ws';
 import { localCwdToAdopt, usePrefs } from './prefs';
 import type {
-  AgentLooks, AgentMark, Catalog, Chat, CliAccount, DirectoryPeer, Group, HostConfig, HostInfo, LimitWindow, Project, ProjectMark, RacEvent, Resident,
+  AccountList, AccountSharing, AgentLooks, AgentMark, Catalog, Chat, CliAccount, DirectoryPeer, Group, HostConfig, HostInfo, LimitWindow, Project, ProjectMark, RacEvent, Resident,
 } from './protocol';
 import type { Refusal } from './refusal';
 
@@ -97,6 +97,9 @@ export interface HostSlot {
   /** Why the last `account.list` failed, until one succeeds. An empty list
    *  with this set is "could not read", never "there are none". */
   accountsError?: string | null;
+  /** Whom this panel may share a sign-in with, from the last `account.list`;
+   *  null or absent where it may not (anybody but the admin of a shared Mac). */
+  accountSharing?: AccountSharing | null;
   /** set while a slow refresh (account.list shells out to the CLIs) is in flight */
   loading: Record<string, boolean>;
   lastOnline: number | null;
@@ -203,7 +206,7 @@ interface FleetState {
   loadArchive: (key: string) => Promise<void>;
   refreshAccounts: (key: string) => Promise<void>;
   refreshLimits: (key: string) => Promise<void>;
-  call: <T = any>(key: string, type: string, data?: Record<string, any>) => Promise<T>;
+  call: <T = any>(key: string, type: string, data?: Record<string, any>, timeoutMs?: number) => Promise<T>;
 }
 
 function emptySlot(cfg: HostConfig): HostSlot {
@@ -395,10 +398,10 @@ export const useFleet = create<FleetState>((set, get) => ({
     set({ allHosts: on });
   },
 
-  call: async (key, type, data = {}) => {
+  call: async (key, type, data = {}, timeoutMs) => {
     const c = clients.get(key);
     if (!c) throw new Error(t('errComputerNotConnected'));
-    return c.call(type, data);
+    return c.call(type, data, timeoutMs);
   },
 
   refresh: async (key) => {
@@ -487,8 +490,10 @@ export const useFleet = create<FleetState>((set, get) => ({
     const run = (async () => {
       patch(set, key, (s) => ({ ...s, loading: { ...s.loading, accounts: true } }));
       try {
-        const r = await get().call<{ accounts?: CliAccount[] }>(key, 'account.list', {});
-        patch(set, key, (s) => ({ ...s, accounts: r.accounts ?? [], accountsError: null }));
+        const r = await get().call<AccountList>(key, 'account.list', {});
+        patch(set, key, (s) => ({
+          ...s, accounts: r.accounts ?? [], accountsError: null, accountSharing: r.sharing ?? null,
+        }));
       } catch (e: any) {
         // Kept on the slot, so whoever draws the list says why it is empty
         // rather than that the computer has no accounts.
@@ -635,13 +640,14 @@ function attach(cfg: HostConfig, set: Setter, get: () => FleetState) {
             unheard: slot.unheard && { ...slot.unheard, info: false },
           }));
         })
-        .then(() => get().refresh(key))
-        .then(() => loadDirectory(key, set, get))
+        // The directory beside the lists, not after them: the computer picked
+        // last time may be in it, and the panel waits for that one.
+        .then(() => Promise.all([get().refresh(key), loadDirectory(key, set, get)]))
         .catch((e) => {
           console.warn('rac: greeting', key, 'failed', e);
           // Whatever the greeting was to bring is not coming on this socket.
           patch(set, key, (slot) => (slot.unheard ? { ...slot, unheard: {} } : slot));
-          // The directory is asked at the end of that chain: it was not.
+          // The directory is asked after the greeting: it was not.
           if (get().pending && directoryKey(get()) === key) set(() => ({ pending: null }));
         });
       // Turkish is the one other language the panel speaks; its words are the

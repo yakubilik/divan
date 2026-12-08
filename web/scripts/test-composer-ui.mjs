@@ -8,12 +8,20 @@
  *  the two discs, or whether a long message grows the box and then scrolls. And
  *  a key dispatched from a script is not the key a person presses: these go in
  *  through the browser's own input pipeline (`Input.dispatchKeyEvent`), and what
- *  is read back is whether the page cancelled them. With USTABASI_SHOTS set it
- *  leaves `chat-composer.png`, `chat-composer-multiline.png`,
- *  `chat-composer-narrow.png` and `chat-window-composer.png` there.
+ *  is read back is whether the page cancelled them.
+ *
+ *  The + at the box's left is a menu (`components/PlusMenu.tsx`), and what it
+ *  promises is all about layout, motion and the real file dialog, so it is
+ *  checked here too: one check for each thing the menu was asked to do.
+ *
+ *  With USTABASI_SHOTS set it leaves `chat-composer.png`,
+ *  `chat-composer-multiline.png`, `chat-composer-narrow.png`,
+ *  `chat-window-composer.png`, and the menu open in `chat-plus-menu.png`,
+ *  `chat-plus-menu-light.png` and `chat-window-plus-menu.png` there.
  */
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { checker, launch } from './walk-browser.mjs';
+import { checker, launch, web } from './walk-browser.mjs';
 
 const { ok, done } = checker();
 const b = await launch('composer');
@@ -71,6 +79,11 @@ const watch = () => b.evaluate(`
   }`);
 const keys = () => b.evaluate('return window.__keys;');
 const where = () => b.evaluate('return location.pathname + location.search;');
+/** The Dashboard's chat window for c3, opened from its tab in the dock. */
+const openWindow = () => b.evaluate(`
+  if (!${FIELD}) document.querySelector('[data-asking-tab="chat:studio:c3"]')?.firstElementChild?.click();
+  for (let i = 0; i < 40 && !${FIELD}; i++) await new Promise((r) => setTimeout(r, 100));
+  await new Promise((r) => setTimeout(r, 400));`);
 const asked = () => b.evaluate('return window.__asked.map((a) => ({ type: a.type, data: a.data }));');
 
 /** The single line sits on the discs' centre and in the middle of the box. */
@@ -97,12 +110,7 @@ try {
     const tallest = small ? 120 : 200;
     await b.size(width, mobile);
     await b.cold(small ? '/' : '/chats/c1');
-    if (small) {
-      await b.evaluate(`
-        if (!${FIELD}) document.querySelector('[data-asking-tab="chat:studio:c3"]')?.firstElementChild?.click();
-        for (let i = 0; i < 40 && !${FIELD}; i++) await new Promise((r) => setTimeout(r, 100));
-        await new Promise((r) => setTimeout(r, 400));`);
-    }
+    if (small) await openWindow();
     const empty = await measure();
     ok('the box is on the page with its discs', !!empty && empty.discs.length >= 2, JSON.stringify(empty));
     if (!empty) continue;
@@ -194,6 +202,201 @@ try {
   await key('1', { code: 'Digit1', vk: 49, text: '1' });
   ok('a letter and a bare digit are typed into the box',
     (await b.evaluate(`return ${FIELD}.value;`)) === 'a1', await b.evaluate(`return ${FIELD}.value;`));
+  // ── the + menu ─────────────────────────────────────────────────────────────
+  // Pressed with the browser's own mouse, so that what the page sees is a
+  // person's press: a file dialog opens for nothing less.
+  const press = async ({ x, y }) => {
+    await b.page('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
+    await b.page('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+  };
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  /** Long enough for the slowest move: 560 ms out, after a 45 ms stagger. */
+  const SETTLE = 900;
+  const WINDOW = `${FIELD}.closest('section[data-panel]')`;
+  /** The menu as it is drawn in `scope`: the +, each droplet's place and
+   *  whether a press there lands on it, and the liquid under them. */
+  const menu = (scope = 'document') => b.evaluate(`
+    const root = ${scope}.querySelector('[data-plus-menu]');
+    const plus = root.querySelector('[data-plus-menu-toggle]');
+    const rect = (el) => { const r = el.getBoundingClientRect();
+      return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 }; };
+    const m = new DOMMatrix(getComputedStyle(root.querySelector('.dv-plus-menu-plus')).transform);
+    const items = [...root.querySelectorAll('[data-plus-menu-item]')].map((el) => {
+      const r = rect(el);
+      const hit = document.elementFromPoint(r.x, r.y);
+      return { key: el.dataset.plusMenuItem, label: el.getAttribute('aria-label'), disabled: el.disabled,
+               hidden: el.getAttribute('aria-hidden') === 'true', pressable: !!hit && el.contains(hit),
+               face: getComputedStyle(el).backgroundColor, ...r };
+    });
+    const liquid = root.querySelector('svg[data-gooey-svg] g[filter]');
+    const filter = document.getElementById(liquid?.getAttribute('filter')?.match(/#([^)]+)/)?.[1] ?? '');
+    return { state: root.dataset.plusMenu, expanded: plus.getAttribute('aria-expanded'), label: plus.getAttribute('aria-label'),
+             turn: Math.round(Math.atan2(m.b, m.a) * 180 / Math.PI), plus: rect(plus),
+             focused: document.activeElement === plus, items, blobs: liquid ? liquid.children.length : 0,
+             goo: !!filter?.querySelector('feGaussianBlur') && !!filter?.querySelector('feColorMatrix') };`);
+  /** Presses the + from the page and follows the Photo droplet frame by frame:
+   *  every distinct place it was drawn at, in order. */
+  const follow = (ms = SETTLE) => b.evaluate(`
+    const root = document.querySelector('[data-plus-menu]');
+    const sat = root.querySelector('[data-plus-menu-item="photo"]');
+    const at = () => { const r = sat.getBoundingClientRect(); return Math.round(r.left) + ',' + Math.round(r.top); };
+    const seen = [at()];
+    root.querySelector('[data-plus-menu-toggle]').click();
+    for (const t0 = performance.now(); performance.now() - t0 < ${ms};) {
+      await new Promise((r) => requestAnimationFrame(r));
+      if (at() !== seen[seen.length - 1]) seen.push(at());
+    }
+    return { seen, state: root.dataset.plusMenu,
+             icon: getComputedStyle(sat.querySelector('.dv-plus-menu-icon')).transitionDuration,
+             glyph: getComputedStyle(root.querySelector('.dv-plus-menu-plus')).transitionDuration };`);
+  /** Every element of the page outside the menu, where layout put it and how
+   *  far it is scrolled: what opening and closing the menu must leave alone. */
+  const layout = () => b.evaluate(`
+    return [...document.querySelectorAll('#root *')]
+      .filter((el) => el instanceof HTMLElement && !el.closest('[data-plus-menu]'))
+      .map((el) => [el.tagName + (el.getAttribute('aria-label') ? '[' + el.getAttribute('aria-label') + ']' : '')
+                      + (el.getAttribute('name') ? '[name=' + el.getAttribute('name') + ']' : ''),
+                    [el.offsetLeft, el.offsetTop, el.offsetWidth, el.offsetHeight, el.scrollTop, el.scrollLeft].join(',')]);`);
+  const moved = (was, now) => (was.length !== now.length ? [`${was.length} elements became ${now.length}`]
+    : was.flatMap(([name, at], i) => (at === now[i][1] ? [] : [`${name}: ${at} → ${now[i][1]}`])));
+  /** Closed: every droplet back under the +, put away. */
+  const home = (m) => m.state === 'closed' && m.expanded === 'false' && m.turn === 0
+    && m.items.every((d) => Math.abs(d.x - m.plus.x) < 0.5 && Math.abs(d.y - m.plus.y) < 0.5 && d.disabled && d.hidden);
+  /** Open: every droplet clear of the + and pressable where it is drawn. */
+  const out = (m) => m.state === 'open' && m.expanded === 'true' && m.turn === 45
+    && m.items.map((d) => d.label).join() === 'Attach file,Photo'
+    && m.items.every((d) => !d.disabled && !d.hidden && d.pressable
+      && Math.hypot(d.x - m.plus.x, d.y - m.plus.y) >= 1.2 * (m.plus.right - m.plus.left));
+  const shifts = [];
+
+  console.log('── the + menu: two droplets split off the +, and merge back');
+  await b.size(1440, false);
+  await b.cold('/chats/c1');
+  const shut = await menu();
+  const before = await layout();
+  const opening = await follow();
+  const opened = await menu();
+  shifts.push(...moved(before, await layout()).map((m) => `chat, open: ${m}`));
+  await press(opened.plus);
+  await wait(SETTLE);
+  const second = await menu();
+  shifts.push(...moved(before, await layout()).map((m) => `chat, closed: ${m}`));
+  await press(opened.plus);
+  await wait(SETTLE);
+  await key('Tab', { code: 'Tab', vk: 9 });
+  const tabbed = await b.evaluate('return document.activeElement?.dataset?.plusMenuItem ?? null;');
+  await key('Escape', { code: 'Escape', vk: 27 });
+  await wait(SETTLE);
+  const escaped = await menu();
+  await press(opened.plus);
+  await wait(SETTLE);
+  await press(await b.evaluate(`const r = ${FIELD}.parentElement.getBoundingClientRect();
+    return { x: r.right - 24, y: r.top - 40 };`));
+  await wait(SETTLE);
+  const elsewhere = await menu();
+  ok('1 · pressing + splits Attach file and Photo off it as liquid droplets; a second press, Esc or a press elsewhere merges them back',
+    home(shut) && out(opened) && opening.seen.length > 4
+    && opened.blobs === 3 && opened.goo && opened.items.every((d) => d.face === 'rgba(0, 0, 0, 0)')
+    && home(second) && tabbed === 'file' && home(escaped) && escaped.focused && home(elsewhere),
+    JSON.stringify({ shut, opened, frames: opening.seen.length, second, tabbed, escaped, elsewhere }));
+
+  console.log('── what each droplet opens');
+  await b.cold('/chats/new');
+  await b.page('Page.setInterceptFileChooserDialog', { enabled: true });
+  writeFileSync(join(b.build, 'notes.txt'), 'ship the beta tonight\n');
+  const picks = [];
+  for (const [which, file] of [['file', join(b.build, 'notes.txt')], ['photo', join(web, 'public', 'favicon-32.png')]]) {
+    await press((await menu()).plus);
+    await wait(SETTLE);
+    const chooser = b.next('Page.fileChooserOpened');
+    await press((await menu()).items.find((d) => d.key === which));
+    const dialog = await chooser;
+    let input = null;
+    if (dialog) {
+      const { object } = await b.page('DOM.resolveNode', { backendNodeId: dialog.backendNodeId });
+      input = (await b.page('Runtime.callFunctionOn', { objectId: object.objectId, returnByValue: true,
+        functionDeclaration: 'function () { return { name: this.name, accept: this.accept }; }' })).result.value;
+      await b.page('DOM.setFileInputFiles', { files: [file], backendNodeId: dialog.backendNodeId });
+    }
+    await wait(SETTLE);
+    picks.push({ which, mode: dialog?.mode ?? null, input, after: (await menu()).state });
+  }
+  await b.page('Page.setInterceptFileChooserDialog', { enabled: false });
+  // The New chat box holds what is attached in the browser until the chat
+  // exists: the tray is where addFiles puts it.
+  const tray = await b.evaluate(`
+    return [...document.querySelectorAll('[data-first-word] button[title="Remove"]')]
+      .map((x) => ({ text: x.parentElement.textContent, picture: !!x.parentElement.querySelector('img') }));`);
+  ok('2 · Attach file opens the box\'s file picker and Photo one for images only; what either picks lands in the tray',
+    picks[0].input?.name === 'attachments' && picks[0].input.accept === '' && picks[0].mode === 'selectMultiple'
+    && picks[1].input?.name === 'photos' && picks[1].input.accept === 'image/*' && picks[1].mode === 'selectMultiple'
+    && picks.every((p) => p.after === 'closed')
+    && tray.length === 2 && tray[0].text.includes('notes.txt') && !tray[0].picture && tray[1].picture,
+    JSON.stringify({ picks, tray }));
+
+  console.log('── the same menu in the Dashboard\'s chat window');
+  const windows = [];
+  for (const [width, mobile] of [[1440, false], [390, true]]) {
+    await b.size(width, mobile);
+    await b.cold('/');
+    await openWindow();
+    const was = await layout();
+    await press((await menu(WINDOW)).plus);
+    await wait(SETTLE);
+    const open = await menu(WINDOW);
+    const frame = await b.evaluate(`const r = ${WINDOW}.getBoundingClientRect();
+      return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };`);
+    if (width === 1440) shifts.push(...moved(was, await layout()).map((m) => `window, open: ${m}`));
+    if (shots && width === 1440) await b.shot(join(shots, 'chat-window-plus-menu.png'), width, mobile);
+    await press(open.plus);
+    await wait(SETTLE);
+    if (width === 1440) shifts.push(...moved(was, await layout()).map((m) => `window, closed: ${m}`));
+    windows.push({ width, frame, open, closed: await menu(WINDOW) });
+  }
+  const within = (d, f) => d.left >= f.left && d.right <= f.right && d.top >= f.top && d.bottom <= f.bottom;
+  ok('3 · the Dashboard\'s chat window has the same menu, and it opens inside the window',
+    windows.every(({ frame, open, closed }) => out(open) && open.items.every((d) => within(d, frame)) && home(closed)),
+    JSON.stringify(windows.map(({ width, frame, open }) => ({ width, frame, open }))));
+
+  ok('4 · opening and closing it moves nothing else: the field, the mic, send and the message list stay put',
+    shifts.length === 0, shifts.slice(0, 12).join('\n    '));
+
+  console.log('── with prefers-reduced-motion');
+  await b.page('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+  await b.size(1440, false);
+  await b.cold('/chats/c1');
+  const still = [await follow(), await follow()];
+  await b.page('Emulation.setEmulatedMedia', { features: [] });
+  ok('5 · with prefers-reduced-motion it opens and closes in one step, with nothing drawn in between',
+    still[0].state === 'open' && still[1].state === 'closed'
+    && still.every((f) => f.seen.length === 2 && f.icon === '0s' && f.glyph === '0s'),
+    JSON.stringify(still));
+
+  console.log('── in light and in dark');
+  const looks = {};
+  for (const theme of ['dark', 'light']) {
+    await b.cold('/chats/c1', { theme });
+    await press((await menu()).plus);
+    await wait(SETTLE);
+    looks[theme] = await b.evaluate(`
+      const root = document.querySelector('[data-plus-menu]');
+      const probe = document.getElementById('root').appendChild(document.createElement('i'));
+      const token = (name) => { probe.style.color = 'var(' + name + ')'; return getComputedStyle(probe).color; };
+      const want = { fill: token('--dv-s2'), edge: token('--dv-line'), ink: token('--dv-ink') };
+      probe.remove();
+      return { want, fill: getComputedStyle(root.querySelector('svg[data-gooey-svg] g[filter]')).fill,
+               edge: [...root.querySelectorAll('feFlood')].map((f) => getComputedStyle(f).floodColor),
+               glyphs: [...root.querySelectorAll('button svg')].map((g) => getComputedStyle(g).stroke) };`);
+    if (shots) await b.shot(join(shots, theme === 'dark' ? 'chat-plus-menu.png' : 'chat-plus-menu-light.png'), 1440, false);
+  }
+  ok('6 · the liquid, its edge and the glyphs are the theme\'s own colours, in light and in dark',
+    ['dark', 'light'].every((theme) => {
+      const l = looks[theme];
+      return l.fill === l.want.fill && l.edge.join() === l.want.edge && l.glyphs.length === 3
+        && l.glyphs.every((g) => g === l.want.ink);
+    }) && looks.dark.fill !== looks.light.fill && looks.dark.edge.join() !== looks.light.edge.join(),
+    JSON.stringify(looks));
+
   const errors = b.drain();
   ok('nothing was logged as an error on the way', errors.length === 0, errors.join('\n'));
 } finally { b.close(); }

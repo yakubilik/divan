@@ -303,9 +303,11 @@ export default function ChatPlace() {
   const actionsRef = useRef({ chatItems, groupItems, archiveChat, confirmDelete });
   actionsRef.current = { chatItems, groupItems, archiveChat, confirmDelete };
   // A heading's + is the web's onNewChatIn: the New chat sheet, already on the
-  // heading's folder and, under a group, filed in that group.
+  // heading's folder and, under a group, filed in that group; under a product,
+  // under that product.
   const onPlus = useCallback((s: Section) => go(() => router.push({ pathname: '/new-chat',
-    params: { ...(s.cwd ? { cwd: s.cwd } : {}), ...(s.kind === 'group' ? { group: s.id } : {}) } })), [go, router]);
+    params: { ...(s.cwd ? { cwd: s.cwd } : {}), ...(s.kind === 'group' ? { group: s.id } : {}),
+              ...(s.projectId ? { project: s.projectId } : {}) } })), [go, router]);
   const onRowPress = useCallback((chat: Chat) => go(() => router.push(`/chat/${chat.id}`)), [go, router]);
   const onRowArchive = useCallback((chat: Chat) => actionsRef.current.archiveChat(chat), []);
   const onRowDelete = useCallback((chat: Chat) => actionsRef.current.confirmDelete(chat), []);

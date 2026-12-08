@@ -11,7 +11,7 @@ import { createGroup, deleteChat, deleteGroup, renameGroup, updateChat } from '.
 import { hasChatDrag, hasSectionDrag, readChatDrag, readSectionDrag, setChatDrag, setSectionDrag } from '../lib/dnd';
 import { DeleteChatDialog } from './ChatMenu';
 import { DeleteGroupDialog, GroupNameDialog } from './GroupDialogs';
-import type { AgentMark, Chat, ProjectMark } from '../lib/protocol';
+import { TOOL_NAMES, type AgentMark, type Chat, type ProjectMark, type Provider } from '../lib/protocol';
 import { bgWhat, chatLight, type Light } from '../lib/light';
 import {
   filedProject, fleetSections, hostSections, needle, newChatIn, personCounts, projectSections, reorder, whoseChats, type Section,
@@ -20,6 +20,7 @@ import { fleetOrder, moveHost, saveFleetOrder, savedFleetOrder } from '../lib/fl
 import { refusalText } from '../lib/refusal';
 import claudeIcon from '../assets/provider-claude.png';
 import codexIcon from '../assets/provider-codex.png';
+import geminiIcon from '../assets/provider-gemini.png';
 import { Roster } from './Roster';
 import { useAnswered } from '../lib/first-pass';
 
@@ -31,8 +32,9 @@ const NOBODY: string[] = [];
 
 /** The tools' own app icons — the same files the phone draws its rows with
  *  (`app/assets/`), so a chat says at a glance which tool it talks to. (Their
- *  trademarks; used to identify them.) */
-const PROVIDER_ICONS: Record<string, string> = { claude: claudeIcon, codex: codexIcon };
+ *  trademarks; used to identify them.) A tool with no file here wears its
+ *  first two letters instead. */
+const PROVIDER_ICONS: Record<string, string> = { claude: claudeIcon, codex: codexIcon, gemini: geminiIcon };
 
 export function ProviderMark({ provider, dim, size = 30, agent, project }: {
   provider: string; dim?: boolean; size?: number;
@@ -70,7 +72,6 @@ export function ProviderMark({ provider, dim, size = 30, agent, project }: {
       </div>
     );
   }
-  const claude = provider === 'claude';
   // `dim` is "this one is not there": an account not signed in, a tool not
   // installed. The icon loses its colour and some contrast rather than fading
   // toward the page: Codex's has no colour to lose, and a fade is what put
@@ -81,7 +82,7 @@ export function ProviderMark({ provider, dim, size = 30, agent, project }: {
   if (icon) {
     return (
       <img
-        src={icon} alt={claude ? 'Claude' : 'Codex'} draggable={false}
+        src={icon} alt={TOOL_NAMES[provider as Provider] ?? provider} draggable={false}
         data-provider-icon={provider}
         style={{
           width: size, height: size, borderRadius: R.btn, flexShrink: 0, display: 'block',
@@ -117,6 +118,10 @@ function HostCard({ hosts, order, focus, allHosts, onFocus, onAll }: {
   onAll: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  // The card says whose list this is, so it waits like the list does: drawn
+  // as each answer came, it named the computer that served the page, then
+  // the one picked last time by its address, then by its own name.
+  const named = useAnswered(['info'], [focus]);
   const slot = focus ? hosts[focus] : null;
   const online = slot?.status === 'online';
   const many = order.length > 1;
@@ -138,6 +143,7 @@ function HostCard({ hosts, order, focus, allHosts, onFocus, onAll }: {
         type="button" onClick={() => many && setOpen((o) => !o)}
         data-host-card aria-expanded={many ? open : undefined}
         style={{
+          visibility: named ? undefined : 'hidden',
           display: 'flex', alignItems: 'center', gap: 10, width: '100%', padding: '10px 12px',
           background: 'transparent', border: 'none',
           cursor: many ? 'pointer' : 'default', textAlign: 'left',
@@ -481,9 +487,10 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
   onSelect: (hostKey: string, chatId: string) => void;
   onNewChat: () => void;
   /** A chat that opens already in this folder, from a heading's own + . Under
-   *  a group's heading it is also filed in that group: that is what the + there
-   *  says, whatever folder the chat ends up working in. */
-  onNewChatIn?: (hostKey: string, cwd: string | undefined, groupId?: string) => void;
+   *  a group's heading it is also filed in that group, under a product's in
+   *  that product: that is what the + there says, whatever folder the chat
+   *  ends up working in. */
+  onNewChatIn?: (hostKey: string, cwd: string | undefined, groupId?: string, projectId?: string) => void;
   searchRef?: React.RefObject<HTMLInputElement>;
   collapsed?: boolean;
   onCollapse?: (next: boolean) => void;
@@ -831,11 +838,11 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
                 </button>
               )}
               {onNewChatIn && !project && s.kind !== 'archive' && (() => {
-                const { offered, cwd } = newChatIn(s, hosts[s.hostKey]?.projects);
+                const { offered, cwd, projectId } = newChatIn(s, hosts[s.hostKey]?.projects);
                 return offered ? (
                   <button
                     type="button" title={t('sidebarNewChatIn', { title: s.title })} aria-label={t('sidebarNewChatIn', { title: s.title })}
-                    onClick={() => onNewChatIn(s.hostKey, cwd, s.kind === 'group' ? s.key : undefined)}
+                    onClick={() => onNewChatIn(s.hostKey, cwd, s.kind === 'group' ? s.key : undefined, projectId)}
                     style={{
                       width: 24, height: 24, flexShrink: 0, borderRadius: R.btn, cursor: 'pointer',
                       background: 'transparent', border: 'none',

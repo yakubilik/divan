@@ -1111,11 +1111,13 @@ export function Quoted({ children, style }: {
  *  a box that greyed itself for it would be a screen saying "you cannot type"
  *  about the one thing it is for. Whether a press lands while the last one is
  *  still out is the screen's business, and it says so in words. */
-export function Composer({ placeholder, value, onChange, onSend, style, after }: {
+export function Composer({ placeholder, value, onChange, onSend, readOnly, style, after }: {
   placeholder: string;
   value: string;
   onChange: (text: string) => void;
   onSend?: () => void;
+  /** Somebody is dictating into it (`Dictation.locked`). */
+  readOnly?: boolean;
   style?: React.CSSProperties;
   /** Drawn on the right of the box, inside its margin: the microphone
    *  (`components/Mic.tsx`). A box with nothing beside it is the bare field. */
@@ -1124,7 +1126,7 @@ export function Composer({ placeholder, value, onChange, onSend, style, after }:
   const margin = '0 12px 12px';
   const field = (
     <input
-      type="text" value={value} placeholder={placeholder} aria-label={placeholder}
+      type="text" value={value} readOnly={readOnly} placeholder={placeholder} aria-label={placeholder}
       onChange={(e) => onChange(e.target.value)}
       onKeyDown={(e) => {
         if (e.key !== 'Enter' || !onSend) return;

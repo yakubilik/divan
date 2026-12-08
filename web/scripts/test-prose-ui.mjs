@@ -10,8 +10,11 @@
  *  with its head, rows and inline marks; each good diagram's frame reports a
  *  size and is shown at it; the broken one and the unclosed one are code; the
  *  frames are sandboxed to scripts alone; a key an agent shared is a chip that
- *  copies on a real click and greys out after its hour. A picture of each theme is written
- *  next to the build, to be looked at. */
+ *  copies on a real click and greys out after its hour. Then a diagram wider
+ *  than the chat (`app/scripts/fixtures/wide-sequence.mmd`), in a 360 and a
+ *  730 px column: all of it is in sight, measured inside its frame, and a click
+ *  opens it at its own size. A picture of each is written next to the build, to
+ *  be looked at. */
 import * as esbuild from 'esbuild';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -48,7 +51,7 @@ await esbuild.build({
   bundle: true, format: 'iife', jsx: 'automatic', target: 'es2022',
   outfile: join(build, 'harness.js'), logLevel: 'warning',
   define: { 'process.env.NODE_ENV': '"production"', 'import.meta.env.DEV': 'false' },
-  loader: { '.png': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl' },
+  loader: { '.png': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl', '.mmd': 'text' },
   plugins: [{
     name: 'url',
     setup(b) {
@@ -93,8 +96,15 @@ try {
   let id = 0;
   const waiting = new Map();
   const logs = [];
+  // Every page's script context, by the frame it runs in. A sandboxed frame may
+  // be a process of its own, which is then a session of its own.
+  const contexts = new Map();
   ws.onmessage = (e) => {
     const m = JSON.parse(e.data);
+    if (m.method === 'Target.attachedToTarget' && m.params.targetInfo.type === 'iframe') void cdp('Runtime.enable', {}, m.params.sessionId);
+    if (m.method === 'Runtime.executionContextCreated' && m.params.context.auxData?.isDefault) {
+      contexts.set(m.params.context.auxData.frameId, { sessionId: m.sessionId, contextId: m.params.context.id });
+    }
     if (m.method === 'Runtime.exceptionThrown') logs.push(m.params.exceptionDetails?.exception?.description ?? m.params.exceptionDetails?.text);
     if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') logs.push(m.params.args.map((a) => a.value ?? a.description).join(' '));
     if (m.method === 'Log.entryAdded') logs.push(m.params.entry.text);
@@ -112,7 +122,32 @@ try {
   // Every message a frame sends the page, so a failure says what the frame said.
   await page('Page.addScriptToEvaluateOnNewDocument', { source: "if (window.top === window) { window.__said = []; addEventListener('message', function (e) { window.__said.push(JSON.stringify(e.data).slice(0, 120)); }, true); }" });
   await page('Log.enable');
+  await page('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
   const evaluate = async (expr) => (await page('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true })).result.value;
+  /** The same, inside the frame `selector` finds: the page around it cannot look in. */
+  const evaluateIn = async (selector, expr) => {
+    const { result: { objectId } } = await page('Runtime.evaluate', { expression: `document.querySelector(${JSON.stringify(selector)})` });
+    const { node } = await page('DOM.describeNode', { objectId });
+    const at = contexts.get(node.frameId);
+    if (!at) return null;
+    const r = await cdp('Runtime.evaluate', { expression: expr, returnByValue: true, contextId: at.contextId }, at.sessionId);
+    return r.result?.result?.value ?? null;
+  };
+  const until = async (expr, ms = 15000) => {
+    for (const t0 = Date.now(); Date.now() - t0 < ms;) {
+      if (await evaluate(`!!(${expr})`)) return true;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    return false;
+  };
+  const click = async (x, y) => {
+    for (const type of ['mousePressed', 'mouseReleased']) await page('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+  };
+  const picture = async (name) => {
+    const shot = await page('Page.captureScreenshot', { format: 'png' });
+    writeFileSync(join(build, name), Buffer.from(shot.data, 'base64'));
+    console.log(`  picture: ${join(build, name)}`);
+  };
 
   for (const scheme of ['dark', 'light']) {
     console.log(`── ${scheme}`);
@@ -128,6 +163,7 @@ try {
       return {
         frames: frames.length, said: window.__said,
         shown: shown.map((f) => ({ w: f.getBoundingClientRect().width, h: f.getBoundingClientRect().height, sandbox: f.getAttribute('sandbox') })),
+        open: document.querySelectorAll('[data-diagram-open]').length,
         pres: [...document.querySelectorAll('pre')].map((p) => p.textContent),
         th: [...document.querySelectorAll('[data-table] th')].map((x) => x.textContent),
         rows: document.querySelectorAll('[data-table] tbody tr').length,
@@ -149,6 +185,10 @@ try {
     ok('a right-aligned column is right-aligned', state.right === 'right', state.right);
     ok('no raw delimiter row left on the page', !state.pipes);
     ok('both good diagrams drawn at a real size', state.shown.length === 2 && state.shown.every((s) => s.w > 150 && s.h > 100), JSON.stringify([state.frames, state.said, state.shown]));
+    const said = state.said.filter((m) => m.includes('"size"')).map((m) => JSON.parse(m)).map((m) => `${m.w}x${m.h}`).sort();
+    ok('…each at the size it was drawn, not stretched to the column, with nothing to open', said.length === 2
+      && JSON.stringify(state.shown.map((s) => `${s.w}x${s.h}`).sort()) === JSON.stringify(said) && state.shown.every((s) => s.w < 760) && state.open === 0,
+    JSON.stringify([said, state.shown, state.open]));
     ok('each frame is sandboxed to scripts alone', state.shown.every((s) => s.sandbox === 'allow-scripts'), JSON.stringify(state.shown));
     ok('the broken diagram falls back to its code', state.pres.some((p) => p.includes('this is not mermaid')), JSON.stringify(state.pres));
     ok('the fence still streaming is code', state.pres.some((p) => p.includes('pie title Half')), JSON.stringify(state.pres));
@@ -189,6 +229,87 @@ try {
     writeFileSync(file, Buffer.from(shot.data, 'base64'));
     console.log(`  picture: ${file}`);
   }
+
+  // ── a diagram wider than the chat ──
+  // Where the whole drawing is inside its frame: the svg's own box and that of
+  // everything drawn in it, against what the frame shows.
+  const DRAWN = `(() => {
+    const svg = document.querySelector('#d svg'), r = svg.getBoundingClientRect(), b = svg.getBBox(), m = svg.getScreenCTM();
+    const ink = { x: b.x * m.a + m.e, y: b.y * m.d + m.f, r: (b.x + b.width) * m.a + m.e, b: (b.y + b.height) * m.d + m.f };
+    return { w: innerWidth, h: innerHeight, svg: r.width, ratio: r.height / r.width,
+      left: Math.min(r.left, ink.x), top: Math.min(r.top, ink.y), right: Math.max(r.right, ink.r), bottom: Math.max(r.bottom, ink.b),
+      scroll: [document.documentElement.scrollWidth, document.documentElement.scrollHeight] };
+  })()`;
+  const BOX = `(() => {
+    const box = document.querySelector('[data-diagram]'), f = box.querySelector('iframe'), r = f.getBoundingClientRect(), c = box.getBoundingClientRect();
+    return { column: document.getElementById('column').clientWidth, client: box.clientWidth, scroll: box.scrollWidth, w: r.width, h: r.height,
+      inside: r.left >= c.left && r.right <= c.right && r.top >= c.top && r.bottom <= c.bottom, box: c.width };
+  })()`;
+  const fits = (b, d) => b.w <= b.client && b.scroll <= b.client && b.box <= b.column && b.inside
+    && d.left >= 0 && d.top >= 0 && d.right <= d.w && d.bottom <= d.h && Math.abs(d.w - b.w) < 1 && Math.abs(d.h - b.h) < 1;
+  let natural = null;
+  const ratios = [];
+  for (const px of [360, 730]) {
+    console.log(`── wider than a ${px} px chat`);
+    await page('Page.navigate', { url: `http://127.0.0.1:${port}/?theme=dark&wide=${px}` });
+    await until("document.querySelector('[data-diagram-open]')");
+    const b = await evaluate(BOX);
+    const d = await evaluateIn('[data-diagram] iframe', DRAWN);
+    natural = JSON.parse((await evaluate('window.__said')).find((m) => m.includes('"size"')));
+    ratios.push(d?.ratio);
+    ok('the drawing says its own size, wider than the chat', natural.w > 730, JSON.stringify(natural));
+    ok('it is drawn no wider than the chat, with nothing to scroll sideways and all of it in sight', d && fits(b, d) && d.right - d.left > 0.9 * d.w,
+      JSON.stringify([b, d]));
+    ok('its box is as tall as the shrunk drawing', Math.abs(b.h - (natural.h * b.w) / natural.w) <= 1, JSON.stringify([b, natural]));
+    await picture(`wide-${px}.png`);
+  }
+  ok('…in the same proportions at both widths', Math.abs(ratios[0] - ratios[1]) < 0.001, JSON.stringify(ratios));
+  await evaluate('window.__column(500)');
+  await until("document.querySelector('[data-diagram] iframe').getBoundingClientRect().width < 500", 3000);
+  await new Promise((r) => setTimeout(r, 200));
+  const refit = [await evaluate(BOX), await evaluateIn('[data-diagram] iframe', DRAWN)];
+  ok('a chat made narrower fits it again', refit[0].w > 400 && fits(...refit), JSON.stringify(refit));
+
+  console.log('── at its own size');
+  await evaluate('window.__column(360)');
+  await until("document.querySelector('[data-diagram] iframe').getBoundingClientRect().width < 360", 3000);
+  // Something under the view that closes on Escape too, as the chat's own panes do.
+  await evaluate("window.__under = 0; addEventListener('keydown', (e) => { if (e.key === 'Escape') window.__under++; }); true");
+  const FULL = "!!document.querySelector('[data-diagram-full]')";
+  const at = (selector, fx = 0.5, fy = 0.5) => evaluate(`(() => { const r = document.querySelector('${selector}').getBoundingClientRect(); return [r.left + r.width * ${fx}, r.top + r.height * ${fy}]; })()`);
+  const open = async () => { await click(...await at('[data-diagram] iframe')); return until(FULL, 3000); };
+  ok('a click on it opens the full-size view', await open());
+  await page('Emulation.setDeviceMetricsOverride', { width: 800, height: 420, deviceScaleFactor: 1, mobile: false });
+  let big = null;
+  for (let i = 0; i < 100 && !(big?.svg > 0); i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    big = await evaluateIn('[data-diagram-full] iframe', "document.querySelector('#d svg') ? " + DRAWN + ' : null');
+  }
+  ok('the drawing in it is at its natural width', big && big.w === natural.w && big.h === natural.h && Math.abs(big.svg - (natural.w - 20)) <= 1 && big.svg > 360,
+    JSON.stringify([big, natural]));
+  const view = await evaluate(`(() => {
+    const f = document.querySelector('[data-diagram-full] iframe'), card = f.parentElement;
+    card.scrollTo(1e5, 1e5);
+    return { sandbox: f.getAttribute('sandbox'), same: f.srcdoc === document.querySelector('[data-diagram] iframe').srcdoc,
+      at: [card.scrollLeft, card.scrollTop], end: [card.scrollWidth - card.clientWidth, card.scrollHeight - card.clientHeight] };
+  })()`);
+  ok('it scrolls both ways to the far corner', view.at[0] > 0 && view.at[1] > 0 && Math.abs(view.at[0] - view.end[0]) < 1 && Math.abs(view.at[1] - view.end[1]) < 1, JSON.stringify(view));
+  ok('its frame is the same page, sandboxed to scripts alone', view.sandbox === 'allow-scripts' && view.same, JSON.stringify(view));
+  await evaluate("document.querySelector('[data-diagram-full] iframe').parentElement.scrollTo(0, 0)");
+  await picture('wide-full.png');
+  // A click on the drawing is not a click beside it, and must not take the keyboard with it.
+  await click(...await at('[data-diagram-full]'));
+  const still = await evaluate(FULL);
+  for (const type of ['keyDown', 'keyUp']) await page('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  ok('Escape closes it, also after a click on the drawing, and closes nothing under it',
+    still && !(await evaluate(FULL)) && await evaluate('window.__under') === 0, JSON.stringify([still, await evaluate('window.__under')]));
+  await open();
+  await click(...await at('[data-diagram-full] button'));
+  ok('the close button closes it', !(await evaluate(FULL)));
+  await open();
+  await click(...await at('[data-diagram-full]', 0.5, 0.01));
+  ok('a click on the backdrop closes it', !(await evaluate(FULL)));
+  ok('nothing on the page failed meanwhile', logs.filter((l) => !/favicon/.test(l)).length === 0, logs.join('\n    '));
   ok('mermaid was fetched from the panel\'s own files', mermaidHits > 0, String(mermaidHits));
   ws.close();
 } finally {

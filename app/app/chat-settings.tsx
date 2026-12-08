@@ -10,9 +10,10 @@ import { PLACE_ROUTE } from '../src/shell';
 import { useColors } from '../src/theme';
 import { Button, Card, Icon, Label, Segmented, Text, TextInput, Toggle } from '../src/components/ui';
 import { alert, measure, openMenu, prompt } from '../src/components/overlay';
-import { shortCwd, tilde } from '../src/components/pickers';
+import { ModelGroups, shortCwd, tilde } from '../src/components/pickers';
 import { Sheet, SheetBar, useSheet } from '../src/components/sheet';
 import type { Provider } from '../src/protocol';
+import { PROVIDERS, TOOL_NAMES } from '../src/protocol';
 
 export default function ChatSettings() {
   const router = useRouter();
@@ -130,14 +131,14 @@ function Body() {
         </View>
         <View style={{ gap: 6 }}>
           <Label>{T('tool')}</Label>
-          <Segmented options={['claude', 'codex'] as Provider[]} value={provider} onChange={setProvider} labels={{ claude: 'Claude', codex: 'Codex' }} />
+          <Segmented options={PROVIDERS} value={provider} onChange={setProvider} labels={TOOL_NAMES} />
         </View>
         {cat && (
           <>
             <View style={{ gap: 6 }}>
               <Label>{T('model')}</Label>
-              <Segmented options={cat.models.map((m) => m.id)} value={model} onChange={chooseModel}
-                labels={Object.fromEntries(cat.models.map((m) => [m.id, m.label]))} />
+              <ModelGroups catalog={catalog} only={provider} chosen={{ provider, model }}
+                onPick={(_, m) => chooseModel(m)} />
             </View>
             {efforts.length > 0 && (
               <View style={{ gap: 6 }}>

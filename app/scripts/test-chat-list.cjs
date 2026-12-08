@@ -136,6 +136,18 @@ const ready = (async () => {
       before === 'Alpha | Zeta' && after === before]);
   }
 
+  // ── an unread chat is not aged into the archive ─────────────────────────
+  {
+    const old = NOW - DAY;
+    const got = web.sections([
+      chat('u1', 'Unread', { updated_at: old, done_at: old, seen_at: old - 600 }),
+      chat('u2', 'Read', { updated_at: old, done_at: old, seen_at: old + 600 }),
+      chat('u3', 'Job', { updated_at: old, done_at: old, background: 1 }),
+    ], [], 'h', false, NOW).map((x) => `${x.kind}[${x.chats.map((c) => c.id)}]`).join(' | ');
+    checks.push([`a quiet chat whose last turn nobody read stays in the list; a read one and a job's own chat age into Archive — ${got}`,
+      got === 'loose[u1] | archive[u2,u3]']);
+  }
+
   // ── what the web has always drawn for this fixture ──────────────────────
   const studio = readWeb(webList(STUDIO, 'h1', {}));
   const pinned = show(studio) === [

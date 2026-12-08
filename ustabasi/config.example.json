@@ -5,6 +5,8 @@
  "claude_accounts": [
   {"name": "main", "dir": "~/.claude"}
  ],
+ "gemini_accounts": [],
+ "gemini_models": {"worker": "gemini-4-neon-xhigh", "verifier": "gemini-4-neon-high"},
  "notify_cmd": [],
  "worktree_links": {
   "/path/to/divan": ["daemon/.venv312", "app/node_modules", "web/node_modules"]

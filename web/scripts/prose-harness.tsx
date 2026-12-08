@@ -1,6 +1,8 @@
 /** An answer with a pipe table, two diagrams, a broken diagram and a fence
- *  still streaming, drawn by `Prose` in a chat-wide column. Built and driven
- *  by `scripts/test-prose-ui.mjs`. */
+ *  still streaming, drawn by `Prose` in a chat-wide column; or, with
+ *  `?wide=360`, the diagram that is wider than a chat, in a column that many
+ *  pixels wide (`window.__column(730)` changes it). Built and driven by
+ *  `scripts/test-prose-ui.mjs`. */
 import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import '../src/styles/divan-tokens.css';
@@ -10,6 +12,7 @@ import { Prose } from '../src/components/Bubble';
 import { setThemeChoice, themeCss } from '../src/lib/theme';
 import { ShareContext } from '../src/components/ShareChip';
 import { useFleet } from '../src/lib/fleet';
+import WIDE from '../../app/scripts/fixtures/wide-sequence.mmd';
 
 const q = new URLSearchParams(location.search);
 const scheme = q.get('theme') === 'light' ? 'light' : 'dark';
@@ -29,7 +32,7 @@ export const ANSWER = [
   '| Service | What it does | Monthly |',
   '|---|---|--:|',
   '| **AWS EC2 app** (`t4g.medium`) | API, web, Keycloak | ~30 $ |',
-  '| **ElevenLabs** | The virtual student's voice | 99 $ |',
+  '| **ElevenLabs** | The voice of the virtual student | 99 $ |',
   '| **Cloudflare Stream** | Videos | 6 $ |',
   '',
   'Chart:',
@@ -73,7 +76,15 @@ useFleet.setState({
 const SHARED = 'Password: [secret-share rac-secret-grikoc-deneme Gri Koc trial password] and the old one: [secret-share rac-secret-gone]';
 const now = Date.now() / 1000;
 
-createRoot(root).render(
+const wide = Number(q.get('wide'));
+if (wide) {
+  const column = (px: number) => { document.getElementById('column')!.style.width = `${px}px`; };
+  (window as any).__column = column;
+  createRoot(root).render(
+    createElement('div', { id: 'column', style: { width: wide, color: 'var(--ink)', fontSize: 15, lineHeight: '22px' } },
+      createElement(Prose, { text: `It goes like this:\n\n${fence}mermaid\n${WIDE.trim()}\n${fence}\n\nAnd that is all of it.` })),
+  );
+} else createRoot(root).render(
   createElement('div', { style: { width: 760, padding: 24, color: 'var(--ink)', fontSize: 15, lineHeight: '22px' } },
     createElement(Prose, { text: ANSWER }),
     createElement('div', { 'data-case': 'live' },

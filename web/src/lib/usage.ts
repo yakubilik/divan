@@ -19,6 +19,7 @@
  */
 import { cost, duration, tokens } from './format';
 import { t as tl } from './i18n';
+import { runsOn } from './ustabasi';
 
 export interface UsageTokens {
   input: number;
@@ -38,6 +39,11 @@ export interface UsageRun {
   live: boolean;
   /** False for a check: a shell, which takes time and uses no tokens. */
   model: boolean;
+  /** The engine a model run went through, `claude` or `gemini` (Antigravity),
+   *  and the model it was given; null for a check, from an older daemon, and
+   *  as the model of a Gemini run left on agy's own default. */
+  engine?: string | null;
+  model_name?: string | null;
   /** Null where the run left no figures — not the same as zeros. */
   tokens: UsageTokens | null;
   cost_usd: number | null;
@@ -75,6 +81,8 @@ export interface UsageRow {
 export interface UsageLine {
   id: string;
   what: string;
+  /** `Gemini · gemini-4-neon-xhigh`: what it ran on. Empty for a check. */
+  on: string;
   time: string;
   tokens: string;
   cost: string;
@@ -125,7 +133,8 @@ export function usageFace(usage: TicketUsage | null | undefined, now: number): U
   const rows: UsageRow[] = [
     {
       key: 'run', label: going ? tl('usageCurrentRun') : tl('usageLastRun'),
-      scope: tl('stageRound', { stage: shown.stage, round: shown.round }),
+      scope: [tl('stageRound', { stage: shown.stage, round: shown.round }),
+        runsOn(shown.engine, shown.model_name)].filter(Boolean).join(' · '),
       value: took == null ? UNAVAILABLE : span(took), missing: took == null,
       tag: going ? tl('wordRunning') : undefined,
     },
@@ -165,6 +174,7 @@ export function usageFace(usage: TicketUsage | null | undefined, now: number): U
       return {
         id: r.run,
         what: tl('stageRound', { stage: r.stage, round: r.round }),
+        on: r.model ? runsOn(r.engine, r.model_name) : '',
         time: s == null ? UNAVAILABLE : span(s),
         // A check is a shell: it has no tokens to report, which is not a gap.
         tokens: !r.model ? '' : r.tokens ? tokens(total(r.tokens)) : r.live ? tl('wordPending') : UNAVAILABLE,

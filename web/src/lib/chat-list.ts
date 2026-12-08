@@ -8,6 +8,7 @@
  *  sections out, no clock read and no storage touched. */
 import type { Chat, Group } from './protocol';
 import { t } from './i18n';
+import { unseen } from './light';
 
 /** `group` is the only kind somebody made, and so the only one with a name to
  *  change or a heading to take away. `project` is a product the chats were
@@ -45,9 +46,12 @@ export const CURRENT_S = 6 * 3600;
 
 /** Whether a chat is still part of today. One that is pinned was put there to
  *  stay, and one that is working or waiting on an answer is the opposite of
- *  gone quiet, however long ago its last line was. */
+ *  gone quiet, however long ago its last line was. One whose last turn nobody
+ *  has read waits in the list for its reader, as the daemon's auto-archive
+ *  leaves it (`archive_stale`); a job's own chat is out of sight and exempt. */
 export const isCurrent = (c: Chat, now: number) =>
-  !c.archived && (!!c.pinned || c.status !== 'idle' || c.updated_at > now - CURRENT_S);
+  !c.archived && (!!c.pinned || c.status !== 'idle' || c.updated_at > now - CURRENT_S
+    || (unseen(c) && !c.background));
 
 const rank = (c: Chat) => (c.pinned ? 0 : 1);
 /** Pinned first, then the most recently active. Sorts in place. */
@@ -222,13 +226,15 @@ export function reorder(list: Section[], saved: string[], key: string, to: strin
 /** The folder a heading's own + opens a chat in: a folder's own path, else
  *  the first of its chats that has one, else the project of that name. A group
  *  with nothing in it yet has no folder to offer, and still takes a chat, so
- *  `true` there with no folder; the archive offers none. */
-export function newChatIn(s: Section, projects: { name: string; path: string }[] | undefined): { offered: boolean; cwd?: string } {
+ *  `true` there with no folder; the archive offers none. A product's heading
+ *  also names the product, so the chat is filed there for good: the folder
+ *  alone left it to its first turn's work, which can file it elsewhere. */
+export function newChatIn(s: Section, projects: { name: string; path: string }[] | undefined): { offered: boolean; cwd?: string; projectId?: string } {
   if (s.kind === 'archive' || s.kind === 'agent') return { offered: false };
   const cwd = s.kind === 'folder' ? s.key.slice(4)
     : s.chats.find((c) => c.cwd)?.cwd
       ?? projects?.find((p) => p.name === s.title)?.path;
-  return { offered: !!cwd || s.kind === 'group', cwd };
+  return { offered: !!cwd || s.kind === 'group', cwd, projectId: s.kind === 'project' ? s.projectId : undefined };
 }
 
 export const EVERYONE = 'Everyone';

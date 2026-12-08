@@ -5,7 +5,8 @@ from ..errors import Err
 
 
 def model_effort(catalog: dict, model: str, effort, *, strict: bool = False) -> str | None:
-    row = next((m for m in catalog["models"]
+    # An older version a picker keeps under More is as much a choice as the rest.
+    row = next((m for m in catalog["models"] + catalog.get("older_models", [])
                 if isinstance(model, str) and model in (m["id"], m.get("model_id"))), None)
     if row is None:
         if strict:

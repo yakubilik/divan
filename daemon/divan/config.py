@@ -46,27 +46,34 @@ def resolve_home(env=None, home: Path | None = None) -> Path:
     return new
 
 
+# The variable that names another folder for a tool. Gemini has none: its CLI
+# is pointed at the folder *above* its own (GEMINI_CLI_HOME), so a second
+# daemon of one login shares the computer's Gemini sign-in, and each person of
+# a shared Mac is a login of their own anyway.
+NAMED_HOME = {"claude": "DIVAN_CLAUDE_HOME", "codex": "DIVAN_CODEX_HOME"}
+
+
 def machine_home(provider: str, env=None) -> Path:
     """The folder a tool keeps its own things in on this computer — its
-    instructions, skills, memory and the computer's own sign-in: ~/.claude, or
-    ~/.codex.
+    instructions, skills, memory and the computer's own sign-in: ~/.claude,
+    ~/.codex or ~/.gemini.
 
     DIVAN_CLAUDE_HOME and DIVAN_CODEX_HOME name another. Beside DIVAN_HOME that
     is what makes a second daemon a second *person's*: without them her chats
     would still read the first person's instructions and notes, and run on the
     first person's sign-in, because both daemons belong to one login."""
     env = os.environ if env is None else env
-    named = env.get("DIVAN_CLAUDE_HOME" if provider == "claude" else "DIVAN_CODEX_HOME")
+    named = env.get(NAMED_HOME.get(provider, ""))
     if named:
         return Path(named).expanduser()
-    return Path.home() / (".claude" if provider == "claude" else ".codex")
+    return Path.home() / f".{provider}"
 
 
 def machine_home_moved(provider: str, env=None) -> str | None:
     """That folder, when it was named rather than left where the tool puts it.
     The tool then has to be told, as it is for an account that was added."""
     env = os.environ if env is None else env
-    if env.get("DIVAN_CLAUDE_HOME" if provider == "claude" else "DIVAN_CODEX_HOME"):
+    if env.get(NAMED_HOME.get(provider, "")):
         return str(machine_home(provider, env).resolve())
     return None
 
@@ -93,6 +100,8 @@ def chat_scratch(chat_id: str, root: Path | None = None) -> Path:
     return d
 
 DEFAULT_PORT = 8790
+# The people's group of a shared Mac, as ops/people names it unless told otherwise.
+BOARD_GROUP = "divanpeople"
 
 
 def _mtime(path: Path) -> float | None:
@@ -343,6 +352,25 @@ class Config:
     # per macOS user, so a second daemon under the same user (another person's
     # Divan) would otherwise show this person's agents.
     office: bool = False
+    # The company board on a shared Mac (boarddoor.py, docs/MULTIUSER.md). On
+    # the admin's daemon: `board_door` is the folder it keeps one socket in for
+    # every member of the macOS group `board_group`; empty, there is no door.
+    # On a person's daemon: `board_home` is the path of their own socket there,
+    # and every `board.*` request is forwarded through it; empty, the board is
+    # this daemon's own. Written by hand or by `divan-person board`, and
+    # re-read like the tunnel's settings.
+    board_door: str = ""
+    board_group: str = BOARD_GROUP
+    board_home: str = ""
+    # Shared project memory on a shared Mac (docs/MULTIUSER.md): the inbox
+    # folder (the site pack's `paths.memory_inbox`) the admin's memory keeper
+    # works every night into the brain. Set, a memory review of a chat on one
+    # of the company's products may leave a note there for everybody on that
+    # product (`hermes.shared_notes`); empty, it is never offered. Written by
+    # hand on the admin's daemon; on a person's by `divan-person add`, `board`
+    # and `inbox`, only ever together with `board_home`. Re-read like the
+    # board's settings.
+    memory_inbox: str = ""
     # What the person this daemon answers is called, for the empty chat's
     # greeting. Set by hand; empty, the greeting goes without a name.
     owner_name: str = ""
@@ -388,6 +416,10 @@ class Config:
     # unset). `via` is where this machine itself dials Plane when it cannot
     # reach `url`: a local port that leads there. Written by hand.
     plane: dict = field(default_factory=dict)
+    # The person's passwords: a Vaultwarden account this daemon signs in to
+    # (vault.py). `url`, `email`, and `password_item`, the keychain item that
+    # holds the account's master password. Written by hand.
+    vault: dict = field(default_factory=dict)
 
     # ── persistence ────────────────────────────────────────────────────────
     @classmethod
@@ -423,6 +455,7 @@ class Config:
             cfg.preview_host = ""
         if not isinstance(cfg.sudo_secret, str):
             cfg.sudo_secret = ""
+        cfg._read_board(raw)
         cfg._preview_host_mtime = _mtime(CONFIG_PATH)
         cfg.voice = raw.get("voice") is not False
         cfg.talk_engine = raw.get("talk_engine") if isinstance(raw.get("talk_engine"), str) else ""
@@ -438,6 +471,8 @@ class Config:
         cfg.pool = pool if isinstance(pool, dict) else {}
         if not isinstance(cfg.plane, dict):
             cfg.plane = {}
+        if not isinstance(cfg.vault, dict):
+            cfg.vault = {}
         cfg._devices_mtime = _mtime(CONFIG_PATH)
         cfg._disk_ids = set(devices)
         # The port of a second daemon on the same machine, beside DIVAN_HOME.
@@ -502,6 +537,11 @@ class Config:
             "talk_voice_en": self.talk_voice_en,
             "talk_transcript": self.talk_transcript,
             "office": self.office,
+            # Only where the computer is shared and somebody wrote them.
+            **({"board_door": self.board_door} if self.board_door else {}),
+            **({"board_group": self.board_group} if self.board_group != BOARD_GROUP else {}),
+            **({"board_home": self.board_home} if self.board_home else {}),
+            **({"memory_inbox": self.memory_inbox} if self.memory_inbox else {}),
             "owner_name": self.owner_name,
             "default_lang": self.default_lang,
             # Left out once, and `bypass_asks = false` set by hand was gone
@@ -528,6 +568,7 @@ class Config:
             "demo": self.demo,
             "scrub_extra_paths": self.scrub_extra_paths,
             "plane": self.plane,
+            "vault": self.vault,
         }
         # A temporary file of this write's own, made 0600: one fixed name
         # shared by every process was a file another writer could replace or
@@ -775,6 +816,9 @@ class Config:
         plane = raw.get("plane", {})
         if isinstance(plane, dict):
             self.plane = plane
+        vault = raw.get("vault", {})
+        if isinstance(vault, dict):
+            self.vault = vault
         # What still asks the phone is only ever written by hand too, and was lost the
         # same way: on 4 Nov 2026 config.toml had all three categories back although
         # Yakup had kept only money on 28 Oct — a running daemon saves its own copy
@@ -796,7 +840,18 @@ class Config:
         # The office's switch, likewise set by hand (office.py).
         if isinstance(raw.get("office"), bool):
             self.office = raw["office"]
+        self._read_board(raw)
         return True
+
+    def _read_board(self, raw: dict) -> None:
+        """The shared Mac's settings as the file has them now: the three
+        `board_*`, and `memory_inbox`, which is an absolute path or nothing."""
+        for key, default in (("board_door", ""), ("board_group", BOARD_GROUP), ("board_home", "")):
+            value = raw.get(key)
+            setattr(self, key, value.strip() if isinstance(value, str) and value.strip() else default)
+        inbox = raw.get("memory_inbox")
+        inbox = inbox.strip() if isinstance(inbox, str) else ""
+        self.memory_inbox = inbox if os.path.isabs(inbox) else ""
 
     def person_names(self) -> list[str]:
         return [str(n) for n in self.people]

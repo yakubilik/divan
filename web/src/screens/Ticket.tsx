@@ -220,6 +220,7 @@ export function TicketPage({
             <Writable value={wrote.title ?? face.title} label={t('ticketTheCardSTitle')}
               onSave={(text) => void write({ title: text })} />
           </h1>
+          <h3 className="dv-ticket-head" id="t-description">{t('boardDescription')}</h3>
           <div className="dv-ticket-body">
             <Writable
               value={wrote.summary ?? (face.bare ? '' : face.summary)}
@@ -347,7 +348,7 @@ function SayBox({ inputRef, hostKey, busy, onSend }: {
     <>
       <form className="dv-say" onSubmit={(e) => { e.preventDefault(); void send(); }}>
         <label htmlFor="t-say" className="dv-hidden">{t('ticketSayOneSentenceTo2')}</label>
-        <input id="t-say" ref={inputRef} value={shown} autoComplete="off"
+        <input id="t-say" ref={inputRef} value={shown} readOnly={mic.locked} autoComplete="off"
           placeholder={mic.state === 'listening' ? t('micListening') : t('ticketSayOneSentenceTo2')}
           onChange={(e) => setWords(e.target.value)} />
         <MicButton mic={mic} size={34} />
@@ -419,8 +420,9 @@ const HANDS: { executor: DivanExecutor | null }[] = [
   { executor: 'coding_agent' }, { executor: 'assistant' }, { executor: 'human' }, { executor: null },
 ];
 
-/** The side column: six rows, and Executor can be pressed. Branch is the
- *  card's own label and nothing more — a branch has no page to open. */
+/** The side column: a box headed Details with six rows, and Executor can be
+ *  pressed. Branch is the card's own label and nothing more — a branch has no
+ *  page to open. */
 function Side({ card, rows, onHand }: {
   card: MergedCard;
   rows: ReturnType<typeof side>;
@@ -434,7 +436,8 @@ function Side({ card, rows, onHand }: {
     return () => window.removeEventListener('keydown', onKey);
   }, [open]);
   return (
-    <div className="dv-glass dv-side" data-side="">
+    <section className="dv-glass dv-side" data-side="" aria-labelledby="t-details">
+      <h3 className="dv-side-head" id="t-details">{t('boardDetails')}</h3>
       {rows.map((r) => {
         const value = (
           <>
@@ -482,7 +485,7 @@ function Side({ card, rows, onHand }: {
           </div>
         );
       })}
-    </div>
+    </section>
   );
 }
 
@@ -534,7 +537,10 @@ function Usage({ usage, now, loading }: {
                 <tbody>
                   {face.lines.map((l) => (
                     <tr key={l.id} data-run={l.id}>
-                      <th scope="row">{l.what}{l.live ? t('ticketNow') : ''}</th>
+                      <th scope="row">
+                        {l.what}{l.live ? t('ticketNow') : ''}
+                        {!!l.on && <span className="dv-meta" data-run-on="" style={{ display: 'block' }}>{l.on}</span>}
+                      </th>
                       <td>{l.time}</td><td>{l.tokens}</td><td>{l.cost}</td>
                     </tr>
                   ))}

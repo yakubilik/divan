@@ -10,6 +10,10 @@ The sign-in's token is read where the CLI keeps it and used as it is. It is
 never refreshed from here: refresh tokens are single-use, and spending one
 would sign the CLI out. A token that has run out means no reading until the
 CLI has next run, and the last one a turn reported stays.
+
+A Gemini sign-in is asked through its own CLI, `agy usage --json`, which costs
+no model turn: the Gemini models' 5-hour and weekly buckets, read as Claude's
+five_hour and seven_day windows, so the pool and the clients weigh them alike.
 """
 from __future__ import annotations
 
@@ -25,6 +29,11 @@ from . import accounts as acct
 URL = "https://api.anthropic.com/api/oauth/usage"
 WINDOWS = ("five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet")
 TIMEOUT_S = 4.0
+#: agy's buckets, by window, as the windows Divan knows.
+GEMINI_WINDOWS = {"5h": "five_hour", "weekly": "seven_day"}
+#: The bucket group a Gemini chat spends: Divan runs agy's Gemini models; its
+#: Claude ones are another group of their own.
+GEMINI_GROUP = "Gemini Models"
 #: After a 429 a sign-in is not asked again for at least this long. Tools that
 #: kept asking every 30-60 s were held at 429 for hours.
 BACKOFF_S = 600.0
@@ -76,9 +85,40 @@ def rows(body: dict) -> list[dict]:
     return out
 
 
+def wait_s(a: acct.Account) -> float:
+    """How long `read` may take for this sign-in."""
+    return acct.AGY_TIMEOUT_S + 1 if a.provider == "gemini" else TIMEOUT_S + 1
+
+
+def gemini_rows(data: dict) -> list[dict]:
+    """`agy usage --json`'s answer as window rows. A bucket's `remaining_fraction`
+    is what is left; its `reset_time` has no meaning until the bucket was first
+    spent from (the epoch)."""
+    groups = ((data.get("command") or {}).get("data") or {}).get("groups") or []
+    out = []
+    for g in groups:
+        if not isinstance(g, dict) or g.get("name") != GEMINI_GROUP:
+            continue
+        for b in g.get("buckets") or []:
+            window = GEMINI_WINDOWS.get(b.get("window")) if isinstance(b, dict) else None
+            left = b.get("remaining_fraction") if window else None
+            if not isinstance(left, (int, float)):
+                continue
+            try:
+                resets = datetime.fromisoformat(str(b.get("reset_time")).replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                resets = None
+            out.append({"window": window, "utilization": max(0.0, min(1.0, 1.0 - float(left))),
+                        "resets_at": resets if resets and resets > 0 else None})
+    return out
+
+
 def read(a: acct.Account) -> list[dict]:
     """Ask the service where this sign-in's plan stands. Never raises; nothing
     to say is an empty list."""
+    if a.provider == "gemini":
+        data, _ = acct.agy_usage(a)
+        return gemini_rows(data) if data else []
     if a.provider != "claude" or (a.api_key and not acct.is_oauth_token(a.api_key)):
         return []
     token = a.api_key.strip() if a.api_key else _token(a, time.time())

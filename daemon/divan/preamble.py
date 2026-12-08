@@ -88,11 +88,26 @@ def captcha_line() -> str:
     )
 
 
-# The phone app draws a closed ```mermaid fence as a diagram (#645). One
-# sentence, so agents know a chart needs no picture file.
+def agent_note_line() -> str:
+    """How an agent writes to another agent's chat without it reading as the person."""
+    return (
+        "To message another agent, run "
+        f"`{sys.executable} -m divan chat send --to CHAT_ID --from-chat $DIVAN_CHAT_ID 'text'` "
+        "(text '-' reads stdin). It starts a turn in that chat, marked as a note from you: "
+        "the app folds it into one line and sends the person no push. Say in the text who you "
+        "are and what you need; the other agent reads it as a message. Never send into another "
+        "chat any other way."
+    )
+
+
+# The phone app draws a closed ```mermaid fence as a diagram (#645). Said so
+# agents know a chart needs no picture file, and that a wide one is shrunk to
+# the chat's width, where its words are too small to read.
 DIAGRAM_LINE = (
     "A ```mermaid block (flowchart, sequence, pie, xychart-beta) is drawn as a "
-    "diagram in the app; for a simple chart or diagram prefer it over rendering a PNG."
+    "diagram in the app; for a simple chart or diagram prefer it over rendering a PNG. "
+    "Keep it narrow enough for a phone screen: top-down flowcharts, at most four sequence "
+    "participants, short labels."
 )
 
 # The widgets server's cards (widgets.py). Without this a model that has the
@@ -166,10 +181,12 @@ def build(cfg, pc, tool: str = "claude") -> str:
         "  text. This is the way to send a screenshot, a rendered slide, a PDF — not",
         "  e-mail, not base64.",
         f"- {DIAGRAM_LINE}",
-        f"- {WIDGETS_LINE}",
+        # Gemini is not given the widgets (providers/gemini.py).
+        *([f"- {WIDGETS_LINE}"] if tool != "gemini" else []),
         f"- {secret_line()}",
         *([f"- {askpass.guidance(cfg)}"] if askpass.guidance(cfg) else []),
         f"- {captcha_line()}",
+        f"- {agent_note_line()}",
         f"- {residents.skill_line(sys.executable)}",
         "",
         "If you are asked how any of this works — ports, storage, accounts, updates,",

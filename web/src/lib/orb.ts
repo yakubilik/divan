@@ -46,3 +46,14 @@ export const ORB_QUEUED: OrbState = 'breathing';
 
 /** The panel getting its connection to a computer back. */
 export const ORB_CONNECTING: OrbState = 'connecting';
+
+/** A call's phase (`lib/call.ts`) as an orb, by the phone's table
+ *  (`app/src/orb.ts`, `orbOfTalk`): hearing you is `listening`, thinking
+ *  `solving`, speaking `composing`, getting the line back `connecting`.
+ *  `ended` has none. */
+const TALK: Record<string, OrbState> = {
+  connecting: 'connecting', reconnecting: 'connecting',
+  preparing: 'breathing', listening: 'breathing',
+  hearing: 'listening', thinking: 'solving', speaking: 'composing',
+};
+export const orbOfTalk = (phase: string): OrbState | null => TALK[phase] ?? null;
