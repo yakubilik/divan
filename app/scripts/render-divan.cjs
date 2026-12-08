@@ -379,6 +379,17 @@ Module._load = function (request, parent, isMain) {
       && path.resolve(path.dirname(parent.filename), request) === path.join(root, 'vendor/thinking-orbs-native/src')) {
     return ORB_PORT;
   }
+  // The send button's liquid metal and the dictation's waveform and glow are
+  // Skia drawn on animation frames too: their boxes stand in.
+  if (request.startsWith('.') && parent
+      && path.resolve(path.dirname(parent.filename), request) === path.join(root, 'vendor/metal-fx-native/src')) {
+    return { MetalFx: ({ children }) => children };
+  }
+  if (request.startsWith('.') && parent) {
+    const at = path.resolve(path.dirname(parent.filename), request);
+    if (at === path.join(root, 'src/components/live-waveform')) return { LiveWaveform: host('div', 'LiveWaveform') };
+    if (at === path.join(root, 'src/components/voice-glow')) return { VoiceGlow: host('div', 'VoiceGlow') };
+  }
   if (request.startsWith('.') && parent
       && path.resolve(path.dirname(parent.filename), request) === path.join(root, 'src/store')) return STORE;
   if (request.startsWith('.') && parent && !OVERLAY_LOADING
