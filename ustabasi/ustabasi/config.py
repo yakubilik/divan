@@ -315,7 +315,15 @@ DEFAULTS = {
     # bucket is spent (`agy usage`) waits for it like a limited Claude account. Triage stays on
     # Claude: it runs as a Claude agent. An account Divan added has its folder in
     # ~/.divan/accounts/gemini-<hex>, which is agy's HOME for the run.
+    # A ticket may also name a Gemini model for its worker or verifier itself (card.models,
+    # `ustabasi add --model gemini-4-neon-xhigh`): that role then runs only here, with that
+    # model, and the ticket waits while no Gemini account is free (supervisor.gemini_role).
     "gemini_accounts": [],
+    # the model (`agy --model`) a fallback run on a Gemini account gets, by role, when the
+    # ticket names none of its own; empty leaves agy on its own default. The ids are agy's
+    # (`agy models`), each with its thinking level, e.g.
+    # {"worker": "gemini-4-neon-xhigh", "verifier": "gemini-4-neon-high"}.
+    "gemini_models": {"worker": "", "verifier": ""},
     "gemini_bin": "agy",
     "divan_accounts_py": "",
     "divan_config": str(DIVAN_HOME / "config.toml"),

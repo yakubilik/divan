@@ -239,6 +239,35 @@ group('the board: a column per status, Queued in the queue\'s own order');
     && talk(43).says === 'done' && !talk(43).answers.length, `${JSON.stringify(talk(41))} · ${JSON.stringify(talk(43))}`);
 }
 
+group('a comparison run and a run on Gemini say so on their card');
+{
+  // The same ticket filed twice to compare two engines: `ustabasi add --model
+  // gemini-4-neon-xhigh --no-merge` beside the usual one on Claude.
+  const worker = (engine, model) => [{ stage: 'worker', round: 1, at: NOW - 600, engine, model, account: 'g' }];
+  const rows = everything([
+    t(501, 'quire', 'running', { stage: 'worker', comparison: true, merges: false,
+      steps: worker('gemini', 'gemini-4-neon-xhigh') }),
+    t(502, 'quire', 'done', { comparison: true, merges: false, steps: worker('gemini', 'gemini-4-neon-xhigh') }),
+    t(503, 'quire', 'done', { merged: 'merged into main (abc1234)', steps: worker('claude', 'claude-opus-5-5') }),
+    t(504, 'quire', 'running', { steps: worker('gemini', null) }),
+    t(505, 'quire', 'done', { merges: false, steps: [] }),
+  ]);
+  const meta = (id) => W.cardMeta(rows.find((f) => f.ticket.id === id), NOW);
+  ok('a running comparison run names its engine and model, and that it is one',
+    meta(501).endsWith(' · Gemini · gemini-4-neon-xhigh · comparison run'), meta(501));
+  ok('…and once done, that its branch is kept and not merged',
+    meta(502) === 'done today 11:59 · Gemini · gemini-4-neon-xhigh · comparison run · branch kept, not merged', meta(502));
+  ok('a ticket merged as usual on Claude reads as it always has',
+    meta(503) === 'done today 11:59 · merged', meta(503));
+  ok('a worker on Gemini with no model chosen is on agy\'s default',
+    meta(504).endsWith(' · Gemini · agy default'), meta(504));
+  ok('a no-merge card says its branch is kept',
+    meta(505) === 'done today 11:59 · branch kept, not merged', meta(505));
+  ok('…and the finished list says the same',
+    W.finished('studio', { available: true, tickets: [rows.find((f) => f.ticket.id === 502).ticket] }, NOW)[0]
+      .meta.includes('comparison run · branch kept, not merged'));
+}
+
 const today = W.dayKey(NOW);
 const daysAgo = (n) => W.dayKey(NOW - n * D);
 group('the date picker: finished by finished_at, in flight by last activity');

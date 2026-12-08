@@ -235,6 +235,12 @@ def _ticket(row: sqlite3.Row, last_event: dict | None,
         # out of the events. Nothing else answers "what is it doing now" —
         # `stage` and `round` say where it is, not how it got there.
         "steps": steps,
+        # Whether the queue merges it once the verifier passes it. Not one it
+        # ends done with its branch kept, for a person to merge or drop: a
+        # comparison run (`"merge": false`, `ustabasi add --no-merge`), the
+        # same ticket on another engine beside it, or a card saying `no-merge`.
+        "merges": not (card.get("merge") is False or "no-merge" in (card.get("allowed") or [])),
+        "comparison": card.get("merge") is False,
     }
 
 
@@ -532,15 +538,32 @@ async def prioritise(ticket_id: int, priority: int = 1) -> dict:
 # events are a checklist — which steps are behind it, which one it is on, and
 # which of the ones behind it were turned down.
 
-# `worker round 1 pid 26328 model claude-opus-5 account main`, which is the
-# queue writing to its own log. Every field after the round is optional: an
-# older queue wrote fewer of them, and a step with no pid is still a step.
+# `worker round 1 pid 26328 model claude-opus-5 account main engine claude`,
+# which is the queue writing to its own log. Every field after the round is
+# optional: an older queue wrote fewer of them, and a step with no pid is still
+# a step. The engine is the tool the run went through: `claude`, or `gemini`
+# for a run through Antigravity on a Gemini account.
 START_LINE = re.compile(
     r"^\s*(\w+)\s+round\s+(\d+)"
     r"(?:.*?\bpid\s+(\d+))?"
     r"(?:.*?\bmodel\s+(\S+))?"
     r"(?:.*?\baccount\s+(\S+))?"
+    r"(?:.*?\bengine\s+(\S+))?"
 )
+
+
+def _engine(said: str | None, model: str | None) -> str | None:
+    """The engine a run went through: the queue's word for it, or, from a queue
+    that wrote none, what its model id says (`claude-…`, `gemini-…`). None
+    where neither says (a check, a model id of neither family, or a Gemini run
+    on agy's default model from before engines were written): a step carries
+    no key it has nothing to say with."""
+    if said and said != "-":
+        return said
+    for engine in ("claude", "gemini"):
+        if (model or "").startswith(f"{engine}-"):
+            return engine
+    return None
 
 # What ended the step that was running, in the word the checklist marks it with.
 # `ok` is a step that did what it was for; `rejected` is a verifier sending the
@@ -595,12 +618,14 @@ def _steps(events: list[sqlite3.Row], status: str) -> list[dict]:
             if not m:
                 continue
             close(ev["ts"], "stopped")
+            model = None if m.group(4) == "-" else m.group(4)
             out.append(step(
                 stage=m.group(1), round=int(m.group(2)), at=ev["ts"],
                 pid=int(m.group(3)) if m.group(3) else None,
-                # The queue writes a dash for the two a check has none of.
-                model=None if m.group(4) == "-" else m.group(4),
+                # The queue writes a dash for the ones a check has none of.
+                model=model,
                 account=None if m.group(5) == "-" else m.group(5),
+                engine=_engine(m.group(6), model),
             ))
         elif kind == "check":
             # The check's own words on how it went. It is usually a step that
@@ -1088,6 +1113,22 @@ def _ticket_runs(row: sqlite3.Row) -> list[tuple[Path, int, str, float]]:
     return sorted(out, key=lambda r: (r[3], r[0].name))
 
 
+def _run_engine(path: Path) -> tuple[str | None, str | None]:
+    """(engine, model) a run went through, off the command the queue started it
+    with (`cmd.json`): `gemini` for a run through Antigravity on a Gemini
+    account, `claude` for any other, and the `--model` it was given — none for
+    a Gemini run left on agy's own default. (None, None) where it cannot be read."""
+    try:
+        spec = json.loads((path / "cmd.json").read_text())
+    except (OSError, ValueError):
+        return None, None
+    argv = [str(a) for a in spec.get("argv") or []] if isinstance(spec, dict) else []
+    env = (spec.get("env") if isinstance(spec, dict) else None) or {}
+    engine = "gemini" if env.get("USTABASI_PROVIDER") == "gemini" else "claude"
+    model = argv[argv.index("--model") + 1] if "--model" in argv[:-1] else None
+    return engine, model
+
+
 def telemetry(ticket_id: int) -> dict | None:
     """How long this ticket's runs took and what they used, run by run and
     added up. None where there is no queue, no such ticket, or no run of it
@@ -1145,10 +1186,14 @@ def telemetry(ticket_id: int) -> dict | None:
                 for k, v in r["turn"].items():
                     tokens[k] += v
 
+        # Which engine and model it ran on: the same ticket is run on Claude and
+        # on Gemini side by side to compare them, and this says which was which.
+        engine, model_name = (None, None) if shell else _run_engine(path)
         runs.append({
             "run": path.name, "stage": stage, "round": round_no,
             "started_at": started, "ended_at": ended, "live": live,
             "model": not shell, "session": log["session"],
+            "engine": engine, "model_name": model_name,
             "tokens": {k: int(v) for k, v in tokens.items()} if tokens is not None else None,
             "cost_usd": round(cost, 6) if cost is not None else None,
         })

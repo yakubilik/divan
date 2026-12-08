@@ -109,5 +109,30 @@ group('figures nobody reported');
     && usageFace({ runs: [] }, T0) === null);
 }
 
+group('every run says which engine and model it ran on');
+{
+  // A ticket whose worker runs on Gemini and verifier on Claude
+  // (`ustabasi add --model gemini-4-neon-xhigh`), and one older run the
+  // daemon could not say anything about.
+  const face = usageFace({
+    runs: [
+      run('worker', 1, T0, 600, { engine: 'gemini', model_name: 'gemini-4-neon-xhigh' }),
+      run('check', 1, T0 + 700, 30, { engine: null, model_name: null }),
+      run('verifier', 1, T0 + 800, 60, { engine: 'claude', model_name: 'claude-sonnet-5-5' }),
+      run('worker', 2, T0 + 900, 60, { engine: 'gemini', model_name: null }),
+      run('worker', 3, T0 + 1000, 60),
+    ],
+    active_seconds: 810, tokens: null, cost_usd: null, cost_basis: null, unreported: 0,
+  }, T0 + 2000);
+  ok('each line names the engine and the model',
+    JSON.stringify(face.lines.map((l) => l.on))
+      === JSON.stringify(['Gemini · gemini-4-neon-xhigh', '', 'Claude · claude-sonnet-5-5', 'Gemini · agy default', '']),
+    JSON.stringify(face.lines.map((l) => l.on)));
+  const last = usageFace({ runs: [run('worker', 1, T0, 60, { engine: 'gemini', model_name: 'gemini-4-neon-xhigh' })],
+    active_seconds: 60, tokens: null, cost_usd: null, cost_basis: null, unreported: 0 }, T0 + 100);
+  ok('…and so does the last run\'s row', row(last, 'run').scope.endsWith(' · Gemini · gemini-4-neon-xhigh'),
+    row(last, 'run').scope);
+}
+
 if (failures) { console.error(`\n${failures} failed`); process.exit(1); }
 console.log('ok — a ticket’s time and usage');
