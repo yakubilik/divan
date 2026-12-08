@@ -20,7 +20,8 @@ import { filesTickets, useDescribe, useFiledQueue } from '../lib/filed-queue';
 import { newDeliveryId } from '../lib/delivery';
 import { useFleet } from '../lib/fleet';
 import { useAnswered } from '../lib/first-pass';
-import { AgentFigure } from './Roster';
+import { AgentFace, AgentFigure } from './Roster';
+import { ProviderMark } from './Sidebar';
 import type { PresenceState, Resident } from '../lib/protocol';
 import { t } from '../lib/i18n';
 
@@ -520,7 +521,8 @@ export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, 
             </div>
           )}
           <Timeline items={log.items} hostKey={hostKey ?? ''} chatId={chat.id} onRespond={onRespond} tickets={link} busy={busy}
-            onSend={(text) => onSend(text, [], newDeliveryId())} />
+            onSend={(text) => onSend(text, [], newDeliveryId())}
+            face={resident ? <AgentFace hostKey={hostKey ?? ''} r={resident} state="idle" size={26} /> : <ProviderMark provider={chat.provider} agent={agent} size={26} />} />
         </div>
       </div>
       {/* The same column the conversation reads in, so the box sits under it. */}

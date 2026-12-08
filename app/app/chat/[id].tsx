@@ -25,8 +25,7 @@ import { isPhoto } from '../../src/media-size';
 import { CardBoundary, Widget } from '../../src/components/widget';
 import { widgetOf } from '../../src/widgets';
 import { chatOptionAnswers } from '../../src/option-answers';
-import { orbOfTool, orbOfTurn } from '../../src/orb';
-import { ApprovalCard, AssistantText, CardLink, ConnectionBanner, LearnedNote, SwitchNote, ThinkingRow, ToolCard, ToolGroup, TaskStack, TranscriptSkeleton, TurnFooter, UserBubble, WorkingRow } from '../../src/components/chat';
+import { ApprovalCard, AssistantText, CardLink, ConnectionBanner, LearnedNote, SwitchNote, TaskStack, TranscriptSkeleton, TurnFooter, UserBubble, WorkingAvatar } from '../../src/components/chat';
 import { useDivanView, useQueueWhile } from '../../src/queue';
 import { client } from '../../src/ws';
 import { PressWatch } from '../../src/press';
@@ -94,12 +93,11 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   const T = useT();
   const c = useColors();
   const chat = useStore((s) => s.chats[id!]);
+  const agentMarks = useStore((s) => s.agentMarks);
   // A resident agent's home: the header is the agent, as the roster draws it.
   const resident = useStore((s) => (s.residents ?? []).find((r) => r.home_chat_id === id));
   const events = useStore((s) => s.events[id!]);
   const live = useStore((s) => s.live[id!]);
-  const thinking = useStore((s) => s.thinking[id!]);
-  const progress = useStore((s) => s.progress[id!]);
   const busy = useStore((s) => s.busy[id!]);
   const conn = useStore((s) => s.conn);
   const historyDenied = useStore((s) => s.host?.historyDenied);
@@ -129,16 +127,6 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
       createGroup: s.createGroup, settleLive: s.settleLive, loadAccounts: s.loadAccounts,
     })));
   const [text, setText] = useState('');
-  // Elapsed is measured from the user message that opened the turn, not from
-  // when this screen mounted: reopening a chat mid-turn — or coming back after
-  // iOS froze the timers in the background — used to restart the clock at 0s
-  // and make a long turn look stuck. The daemon stamps events in seconds.
-  const mounted = useRef(Date.now());
-  const turnStart = useMemo(() => {
-    if (!busy) return null;
-    const u = [...(events || [])].reverse().find((e) => e.event === 'message.user');
-    return u ? u.ts * 1000 : mounted.current;
-  }, [busy, events]);
   const [pending, setPending] = useState<Attachment[]>([]);
   const [uploading, setUploading] = useState(0);
   // The + menu: where the + is on the screen while its droplets are out
@@ -334,24 +322,16 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
       data: { text: m.text, attachments: m.attachments, client_id: m.client_id, out: m.state === 'sent' ? undefined : m.state, error: m.error },
     } as TimelineItem));
     if (live) out.push({ key: 'live', kind: 'assistant', data: { text: typed, live: !live.final || typed.length < live.text.length } });
-    else if (busy) {
-      // No text yet: say what the turn is doing instead of showing nothing.
-      const lastTool = items.flatMap((i) => (i.kind === 'tools' ? i.data as TimelineItem[] : [i]))
-        .reverse().find((i) => i.kind === 'tool' && !i.result);
-      const phase = lastTool || progress?.open_tools ? T('wsWorking') : thinking ? T('wsThinking') : T('wsStarting');
-      // The orb says the same: the tool that is running, or else thinking.
-      const orb = lastTool ? orbOfTool(lastTool.data.tool) : progress?.open_tools ? 'working' : orbOfTurn(null);
-      if (thinking?.trim()) out.push({ key: 'thinking', kind: 'thinking', data: { text: thinking.trim().slice(-240) } } as any);
-      // A turn waiting on a decision is not working; the card says what it
-      // is waiting for.
-      // So is one waiting on the person's hands in its browser.
-      if (!items.some((i) => (i.kind === 'approval' && !i.decision) || (i.kind === 'handover' && !i.closed))) {
-        out.push({ key: 'working', kind: 'working', data: { phase, orb } } as any);
-      }
+    // While the turn runs the agent's face pulses under the reply that is
+    // coming; the tools and thoughts behind it are not drawn. A turn waiting
+    // on a decision is not working: the card says what it is waiting for.
+    // So is one waiting on the person's hands in its browser.
+    if ((live || busy) && !items.some((i) => (i.kind === 'approval' && !i.decision) || (i.kind === 'handover' && !i.closed))) {
+      out.push({ key: 'working', kind: 'working', data: {} } as any);
     }
     out.push(...waiting);
     return out.reverse();
-  }, [items, live, typed, busy, thinking, progress, turnStart, T, outgoing, events]);
+  }, [items, live, typed, busy, outgoing, events]);
 
   // Opened at a message rather than at the bottom: once, as soon as the
   // message is in hand — from this phone's copy, or else from the computer's
@@ -679,12 +659,10 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
     return rows.length ? <TaskStack>{rows}</TaskStack> : null;
   };
 
+  const agentMark = chat?.agent_id ? agentMarks?.[chat.agent_id] ?? null : null;
   const renderItem = useCallback(({ item }: { item: TimelineItem }) => {
     switch (item.kind as string) {
-      case 'working':
-        return <WorkingRow phase={item.data.phase} orb={item.data.orb} since={turnStart ?? Date.now()}
-                 tokens={progress?.output_tokens} tools={progress?.open_tools} />;
-      case 'thinking': return <ThinkingRow text={item.data.text} />;
+      case 'working': return <WorkingAvatar provider={chat?.provider ?? 'claude'} agent={agentMark} />;
       // No long-press wrapper on either bubble: long-press is the gesture that
       // starts a text selection, and a Pressable takes it first. Copying the
       // whole message is still one tap away — iOS offers Select All beside Copy
@@ -693,7 +671,8 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
                                       from={item.data.from_chat ? String(item.data.from_name ?? '') : undefined}
                                       out={item.data.out} onOut={item.data.client_id ? () => onOutboxTap(item.data.client_id, item.data.error) : undefined} />;
       case 'assistant':
-        if (item.data.thinking) return <ThinkingRow text={item.data.thinking.trim().slice(-240)} />;
+        // A thought is the agent's work, not something it said.
+        if (item.data.thinking) return null;
         {
           // Said without being asked: which routine it came from, as the panel labels it.
           const text = <AssistantText text={item.data.text} streaming={item.data.live} attachments={item.data.attachments} chatId={id} sentAt={item.ts} />;
@@ -705,26 +684,25 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
             </View>
           );
         }
-      case 'tool': return (
-        <View style={{ gap: 8 }}>
-          {widgetOf(item.data.tool, item.data.input, !!item.result && !item.result.is_error) ? (
-            <CardBoundary fallback={<ToolCard id={item.data.id} tool={item.data.tool} input={item.data.input} result={item.result} />}>
+      // A tool call is not drawn; an options card to answer, or a card it
+      // filed, is a result and stays.
+      case 'tool': {
+        const filed = links([item.result]);
+        if (!widgetOf(item.data.tool, item.data.input, !!item.result && !item.result.is_error)) return filed;
+        return (
+          <View style={{ gap: 8 }}>
+            <CardBoundary fallback={null}>
               <Widget tool={item.data.tool} input={item.data.input} shown answer={answers.get(item.data.id)}
                 onSend={async (t) => {
                   try { await send(id!, t, []); }
                   catch (e: any) { alert(T('notSent'), e?.message || T('error')); throw e; }
                 }} />
             </CardBoundary>
-          ) : <ToolCard id={item.data.id} tool={item.data.tool} input={item.data.input} result={item.result} />}
-          {links([item.result])}
-        </View>
-      );
-      case 'tools': return (
-        <View style={{ gap: 8 }}>
-          <ToolGroup items={item.data} />
-          {links((item.data as any[]).map((x) => x.result))}
-        </View>
-      );
+            {filed}
+          </View>
+        );
+      }
+      case 'tools': return links((item.data as any[]).map((x) => x.result));
       case 'approval': return (
         <ApprovalCard tool={item.data.tool} input={item.data.input} preview={item.data.preview} danger={item.data.danger} decision={item.decision ?? null} why={item.why ?? null} cwd={chat?.cwd}
           onDecide={(d, response) => respond(id!, item.data.request_id, d, response).catch((e) => {
@@ -744,7 +722,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
                               from={accountLabel(item.data.from)} window={fullest(item.data.from)} reason={item.data.reason} />;
       default: return null;
     }
-  }, [id, respond, T, accounts, limits, turnStart, progress, queueWords, boardWords, answers]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [id, respond, T, accounts, limits, chat?.provider, agentMark, queueWords, boardWords, answers]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const composerBottom = kbVisible ? 8 : Math.max(insets.bottom - 4, 10);
 

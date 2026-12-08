@@ -27,6 +27,7 @@ import { mono } from '../ui/kit';
 import { ChatComposer } from './ChatComposer';
 import { ModelGroups } from './ModelGroups';
 import { OlderHistory } from './OlderHistory';
+import { ProviderMark } from './Sidebar';
 import { Timeline } from './Timeline';
 import { t } from '../lib/i18n';
 import { live, useAnswered } from '../lib/first-pass';
@@ -355,6 +356,8 @@ export function ChatPanel({ told, place, onPlace, big, onBig, onMinimise, onClos
       <OlderHistory hostKey={told.host} chatId={told.chatId} log={log} />
       <Timeline
         items={log.items} hostKey={told.host} chatId={told.chatId} busy={busy}
+        face={chat ? <ProviderMark provider={chat.provider} size={26}
+          agent={chat.agent_id ? slot?.agentMarks?.[chat.agent_id] : null} /> : undefined}
         onRespond={(rid, d, response) => respond(told.host, told.chatId, rid, d, response)}
         onSend={(text) => say(text)}
       />

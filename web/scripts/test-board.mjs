@@ -51,6 +51,12 @@ for (const f of readdirSync(out, { recursive: true, withFileTypes: true })) {
       spec.endsWith('.js') ? m : `${a}${spec}.js${z}`
     )));
 }
+// The chat window's agent mark (Sidebar's ProviderMark) imports the tools'
+// icons; outside vite a picture is its address.
+mkdirSync(join(out, 'src', 'assets'), { recursive: true });
+for (const f of readdirSync(join(web, 'src', 'assets'))) {
+  if (f.endsWith('.png')) writeFileSync(join(out, 'src', 'assets', `${f}.js`), `export default ${JSON.stringify(`/assets/${f}`)};\n`);
+}
 
 // A picture is a URL to the bundler; to node it is a module that says which.
 // The model pickers draw each tool's icon (components/ModelGroups.tsx).
