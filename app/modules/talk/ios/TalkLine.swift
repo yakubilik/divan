@@ -993,7 +993,8 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
       sendJSON(played)
       if !playout.speaking && phase == "speaking" { setPhase("listening") }
     }
-    if ticks % 5 == 0 {
+    // A dictation's box draws its waveform from these: more often than a call needs.
+    if ticks % (dictating ? 2 : 5) == 0 {
       let mic = muted ? 0 : min(1, micPeak * 2.5), out = min(1, r.peak * 2.5)
       TalkLine.level = (Double(mic), Double(out))
       emit(["type": "level", "mic": mic, "out": out])

@@ -9,11 +9,10 @@
  *  (`handover-harness.tsx`), on a stand-in computer whose page is a picture of
  *  a sign-in form, and checks what reaches that page:
  *
- *   - a click on the page's field gives the keyboard to it, with no box and no
- *     Send: each key goes as it is pressed, Backspace, Tab and Enter
- *     included, with no frame for a newer picture to refuse it by, and the
- *     paste shortcut pastes;
- *   - Next field and Paste leave the keys with the page, not on a button;
+ *   - a click on the page's field gives the keyboard to it, with no box, no
+ *     Send and no keys of our own to press: each key goes as it is pressed,
+ *     Backspace, Tab, Shift+Tab and Enter included, with no frame for a newer
+ *     picture to refuse it by, and the paste shortcut pastes;
  *   - the field turns into a password field when the page's does;
  *   - the wheel scrolls the page once it has been clicked;
  *   - Full screen shows the page larger, where typing works the same;
@@ -200,8 +199,8 @@ try {
     ok('an open sign-in handover is a card in the chat, with the page in it', up);
     if (!up) throw new Error('no card');
     const words = await e('return document.querySelector("[data-handover-card]").textContent');
-    ok('the card says what it is and where, and has no box to type in and no Send',
-      /A sign-in for you/.test(words) && /accounts\.google\.com/.test(words) && !/Send/.test(words)
+    ok('the card says what it is and where, and has no box to type in, no Send and no keys of its own',
+      /A sign-in for you/.test(words) && /accounts\.google\.com/.test(words) && !/Send|Next field|Keyboard|Paste/.test(words)
       && !(await e('return [...document.querySelectorAll("[data-handover-card] input")].some((i) => i.offsetWidth > 2)')), words);
     if (shots) {
       await e('document.querySelector("[data-handover-card]").scrollIntoView({ block: "center" })');
@@ -216,7 +215,6 @@ try {
     ok('a click on the page\'s field goes to the page as a tap there',
       got.length === 1 && got[0].type === 'tap' && got[0].x > 0.5 && got[0].y > 0.3 && got[0].y < 0.6, JSON.stringify(got));
     ok('…and the keyboard is the page\'s at once', await keysFocused(e));
-    ok('…said under the page', /Your keys go to the page/.test(await e('return document.querySelector("[data-handover-card]").textContent')));
 
     for (const k of ['m', 'e', 'x', 'Backspace', 'Backspace', 'Backspace']) await key(page, k);
     await key(page, 'Backspace'); // nothing typed here now: it deletes what the page held before
@@ -251,29 +249,18 @@ try {
     ok('the page\'s fields end up holding what was typed', filled.fields.join('|') === 'me@example.com|pw' && filled.enters === 1,
       JSON.stringify(filled));
 
+    await page('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, modifiers: 8 });
+    await page('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, modifiers: 8 });
+    await settle();
+    got = await inputs(e);
+    ok('Shift+Tab goes back a field on the page', got.at(-1)?.key === 'Tab' && got.at(-1)?.shift === true && await keysFocused(e),
+      JSON.stringify(got.at(-1)));
+
     await page('Input.dispatchMouseEvent', { type: 'mouseWheel', x: at.x, y: at.y, deltaX: 0, deltaY: 240 });
     await sleep(400);
     got = (await inputs(e)).filter((a) => a.type === 'scroll');
     ok('the wheel over a page that has been clicked scrolls it the way it turned',
       got.length >= 1 && got.every((a) => a.dy > 0 && a.dx === 0), JSON.stringify(got));
-
-    // The chips pressed with the mouse, as a person would: the keys stay with
-    // the page, and Enter is the page's, not the button's again.
-    const chip = async (label) => {
-      const c = await e(`const b = [...document.querySelectorAll("[data-handover-card] button")].find((x) => x.textContent.trim() === ${JSON.stringify(label)});
-        const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 };`);
-      await click(page, c.x, c.y);
-      await settle();
-    };
-    const before = (await inputs(e)).length;
-    await chip('Next field');
-    await key(page, 'q');
-    await chip('Paste');
-    await key(page, 'Enter');
-    await settle();
-    got = (await inputs(e)).slice(before);
-    ok('after Next field and Paste the keys still go to the page, and Enter is the page\'s',
-      got.map((a) => a.text ?? a.key).join() === 'Tab,q,me@example.com,Enter' && await keysFocused(e), JSON.stringify(got));
 
     await e('[...document.querySelectorAll("[data-handover-card] button")].find((b) => b.textContent.includes("Full screen")).click()');
     await sleep(800);
