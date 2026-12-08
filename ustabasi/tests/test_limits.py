@@ -188,6 +188,49 @@ class SignedOutTest(LoopCase):
         self.cli("tick")
         self.assertNotIn("signed out", self.cli("ls", "--all"))
 
+    def test_claude_account_near_limit_in_divan_db_is_skipped_before_starting(self):
+        """A Claude account whose active Divan usage window is rejected or >= threshold
+        is skipped before starting a ticket, picking the next healthy account instead."""
+        import json as _json
+        import sqlite3
+
+        acct_a = self.tmp / "acct-a"
+        acct_b = self.tmp / "acct-b"
+        acct_a.mkdir(exist_ok=True)
+        acct_b.mkdir(exist_ok=True)
+        dv = self.tmp / "divan-preflight.sqlite"
+        conn = sqlite3.connect(dv)
+        conn.execute("CREATE TABLE limits (account_key TEXT, window TEXT, payload TEXT, at REAL)")
+        now = time.time()
+        # Account a is at 92% on five_hour (above 0.90 threshold) and resets in 1h -> skip
+        conn.execute(
+            "INSERT INTO limits VALUES (?, 'five_hour', ?, ?)",
+            (acct_a.name, _json.dumps({"status": "allowed_warning", "utilization": 0.92, "resets_at": now + 3600}), now),
+        )
+        # Account b is at 40% on five_hour and its old rejected row already reset -> usable
+        conn.execute(
+            "INSERT INTO limits VALUES (?, 'five_hour', ?, ?)",
+            (acct_b.name, _json.dumps({"status": "allowed", "utilization": 0.40, "resets_at": now + 3600}), now),
+        )
+        conn.execute(
+            "INSERT INTO limits VALUES (?, 'seven_day', ?, ?)",
+            (acct_b.name, _json.dumps({"status": "rejected", "utilization": 1.0, "resets_at": now - 60}), now - 120),
+        )
+        conn.commit()
+        conn.close()
+
+        self._cfg(
+            claude_accounts=[{"name": "a", "dir": str(acct_a)}, {"name": "b", "dir": str(acct_b)}],
+            divan_db=str(dv),
+            claude_limit_threshold=0.90,
+        )
+        tid = self.ticket()
+        self.run_until(tid, ["[done", "[failed", "[blocked"])
+        self.assertIn("[done", self.status(tid))
+        events = self.cli("show", str(tid), "--events", "100")
+        self.assertIn("account b", events)
+        self.assertNotIn("account a", events)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -573,7 +573,7 @@ ENDED_BY = {
     "report": "ok", "done": "ok", "check": "ok",
     "requeue": "rejected",
     "blocked": "blocked", "failed": "failed", "cancelled": "cancelled",
-    "stuck": "stopped", "crash": "stopped", "limit": "stopped",
+    "stuck": "stopped", "crash": "stopped", "limit": "limited",
 }
 
 # One line of why a step ended, next to the mark. A report is thousands of

@@ -859,6 +859,8 @@ const en = {
   boardDidRequest: 'asked to put it live', boardDidApprove: 'approved the request', boardDidReject: 'rejected the request',
   boardDidQueue: 'took it into the queue', boardDidGoLive: 'put it live',
   boardDidBuild: 'finished the build', boardDidNotBuild: 'could not finish the build', boardDidAsk: 'asked a question',
+  boardIsBuilding: 'is building', boardIsTesting: 'is running the tests', boardIsChecking: 'is checking the work',
+  boardHitLimit: 'hit the usage limit',
   boardDidPassTests: 'passed the tests', boardDidFailTests: 'found failing tests',
   boardDidPass: 'passed the check', boardDidSendBack: 'sent it back',
   // lib/chat-list.ts
