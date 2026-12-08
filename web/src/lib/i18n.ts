@@ -1157,6 +1157,8 @@ const en = {
   ustabasiWaitingForAFree2: 'Waiting for a free slot. Nothing has started yet.',
   ustabasiNothingHasHappenedHere: 'Nothing has happened here yet.',
   ustabasiInThisRound: '{span} in this round',
+  ustabasiComparisonRun: 'comparison run',
+  ustabasiBranchKept: 'branch kept, not merged',
   // lib/work.ts
   workWorkerWaiting: 'worker waiting',
   workWaitsFor: 'waits for #{v1}',

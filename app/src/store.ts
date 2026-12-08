@@ -425,7 +425,10 @@ interface State {
   markSeen: (id: string) => Promise<void>;
   respond: (id: string, requestId: string, decision: 'allow' | 'allow_session' | 'deny', response?: Record<string, unknown>) => Promise<void>;
   uploadAttachment: (chatId: string, uri: string, name: string) => Promise<Attachment>;
-  loadAccounts: () => Promise<void>;
+  /** The computer's sign-ins. A call while one is in the air shares it; a
+   *  picker asking as it opens passes `recent`, and an answer from the last
+   *  few seconds (`ACCOUNTS_RECENT_MS`) stands rather than asking again. */
+  loadAccounts: (opts?: { recent?: boolean }) => Promise<void>;
   createAccount: (provider: Provider, label: string) => Promise<CliAccount>;
   importSignIn: (accountId: string, credentials: Record<string, unknown>) =>
     Promise<CliAccount & { verified: boolean; verify_error: string | null }>;
@@ -512,6 +515,13 @@ function historyLife(id: string): object {
 }
 /** chat id -> the chat.get already in the air for it. */
 const inFlightOpen = new Map<string, Promise<void>>();
+/** host id -> the `account.list` already in the air for it, and when one last
+ *  came back. Every picker asks again as it opens, and overlapping asks each
+ *  ran every tool's CLI once more (8 Dec 2026). */
+const accountsInFlight = new Map<string, Promise<void>>();
+const accountsReadAt = new Map<string, number>();
+/** How long a picker opening takes the last answer as it is. */
+export const ACCOUNTS_RECENT_MS = 5000;
 /** Chats on screen from this phone's own copy that the computer has not yet
  *  been asked about: how far behind the copy is, is not known. */
 const fromCopy = new Set<string>();
@@ -2112,9 +2122,23 @@ export const useStore = create<State>((set, get) => {
       return r?.message || '';
     },
 
-    loadAccounts: async () => {
-      const r = await client.call('account.list', {});
-      set({ accounts: r.accounts, accountSharing: r.sharing ?? null, accountsLoaded: true });
+    loadAccounts: (opts) => {
+      const host = get().activeHostId ?? '';
+      if (opts?.recent && get().accountsLoaded
+          && Date.now() - (accountsReadAt.get(host) ?? 0) < ACCOUNTS_RECENT_MS) return Promise.resolve();
+      const going = accountsInFlight.get(host);
+      if (going) return going;
+      const run = (async () => {
+        try {
+          const r = await client.call('account.list', {});
+          accountsReadAt.set(host, Date.now());
+          set({ accounts: r.accounts, accountSharing: r.sharing ?? null, accountsLoaded: true });
+        } finally {
+          accountsInFlight.delete(host);
+        }
+      })();
+      accountsInFlight.set(host, run);
+      return run;
     },
 
     importSignIn: async (accountId, credentials) => {

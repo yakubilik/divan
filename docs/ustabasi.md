@@ -75,7 +75,17 @@ Claude. On each move the run starts by reading the transcript of the session the
 Gemini run, since agy keeps no transcript a model reads), and the session it had on the tool it
 returns to is resumed, as a Divan chat does when it changes tool. A Gemini account whose
 models' 5-hour or weekly bucket is spent (`agy usage --json`, asked every three minutes at
-most) waits for that bucket's reset like a limited Claude account.
+most) waits for that bucket's reset like a limited Claude account. Such a fallback run gets
+the model `gemini_models` names for its role; empty leaves agy on its own default.
+
+**A ticket can run on Gemini by choice**, to compare it with Claude on real work: a Gemini
+model id for the worker or the verifier (`ustabasi add --model gemini-4-neon-xhigh`) runs
+that role through agy on a Gemini account with that model, under the same guards, while the
+other roles stay on Claude; while no Gemini account is free the ticket waits by itself. `add`
+refuses a model the configured Gemini accounts do not offer (`agy models`). File the same
+ticket a second time with `--no-merge`: a comparison run ends done with its branch kept,
+never merged and never pushed, and `ustabasi show` and the board say which engine and model
+each run used.
 
 ## What it needs
 
@@ -116,7 +126,8 @@ the same path for both the queue and the daemon.
    | `slots` | 1 | tickets running at the same time |
    | `default_allowed` | `["merge"]` | `[]` to merge nothing by yourself |
    | `claude_accounts` | `[]` (`~/.claude`) | accounts in priority order, `{name, dir}` |
-   | `gemini_accounts` | `[]` | Gemini (agy) Google sign-ins used while every Claude account is spent, `{name, dir}` |
+   | `gemini_accounts` | `[]` | Gemini (agy) Google sign-ins used while every Claude account is spent, or for a ticket's own Gemini model, `{name, dir}` |
+   | `gemini_models` | empty | the agy model a fallback run on Gemini gets, `{"worker": …, "verifier": …}` |
    | `owner_language` | `en` | the language agents write their questions to you in |
    | `owner_only_words` | `[]` | your language's words for keys and money (they skip triage) |
    | `notify_cmd` | `[]` | a command that gets each message on stdin |

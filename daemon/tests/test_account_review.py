@@ -1733,3 +1733,39 @@ def test_an_agent_made_without_an_account_is_not_put_on_a_metered_default(host):
             host.accounts.pop(aid)
         assert await host._unmetered_account('claude') is None
     asyncio.run(go())
+
+
+def test_a_sign_in_check_never_shows_a_signed_in_account_as_signed_out(monkeypatch, tmp_path):
+    # Read while its CLI runs (an overlapping list, a chat choosing its
+    # sign-in), the account still says what it said before the check.
+    a = acct.Account('c', 'codex', 'Codex', home=str(tmp_path / 'c'), logged_in=True, detail='Logged in')
+    seen = []
+
+    def run(*args, **kwargs):
+        seen.append(a.logged_in)
+        return SimpleNamespace(stdout='Logged in using ChatGPT\n', stderr='', returncode=0)
+    monkeypatch.setattr(acct.tools, 'find_cli', lambda name: '/usr/bin/true')
+    monkeypatch.setattr(acct.subprocess, 'run', run)
+    assert REFRESH_ACCOUNT(a) is a and a.logged_in and a.detail == 'Logged in using ChatGPT'
+    assert seen == [True]
+
+
+def test_overlapping_account_lists_share_one_round_of_checks(host, monkeypatch):
+    import threading
+    asked, gate = [], threading.Event()
+
+    def slow(a):
+        asked.append(a.id)
+        gate.wait(5)
+        return a
+    monkeypatch.setattr(acct, 'refresh', slow)
+
+    async def go():
+        first = asyncio.ensure_future(host.h_account_list(None, {}))
+        await asyncio.sleep(0.05)
+        second = asyncio.ensure_future(host.h_account_list(None, {}))
+        await asyncio.sleep(0.05)
+        gate.set()
+        return await first, await second
+    one, two = asyncio.run(go())
+    assert sorted(asked) == sorted(host.accounts) and one == two

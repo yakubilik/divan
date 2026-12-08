@@ -10,7 +10,7 @@
 import { useState, type CSSProperties, type ReactNode } from 'react';
 import { modelValue, readModel } from '../lib/compose';
 import { modelGroups, type ModelGroup } from '../lib/model-settings';
-import { PROVIDERS, TOOL_NAMES, type Catalog, type Provider } from '../lib/protocol';
+import { PROVIDERS, TOOL_NAMES, type Catalog, type CliAccount, type Provider } from '../lib/protocol';
 import { T } from '../lib/theme';
 import { mono } from '../ui/kit';
 import { ProviderMark } from './Sidebar';
@@ -18,18 +18,20 @@ import { t } from '../lib/i18n';
 
 export type GroupModel = ModelGroup['shown'][number];
 
-export function ModelGroups({ catalog, chosen, only, row }: {
+export function ModelGroups({ catalog, chosen, only, accounts, row }: {
   catalog: Partial<Catalog> | null | undefined;
   /** The model in use: kept in sight even where it is not one of the first. */
   chosen: { provider: Provider; model: string | null } | null;
   /** One tool only, for a chat that stays on its own. */
   only?: Provider;
+  /** The computer's sign-ins: a tool none of them is signed in to is not offered. */
+  accounts?: readonly CliAccount[];
   row: (provider: Provider, model: GroupModel) => ReactNode;
 }) {
   const [open, setOpen] = useState<Provider[]>([]);
   return (
     <>
-      {modelGroups(catalog, chosen, open, only).map((g, i) => (
+      {modelGroups(catalog, chosen, open, only, accounts).map((g, i) => (
         <div key={g.provider} role="group" aria-label={TOOL_NAMES[g.provider] ?? g.provider} data-model-group={g.provider}
           style={{ display: 'flex', flexDirection: 'column', borderTop: i ? `1px solid ${T.line}` : undefined,
                    marginTop: i ? 4 : 0, paddingTop: i ? 4 : 0 }}>
@@ -58,8 +60,9 @@ export function ModelGroups({ catalog, chosen, only, row }: {
 
 /** …as the menu under the Composer's Model chip and a new chat's head, where
  *  a pick names its tool too: `provider/model` (`lib/compose.ts`). */
-export function ModelMenu({ catalog, value, onPick, empty, style }: {
+export function ModelMenu({ catalog, accounts, value, onPick, empty, style }: {
   catalog: Partial<Catalog> | null | undefined;
+  accounts: readonly CliAccount[] | undefined;
   value: string | undefined;
   onPick: (value: string) => void;
   empty: string;
@@ -70,7 +73,7 @@ export function ModelMenu({ catalog, value, onPick, empty, style }: {
     <div role="menu" aria-label={t('draftHeaModels')} className="dv-menu" data-model-menu=""
       style={{ maxHeight: 'min(640px, 72vh)', ...style }}>
       {offered ? (
-        <ModelGroups catalog={catalog} chosen={readModel(value)} row={(provider, m) => {
+        <ModelGroups catalog={catalog} accounts={accounts} chosen={readModel(value)} row={(provider, m) => {
           const v = modelValue(provider, m.id);
           return (
             <button key={v} type="button" role="menuitemradio" aria-checked={v === value} onClick={() => onPick(v)}>

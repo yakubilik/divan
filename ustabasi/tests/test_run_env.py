@@ -95,19 +95,30 @@ class AccountSwitchTest(unittest.TestCase):
         seen = self._run({"CLAUDE_CONFIG_DIR": "/accounts/b"}, {"CLAUDE_CONFIG_DIR": "/chat/own"})
         self.assertEqual(seen["CLAUDE_CONFIG_DIR"], "/accounts/b")
 
-    def test_the_keychain_key_is_read_at_exec_time(self):
-        """A paid account names a keychain item; wrap asks `security` for it, as before."""
+    def _keychain_run(self, value: str) -> dict:
+        """A run on an account whose keychain item holds `value`, from a tick that has a key of its own."""
         bin_dir = self.tmp / "bin"
         bin_dir.mkdir()
-        log = self.tmp / "security.log"
+        self.log = self.tmp / "security.log"
         fake = bin_dir / "security"
-        fake.write_text(f"#!/bin/sh\necho \"$@\" >> {shlex.quote(str(log))}\necho sk-test-key\n")
+        fake.write_text(f"#!/bin/sh\necho \"$@\" >> {shlex.quote(str(self.log))}\necho {value}\n")
         fake.chmod(0o755)
-        seen = self._run({"USTABASI_KEYCHAIN_KEY": "ustabasi-api-b"},
+        return self._run({"USTABASI_KEYCHAIN_KEY": "ustabasi-api-b"},
                          {"PATH": f"{bin_dir}:{os.environ['PATH']}", "ANTHROPIC_API_KEY": "from-the-chat"})
-        self.assertEqual(log.read_text().split(), ["find-generic-password", "-s", "ustabasi-api-b", "-w"])
+
+    def test_the_keychain_key_is_read_at_exec_time(self):
+        """A paid account names a keychain item; wrap asks `security` for it, as before."""
+        seen = self._keychain_run("sk-test-key")
+        self.assertEqual(self.log.read_text().split(), ["find-generic-password", "-s", "ustabasi-api-b", "-w"])
         self.assertEqual(seen["ANTHROPIC_API_KEY"], "sk-test-key")
         self.assertEqual(seen["USTABASI_KEYCHAIN_KEY"], "ustabasi-api-b")
+
+    def test_a_setup_token_goes_where_the_cli_reads_it(self):
+        """A subscription account signed in with `claude setup-token`: the CLI refuses that token
+        as ANTHROPIC_API_KEY, so it arrives as CLAUDE_CODE_OAUTH_TOKEN and no API key is set."""
+        seen = self._keychain_run("sk-ant-oat01-test")
+        self.assertEqual(seen["CLAUDE_CODE_OAUTH_TOKEN"], "sk-ant-oat01-test")
+        self.assertNotIn("ANTHROPIC_API_KEY", seen)
 
     def test_no_key_from_the_tick_without_a_keychain_item(self):
         seen = self._run({}, {"ANTHROPIC_API_KEY": "from-the-chat"})

@@ -83,7 +83,7 @@ function Body() {
   const accountsLoaded = useStore((s) => s.accountsLoaded);
   // Offline the sheet is for reading: a choice made now could not be saved.
   const conn = useStore((s) => s.conn);
-  useEffect(() => { void loadAccounts().catch(() => {}); }, [loadAccounts]);
+  useEffect(() => { void loadAccounts({ recent: true }).catch(() => {}); }, [loadAccounts]);
 
   const initial = editingDefaults
     ? { provider: defaults.provider, model: defaults.model, effort: defaults.effort as string | null,
