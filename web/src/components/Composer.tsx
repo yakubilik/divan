@@ -54,7 +54,6 @@ export interface ComposerProps {
 
 export function Composer({ view, onAsk, inputRef, lock = null }: ComposerProps) {
   const host = useFleet((s) => s.focus);
-  const slot = useFleet((s) => (s.focus ? s.hosts[s.focus] : null));
   const prefs = usePrefs((s) => s.defaults);
   const warn = useThresholds((s) => s.thresholds.warn);
 
@@ -91,35 +90,54 @@ export function Composer({ view, onAsk, inputRef, lock = null }: ComposerProps) 
     if (el.scrollHeight) el.style.height = `${el.scrollHeight}px`;
   }, [shown, field]);
 
-  // What a chat opens with on this computer, before any chip is touched.
-  const base = useMemo(() => (slot && host
-    ? toldDefaults(slot, prefs, host) : null),
-  [slot, prefs, host]);
+  const home = defaultProject(view);
+  const scoped = lock ?? (picks.project === undefined ? home : picks.project);
+  const project = scoped ? view.projects.find((p) => p.key === scoped) ?? null : null;
+  // The send goes to the computer the product is on (`whereFor`), which need
+  // not be the one in focus, so every chip says what that computer would open
+  // the chat with: its defaults, models, sign-ins, their limits and agents.
+  const target = useFleet((s) => whereFor(project, s.hosts, s.focus).host);
+  const to = useFleet((s) => (target ? s.hosts[target] ?? null : null));
+
+  // What a chat opens with on that computer, before any chip is touched.
+  const base = useMemo(() => (to && target
+    ? toldDefaults(to, prefs, target) : null),
+  [to, prefs, target]);
   const chosen = readModel(picks.model);
   const provider: Provider = chosen?.provider ?? base?.provider ?? 'claude';
-  const pd = host ? providerDefaults(hostDefaults(prefs, host), provider) : null;
-  const accounts = accountOptions(slot?.accounts ?? [], provider);
+  const pd = target ? providerDefaults(hostDefaults(prefs, target), provider) : null;
+  const accounts = accountOptions(to?.accounts ?? [], provider);
   const account = picks.account ?? (provider === base?.provider ? base?.account_id : pd?.account_id) ?? '';
-  const models = modelOptions(slot?.catalog ?? null);
+  const models = modelOptions(to?.catalog ?? null);
   const model = picks.model ?? (base?.model ? modelValue(base.provider, base.model) : undefined);
 
-  // The sign-ins are a slow question and the Dashboard has not asked it yet.
+  // The sign-ins are a slow question and the Dashboard has not asked it yet:
+  // read before the Model menu first opens, so its rows do not vanish under
+  // the pointer when the answer lands.
   useEffect(() => {
-    if (host && slot?.status === 'online' && !slot.accounts.length && !slot.loading?.accounts) {
-      useFleet.getState().refreshAccounts(host).catch(() => {});
+    if (target && to?.status === 'online' && !to.accounts.length && !to.loading?.accounts) {
+      useFleet.getState().refreshAccounts(target).catch(() => {});
     }
-  }, [host, slot?.status]);
+  }, [target, to?.status]);
+  // Read again whenever the Model menu opens: a tool signed in since the
+  // list was read (on another device, or in a terminal) is offered when the
+  // answer lands, and the menu already drawn stays until then.
+  useEffect(() => {
+    if (menu === 'model' && target && to?.status === 'online') {
+      useFleet.getState().refreshAccounts(target).catch(() => {});
+    }
+  }, [menu, target, to?.status]);
 
   // Which agents exist depends on the sign-in: asked once per computer and account.
   useEffect(() => {
-    if (!host || slot?.status !== 'online') { setAgents(null); return; }
+    if (!target || to?.status !== 'online') { setAgents(null); return; }
     let alive = true;
     setAgents(null);
-    listAgents(host, account || null, undefined, provider)
+    listAgents(target, account || null, undefined, provider)
       .then((r: any) => { if (alive) setAgents((r?.agents ?? []).filter((a: Agent) => a.installed)); })
       .catch(() => { if (alive) setAgents([]); });
     return () => { alive = false; };
-  }, [host, account, provider, slot?.status]);
+  }, [target, account, provider, to?.status]);
 
   // A menu closes on a press anywhere else, and on Escape.
   useEffect(() => {
@@ -135,16 +153,13 @@ export function Composer({ view, onAsk, inputRef, lock = null }: ComposerProps) 
 
   // The agent a chat opens with when the chip is left alone: the one chosen
   // in Settings › New chat defaults, Hermes where none was.
-  const usual = host ? hostDefaults(prefs, host).lastAgent : undefined;
+  const usual = target ? hostDefaults(prefs, target).lastAgent : undefined;
   const hermes = defaultAgent(agents ?? [], usual);
   const agentLabel = picks.agent === undefined
     ? defaultAgentLabel(agents, usual)
     : picks.agent === null ? t('prefsNoAgent')
       : (agents?.find((a) => a.id === picks.agent)?.label ?? picks.agent);
-  const home = defaultProject(view);
-  const scoped = lock ?? (picks.project === undefined ? home : picks.project);
-  const project = scoped ? view.projects.find((p) => p.key === scoped) ?? null : null;
-  const low = lowQuota(slot?.limits?.[limitsKey(provider, account)], warn) === true;
+  const low = lowQuota(to?.limits?.[limitsKey(provider, account)], warn) === true;
 
   const change = (value: string) => {
     if (lock) { setText(value); if (said?.error) setSaid(null); return; }
@@ -214,7 +229,7 @@ export function Composer({ view, onAsk, inputRef, lock = null }: ComposerProps) 
   // agents those have — and the boards which product is the usual one. Drawn
   // as each came in, they grew and slid along the row; now they are drawn
   // once, in the row's own room, and the buttons at its end never move.
-  const offered = useAnswered(['info', 'accounts', 'limits'], [host], agents !== null || slot?.status !== 'online');
+  const offered = useAnswered(['info', 'accounts', 'limits'], [target], agents !== null || to?.status !== 'online');
   const boards = useAnswered(['board']);
   const pick = (patch: Picks) => { setPicks((p) => ({ ...p, ...patch })); setMenu(null); };
   const reset = (key: keyof Picks) => setPicks((p) => { const next = { ...p }; delete next[key]; return next; });
@@ -306,7 +321,7 @@ export function Composer({ view, onAsk, inputRef, lock = null }: ComposerProps) 
           <Picker name="Model" label={t('pickModel')} value={modelLabel} changed={picks.model !== undefined}
             open={menu === 'model'} onOpen={() => setMenu(menu === 'model' ? null : 'model')}
             onReset={() => reset('model')}>
-            <ModelMenu catalog={slot?.catalog} accounts={slot?.accounts} value={model} empty={t('draftHeaThisComputerHasNot')}
+            <ModelMenu catalog={to?.catalog} accounts={to?.accounts} value={model} empty={t('draftHeaThisComputerHasNot')}
               onPick={(v) => pick({ model: v })} />
           </Picker>
           </>)}

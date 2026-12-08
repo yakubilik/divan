@@ -3,14 +3,15 @@
  *  rest in `ranked` order (the older versions only a picker reads among them)
  *  with what it left unranked last, the chat's own
  *  model stays in sight, a daemon that ranked nothing still shows rows, and a
- *  tool with no signed-in account is not offered.
+ *  tool with no signed-in account is not offered, by the same rule New chat's
+ *  tool cards use (`signedInTools`).
  *  The panel keeps its own copy of the file; the two must be the same code, or
  *  the two clients would put different models first. */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 require('./render-chat.cjs');   // the app's module resolution, for the .ts it requires
-const { modelGroups } = require('../src/model-settings.ts');
+const { modelGroups, signedInTools } = require('../src/model-settings.ts');
 
 const row = (id) => ({ id, label: id, hint: '' });
 const catalog = {
@@ -44,9 +45,11 @@ const tools = (chosen, accounts) => modelGroups(catalog, chosen, [], undefined, 
 assert.deepEqual(tools(null, signIns), ['claude'], 'a tool with no sign-in is not offered');
 assert.deepEqual(tools({ provider: 'codex', model: 'odd' }, signIns), ['claude', 'codex'], '…unless the chat is on it');
 assert.deepEqual(tools(null, [signIns[1]]), ['claude', 'codex'], 'nobody signed in leaves every tool');
+assert.deepEqual(signedInTools(['claude', 'codex', 'gemini'], signIns, 'gemini'), ['claude', 'gemini'],
+  'New chat\'s tool cards keep the signed-in tools and the one already chosen');
 
 const root = path.join(__dirname, '..', '..');
 assert.equal(fs.readFileSync(path.join(root, 'web/src/lib/model-settings.ts'), 'utf8'),
   fs.readFileSync(path.join(root, 'app/src/model-settings.ts'), 'utf8'), 'the panel and the phone group with one code');
 
-console.log('Model groups: top, More, the chosen model, an unranked daemon, signed-out tools and one code on both clients passed');
+console.log('Model groups: top, More, the chosen model, an unranked daemon, signed-out tools (and tool cards) and one code on both clients passed');

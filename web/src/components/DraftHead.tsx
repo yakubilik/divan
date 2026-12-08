@@ -59,11 +59,14 @@ export function DraftHead({ hostKey, picks, onPicks }: {
     }
   }, [hostKey, slot?.status]);
 
-  // The figure beside each sign-in is asked for when the list is opened.
+  // The figure beside each sign-in is asked for when the list is opened, and
+  // the sign-ins when the Model menu is: a tool signed in since they were read
+  // (on another device, or in a terminal) is offered when the answer lands,
+  // and the menu already drawn stays until then.
   useEffect(() => {
-    if (menu === 'account_id' && slot?.status === 'online') {
-      useFleet.getState().refreshLimits(hostKey).catch(() => {});
-    }
+    if (slot?.status !== 'online') return;
+    if (menu === 'account_id') useFleet.getState().refreshLimits(hostKey).catch(() => {});
+    if (menu === 'model') useFleet.getState().refreshAccounts(hostKey).catch(() => {});
   }, [menu, hostKey]);
 
   // Which agents exist depends on the sign-in, the folder and the tool.
