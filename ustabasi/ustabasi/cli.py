@@ -343,6 +343,7 @@ def cmd_ls(a) -> None:
         names = [a["name"] for a in supervisor.accounts(cfg) + supervisor.gemini_accounts(cfg)]
         signed_out = {n for n in names if db.meta_get(conn, f"auth_lost:{n}")}
         net_down = db.meta_get(conn, "net_down_since")
+        local_ci_lines = supervisor.local_ci_status_lines(conn, cfg)
 
     def _account(n: str) -> str:
         if n in signed_out:
@@ -357,6 +358,8 @@ def cmd_ls(a) -> None:
         print(f"WAITING FOR DISK: {low:.1f} GB free, under min_free_gb {cfg['min_free_gb']:g}; no new runs start")
     if net_down:
         print(f"WAITING FOR NETWORK since {notify.when(float(net_down))}; no new runs start")
+    for line in local_ci_lines:
+        print(line)
     print(f"last tick: {_fmt_age(float(last_tick)) if last_tick else 'never'} ago")
     if not rows:
         print("queue empty")
