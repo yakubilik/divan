@@ -9,7 +9,7 @@
  *  on which screen asked. The agent rule is the panel's: what the last chat was
  *  opened with, or Hermes where it has never been chosen, and an explicit "No
  *  agent" stays one. */
-import { chatLimits, modelEffort, modelEfforts } from '../src/model-settings';
+import { chatLimits, modelEffort, modelEfforts, modelRows } from '../src/model-settings';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -18,7 +18,7 @@ import { useStore, useT } from '../src/store';
 import { useColors } from '../src/theme';
 import { Button, Icon, Label, Rule, Segmented, Skeleton, Text, TextInput } from '../src/components/ui';
 import { alert, prompt } from '../src/components/overlay';
-import { FolderRadios, GroupChips, OptionCard, ProviderCards, accountOptions } from '../src/components/pickers';
+import { FolderRadios, GroupChips, ModelGroups, OptionCard, ProviderCards, accountOptions } from '../src/components/pickers';
 import { Sheet, SheetBar, useSheet } from '../src/components/sheet';
 import { permissionFor } from '../src/permissions';
 import { freshCwd } from '../src/fresh-chat';
@@ -43,7 +43,6 @@ function Body() {
   const groups = useStore((st) => st.groups);
   const chats = useStore((st) => st.chats);
   const accounts = useStore((st) => st.accounts);
-  const accountsLoaded = useStore((st) => st.accountsLoaded);
   const conn = useStore((st) => st.conn);
   const loadProjects = useStore((st) => st.loadProjects);
   const loadAccounts = useStore((st) => st.loadAccounts);
@@ -80,7 +79,10 @@ function Body() {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => { void loadProjects().catch(() => {}); }, [loadProjects]);
-  useEffect(() => { if (!accountsLoaded) void loadAccounts().catch(() => {}); }, [accountsLoaded, loadAccounts]);
+  // Asked on every open, not only the first: a tool signed in since the list
+  // was read (on another device, or in a terminal) joins the tool cards when the
+  // answer lands, and the cards already drawn stay until then.
+  useEffect(() => { void loadAccounts({ recent: true }).catch(() => {}); }, [loadAccounts]);
 
   const cat = catalog?.[provider];
   // Each tool brings its own models, efforts and modes: a choice the new one
@@ -88,17 +90,16 @@ function Body() {
   useEffect(() => {
     if (!cat) return;
     const d = defaults.byProvider?.[provider];
-    setModel((m) => (cat.models.some((x) => x.id === m) ? m
-      : d?.model && cat.models.some((x) => x.id === d.model) ? d.model : cat.models[0].id));
-    const chosen = cat.models.some((m) => m.id === model) ? model
-      : d?.model && cat.models.some((m) => m.id === d.model) ? d.model : cat.models[0].id;
+    const offered = (m: string | null | undefined) => !!m && modelRows(cat).some((x) => x.id === m);
+    setModel((m) => (offered(m) ? m : offered(d?.model) ? d!.model : cat.models[0].id));
+    const chosen = offered(model) ? model : offered(d?.model) ? d!.model : cat.models[0].id;
     setEffort((e) => modelEffort(cat, chosen, e ?? d?.effort));
     setPerm((p) => (cat.perm_modes.includes(p) ? p
       : permissionFor(provider, cat, defaults)));
   }, [cat, provider]); // eslint-disable-line react-hooks/exhaustive-deps
   const efforts = modelEfforts(cat, model);
   useEffect(() => {
-    if (cat?.models.some((m) => m.id === model)) setEffort((e) => modelEffort(cat, model, e));
+    if (modelRows(cat).some((m) => m.id === model)) setEffort((e) => modelEffort(cat, model, e));
   }, [cat, model]);
 
   const accountOpts = useMemo(
@@ -241,8 +242,8 @@ function Body() {
           <>
             <View style={{ gap: 6 }}>
               <Label>{T('model')}</Label>
-              <OptionCard options={cat.models.map((m: any) => ({ id: m.id, label: m.label || m.id, hint: m.hint }))}
-                value={model} onChange={setModel} />
+              <ModelGroups catalog={catalog} only={provider} chosen={{ provider, model }}
+                onPick={(_, m) => setModel(m)} />
             </View>
             {efforts.length > 0 && (
               <View style={{ gap: 6 }}>

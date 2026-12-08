@@ -71,7 +71,44 @@ export interface Ticket {
   steps?: {
     stage: string; round: number; at: number; ended_at?: number | null;
     outcome?: string | null; model?: string | null; account?: string | null;
+    /** `claude`, or `gemini` for a run through Antigravity on a Gemini account. */
+    engine?: string | null;
   }[];
+  /** False for a ticket the queue will not merge once it passes: it ends done
+   *  with its branch kept, for a person to merge or drop. Absent from an older
+   *  daemon, which merges as before. */
+  merges?: boolean;
+  /** A comparison run (`ustabasi add --no-merge`): the same ticket on another
+   *  engine or model beside it, of which only the better branch is merged. */
+  comparison?: boolean;
+}
+
+/** What a run went through, as a person reads it: `Gemini ·
+ *  gemini-4-neon-xhigh`, `Claude · claude-opus-5-5`, and `Gemini · agy
+ *  default` for a Gemini run nobody chose a model for. Empty for a check and
+ *  where the daemon does not say. The engines are names: never translated. */
+export function runsOn(engine: string | null | undefined, model: string | null | undefined): string {
+  if (!engine) return '';
+  const name = engine === 'gemini' ? 'Gemini' : engine === 'claude' ? 'Claude' : engine;
+  return model ? `${name} · ${model}` : engine === 'gemini' ? `${name} · agy default` : name;
+}
+
+/** What a card says about a ticket the queue will not merge: `comparison run`
+ *  while it runs, and once it is done that its branch is kept and not merged.
+ *  Empty for every ticket the queue merges as usual. */
+export function mergeNote(t: Ticket): string {
+  if (t.merges !== false) return '';
+  const kept = t.status === 'done' ? tl('ustabasiBranchKept') : '';
+  return [t.comparison ? tl('ustabasiComparisonRun') : '', kept].filter(Boolean).join(' · ');
+}
+
+/** What the newest worker run went through (`runsOn`), for a card that has to
+ *  say it: one on Gemini, or a comparison run. Empty on every other card,
+ *  which runs on Claude as every ticket always has. */
+export function workerOn(t: Ticket): string {
+  const last = [...(t.steps || [])].reverse().find((s) => s.stage === 'worker' && s.engine);
+  if (!last || (last.engine !== 'gemini' && !t.comparison)) return '';
+  return runsOn(last.engine, last.model);
 }
 
 /** Who said a thing. `you` is whoever is holding the panel — the tickets are

@@ -36,6 +36,7 @@ import { useDictation } from '../../src/use-dictation';
 import { AgentLine, AgentPicture, OriginLabel } from '../../src/components/agents';
 import { HandoverCard } from '../../src/components/handover';
 import { TOOL_NAMES, type Provider } from '../../src/protocol';
+import { modelRows } from '../../src/model-settings';
 
 const HELLOS: Key[] = ['hello1', 'hello2', 'hello3', 'hello4', 'hello5', 'hello6'];
 
@@ -568,7 +569,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   // and leaves when the computer is back (#292). Attachments and voice notes
   // still need it, to be uploaded first, and say so by being greyed out.
   const canSend = (!!text.trim() || pending.length > 0) && uploading === 0;
-  const modelLabel = chat ? (catalog?.[chat.provider]?.models.find((m) => m.id === chat.model)?.label ?? chat.model) : '';
+  const modelLabel = chat ? (modelRows(catalog?.[chat.provider]).find((m) => m.id === chat.model)?.label ?? chat.model) : '';
   const effortLabel = chat?.effort === 'medium' ? 'med' : chat?.effort;
   const account = useMemo(
     () => (chat ? accounts.find((a) => a.id === (chat.account_id || `default-${chat.provider}`)) : undefined),
@@ -950,7 +951,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
 
       {/* Attach sheet */}
       <Modal visible={attachOpen} transparent animationType="none" onRequestClose={() => setAttachOpen(false)} statusBarTranslucent>
-        <AttachSheet host={hostName} actions={attachActions} onClose={() => setAttachOpen(false)} />
+        <AttachSheet actions={attachActions} onClose={() => setAttachOpen(false)} />
       </Modal>
 
       {/* What is about to happen if the finger lets go. Drawn over everything
@@ -973,18 +974,17 @@ type AttachAction = { key: string; label: string; icon: string; run: () => Promi
 
 /** The attach sheet. The picker it leads to only opens once the sheet is
  *  gone: iOS will not present one modal over another that is still leaving. */
-function AttachSheet({ host, actions, onClose }: { host: string; actions: AttachAction[]; onClose: () => void }) {
+function AttachSheet({ actions, onClose }: { actions: AttachAction[]; onClose: () => void }) {
   const picked = useRef<AttachAction | null>(null);
   return (
     <Sheet onClose={() => { onClose(); const a = picked.current; if (a) setTimeout(() => void a.run(), 350); }}>
-      <AttachBody host={host} actions={actions} onPick={(a) => { picked.current = a; }} />
+      <AttachBody actions={actions} onPick={(a) => { picked.current = a; }} />
     </Sheet>
   );
 }
 
-function AttachBody({ host, actions, onPick }: { host: string; actions: AttachAction[]; onPick: (a: AttachAction) => void }) {
+function AttachBody({ actions, onPick }: { actions: AttachAction[]; onPick: (a: AttachAction) => void }) {
   const c = useColors();
-  const T = useT();
   const insets = useSafeAreaInsets();
   const { close } = useSheet();
   return (
@@ -999,12 +999,6 @@ function AttachBody({ host, actions, onPick }: { host: string; actions: AttachAc
           </Pressable>
         ))}
       </View>
-      <View style={{ height: 1, backgroundColor: c.line }} />
-      <View style={{ gap: 4, paddingHorizontal: 2 }}>
-        <Text style={{ fontSize: 13, color: c.muted }}>{T('uploadsNote', { host })}</Text>
-        <Text mono style={{ fontSize: 12.5 }}>~/.divan/uploads</Text>
-      </View>
-      <Text style={{ fontSize: 12, color: c.faint, paddingHorizontal: 2 }}>{T('uploadsLimits')}</Text>
     </View>
   );
 }

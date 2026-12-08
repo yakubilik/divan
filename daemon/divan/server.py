@@ -76,7 +76,7 @@ from .session import (NEW_CHAT_TITLE, PROVIDER_FIELDS, PROVIDERS, TITLE_MAX, TIT
                       with_project)
 from .providers.claude_models import live_models as claude_live_models
 from .providers.codex import live_models as codex_live_models
-from .providers import gemini as geminimod
+from .providers import gemini as geminimod, strength
 from .providers.demo import DemoProvider
 from .providers.settings import model_effort, validate_limits
 
@@ -4747,10 +4747,20 @@ class Server:
         return {}
 
     # ── accounts ───────────────────────────────────────────────────────────
+    # The round of sign-in checks an `account.list` is waiting on, shared by
+    # lists that overlap (h_account_list).
+    _accounts_reading: asyncio.Future | None = None
+
     async def h_account_list(self, dev: Device, d: dict) -> dict:
         # Each refresh shells out to a CLI, so asking them one after another
         # made the list take as long as the slowest tool times the account count.
-        await asyncio.gather(*(asyncio.to_thread(acct.refresh, a) for a in self.accounts.values()))
+        # Lists that overlap (every picker asks again as it opens) share one
+        # round rather than asking every CLI once per caller; shielded, so a
+        # caller that goes away does not cancel it under the others.
+        if self._accounts_reading is None or self._accounts_reading.done():
+            self._accounts_reading = asyncio.gather(
+                *(asyncio.to_thread(acct.refresh, a) for a in self.accounts.values()))
+        await asyncio.shield(self._accounts_reading)
         order = {p: i for i, p in enumerate(PROVIDERS)}
         items = sorted(self.accounts.values(), key=lambda a: (order.get(a.provider, 9), a.home is not None, a.created_at))
         out: dict = {"accounts": [a.public() for a in items]}
@@ -6091,6 +6101,11 @@ class Server:
         for name, models in self._models.items():
             if models and name in cat:
                 cat[name]["models"] = models
+        # What a picker shows first, ranked here for both clients, over the list
+        # that is actually sent; `models` keeps its own order, because its
+        # first row is what a new chat opens on.
+        for name, c in cat.items():
+            c.update(strength.rank(c["models"] + c.get("older_models", []), PROVIDERS[name].strength))
         return cat
 
     async def catalog_async(self) -> dict:

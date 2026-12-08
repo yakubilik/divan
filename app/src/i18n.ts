@@ -195,7 +195,7 @@ const en = {
   acctSwitchBusy: 'Wait for the turn to finish, or stop it first.',
   wStarting: 'Starting…', wReconnecting: 'Reconnecting…',
   unitSec: 's', unitMin: 'm', unitHour: 'h', unitDay: 'd', unitTok: 'tok', unitTool: 'tools', unitK: 'k',
-  copied: 'Copied', secretCopied: 'Copied · cleared in 1 min', secretExpired: 'expired', secretFailed: "Couldn't copy", secretHint: 'Copies the key without showing it', archived: 'Archived', revokeDevice: "Revoke this device's access", runningFor: 'Working for {m} min', uploadsNote: 'Uploads are saved on {host} in',
+  copied: 'Copied', secretCopied: 'Copied · cleared in 1 min', secretExpired: 'expired', secretFailed: "Couldn't copy", secretHint: 'Copies the key without showing it', archived: 'Archived', revokeDevice: "Revoke this device's access", runningFor: 'Working for {m} min',
   // the account pool
   pool: 'Pool', poolSection: 'Pool', on: 'On', off: 'Off',
   poolOn: 'Pool on',
@@ -282,7 +282,7 @@ const en = {
   talkConnecting: 'Connecting', talkPreparing: 'Waking the voice on the computer', talkListening: 'Listening',
   talkHearing: 'Hearing you', talkThinking: 'Thinking', talkSpeaking: 'Speaking', talkReconnecting: 'Reconnecting',
   talkEnded: 'Call ended', talkEnd: 'End call', talkClose: 'Close', talkAgain: 'Call again',
-  talkMute: 'Mute', talkMuted: 'Muted', talkSpeaker: 'Speaker', talkEarpiece: 'Earpiece',
+  talkMute: 'Mute', talkSpeaker: 'Speaker',
   talkYes: 'Yes, do it', talkNo: 'Cancel',
   talkPendingSend: 'Send to {title}', talkPendingStart: 'New chat in {title}', talkPendingApprove: 'Allow in {title}',
   talkPendingDeny: 'Deny in {title}', talkPendingStop: 'Stop {title}',
@@ -419,7 +419,6 @@ const en = {
   skillsWhere: "Skills are written to the account's folder.",
   toolInput: 'Input',
   toolOutput: 'Output',
-  uploadsLimits: 'Up to 4 photos · videos up to 120 s',
   // An empty chat opens on one of these, picked at random; `{name}` is
   // ", <name>" or nothing.
   hello1: "What's up{name}?", hello2: 'What are we building today{name}?', hello3: 'Where were we{name}?',
@@ -449,6 +448,8 @@ const en = {
   cmAuto: 'auto', cmHermes: 'Hermes', cmNoAgent: 'No agent', cmOwnAccount: "This phone's computer",
   cmNoModel: 'none offered', cmLowQuota: 'low quota', cmReset: '{name} back to the default',
   cmClearScope: 'Clear {name}', cmMore: 'More options',
+  // A model picker's row under a tool's first models that shows the rest.
+  modelsMore: 'More',
   cmNeedsProject: 'A card needs a project: type @name or press + project.',
   cmStarting: 'starting a chat…', cmFiling: 'filing the card…', cmFiled: 'Filed in {col} on {project}.',
   cmNoComputer: 'No computer is connected.', cmNotOnHost: 'No paired computer has {project}.',

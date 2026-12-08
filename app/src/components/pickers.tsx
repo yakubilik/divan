@@ -1,9 +1,12 @@
 import React from 'react';
 import { Pressable, View } from 'react-native';
 import { useStore, useT } from '../store';
-import { useColors } from '../theme';
+import { useColors, useTokens } from '../theme';
+import { modelGroups, signedInTools } from '../model-settings';
 import { Card, Icon, ProviderBadge, Radio, Skeleton, Text } from './ui';
-import type { CliAccount, Group, Project, Provider } from '../protocol';
+import { Group as ListGroup, ListRow } from './divan';
+import { replaceMenu, type MenuItem } from './overlay';
+import type { CliAccount, Group, Project, Provider, ProviderCatalog } from '../protocol';
 import { PROVIDERS, TOOL_NAMES } from '../protocol';
 
 /** The accounts a tool can actually run under: the ones signed in, and only
@@ -25,11 +28,16 @@ export function cliVersion(v: string | null | undefined): string {
   return m ? `cli ${m[0]}` : 'cli –';
 }
 
-/** A card per tool, the chosen one with an ink border. */
+/** A card per tool, the chosen one with an ink border. A tool the computer
+ *  has no signed-in account for is left out, by the model pickers' own rule
+ *  (`signedInTools`): a chat on it would fail its first message (owner, 8 Dec
+ *  2026: Codex was offered on a Mac with no Codex sign-in). */
 export function ProviderCards({ value, onChange }: { value: Provider; onChange: (p: Provider) => void }) {
   const c = useColors();
   const hostInfo = useStore((s) => s.hostInfo);
-  const opts = PROVIDERS.map((id) => ({ id, label: TOOL_NAMES[id], ver: cliVersion(hostInfo?.versions[id]) }));
+  const accounts = useStore((s) => s.accounts);
+  const opts = signedInTools(PROVIDERS, accounts, value)
+    .map((id) => ({ id, label: TOOL_NAMES[id], ver: cliVersion(hostInfo?.versions[id]) }));
   return (
     <View style={{ flexDirection: 'row', gap: 8 }}>
       {opts.map((o) => {
@@ -48,6 +56,73 @@ export function ProviderCards({ value, onChange }: { value: Provider; onChange: 
       })}
     </View>
   );
+}
+
+type Chosen = { provider: Provider; model: string | null } | null;
+const isChosen = (chosen: Chosen, provider: Provider, m: { id: string; model_id?: string }) =>
+  chosen?.provider === provider && (m.id === chosen.model || m.model_id === chosen.model);
+
+/** What a model picker lists, the way the panel lists it (`web/src/components/
+ *  ModelGroups.tsx`): a card per tool, its badge and name over the newest model
+ *  of each of its strongest families, strongest first, and a More row that
+ *  opens the rest of that tool's models in the same order. The order is the
+ *  daemon's (`modelGroups`); every tool's every model in one list was a wall
+ *  (owner, 8 Dec 2026). `only` draws one tool, for a screen that picks the tool
+ *  above it. A tool none of the computer's sign-ins (the store's, the computer
+ *  the catalog is from) is signed in to is left out (`modelGroups`). */
+export function ModelGroups({ catalog, chosen, only, onPick }: {
+  catalog: Partial<Record<Provider, ProviderCatalog>> | null | undefined;
+  /** The model in use: checked, and kept in sight where it is not one of the first. */
+  chosen: Chosen;
+  only?: Provider;
+  onPick: (provider: Provider, model: string) => void;
+}) {
+  const T = useT();
+  const t = useTokens();
+  const accounts = useStore((s) => s.accounts);
+  const [open, setOpen] = React.useState<Provider[]>([]);
+  return (
+    <View style={{ gap: 14 }}>
+      {modelGroups(catalog, chosen, open, only, accounts).map((g) => (
+        <ListGroup key={g.provider}>
+          <View accessibilityRole="header"
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingTop: 12, paddingHorizontal: 20, paddingBottom: 6 }}>
+            <ProviderBadge provider={g.provider} size={20} />
+            <Text style={{ fontSize: 13, fontWeight: '600', color: t.ink2 }}>{TOOL_NAMES[g.provider] ?? g.provider}</Text>
+          </View>
+          {g.shown.map((m, i) => (
+            <ListRow key={m.id} first={i === 0} boxed chevron={false} title={m.label || m.id}
+              note={m.hint ? m.hint[0].toUpperCase() + m.hint.slice(1) : null} onPress={() => onPick(g.provider, m.id)}
+              right={isChosen(chosen, g.provider, m) ? <Icon name="check" size={18} color={t.ink} /> : undefined} />
+          ))}
+          {g.more > 0 && (
+            <ListRow boxed chevron={false} title={T('modelsMore')} meta={`+${g.more}`}
+              onPress={() => setOpen((o) => [...o, g.provider])} />
+          )}
+        </ListGroup>
+      ))}
+    </View>
+  );
+}
+
+/** …as the items of a chip's menu: the Composer's Model chip, Settings' model
+ *  row. More opens the rest of its tool in place, the way a submenu replaces
+ *  the list. */
+export function modelMenuItems(catalog: Partial<Record<Provider, ProviderCatalog>> | null | undefined,
+                               chosen: Chosen, onPick: (provider: Provider, model: string) => void,
+                               more: string, only?: Provider, open: Provider[] = []): MenuItem[] {
+  const items: MenuItem[] = [];
+  for (const g of modelGroups(catalog, chosen, open, only, useStore.getState().accounts)) {
+    items.push({ kind: 'heading', label: TOOL_NAMES[g.provider] ?? g.provider, lead: <ProviderBadge provider={g.provider} size={18} /> });
+    for (const m of g.shown) {
+      items.push({ label: m.label || m.id, checked: isChosen(chosen, g.provider, m), onPress: () => onPick(g.provider, m.id) });
+    }
+    if (g.more > 0) {
+      items.push({ label: `${more} +${g.more}`, submenu: true,
+                   onPress: () => replaceMenu(modelMenuItems(catalog, chosen, onPick, more, only, [...open, g.provider])) });
+    }
+  }
+  return items;
 }
 
 /** A card of choices, one per line, with a check on the chosen one. */

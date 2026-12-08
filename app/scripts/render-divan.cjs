@@ -199,6 +199,10 @@ const STUBS = {
   'react-native': ReactNative,
   // The board face is Plane in a web view: drawn as a tag carrying its address.
   'react-native-webview': { WebView: (props) => React.createElement('iframe', { 'data-webview': props.source?.uri || '' }) },
+  // The call screen's ground, as tags.
+  '@shopify/react-native-skia': { Canvas: host('div', 'Canvas'), Rect: host('div', 'Rect'),
+                                  LinearGradient: host('div', 'LinearGradient'), RadialGradient: host('div', 'RadialGradient'),
+                                  vec: (x, y) => ({ x, y }) },
   'react-native-svg': { __esModule: true, default: host('span', 'Svg'), Svg: host('span', 'Svg'), Path: host('span', 'Path'),
                          SvgXml: host('span', 'SvgXml') },
   'react-native-safe-area-context': {
@@ -375,7 +379,9 @@ Module._load = function (request, parent, isMain) {
       OVERLAY_LOADING = true;
       try {
         const real = realLoad.call(this, request, parent, isMain);
+        // A submenu swaps the open menu's items in place: recorded as the next menu.
         OVERLAY = { ...real, openMenu: (spec) => { MENUS.push(spec); },
+                    replaceMenu: (items) => { MENUS.push({ ...MENUS[MENUS.length - 1], items }); },
                     measure: () => Promise.resolve({ x: 0, y: 0, width: 0, height: 0 }) };
       } finally { OVERLAY_LOADING = false; }
     }

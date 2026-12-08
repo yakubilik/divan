@@ -18,13 +18,14 @@ import { useFleet } from '../lib/fleet';
 import { defaultAgent, defaultAgentLabel, hostDefaults, usePrefs } from '../lib/prefs';
 import { listAgents } from '../lib/actions';
 import { toldDefaults, type ToldPicks } from '../lib/tell';
-import { modelOptions, modelValue, readModel } from '../lib/compose';
+import { modelValue, readModel } from '../lib/compose';
 import { fieldChip, fieldRows, type Field } from '../lib/fields';
 import { tilde } from '../lib/format';
 import { modelEffort } from '../lib/model-settings';
 import type { Agent, Chat } from '../lib/protocol';
 import { t } from '../lib/i18n';
 import { useAnswered } from '../lib/first-pass';
+import { ModelMenu } from './ModelGroups';
 
 type Menu = Field | 'agent' | 'all';
 
@@ -58,11 +59,14 @@ export function DraftHead({ hostKey, picks, onPicks }: {
     }
   }, [hostKey, slot?.status]);
 
-  // The figure beside each sign-in is asked for when the list is opened.
+  // The figure beside each sign-in is asked for when the list is opened, and
+  // the sign-ins when the Model menu is: a tool signed in since they were read
+  // (on another device, or in a terminal) is offered when the answer lands,
+  // and the menu already drawn stays until then.
   useEffect(() => {
-    if (menu === 'account_id' && slot?.status === 'online') {
-      useFleet.getState().refreshLimits(hostKey).catch(() => {});
-    }
+    if (slot?.status !== 'online') return;
+    if (menu === 'account_id') useFleet.getState().refreshLimits(hostKey).catch(() => {});
+    if (menu === 'model') useFleet.getState().refreshAccounts(hostKey).catch(() => {});
   }, [menu, hostKey]);
 
   // Which agents exist depends on the sign-in, the folder and the tool.
@@ -144,14 +148,12 @@ export function DraftHead({ hostKey, picks, onPicks }: {
     { m: 'perm_mode', label: t('permRow'), value: draft.perm_mode, title: t('permRow'), warn: draft.perm_mode === 'bypass' },
     { m: 'cwd', label: t('draftHeaFolder'), value: draft.cwd ? fieldChip('cwd', src) : t('draftHeaFolder'), title: draft.cwd, monoValue: true },
   ];
-  const options: Record<Exclude<Menu, 'all'>, Parameters<typeof Options>[0]> = {
+  const options: Record<Exclude<Menu, 'all' | 'model'>, Parameters<typeof Options>[0]> = {
     agent: { label: t('agentsTab'), value: picks.agent === undefined ? (hermes?.id ?? '') : (picks.agent ?? ''),
       options: [...(agents ?? []).map((a) => ({ value: a.id, label: a.label || a.name })), { value: '', label: t('prefsNoAgent') }],
       empty: agents === null ? t('draftHeaReadingTheAgents') : t('draftHeaNoAgentInstalled'), onPick: (v) => set({ agent: v || null }) },
     account_id: { label: t('accounts'), value: draft.account_id ?? '', options: rowsFor('account_id'),
       empty: t('draftHeaNoSignInReported'), onPick: (v) => set({ account_id: v }) },
-    model: { label: t('draftHeaModels'), value: modelValue(draft.provider, draft.model), options: modelOptions(slot.catalog),
-      empty: t('draftHeaThisComputerHasNot'), onPick: pickModel },
     effort: { label: t('effortRow'), value: draft.effort ?? '', options: rowsFor('effort'),
       empty: t('draftHeaNoEffortLevels'), onPick: (v) => set({ effort: v }) },
     perm_mode: { label: t('permRow'), value: draft.perm_mode, options: rowsFor('perm_mode'),
@@ -194,10 +196,19 @@ export function DraftHead({ hostKey, picks, onPicks }: {
           ))}
         </div>
       )}
-      {menu !== null && menu !== 'all' && <Options {...options[menu]} />}
+      {menu === 'model' ? (
+        <ModelMenu catalog={slot.catalog} accounts={slot.accounts} value={modelValue(draft.provider, draft.model)}
+          empty={t('draftHeaThisComputerHasNot')} onPick={pickModel} style={MENU_UP} />
+      ) : menu !== null && menu !== 'all' && <Options {...options[menu]} />}
     </span>
   );
 }
+
+/** Where a setting's choices open: over the button, the box being under it. */
+const MENU_UP: React.CSSProperties = {
+  top: 'auto', bottom: 'calc(100% + 8px)', left: 'auto', right: 0, minWidth: 260,
+  maxWidth: 'min(420px, calc(100vw - 32px))', zIndex: 40,
+};
 
 /** One setting's choices, over the button: the list of what it can be. */
 function Options({ label, options, value, onPick, empty, search, note }: {
@@ -208,8 +219,7 @@ function Options({ label, options, value, onPick, empty, search, note }: {
   note?: string;
 }) {
   return (
-    <div role="menu" aria-label={label} className="dv-menu"
-      style={{ top: 'auto', bottom: 'calc(100% + 8px)', left: 'auto', right: 0, minWidth: 260, maxWidth: 'min(420px, calc(100vw - 32px))', zIndex: 40 }}>
+    <div role="menu" aria-label={label} className="dv-menu" style={MENU_UP}>
       {!!search && (
         <input autoFocus value={search.value} onChange={(e) => search.onChange(e.target.value)}
           placeholder={t('newChatSearchFolders')} aria-label={t('newChatSearchFolders')}

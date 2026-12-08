@@ -362,6 +362,15 @@ class Config:
     board_door: str = ""
     board_group: str = BOARD_GROUP
     board_home: str = ""
+    # Shared project memory on a shared Mac (docs/MULTIUSER.md): the inbox
+    # folder (the site pack's `paths.memory_inbox`) the admin's memory keeper
+    # works every night into the brain. Set, a memory review of a chat on one
+    # of the company's products may leave a note there for everybody on that
+    # product (`hermes.shared_notes`); empty, it is never offered. Written by
+    # hand on the admin's daemon; on a person's by `divan-person add`, `board`
+    # and `inbox`, only ever together with `board_home`. Re-read like the
+    # board's settings.
+    memory_inbox: str = ""
     # What the person this daemon answers is called, for the empty chat's
     # greeting. Set by hand; empty, the greeting goes without a name.
     owner_name: str = ""
@@ -532,6 +541,7 @@ class Config:
             **({"board_door": self.board_door} if self.board_door else {}),
             **({"board_group": self.board_group} if self.board_group != BOARD_GROUP else {}),
             **({"board_home": self.board_home} if self.board_home else {}),
+            **({"memory_inbox": self.memory_inbox} if self.memory_inbox else {}),
             "owner_name": self.owner_name,
             "default_lang": self.default_lang,
             # Left out once, and `bypass_asks = false` set by hand was gone
@@ -834,10 +844,14 @@ class Config:
         return True
 
     def _read_board(self, raw: dict) -> None:
-        """The three `board_*` settings as the file has them now."""
+        """The shared Mac's settings as the file has them now: the three
+        `board_*`, and `memory_inbox`, which is an absolute path or nothing."""
         for key, default in (("board_door", ""), ("board_group", BOARD_GROUP), ("board_home", "")):
             value = raw.get(key)
             setattr(self, key, value.strip() if isinstance(value, str) and value.strip() else default)
+        inbox = raw.get("memory_inbox")
+        inbox = inbox.strip() if isinstance(inbox, str) else ""
+        self.memory_inbox = inbox if os.path.isabs(inbox) else ""
 
     def person_names(self) -> list[str]:
         return [str(n) for n in self.people]

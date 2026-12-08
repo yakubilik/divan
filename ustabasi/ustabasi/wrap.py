@@ -329,11 +329,12 @@ def main() -> int:
     spec = json.loads((run_dir / "cmd.json").read_text())
     env = run_env(spec)
     if env.get("USTABASI_KEYCHAIN_KEY"):
-        # paid API-key account: the key is read here, at exec time, and never written to the run dir
+        # an API key or a `claude setup-token` token: read here, at exec time, and never written
+        # to the run dir. The CLI refuses a token as an API key; it wants CLAUDE_CODE_OAUTH_TOKEN.
         key = subprocess.run(["security", "find-generic-password", "-s", env["USTABASI_KEYCHAIN_KEY"], "-w"],
                              capture_output=True, text=True).stdout.strip()
         if key:
-            env["ANTHROPIC_API_KEY"] = key
+            env["CLAUDE_CODE_OAUTH_TOKEN" if key.startswith("sk-ant-oat") else "ANTHROPIC_API_KEY"] = key
     _install_relay()
     with open(run_dir / "stdout.log", "ab") as out, open(run_dir / "stderr.log", "ab") as err:
         stdin = subprocess.DEVNULL

@@ -16,6 +16,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from datetime import datetime
@@ -1368,7 +1369,10 @@ def _spawn(conn, t, stage: str, argv: list[str], cwd: str, env: dict | None = No
               started_at=db.now(), wake_at=None)
     model = argv[argv.index("--model") + 1] if "--model" in argv else "-"
     acct = (env or {}).get("USTABASI_ACCOUNT", "-")
-    db.event(conn, t["id"], "start", f"{stage} round {t['round']} pid {proc.pid} model {model} account {acct}")
+    # the engine too: `show` and the board say which one each run used (a check is no model)
+    engine = (env or {}).get("USTABASI_PROVIDER") or ("claude" if prompt is not None else "-")
+    db.event(conn, t["id"], "start",
+             f"{stage} round {t['round']} pid {proc.pid} model {model} account {acct} engine {engine}")
     log(f"#{t['id']} start {stage} r{t['round']} pid={proc.pid}")
 
 
@@ -1386,8 +1390,36 @@ def login_shell() -> list[str]:
 
 def resolve_model(cfg: dict, card: dict, role: str) -> str:
     """Ticket override (card.models[role]) beats config default; short aliases expand."""
-    name = (card.get("models") or {}).get(role) or cfg["models"][role]
+    name = (card.get("models") or {}).get(role) or (cfg.get("models") or {}).get(role) or ""
     return cfg.get("model_aliases", {}).get(name, name)
+
+
+#: The roles a ticket may run on a Gemini model of its own. Triage runs as a Claude agent
+#: (`--agent`, out of the account's agents/), so it stays on Claude whatever the card says.
+GEMINI_ROLES = ("worker", "verifier")
+
+
+def model_engine(model: str | None) -> str:
+    """The engine a model id runs on: "gemini" for a Gemini model (`gemini-4-neon-xhigh`, run
+    through agy on a Gemini account), "claude" for every other."""
+    return "gemini" if str(model or "").strip().lower().startswith("gemini-") else "claude"
+
+
+def gemini_role(cfg: dict, card: dict | None, role: str | None) -> bool:
+    """Does this role of the ticket run on a Gemini model (card.models, `add --model`)? It then
+    runs only on a Gemini account, with that model, and waits while none is free: it never
+    falls back to Claude. Every other role keeps to Claude (and Gemini only as the fallback)."""
+    return role in GEMINI_ROLES and model_engine(resolve_model(cfg, card or {}, role)) == "gemini"
+
+
+def gemini_model(cfg: dict, card: dict | None, role: str) -> str | None:
+    """The `--model` a run of `role` on a Gemini account is given: the ticket's own Gemini model,
+    else config `gemini_models[role]` (a fallback run, every Claude account limited), else None,
+    which leaves agy on its own default."""
+    if gemini_role(cfg, card, role):
+        return resolve_model(cfg, card or {}, role)
+    name = (cfg.get("gemini_models") or {}).get(role)
+    return cfg.get("model_aliases", {}).get(name, name) if name else None
 
 
 def _divan_homes(cfg: dict) -> dict[str, str] | None:
@@ -1516,6 +1548,33 @@ def gemini_spent_until(cfg: dict, account: dict) -> float | None:
     """When the Gemini models' 5-hour or weekly bucket of this account comes back, if one is
     spent; None while both have room or `agy usage` cannot say."""
     return _gemini_usage_state(cfg, account)[0]
+
+
+def gemini_models_offered(cfg: dict) -> tuple[set[str], list[str]]:
+    """(the Gemini model ids the configured, signed-in Gemini accounts offer, why an account
+    could not say) from `agy models` on each: no model turn, one `<id>\\t<label>` line a model,
+    each id with its thinking level (gemini-4-neon-xhigh). The Claude models agy also lists
+    are left out: Ustabasi runs Claude itself. `ustabasi add` holds a Gemini model to this."""
+    homes = gemini_homes(cfg)
+    signed_in = {a["name"] for a in gemini_accounts(cfg)}
+    offered: set[str] = set()
+    problems = [f"{a['name']} is not signed in with Google" for a in homes if a["name"] not in signed_in]
+    for a in (a for a in homes if a["name"] in signed_in):
+        try:
+            r = subprocess.run([cfg.get("gemini_bin") or "agy", "models"], capture_output=True, text=True,
+                               timeout=45, cwd=tempfile.gettempdir(), stdin=subprocess.DEVNULL,
+                               env={**os.environ, **_gemini_env(a)})
+        except (OSError, subprocess.SubprocessError) as e:
+            problems.append(f"{a['name']}: `agy models` could not run ({e})")
+            continue
+        found = {line.split("\t", 1)[0].strip() for line in r.stdout.splitlines() if "\t" in line}
+        found = {m for m in found if model_engine(m) == "gemini"}
+        if r.returncode != 0 or not found:
+            said = (r.stderr or r.stdout).strip().splitlines()
+            problems.append(f"{a['name']}: `agy models` listed no Gemini model"
+                            + (f" ({said[-1][:160]})" if said else ""))
+        offered |= found
+    return offered, problems
 
 
 def _agy_customizations(*folders: str) -> list[str]:
@@ -1685,24 +1744,37 @@ def _signed_in_elsewhere(conn, cfg: dict) -> None:
 
 
 def pick_account(conn, cfg: dict, card: dict | None = None, gemini: bool = True,
-                 folder: str | None = None) -> dict | None:
+                 folder: str | None = None, role: str | None = None) -> dict | None:
     """First account in priority order that is not currently limited: the Claude accounts,
     then the Gemini ones (`gemini_accounts`; not with gemini=False, as for triage, nor for a
     `folder` with agy customizations that would run code of their own, `_agy_customizations`).
+
+    A `role` the card runs on a Gemini model (`gemini_role`) gets a Gemini account only, the
+    card's pinned one when it pins a Gemini account, and None while none is free: the ticket
+    waits for one rather than run that role on Claude.
 
     A card with "account": "<name>" is pinned to that account and gets only it (or None while
     it is limited). Accounts marked "pinned_only" (e.g. a paid API-key account) are never
     picked for unpinned tickets."""
     limits = account_limits(conn, cfg)
     want = (card or {}).get("account")
+    if gemini_role(cfg, card, role):
+        return _free_gemini(cfg, limits, folder, want if is_gemini(cfg, want) else None)
     if want:
         a = next((a for a in accounts(cfg) if a["name"] == want), None)
         return a if a and limits.get(a["name"]) is None else None
     for a in accounts(cfg):
         if limits.get(a["name"]) is None and not a.get("pinned_only"):
             return a
-    free = [a for a in (gemini_accounts(cfg) if gemini else [])
-            if limits.get(a["name"]) is None and not a.get("pinned_only")]
+    return _free_gemini(cfg, limits, folder) if gemini else None
+
+
+def _free_gemini(cfg: dict, limits: dict, folder: str | None, want: str | None = None) -> dict | None:
+    """The first Gemini account a run may use now (`pick_account`): signed in, not limited, not
+    `pinned_only` unless it is the pinned one (`want`), with no agy folder of its own that would
+    run or approve calls, in a `folder` without agy customizations that run code."""
+    free = [a for a in gemini_accounts(cfg)
+            if limits.get(a["name"]) is None and (a["name"] == want if want else not a.get("pinned_only"))]
     for a in list(free):
         risks = _agy_account_risks(a)
         if risks:
@@ -2067,7 +2139,7 @@ def _claude_argv(cfg: dict, role: str, schema: dict, card: dict, account: dict) 
     """The prompt is fed on stdin, never in argv: several claude flags are variadic and
     would swallow a trailing positional prompt."""
     if account.get("provider") == "gemini":
-        return _gemini_argv(cfg, role, schema, account)
+        return _gemini_argv(cfg, role, schema, account, gemini_model(cfg, card, role))
     argv = [cfg["claude_bin"], "-p", "--output-format", "stream-json", "--verbose",
             "--model", resolve_model(cfg, card, role),
             "--json-schema", json.dumps(schema),
@@ -2135,19 +2207,22 @@ def _gemini_env(account: dict) -> dict:
     return env
 
 
-def _gemini_argv(cfg: dict, role: str, schema: dict, account: dict) -> tuple[list[str], dict]:
+def _gemini_argv(cfg: dict, role: str, schema: dict, account: dict,
+                 model: str | None = None) -> tuple[list[str], dict]:
     """A headless Gemini (Antigravity) run: `agy -p` reading one stream-json message on stdin,
     the prompt and then the report instruction (`_spawn` writes it there from the
     GEMINI_PROMPT_SLOT entry, which it takes out of argv: an argv is readable by every user of
     the computer), and the report held to `schema`. The worker approves its own tools as
     Claude's worker does, past Ustabasi's guard (`_install_gemini_guard`); the verifier only
-    reads."""
+    reads. `model` (`gemini_model`) is passed as --model; without one agy picks its own."""
     _install_gemini_guard(account)
     argv = [cfg["gemini_bin"], "-p=", "--input-format", "stream-json", "--output-format", "stream-json",
             "--json-schema", json.dumps(schema),
             # its file tools see only the workspace; the ticket's scratch folder, with the
             # handoff transcript and the run's TMPDIR, is under this one
             "--add-dir", str(config.paths()["scratch"])]
+    if model:
+        argv += ["--model", model]
     if role == "worker":
         argv.append("--dangerously-skip-permissions")     # Claude's worker runs the same way
     else:
@@ -2244,10 +2319,12 @@ def start_stage(conn, t, cfg: dict) -> None:
     card = json.loads(t["card"])
     notes = json.loads(t["notes"])
     stage = t["stage"]
-    account = (pick_account(conn, cfg, card, gemini=stage != "triage", folder=t["worktree"] or t["repo"])
+    account = (pick_account(conn, cfg, card, gemini=stage != "triage", folder=t["worktree"] or t["repo"],
+                            role=stage)
                if stage != "check" else None)
     if stage != "check" and account is None:
-        raise RuntimeError("all Claude accounts are limited")
+        raise RuntimeError("no Gemini account is free" if gemini_role(cfg, card, stage)
+                           else "all Claude accounts are limited")
     if stage == "worker":
         wt, _ = _ensure_worktree(conn, t)
         t = db.get(conn, t["id"])
@@ -2315,7 +2392,12 @@ def start_stage(conn, t, cfg: dict) -> None:
         if not cmd:
             db.update(conn, t["id"], stage="verifier", status="queued")
             db.event(conn, t["id"], "check", "no verify_cmd, skipping to verifier")
-            start_stage(conn, db.get(conn, t["id"]), cfg)
+            t = db.get(conn, t["id"])
+            if pick_account(conn, cfg, card, folder=t["worktree"] or t["repo"], role="verifier") is None:
+                # no account for it now (a verifier on a Gemini model, no Gemini account free):
+                # it waits in the queue, where the next pass holds it, rather than fail to start
+                return
+            start_stage(conn, t, cfg)
             return
         _check_lock_taken(conn, t)
         # marks the check's own processes, so a build its verify_cmd runs under `build-lock`
@@ -3209,13 +3291,34 @@ def ticket_allowed(cfg: dict, card: dict) -> list[str]:
 
     The card's list used to replace the default. On 7 Oct 2026 #113-#116 listed only the
     installs they needed, which silently dropped `merge`, and all four finished unmerged.
-    A card now only adds; the one way to take merge away is to say `no-merge`."""
+    A card now only adds; the one way to take merge away is to say `no-merge`, or to be a
+    comparison run (`"merge": false`, `add --no-merge`, `is_comparison`)."""
     extra = [str(a) for a in card.get("allowed") or []]
     out = list(cfg.get("default_allowed") or [])
     out += [a for a in extra if a not in out]
     if NO_MERGE in extra:
         out = [a for a in out if a != "merge"]
+    if is_comparison(card):
+        out = [a for a in out if a not in ("merge", "push")]
     return out
+
+
+def is_comparison(card: dict) -> bool:
+    """A comparison run (`"merge": false`, `ustabasi add --no-merge`): the same ticket on another
+    engine or model beside it, and only the better branch is merged, by hand. It goes through
+    worker, check and verifier as any ticket and ends done with its branch kept, never merged
+    and never pushed, whatever `allowed` and `default_allowed` say."""
+    return card.get("merge") is False
+
+
+def kept_line(t, cfg: dict) -> str | None:
+    """What `show`, the done message and the events say about a finished ticket that is not
+    merged by the queue: why, and that its branch is kept. None for one that is merged."""
+    card = json.loads(t["card"])
+    if "merge" in ticket_allowed(cfg, card):
+        return None
+    why = "comparison run" if is_comparison(card) else "no merge allowed"
+    return f"not merged ({why}): branch {t['branch'] or '-'} kept, not merged and not pushed"
 
 
 def _operation_in_progress(repo: str) -> str | None:
@@ -4106,6 +4209,13 @@ def _finish_done(conn, t, cfg: dict, verdict: dict) -> None:
         if auto:
             merge_line += (f"🤝 ustabasi resolved the conflict with {t['base_branch']} itself "
                            f"(merge round {t['round']}), nobody waited.\n")
+    else:
+        # said out loud: a done ticket whose work is not in the base is the owner's to merge
+        # or drop (a comparison run: the better of the two branches)
+        kept = kept_line(t, cfg)
+        if not (retrying or rechecked):
+            db.event(conn, t["id"], "kept", kept)
+        merge_line = f"🌿 {kept}\n"
     # the work is in the base now, so the checkout it was done in is only disk
     where = f"worktree {t['worktree']}"
     try:
@@ -4193,7 +4303,19 @@ def _account_signed_out(conn, t, cfg: dict, used: str, stage: str) -> None:
         db.meta_set(conn, f"auth_lost:{used}", db.now())
     db.update(conn, t["id"], status="queued", pid=None)
     fix = "a new Google sign-in in Divan" if is_gemini(cfg, used) else "`claude /login`"
-    nxt = pick_account(conn, cfg, json.loads(t["card"]), gemini=stage != "triage")
+    card = json.loads(t["card"])
+    nxt = pick_account(conn, cfg, card, gemini=stage != "triage", role=stage)
+    if not nxt and gemini_role(cfg, card, stage):
+        # its own Gemini model: it waits for a Gemini account by itself, the queue is not paused
+        db.event(conn, t["id"], "auth", f"account {used} cannot sign in; {stage} runs on "
+                                        f"{resolve_model(cfg, card, stage)}, so it waits for a Gemini account")
+        log(f"#{t['id']} account {used} cannot sign in; {stage} waits for a Gemini account")
+        if first:
+            notify.send(f"#{t['id']} 🔑 account {used} was signed out and no other Gemini account is free; "
+                        f"this ticket's {stage} runs on a Gemini model, so it waits (the other tickets carry on). "
+                        f"{used} needs {fix}.",
+                        conn=conn, ticket_id=t["id"], kind="auth", title=t["title"])
+        return
     if nxt:
         db.event(conn, t["id"], "auth", f"account {used} cannot sign in; switching to {nxt['name']}")
         log(f"#{t['id']} account {used} cannot sign in; next runs use {nxt['name']}")
@@ -4321,9 +4443,13 @@ def handle_finished(conn, t, cfg: dict) -> None:
         again = bool(blind) and db.now() < float(blind) + cfg["limit_pause_minutes"] * 60
         if not reset:
             db.meta_set(conn, f"limit_blind:{used}", until)
+        card = json.loads(t["card"])
+        # a role on a Gemini model of its own goes to another Gemini account or waits for one,
+        # by itself: never to Claude, and never a pause of the queue the Claude tickets run in
+        own_model = gemini_role(cfg, card, stage)
         # a window that reopens in a few minutes is worth waiting for: switching accounts
         # means moving the session across, and waiting costs nothing but the wait.
-        if until - db.now() <= cfg["limit_wait_minutes"] * 60 and not again:
+        if until - db.now() <= cfg["limit_wait_minutes"] * 60 and not again and not own_model:
             db.meta_set(conn, "paused_until", until)
             db.event(conn, t["id"], "limit", f"account {used} {what} until {hhmm}; waiting it out")
             log(f"#{t['id']} {what} on {used} until {hhmm}; waiting rather than switching")
@@ -4331,8 +4457,9 @@ def handle_finished(conn, t, cfg: dict) -> None:
                         f"so the queue waits instead of switching accounts ({stage} carries on in the same session).",
                         conn=conn, ticket_id=t["id"], kind="limit", title=t["title"])
             return
-        nxt = pick_account(conn, cfg, json.loads(t["card"]), gemini=stage != "triage")
-        if stage == "worker" and t["worktree"] and not (nxt and _session_file(cfg, t["session_id"], t["session_account"])):
+        nxt = pick_account(conn, cfg, card, gemini=stage != "triage", role=stage)
+        if (stage == "worker" and t["worktree"] and not (own_model and not nxt)
+                and not (nxt and _session_file(cfg, t["session_id"], t["session_account"]))):
             # neither the session nor its transcript (`_handoff`) can travel to the next
             # account, so the next worker is a stranger: what this note says is the only thing
             # it will know
@@ -4354,6 +4481,16 @@ def handle_finished(conn, t, cfg: dict) -> None:
                          f"carries on there{' from the Claude session' if stage == 'worker' else ''} and goes "
                          "back to Claude when an account is free, no answer needed.")
             notify.send(f"#{t['id']} ⏭ {what_phone} on account {used} (until {hhmm}); {moved}",
+                        conn=conn, ticket_id=t["id"], kind="limit", title=t["title"])
+            return
+        if own_model:
+            model = resolve_model(cfg, card, stage)
+            db.event(conn, t["id"], "limit", f"account {used} {what} until {hhmm}; {stage} runs on {model}, "
+                                             "so it waits for a Gemini account")
+            log(f"#{t['id']} {what} on {used} until {hhmm}; {stage} waits for a Gemini account")
+            notify.send(f"#{t['id']} ⏸ {what_phone} on Gemini account {used} (until {hhmm}). Its {stage} runs on "
+                        f"{model}, so this ticket waits for a Gemini account; the other tickets carry on "
+                        "(no answer needed).",
                         conn=conn, ticket_id=t["id"], kind="limit", title=t["title"])
             return
         limits = [v for v in account_limits(conn, cfg).values() if v]
@@ -6759,10 +6896,15 @@ def tick() -> None:
                 held.append(f"#{t['id']} {hold}")
                 continue
             if t["stage"] != "check" and pick_account(conn, cfg, json.loads(t["card"]), gemini=t["stage"] != "triage",
-                                                      folder=t["worktree"] or t["repo"]) is None:
+                                                      folder=t["worktree"] or t["repo"], role=t["stage"]) is None:
                 if t["stage"] == "triage":
                     # a blocked ticket waiting behind a queue pause helps nobody: ask the owner now
                     _triage_failed(conn, t, "no Claude account available")
+                    continue
+                if gemini_role(cfg, json.loads(t["card"]), t["stage"]):
+                    # a role on a Gemini model waits for a Gemini account by itself: the
+                    # tickets behind it run on Claude meanwhile, and the queue is not paused
+                    held.append(f"#{t['id']} {t['stage']} waits for a Gemini account")
                     continue
                 limits = [v for v in account_limits(conn, cfg).values() if v]
                 if limits:

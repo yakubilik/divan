@@ -12,6 +12,8 @@ import { permissionFor } from '../src/permissions';
 import { TOOL_NAMES } from '../src/protocol';
 import { Text } from '../src/components/text';
 import { alert, measure, openMenu } from '../src/components/overlay';
+import { modelMenuItems } from '../src/components/pickers';
+import { modelRows } from '../src/model-settings';
 import { activeLang, LANG_PREFS, type Key, type LangPref } from '../src/i18n';
 import { hasLang } from '../src/lang';
 
@@ -60,7 +62,7 @@ export default function Settings() {
   // What the Composer's chips open with (HANDOVER §5), and where that lasting
   // answer is changed: the sign-in and the model of the tool it opens chats on.
   const chipTool = composerProvider(catalog, defaults);
-  const chipModels = catalog?.[chipTool]?.models ?? [];
+  const chipModels = modelRows(catalog?.[chipTool]);
   const chipPd = defaults.byProvider?.[chipTool];
   const chipModel = [chipPd?.model, defaults.model].find((m) => m && chipModels.some((x) => x.id === m)) ?? chipModels[0]?.id ?? null;
   const chipAccounts = accounts.filter((a) => a.provider === chipTool && a.logged_in)
@@ -101,8 +103,9 @@ export default function Settings() {
           <View ref={modelRef} collapsable={false}>
             <ListRow boxed title={T('stDefaultModel')}
               meta={chipModels.find((m) => m.id === chipModel)?.label ?? chipModel ?? T('stNoModel')}
-              onPress={() => void pickFrom(modelRef, chipModels.map((m) => ({ value: m.id, label: m.label || m.id })), chipModel,
-                (v) => void setDefaults(withDefault(defaults, chipTool, { model: v })))} />
+              onPress={() => void measure(modelRef).then((anchor) => openMenu({ anchor, align: 'right',
+                items: modelMenuItems(catalog, { provider: chipTool, model: chipModel },
+                  (_, v) => void setDefaults(withDefault(defaults, chipTool, { model: v })), T('modelsMore'), chipTool) }))} />
           </View>
           <ListRow boxed title={T('stToolPerm')} monoMeta={false}
             meta={`${TOOL_NAMES[defaults.provider] ?? 'Claude'} · ${permissionFor(defaults.provider, catalog?.[defaults.provider], defaults)}`}

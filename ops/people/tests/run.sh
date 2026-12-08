@@ -16,7 +16,7 @@ if [ "$(uname -s)" != Darwin ]; then
   exit 0
 fi
 failed=""
-for t in test_root_helpers.py test_requests.py test_notice.py test_door.py test_board.py; do
+for t in test_root_helpers.py test_requests.py test_notice.py test_door.py test_board.py test_inbox.py test_memory_keeper.py; do
   echo "== $t"
   PYTHONPATH="$ROOT/daemon" "$PYTHON" "$HERE/$t" || failed="$failed $t"
 done

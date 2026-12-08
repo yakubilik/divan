@@ -479,6 +479,8 @@ const en = {
   draftHeaAccountThisChatWill: 'Account this chat will spend',
   draftHeaNoSignInReported: 'No sign-in reported yet.',
   draftHeaModels: 'Models',
+  // components/ModelGroups.tsx: the row under a tool's first models that shows the rest
+  modelsMore: 'More',
   draftHeaModel: 'model',
   draftHeaThisComputerHasNot: 'This computer has not said what it can open a chat on.',
   draftHeaNoEffortLevels: 'No effort levels.',
@@ -1155,6 +1157,8 @@ const en = {
   ustabasiWaitingForAFree2: 'Waiting for a free slot. Nothing has started yet.',
   ustabasiNothingHasHappenedHere: 'Nothing has happened here yet.',
   ustabasiInThisRound: '{span} in this round',
+  ustabasiComparisonRun: 'comparison run',
+  ustabasiBranchKept: 'branch kept, not merged',
   // lib/work.ts
   workWorkerWaiting: 'worker waiting',
   workWaitsFor: 'waits for #{v1}',

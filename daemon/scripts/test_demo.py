@@ -40,6 +40,7 @@ from divan.providers.claude import ClaudeProvider     # noqa: E402
 from divan.providers.codex import CodexProvider       # noqa: E402
 from divan.providers.demo import DemoProvider         # noqa: E402
 from divan.providers.gemini import GeminiProvider     # noqa: E402
+from divan.providers import strength                 # noqa: E402
 
 failures: list[str] = []
 
@@ -220,8 +221,11 @@ def demo_off_unchanged() -> None:
     check(PROVIDERS == {"claude": ClaudeProvider, "codex": CodexProvider, "gemini": GeminiProvider},
           "with demo off, PROVIDERS is the real tools as before", str(PROVIDERS))
     off = Server.catalog(SimpleNamespace(cfg=Config(), _models={}))
-    check(off == {name: cls.catalog() for name, cls in PROVIDERS.items()},
-          "and the catalog is theirs, as before", str(list(off)))
+    theirs = {}
+    for name, cls in PROVIDERS.items():
+        c = cls.catalog()
+        theirs[name] = {**c, **strength.rank(c["models"] + c.get("older_models", []), cls.strength)}
+    check(off == theirs, "and the catalog is theirs, as before, ranked for the pickers", str(list(off)))
     on = Server.catalog(SimpleNamespace(cfg=Config(demo=True), _models={}))
     check(on == {"demo": DemoProvider.catalog()}, "with demo on, only the demo provider", str(list(on)))
 
