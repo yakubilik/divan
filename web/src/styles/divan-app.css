@@ -642,6 +642,9 @@ a.dv-wg-row:hover{background:var(--dv-s2)}
    index.html paints #root in the browser's own, which no class outranks. */
 #root:has([data-board-screen]){--board-page:var(--canvas);background:var(--board-page)}
 #root[data-theme="light"]:has([data-board-screen]){--board-page:#eaeae7}
+/* …and plain: the page's light at the top (.dv-ambient::before) would make it
+   as light as a lane where the lanes begin, so the board has none. */
+#root:has([data-board-screen])::before{display:none}
 /* Kanban's three surfaces, as Jira's are, each a clear step lighter than the
    one under it in both themes: the page, a lane on it, a card on the lane, and
    the card under the pointer. The card's step is the largest, so a card stands

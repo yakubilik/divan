@@ -337,6 +337,45 @@ try {
   ok('…and the cards on it are a clearer step lighter (whiter by day) than it: at rest, under the pointer, and with the amber edge of one that needs somebody',
     !edges.length, say(looks));
 
+  /** The colours the window shows at these points, read off a screenshot:
+   *  what is painted there, with anything laid over a surface's own colour
+   *  (the page's light at the top), which getComputedStyle does not see. */
+  const painted = async (points) => {
+    const { data } = await b.page('Page.captureScreenshot', { format: 'png' });
+    return b.evaluate(`
+      const img = new Image(); img.src = 'data:image/png;base64,${data}'; await img.decode();
+      const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+      const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(img, 0, 0);
+      return ${say(points)}.map(([x, y]) => [...g.getImageData(Math.round(x), Math.round(y), 1, 1).data.slice(0, 3)]);`);
+  };
+  /** The page in the gap between the two middle lanes, and each of those lanes
+   *  beside it, near the top of the lanes (10 and 40 px down) and near their
+   *  foot, as painted. */
+  const gapAndLanes = async () => {
+    const rows = await b.evaluate(`
+      const q = document.querySelector('section[data-state=queued]').getBoundingClientRect();
+      const p = document.querySelector('section[data-state=in_progress]').getBoundingClientRect();
+      const gap = (q.right + p.left) / 2;
+      return [['top+10', q.top + 10], ['top+40', q.top + 40], ['foot-24', q.bottom - 24]]
+        .map(([at, y]) => ({ at, points: [[gap, y], [q.right - 7, y], [p.left + 7, y]] }));`);
+    const colours = await painted(rows.flatMap((r) => r.points));
+    return rows.map((r, i) => {
+      const [page, queued, progress] = colours.slice(i * 3, i * 3 + 3);
+      const rise = (lane) => Math.min(...[0, 1, 2].map((c) => lane[c] - page[c]));
+      return { at: r.at, page, queued, progress, step: Math.min(rise(queued), rise(progress)) };
+    });
+  };
+  const sampled = {};
+  for (const theme of ['dark', 'light']) {
+    await b.cold('/board', { theme });
+    sampled[theme] = await gapAndLanes();
+  }
+  await b.cold('/p/quire/board', { theme: 'light' });
+  const elsewhere = await b.evaluate(`return getComputedStyle(document.getElementById('root'), '::before').display !== 'none';`);
+  const flat = Object.entries(sampled).flatMap(([theme, rows]) => rows.filter((r) => r.step < STEP).map((r) => `${theme} ${r.at}: ${say(r)}`));
+  ok('as painted, from the top of the middle lanes to their foot, each lane is a clear step lighter than the page beside it in every channel, in both themes, while other screens keep the page’s top light',
+    !flat.length && elsewhere, flat.join('\n    ') || say({ sampled, elsewhere }));
+
   console.log('── the queue moves an item');
   await b.cold('/board');
   const before = await places();
