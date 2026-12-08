@@ -308,7 +308,7 @@ async def sign_in(phone: Phone, chat_id: str, tab_port: int, env: dict, url_part
     f = await phone.frame(hid)
     check(isinstance(f.get("focus"), dict) and f["focus"]["secret"] is False,
           "a tap on the user name field focuses it, and the card is told where it is", str(f.get("focus")))
-    check(f["w"] < w, "the view closes in on the focused field", f"{f['w']} of {w}")
+    check(f["w"] == w, "the view stays the whole page with a field focused", f"{f['w']} of {w}")
     await phone.call("handover.input", {"id": hid, "frame": f["frame"], "actions": [{"type": "text", "text": USER}]})
     await phone.call("handover.input", {"id": hid, "frame": f["frame"], "actions": [{"type": "key", "key": "Tab"}]})
     await asyncio.sleep(0.8)

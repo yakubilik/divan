@@ -238,10 +238,7 @@ const en = {
   // sign-in or a code (components/Handover.tsx; the phone's words where the
   // phone has them, app/src/i18n.ts)
   hoCaptcha: 'A captcha for you to solve', hoLogin: 'A sign-in for you', hoCode: 'A code for you to enter',
-  capHint: 'Click and drag on the box as you would on the page.',
-  hoLoginHint: 'Click a field and type: your keys go to the page as you press them, and only there. The agent never sees them.',
-  hoCodeHint: 'Click the code field and type the code. The agent never sees it.',
-  hoTyping: 'Your keys go to the page', hoTab: 'Next field', hoKeyboard: 'Keyboard', hoPaste: 'Paste',
+  hoKeyboard: 'Keyboard', hoPaste: 'Paste',
   hoExpand: 'Full screen', capDone: 'Done', capGiveUp: 'Give up', capWaiting: 'Waiting for the page…',
   capSolved: 'Done. The agent carries on.', capClosed: 'This is no longer waiting.',
   hoSolved: 'Captcha solved', hoSignedIn: 'Signed in', hoCodeIn: 'Code entered',
