@@ -9,7 +9,7 @@ import { since } from '../src/tickets';
 import type { Ago } from '../src/dashboard';
 import { fleetLine, machineLines, type MachineAction, type Words } from '../src/machine';
 import { Button, EmptyState } from '../src/components/divan';
-import { HeadAction, MachineCard, MachineTabs, PageHead } from '../src/components/machine';
+import { HeadAction, MachineCard, MachineTabs, PageHead, UnderTab } from '../src/components/machine';
 import { ComputerSettings } from '../src/components/computer-settings';
 import { alert } from '../src/components/overlay';
 import { Text } from '../src/components/text';
@@ -21,13 +21,15 @@ import { Shell } from '../src/components/shell';
  *  A card per computer — its own name in mono, online or unreachable, what it
  *  is running and when it was last seen, and its two buttons: use it, or open
  *  its screen. A machine that has stopped answering says so in red, in words.
- *  Under the cards are the settings of the one this phone is holding.
+ *  The card of the one this phone is holding carries its settings, and under
+ *  the cards is the grid of the computer's tools.
  *
  *  Pairing is the head's `+ Pair`, removing a computer is a card's long-press
  *  (an app-styled confirmation, never the system's). Every card but the held
  *  one offers `Use this machine`, which switches without leaving the page; the
- *  held one is marked `current`. The quota went to Accounts and the workers to
- *  Settings › more (Yakup, 7 Nov 2026: one page, one subject). */
+ *  held one is marked `current`. The quota went to Accounts (Yakup, 7 Nov
+ *  2026: one page, one subject); the workers, the queue and the other tools
+ *  came here from Settings (approved mockups, 8 Dec 2026). */
 export default function Machine() {
   const router = useRouter();
   const go = useNavGuard();
@@ -104,12 +106,13 @@ export default function Machine() {
                     face: a === 'screen' || (a === 'retry' && m.actions.includes('use')) ? 'outline' : 'ink',
                     onPress: () => press(a, m.id),
                   }))}
-                  onLongPress={() => confirmRemove(m.id, m.machine)} />
+                  onLongPress={() => confirmRemove(m.id, m.machine)}>
+                  {m.current && <ComputerSettings onRemove={confirmRemove} />}
+                </MachineCard>
               ))}
-
-              <ComputerSettings onRemove={confirmRemove} />
             </>
           )}
+        <UnderTab here="machines" style={{ marginTop: 8 }} />
       </ScrollView>
     </Shell>
   );

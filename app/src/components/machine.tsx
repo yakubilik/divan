@@ -109,7 +109,10 @@ export function QuotaCard({ title, says, left, tone, foot, style }: {
  *  in amber, so "this one has stopped" survives being read in grey and being
  *  glanced at sideways. Removing it is the frame's own long-press. */
 export function MachineCard({ name, detail, state, says, tone, ring, figures, actions,
-                             onLongPress, line, seen, current, style }: {
+                             onLongPress, line, seen, current, style, children }: {
+  /** What belongs to this computer alone, under its buttons: the settings of
+   *  the one this phone is holding. */
+  children?: React.ReactNode;
   /** The word on the computer this phone is holding (`current`). Absent on
    *  every other card. */
   current?: string;
@@ -175,6 +178,7 @@ export function MachineCard({ name, detail, state, says, tone, ring, figures, ac
           <Button key={a.key} label={a.label} face={a.face} onPress={a.onPress} style={{ flex: 1 }} />
         ))}
       </View>
+      {children}
     </Card>
   );
 }
@@ -291,23 +295,44 @@ export function ComputerPicker() {
   );
 }
 
-/** The pages that sit under a tab, as rows at the foot of it under `more`:
- *  everything the old Machine list reached is one of these, one press away. */
+/** The pages that sit under a tab, at the foot of it: rows under `more` on
+ *  Accounts, and on Computers a grid of tiles under `tools` (approved mockups,
+ *  8 Dec 2026). The call is offered only by a computer that has talk on. */
 export function UnderTab({ here, style }: { here: MachineTab['key']; style?: StyleProp<ViewStyle> }) {
   const T = useT();
+  const t = useTokens();
   const router = useRouter();
   const go = useNavGuard();
   const callOn = useStore((s) => s.hostInfo?.talk === true);
   const tab = MACHINE_TABS.find((x) => x.key === here);
   const pages = (tab?.pages ?? []).filter((p) => p.key !== 'call' || callOn);
   if (!pages.length) return null;
+  if (here !== 'machines') {
+    return (
+      <Group label={T('sgMore')} style={style}>
+        {pages.map((p, i) => (
+          <ListRow key={p.key} first={i === 0} boxed title={T(p.title)}
+            onPress={() => go(() => router.push(p.route))} />
+        ))}
+      </Group>
+    );
+  }
   return (
-    <Group label={T('sgMore')} style={style}>
-      {pages.map((p, i) => (
-        <ListRow key={p.key} first={i === 0} boxed icon={p.icon} title={T(p.title)} note={T(p.note)}
-          onPress={() => go(() => router.push(p.route))} />
-      ))}
-    </Group>
+    <View style={[{ gap: 6 }, style]}>
+      <Text mono style={{ fontSize: 11.5, fontWeight: '500', color: t.ink3, paddingHorizontal: 4 }}>{T('sgTools')}</Text>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+        {pages.map((p) => (
+          <Card key={p.key} radius={RADIUS.tile} onPress={() => go(() => router.push(p.route))}
+            style={{ flexBasis: '31%', flexGrow: 1 }}>
+            <View accessibilityRole="button" accessibilityLabel={T(p.title)}
+              style={{ alignItems: 'center', gap: 6, paddingVertical: 6 }}>
+              <Icon name={p.icon} size={22} color={t.ink2} />
+              <Text numberOfLines={1} style={{ fontSize: 13.5, color: t.ink2 }}>{T(p.title)}</Text>
+            </View>
+          </Card>
+        ))}
+      </View>
+    </View>
   );
 }
 
