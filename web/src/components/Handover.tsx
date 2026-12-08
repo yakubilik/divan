@@ -15,7 +15,9 @@
  *   - the keys go to the page as they are pressed, through a field of our own
  *     that nobody sees (`typedActions`): a click on the picture gives it the
  *     keyboard, on a phone too for a sign-in or a code page, where a tap is
- *     for a field. Paste goes the same way.
+ *     for a field. Tab, Shift+Tab, Enter and the paste shortcut are the
+ *     page's, so there is nothing to press but the page itself; a phone,
+ *     whose keyboard has no paste key, has Paste under it.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -33,7 +35,6 @@ export type HandoverReason = 'captcha' | 'login' | 'code';
 export const reasonOf = (raw?: string | null): HandoverReason => (raw === 'login' || raw === 'code' ? raw : 'captcha');
 
 export const HO_TITLE: Record<HandoverReason, Key> = { captcha: 'hoCaptcha', login: 'hoLogin', code: 'hoCode' };
-const HINT: Record<HandoverReason, Key> = { captcha: 'capHint', login: 'hoLoginHint', code: 'hoCodeHint' };
 const ICON: Record<HandoverReason, string> = { captcha: P.shield, login: P.key, code: P.key };
 
 /** Where the page is, said short: its host, else its title. */
@@ -181,8 +182,7 @@ export function HandoverView({ hostKey, id, rpc = 'handover', reason: given, ful
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter' || e.key === 'Tab') {
       e.preventDefault();
-      // The page is told Tab, never Shift+Tab: going back is a click.
-      if (!e.shiftKey) v.send([{ type: 'key', key: e.key }]);
+      v.send([{ type: 'key', key: e.key, ...(e.key === 'Tab' && e.shiftKey ? { shift: true } : {}) }]);
       clearKeys();
     } else if (e.key === 'Backspace' && !e.currentTarget.value) {
       // Nothing typed here yet, so no change will tell of it: it deletes
@@ -198,9 +198,8 @@ export function HandoverView({ hostKey, id, rpc = 'handover', reason: given, ful
   const paste = () => {
     navigator.clipboard.readText().then((text) => v.send(typedActions('', text))).catch(() => {});
   };
-  // Next field, Keyboard and Paste act on the page's field, so the keys go
-  // back to it: a button left with the focus would take the next Enter or
-  // Space and press itself again.
+  // Paste acts on the page's field, so the keys go back to it: a button left
+  // with the focus would take the next Enter or Space and press itself again.
   const toKeys = () => keys.current?.focus({ preventScroll: true });
 
   // The wheel over the page scrolls it, gathered for a tenth of a second so a
@@ -287,7 +286,7 @@ export function HandoverView({ hostKey, id, rpc = 'handover', reason: given, ful
   // A hidden field has no menu to paste from, and a phone keyboard no paste
   // key; on a desktop the paste shortcut goes through the field by itself.
   // The clipboard can be read only on a page served securely.
-  const canPaste = !!navigator.clipboard?.readText;
+  const canPaste = !!navigator.clipboard?.readText && !!window.matchMedia?.('(pointer: coarse)').matches;
 
   if (v.ended) {
     return (
@@ -315,7 +314,7 @@ export function HandoverView({ hostKey, id, rpc = 'handover', reason: given, ful
           <div ref={pic} data-handover-page="" aria-label={t(HO_TITLE[reason])}
             onPointerDown={onDown} onPointerMove={(e) => { if (pts.current) pts.current.push(at(e)); }}
             onPointerUp={onUp} onPointerCancel={() => { pts.current = null; }} onClick={onClick}
-            style={{ position: 'relative', width: dw, height: dh, cursor: 'pointer', touchAction: 'none',
+            style={{ position: 'relative', width: dw, height: dh, cursor: 'default', touchAction: 'none',
                      userSelect: 'none', WebkitUserSelect: 'none' }}>
             <img src={f.uri} alt="" draggable={false}
               style={{ display: 'block', width: dw, height: dh, pointerEvents: 'none' }} />
@@ -353,18 +352,11 @@ export function HandoverView({ hostKey, id, rpc = 'handover', reason: given, ful
       </div>
 
       {!!v.error && <div role="alert" style={{ fontSize: 12, color: C.danger }}>{v.error}</div>}
-      <div aria-live="polite" style={{ fontSize: 12, lineHeight: '17px', color: typing ? C.accent : C.mute }}>
-        {typing ? t('hoTyping') : t(HINT[reason])}
-      </div>
 
       {/* A press here does not take the focus from the hidden field: the
           keyboard stays up on a phone, and the keys stay with the page. */}
       <div onMouseDown={(e) => e.preventDefault()}
         style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-        {reason !== 'captcha' && (
-          <Chip onClick={() => { v.send([{ type: 'key', key: 'Tab' }]); clearKeys(); toKeys(); }}>{t('hoTab')}</Chip>
-        )}
-        <Chip onClick={() => { if (typing) keys.current?.blur(); else { clearKeys(); toKeys(); } }}>{t('hoKeyboard')}</Chip>
         {canPaste && <Chip onClick={() => { paste(); toKeys(); }}>{t('hoPaste')}</Chip>}
         {!!onExpand && (
           <Chip onClick={onExpand}><Icon path={P.expand} size={12} color={C.mute} />{t('hoExpand')}</Chip>
