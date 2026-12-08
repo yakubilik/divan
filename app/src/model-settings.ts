@@ -1,4 +1,4 @@
-import { PROVIDERS, type Provider, type ProviderCatalog } from './protocol';
+import { PROVIDERS, type CliAccount, type Provider, type ProviderCatalog } from './protocol';
 
 /** Every model a chat can be on: the list every client reads, and the older
  *  versions only a picker's More offers (`older_models`). */
@@ -45,10 +45,13 @@ export interface ModelGroup {
  *  (`ranked`, `top`): the panel and the phone draw the same groups from the
  *  same catalog. `open` are the tools whose More was pressed; `only` draws one
  *  tool, for a chat that stays on its own. A daemon that ranked nothing is
- *  shown from its first four. */
+ *  shown from its first four. Given the computer's `accounts`, a tool none of
+ *  them is signed in to is left out: picking its model cannot work (owner,
+ *  8 Dec 2026: Codex's models were offered on a Mac with no Codex sign-in). */
 export function modelGroups(catalog: Partial<Record<Provider, ProviderCatalog>> | null | undefined,
                             chosen: { provider: Provider; model: string | null } | null,
-                            open: readonly Provider[] = [], only?: Provider): ModelGroup[] {
+                            open: readonly Provider[] = [], only?: Provider,
+                            accounts?: readonly CliAccount[]): ModelGroup[] {
   const out: ModelGroup[] = [];
   for (const provider of only ? [only] : PROVIDERS) {
     const pc = catalog?.[provider];
@@ -66,5 +69,9 @@ export function modelGroups(catalog: Partial<Record<Provider, ProviderCatalog>> 
     const shown = open.includes(provider) ? all : top;
     out.push({ provider, shown, more: all.length - shown.length });
   }
-  return out;
+  // The tool of the model in use stays, so a choice never vanishes from its
+  // own picker. Where no tool is signed in, or the sign-ins are not read yet,
+  // every tool stays: an empty picker would say less than a full one.
+  const usable = (g: ModelGroup) => !!accounts?.some((a) => a.provider === g.provider && a.logged_in);
+  return out.some(usable) ? out.filter((g) => usable(g) || g.provider === chosen?.provider) : out;
 }
