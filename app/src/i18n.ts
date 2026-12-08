@@ -238,7 +238,7 @@ const en = {
   defaults: 'Defaults', toolRow: 'Tool', modelRow: 'Model', permRow: 'Permission mode',
   permDefaultFixed: 'New chats open in {mode}, this computer\'s default. Another mode is picked per chat.',
   security: 'Security', faceIdLaunch: 'Face ID on launch',
-  faceIdBypass: 'Face ID for bypass mode', authToDisable: 'Authenticate to turn this off',
+  faceIdBypass: 'Face ID before bypass', authToDisable: 'Authenticate to turn this off',
   notifications: 'Notifications', pushApproval: 'Approval requests', pushDone: 'Turn finished',
   pushOk: 'Push token received',
   host: 'Host', system: 'OS', daemon: 'Daemon', uptime: 'Uptime', activeSessions: 'Active sessions', roots: 'Allowed roots',

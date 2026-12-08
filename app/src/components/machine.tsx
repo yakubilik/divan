@@ -322,14 +322,12 @@ export function UnderTab({ here, style }: { here: MachineTab['key']; style?: Sty
       <Text mono style={{ fontSize: 11.5, fontWeight: '500', color: t.ink3, paddingHorizontal: 4 }}>{T('sgTools')}</Text>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
         {pages.map((p) => (
-          <Card key={p.key} radius={RADIUS.tile} onPress={() => go(() => router.push(p.route))}
-            style={{ flexBasis: '31%', flexGrow: 1 }}>
-            <View accessibilityRole="button" accessibilityLabel={T(p.title)}
-              style={{ alignItems: 'center', gap: 6, paddingVertical: 6 }}>
-              <Icon name={p.icon} size={22} color={t.ink2} />
-              <Text numberOfLines={1} style={{ fontSize: 13.5, color: t.ink2 }}>{T(p.title)}</Text>
-            </View>
-          </Card>
+          <Tap key={p.key} label={T(p.title)} onPress={() => go(() => router.push(p.route))}
+            style={{ flexBasis: '31%', flexGrow: 1, alignItems: 'center', gap: 6, paddingVertical: 18,
+                     backgroundColor: t.s1, borderRadius: RADIUS.tile, borderWidth: 1, borderColor: t.line }}>
+            <Icon name={p.icon} size={22} color={t.ink2} />
+            <Text numberOfLines={1} style={{ fontSize: 13.5, color: t.ink2 }}>{T(p.title)}</Text>
+          </Tap>
         ))}
       </View>
     </View>
