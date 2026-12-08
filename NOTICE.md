@@ -76,7 +76,8 @@ elsewhere is a question for Anthropic.
   installs the same package for its geometry and ships the library's React
   Native port, `thinking-orbs-native`, copied unchanged into
   `app/vendor/thinking-orbs-native/` with its licence beside it. From
-  Libraries.dev only its MIT libraries are used (this one and Voice ring).
+  Libraries.dev only its MIT libraries are used (this one, Voice ring,
+  liquid-gooey, Metal and Voice).
 - **Voice ring** by Jakub Antalik (<https://libraries.dev/voice-ring>,
   Libraries.dev), licensed under the MIT License, Copyright (c) 2026 Jakub
   Antalik. The call screen's ring is its SwiftUI port, whose `VoiceCore` and
@@ -84,6 +85,30 @@ elsewhere is a question for Anthropic.
   with its licence beside them (`VENDORED.md` there lists the two kinds of
   line changed to build them in the app). Neither of its models (emotion,
   Voice position) is used.
+- **Metal** (`metal-fx`) by Jakub Antalik (<https://libraries.dev/metal>,
+  Libraries.dev), licensed under the MIT License, Copyright (c) 2026 Jakub
+  Antalik. The chat box's send button is its React Native port,
+  `metal-fx-native`, copied into `app/vendor/metal-fx-native/` with its
+  licence and notice beside it (`VENDORED.md` there says what was changed).
+  Its liquid-metal material (`src/shader.ts` there) is a port to Skia SkSL,
+  modified from the original, of Paper Design's `liquidMetal` shader from
+  **Paper Shaders** (<https://github.com/paper-design/shaders>), licensed under
+  the Apache License 2.0, Copyright (c) Paper Design, Inc.; the licence text is
+  `LICENSE-APACHE-2.0` there, and the copied `NOTICE` says which parts.
+- **Voice** (`voice-glow`) by Jakub Antalik (<https://libraries.dev/voice>,
+  Libraries.dev), licensed under the MIT License, Copyright (c) 2026 Jakub
+  Antalik. The glow under the chat box while it dictates
+  (`app/src/components/voice-glow.tsx`) is drawn with Skia after its look:
+  its lobe sizes, palettes and per-theme opacities are copied from it.
+- **Live Waveform** from ElevenLabs UI (<https://ui.elevenlabs.io>), licensed
+  under the MIT License, Copyright (c) ElevenLabs. The dictation's waveform
+  (`app/src/components/live-waveform.tsx`) is drawn after it with Skia; no
+  code of it is copied.
+- **liquid-gooey** by Jakub Antalik (<https://libraries.dev/gooey>,
+  Libraries.dev), licensed under the MIT License, Copyright (c) 2026 Jakub
+  Antalik. The web panel installs it from npm for its + menu; the app's + menu
+  (`app/src/components/plus-menu.tsx`) draws the same goo with Skia, ported
+  from its filter: the blur and the alpha contrast and intercept it computes.
 - **React Native Skia** (`@shopify/react-native-skia`, MIT, Copyright
   2021-present Shopify Inc.) and Software Mansion's **Reanimated** and
   **Worklets** (`react-native-reanimated`, `react-native-worklets`, MIT), which

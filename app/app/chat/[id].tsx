@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, AppState, FlatList, Image as RNImage, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, View, type TextInput as RNTextInput } from 'react-native';
+import { Animated, AppState, FlatList, Image as RNImage, Keyboard, KeyboardAvoidingView, Platform, Pressable, StyleSheet, View, type TextInput as RNTextInput } from 'react-native';
 import { useLocalSearchParams, useRouter, useFocusEffect } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
@@ -13,10 +13,13 @@ import { useFileDrop, type DroppedFile } from '../../modules/drop-target';
 import { getOpenChat, isProtectedChat, onJumpInChat, setChatOnScreen, setOpenChat } from '../../src/push';
 import { PLACE_ROUTE } from '../../src/shell';
 import { LimitsRing, planName } from '../../src/components/limits';
-import { em, useColors } from '../../src/theme';
+import { em, useColors, useScheme } from '../../src/theme';
+import { LiveWaveform } from '../../src/components/live-waveform';
+import { VoiceGlow } from '../../src/components/voice-glow';
+import { SendButton } from '../../src/components/send-button';
 import { Icon, SmallButton, Spinner, Text, TextInput } from '../../src/components/ui';
 import { alert, measure, openMenu, prompt, replaceMenu, type MenuItem } from '../../src/components/overlay';
-import { Sheet, useSheet } from '../../src/components/sheet';
+import { PlusMenu, type PlusAction } from '../../src/components/plus-menu';
 import { GalleryProvider } from '../../src/components/media';
 import { isPhoto } from '../../src/media-size';
 import { CardBoundary, Widget } from '../../src/components/widget';
@@ -138,7 +141,14 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   }, [busy, events]);
   const [pending, setPending] = useState<Attachment[]>([]);
   const [uploading, setUploading] = useState(0);
-  const [attachOpen, setAttachOpen] = useState(false);
+  // The + menu: where the + is on the screen while its droplets are out
+  // (null when they are all back in), and whether they are going out.
+  const [plusAt, setPlusAt] = useState<{ x: number; y: number } | null>(null);
+  const [plusOpen, setPlusOpen] = useState(false);
+  const [boxSize, setBoxSize] = useState({ width: 0, height: 0 });
+  const scheme = useScheme();
+  const plusRef = useRef<View>(null);
+  const screenRef = useRef<View>(null);
   const [dropping, setDropping] = useState(false);
   const [onScreen, setOnScreen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -497,7 +507,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   const onDragExit = useCallback(() => setDropping(false), []);
   useFileDrop(onScreen, { onDrop: onDropped, onEnter: onDragEnter, onExit: onDragExit });
 
-  const attachActions: AttachAction[] = [
+  const attachActions: PlusAction[] = [
     { key: 'photos', label: T('photos'), icon: 'photo_library', run: pickPhotos },
     { key: 'camera', label: T('camera'), icon: 'photo_camera', run: takePhoto },
     { key: 'video', label: T('video'), icon: 'videocam', run: pickVideo },
@@ -534,6 +544,23 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
     finally { setUploading((n) => Math.max(0, n - 1)); }
   }
 
+  /** The + opens into its droplets where it is drawn on the screen. */
+  const openPlus = () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    const open = () => {
+      const plus = plusRef.current, screen = screenRef.current;
+      if (!plus || !screen) return;
+      screen.measureInWindow((sx, sy) => plus.measureInWindow((x, y) => {
+        setPlusAt({ x: x - sx, y: y - sy });
+        setPlusOpen(true);
+      }));
+    };
+    // The box moves down as the keyboard goes: the + is measured where it
+    // ends up, once the keyboard is gone and the screen has been laid out.
+    if (!Keyboard.isVisible()) { open(); return; }
+    const sub = Keyboard.addListener('keyboardDidHide', () => { sub.remove(); requestAnimationFrame(open); });
+    Keyboard.dismiss();
+  };
   const openModelSheet = () => go(() => router.push({ pathname: '/model-sheet', params: { id } }));
 
   // ── chat menu ──────────────────────────────────────────────────────────
@@ -897,7 +924,13 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
             </Pressable>
           </View>
         ) : (
-          <View style={{ backgroundColor: online ? c.card : c.fill, borderWidth: 1, borderColor: c.lineStrong, borderRadius: 26, padding: 8, gap: 6, boxShadow: c.shadow.card }}>
+          <View onLayout={(e) => setBoxSize({ width: e.nativeEvent.layout.width, height: e.nativeEvent.layout.height })}
+            style={{ backgroundColor: online ? c.card : c.fill, borderWidth: 1, borderColor: c.lineStrong, borderRadius: 26, padding: 8, gap: 6, boxShadow: c.shadow.card }}>
+            {/* The voice rising from the box's bottom edge while it dictates. */}
+            {dictation.available && boxSize.width > 0 && (
+              <VoiceGlow level={dictation.level} active={dictation.active} width={boxSize.width} height={boxSize.height}
+                radius={26} dark={scheme === 'dark'} />
+            )}
             <TextInput
               ref={inputRef}
               value={text} onChangeText={setText} placeholder={online ? T('message') : T('noConnection')}
@@ -908,10 +941,16 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
               style={{ fontSize: 15, paddingVertical: 4, paddingHorizontal: 8, minHeight: 26, maxHeight: 160 }}
             />
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <Pressable accessibilityLabel={T('attach')} onPress={() => setAttachOpen(true)} disabled={!online || uploading > 0}
+              <Pressable ref={plusRef} accessibilityLabel={T('attach')} onPress={openPlus} disabled={!online || uploading > 0}
                 style={{ width: 34, height: 34, borderRadius: 17, backgroundColor: c.fill, alignItems: 'center', justifyContent: 'center', opacity: online ? 1 : 0.45 }}>
                 <Icon name="add" size={20} weight={400} />
               </Pressable>
+              {/* Dictating, the row is the voice's: a waveform of what the
+                  microphone hears, a slow wave while the last words come back. */}
+              {dictation.active ? (
+                <LiveWaveform level={dictation.level} color={c.ink}
+                  processing={dictation.phase === 'opening' || dictation.phase === 'finishing'} />
+              ) : (<>
               {/* The model sits where it is picked, one tap from the message
                   being written with it. */}
               {/* Open offline too: it is where the chat's computer, folder and plan are read. */}
@@ -923,6 +962,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
               <LimitsRing compact chatId={id} accountId={chat?.account_id} provider={chat?.provider} label={planLabel} dot={dot}
                 onOpenChange={(o) => setDim(o ? 2 : 0)} />
               <View style={{ flex: 1 }} />
+              </>)}
               {/* A running turn is not a locked door. Stop is always there, and
                   anything typed next goes in the queue for the agent to pick up
                   when it comes up for air — no need to cut it off first. */}
@@ -950,12 +990,9 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
                   onTouchMove={(e) => sendWatch.current?.touchMove(e.nativeEvent.pageX, e.nativeEvent.pageY)}
                   onTouchEnd={(e) => sendWatch.current?.touchEnd(e.nativeEvent.pageX, e.nativeEvent.pageY)}
                   onTouchCancel={() => sendWatch.current?.touchCancel()}>
-                  <Pressable accessibilityLabel={T('send')} hitSlop={10} disabled={false}
+                  <SendButton label={T('send')}
                     onPressIn={() => sendWatch.current?.pressIn()} onPressOut={() => sendWatch.current?.pressOut()}
-                    onPress={() => { if (sendWatch.current?.press() ?? true) void onSend(); }}
-                    style={{ width: 34, height: 34, borderRadius: 17, backgroundColor: c.accent, alignItems: 'center', justifyContent: 'center' }}>
-                    <Icon name="arrow_upward" size={20} weight={500} color="#FFFFFF" />
-                  </Pressable>
+                    onPress={() => { if (sendWatch.current?.press() ?? true) void onSend(); }} />
                 </View>
               ) : (
                 <Pressable key="mic" accessibilityLabel={dictation.available ? T('dictate') : T('record')}
@@ -971,10 +1008,15 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
         )}
       </View>
 
-      {/* Attach sheet */}
-      <Modal visible={attachOpen} transparent animationType="none" onRequestClose={() => setAttachOpen(false)} statusBarTranslucent>
-        <AttachSheet actions={attachActions} onClose={() => setAttachOpen(false)} />
-      </Modal>
+      {/* The + opened into its droplets, over everything (plus-menu.tsx). No
+          modal: a picker can open while the droplets are still going in. */}
+      <View ref={screenRef} pointerEvents="box-none" style={StyleSheet.absoluteFill}>
+        {plusAt && (
+          <PlusMenu at={plusAt} open={plusOpen} actions={attachActions} closeLabel={T('close')}
+            onClose={() => setPlusOpen(false)} onClosed={() => setPlusAt(null)}
+            onPick={(a) => { setPlusOpen(false); void a.run(); }} />
+        )}
+      </View>
 
       {/* What is about to happen if the finger lets go. Drawn over everything
           and touchable by nothing: a drag in flight belongs to the system. */}
@@ -989,39 +1031,6 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
       )}
       </GalleryProvider>
     </KeyboardAvoidingView>
-  );
-}
-
-type AttachAction = { key: string; label: string; icon: string; run: () => Promise<void> };
-
-/** The attach sheet. The picker it leads to only opens once the sheet is
- *  gone: iOS will not present one modal over another that is still leaving. */
-function AttachSheet({ actions, onClose }: { actions: AttachAction[]; onClose: () => void }) {
-  const picked = useRef<AttachAction | null>(null);
-  return (
-    <Sheet onClose={() => { onClose(); const a = picked.current; if (a) setTimeout(() => void a.run(), 350); }}>
-      <AttachBody actions={actions} onPick={(a) => { picked.current = a; }} />
-    </Sheet>
-  );
-}
-
-function AttachBody({ actions, onPick }: { actions: AttachAction[]; onPick: (a: AttachAction) => void }) {
-  const c = useColors();
-  const insets = useSafeAreaInsets();
-  const { close } = useSheet();
-  return (
-    <View style={{ paddingTop: 16, paddingHorizontal: 16, paddingBottom: insets.bottom + 10, gap: 16 }}>
-      <View style={{ flexDirection: 'row', gap: 10 }}>
-        {actions.map((a) => (
-          <Pressable key={a.key} onPress={() => { onPick(a); close(); }} style={{ flex: 1, alignItems: 'center', gap: 8 }}>
-            <View style={{ width: '100%', aspectRatio: 1, borderRadius: 16, backgroundColor: c.card, borderWidth: 1, borderColor: c.line, alignItems: 'center', justifyContent: 'center' }}>
-              <Icon name={a.icon} size={26} />
-            </View>
-            <Text style={{ fontSize: 12, color: c.text2 }}>{a.label}</Text>
-          </Pressable>
-        ))}
-      </View>
-    </View>
   );
 }
 
