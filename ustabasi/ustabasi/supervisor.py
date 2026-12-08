@@ -47,9 +47,10 @@ GEMINI_SIGNED_OUT_RE = re.compile(r"sign in|log in|authentication required|not a
 AGY_CUSTOM_DIRS = (".agents", ".agent", "_agents", "_agent")
 AGY_CODE_FILES = ("hooks.json", "plugins.json", "plugins", "mcp_config.json", "mcp.json")
 #: The verifier's agy settings: ask before every edit and command, never in Auto mode, and
-#: reading allowed anywhere under the person's home, as Claude's verifier may. A print-mode run
-#: that nobody answers is refused whatever asks, so it only reads. Not "strict": that asks for
-#: reads too, and a refused call ends a print-mode run with no report (8 Dec 2026, #135).
+#: reading allowed anywhere under the person's home, where the worktree, the scratch folder and
+#: the files a card names live. A print-mode run that nobody answers is refused whatever asks,
+#: so it only reads. Not "strict": that asks for reads too, and a refused call ends a
+#: print-mode run with no report (8 Dec 2026, #135).
 GEMINI_READ_ONLY = {"agentMode": "", "toolPermission": "request-review",
                     "permissions": {"allow": [f"read_file({os.path.expanduser('~')})"]}}
 #: Ustabasi's guard in an account's agy hooks (`_install_gemini_guard`): its name there, how
