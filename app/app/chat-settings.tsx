@@ -167,7 +167,7 @@ function Body() {
         )}
         {resident && resCat && (
           <View style={{ gap: 6 }}>
-            <Label>{T('residentModel')}</Label>
+            <Label>{T('agRoutines')}</Label>
             <Segmented options={resCat.models.map((m) => m.id)} value={resident.model ?? ''}
               onChange={(m) => setResidentModel({ model: m })}
               labels={Object.fromEntries(resCat.models.map((m) => [m.id, m.label]))} />
@@ -175,7 +175,6 @@ function Body() {
               <Segmented options={modelEfforts(resCat, resident.model)} value={resident.effort ?? ''}
                 onChange={(e) => setResidentModel({ model: resident.model!, effort: e })} />
             )}
-            <Text style={{ fontSize: 12, color: c.faint, paddingHorizontal: 4 }}>{T('residentModelHint')}</Text>
           </View>
         )}
         <Card>

@@ -56,10 +56,10 @@ async function open(id) {
 
 async function main() {
   let tree = await open('home');
-  // The chat's own model picker lists the same models; the agent's is the one after it.
-  const both = tree.root.findAllByType(Segmented).filter((n) => n.props.options.includes('opus'));
-  assert.equal(both.length, 2, 'the chat and its agent each have a model picker');
-  const agentModels = both[1];
+  // The chat's own model picker is a grouped list; the agent's is the row of models.
+  const rows = tree.root.findAllByType(Segmented).filter((n) => n.props.options.includes('opus'));
+  assert.equal(rows.length, 1, 'the agent has a model picker of its own');
+  const agentModels = rows[0];
   assert.equal(agentModels.props.value, 'sonnet');
   await act(async () => { agentModels.props.onChange('opus'); });
   await settle();
@@ -77,12 +77,12 @@ async function main() {
   // Opened again: read back from the computer.
   tree = await open('home');
   const again = tree.root.findAllByType(Segmented).filter((n) => n.props.options.includes('opus'));
-  assert.equal(again[1].props.value, 'opus');
+  assert.equal(again[0].props.value, 'opus');
   assert.equal(tree.root.findAllByType(Segmented).filter((n) => n.props.options.includes('medium')).at(-1).props.value, 'medium');
   await act(async () => tree.unmount());
 
   tree = await open('other');
-  assert.equal(tree.root.findAllByType(Segmented).filter((n) => n.props.options.includes('opus')).length, 1,
+  assert.equal(tree.root.findAllByType(Segmented).filter((n) => n.props.options.includes('opus')).length, 0,
     'a chat no agent lives in has only its own model picker');
   await act(async () => tree.unmount());
   console.log('resident model on the phone: ok');
