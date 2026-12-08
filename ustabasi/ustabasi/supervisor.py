@@ -4074,7 +4074,8 @@ def _check_red_on_load(conn, t, cfg: dict, output: str) -> bool:
     load = load1()
     if load / cores <= per_core:
         return False
-    tag = f"{RED_ON_LOAD} (round {t['round']})"
+    suffix = " base check" if _base_check_pending(t) else ""
+    tag = f"{RED_ON_LOAD} (round {t['round']}{suffix})"
     if conn.execute("SELECT 1 FROM events WHERE ticket_id=? AND kind='check' AND msg LIKE ?",
                     (t["id"], tag + "%")).fetchone():
         return False
@@ -4114,20 +4115,43 @@ def _start_merge_repair_round(conn, t, cfg: dict, cmdline, why: str, output: str
     _mark_fresh_round(conn, t, cfg)
 
 
+BASE_CHECK_BROKE = "merged into the branch broke the check"
+
+
+def _base_check_bounce_used(conn, t) -> bool:
+    return bool(conn.execute(
+        "SELECT 1 FROM events WHERE ticket_id=? AND kind='merge' AND msg LIKE ?",
+        (t["id"], f"%{BASE_CHECK_BROKE}%"),
+    ).fetchone())
+
+
 def _finish_base_check(conn, t, cfg: dict, code: int, tail: str, why: str | None = None) -> None:
-    """Green: the merge goes on. Red: the base is untouched and the worker gets one more
-    round with the output, since breaking against the base is work, not a decision."""
+    """Green: the merge goes on. Red: the base is untouched and the worker gets at most one
+    more round while below `max_rounds`; once at the ceiling or already bounced once, escalate
+    instead of looping past `max_rounds`."""
     if code == 0:
         _finish_done(conn, t, cfg, json.loads(t["verdict"] or "{}"))
         return
     cmdline = json.loads(t["card"]).get("verify_cmd")
     base = t["base_branch"]
+    reason = why or f"failed with exit {code}"
+    already_bounced = _base_check_bounce_used(conn, t)
     db.update(conn, t["id"], base_check_round=0, merge_round=0)
-    db.event(conn, t["id"], "merge", f"{base} merged into the branch broke the check; {base} untouched")
+    if t["round"] >= cfg["max_rounds"] or already_bounced:
+        commits = _git(t["worktree"], "log", "--oneline", f"{base}..HEAD", check=False).strip()
+        outcome = f"after merging {base} cleanly, `{cmdline}` {reason}; {base} untouched"
+        db.event(conn, t["id"], "merge",
+                 f"{base} {BASE_CHECK_BROKE} (round {t['round']} ceiling reached); {base} untouched")
+        log(f"#{t['id']} check failed after merging {base} into the branch; escalating at round {t['round']}")
+        _escalate(conn, t,
+                  _merge_escalation(t, outcome, len(commits.splitlines()) if commits else 0, auto_tried=True),
+                  ask=_merge_ask(t, outcome, auto_tried=True))
+        return
+    db.event(conn, t["id"], "merge", f"{base} {BASE_CHECK_BROKE}; {base} untouched")
     log(f"#{t['id']} check failed after merging {base} into the branch; back to the worker")
     _requeue(conn, t, "worker", next_round=True, source="supervisor", note=(
         f"The verifier passed this work, but {base} has moved on since. {base} was merged into "
-        f"the branch cleanly, and then the mechanical check `{cmdline}` {why or f'failed with exit {code}'} "
+        f"the branch cleanly, and then the mechanical check `{cmdline}` {reason} "
         f"on the combined tree, so nothing was merged into {base}. Make the branch work with "
         f"what is now in {base}; do not revert {base}'s changes. "
         f"{prompts.BASE_BROKE_CHECK_RULE} Output tail:\n{tail[-2500:]}"))
@@ -4272,6 +4296,8 @@ def _merge_ask(t, outcome: str, *, auto_tried: bool = False) -> str:
     elif "conflict" in outcome:
         why = ("another piece of work changed the same places and the two conflict"
                + (", and my own try at resolving it failed" if auto_tried else ""))
+    elif outcome.startswith("after merging "):
+        why = "the check failed after combining it with newer main changes"
     else:
         why = "something went wrong while adding it"
     return f"This work is done and checked but could not be added to the main code: {why}. Shall I add it?"
@@ -4605,8 +4631,10 @@ def handle_finished(conn, t, cfg: dict) -> None:
         if _base_check_pending(t):
             db.event(conn, t["id"], "check", f"verify_cmd {'passed' if code == 0 else f'failed ({code})'} "
                                              f"with {t['base_branch']} merged in")
-            _finish_base_check(conn, t, cfg, code,
-                               _tail(run_dir / "stdout.log", 3000) + _tail(run_dir / "stderr.log", 2000))
+            tail = _tail(run_dir / "stdout.log", 3000) + _tail(run_dir / "stderr.log", 2000)
+            if code != 0 and _check_red_on_load(conn, t, cfg, tail):
+                return
+            _finish_base_check(conn, t, cfg, code, tail)
             return
         if code == 0:
             db.event(conn, t["id"], "check", "verify_cmd passed")
