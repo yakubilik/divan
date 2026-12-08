@@ -43,7 +43,6 @@ function Body() {
   const groups = useStore((st) => st.groups);
   const chats = useStore((st) => st.chats);
   const accounts = useStore((st) => st.accounts);
-  const accountsLoaded = useStore((st) => st.accountsLoaded);
   const conn = useStore((st) => st.conn);
   const loadProjects = useStore((st) => st.loadProjects);
   const loadAccounts = useStore((st) => st.loadAccounts);
@@ -80,7 +79,10 @@ function Body() {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => { void loadProjects().catch(() => {}); }, [loadProjects]);
-  useEffect(() => { if (!accountsLoaded) void loadAccounts().catch(() => {}); }, [accountsLoaded, loadAccounts]);
+  // Asked on every open, not only the first: a tool signed in since the list
+  // was read (on another device, or in a terminal) joins the tool cards when the
+  // answer lands, and the cards already drawn stay until then.
+  useEffect(() => { void loadAccounts().catch(() => {}); }, [loadAccounts]);
 
   const cat = catalog?.[provider];
   // Each tool brings its own models, efforts and modes: a choice the new one

@@ -41,6 +41,7 @@ import {
 } from '../src/components/dashboard';
 import { Composer } from '../src/components/compose';
 import { modelMenuItems } from '../src/components/pickers';
+import { replaceMenu } from '../src/components/overlay';
 import { modelEffort, modelRows } from '../src/model-settings';
 import { BoardSummary, ProjectHead, QuietNote, StateLines } from '../src/components/project';
 import { statusDot } from '../src/components/board';
@@ -505,7 +506,15 @@ function DashComposer({ view, lock = null }: {
         { name: T('cmModel'), value: models.find((o) => o.value === model)?.label ?? T('cmNoModel'),
           changed: picks.model !== undefined,
           options: models.map((o) => ({ ...o, checked: o.value === model })), empty: T('cmNoModel'),
-          items: () => modelMenuItems(catalog, readModel(model), (pv, m) => pick({ model: modelValue(pv, m) }), T('modelsMore')),
+          items: () => {
+            const menu = () => modelMenuItems(catalog, readModel(model), (pv, m) => pick({ model: modelValue(pv, m) }), T('modelsMore'));
+            const shown = menu();
+            // The sign-ins are asked again on every open: a tool signed in since
+            // they were read (on another device, or in a terminal) joins this
+            // open menu when the answer lands, and the old list stays till then.
+            void loadAccounts().then(() => replaceMenu(menu(), shown)).catch(() => {});
+            return shown;
+          },
           onPick: (v) => pick({ model: v }), onReset: () => reset('model'),
           resetLabel: T('cmReset', { name: T('cmModel') }) },
       ]} />

@@ -144,6 +144,19 @@ export function Composer({ view, onAsk, inputRef, lock = null }: ComposerProps) 
   const home = defaultProject(view);
   const scoped = lock ?? (picks.project === undefined ? home : picks.project);
   const project = scoped ? view.projects.find((p) => p.key === scoped) ?? null : null;
+  // The send goes to the computer the product is on (`whereFor`), which need
+  // not be the one in focus, so the Model menu offers that computer's models by
+  // that computer's sign-ins.
+  const target = useFleet((s) => whereFor(project, s.hosts, s.focus).host);
+  const to = useFleet((s) => (target ? s.hosts[target] ?? null : null));
+  // Asked again whenever the Model menu opens: a tool signed in since the list
+  // was read (on another device, or in a terminal) is offered when the answer
+  // lands, and the menu already drawn stays until then.
+  useEffect(() => {
+    if (menu === 'model' && target && to?.status === 'online') {
+      useFleet.getState().refreshAccounts(target).catch(() => {});
+    }
+  }, [menu, target]);
   const low = lowQuota(slot?.limits?.[limitsKey(provider, account)], warn) === true;
 
   const change = (value: string) => {
@@ -306,7 +319,7 @@ export function Composer({ view, onAsk, inputRef, lock = null }: ComposerProps) 
           <Picker name="Model" label={t('pickModel')} value={modelLabel} changed={picks.model !== undefined}
             open={menu === 'model'} onOpen={() => setMenu(menu === 'model' ? null : 'model')}
             onReset={() => reset('model')}>
-            <ModelMenu catalog={slot?.catalog} accounts={slot?.accounts} value={model} empty={t('draftHeaThisComputerHasNot')}
+            <ModelMenu catalog={to?.catalog} accounts={to?.accounts} value={model} empty={t('draftHeaThisComputerHasNot')}
               onPick={(v) => pick({ model: v })} />
           </Picker>
           </>)}

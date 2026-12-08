@@ -61,9 +61,11 @@ export function openMenu(spec: MenuSpec) {
   menuSpec = spec;
   setMenu?.(spec);
 }
-/** Swap the items in place — how a submenu opens. */
-export function replaceMenu(items: MenuItem[]) {
-  if (!menuSpec) return;
+/** Swap the items in place — how a submenu opens. With `was`, only while the
+ *  menu still shows exactly those: a list read again after the menu opened
+ *  must not land in a submenu opened meanwhile, or in another menu. */
+export function replaceMenu(items: MenuItem[], was?: MenuItem[]) {
+  if (!menuSpec || (was && menuSpec.items !== was)) return;
   menuSpec = { ...menuSpec, items };
   setMenu?.(menuSpec);
 }
