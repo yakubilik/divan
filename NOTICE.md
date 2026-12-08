@@ -76,7 +76,8 @@ elsewhere is a question for Anthropic.
   installs the same package for its geometry and ships the library's React
   Native port, `thinking-orbs-native`, copied unchanged into
   `app/vendor/thinking-orbs-native/` with its licence beside it. From
-  Libraries.dev only its MIT libraries are used (this one and Voice ring).
+  Libraries.dev only its MIT libraries are used (this one, Voice ring, Metal
+  and Voice glow).
 - **Voice ring** by Jakub Antalik (<https://libraries.dev/voice-ring>,
   Libraries.dev), licensed under the MIT License, Copyright (c) 2026 Jakub
   Antalik. The call screen's ring is its SwiftUI port, whose `VoiceCore` and
@@ -84,6 +85,24 @@ elsewhere is a question for Anthropic.
   with its licence beside them (`VENDORED.md` there lists the two kinds of
   line changed to build them in the app). Neither of its models (emotion,
   Voice position) is used.
+- **Metal** by Jakub Antalik (<https://libraries.dev/metal>, Libraries.dev),
+  licensed under the MIT License, Copyright (c) 2026 Jakub Antalik: the metal
+  ring round the web panel's send button. The panel installs the `metal-fx`
+  package from npm. It carries Paper Design's **Paper Shaders**
+  `liquidMetal` shader (<https://github.com/paper-design/shaders>, Copyright
+  (c) Paper Design, Inc.), licensed under the Apache License 2.0, inlined
+  unmodified into its bundle as its own NOTICE says.
+- **Voice glow** by Jakub Antalik (<https://libraries.dev/voice>,
+  Libraries.dev), licensed under the MIT License, Copyright (c) 2026 Jakub
+  Antalik: the glow along the foot of the web panel's composers while they
+  are dictated to. The panel installs the `voice-glow` package from npm. Its
+  Libraries Pro parts (the processing beam, the Pro looks) are not used.
+- **Live Waveform** from ElevenLabs UI
+  (<https://ui.elevenlabs.io/docs/components/live-waveform>), licensed under
+  the MIT License, Copyright (c) 2025 Eleven Labs Inc. The web panel's
+  dictation waveform (`web/src/components/Voice.tsx`) is written after its
+  static mode: the bar geometry, the opacity by height, the faded edges and
+  the processing wave and its blend in are adapted from its source.
 - **React Native Skia** (`@shopify/react-native-skia`, MIT, Copyright
   2021-present Shopify Inc.) and Software Mansion's **Reanimated** and
   **Worklets** (`react-native-reanimated`, `react-native-worklets`, MIT), which

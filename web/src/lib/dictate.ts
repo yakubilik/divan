@@ -506,6 +506,36 @@ interface Capture {
   phrase: () => number;
 }
 
+/* ── how loud it is, for whatever draws the voice ──────────────────────────── */
+
+let heard = 0;
+let heardAt = 0;
+
+/** Says how loud the open microphone is, 0–1. `openMic` calls it with every
+ *  block of samples; the browser's own engine, which gives no samples, with
+ *  each answer it hears. */
+export function hear(level: number) {
+  heard = Math.max(0, Math.min(1, level));
+  heardAt = performance.now();
+}
+
+/** How loud the microphone was last heard, fading to nothing within about
+ *  half a second of silence from it. Read every frame by the composer's
+ *  waveform and glow (`components/Voice.tsx`), so it is a value, not state. */
+export function micLevel(): number {
+  if (!heard) return 0;
+  return heard * Math.pow(0.5, (performance.now() - heardAt) / 150);
+}
+
+/** A block's loudness as a 0–1 level: the root of its RMS, so a quiet voice
+ *  still moves the bars, with the room's own hiss gated out. */
+export function loudness(block: Float32Array): number {
+  let sum = 0;
+  for (let i = 0; i < block.length; i++) sum += block[i] * block[i];
+  const rms = Math.sqrt(sum / (block.length || 1));
+  return Math.max(0, Math.min(1, (Math.sqrt(rms) - 0.06) * 2.6));
+}
+
 /** The microphone, open and handing over samples at 16 kHz until it is closed. */
 interface Mic { close: () => void }
 
@@ -546,7 +576,7 @@ async function openMic(onBlock: (block: Float32Array) => void): Promise<Mic> {
   void ctx.resume();
   const node = new AudioWorkletNode(ctx, 'rac-tap');
   const down = resampler(ctx.sampleRate);
-  node.port.onmessage = (e) => onBlock(down(e.data));
+  node.port.onmessage = (e) => { hear(loudness(e.data)); onBlock(down(e.data)); };
   // Connected to nothing: a node with no output is still pulled in both engines
   // the panel runs in, `process` returning true keeps it alive, and one
   // connected to the speakers is a howl.
@@ -557,6 +587,7 @@ async function openMic(onBlock: (block: Float32Array) => void): Promise<Mic> {
       node.port.onmessage = null;
       node.disconnect();
       close();
+      hear(0);
     },
   };
 }
@@ -968,6 +999,9 @@ export function useDictation({ onCommit, names = [], keep = [], whisper, scopeKe
     r.onstart = () => { if (mine === run.current && wanted.current) setState('listening'); };
     r.onresult = (e: any) => {
       if (mine !== run.current) return;
+      // No samples reach the panel from this engine, so words arriving are
+      // the only sign of a voice: each answer is heard as speech.
+      hear(0.55 + Math.random() * 0.25);
       let live = '';
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const text = e.results[i][0]?.transcript ?? '';

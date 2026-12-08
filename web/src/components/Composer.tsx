@@ -31,6 +31,8 @@ import {
 } from '../lib/compose';
 import type { Agent, Provider } from '../lib/protocol';
 import { MicButton, useMic } from './Mic';
+import { SendButton } from './SendButton';
+import { VoiceGlow, WAVE_BAND, Waveform, waveMode } from './Voice';
 import { ModelMenu } from './ModelGroups';
 import { t } from '../lib/i18n';
 
@@ -80,6 +82,7 @@ export function Composer({ view, onAsk, inputRef, lock = null }: ComposerProps) 
   const box = useRef<HTMLDivElement>(null);
   const mic = useMic({ hostKey: host, scopeKey: key, onCommit: (chunk) => setText((prev) => appendSpeech(prev, chunk)) });
   const shown = mic.interim ? appendSpeech(text, mic.interim) : text;
+  const wave = waveMode(mic.state);
 
   // The field is as tall as what is written in it; past the stylesheet's
   // max-height it scrolls instead.
@@ -88,7 +91,7 @@ export function Composer({ view, onAsk, inputRef, lock = null }: ComposerProps) 
     if (!el) return;
     el.style.height = 'auto';
     if (el.scrollHeight) el.style.height = `${el.scrollHeight}px`;
-  }, [shown, field]);
+  }, [shown, field, wave]);
 
   const home = defaultProject(view);
   const scoped = lock ?? (picks.project === undefined ? home : picks.project);
@@ -245,6 +248,7 @@ export function Composer({ view, onAsk, inputRef, lock = null }: ComposerProps) 
 
   return (
     <section className="dv-glass-strong dv-composer" ref={box} aria-label={t('composerComposer')}
+      style={{ position: 'relative', isolation: 'isolate' }}
       data-dragging={dragging ? 'true' : undefined}
       onDragEnter={(e) => {
         if (!e.dataTransfer?.types.includes('Files')) return;
@@ -277,12 +281,14 @@ export function Composer({ view, onAsk, inputRef, lock = null }: ComposerProps) 
         placeholder={mic.state === 'listening' ? t('micListening')
           : lock ? t('composerTellDivanWhatTo', { v1: project?.name ?? lock }) : t('composerTellDivanWhatTo2')}
         value={shown} readOnly={mic.locked}
+        style={wave === 'off' ? undefined : { paddingBottom: 2 + WAVE_BAND }}
         onChange={(e) => change(e.target.value)}
         onPaste={onPaste}
         onKeyDown={(e) => {
           if (sendsOnEnter(e.nativeEvent)) { e.preventDefault(); void send(); }
         }}
       />
+      <Waveform field={field} mode={wave} />
       <div className="dv-composer-foot">
         <div className="dv-pickers" role="group" aria-label={t('composerWhatANewChat')}
           aria-busy={!(offered && boards) || undefined}>
@@ -334,11 +340,11 @@ export function Composer({ view, onAsk, inputRef, lock = null }: ComposerProps) 
             onClick={() => picker.current?.click()}>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
           </button>
-          <MicButton mic={mic} size={36} />
-          <button type="button" className="dv-send" aria-label={t('divanSend')} disabled={busy || !!choiceError || (!text.trim() && !files.length)}
-            onClick={() => void send()}>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6" /></svg>
-          </button>
+          <MicButton mic={mic} size={36} quiet />
+          <SendButton size={38} glyph={18} label={t('divanSend')}
+            mode={busy ? 'sending' : text.trim() || files.length ? 'send' : 'idle'}
+            disabled={busy || !!choiceError || (!text.trim() && !files.length)}
+            onClick={() => void send()} />
         </div>
       </div>
       {(busy || !!said || !!mic.error || !!choiceError) && (
@@ -346,6 +352,7 @@ export function Composer({ view, onAsk, inputRef, lock = null }: ComposerProps) 
           {busy ? t('composerStartingAChat') : choiceError ?? mic.error ?? said?.text}
         </p>
       )}
+      <VoiceGlow on={wave === 'live'} radius={28} scale={1.4} />
     </section>
   );
 }
