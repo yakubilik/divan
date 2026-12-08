@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager, nullcontext
 from typing import Awaitable, Callable
 
 from . import workers
-from .accounts import DEFAULT_ID
+from .accounts import DEFAULT_ID, USAGE_LIMIT_RE
 from .config import Config
 from .db import DB, new_id
 from .errors import Err
@@ -103,7 +103,7 @@ AUTH_RETRY_DELAY_S = 1.5
 # limit … resets 12am" and the same sign-in answered their next message within
 # minutes; one waited for a "??" (night watch A91). A limit the windows confirm
 # goes to the pool as before; this is only for the refusal nothing else backs.
-LIMIT_BLIP_RE = re.compile(r"hit your (?:\w+ )*limit|spend limit|usage limit", re.I)
+LIMIT_BLIP_RE = USAGE_LIMIT_RE
 LIMIT_BLIP_DELAY_S = 60.0
 
 # A limit refusal that comes back as the turn's own result (past the quiet
