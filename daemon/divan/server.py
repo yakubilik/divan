@@ -4747,10 +4747,20 @@ class Server:
         return {}
 
     # ── accounts ───────────────────────────────────────────────────────────
+    # The round of sign-in checks an `account.list` is waiting on, shared by
+    # lists that overlap (h_account_list).
+    _accounts_reading: asyncio.Future | None = None
+
     async def h_account_list(self, dev: Device, d: dict) -> dict:
         # Each refresh shells out to a CLI, so asking them one after another
         # made the list take as long as the slowest tool times the account count.
-        await asyncio.gather(*(asyncio.to_thread(acct.refresh, a) for a in self.accounts.values()))
+        # Lists that overlap (every picker asks again as it opens) share one
+        # round rather than asking every CLI once per caller; shielded, so a
+        # caller that goes away does not cancel it under the others.
+        if self._accounts_reading is None or self._accounts_reading.done():
+            self._accounts_reading = asyncio.gather(
+                *(asyncio.to_thread(acct.refresh, a) for a in self.accounts.values()))
+        await asyncio.shield(self._accounts_reading)
         order = {p: i for i, p in enumerate(PROVIDERS)}
         items = sorted(self.accounts.values(), key=lambda a: (order.get(a.provider, 9), a.home is not None, a.created_at))
         out: dict = {"accounts": [a.public() for a in items]}
