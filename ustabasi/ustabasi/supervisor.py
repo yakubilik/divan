@@ -3642,9 +3642,13 @@ def _gh(cfg: dict) -> str | None:
 
 def _start_ci_watch(conn, t, cfg: dict, sha: str) -> None:
     """Begin watching the CI of a pushed merge. Silent when there is nothing to watch: no
-    GitHub remote, no gh on this Mac. Never lets an error reach the merge that called it."""
+    GitHub remote, no gh on this Mac, a repo in `ci_watch_skip`. Never lets an error reach
+    the merge that called it."""
     try:
         if not (_gh(cfg) and _github_slug(t["repo"])):
+            return
+        repo = Path(t["repo"]).expanduser().resolve()
+        if any(Path(p).expanduser().resolve() == repo for p in cfg.get("ci_watch_skip") or []):
             return
         db.update(conn, t["id"], ci_sha=sha, ci_since=db.now(), ci_result=None)
         db.event(conn, t["id"], "ci", f"watching CI of {sha[:10]} for up to {cfg.get('ci_watch_minutes', 45)} min")

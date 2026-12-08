@@ -186,6 +186,10 @@ DEFAULTS = {
     # still running. Night watch A10 (10 Oct 2026): a push that broke CI went unnoticed,
     # because nothing ever looked at the run after the ticket said done.
     "ci_watch_minutes": 45,
+    # repos whose pushed merges are not watched on GitHub, by their main checkout: a repo whose
+    # whole merge gate runs here before the merge, when GitHub's runs are not wanted (8 Dec
+    # 2026: Actions stopped for billing and every merge of navi rang red with nothing wrong)
+    "ci_watch_skip": [],
     # the GitHub CLI the CI watch asks; when it is not installed the watch is skipped
     "gh_bin": "gh",
     # what simulators are listed and deleted with when a worktree goes (#268, 14 Oct 2026: the
