@@ -1,13 +1,15 @@
 import { useIsFocused } from '@react-navigation/native';
 import React from 'react';
-import { AppState, Pressable, ScrollView, View } from 'react-native';
+import { AppState, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { Canvas, LinearGradient, RadialGradient, Rect, vec } from '@shopify/react-native-skia';
+import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useStore, useT } from '../src/store';
 import { reach } from '../src/reach';
 import { wsUrl } from '../src/ws';
 import { hasLang } from '../src/lang';
-import { useScheme, useTokens } from '../src/theme';
+import { ForceScheme, useScheme, useTokens } from '../src/theme';
 import { Button } from '../src/components/divan';
 import { Icon } from '../src/components/icon';
 import { AgentOrb } from '../src/components/orb';
@@ -39,7 +41,13 @@ interface Pending { verb: string; title: string; text: string; id: string }
  *  said, what the computer proposes to do (with the same yes and no as
  *  buttons), and three controls. When the call ends it says what the phone
  *  measured: the time from the caller's last word to the first sound back. */
+/** A phone's call screen is dark whatever the phone's theme: the glass
+ *  buttons and the ring's light are drawn for it. */
 export default function Talk() {
+  return <ForceScheme scheme="dark"><Call /></ForceScheme>;
+}
+
+function Call() {
   const router = useRouter();
   const T = useT();
   const t = useTokens();
@@ -166,6 +174,7 @@ export default function Talk() {
   return (
     <View style={{ flex: 1, backgroundColor: t.bg, paddingTop: insets.top + 18, paddingBottom: insets.bottom + 18,
                    paddingHorizontal: 22 }}>
+      <Backdrop />
       <View style={{ flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between' }}>
         <Text style={{ fontSize: 22, fontWeight: '600', color: t.ink, flexShrink: 1 }} numberOfLines={1}>
           {chatId ? title || T('talkTitleChat') : T('talkTitle')}
@@ -234,7 +243,7 @@ export default function Talk() {
           <Button label={T('talkClose')} face="ink" tall onPress={close} style={{ flex: 1 }} />
         </View>
       ) : (
-        <View style={{ flexDirection: 'row', justifyContent: 'space-evenly', marginTop: 18 }}>
+        <View style={{ flexDirection: 'row', justifyContent: 'space-evenly', marginTop: 18, marginBottom: 22 }}>
           <CallButton icon="volume_up" label={T('talkSpeaker')} on={speaker}
             onPress={() => { setTalkSpeaker(!speaker); setSpeaker(!speaker); }} />
           <CallButton icon="call_end" label={T('talkEnd')} end onPress={() => void stopTalk(lineRef.current)} />
@@ -246,27 +255,50 @@ export default function Talk() {
   );
 }
 
-/** The red of a phone's hang-up button, the same in both themes. */
-const HANG_UP = '#eb4034';
+/** The call's ground: deep blue, lighter toward the top corners, as a
+ *  phone's call screen is. Glass over flat black shows nothing. */
+function Backdrop() {
+  const { width: w, height: h } = useWindowDimensions();
+  return (
+    <Canvas style={StyleSheet.absoluteFill} pointerEvents="none">
+      <Rect x={0} y={0} width={w} height={h}>
+        <LinearGradient start={vec(0, 0)} end={vec(0, h)} colors={['#3a4a66', '#1c2944', '#121a2e']} positions={[0, 0.45, 1]} />
+      </Rect>
+      <Rect x={0} y={0} width={w} height={h}>
+        <RadialGradient c={vec(0, 0)} r={w * 0.9} colors={['rgba(170,182,200,0.38)', 'rgba(170,182,200,0)']} />
+      </Rect>
+      <Rect x={0} y={0} width={w} height={h}>
+        <RadialGradient c={vec(w, h * 0.2)} r={w * 0.8} colors={['rgba(170,182,200,0.28)', 'rgba(170,182,200,0)']} />
+      </Rect>
+    </Canvas>
+  );
+}
+
+/** The hang-up red, glass-tinted, as on a phone's call screen. */
+const HANG_UP = '#e8352b';
+/** Liquid Glass is iOS 26 and later; below it, a translucent circle. */
+const GLASS = isLiquidGlassAvailable();
 
 /** One of the call's three round buttons, as a phone's call screen draws
- *  them: a frosted circle that fills when its switch is on, or the red
- *  hang-up circle, with its name underneath. */
+ *  them: a circle of glass, tinted light while its switch is on, or the red
+ *  hang-up glass, with its name underneath. */
 function CallButton({ icon, label, on, end, onPress }: {
   icon: string; label: string; on?: boolean; end?: boolean; onPress: () => void;
 }) {
-  const t = useTokens();
-  const dark = useScheme() === 'dark';
-  const fill = end ? HANG_UP : on ? t.ink : dark ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.05)';
+  const tint = end ? HANG_UP : on ? 'rgba(255,255,255,0.5)' : undefined;
+  const circle = { width: 68, height: 68, borderRadius: 34, alignItems: 'center', justifyContent: 'center' } as const;
+  const glyph = <Icon name={icon} size={end ? 32 : 30} weight={400} color="#ffffff" />;
   return (
     <Pressable onPress={onPress} accessibilityRole={end ? 'button' : 'switch'} accessibilityLabel={label}
       accessibilityState={end ? undefined : { checked: !!on }}
-      style={({ pressed }) => ({ alignItems: 'center', gap: 8, width: 88, opacity: pressed ? 0.7 : 1 })}>
-      <View style={{ width: 70, height: 70, borderRadius: 35, backgroundColor: fill, alignItems: 'center', justifyContent: 'center',
-                     borderWidth: end || on ? 0 : 1, borderColor: dark ? 'rgba(255,255,255,0.22)' : 'rgba(0,0,0,0.12)' }}>
-        <Icon name={icon} size={end ? 32 : 30} weight={400} color={end ? '#ffffff' : on ? t.bg : t.ink} />
-      </View>
-      <Text style={{ fontSize: 13, color: t.ink2 }}>{label}</Text>
+      style={({ pressed }) => ({ alignItems: 'center', gap: 8, width: 96, opacity: pressed && !GLASS ? 0.7 : 1 })}>
+      {GLASS ? (
+        <GlassView isInteractive glassEffectStyle="regular" colorScheme="dark" tintColor={tint} style={circle}>{glyph}</GlassView>
+      ) : (
+        <View style={[circle, { borderWidth: 1, borderColor: 'rgba(255,255,255,0.25)',
+                                backgroundColor: end ? HANG_UP : on ? 'rgba(255,255,255,0.35)' : 'rgba(255,255,255,0.10)' }]}>{glyph}</View>
+      )}
+      <Text style={{ fontSize: 14, color: '#ffffff' }}>{label}</Text>
     </Pressable>
   );
 }
