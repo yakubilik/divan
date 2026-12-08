@@ -199,8 +199,16 @@ const STUBS = {
   'react-native': ReactNative,
   // The board face is Plane in a web view: drawn as a tag carrying its address.
   'react-native-webview': { WebView: (props) => React.createElement('iframe', { 'data-webview': props.source?.uri || '' }) },
-  // The call screen's ground, as tags.
-  '@shopify/react-native-skia': { Canvas: host('div', 'Canvas'), Rect: host('div', 'Rect'),
+  // The + menu's droplets (plus-menu.tsx): still, at their resting places.
+  'react-native-reanimated': {
+    __esModule: true, default: { View: host('div', 'Animated.View') },
+    useSharedValue: (v) => ({ value: v }), useDerivedValue: (fn) => ({ value: fn() }), useAnimatedStyle: () => ({}),
+    withTiming: (v) => v, withDelay: (_d, v) => v, runOnJS: (fn) => fn, Easing: { bezier: () => (t) => t },
+  },
+  // Skia's drawing (the call's ground, the + menu's goo), as tags.
+  '@shopify/react-native-skia': { Canvas: host('div', 'Canvas'), Rect: host('div', 'Rect'), Circle: host('div', 'Circle'),
+                                  Group: host('div', 'Group'), Paint: host('div', 'Paint'), Blur: host('div', 'Blur'),
+                                  ColorMatrix: host('div', 'ColorMatrix'),
                                   LinearGradient: host('div', 'LinearGradient'), RadialGradient: host('div', 'RadialGradient'),
                                   vec: (x, y) => ({ x, y }) },
   'react-native-svg': { __esModule: true, default: host('span', 'Svg'), Svg: host('span', 'Svg'), Path: host('span', 'Path'),

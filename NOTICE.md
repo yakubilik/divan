@@ -76,7 +76,8 @@ elsewhere is a question for Anthropic.
   installs the same package for its geometry and ships the library's React
   Native port, `thinking-orbs-native`, copied unchanged into
   `app/vendor/thinking-orbs-native/` with its licence beside it. From
-  Libraries.dev only its MIT libraries are used (this one and Voice ring).
+  Libraries.dev only its MIT libraries are used (this one, Voice ring and
+  liquid-gooey).
 - **Voice ring** by Jakub Antalik (<https://libraries.dev/voice-ring>,
   Libraries.dev), licensed under the MIT License, Copyright (c) 2026 Jakub
   Antalik. The call screen's ring is its SwiftUI port, whose `VoiceCore` and
@@ -84,6 +85,11 @@ elsewhere is a question for Anthropic.
   with its licence beside them (`VENDORED.md` there lists the two kinds of
   line changed to build them in the app). Neither of its models (emotion,
   Voice position) is used.
+- **liquid-gooey** by Jakub Antalik (<https://libraries.dev/gooey>,
+  Libraries.dev), licensed under the MIT License, Copyright (c) 2026 Jakub
+  Antalik. The web panel installs it from npm for its + menu; the app's + menu
+  (`app/src/components/plus-menu.tsx`) draws the same goo with Skia, ported
+  from its filter: the blur and the alpha contrast and intercept it computes.
 - **React Native Skia** (`@shopify/react-native-skia`, MIT, Copyright
   2021-present Shopify Inc.) and Software Mansion's **Reanimated** and
   **Worklets** (`react-native-reanimated`, `react-native-worklets`, MIT), which
