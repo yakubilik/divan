@@ -33,6 +33,7 @@ const Executors = require(path.join(root, 'app/executors.tsx')).default;
 const Accounts = require(path.join(root, 'app/accounts.tsx')).default;
 const Terminal = require(path.join(root, 'app/terminal.tsx')).default;
 const Settings = require(path.join(root, 'app/settings.tsx')).default;
+const ModelSheet = require(path.join(root, 'app/model-sheet.tsx')).default;
 const Dashboard = require(path.join(root, 'app/dashboard.tsx')).Dashboard;
 const Branch = require(path.join(root, 'app/branch/[id].tsx')).default;
 const Pair = require(path.join(root, 'app/pair.tsx')).default;
@@ -221,8 +222,8 @@ const ready = (async () => {
       }
       const tabs = R.nav.replaced();
       const pages = [];
-      for (const [Screen, title] of [[Machine, 'Screen'], [Accounts, 'Sign-in pool'], [Settings, 'Executors'],
-                                     [Settings, 'Ticket queue'], [Settings, 'Call']]) {
+      for (const [Screen, title] of [[Machine, 'Screen'], [Accounts, 'Account pool'], [Accounts, 'Move a sign-in'],
+                                     [Machine, 'Executors'], [Machine, 'Tickets'], [Machine, 'Call']]) {
         stand();
         R.render('dark', h(Screen));
         one((p) => p.text.startsWith(title)).press();
@@ -235,9 +236,9 @@ const ready = (async () => {
       R.render('dark', h(Terminal));
       one((p) => p.text.startsWith('Refunds')).press();
       const term = R.nav.pushed();
-      checks.push(['phone: Machine has four tabs at their own routes (Computers, Accounts, Terminal, Settings); a card opens its Screen, the pool sits under Accounts, the rest under Settings; Terminal opens on a shell, and its Chats opens a chat to type into',
+      checks.push(['phone: Machine has four tabs at their own routes (Computers, Accounts, Terminal, Settings); a card opens its Screen, the pool and moving a sign-in sit under Accounts, the tools under Computers; Terminal opens on a shell, and its Chats opens a chat to type into',
         eq(tabs, ['/accounts', '/terminal', '/settings'])
-        && eq(pages, ['/screen', '/pool', '/executors', '/ustabasi', '/talk']) && eq(term, ['/chat/c1'])
+        && eq(pages, ['/screen', '/pool', '/move-signin', '/executors', '/ustabasi', '/talk']) && eq(term, ['/chat/c1'])
         && shell.includes('data-label="Tab"') && shell.includes('data-label="Control"') && !shell.includes('Refunds')]);
     }
 
@@ -256,21 +257,76 @@ const ready = (async () => {
         && low.includes('data-label="10%"') && low.includes('>low<') && R.styles(low).some((s) => s.color === dark.amber)]);
     }
 
-    // 6 · Machine › Settings sets what the next chat's chips show
+    // 6 · Machine › Settings: one `new chats` row, and the sheet it opens
+    //     saves the tool, the sign-in, the model and the permissions through
+    //     the same `setDefaults` the four old rows wrote, each the moment it
+    //     is changed; the row then says what new chats start with.
     {
       stand();
+      R.store.set({
+        catalog: { claude: { models: [{ id: 'opus', label: 'Opus 5', hint: '' }, { id: 'sonnet', label: 'Sonnet 5', hint: '' }],
+                             efforts: ['low', 'high'], perm_modes: ['default', 'bypass'] },
+                   codex: { models: [{ id: 'gpt', label: 'GPT 5', hint: '' }], efforts: [], perm_modes: ['default', 'bypass'] } },
+        accounts: [{ id: 'default-claude', provider: 'claude', label: 'own', logged_in: true, is_default: true, detail: '' },
+                   { id: 'a2', provider: 'claude', label: 'yakup@', logged_in: true, is_default: false, detail: '' },
+                   { id: 'cx', provider: 'codex', label: 'cx@', logged_in: true, is_default: false, detail: '' }],
+      });
+      const row = () => {
+        const page = R.render('dark', h(Settings));
+        return R.presses().find((p) => p.text.startsWith('Claude') || p.text.startsWith('Codex'))?.text ?? page;
+      };
+      const before = row();
       R.render('dark', h(Settings));
-      one((p) => p.text.startsWith('Default model')).press();
-      await flush();
-      R.menus.last().items.find((i) => i.label === 'Sonnet 5').onPress();
-      R.render('dark', h(Settings));
-      one((p) => p.text.startsWith('Default account')).press();
-      await flush();
-      R.menus.last().items.find((i) => i.label === 'yakup@').onPress();
+      R.nav.reset();
+      one((p) => p.text.startsWith('Claude')).press();
+      const opened = R.nav.pushed();
+      const sheet = async (pick) => {
+        R.params.set({ defaults: '1' });
+        R.render('dark', h(ModelSheet));
+        calls = [];
+        await pick();
+        await flush();
+        return calls.filter(([t]) => t === 'setDefaults').map(([, d]) => d);
+      };
+      let d0 = defaults;
+      const model = await sheet(async () => {
+        one((p) => p.text.startsWith('Model')).press();
+        await flush();
+        R.menus.last().items.find((i) => i.label === 'Sonnet 5').onPress();
+      });
+      const modelOk = eq(model, [C.withDefault(d0, 'claude', { model: 'sonnet' })]);
+      d0 = defaults;
+      const account = await sheet(async () => {
+        one((p) => p.text.startsWith('Account')).press();
+        await flush();
+        R.menus.last().items.find((i) => i.label === 'yakup@').onPress();
+      });
+      const accountOk = eq(account, [C.withDefault(d0, 'claude', { account_id: 'a2' })]);
+      const perm = await sheet(async () => { one((p) => p.text === 'bypass').press(); });
+      const permOk = perm.length === 1 && perm[0].provider === 'claude' && perm[0].perm_mode === 'bypass'
+        && perm[0].model === 'sonnet' && perm[0].byProvider.claude.perm_mode === 'bypass'
+        && perm[0].byProvider.claude.account_id === 'a2';
+      const claudeRow = row();
       R.store.set({ defaults });
       const dash = R.render('dark', h(Dashboard));
-      checks.push(['phone: the default account and model set in Machine › Settings are what the Composer’s chips show for the next chat',
-        dash.includes('data-label="Model: Sonnet 5"') && dash.includes('data-label="Account: yakup@"')]);
+      const tool = await sheet(async () => { one((p) => p.text === 'Codex').press(); });
+      const toolOk = tool.length === 1 && tool[0].provider === 'codex' && tool[0].model === 'gpt'
+        && tool[0].byProvider.claude.model === 'sonnet' && tool[0].byProvider.codex.model === 'gpt';
+      const codexRow = row();
+      const settingsPage = R.render('dark', h(Settings));
+      checks.push([`phone: the new chats row opens one sheet, its model, account, permission and tool each save through setDefaults, and the row then reads them — ${JSON.stringify({ before, opened, model, account, perm, tool, claudeRow, codexRow })}`,
+        before === 'Claude · Opus 5 · defaultThis computer\'s account'
+        && eq(opened, [{ pathname: '/model-sheet', params: { defaults: '1' } }])
+        && modelOk && accountOk && permOk && toolOk
+        && claudeRow === 'Claude · Sonnet 5 · bypassyakup@' && codexRow === 'Codex · GPT 5 · bypasscx@'
+        && dash.includes('data-label="Model: Sonnet 5"') && dash.includes('data-label="Account: yakup@"')]);
+      // Exactly the mockup's groups: no notes, no computer's group, no `more`.
+      checks.push(['phone: Settings is the new chats row, this phone, notify me when and a version line, and nothing else',
+        ['>new chats<', '>this phone<', '>notify me when<', '>Language<', '>Face ID on launch<', '>Face ID before bypass<',
+         '>Approval requests<', '>Turn finished<', 'Divan 1.1.1 · daemon 1'].every((w) => settingsPage.includes(w))
+        && !settingsPage.includes('>more<') && !settingsPage.includes('this computer') && !settingsPage.includes('Faster at home')
+        && eq(R.presses().map((p) => p.text || p.label).slice(-7), ['Codex · GPT 5 · bypasscx@', 'LanguageSystem',
+          'Face ID on launch', 'Face ID before bypass', 'Approval requests', 'Turn finished', 'Divan 1.1.1 · daemon 1'])]);
     }
 
     // 7 · a branch page is gone: a link kept to one lands on its project

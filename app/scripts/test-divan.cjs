@@ -192,8 +192,10 @@ checks.push(['…and on its own heights',
 // The gallery is a room for a design review, not a screen of the app.
 checks.push(['the gallery is reachable in a development build and nowhere else',
   /if \(!__DEV__\) return <Redirect/.test(gallery)]);
+// Settings' version line opens it, and only in a development build.
 checks.push(['…and nothing links to it outside one',
-  /\{__DEV__ && \(/.test(src('app/settings.tsx')) && /\/divan-gallery/.test(src('app/settings.tsx'))]);
+  /__DEV__ \? \(\) => router\.push\('\/divan-gallery'\)/.test(src('app/settings.tsx'))
+  && (src('app/settings.tsx').match(/divan-gallery/g) ?? []).length === 1]);
 checks.push(['the only screen that may ask for a theme is the gallery',
   /ForceScheme/.test(gallery)
   && !['app/dashboard.tsx', 'app/machine.tsx', 'app/chat/index.tsx',

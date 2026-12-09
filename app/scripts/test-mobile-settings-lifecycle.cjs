@@ -28,6 +28,9 @@ let prompt;
 overlay.alert = (...args) => alerts.push(args);
 overlay.prompt = (options) => { prompt = options; };
 overlay.afterOverlays = (run) => run();
+let menu;
+overlay.openMenu = (options) => { menu = options; };
+overlay.measure = async () => null;
 client.call = async (type, data) => {
   assert.equal(type, 'chat.update', 'no other RPC is allowed');
   sent.push(data);
@@ -80,12 +83,14 @@ async function main() {
   R.params.set({ defaults: '1' });
   await mount(ModelSheet);
   const row = (title) => act(async () => root.root.findAllByType(ListRow).find((n) => n.props.title === title).props.onPress());
-  await row('claude two');
+  // The sheet's rows open a menu of their choices; its segments save at once.
+  const pick = async (title, label) => { await row(title); await act(async () => menu.items.find((i) => i.label === label).onPress()); };
+  await pick('Model', 'claude two');
   await select('low', 'low');
   await select('bypass', 'bypass');
-  // A tool is chosen with one of its models, each tool's under its own heading.
-  await row('codex one');
-  await row('claude two');
+  // Another tool and back keeps what each tool was given.
+  await select('codex', 'codex');
+  await select('claude', 'claude');
   await unmount();
   const saved = JSON.parse(disk.get('rac.defaults')).fixture;
   assert.equal(saved.byProvider.claude.account_id, 'claude-second');
@@ -163,7 +168,7 @@ async function main() {
   // Unrelated streaming writes do not rerender these screens; relevant state does.
   for (const [Component, relevant] of [
     [Accounts, { accounts: [...accounts] }], [Pool, { poolAccounts: [] }],
-    [Settings, { pushToken: 'dummy-notification-token' }],
+    [Settings, { device: { push_approval: false, push_done: true } }],
     [AccountLogin, { loginSubmitting: true }], [LoginWeb, { ready: false }],
     [ComputerSettings, { updateStatus: { state: 'idle' } }],
   ]) {
