@@ -8,7 +8,9 @@
  *  Every block of text says what it is, the way Jira's item page does: the
  *  words under Description (or a quiet line saying there are none), the
  *  properties as label and value rows in a box headed Details, and what
- *  happened under Activity.
+ *  happened under Activity. The state is not one of those rows: it is a button
+ *  with a chevron at the top of the side column, over the Details box, which
+ *  opens the list of states (Jira's status button).
  *
  *  Three things are kept still. The comment box is pinned to the foot. The
  *  activity has the height that is left and scrolls inside itself, however many
@@ -494,17 +496,19 @@ function Properties({ item, detail, board, live, may, why, onNaming }: {
   const heading = useId();
   return (
     <div className="side">
+      <div className="state" data-property={t('boardState')}>
+        {may.move ? (
+          <Chip name={t('boardState')} text={state} value={stateOf(item)}
+            onPick={(v) => { if (v !== stateOf(item)) void live.move({ id: item.id, column: v as BoardState }); }}
+            choices={BOARD_STATES.map((s) => ({ value: s, label: stateName(s), lead: <StateGlyph icon={COLUMN_ICON[s]} /> }))}>
+            {glyph}<span className="t">{state}</span><Line path={LINE.down} size={12} width={1.8} />
+          </Chip>
+        ) : <Said lead={glyph} text={state} />}
+        <Needs item={item} admin={board.admin.name} />
+      </div>
       <section className="details" aria-labelledby={heading}>
         <h2 id={heading}>{t('boardDetails')}</h2>
         <dl>
-          <Property label={t('boardState')}>
-            {may.move ? (
-              <Chip name={t('boardState')} text={state} lead={glyph} value={stateOf(item)}
-                onPick={(v) => { if (v !== stateOf(item)) void live.move({ id: item.id, column: v as BoardState }); }}
-                choices={BOARD_STATES.map((s) => ({ value: s, label: stateName(s), lead: <StateGlyph icon={COLUMN_ICON[s]} /> }))} />
-            ) : <Said lead={glyph} text={state} />}
-            <Needs item={item} admin={board.admin.name} />
-          </Property>
           <Property label={t('boardAssignee')}>
             {may.assign ? (
               <Chip name={t('boardAssignee')} text={name} lead={mark} value={who}

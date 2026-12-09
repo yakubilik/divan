@@ -464,25 +464,39 @@ const REQUEST_PHRASE: Record<string, Phrase> = {
   done: ['boardDidGoLive', STATE_MARK.done, 'run'],
 };
 
-/** A finished step of the agent's ticket, as the Coder or the Verifier did it.
- *  Null is a step nobody reads about: one still going, which would move when it
- *  ends, and the queue's own sorting. */
-function stepPhrase(d: Record<string, any>): { who: Key; phrase: Phrase } | null {
+/** Account and model label for a step when the queue recorded them. */
+const stepTag = (d: Record<string, any>): string => [d.account, d.model].filter((v) => typeof v === 'string' && v.trim()).join(' · ');
+
+/** A step of the agent's ticket, as the Coder or the Verifier is doing or did
+ *  it. Running steps show which account and model are working; limit switches
+ *  and stopped steps carry the reason recorded by the queue. Internal sorting
+ *  (`triage`) stays hidden. */
+function stepPhrase(d: Record<string, any>): { who: Key; phrase: Phrase; note: string } | null {
+  const built = d.stage === 'worker';
+  const tests = d.stage === 'check';
+  const verifier = d.stage === 'verifier';
+  if (!built && !tests && !verifier) return null;
+  const who: Key = built ? 'overviewCoder' : 'ustabasiVerifier';
+  const note = String(d.note ?? '').trim();
+  // Currently running step (no ended_at / outcome yet).
+  if (!d.outcome && d.ended_at == null) {
+    const key: Key = built ? 'boardIsBuilding' : tests ? 'boardIsTesting' : 'boardIsChecking';
+    return { who, phrase: [key, STATE_MARK.running, 'run'], note: tests ? '' : stepTag(d) };
+  }
   if (!d.outcome || d.ended_at == null) return null;
   // Whichever of them stopped to ask, the question is the Coder's.
-  if (d.outcome === 'blocked') return { who: 'overviewCoder', phrase: ['boardDidAsk', STATE_MARK.asking, 'amber'] };
-  const built = d.stage === 'worker';
-  if (!built && d.stage !== 'check' && d.stage !== 'verifier') return null;
-  const who: Key = built ? 'overviewCoder' : 'ustabasiVerifier';
-  const tests = d.stage === 'check';
+  if (d.outcome === 'blocked') return { who: 'overviewCoder', phrase: ['boardDidAsk', STATE_MARK.asking, 'amber'], note: '' };
   if (d.outcome === 'ok') {
-    return { who, phrase: built ? ['boardDidBuild', PLAIN, 'ink3'] : [tests ? 'boardDidPassTests' : 'boardDidPass', STATE_MARK.done, 'run'] };
+    return { who, phrase: built ? ['boardDidBuild', PLAIN, 'ink3'] : [tests ? 'boardDidPassTests' : 'boardDidPass', STATE_MARK.done, 'run'], note: '' };
   }
-  if (d.outcome === 'rejected') return { who, phrase: ['boardDidSendBack', STATE_MARK.stuck, 'red'] };
+  if (d.outcome === 'rejected') return { who, phrase: ['boardDidSendBack', STATE_MARK.stuck, 'red'], note: '' };
   if (d.outcome === 'failed' && (built || tests)) {
-    return { who, phrase: [built ? 'boardDidNotBuild' : 'boardDidFailTests', STATE_MARK.stuck, 'red'] };
+    return { who, phrase: [built ? 'boardDidNotBuild' : 'boardDidFailTests', STATE_MARK.stuck, 'red'], note: '' };
   }
-  return { who, phrase: ['stopped', PLAIN, 'ink3'] };
+  if (d.outcome === 'limited' || (d.outcome === 'stopped' && /\blimit\b/i.test(note))) {
+    return { who, phrase: ['boardHitLimit', STATE_MARK.asking, 'amber'], note };
+  }
+  return { who, phrase: ['stopped', PLAIN, 'ink3'], note };
 }
 
 /** What happened to an item, oldest first, as lines that are only ever added
@@ -522,7 +536,7 @@ export function activity(board: Pick<BoardSnapshot, 'you' | 'admin' | 'people'>,
       }
       case 'step': {
         const step = stepPhrase(d);
-        return step && { who: tl(step.who), what: tl(step.phrase[0]), mark: step.phrase[1], tone: step.phrase[2], note: '' };
+        return step && { who: tl(step.who), what: tl(step.phrase[0]), mark: step.phrase[1], tone: step.phrase[2], note: step.note };
       }
       // A kind this build has never heard of says nothing it could put in words.
       default: return null;

@@ -825,6 +825,9 @@ export interface Resident {
   home_chat_id: string | null;
   provider: string | null;
   account_id: string | null;
+  /** What its routine runs start on, unless a routine names its own. */
+  model?: string | null;
+  effort?: string | null;
   proactivity: 'off' | 'low' | 'normal' | 'high';
   /** `"22:00-08:00"`, or null. */
   quiet_hours: string | null;

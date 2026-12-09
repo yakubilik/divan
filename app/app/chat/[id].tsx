@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, AppState, FlatList, Image as RNImage, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, View, type TextInput as RNTextInput } from 'react-native';
+import { Animated, AppState, FlatList, Image as RNImage, Keyboard, KeyboardAvoidingView, Platform, Pressable, StyleSheet, View, type TextInput as RNTextInput } from 'react-native';
 import { useLocalSearchParams, useRouter, useFocusEffect } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
@@ -13,17 +13,19 @@ import { useFileDrop, type DroppedFile } from '../../modules/drop-target';
 import { getOpenChat, isProtectedChat, onJumpInChat, setChatOnScreen, setOpenChat } from '../../src/push';
 import { PLACE_ROUTE } from '../../src/shell';
 import { LimitsRing, planName } from '../../src/components/limits';
-import { em, useColors } from '../../src/theme';
+import { em, useColors, useScheme } from '../../src/theme';
+import { LiveWaveform } from '../../src/components/live-waveform';
+import { VoiceGlow } from '../../src/components/voice-glow';
+import { SendButton } from '../../src/components/send-button';
 import { Icon, SmallButton, Spinner, Text, TextInput } from '../../src/components/ui';
 import { alert, measure, openMenu, prompt, replaceMenu, type MenuItem } from '../../src/components/overlay';
-import { Sheet, useSheet } from '../../src/components/sheet';
+import { PlusMenu, type PlusAction } from '../../src/components/plus-menu';
 import { GalleryProvider } from '../../src/components/media';
 import { isPhoto } from '../../src/media-size';
 import { CardBoundary, Widget } from '../../src/components/widget';
 import { widgetOf } from '../../src/widgets';
 import { chatOptionAnswers } from '../../src/option-answers';
-import { orbOfTool, orbOfTurn } from '../../src/orb';
-import { ApprovalCard, AssistantText, CardLink, ConnectionBanner, LearnedNote, SwitchNote, ThinkingRow, ToolCard, ToolGroup, TaskStack, TranscriptSkeleton, TurnFooter, UserBubble, WorkingRow } from '../../src/components/chat';
+import { ApprovalCard, AssistantText, CardLink, ConnectionBanner, LearnedNote, SwitchNote, TaskStack, TranscriptSkeleton, TurnFooter, UserBubble, WorkingAvatar } from '../../src/components/chat';
 import { useDivanView, useQueueWhile } from '../../src/queue';
 import { client } from '../../src/ws';
 import { PressWatch } from '../../src/press';
@@ -91,12 +93,11 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   const T = useT();
   const c = useColors();
   const chat = useStore((s) => s.chats[id!]);
+  const agentMarks = useStore((s) => s.agentMarks);
   // A resident agent's home: the header is the agent, as the roster draws it.
   const resident = useStore((s) => (s.residents ?? []).find((r) => r.home_chat_id === id));
   const events = useStore((s) => s.events[id!]);
   const live = useStore((s) => s.live[id!]);
-  const thinking = useStore((s) => s.thinking[id!]);
-  const progress = useStore((s) => s.progress[id!]);
   const busy = useStore((s) => s.busy[id!]);
   const conn = useStore((s) => s.conn);
   const historyDenied = useStore((s) => s.host?.historyDenied);
@@ -126,19 +127,16 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
       createGroup: s.createGroup, settleLive: s.settleLive, loadAccounts: s.loadAccounts,
     })));
   const [text, setText] = useState('');
-  // Elapsed is measured from the user message that opened the turn, not from
-  // when this screen mounted: reopening a chat mid-turn — or coming back after
-  // iOS froze the timers in the background — used to restart the clock at 0s
-  // and make a long turn look stuck. The daemon stamps events in seconds.
-  const mounted = useRef(Date.now());
-  const turnStart = useMemo(() => {
-    if (!busy) return null;
-    const u = [...(events || [])].reverse().find((e) => e.event === 'message.user');
-    return u ? u.ts * 1000 : mounted.current;
-  }, [busy, events]);
   const [pending, setPending] = useState<Attachment[]>([]);
   const [uploading, setUploading] = useState(0);
-  const [attachOpen, setAttachOpen] = useState(false);
+  // The + menu: where the + is on the screen while its droplets are out
+  // (null when they are all back in), and whether they are going out.
+  const [plusAt, setPlusAt] = useState<{ x: number; y: number } | null>(null);
+  const [plusOpen, setPlusOpen] = useState(false);
+  const [boxSize, setBoxSize] = useState({ width: 0, height: 0 });
+  const scheme = useScheme();
+  const plusRef = useRef<View>(null);
+  const screenRef = useRef<View>(null);
   const [dropping, setDropping] = useState(false);
   const [onScreen, setOnScreen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -324,24 +322,16 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
       data: { text: m.text, attachments: m.attachments, client_id: m.client_id, out: m.state === 'sent' ? undefined : m.state, error: m.error },
     } as TimelineItem));
     if (live) out.push({ key: 'live', kind: 'assistant', data: { text: typed, live: !live.final || typed.length < live.text.length } });
-    else if (busy) {
-      // No text yet: say what the turn is doing instead of showing nothing.
-      const lastTool = items.flatMap((i) => (i.kind === 'tools' ? i.data as TimelineItem[] : [i]))
-        .reverse().find((i) => i.kind === 'tool' && !i.result);
-      const phase = lastTool || progress?.open_tools ? T('wsWorking') : thinking ? T('wsThinking') : T('wsStarting');
-      // The orb says the same: the tool that is running, or else thinking.
-      const orb = lastTool ? orbOfTool(lastTool.data.tool) : progress?.open_tools ? 'working' : orbOfTurn(null);
-      if (thinking?.trim()) out.push({ key: 'thinking', kind: 'thinking', data: { text: thinking.trim().slice(-240) } } as any);
-      // A turn waiting on a decision is not working; the card says what it
-      // is waiting for.
-      // So is one waiting on the person's hands in its browser.
-      if (!items.some((i) => (i.kind === 'approval' && !i.decision) || (i.kind === 'handover' && !i.closed))) {
-        out.push({ key: 'working', kind: 'working', data: { phase, orb } } as any);
-      }
+    // While the turn runs the agent's face pulses under the reply that is
+    // coming; the tools and thoughts behind it are not drawn. A turn waiting
+    // on a decision is not working: the card says what it is waiting for.
+    // So is one waiting on the person's hands in its browser.
+    if ((live || busy) && !items.some((i) => (i.kind === 'approval' && !i.decision) || (i.kind === 'handover' && !i.closed))) {
+      out.push({ key: 'working', kind: 'working', data: {} } as any);
     }
     out.push(...waiting);
     return out.reverse();
-  }, [items, live, typed, busy, thinking, progress, turnStart, T, outgoing, events]);
+  }, [items, live, typed, busy, outgoing, events]);
 
   // Opened at a message rather than at the bottom: once, as soon as the
   // message is in hand — from this phone's copy, or else from the computer's
@@ -497,7 +487,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   const onDragExit = useCallback(() => setDropping(false), []);
   useFileDrop(onScreen, { onDrop: onDropped, onEnter: onDragEnter, onExit: onDragExit });
 
-  const attachActions: AttachAction[] = [
+  const attachActions: PlusAction[] = [
     { key: 'photos', label: T('photos'), icon: 'photo_library', run: pickPhotos },
     { key: 'camera', label: T('camera'), icon: 'photo_camera', run: takePhoto },
     { key: 'video', label: T('video'), icon: 'videocam', run: pickVideo },
@@ -534,6 +524,23 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
     finally { setUploading((n) => Math.max(0, n - 1)); }
   }
 
+  /** The + opens into its droplets where it is drawn on the screen. */
+  const openPlus = () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    const open = () => {
+      const plus = plusRef.current, screen = screenRef.current;
+      if (!plus || !screen) return;
+      screen.measureInWindow((sx, sy) => plus.measureInWindow((x, y) => {
+        setPlusAt({ x: x - sx, y: y - sy });
+        setPlusOpen(true);
+      }));
+    };
+    // The box moves down as the keyboard goes: the + is measured where it
+    // ends up, once the keyboard is gone and the screen has been laid out.
+    if (!Keyboard.isVisible()) { open(); return; }
+    const sub = Keyboard.addListener('keyboardDidHide', () => { sub.remove(); requestAnimationFrame(open); });
+    Keyboard.dismiss();
+  };
   const openModelSheet = () => go(() => router.push({ pathname: '/model-sheet', params: { id } }));
 
   // ── chat menu ──────────────────────────────────────────────────────────
@@ -652,12 +659,10 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
     return rows.length ? <TaskStack>{rows}</TaskStack> : null;
   };
 
+  const agentMark = chat?.agent_id ? agentMarks?.[chat.agent_id] ?? null : null;
   const renderItem = useCallback(({ item }: { item: TimelineItem }) => {
     switch (item.kind as string) {
-      case 'working':
-        return <WorkingRow phase={item.data.phase} orb={item.data.orb} since={turnStart ?? Date.now()}
-                 tokens={progress?.output_tokens} tools={progress?.open_tools} />;
-      case 'thinking': return <ThinkingRow text={item.data.text} />;
+      case 'working': return <WorkingAvatar provider={chat?.provider ?? 'claude'} agent={agentMark} />;
       // No long-press wrapper on either bubble: long-press is the gesture that
       // starts a text selection, and a Pressable takes it first. Copying the
       // whole message is still one tap away — iOS offers Select All beside Copy
@@ -666,7 +671,8 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
                                       from={item.data.from_chat ? String(item.data.from_name ?? '') : undefined}
                                       out={item.data.out} onOut={item.data.client_id ? () => onOutboxTap(item.data.client_id, item.data.error) : undefined} />;
       case 'assistant':
-        if (item.data.thinking) return <ThinkingRow text={item.data.thinking.trim().slice(-240)} />;
+        // A thought is the agent's work, not something it said.
+        if (item.data.thinking) return null;
         {
           // Said without being asked: which routine it came from, as the panel labels it.
           const text = <AssistantText text={item.data.text} streaming={item.data.live} attachments={item.data.attachments} chatId={id} sentAt={item.ts} />;
@@ -678,26 +684,25 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
             </View>
           );
         }
-      case 'tool': return (
-        <View style={{ gap: 8 }}>
-          {widgetOf(item.data.tool, item.data.input, !!item.result && !item.result.is_error) ? (
-            <CardBoundary fallback={<ToolCard id={item.data.id} tool={item.data.tool} input={item.data.input} result={item.result} />}>
+      // A tool call is not drawn; an options card to answer, or a card it
+      // filed, is a result and stays.
+      case 'tool': {
+        const filed = links([item.result]);
+        if (!widgetOf(item.data.tool, item.data.input, !!item.result && !item.result.is_error)) return filed;
+        return (
+          <View style={{ gap: 8 }}>
+            <CardBoundary fallback={null}>
               <Widget tool={item.data.tool} input={item.data.input} shown answer={answers.get(item.data.id)}
                 onSend={async (t) => {
                   try { await send(id!, t, []); }
                   catch (e: any) { alert(T('notSent'), e?.message || T('error')); throw e; }
                 }} />
             </CardBoundary>
-          ) : <ToolCard id={item.data.id} tool={item.data.tool} input={item.data.input} result={item.result} />}
-          {links([item.result])}
-        </View>
-      );
-      case 'tools': return (
-        <View style={{ gap: 8 }}>
-          <ToolGroup items={item.data} />
-          {links((item.data as any[]).map((x) => x.result))}
-        </View>
-      );
+            {filed}
+          </View>
+        );
+      }
+      case 'tools': return links((item.data as any[]).map((x) => x.result));
       case 'approval': return (
         <ApprovalCard tool={item.data.tool} input={item.data.input} preview={item.data.preview} danger={item.data.danger} decision={item.decision ?? null} why={item.why ?? null} cwd={chat?.cwd}
           onDecide={(d, response) => respond(id!, item.data.request_id, d, response).catch((e) => {
@@ -717,7 +722,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
                               from={accountLabel(item.data.from)} window={fullest(item.data.from)} reason={item.data.reason} />;
       default: return null;
     }
-  }, [id, respond, T, accounts, limits, turnStart, progress, queueWords, boardWords, answers]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [id, respond, T, accounts, limits, chat?.provider, agentMark, queueWords, boardWords, answers]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const composerBottom = kbVisible ? 8 : Math.max(insets.bottom - 4, 10);
 
@@ -897,7 +902,13 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
             </Pressable>
           </View>
         ) : (
-          <View style={{ backgroundColor: online ? c.card : c.fill, borderWidth: 1, borderColor: c.lineStrong, borderRadius: 26, padding: 8, gap: 6, boxShadow: c.shadow.card }}>
+          <View onLayout={(e) => setBoxSize({ width: e.nativeEvent.layout.width, height: e.nativeEvent.layout.height })}
+            style={{ backgroundColor: online ? c.card : c.fill, borderWidth: 1, borderColor: c.lineStrong, borderRadius: 26, padding: 8, gap: 6, boxShadow: c.shadow.card }}>
+            {/* The voice rising from the box's bottom edge while it dictates. */}
+            {dictation.available && boxSize.width > 0 && (
+              <VoiceGlow level={dictation.level} active={dictation.active} width={boxSize.width} height={boxSize.height}
+                radius={26} dark={scheme === 'dark'} />
+            )}
             <TextInput
               ref={inputRef}
               value={text} onChangeText={setText} placeholder={online ? T('message') : T('noConnection')}
@@ -908,10 +919,16 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
               style={{ fontSize: 15, paddingVertical: 4, paddingHorizontal: 8, minHeight: 26, maxHeight: 160 }}
             />
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <Pressable accessibilityLabel={T('attach')} onPress={() => setAttachOpen(true)} disabled={!online || uploading > 0}
+              <Pressable ref={plusRef} accessibilityLabel={T('attach')} onPress={openPlus} disabled={!online || uploading > 0}
                 style={{ width: 34, height: 34, borderRadius: 17, backgroundColor: c.fill, alignItems: 'center', justifyContent: 'center', opacity: online ? 1 : 0.45 }}>
                 <Icon name="add" size={20} weight={400} />
               </Pressable>
+              {/* Dictating, the row is the voice's: a waveform of what the
+                  microphone hears, a slow wave while the last words come back. */}
+              {dictation.active ? (
+                <LiveWaveform level={dictation.level} color={c.ink}
+                  processing={dictation.phase === 'opening' || dictation.phase === 'finishing'} />
+              ) : (<>
               {/* The model sits where it is picked, one tap from the message
                   being written with it. */}
               {/* Open offline too: it is where the chat's computer, folder and plan are read. */}
@@ -923,6 +940,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
               <LimitsRing compact chatId={id} accountId={chat?.account_id} provider={chat?.provider} label={planLabel} dot={dot}
                 onOpenChange={(o) => setDim(o ? 2 : 0)} />
               <View style={{ flex: 1 }} />
+              </>)}
               {/* A running turn is not a locked door. Stop is always there, and
                   anything typed next goes in the queue for the agent to pick up
                   when it comes up for air — no need to cut it off first. */}
@@ -950,12 +968,9 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
                   onTouchMove={(e) => sendWatch.current?.touchMove(e.nativeEvent.pageX, e.nativeEvent.pageY)}
                   onTouchEnd={(e) => sendWatch.current?.touchEnd(e.nativeEvent.pageX, e.nativeEvent.pageY)}
                   onTouchCancel={() => sendWatch.current?.touchCancel()}>
-                  <Pressable accessibilityLabel={T('send')} hitSlop={10} disabled={false}
+                  <SendButton label={T('send')}
                     onPressIn={() => sendWatch.current?.pressIn()} onPressOut={() => sendWatch.current?.pressOut()}
-                    onPress={() => { if (sendWatch.current?.press() ?? true) void onSend(); }}
-                    style={{ width: 34, height: 34, borderRadius: 17, backgroundColor: c.accent, alignItems: 'center', justifyContent: 'center' }}>
-                    <Icon name="arrow_upward" size={20} weight={500} color="#FFFFFF" />
-                  </Pressable>
+                    onPress={() => { if (sendWatch.current?.press() ?? true) void onSend(); }} />
                 </View>
               ) : (
                 <Pressable key="mic" accessibilityLabel={dictation.available ? T('dictate') : T('record')}
@@ -971,10 +986,15 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
         )}
       </View>
 
-      {/* Attach sheet */}
-      <Modal visible={attachOpen} transparent animationType="none" onRequestClose={() => setAttachOpen(false)} statusBarTranslucent>
-        <AttachSheet actions={attachActions} onClose={() => setAttachOpen(false)} />
-      </Modal>
+      {/* The + opened into its droplets, over everything (plus-menu.tsx). No
+          modal: a picker can open while the droplets are still going in. */}
+      <View ref={screenRef} pointerEvents="box-none" style={StyleSheet.absoluteFill}>
+        {plusAt && (
+          <PlusMenu at={plusAt} open={plusOpen} actions={attachActions} closeLabel={T('close')}
+            onClose={() => setPlusOpen(false)} onClosed={() => setPlusAt(null)}
+            onPick={(a) => { setPlusOpen(false); void a.run(); }} />
+        )}
+      </View>
 
       {/* What is about to happen if the finger lets go. Drawn over everything
           and touchable by nothing: a drag in flight belongs to the system. */}
@@ -989,39 +1009,6 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
       )}
       </GalleryProvider>
     </KeyboardAvoidingView>
-  );
-}
-
-type AttachAction = { key: string; label: string; icon: string; run: () => Promise<void> };
-
-/** The attach sheet. The picker it leads to only opens once the sheet is
- *  gone: iOS will not present one modal over another that is still leaving. */
-function AttachSheet({ actions, onClose }: { actions: AttachAction[]; onClose: () => void }) {
-  const picked = useRef<AttachAction | null>(null);
-  return (
-    <Sheet onClose={() => { onClose(); const a = picked.current; if (a) setTimeout(() => void a.run(), 350); }}>
-      <AttachBody actions={actions} onPick={(a) => { picked.current = a; }} />
-    </Sheet>
-  );
-}
-
-function AttachBody({ actions, onPick }: { actions: AttachAction[]; onPick: (a: AttachAction) => void }) {
-  const c = useColors();
-  const insets = useSafeAreaInsets();
-  const { close } = useSheet();
-  return (
-    <View style={{ paddingTop: 16, paddingHorizontal: 16, paddingBottom: insets.bottom + 10, gap: 16 }}>
-      <View style={{ flexDirection: 'row', gap: 10 }}>
-        {actions.map((a) => (
-          <Pressable key={a.key} onPress={() => { onPick(a); close(); }} style={{ flex: 1, alignItems: 'center', gap: 8 }}>
-            <View style={{ width: '100%', aspectRatio: 1, borderRadius: 16, backgroundColor: c.card, borderWidth: 1, borderColor: c.line, alignItems: 'center', justifyContent: 'center' }}>
-              <Icon name={a.icon} size={26} />
-            </View>
-            <Text style={{ fontSize: 12, color: c.text2 }}>{a.label}</Text>
-          </Pressable>
-        ))}
-      </View>
-    </View>
   );
 }
 
