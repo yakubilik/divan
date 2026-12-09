@@ -221,8 +221,10 @@ class ClaudeProvider(Provider):
             return {}
         # Judged where the shell stands (the hook is told; the tool's input is
         # not), and kept as found: `ask_for` decides what a person is asked,
-        # not what a voice on a call may allow (talk/policy.py).
-        hazard = destructive_reason(cmd, self.cfg.cwd, input_data.get("cwd"), self.scratch_dir())
+        # not what a voice on a call may allow (talk/policy.py). The Bash tool
+        # is bash wherever it runs: Git Bash on Windows, where `/c/x` is C:.
+        hazard = destructive_reason(cmd, self.cfg.cwd, input_data.get("cwd"), self.scratch_dir(),
+                                    shell="bash")
         reason = asked(hazard, self.cfg.ask_for)
         if not reason:
             if self.cfg.perm_mode != "ask" or "Bash" in self._session_allow:
