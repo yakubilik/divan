@@ -93,7 +93,10 @@ export const ABOUT_ONE: View[] = ['terminal', 'screen', 'projects', 'settings', 
 export const SUBS: Partial<Record<View, string[]>> = {
   chats: ['new'],
   terminal: ['chats', 'ustabasi'],
-  preferences: ['hosts', 'accounts', 'defaults', 'tools', 'appearance', 'security', 'about'],
+  // The three sections, and the seven ids they replaced (8 Dec 2026), which a
+  // kept link still names; Preferences opens the one that holds each.
+  preferences: ['general', 'computers', 'accounts',
+    'hosts', 'defaults', 'tools', 'appearance', 'security', 'about'],
 };
 
 /** The pages of the Machine place, by the word they go under in a path. They
@@ -120,7 +123,7 @@ const dec = (s: string) => { try { return decodeURIComponent(s); } catch { retur
  *  /board                     the company board · /board/<id> with one item open over it
  *  /machine/accounts          a page of the Machine place
  *  /machine/terminal/ustabasi/42   …a part of one, and a ticket open on it
- *  /machine/on/cinema/preferences/tools   …about one computer, of several
+ *  /machine/on/cinema/preferences/computers   …about one computer, of several
  *  /p/quire                   one product
  *  /p/quire/board             …its board
  *  /p/quire/chat/9f2c…        …one of its chats, open in the middle of it

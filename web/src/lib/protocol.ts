@@ -96,6 +96,8 @@ export interface HostInfo {
   default_cwd?: string;
   /** Whether somebody set that folder in settings; false is the first root. */
   default_cwd_chosen?: boolean;
+  /** How long a chat may be quiet before it is archived, in hours (0: never). */
+  auto_archive_h?: number;
   /** What the person is called (config.toml `owner_name`), for the empty
    *  chat's greeting. Empty or missing, it greets without a name. */
   owner_name?: string;

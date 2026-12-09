@@ -518,7 +518,7 @@ group('the line: Settings, and the machines count');
   const before = w.location.pathname;
   await click(nav('Settings'));
   // General opens on what a new chat starts with.
-  const shown = [...doc.querySelectorAll('header ~ * *')].some((e) => e.textContent?.trim() === 'New chat defaults' && e.tagName !== 'BUTTON' && e.tagName !== 'SPAN');
+  const shown = [...doc.querySelectorAll('header ~ * *')].some((e) => e.textContent?.trim() === 'new chats start with' && e.tagName !== 'BUTTON' && e.tagName !== 'SPAN');
   ok('pressing it opens the Settings page, at its own path, and marks the button as the page you are on',
     w.location.pathname === '/machine/settings' && page() === 'Settings' && shown
       && nav('Settings')?.getAttribute('aria-current') === 'page'
@@ -1717,10 +1717,13 @@ group('the four things the panel could not do to a computer');
   ok('Accounts is a page of the Machine place', page() === 'Accounts', `${page()}`);
 
   // 1 · a tool that is not installed is installed from here, rather than being
-  // a row that tells you to go and do it yourself.
+  // a row that tells you to go and do it yourself: on the computer's own card
+  // under Settings › Computers since 8 Dec 2026.
+  await goMachine('Settings');
+  for (let i = 0; i < 3; i++) await act(async () => {});
   const install = [...doc.querySelectorAll('button')]
-    .find((b) => (b.textContent ?? '').trim() === 'Install') ?? null;
-  ok('a sign-in whose CLI is missing offers to install it', !!install,
+    .find((b) => (b.textContent ?? '').trim() === 'Install Codex') ?? null;
+  ok('a computer whose CLI is missing offers to install it', !!install,
     [...doc.querySelectorAll('button')].map((b) => b.textContent).join(' | ').slice(0, 200));
   asked.length = 0;
   await click(install);
@@ -1732,7 +1735,11 @@ group('the four things the panel could not do to a computer');
     text().includes('installed 1.9.0'), text().slice(-200));
 
   // 2 · what the computer does when a sign-in runs out, which was a phone-only
-  // setting and the one thing this page could not say.
+  // setting and the one thing this page could not say. It is Accounts' Account
+  // pool, under `more`, since 8 Dec 2026.
+  await goMachine('Accounts & sign-ins');
+  await click([...doc.querySelectorAll('button')].find((b) => (b.textContent ?? '').startsWith('Account pool')));
+  for (let i = 0; i < 3; i++) await act(async () => {});
   const poolHeader = () => [...doc.querySelectorAll('span')]
     .find((el) => el.textContent === 'When a sign-in runs out')?.parentElement?.textContent ?? '';
   const poolChoice = (label) => [...doc.querySelectorAll('[aria-label="Whether the pool is on"] [role="radio"]')]

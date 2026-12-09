@@ -445,6 +445,19 @@
 .dv-acct{display:flex;align-items:center;flex-wrap:wrap;gap:10px 14px;padding:13px 18px;min-width:0}
 .dv-acct-who{flex:1 1 200px;min-width:0;display:flex;align-items:center;gap:14px}
 .dv-acct-acts{display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px;margin-left:auto;max-width:100%}
+/* Settings (Preferences): two columns of groups side by side, one under the other
+   where there is no room for two; and on a phone the three sections are a row of
+   tabs over the page rather than a column beside it. */
+.dv-prefs-cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:20px 28px;align-items:start;min-width:0}
+.dv-prefs-col{display:flex;flex-direction:column;gap:20px;min-width:0}
+@media (max-width:720px){
+  .dv-prefs{flex-direction:column;overflow-y:auto!important}
+  .dv-prefs-side{width:auto!important;padding:16px 12px 4px!important;border-right:none!important;overflow:visible!important}
+  .dv-prefs-side nav{width:auto!important;flex-direction:row!important;flex-wrap:wrap;align-items:center}
+  .dv-prefs-side nav>div:first-child{width:100%}
+  .dv-prefs-side nav>button{width:auto!important}
+  .dv-prefs-main{padding:12px 14px 32px!important;overflow:visible!important}
+}
 
 /* §2: on the phone layout every press is a 44px target. Last in the sheet so it
    outranks a part's own min-height; a min-size wins over any height. The display

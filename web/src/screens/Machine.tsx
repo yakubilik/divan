@@ -14,7 +14,6 @@ import { useFleet } from '../lib/fleet';
 import { signIns, signInsWanting, quotaVerdict, useThresholds } from '../lib/machine';
 import type { DivanView } from '../lib/divan';
 import { sources } from '../lib/account-display';
-import { Pool } from './Pool';
 import { Machines } from './Machines';
 import { Executors } from './Executors';
 import { Quota } from './Quota';
@@ -24,7 +23,7 @@ import { Terminal, type TerminalView } from './Terminal';
 import { Projects } from './Projects';
 import { Screen } from './Screen';
 import { Update } from './Update';
-import { Preferences, type SectionId } from './Preferences';
+import { Preferences } from './Preferences';
 import { Passwords } from './Passwords';
 import { Card, Row, SectionHeader } from '../ui/divan';
 import { P } from '../ui/kit';
@@ -226,6 +225,8 @@ function Page(props: MachineProps) {
   const fs = useFleet.getState();
   const only = (fs.focus && fs.hosts[fs.focus]) ? fs.focus : fs.order[0] ?? null;
   // Under Computers, where no picker is drawn, so it is every computer's.
+  /** A computer's Screen, pressed on its card under Settings. */
+  const screen = (key: string) => { setFocus(key); onView('screen'); };
   if (view === 'executors') return <Executors view={fleet} onView={onView} />;
   if (view === 'terminal') {
     return (
@@ -240,28 +241,20 @@ function Page(props: MachineProps) {
   // listed: add, sign in, rename, sign out, delete — and what happens when one
   // runs out. The table across every computer is gone from here; a person
   // wanted one computer's accounts and a way to add one (7 Nov 2026).
-  if (view === 'accounts') {
-    const fl = useFleet.getState();
-    return (
-      <>
-        <Preferences only={['accounts']} now={fleet.now} />
-        {!!only && <Pool hosts={fl.hosts} order={[only]} />}
-      </>
-    );
-  }
+  // The pool is in the page's own `more` group.
+  if (view === 'accounts') return <Preferences only={['accounts']} now={fleet.now} />;
   // What the computer is, the tools on it and the folders an agent may open:
   // one page of facts. Tools and Security were pages of their own; their
   // addresses still open this one.
   if (view === 'quota') return <Quota view={fleet} />;
   if (view === 'admin') return <Admin now={fleet.now} onView={onView} />;
-  // General: what a new chat on this computer opens with, and how this
-  // browser looks. One page; the side menu it used to lead into is gone.
-  // Everything one computer is follows on the same page: This computer, its
-  // tools, its security, and the update. They were sub-pages until 6 Dec 2026.
+  // General (what a new chat opens with, and this browser) over Computers
+  // (each computer's card: its folder, archive, roots, tools and facts), then
+  // the update. Tools, Security and About were sub-pages until 6 Dec 2026.
   if (view === 'settings' || view === 'about' || view === 'tools' || view === 'security') {
     return (
       <>
-        <Preferences only={['defaults', 'appearance', 'about', 'tools', 'security']} />
+        <Preferences only={['general', 'computers']} onScreen={screen} />
         <Update only={fs.order.filter((k) => k === only || updateWaiting(fs.hosts[k]?.info?.update))} />
         <More onView={onView} />
       </>
@@ -275,9 +268,9 @@ function Page(props: MachineProps) {
   if (view === 'update') return <Update />;
   if (view === 'preferences') {
     return props.onSub
-      ? <Preferences section={(props.sub ?? 'accounts') as SectionId}
-          onSection={(s) => props.onSub!(s === 'accounts' ? null : s)} />
-      : <Preferences />;
+      ? <Preferences section={props.sub} onScreen={screen}
+          onSection={(s) => props.onSub!(s === 'general' ? null : s)} />
+      : <Preferences onScreen={screen} />;
   }
   // Every other view in this place is the machines themselves: it is the first
   // row and the page this place opens on, so it is also the answer to a view

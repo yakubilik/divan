@@ -305,8 +305,8 @@ group('nothing was dropped in the move');
   ok('…and every one of those pages is dispatched to a screen',
     dispatched.length === shell.MACHINE_ROWS.length);
   // Accounts and Settings are sections of Preferences since 7 Nov 2026 (one
-  // computer's sign-ins, managed where they are listed; New chats and the
-  // theme as General), so it is Preferences that draws them.
+  // computer's sign-ins, managed where they are listed; General, and each
+  // computer's card since 8 Dec 2026), so it is Preferences that draws them.
   for (const name of ['Machines', 'Executors', 'Terminal', 'Screen', 'Quota',
                       'Admin', 'Fleet', 'Projects', 'Update',
                       'Preferences']) {
@@ -315,7 +315,7 @@ group('nothing was dropped in the move');
   }
   ok('Accounts and Settings are drawn by Preferences, as pages of their tabs',
     /view === 'accounts'[\s\S]{0,400}<Preferences only=\{\['accounts'\]\}/.test(machine)
-    && /view === 'settings'[^\n]*\{[\s\S]{0,200}<Preferences only=\{\['defaults', 'appearance', 'about', 'tools', 'security'\]\} \/>\s*<Update only=/.test(machine));
+    && /view === 'settings'[^\n]*\{[\s\S]{0,200}<Preferences only=\{\['general', 'computers'\]\} onScreen=\{screen\} \/>\s*<Update only=/.test(machine));
 
   // …and a page with no row of its own is opened from the page above it: a
   // screen that is only in a list is a screen nobody gets to.

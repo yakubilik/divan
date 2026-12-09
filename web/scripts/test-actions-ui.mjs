@@ -65,11 +65,12 @@ try {
   await b.cold('/machine/projects');
   ok('Folders asks the computer for host.git on its repositories', await sent('host.git'));
 
-  console.log('── Machine › Settings › This computer › Accounts and Tools');
+  console.log('── Machine › Settings › Accounts');
   await b.cold('/machine/preferences');
   await press('Accounts', 'nav button');
   const tools = await sent('tool.status');
-  const typed = await type('e.g. Work, Second subscription', 'Second');
+  // Each tool's group ends on its own Add row, which asks for the name.
+  const typed = await press('Add Claude account') && await type('e.g. Work, Second subscription', 'Second');
   const created = typed && await press('Add') && await sent('account.create', (d) => d.label === 'Second');
   ok('the accounts page reads tool.status, and Add sends account.create with the name typed',
     tools && created, JSON.stringify({ tools, typed, created }));
