@@ -310,14 +310,58 @@ checks.push(
   ['the computer picker still switches, unpairs, adds and shows a screen',
     /switchHost\(/.test(hostSheet) && /removeWithFeedback\(/.test(hostSheet)
     && /'\/screen'/.test(hostSheet) && /'\/pair'/.test(hostSheet)],
-  ['the accounts and the pool are a tab and a page under it, and Settings still leads to the parts gallery',
+  ['the accounts and the pool are a tab and a page under it, and Settings still leads to the parts gallery (its version line, in a development build)',
     S.MACHINE_TABS.some((t) => t.route === '/accounts' && t.pages.some((p) => p.route === '/pool'))
     && /<UnderTab here="accounts"/.test(src('app/accounts.tsx')) && /\/divan-gallery/.test(settings)],
+  // Every route the four tabs reached before the 8 Dec 2026 redesign: the
+  // tabs, the pages under them, and what Settings and Accounts linked to.
+  ['every route the Machine place reached before the redesign is still reached from it',
+    ['/machine', '/accounts', '/terminal', '/settings', '/pool', '/passwords', '/executors', '/ustabasi',
+     '/inbox', '/office', '/talk', '/move-signin'].every((r) => S.MACHINE_TAB_ROUTES.includes(r))
+    && /pathname: '\/model-sheet'/.test(settings) && /'\/divan-gallery'/.test(settings)
+    && /router\.push\('\/screen'\)/.test(machine) && /pathname: '\/pair'/.test(machine)],
+  ['Computers ends on the tools, Accounts on its `more` rows, and Settings has none',
+    /<UnderTab here="machines"/.test(machine) && /<UnderTab here="accounts"/.test(src('app/accounts.tsx'))
+    && !/UnderTab/.test(settings) && S.MACHINE_TABS.find((t) => t.key === 'settings').pages.length === 0
+    && eq(S.MACHINE_TABS.find((t) => t.key === 'accounts').pages.map((p) => p.route), ['/pool', '/move-signin'])],
   ['the ticket wall is work rather than infrastructure, so it is not in here',
     !routes.includes('/ustabasi') && /'\/ustabasi'/.test(dash)],
   ['the old top level is gone: nothing draws the computer picker any more',
     !files().some((f) => /HomeTop/.test(src(f)))],
 );
+
+// ── 4b · the tools grid at the foot of Computers ────────────────────────────
+//
+// Each tile opens its route; the call is a tile only on a computer with talk on.
+{
+  const { UnderTab } = require(path.join(root, 'src/components/machine.tsx'));
+  const tiles = (talk) => {
+    R.store.reset();
+    R.store.set({ hostInfo: { talk } });
+    R.render('dark', h(UnderTab, { here: 'machines' }));
+    const found = R.presses().filter((x) => x.label && S.MACHINE_TABS[0].pages.some((p) => p.title === x.label));
+    const went = found.map((x) => {
+      R.nav.reset();
+      R.render('dark', h(UnderTab, { here: 'machines' }));
+      R.presses().find((y) => y.label === x.label).press();
+      return R.nav.pushed().map((to) => (typeof to === 'string' ? to : to?.pathname))[0];
+    });
+    return { labels: found.map((x) => x.label), went };
+  };
+  const on = tiles(true);
+  const off = tiles(false);
+  R.store.reset();
+  R.nav.reset();
+  checks.push(
+    ['the tools grid draws Passwords, Tickets, Executors, Inbox, Office and Call, and each tile opens its route '
+      + JSON.stringify(on),
+      eq(on.labels, ['pwTitle', 'mTickets', 'mExecutors', 'inboxTitle', 'office', 'mCall'])
+      && eq(on.went, ['/passwords', '/ustabasi', '/executors', '/inbox', '/office', '/talk'])],
+    ['…and without talk on the computer there is no Call tile ' + JSON.stringify(off.labels),
+      eq(off.labels, ['pwTitle', 'mTickets', 'mExecutors', 'inboxTitle', 'office'])
+      && eq(off.went, ['/passwords', '/ustabasi', '/executors', '/inbox', '/office'])],
+  );
+}
 
 // ── 5 · the chat place is the conversations, and the list is back in front ──
 //

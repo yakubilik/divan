@@ -280,13 +280,13 @@ const ready = (async () => {
         && echoed && once(c)]);
   }
 
-  // Settings: notifications, the default model, and removing a computer.
+  // Settings: notifications, the default model (in the new chats sheet), and removing a computer.
   screen('settings.tsx');
   await press((p) => p.label === 'Approval requests');
   const prefs = made('setDevicePrefs');
-  screen('settings.tsx');
+  screen('model-sheet.tsx', { defaults: '1' });
   R.menus.reset();
-  await press((p) => p.text.startsWith('Default model'));
+  await press((p) => p.text.startsWith('Model'));
   const model = await choose('Sonnet') && made('setDefaults');
   // Removing a computer is under its card on Computers since 7 Nov 2026.
   screen('machine.tsx');
@@ -315,12 +315,12 @@ const ready = (async () => {
   screen('machine.tsx');
   await press('Update now');
   const updated = made('applyUpdate');
-  screen('model-sheet.tsx');
+  screen('model-sheet.tsx', { id: 'c1' });
   await press('Sonnet 5');
   const sheet = made('setDefaults', (d) => d.model === 'sonnet');
   screen('accounts.tsx');
   R.nav.reset();
-  await press('Move from another computer');
+  await press('Move a sign-in from another computer');
   const moving = R.nav.pushed().some((to) => (typeof to === 'string' ? to : to?.pathname) === '/move-signin');
   checks.push([`phone: Update now sends applyUpdate, the model sheet writes setDefaults, and Move a sign-in is one press from Accounts — ${JSON.stringify({ updated, sheet, moving })}`,
     updated && sheet && moving]);

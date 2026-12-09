@@ -165,7 +165,7 @@ The quoted words are the check's own name.
 | Auto-archive threshold (main #220) | — | Machine › Settings | `chat.autoarchive` | phone: "sends chat.autoarchive {hours: 48} and the row says so" |
 | Default folder for new chats (#299) | — (the first project in the list) | Machine › Settings, kept on the computer | `host.default_cwd` | phone: "Settings shows the computer's default folder and sets another on the computer" |
 | Face ID | Settings | Machine › Settings | — | phone: "Face ID on launch is written with setPrefs, and turning it off asks Face ID first" |
-| Default account and model | — | Machine › Settings | — | phone: "the default account and model set in Machine › Settings are what the Composer’s chips show" |
+| Default account and model | — | Settings › new chats sheet | — | phone: "the new chats row opens one sheet, its model, account, permission and tool each save through setDefaults, and the row then reads them" |
 | Call the computer | Settings › Call | Machine › Settings › Call | the `/talk` socket (docs/TALK.md) | phone: "the call screen still stands up" |
 | Call a chat (main #143, 7 Oct) | — | Call button in a conversation's header | the `/talk` socket, `kind: "chat"` | phone: "a conversation can pick up the phone" |
 | Inbox: what the queue sent (main, 7 Oct) | Dashboard Inbox row | Dashboard foot, above the queue and Conversations rows | `ustabasi.notifications` | phone: "phone: the Dashboard's Inbox row counts what the queue sent and opens the list, a notice opens its ticket, and the ticket page mounts its Report" |
