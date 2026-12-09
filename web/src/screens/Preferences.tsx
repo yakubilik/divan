@@ -823,13 +823,14 @@ function DictationRows() {
           onChange={pick}
         />
       </Setting>
-      <Setting title={t('cloudSpeechAllow')}>
-        <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: T.ink2 }}>
-          <input type="checkbox" checked={cloud} onChange={(e) => {
-            setCloudSpeechAllowed(e.target.checked); setCloud(cloudSpeechAllowed());
-          }} />
-          {t('cloudSpeechConsent')}
-        </label>
+      {/* The panel's own on/off rather than a bare checkbox: it is the size of
+          a fingertip on a phone, as every other answer on this page is. */}
+      <Setting title={t('cloudSpeechAllow')} note={t('cloudSpeechConsent')}>
+        <Choice
+          label={t('cloudSpeechAllow')} value={cloud ? 'on' : 'off'}
+          options={[{ key: 'off' as const, label: t('wordOff') }, { key: 'on' as const, label: t('chatPaneOn') }]}
+          onChange={(v) => { setCloudSpeechAllowed(v === 'on'); setCloud(cloudSpeechAllowed()); }}
+        />
       </Setting>
       <div className="dv-setting" style={{ borderTop: `1px solid ${T.line}` }}>
         <span className="dv-setting-what" style={{ fontSize: 12.5, lineHeight: 1.5, color: T.ink3 }}>{line}</span>
