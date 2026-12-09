@@ -564,6 +564,8 @@ export interface AdminLine {
   /** The button, and the page it opens. */
   action: string;
   goes: string;
+  /** The part of that page it opens on, where the page has parts. */
+  part?: string;
 }
 
 export interface AdminSource {
@@ -636,6 +638,7 @@ export function adminLines(s: AdminSource, cost: (n: number) => string): AdminLi
       tone: s.roots ? 'ink3' : 'amber',
       action: tl('machineChange'),
       goes: 'preferences',
+      part: 'computers',
     },
     {
       key: 'spend',

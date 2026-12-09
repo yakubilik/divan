@@ -1,48 +1,44 @@
-import { modelEfforts, modelRows } from '../lib/model-settings';
-/** This computer: everything one paired machine keeps, and the one setting
- *  that is this browser's.
+/** Settings: three sections — General, Computers, Accounts (settings redesign,
+ *  8 Dec 2026).
  *
- *  One level under Settings, and no frame of its own — Web15's drawer has eight
- *  rows and this is the page behind four of them. So the shape is W15's own:
- *  the `260px` column of rows on the left (`SidePanel`, the same part the
- *  drawer itself is navigated by), the page beside it, and every section a run
- *  of cards with W17's rows in them — a thing, a grey line saying what it is,
- *  and one button.
+ *  General is what a new chat opens with beside what is this browser's (theme,
+ *  language, dictation). Computers is one card a computer: the one the panel
+ *  manages carries its default folder, how long a quiet chat waits before it is
+ *  archived, the folders an agent may open, the tools installed on it and the
+ *  devices paired with it, over one mono line of what it is; every card has its
+ *  Screen and Use this machine. Accounts is the sign-ins by tool, with the pool
+ *  and moving a sign-in under `more`, and what is left of the plan beside the
+ *  title. The seven sections this page had before (Computers, Accounts, New
+ *  chat defaults, Tools, Appearance, Security, About) fold into these, and
+ *  their ids still open the one that holds them (`sectionOf`).
  *
- *  TODO(daemon): the Settings artboard draws several things the protocol does
- *  not carry. They are left off this screen rather than faked:
- *   - "Restart the daemon" — there is no restart request here (Update has one).
- *   - "Open the file" / a config.toml path in the header — no config.path request.
- *   - Storage (2.2 GB) — nothing reports disk usage.
- *   - Notifications — push is per device and the panel has no push registration.
- *   - Security: the dangerous-command list and the denied-path list. host.info
- *     carries `roots` and nothing else, so only roots are shown.
- *   - Accounts: "Move a sign-in" (account.export/import exist, but moving a
- *     sign-in between two computers is its own flow and is not built here).
- *   - "make default" — is_default is derived from the account having no home
- *     folder; there is no request that sets it.
+ *  TODO(daemon): the reference draws "Faster at home" (a direct Wi-Fi link) on
+ *  a computer's card; the protocol has no such setting, so it is left off
+ *  rather than faked.
  */
-import { Fragment, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { SIZE, T, toneColours, useTheme, type Tone } from '../lib/theme';
 import { Icon, P, Spinner, mono } from '../ui/kit';
 import {
-  Button, Card, Cell, Choice, FieldRow, Note, Quoted, Row, SectionHeader, Select, SidePanel,
+  Button, Card, Cell, Choice, Note, Quoted, Row, SectionHeader, Select, SidePanel,
   StatusDot, Tag, Well, Write, type PanelItem,
 } from '../ui/divan';
 import { Modal, ModalHead } from '../components/Modal';
 import { HandoverView } from '../components/Handover';
 import { ProviderMark } from '../components/Sidebar';
+import { Pool } from './Pool';
 import { hostAddr, onAnyEvent, useFleet, type HostSlot } from '../lib/fleet';
 import { defaultAgent, hostDefaults, newChatCwd, providerDefaults, resolveDefaults, usePrefs } from '../lib/prefs';
 import { installTool, listAgents, pairComputer, parsePairing, setDefaultCwd, toolStatus } from '../lib/actions';
+import { modelEfforts, modelRows } from '../lib/model-settings';
 import {
   availability, cloudSpeechAllowed, setCloudSpeechAllowed, dictateEngine, dictateLang, install, langChoices, langName,
   setDictateEngine, setDictateLang, support, type Availability, type EnginePref,
 } from '../lib/dictate';
-import { errText, LANG_LABEL, LANG_PREFS, langPref, packText, setLangPref, t } from '../lib/i18n';
+import { errText, LANG_LABEL, LANG_PREFS, langPref, setLangPref, t } from '../lib/i18n';
 import { talkLang } from '../lib/talk';
 import { useLang } from '../lib/use-lang';
-import { ago, tilde, until, uptime, windowName } from '../lib/format';
+import { ago, tilde, until, uptime } from '../lib/format';
 import { copyText } from '../lib/clipboard';
 import {
   PROVIDERS, TOOL_NAMES,
@@ -61,17 +57,26 @@ function accountName(a: { is_default: boolean; label: string }): string {
   return a.is_default ? t('useDefaultAccount') : a.label;
 }
 
-export type SectionId = 'hosts' | 'accounts' | 'defaults' | 'tools' | 'appearance' | 'security' | 'about';
+export type SectionId = 'general' | 'computers' | 'accounts';
 
-const SECTIONS: { id: SectionId; label: string; icon: string }[] = [
-  { id: 'hosts', get label() { return t('shellComputers'); }, icon: P.cpu },
-  { id: 'accounts', get label() { return t('accounts'); }, icon: P.agent },
-  { id: 'defaults', get label() { return t('preferenNewChatDefaults'); }, icon: P.plus },
-  { id: 'tools', get label() { return t('shellTools'); }, icon: P.bolt },
-  { id: 'appearance', get label() { return t('preferenAppearance'); }, icon: P.eye },
-  { id: 'security', get label() { return t('shellSecurity'); }, icon: P.shield },
-  { id: 'about', get label() { return t('shellAbout'); }, icon: P.layout },
+const SECTIONS: { id: SectionId; label: string }[] = [
+  { id: 'general', get label() { return t('prefsGeneral'); } },
+  { id: 'computers', get label() { return t('shellComputers'); } },
+  { id: 'accounts', get label() { return t('accounts'); } },
 ];
+
+/** Where each of the seven old sections went: a kept link to one of them opens
+ *  the section that holds its content now. */
+const FOLDED: Record<string, SectionId> = {
+  defaults: 'general', appearance: 'general',
+  hosts: 'computers', tools: 'computers', security: 'computers', about: 'computers',
+};
+
+/** The section an address names, old ids included; General where it names none. */
+export function sectionOf(id?: string | null): SectionId {
+  if (id === 'general' || id === 'computers' || id === 'accounts') return id;
+  return FOLDED[id ?? ''] ?? 'general';
+}
 
 /** The daemon's own words for a sign-in route. Which of these are on offer is
  *  the computer's answer (tool.status), not a guess made here. */
@@ -97,14 +102,6 @@ function hostDetail(slot: HostSlot): string {
   return slot.lastOnline ? `${t('offline')} · ${ago(slot.lastOnline / 1000)}` : t('offline');
 }
 
-/** A connection as one of the six states the design colours. */
-function hostState(slot: HostSlot): { state: 'running' | 'asking' | 'stuck' | 'quiet'; tone: Tone } {
-  if (slot.status === 'online') return { state: 'running', tone: 'run' };
-  if (slot.status === 'connecting') return { state: 'asking', tone: 'amber' };
-  if (slot.status === 'unauthorized') return { state: 'stuck', tone: 'red' };
-  return { state: 'quiet', tone: 'ink3' };
-}
-
 /* ── small pieces ─────────────────────────────────────────────────────── */
 
 /** A destructive step never happens on the click that asked for it. The shell
@@ -123,37 +120,6 @@ function Confirm({ title, body, action, onConfirm, onClose }: {
         </div>
       </div>
     </Modal>
-  );
-}
-
-/** One fact about a computer: what it is, and what it says. W14 W8's panel row,
- *  which is the shape the whole of this screen's detail is written in. */
-function KV({ k, v, code }: { k: string; v: React.ReactNode; code?: boolean }) {
-  return (
-    <FieldRow
-      label={k}
-      value={code ? <span style={mono}>{v}</span> : v}
-      style={{ padding: '9px 18px' }}
-    />
-  );
-}
-
-/** What stands over a section of this page: its name, a sentence saying what
- *  the section is for, and whatever button belongs to the whole of it. */
-function Head({ title, hint, right, under }: {
-  title: string; hint?: string; right?: React.ReactNode;
-  /** A section of a page that already has a head: its name at a card's size. */
-  under?: boolean;
-}) {
-  return (
-    <>
-      <SectionHeader kind={under ? 'title' : 'page'} title={title} style={under ? { marginTop: 10 } : undefined}>
-        {!!right && <span style={{ marginLeft: 'auto', display: 'flex', gap: 8 }}>{right}</span>}
-      </SectionHeader>
-      {!!hint && (
-        <div style={{ fontSize: 14, lineHeight: 1.5, color: T.ink2, maxWidth: 620 }}>{hint}</div>
-      )}
-    </>
   );
 }
 
@@ -221,11 +187,6 @@ function Quiet({ label, onClick, disabled }: { label: string; onClick: () => voi
     }}>{label}</button>
   );
 }
-
-const pct = (v: number) => `${Math.round(v * 100)}%`;
-
-/** How full a plan window is, in the three tones a reading takes. */
-const limitTone = (u: number): Tone => (u >= 0.9 ? 'red' : u >= 0.6 ? 'amber' : 'run');
 
 /* ── login ────────────────────────────────────────────────────────────── */
 
@@ -619,16 +580,483 @@ export function LoginSheet({ hostKey, account, methods, auto, taken = [], onClos
   );
 }
 
+
+/* ── parts of a section ───────────────────────────────────────────────── */
+
+/** Two columns side by side, one under the other where the page is too narrow
+ *  for both (`.dv-prefs-cols`). */
+function Columns({ children }: { children: React.ReactNode }) {
+  return <div className="dv-prefs-cols">{children}</div>;
+}
+
+function Column({ children }: { children: React.ReactNode }) {
+  return <div className="dv-prefs-col">{children}</div>;
+}
+
+/** A run of settings under one quiet label, in one card, with a sentence under
+ *  it where the group needs one (the reference's `glabel` and `box`). */
+function Group({ label, foot, children }: {
+  label: React.ReactNode; foot?: React.ReactNode; children: React.ReactNode;
+}) {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
+      <Mark>{label}</Mark>
+      <Card inset={false} style={{ padding: '2px 0' }}>{children}</Card>
+      {!!foot && <div style={{ fontSize: 12.5, lineHeight: 1.5, color: T.ink3, padding: '0 2px' }}>{foot}</div>}
+    </div>
+  );
+}
+
+/** A page's own title, with whatever stands at the far end of it. */
+function PageHead({ title, right }: { title: string; right?: React.ReactNode }) {
+  return (
+    <SectionHeader kind="page" title={title}>
+      {!!right && (
+        <span style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>{right}</span>
+      )}
+    </SectionHeader>
+  );
+}
+
+/* ── General ──────────────────────────────────────────────────────────── */
+
+/** What the New chat dialog opens with. The tool, agent, account, model,
+ *  effort and permissions are this panel's own (`usePrefs`); the folder is the
+ *  computer's and is on its card under Computers. */
+function NewChatGroup({ hostKey, slot }: { hostKey: string; slot: HostSlot }) {
+  const { refreshAccounts } = useFleet();
+  const defaults = usePrefs((s) => hostDefaults(s.defaults, hostKey));
+  const setDefaults = usePrefs((s) => s.setDefaults);
+  const setProviderDefaults = usePrefs((s) => s.setProviderDefaults);
+  const online = slot.status === 'online';
+
+  // account.list shells out to the CLIs, so it is asked for once and only
+  // re-asked when something needs it.
+  useEffect(() => {
+    if (online && (!slot.accounts.length || slot.accountsError) && !slot.loading.accounts) {
+      refreshAccounts(hostKey).catch(() => {});
+    }
+  }, [hostKey, online, slot.lastOnline]);
+
+  const provider = defaults.provider;
+  const pc = slot.catalog?.[provider] ?? null;
+  const accounts = useMemo(
+    () => slot.accounts.filter((a) => a.provider === provider && (a.logged_in || a.is_default)),
+    [slot.accounts, provider],
+  );
+  // What New chat would open with right now, stored answers and all.
+  const now = resolveDefaults(providerDefaults(defaults, provider), pc, accounts);
+  const installed = PROVIDERS.filter((p) => slot.catalog?.[p]);
+  const models = modelRows(pc);
+  const efforts = modelEfforts(pc, now.model);
+  const absent = online ? t('preferenNoneOnThisComputer') : t('preferenTheComputerIsOffline');
+  // Which agents exist is a question for that computer and that sign-in, so the
+  // list is read again when either changes. Only what was installed through
+  // the app: the same list the New chat dialog offers.
+  const [agents, setAgents] = useState<Agent[] | null>(null);
+  useEffect(() => {
+    if (!online) { setAgents(null); return undefined; }
+    let alive = true;
+    setAgents(null);
+    listAgents(hostKey, now.account_id || null, undefined, provider)
+      .then((r: any) => { if (alive) setAgents(((r?.agents ?? []) as Agent[]).filter((a) => a.installed)); })
+      .catch(() => { if (alive) setAgents([]); });
+    return () => { alive = false; };
+  }, [hostKey, provider, now.account_id, online]);
+  const agent = defaultAgent(agents ?? [], defaults.lastAgent);
+
+  return (
+    <Group label={t('prefsNewChatsStartWith')} foot={t('prefsChipsNote')}>
+      {/* A choice only where there is more than one tool to choose between. */}
+      {installed.length > 1 && (
+        <Setting first title={t('toolRow')}>
+          <Choice
+            label={t('toolRow')} value={provider}
+            options={installed.map((x) => ({ key: x, label: TOOL_NAMES[x] ?? x }))}
+            onChange={(x) => setDefaults(hostKey, { provider: x })}
+          />
+        </Setting>
+      )}
+      <Setting first={installed.length <= 1} title={t('accountOptions')} meta={accounts.length ? null : absent}>
+        {!!accounts.length && (
+          <Select
+            label={t('accountOptions')} value={now.account_id ?? ''} width={200}
+            options={accounts.map((a) => ({ key: a.is_default ? '' : a.id, label: accountName(a) }))}
+            onChange={(v) => setProviderDefaults(hostKey, provider, { account_id: v })}
+          />
+        )}
+      </Setting>
+      <Setting title={t('modelRow')} meta={models.length ? null : absent}>
+        {!!models.length && (
+          <Select
+            label={t('modelRow')} value={now.model ?? ''} width={200}
+            options={models.map((m) => ({ key: m.id, label: m.label || m.id }))}
+            onChange={(v) => setProviderDefaults(hostKey, provider, { model: v })}
+          />
+        )}
+      </Setting>
+      {!!efforts.length && (
+        <Setting title={t('effortRow')}>
+          <Select
+            label={t('effortRow')} value={now.effort ?? ''} width={200}
+            options={efforts.map((e) => ({ key: e, label: e }))}
+            onChange={(e) => setProviderDefaults(hostKey, provider, { effort: e })}
+          />
+        </Setting>
+      )}
+      {pc?.default_perm_mode ? (
+        // The computer decides this one, and a control that changed a word
+        // nothing reads would be a lie: the mode is picked per chat.
+        <Setting title={t('preferenPermissions')} meta={pc.default_perm_mode}
+          tone={now.perm_mode === 'bypass' ? 'amber' : undefined} />
+      ) : !!pc?.perm_modes?.length && (
+        <Setting title={t('preferenPermissions')}>
+          <Choice
+            label={t('permRow')} value={now.perm_mode ?? ''}
+            options={pc.perm_modes.map((m) => ({ key: m, label: m }))}
+            onChange={(m) => setProviderDefaults(hostKey, provider, { perm_mode: m })}
+          />
+        </Setting>
+      )}
+      <Setting title={t('chatDetaAgent')} meta={agents ? null : online ? t('preferenReading') : absent}>
+        {!!agents && (
+          <Select
+            label={t('chatDetaAgent')} value={agent?.id ?? ''} width={200}
+            options={[...agents.map((a) => ({ key: a.id, label: a.label || a.name })),
+                      { key: '', label: t('prefsNoAgent') }]}
+            // "No agent" is a real answer and is kept as one (`null`), so it
+            // is not turned back into Hermes the next time.
+            onChange={(v) => setDefaults(hostKey, { lastAgent: v || null })}
+          />
+        )}
+      </Setting>
+    </Group>
+  );
+}
+
+/** One setting: its name, and its answer at the end of the row — a `Choice`, a
+ *  `Select`, or a mono word where the answer is not the panel's to change. The
+ *  layout is the stylesheet's (`.dv-setting`), so that the answer drops under
+ *  the name on a phone instead of squeezing it. */
+function Setting({ title, note, first, meta, tone, children }: {
+  title: string; note?: React.ReactNode; first?: boolean;
+  meta?: React.ReactNode; tone?: Tone; children?: React.ReactNode;
+}) {
+  return (
+    <div className="dv-setting" style={{ borderTop: first ? undefined : `1px solid ${T.line}` }}>
+      <span className="dv-setting-what">
+        <span style={{ display: 'block', fontSize: 14, fontWeight: 600 }}>{title}</span>
+        {!!note && (
+          <span style={{ display: 'block', fontSize: 12, lineHeight: 1.45, color: T.ink3, marginTop: 2 }}>{note}</span>
+        )}
+      </span>
+      {!!meta && (
+        <span style={{ ...mono, fontSize: 12.5, fontWeight: tone ? 500 : 400, color: tone ? toneColours(tone).fg : T.ink2 }}>
+          {meta}
+        </span>
+      )}
+      {children}
+    </div>
+  );
+}
+
+/** Dictation is this browser's, like the theme: the microphone is its, the
+ *  speech model is its, and the language somebody speaks is not a fact about
+ *  any of the computers in the list. Where it runs is the row the reference
+ *  draws; the language, the consent to the browser's cloud service and the
+ *  honest state of the engines (`lib/dictate.ts`) follow it, because they are
+ *  not interchangeable and which one hears you is worth being told before you
+ *  talk. */
+function DictationRows() {
+  const [cloud, setCloud] = useState(cloudSpeechAllowed);
+  const [lang, setLang] = useState(dictateLang);
+  const [engine, setEngine] = useState(dictateEngine);
+  const [state, setState] = useState<Availability | null>(null);
+  const [busy, setBusy] = useState(false);
+  const canWhisper = useFleet((s) => Object.values(s.hosts).some((h) => h.info?.transcription));
+  const talks = useFleet((s) => Object.values(s.hosts).some((h) => h.info?.transcription && h.info.talk));
+  const s = support();
+
+  const read = useCallback(() => {
+    availability(lang, canWhisper, engine).then(setState);
+  }, [lang, canWhisper, engine]);
+  useEffect(read, [read]);
+
+  const pick = (tag: string) => {
+    setDictateLang(tag);
+    setLang(tag);
+  };
+  const pickEngine = (e: EnginePref) => {
+    setDictateEngine(e);
+    setEngine(e);
+  };
+
+  const line = !s.secure
+    ? t('preferenAMicrophoneNeedsA')
+    : state === 'local'
+      ? t('preferenIsOnThisComputer', { langName: langName(lang) })
+      : state === 'downloadable'
+        ? t('preferenThisBrowserCanFetch', { langName: langName(lang) })
+        : state === 'cloud'
+          ? t('preferenThisBrowserHasNo', { langName: langName(lang) })
+          : state === 'whisper'
+            ? t(talks && talkLang(lang) ? 'preferenTheComputerHearsYou' : 'preferenWhisperRunsOnThe')
+            : t('preferenNothingHereCanTurn');
+
+  return (
+    <>
+      {/* A choice only where there are two things to choose between. */}
+      {s.secure && canWhisper && s.capture && s.speech && (
+        <Setting title={t('prefsDictation')}>
+          <Select
+            label={t('preferenDictationRunsOn')} value={engine} width={200}
+            options={[{ key: 'computer' as const, label: t('prefsOnTheComputer') },
+                      { key: 'browser' as const, label: t('prefsInThisBrowser') }]}
+            onChange={pickEngine}
+          />
+        </Setting>
+      )}
+      <Setting title={t('preferenDictationLanguage')}>
+        <Select
+          label={t('preferenDictationLanguage')} value={lang} width={200}
+          options={langChoices(lang).map((tag) => ({ key: tag, label: `${langName(tag)} · ${tag}` }))}
+          onChange={pick}
+        />
+      </Setting>
+      <Setting title={t('cloudSpeechAllow')}>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: T.ink2 }}>
+          <input type="checkbox" checked={cloud} onChange={(e) => {
+            setCloudSpeechAllowed(e.target.checked); setCloud(cloudSpeechAllowed());
+          }} />
+          {t('cloudSpeechConsent')}
+        </label>
+      </Setting>
+      <div className="dv-setting" style={{ borderTop: `1px solid ${T.line}` }}>
+        <span className="dv-setting-what" style={{ fontSize: 12.5, lineHeight: 1.5, color: T.ink3 }}>{line}</span>
+        {state === 'downloadable' && (
+          <Button
+            small label={busy ? t('preferenFetching') : t('preferenFetchTheModel', { langName: langName(lang) })}
+            disabled={busy}
+            onClick={() => {
+              setBusy(true);
+              install(lang).finally(() => { setBusy(false); read(); });
+            }}
+          />
+        )}
+      </div>
+    </>
+  );
+}
+
+/** System (this browser's language), English or Turkish. Kept in this
+ *  browser; the words of a language other than English are the computer's
+ *  pack (lib/i18n.ts). */
+function LanguageRow() {
+  useLang();
+  return (
+    <Setting title={t('language')}>
+      <Select
+        label={t('language')} value={langPref()} width={200}
+        options={LANG_PREFS.map((key) => ({ key, label: t(LANG_LABEL[key]) }))}
+        onChange={(v) => setLangPref(v)}
+      />
+    </Setting>
+  );
+}
+
+/** What is this browser's rather than any computer's: the theme, the
+ *  language, dictation. */
+export function AppearanceSection() {
+  const { choice, set } = useTheme();
+  return (
+    <Group label={t('preferenThisBrowser')}>
+      <Setting first title={t('preferenTheme')}>
+        <Choice
+          label={t('preferenTheme')} value={choice}
+          options={[{ key: 'system' as const, label: t('themeSystem') },
+                    { key: 'light' as const, label: t('themeLight') },
+                    { key: 'dark' as const, label: t('themeDark') }]}
+          onChange={(v) => set(v)}
+        />
+      </Setting>
+      <LanguageRow />
+      <DictationRows />
+    </Group>
+  );
+}
+
+function GeneralSection({ hostKey, slot }: { hostKey: string | null; slot: HostSlot | null }) {
+  return (
+    <>
+      <PageHead title={t('prefsGeneral')} />
+      <Columns>
+        <Column>
+          {slot && hostKey ? <NewChatGroup hostKey={hostKey} slot={slot} />
+            : <Aside>{t('preferenNoComputerPairedYet')}</Aside>}
+        </Column>
+        <Column><AppearanceSection /></Column>
+      </Columns>
+    </>
+  );
+}
+
+/* ── Computers ────────────────────────────────────────────────────────── */
+
 /** A computer's own address; one reached through another's gateway says so. */
 function addrText(cfg: HostConfig): string {
   const a = hostAddr(cfg);
   return `${a.host}:${a.port}` + (cfg.via ? ` · ${t('throughHost', { host: cfg.host })}` : '');
 }
 
-/* ── sections ─────────────────────────────────────────────────────────── */
+/** The one mono line a computer is summed up in: its system, its daemon, how
+ *  long it has been up and what is running on it. */
+function factsLine(slot: HostSlot): string {
+  const info = slot.info;
+  if (slot.status !== 'online' || !info) return hostDetail(slot);
+  return [
+    `${info.os} ${info.os_version}`.trim(),
+    t('prefsDaemon', { version: info.daemon_version }),
+    t('prefsUp', { time: uptime(info.uptime_s) }),
+    info.active_sessions ? t('prefsRunning', { n: info.active_sessions }) : t('prefsIdle'),
+  ].join(' · ');
+}
 
-function HostsSection() {
-  const { hosts, order, removeHost } = useFleet();
+/** The choices for how long a chat may be quiet before the computer archives
+ *  it, the same ones the phone offers. */
+const ARCHIVE_HOURS = [0, 6, 12, 24, 48, 72, 168];
+
+function archiveLabel(h: number): string {
+  if (h <= 0) return t('prefsArchiveNever');
+  if (h === 24) return t('prefsArchiveDay');
+  return h % 24 === 0 ? t('prefsArchiveDays', { n: h / 24 }) : t('prefsArchiveHours', { n: h });
+}
+
+/** What the computer the panel manages keeps: where a new chat opens, when a
+ *  quiet chat is archived, the folders an agent may open, the tools on it (and
+ *  the one button that installs a missing one), and the devices paired. */
+function ComputerDetail({ hostKey, slot, tools, npm, onTools }: {
+  hostKey: string; slot: HostSlot; tools: ToolStatus[]; npm: boolean | null; onTools: () => void;
+}) {
+  const call = useFleet((s) => s.call);
+  const online = slot.status === 'online';
+  const info = slot.info;
+  const [problem, setProblem] = useState<string | null>(null);
+  const [said, setSaid] = useState<string | null>(null);
+
+  // The folder is the computer's answer: what it says now, and whether somebody
+  // chose it or it is simply the first root.
+  const folder = newChatCwd(info);
+  const chosen = !!info?.default_cwd_chosen;
+  const firstRoot = info?.roots?.[0] ?? null;
+  const folders = [
+    { key: '', label: firstRoot ? t('preferenTheFirstRoot', { tilde: tilde(firstRoot) }) : t('preferenTheComputerSFirst') },
+    ...slot.projects.map((pr) => ({ key: pr.path, label: tilde(pr.path) })),
+  ];
+  if (chosen && folder && !folders.some((f) => f.key === folder)) folders.push({ key: folder, label: tilde(folder) });
+
+  // How long a chat may be quiet before it is archived: asked of the computer,
+  // which keeps it in its config.
+  const [archiveH, setArchiveH] = useState<number | null>(info?.auto_archive_h ?? null);
+  useEffect(() => {
+    if (!online) return undefined;
+    let alive = true;
+    call<{ hours: number }>(hostKey, 'chat.autoarchive', {})
+      .then((r) => { if (alive && typeof r?.hours === 'number') setArchiveH(r.hours); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [hostKey, online, slot.lastOnline]);
+  const archives = [...new Set([...ARCHIVE_HOURS, ...(archiveH == null ? [] : [archiveH])])].sort((a, b) => a - b);
+
+  // Which tool is not on the computer: its own tool report where that has been
+  // read, otherwise the versions it reports with its info. A daemon from before
+  // a tool does not name it: that one cannot run there yet, and is not offered.
+  const versions = info?.versions as Record<string, string | null> | undefined;
+  const have = PROVIDERS.filter((p) => {
+    const tool = tools.find((x) => x.provider === p);
+    return tool ? !!tool.version : !!versions?.[p];
+  });
+  const missing = PROVIDERS.filter((p) => {
+    const tool = tools.find((x) => x.provider === p);
+    return tool ? !tool.version : !!versions && versions[p] === null;
+  });
+  const [installing, setInstalling] = useState<Provider | null>(null);
+  const roots = info?.roots ?? [];
+
+  return (
+    <>
+      <div style={{ borderTop: `1px solid ${T.line}` }}>
+        <Columns>
+          <Column>
+            <Setting first title={t('prefsDefaultFolder')}>
+              <Select
+                label={t('prefsDefaultFolder')} value={chosen && folder ? folder : ''} disabled={!online} width={220}
+                options={folders}
+                onChange={(v) => { setProblem(null); setDefaultCwd(hostKey, v || null).catch((e) => setProblem(err(e))); }}
+              />
+            </Setting>
+            <Setting title={t('prefsInstalled')}
+              note={npm === false ? t('preferenWithoutItATool') : undefined}>
+              <span style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                {have.map((p) => <Tag key={p} label={TOOL_NAMES[p] ?? p} />)}
+                {missing.map((p) => (
+                  <Button key={p} small face="outline"
+                    label={installing === p ? t('installing') : `${t('install')} ${TOOL_NAMES[p] ?? p}`}
+                    disabled={!!installing || !online}
+                    onClick={() => {
+                      setInstalling(p);
+                      setSaid(null);
+                      setProblem(null);
+                      installTool(hostKey, p)
+                        .then((r: any) => setSaid(r?.already ? t('preferenWasAlreadyThere', { p })
+                          : t('toolInstalled', { p, version: r?.version ?? '' }).trim()))
+                        .catch((e) => setProblem(err(e)))
+                        .finally(() => { setInstalling(null); onTools(); });
+                    }} />
+                ))}
+                {!have.length && !missing.length && <span style={{ fontSize: 13, color: T.ink3 }}>{t('machineNotReported')}</span>}
+              </span>
+            </Setting>
+          </Column>
+          <Column>
+            <Setting first title={t('prefsArchiveIdle')}>
+              <Select
+                label={t('prefsArchiveIdle')} value={archiveH == null ? '' : String(archiveH)} disabled={!online || archiveH == null}
+                width={160}
+                options={archiveH == null ? [{ key: '', label: '–' }] : archives.map((h) => ({ key: String(h), label: archiveLabel(h) }))}
+                onChange={(v) => {
+                  setProblem(null);
+                  call<{ hours: number }>(hostKey, 'chat.autoarchive', { hours: Number(v) })
+                    .then((r) => setArchiveH(r?.hours ?? Number(v)))
+                    .catch((e) => setProblem(err(e)));
+                }}
+              />
+            </Setting>
+            <Setting title={t('prefsAgentsMayOpen')}
+              meta={roots.length ? (
+                <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}>
+                  {roots.map((r) => <span key={r}>{tilde(r)}</span>)}
+                </span>
+              ) : t('machineNotReported')} />
+            <Setting title={t('prefsPairedDevices')} meta={info ? String(info.connected_devices) : t('machineNotReported')} />
+          </Column>
+        </Columns>
+      </div>
+      {(problem || said) && (
+        <div style={{ padding: '0 20px 10px', fontSize: 12.5, color: problem ? T.red : T.ink2 }}>{problem ?? said}</div>
+      )}
+      <div style={{ ...mono, fontSize: 12, color: T.ink3, padding: '12px 20px 16px', borderTop: `1px solid ${T.line}` }}>
+        {factsLine(slot)}
+      </div>
+    </>
+  );
+}
+
+function ComputersSection({ tools, npm, onTools, onScreen }: {
+  tools: ToolStatus[]; npm: boolean | null; onTools: () => void;
+  /** Open that computer's screen. */
+  onScreen?: (hostKey: string) => void;
+}) {
+  const { hosts, order, focus, setFocus, removeHost } = useFleet();
   const [text, setText] = useState('');
   const [problem, setProblem] = useState<string | null>(null);
   const [doomed, setDoomed] = useState<string | null>(null);
@@ -644,58 +1072,52 @@ function HostsSection() {
 
   return (
     <>
-      <Head
-        title={t('shellComputers')}
-        hint={t('removeHostHint')}
-      />
-      {removal && <div role="status">{removal}</div>}
+      <PageHead title={t('shellComputers')} />
+      {removal && <div role="status" style={{ fontSize: 13, color: T.ink2 }}>{removal}</div>}
 
       {order.map((k) => {
         const slot = hosts[k];
         if (!slot) return null;
-        const info = slot.info;
-        const st = hostState(slot);
+        const here = k === focus;
+        const name = slot.info?.name || slot.cfg.name;
         return (
-          <Card key={k} inset={false}>
-            <Row
-              first icon={P.cpu} mark title={info?.name || slot.cfg.name}
-              meta={hostDetail(slot)} tone={st.tone}
-              lead={<Well icon={P.cpu} />}
-              right={
-                <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <StatusDot state={st.state} hollow={slot.status !== 'online'} />
-                  <Button small face="outline" label={t('remove')} disabled={removing} onClick={() => setDoomed(k)} />
+          <Card key={k} inset={false} style={{ flex: 'none' }}>
+            <div data-computer={k} className="dv-setting" style={{ padding: '16px 20px' }}>
+              <span className="dv-setting-what" style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                <StatusDot state={slot.status === 'online' ? 'running' : slot.status === 'connecting' ? 'asking' : 'quiet'}
+                  hollow={slot.status !== 'online'} />
+                <span style={{ minWidth: 0 }}>
+                  <span title={addrText(slot.cfg)} style={{ display: 'block', fontSize: 15, fontWeight: 600 }}>{name}</span>
+                  {!here && (
+                    <span style={{ ...mono, display: 'block', fontSize: 12, color: T.ink3, marginTop: 2 }}>{factsLine(slot)}</span>
+                  )}
                 </span>
-              }
-            />
-            <KV k={t('preferenAddress')} v={addrText(slot.cfg)} code />
-            <KV k={t('chatDetaToken')} v={t('preferenKeptInThePanel')} code />
-            <KV k={t('sidebarDaemon')} v={info?.daemon_version ?? t('machineNotReported')} code />
-            <KV k={t('preferenSystem')} v={info ? `${info.os} ${info.os_version}` : t('machineNotReported')} code />
-            <KV k={t('preferenUptime')} v={info ? uptime(info.uptime_s) : t('machineNotReported')} code />
-            <KV k={t('preferenOpenSessions')} v={info ? String(info.active_sessions) : t('machineNotReported')} code />
-            <KV k={t('preferenDevices')} v={info ? String(info.connected_devices) : t('machineNotReported')} code />
+              </span>
+              <span style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <Quiet label={t('remove')} disabled={removing} onClick={() => setDoomed(k)} />
+                {here ? <Tag label={t('prefsThisOne')} />
+                  : <Button small label={t('prefsUseThisMachine')} onClick={() => setFocus(k)} />}
+                <Button small face="outline" label={t('shellScreen')} onClick={() => onScreen?.(k)} />
+              </span>
+            </div>
+            {here && <ComputerDetail hostKey={k} slot={slot} tools={tools} npm={npm} onTools={onTools} />}
           </Card>
         );
       })}
 
-      <Head
-        title={t('pairAddTitle')}
-        hint={t('preferenRunDivanPairOn')}
-      />
-      <Card>
-        <Field
-          value={text} lines={3}
-          onChange={(v) => { setText(v); setProblem(null); }}
-          placeholder={t('preferenDivanPairHostPort')}
-        />
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <span style={{ flex: 1, fontSize: 12.5, color: problem ? T.red : T.ink3 }}>
-            {problem ?? t('preferenTheTokenInThat')}
-          </span>
-          <Button label={t('preferenAdd')} onClick={add} disabled={!text.trim()} />
+      <Group label={t('pairAddTitle')} foot={problem
+        ? <span style={{ color: T.red }}>{problem}</span> : t('preferenRunDivanPairOn')}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '14px 18px' }}>
+          <Field
+            value={text} lines={3}
+            onChange={(v) => { setText(v); setProblem(null); }}
+            placeholder={t('preferenDivanPairHostPort')}
+          />
+          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <Button label={t('preferenAdd')} onClick={add} disabled={!text.trim()} />
+          </div>
         </div>
-      </Card>
+      </Group>
 
       {doomed && (
         <Confirm
@@ -718,11 +1140,18 @@ function HostsSection() {
   );
 }
 
-function AccountCard({ slot, account, now, busy, onLogin, onLogout, onRename, onDelete, onShare, onUnshare }: {
+/* ── Accounts ─────────────────────────────────────────────────────────── */
+
+/** One sign-in: who it is and its state, then what can be done to it — one
+ *  button that stands out (the one the row is waiting for) and the rest as
+ *  quiet words beside it. Laid out by the stylesheet (`.dv-acct`) so that what
+ *  can be done drops under the name on a phone. */
+function AccountRow({ slot, account, now, first, busy, onLogin, onLogout, onRename, onDelete, onShare, onUnshare }: {
   slot: HostSlot;
   /** The moment the panel is drawn at, in seconds. */
   now: number;
   account: CliAccount;
+  first?: boolean;
   /** A share or unshare of this account is under way. */
   busy?: boolean;
   onLogin: () => void;
@@ -732,11 +1161,6 @@ function AccountCard({ slot, account, now, busy, onLogin, onLogout, onRename, on
   onShare: () => void;
   onUnshare: () => void;
 }) {
-  // Only a window the tool reported: an empty figure would be a claim the
-  // daemon never made.
-  const windows = (slot.limits[account.id] ?? [])
-    .filter((w) => typeof w.utilization === 'number')
-    .sort((x, y) => (y.utilization ?? 0) - (x.utilization ?? 0));
   // A sign-in that is about to stop working, or has, says so on its own row
   // and offers the one thing that helps — signing in again.
   const state = signInState(account, now);
@@ -750,75 +1174,66 @@ function AccountCard({ slot, account, now, busy, onLogin, onLogout, onRename, on
   // go; a Claude one only as a token (the daemon says so if it is not).
   const canShare = !!sharing && (account.provider === 'claude' || account.provider === 'gemini')
     && !account.is_default && account.logged_in;
+  const said = ending ? signInWords(account, now, leftWords) : account.logged_in ? t('preferenSignedIn') : t('machineSignedOut');
   return (
-    <Card inset={false}>
-      {/* W16's row, laid out by the stylesheet (`.dv-acct`) so that what can be
-          done to a sign-in drops under its name on a phone instead of running
-          off the card. */}
-      <div className={ending ? 'dv-acct dv-tinted' : 'dv-acct'}
-        style={{ background: ending ? toneColours(tone).bg : undefined }}>
-        <span className="dv-acct-who">
-          <ProviderMark provider={account.provider} dim={!account.logged_in} />
-          <span style={{ flex: 1, minWidth: 0 }}>
-            <span style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, fontSize: 14, fontWeight: 600 }}>
-              <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {accountName(account)}
-              </span>
-              {account.has_key && <Tag label={t('preferenApiKey')} />}
-              {!!shared && <Tag label={shared} />}
+    <div className={ending ? 'dv-acct dv-tinted' : 'dv-acct'}
+      style={{ background: ending ? toneColours(tone).bg : undefined, borderTop: first ? undefined : `1px solid ${T.line}` }}>
+      <span className="dv-acct-who">
+        <ProviderMark provider={account.provider} dim={!account.logged_in} />
+        <span style={{ flex: 1, minWidth: 0 }}>
+          <span style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, fontSize: 14, fontWeight: 600 }}>
+            <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {accountName(account)}
             </span>
-            <span style={{
-              display: 'block', fontSize: 12, color: T.ink3, marginTop: 2,
-              whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-            }}>{account.logged_in ? (account.detail || t('preferenSignedIn')) : t('fieldsNotSignedIn')}</span>
+            {account.is_default && <Tag label={t('prefsDefault')} />}
+            {account.has_key && <Tag label={t('preferenApiKey')} />}
+            {!!shared && <Tag label={shared} />}
+          </span>
+          <span style={{
+            display: 'block', fontSize: 12, color: T.ink3, marginTop: 2,
+            whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+          }}>
+            {account.logged_in && account.detail ? `${account.detail} · ` : ''}
+            <span style={{ color: toneColours(tone).fg }}>{said}</span>
           </span>
         </span>
-        {/* One button that stands out — the one this row is waiting for — and
-            the rest as quiet words beside it. */}
-        <span className="dv-acct-acts">
-          <span style={{ ...mono, fontSize: 12.5, fontWeight: 500, color: toneColours(tone).fg, whiteSpace: 'nowrap' }}>
-            {ending ? signInWords(account, now, leftWords) : account.logged_in ? t('preferenSignedIn') : t('machineSignedOut')}
-          </span>
-          {canShare && <Quiet label={t('accountShare')} onClick={onShare} disabled={busy} />}
-          {!!sharing && !!account.shared_with?.length && (
-            <Quiet label={t('accountUnshare')} onClick={onUnshare} disabled={busy} />
-          )}
-          {!account.is_default && <Quiet label={t('rename')} onClick={onRename} />}
-          {account.logged_in && <Quiet label={t('signOut')} onClick={onLogout} />}
-          {!account.is_default && <Quiet label={t('delete')} onClick={onDelete} />}
-          {ending && <Button small label={t('machineRenew')} onClick={onLogin} />}
-          {!account.logged_in && <Button small label={t('signIn')} onClick={onLogin} />}
-        </span>
-      </div>
-      {/* What is left of the plan, as one line: the bars are a page of their
-          own (Accounts › Quota thresholds). */}
-      {windows.length > 0 && (
-        <div style={{
-          display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap',
-          padding: '10px 18px 12px', borderTop: `1px solid ${T.line}`,
-        }}>
-          <span style={{ fontSize: 12.5, color: T.ink3 }}>{t('preferenPlanUsed')}</span>
-          {windows.map((w) => {
-            const u = Math.max(0, Math.min(1, w.utilization ?? 0));
-            return (
-              <Tag key={w.window} tone={u >= 0.6 ? limitTone(u) : 'ink3'}
-                label={`${windowName(w.window)} ${pct(u)}${w.resets_at ? ` · ${t('resetsIn', { until: until(w.resets_at) })}` : ''}`} />
-            );
-          })}
-        </div>
-      )}
-    </Card>
+      </span>
+      <span className="dv-acct-acts">
+        {canShare && <Quiet label={t('accountShare')} onClick={onShare} disabled={busy} />}
+        {!!sharing && !!account.shared_with?.length && (
+          <Quiet label={t('accountUnshare')} onClick={onUnshare} disabled={busy} />
+        )}
+        {!account.is_default && <Quiet label={t('rename')} onClick={onRename} />}
+        {account.logged_in && <Quiet label={t('signOut')} onClick={onLogout} />}
+        {!account.is_default && <Quiet label={t('delete')} onClick={onDelete} />}
+        {ending && <Button small label={t('machineRenew')} onClick={onLogin} />}
+        {!account.logged_in && <Button small label={t('signIn')} onClick={onLogin} />}
+      </span>
+    </div>
   );
 }
 
-function AccountsSection({ hostKey, slot, tools, onTools, now = Date.now() / 1000 }: {
+/** What is left of the plan, as one line: the sign-in new chats use first,
+ *  its fullest window. The bars are a page of their own (Quota). */
+function planLine(slot: HostSlot): string | null {
+  const order = [...slot.accounts].sort((a, b) => Number(b.is_default) - Number(a.is_default)
+    || PROVIDERS.indexOf(a.provider) - PROVIDERS.indexOf(b.provider));
+  for (const a of order) {
+    const w = (slot.limits[a.id] ?? [])
+      .filter((x) => typeof x.utilization === 'number')
+      .sort((x, y) => (y.utilization ?? 0) - (x.utilization ?? 0))[0];
+    if (!w) continue;
+    const used = Math.max(0, Math.min(1, w.utilization ?? 0));
+    const left = t('prefsPlanLeft', { tool: TOOL_NAMES[a.provider] ?? a.provider, left: `${Math.round((1 - used) * 100)}%` });
+    return w.resets_at ? `${left} · ${t('prefsResetsIn', { until: until(w.resets_at) })}` : left;
+  }
+  return null;
+}
+
+function AccountsSection({ hostKey, slot, tools, now = Date.now() / 1000 }: {
   hostKey: string; slot: HostSlot; tools: ToolStatus[];
   now?: number;
-  /** Read the tools again, after one has been installed from here. */
-  onTools?: () => void;
 }) {
-  const [installing, setInstalling] = useState<Provider | null>(null);
-  const [installed, setInstalled] = useState<string | null>(null);
   const { call, refreshAccounts } = useFleet();
   const [problem, setProblem] = useState<string | null>(null);
   const [login, setLogin] = useState<CliAccount | null>(null);
@@ -836,10 +1251,12 @@ function AccountsSection({ hostKey, slot, tools, onTools, now = Date.now() / 100
    *  which takes a few seconds. */
   const [toShare, setToShare] = useState<CliAccount | null>(null);
   const [sharingId, setSharingId] = useState<string | null>(null);
-  const [newProvider, setNewProvider] = useState<Provider>('claude');
+  /** The tool an account is being added to, while its name is asked for. */
+  const [adding, setAdding] = useState<Provider | null>(null);
   const [newLabel, setNewLabel] = useState('');
-  const [adding, setAdding] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [addProblem, setAddProblem] = useState<string | null>(null);
+  const [more, setMore] = useState<'pool' | 'move' | null>(null);
   const online = slot.status === 'online';
 
   // A failed read is kept on the slot (`accountsError`) and said below; this
@@ -884,51 +1301,67 @@ function AccountsSection({ hostKey, slot, tools, onTools, now = Date.now() / 100
   const methodsFor = (p: Provider): LoginMethod[] =>
     tools.find((t) => t.provider === p)?.login_methods ?? [];
 
-  // Which tool is not on the computer: its own tool report where that has been
-  // read, otherwise the versions it reports with its info.
-  const missing = PROVIDERS.filter((p) => {
+  // A tool that is not on the computer has no accounts to add; it is installed
+  // from its card under Computers.
+  const versions = slot.info?.versions as Record<string, string | null> | undefined;
+  const isMissing = (p: Provider) => {
     const tool = tools.find((x) => x.provider === p);
-    if (tool) return !tool.version;
-    const v = slot.info?.versions as Record<string, string | null> | undefined;
-    // A daemon from before a tool does not name it: that is not a tool to
-    // install from here, it is one that computer cannot run yet.
-    return !!v && v[p] === null;
-  });
-  // An account can only be added to a tool that is there.
-  const addable = PROVIDERS.filter((p) => !missing.includes(p));
-  const adds = addable.length ? addable : PROVIDERS;
-  const addTo: Provider = adds.includes(newProvider) ? newProvider : adds[0];
+    return tool ? !tool.version : !!versions && versions[p] === null;
+  };
+  const shown = PROVIDERS.filter((p) => byProvider[p].length || !isMissing(p));
 
   /** Adding an account is only ever the first half of signing one in, so the
    *  sign-in starts on it the moment it exists — the page to open is the first
-   *  thing the sheet shows. It used to appear as one more row somewhere down
-   *  the list, signed out, with its own button to find. */
+   *  thing the sheet shows. */
   const add = async () => {
     const label = newLabel.trim();
-    if (!label || adding || !online) return;
-    setAdding(true);
+    if (!adding || !label || creating || !online) return;
+    setCreating(true);
     setAddProblem(null);
     try {
-      const made: any = await call(hostKey, 'account.create', { provider: addTo, label });
+      const made: any = await call(hostKey, 'account.create', { provider: adding, label });
       setNewLabel('');
+      setAdding(null);
       reload();
       if (made?.id) { signed.current = false; setAdded(made.id); setLogin(made as CliAccount); }
     } catch (e) {
       // Said under the field it is about, not at the top of the page.
       setAddProblem(err(e));
     } finally {
-      setAdding(false);
+      setCreating(false);
     }
   };
 
+  const group = (p: Provider) => (
+    <Group key={p} label={p}>
+      {byProvider[p].map((a, i) => (
+        <AccountRow
+          key={a.id} slot={slot} account={a} now={now} first={i === 0} busy={sharingId === a.id}
+          onLogin={() => setLogin(a)}
+          onLogout={() => setSigningOut(a)}
+          onRename={() => { setRenaming(a); setRenameText(a.label); }}
+          onDelete={() => setDoomed(a)}
+          onShare={() => setToShare(a)}
+          onUnshare={() => share(a, 'account.unshare')}
+        />
+      ))}
+      <Row
+        first={!byProvider[p].length} icon={P.plus}
+        title={<span style={{ color: T.ink2 }}>{t('prefsAddAccount', { tool: TOOL_NAMES[p] ?? p })}</span>}
+        onClick={online ? () => { setAdding(p); setAddProblem(null); } : undefined}
+      />
+    </Group>
+  );
+  const plan = planLine(slot);
+
   return (
     <>
-      <Head
+      <PageHead
         title={t('accounts')}
         right={
           <>
             {slot.loading.accounts && <Spinner size={13} color={T.ink3} />}
-            <Button small face="outline" label={t('fleetRefresh')} onClick={reload} disabled={!online} />
+            {!!plan && <span data-plan style={{ fontSize: 13.5, color: T.ink2 }}>{plan}</span>}
           </>
         }
       />
@@ -938,81 +1371,60 @@ function AccountsSection({ hostKey, slot, tools, onTools, now = Date.now() / 100
         <Aside tone="warn">{t('preferenTheAccountsCouldNot', { readError })}</Aside>
       )}
       {!online && <Aside>{t('preferenThisComputerIsOffline')}</Aside>}
-
-      {/* Adding one is first: it is what a person most often comes here to do,
-          and under a long list of plan bars it was a scroll away (7 Nov 2026).
-          One line: which tool, what to call it, and the sign-in follows. */}
-      <Card>
-        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-          {/* A choice only where there is more than one tool to add one to. */}
-          {adds.length > 1 && (
-            <Choice
-              label={t('toolRow')} value={addTo}
-              options={adds.map((x) => ({ key: x, label: TOOL_NAMES[x] ?? x }))}
-              onChange={setNewProvider}
-            />
-          )}
-          {/* Never narrower than a name can be typed into: on a phone it takes a
-              line of its own under the tool. */}
-          <div style={{ flex: '1 1 200px', minWidth: 140 }}>
-            <Field
-              value={newLabel} onChange={(v) => { setNewLabel(v); setAddProblem(null); }}
-              placeholder={t('accountNameHint')} onEnter={add}
-            />
-          </div>
-          <Button label={adding ? t('creatingAccount') : t('preferenAdd')} disabled={!online || adding || !newLabel.trim()} onClick={add} />
-        </div>
-        <div style={{ fontSize: 12.5, lineHeight: 1.45, color: addProblem ? T.red : T.ink3 }}>
-          {addProblem ?? t('preferenNameANewAccount')}
-        </div>
-      </Card>
-
-      {PROVIDERS.map((p) => (
-        byProvider[p].length ? (
-          <div key={p} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <Mark>{p}</Mark>
-            {byProvider[p].map((a) => (
-              <AccountCard
-                key={a.id} slot={slot} account={a} now={now} busy={sharingId === a.id}
-                onLogin={() => setLogin(a)}
-                onLogout={() => setSigningOut(a)}
-                onRename={() => { setRenaming(a); setRenameText(a.label); }}
-                onDelete={() => setDoomed(a)}
-                onShare={() => setToShare(a)}
-                onUnshare={() => share(a, 'account.unshare')}
-              />
-            ))}
-          </div>
-        ) : null
-      ))}
-
       {online && !slot.accounts.length && !slot.loading.accounts && !slot.accountsError && (
         <Aside>{t('preferenNoAccountsOnThis')}</Aside>
       )}
 
-      {/* A tool that is not on the computer is not something wrong with it —
-          plenty of computers run only some of them — so it is a quiet row under
-          the sign-ins with the one button that changes it, not a warning over
-          them (26 Nov 2026). */}
-      {!!installed && <Aside>{installed}</Aside>}
-      {missing.map((p) => (
-        <Card key={`missing-${p}`} inset={false}>
-          <Row
-            first lead={<ProviderMark provider={p} dim />}
-            title={TOOL_NAMES[p] ?? p} note={t('preferenNotInstalledOnThis')}
-            right={<Button small face="outline" label={installing === p ? t('installing') : t('install')}
-              disabled={!!installing || !online}
-              onClick={() => {
-                setInstalling(p);
-                setInstalled(null);
-                run(async () => {
-                  const r: any = await installTool(hostKey, p);
-                  setInstalled(r?.already ? t('preferenWasAlreadyThere', { p }) : t('toolInstalled', { p, version: r?.version ?? '' }).trim());
-                }).finally(() => { setInstalling(null); onTools?.(); });
-              }} />}
-          />
-        </Card>
-      ))}
+      <Columns>
+        <Column>{shown.slice(0, 1).map(group)}</Column>
+        <Column>
+          {shown.slice(1).map(group)}
+          <Group label={t('machineMore')}>
+            <Row first title={t('prefsAccountPool')} note={t('prefsAccountPoolNote')} chevron
+              onClick={() => setMore('pool')} />
+            <Row title={t('moveSignIn')} chevron onClick={() => setMore('move')} />
+          </Group>
+        </Column>
+      </Columns>
+
+      {more === 'pool' && (
+        <Modal onClose={() => setMore(null)} width={560}>
+          <ModalHead title={t('prefsAccountPool')} onClose={() => setMore(null)} />
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: '16px 20px 20px', overflowY: 'auto' }}>
+            <Pool hosts={{ [hostKey]: slot }} order={[hostKey]} />
+          </div>
+        </Modal>
+      )}
+
+      {more === 'move' && (
+        <Modal onClose={() => setMore(null)} width={440}>
+          <ModalHead title={t('moveSignIn')} onClose={() => setMore(null)} />
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14, padding: '16px 20px 18px' }}>
+            <div style={{ fontSize: 13.5, lineHeight: 1.5, color: T.ink2 }}>{t('prefsMoveBody')}</div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <Button label={t('divanClose')} onClick={() => setMore(null)} />
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {adding && (
+        <Modal onClose={() => setAdding(null)} width={440}>
+          <ModalHead title={t('prefsAddAccount', { tool: TOOL_NAMES[adding] ?? adding })} onClose={() => setAdding(null)} />
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '16px 20px 18px' }}>
+            <Field value={newLabel} onChange={(v) => { setNewLabel(v); setAddProblem(null); }}
+              autoFocus placeholder={t('accountNameHint')} onEnter={add} />
+            <div style={{ fontSize: 12.5, lineHeight: 1.45, color: addProblem ? T.red : T.ink3 }}>
+              {addProblem ?? t('preferenNameANewAccount')}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <Button face="outline" label={t('cancel')} onClick={() => setAdding(null)} />
+              <Button label={creating ? t('creatingAccount') : t('preferenAdd')}
+                disabled={!online || creating || !newLabel.trim()} onClick={add} />
+            </div>
+          </div>
+        </Modal>
+      )}
 
       {login && (
         <LoginSheet
@@ -1101,654 +1513,79 @@ function AccountsSection({ hostKey, slot, tools, onTools, now = Date.now() / 100
   );
 }
 
-function ToolsSection({ tools, npm, loading, problem, onReload, under }: {
-  tools: ToolStatus[]; npm: boolean | null; loading: boolean;
-  problem: string | null; onReload: () => void;
-  /** Drawn as a card of This computer rather than as a page of its own: one
-   *  row a tool, and nothing a person cannot act on. */
-  under?: boolean;
-}) {
-  if (under) {
-    return (
-      <>
-        <Head under title={t('shellTools')}
-          right={<Button small face="outline" label={loading ? t('fleetReading') : t('fleetRefresh')}
-            onClick={onReload} disabled={loading} />} />
-        {problem && <Aside tone="warn">{problem}</Aside>}
-        <Card inset={false}>
-          {tools.map((tool, i) => (
-            <Row
-              key={tool.provider} first={i === 0}
-              lead={<ProviderMark provider={tool.provider} dim={!tool.version} />}
-              title={TOOL_NAMES[tool.provider] ?? tool.provider}
-              note={tool.version ? (tool.path ? tilde(tool.path) : undefined) : t('preferenInstallItFromAccounts')}
-              meta={tool.version ? t('preferenVersion', { version: tool.version }) : t('newChatNotInstalled')}
-              tone={tool.version ? undefined : 'ink3'}
-            />
-          ))}
-          {!tools.length && (
-            <div style={{ padding: '14px 18px', fontSize: 13, color: T.ink2 }}>
-              {loading ? t('preferenReadingTheToolsOn') : t('preferenNoToolInformation')}
-            </div>
-          )}
-          {npm === false && (
-            <Row title="npm" note={t('preferenWithoutItATool')} meta={t('preferenMissing')} tone="amber" />
-          )}
-        </Card>
-      </>
-    );
-  }
-  return (
-    <>
-      <Head
-        title={t('shellTools')}
-        hint={t('preferenTheCommandLineTools')}
-        right={<Button small face="outline" label={loading ? t('fleetReading') : t('fleetRefresh')}
-          onClick={onReload} disabled={loading} />}
-      />
-
-      {problem && <Aside tone="warn">{problem}</Aside>}
-
-      {tools.map((tool) => (
-        <Card key={tool.provider} inset={false}>
-          <Row
-            first
-            lead={<ProviderMark provider={tool.provider} dim={!tool.version} />}
-            title={tool.provider}
-            note={tool.version ? t('preferenVersion', { version: tool.version }) : t('preferenNotInstalledOnThis2')}
-            meta={tool.version ? t('preferenInstalled') : t('preferenAbsent')}
-            tone={tool.version ? 'run' : 'ink3'}
-            right={<StatusDot state={tool.version ? 'running' : 'quiet'} hollow={!tool.version} />}
-          />
-          {tool.path && <KV k={t('preferenPath')} v={tilde(tool.path)} code />}
-          {!!tool.login_methods?.length && (
-            <KV
-              k={t('preferenSignInMethods')}
-              v={
-                <span style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  {tool.login_methods.map((m) => (
-                    <Tag key={m.id} label={methodName(m.id)} />
-                  ))}
-                </span>
-              }
-            />
-          )}
-        </Card>
-      ))}
-
-      {!tools.length && !loading && !problem && <Aside>{t('preferenNoToolInformation')}</Aside>}
-
-      <Card inset={false}>
-        <Row
-          first icon={P.bolt} title="npm"
-          note={t('preferenNeededToInstallA')}
-          meta={npm == null ? t('machineNotReported') : npm ? t('preferenPresent') : t('preferenMissing')}
-          tone={npm ? 'run' : 'ink3'}
-        />
-      </Card>
-      {npm === false && <Aside>{t('preferenWithoutNpmTheTools')}</Aside>}
-    </>
-  );
-}
-
-/** One setting (Web15 W18): its name over a grey line saying what it does, and
- *  its answer at the end of the row — a `Choice`, a `Select`, or a mono word
- *  where the answer is not the panel's to change. The layout is the
- *  stylesheet's (`.dv-setting`), so that the answer can drop under the name on
- *  a phone instead of squeezing it. */
-function Setting({ title, note, first, meta, tone, children }: {
-  title: string; note?: React.ReactNode; first?: boolean;
-  meta?: string | null; tone?: Tone; children?: React.ReactNode;
-}) {
-  return (
-    <div className="dv-setting" style={{ borderTop: first ? undefined : `1px solid ${T.line}` }}>
-      <span className="dv-setting-what">
-        <span style={{ display: 'block', fontSize: 14, fontWeight: 600 }}>{title}</span>
-        {!!note && (
-          <span style={{ display: 'block', fontSize: 12, lineHeight: 1.45, color: T.ink3, marginTop: 2 }}>{note}</span>
-        )}
-      </span>
-      {!!meta && (
-        <span style={{ ...mono, fontSize: 12.5, fontWeight: tone ? 500 : 400, color: tone ? toneColours(tone).fg : T.ink2 }}>
-          {meta}
-        </span>
-      )}
-      {children}
-    </div>
-  );
-}
-
-/** Where the New chat dialog gets its opening answers. The tool, model,
- *  effort and sign-in are this panel's own; the folder is the computer's
- *  (`host.default_cwd`), so the phone's new chats open in the same one.
- *
- *  One card, a row a setting, its answer at the end of the row. It was every
- *  account, every model and every folder as a list of its own — three screens
- *  of rows to read past for the one that was already right (26 Nov 2026). */
-function DefaultsSection({ hostKey, slot }: { hostKey: string; slot: HostSlot }) {
-  const { refreshAccounts } = useFleet();
-  const defaults = usePrefs((s) => hostDefaults(s.defaults, hostKey));
-  const setDefaults = usePrefs((s) => s.setDefaults);
-  const setProviderDefaults = usePrefs((s) => s.setProviderDefaults);
-  const online = slot.status === 'online';
-  // The folder is the computer's answer: what it says now, and whether
-  // somebody chose it or it is simply the first root.
-  const folder = newChatCwd(slot.info);
-  const chosen = !!slot.info?.default_cwd_chosen;
-  const [folderErr, setFolderErr] = useState<string | null>(null);
-  const pickFolder = (cwd: string | null) => {
-    setFolderErr(null);
-    setDefaultCwd(hostKey, cwd).catch((e) => setFolderErr(err(e)));
-  };
-  const firstRoot = slot.info?.roots?.[0] ?? null;
-
-  // Same reason AccountsSection asks: account.list shells out to the CLIs, so
-  // it is asked for once and only re-asked when something needs it.
-  useEffect(() => {
-    if (online && (!slot.accounts.length || slot.accountsError) && !slot.loading.accounts) {
-      refreshAccounts(hostKey).catch(() => {});
-    }
-  }, [hostKey, online, slot.lastOnline]);
-
-  const provider = defaults.provider;
-  const pc = slot.catalog?.[provider] ?? null;
-  const accounts = useMemo(
-    () => slot.accounts.filter((a) => a.provider === provider && (a.logged_in || a.is_default)),
-    [slot.accounts, provider],
-  );
-  // What New chat would open with right now, stored answers and all.
-  const now = resolveDefaults(providerDefaults(defaults, provider), pc, accounts);
-  const installed = PROVIDERS.filter((p) => slot.catalog?.[p]);
-  const models = modelRows(pc);
-  const absent = online ? t('preferenNoneOnThisComputer') : t('preferenTheComputerIsOffline');
-  // Which agents exist is a question for that computer and that sign-in — an
-  // account's folder holds the ones installed under it — so the list is read
-  // again when either changes. Only what was installed through the app: the
-  // same list the command bar's chip and the New chat dialog offer.
-  const [agents, setAgents] = useState<Agent[] | null>(null);
-  useEffect(() => {
-    if (!online) { setAgents(null); return undefined; }
-    let alive = true;
-    setAgents(null);
-    listAgents(hostKey, now.account_id || null, undefined, provider)
-      .then((r: any) => { if (alive) setAgents(((r?.agents ?? []) as Agent[]).filter((a) => a.installed)); })
-      .catch(() => { if (alive) setAgents([]); });
-    return () => { alive = false; };
-  }, [hostKey, provider, now.account_id, online]);
-  const agent = defaultAgent(agents ?? [], defaults.lastAgent);
-  // The folders, with the one in use among them even where the list has not
-  // been read yet — a list that cannot show its own answer shows a wrong one.
-  const folders = [
-    { key: '', label: firstRoot ? t('preferenTheFirstRoot', { tilde: tilde(firstRoot) }) : t('preferenTheComputerSFirst') },
-    ...slot.projects.map((pr) => ({ key: pr.path, label: tilde(pr.path) })),
-  ];
-  if (chosen && folder && !folders.some((f) => f.key === folder)) folders.push({ key: folder, label: tilde(folder) });
-
-  return (
-    <>
-      <Head
-        title={t('preferenNewChatDefaults')}
-        hint={t('preferenWhatANewChat')}
-      />
-
-      <Card inset={false} style={{ padding: '4px 0' }}>
-        {/* A choice only where there is more than one tool to choose between. */}
-        {installed.length > 1 && (
-          <Setting first title={t('toolRow')} note={t('preferenTheRowsUnderIt')}>
-            <Choice
-              label={t('toolRow')} value={provider}
-              options={installed.map((x) => ({ key: x, label: TOOL_NAMES[x] ?? x }))}
-              onChange={(x) => setDefaults(hostKey, { provider: x })}
-            />
-          </Setting>
-        )}
-        <Setting
-          first={installed.length <= 1} title={t('chatDetaAgent')} note={t('preferenWhoAnswersANew')}
-          meta={agents ? null : online ? t('preferenReading') : absent}
-        >
-          {!!agents && (
-            <Select
-              label={t('chatDetaAgent')} value={agent?.id ?? ''}
-              options={[...agents.map((a) => ({ key: a.id, label: a.label || a.name })),
-                        { key: '', label: t('prefsNoAgent') }]}
-              // "No agent" is a real answer and is kept as one (`null`), so it
-              // is not turned back into Hermes the next time.
-              onChange={(v) => setDefaults(hostKey, { lastAgent: v || null })}
-            />
-          )}
-        </Setting>
-        <Setting title={t('accountOptions')} meta={accounts.length ? null : absent}>
-          {!!accounts.length && (
-            <Select
-              label={t('accountOptions')} value={now.account_id ?? ''}
-              options={accounts.map((a) => ({
-                key: a.is_default ? '' : a.id,
-                label: a.logged_in && a.detail && !a.is_default ? `${accountName(a)} · ${a.detail}` : accountName(a),
-              }))}
-              onChange={(v) => setProviderDefaults(hostKey, provider, { account_id: v })}
-            />
-          )}
-        </Setting>
-        <Setting title={t('modelRow')} meta={models.length ? null : absent}>
-          {!!models.length && (
-            <Select
-              label={t('modelRow')} value={now.model ?? ''}
-              options={models.map((m) => ({ key: m.id, label: m.label || m.id }))}
-              onChange={(v) => setProviderDefaults(hostKey, provider, { model: v })}
-            />
-          )}
-        </Setting>
-        {!!modelEfforts(pc, now.model).length && (
-          <Setting title={t('effortRow')}>
-            <Choice
-              label={t('effortRow')} value={now.effort ?? ''}
-              options={modelEfforts(pc, now.model).map((e) => ({ key: e, label: e }))}
-              onChange={(e) => setProviderDefaults(hostKey, provider, { effort: e })}
-            />
-          </Setting>
-        )}
-        {pc?.default_perm_mode ? (
-          // The computer decides this one, and a control that changed a word
-          // nothing reads would be a lie: the mode is picked per chat.
-          <Setting
-            title={t('preferenPermissions')}
-            note={now.perm_mode === 'bypass'
-              ? t('preferenNoPermissionQuestionsThe')
-              : t('preferenThisComputerSDefault')}
-            meta={pc.default_perm_mode} tone={now.perm_mode === 'bypass' ? 'amber' : undefined}
-          />
-        ) : !!pc?.perm_modes?.length && (
-          <Setting
-            title={t('preferenPermissions')}
-            note={now.perm_mode === 'bypass' ? t('preferenNoPermissionQuestionsThe2') : undefined}
-          >
-            <Choice
-              label={t('permRow')} value={now.perm_mode ?? ''}
-              options={pc.perm_modes.map((m) => ({ key: m, label: m }))}
-              onChange={(m) => setProviderDefaults(hostKey, provider, { perm_mode: m })}
-            />
-          </Setting>
-        )}
-        <Setting title={t('folder')} note={t('preferenKeptOnTheComputer')}>
-          <Select
-            label={t('newChatProjectFolder')} value={chosen && folder ? folder : ''} disabled={!online}
-            options={folders} onChange={(v) => pickFolder(v || null)}
-          />
-        </Setting>
-      </Card>
-      {folderErr && <Aside tone="warn">{folderErr}</Aside>}
-    </>
-  );
-}
-
-function SecuritySection({ slot, under }: { slot: HostSlot; under?: boolean }) {
-  const roots = slot.info?.roots ?? [];
-  return (
-    <>
-      <Head
-        under={under}
-        title={under ? t('preferenFoldersAnAgentMay') : t('shellSecurity')}
-        hint={under ? undefined : t('preferenChatsCanOnlyOpen')}
-      />
-
-      {!under && <Mark>{t('preferenAllowedRoots')}</Mark>}
-      <Card inset={false}>
-        {roots.length ? roots.map((root, i) => (
-          <Row key={root} first={i === 0} icon={P.folder} mark title={tilde(root)} />
-        )) : (
-          <div style={{ padding: '14px 18px', fontSize: 13, color: T.ink2 }}>
-            {slot.status === 'online' ? t('preferenThisComputerReportedNo') : t('preferenTheComputerIsOffline2')}
-          </div>
-        )}
-      </Card>
-
-      {under ? (
-        <div style={{ fontSize: 12.5, lineHeight: 1.5, color: T.ink3, padding: '0 2px' }}>
-          {t('preferenEnforcedOnTheComputer')}
-        </div>
-      ) : (
-        <Aside>
-          {t('preferenTheRootsComeFrom')}
-        </Aside>
-      )}
-    </>
-  );
-}
-
-function AboutSection({ slot, whole }: {
-  slot: HostSlot;
-  /** The page is all of This computer: the tools have a card of their own
-   *  under this one, so their versions are not said twice. */
-  whole?: boolean;
-}) {
-  const info = slot.info;
-  const st = hostState(slot);
-  return (
-    <>
-      <Head title={whole ? t('shellThisComputer') : t('shellAbout')} hint={whole ? undefined : t('preferenTheDaemonRunningOn')} />
-      <Card inset={false}>
-        <Row
-          first icon={P.cpu} mark title={info?.name || slot.cfg.name}
-          meta={hostDetail(slot)} tone={st.tone}
-          right={<StatusDot state={st.state} hollow={slot.status !== 'online'} />}
-        />
-        <KV k={t('preferenDaemonVersion')} v={info?.daemon_version ?? t('machineNotReported')} code />
-        <KV k={t('preferenSystem')} v={info ? `${info.os} ${info.os_version}` : t('machineNotReported')} code />
-        <KV k={t('preferenUptime')} v={info ? uptime(info.uptime_s) : t('machineNotReported')} code />
-        <KV k={t('preferenDevices')} v={info ? String(info.connected_devices) : t('machineNotReported')} code />
-        <KV k={t('preferenOpenSessions')} v={info ? String(info.active_sessions) : t('machineNotReported')} code />
-        <KV k={t('preferenAddress')} v={addrText(slot.cfg)} code />
-        {!whole && <KV k={t('preferenClaude')} v={info?.versions?.claude ?? t('newChatNotInstalled')} code />}
-        {!whole && <KV k={t('preferenCodex')} v={info?.versions?.codex ?? t('newChatNotInstalled')} code />}
-        {!whole && <KV k={t('preferenGemini')} v={info?.versions?.gemini ?? t('newChatNotInstalled')} code />}
-        {info?.transcription != null && (
-          <KV k={t('preferenTranscription')} v={info.transcription ? t('chatPaneOn') : t('preferenOff')} code />
-        )}
-      </Card>
-    </>
-  );
-}
-
-/* ── appearance ───────────────────────────────────────────────────────── */
-
-/** The one setting on this screen that belongs to the browser rather than to a
- *  computer: Divan is drawn in both themes (Web12 and Web13 are the same
- *  desktop screens dark and light) and which one is on screen is the reader's,
- *  not the daemon's. It follows the computer until it is told not to, and then
- *  it is remembered — a theme that resets every morning is not a setting. */
-/** Dictation is this browser's, like the theme: the microphone is its, the
- *  speech model is its, and the language somebody speaks is not a fact about
- *  any of the computers in the list. The reason it is a setting at all rather
- *  than a guess is that the panel's own copy is English and pinned, so the
- *  buttons say nothing about what is spoken into them — and a model fetched for
- *  the wrong language is a few hundred megabytes of nothing.
- *
- *  The line under it is the honest state of the engines (`lib/dictate.ts`),
- *  because they are not interchangeable: the computer's whisper gets the words
- *  right and hands them over as they are spoken where it takes `/talk` and a
- *  phrase at a time where it does not, the browser's own model shows them as
- *  they are spoken, and the browser's cloud service sends the audio to
- *  its maker. Which one you get is worth being told before you talk, not
- *  after — and where there is a choice between the first and the rest, it is
- *  offered.
- */
-function DictationRows() {
-  const [cloud, setCloud] = useState(cloudSpeechAllowed);
-  const [lang, setLang] = useState(dictateLang);
-  const [engine, setEngine] = useState(dictateEngine);
-  const [state, setState] = useState<Availability | null>(null);
-  const [busy, setBusy] = useState(false);
-  const canWhisper = useFleet((s) => Object.values(s.hosts).some((h) => h.info?.transcription));
-  const talks = useFleet((s) => Object.values(s.hosts).some((h) => h.info?.transcription && h.info.talk));
-  const s = support();
-
-  const read = useCallback(() => {
-    availability(lang, canWhisper, engine).then(setState);
-  }, [lang, canWhisper, engine]);
-  useEffect(read, [read]);
-
-  const pick = (tag: string) => {
-    setDictateLang(tag);
-    setLang(tag);
-  };
-  const pickEngine = (e: EnginePref) => {
-    setDictateEngine(e);
-    setEngine(e);
-  };
-
-  const line = !s.secure
-    ? t('preferenAMicrophoneNeedsA')
-    : state === 'local'
-      ? t('preferenIsOnThisComputer', { langName: langName(lang) })
-      : state === 'downloadable'
-        ? t('preferenThisBrowserCanFetch', { langName: langName(lang) })
-        : state === 'cloud'
-          ? t('preferenThisBrowserHasNo', { langName: langName(lang) })
-          : state === 'whisper'
-            ? t(talks && talkLang(lang) ? 'preferenTheComputerHearsYou' : 'preferenWhisperRunsOnThe')
-            : t('preferenNothingHereCanTurn');
-
-  return (
-    <>
-      <Setting title={t('cloudSpeechAllow')}>
-        <label>
-          <input type="checkbox" checked={cloud} onChange={(e) => {
-            setCloudSpeechAllowed(e.target.checked); setCloud(cloudSpeechAllowed());
-          }} />
-          {t('cloudSpeechConsent')}
-        </label>
-      </Setting>
-      <Setting title={t('preferenDictationLanguage')}>
-        <Select
-          label={t('preferenDictationLanguage')} value={lang}
-          options={langChoices(lang).map((tag) => ({ key: tag, label: `${langName(tag)} · ${tag}` }))}
-          onChange={pick}
-        />
-      </Setting>
-      {/* A choice only where there are two things to choose between. */}
-      {s.secure && canWhisper && s.capture && s.speech && (
-        <Setting title={t('preferenDictationRunsOn')}>
-          <Choice
-            label={t('preferenEngine')} value={engine}
-            options={[{ key: 'computer' as const, label: t('engineComputer') },
-                      { key: 'browser' as const, label: t('engineBrowser') }]}
-            onChange={pickEngine}
-          />
-        </Setting>
-      )}
-      {/* Which engine hears you is worth being told before you talk: one line,
-          and the one button it sometimes needs. */}
-      <div className="dv-setting" style={{ borderTop: `1px solid ${T.line}` }}>
-        <span className="dv-setting-what" style={{ fontSize: 13, lineHeight: 1.5, color: T.ink2 }}>{line}</span>
-        {state === 'downloadable' && (
-          <Button
-            small label={busy ? t('preferenFetching') : t('preferenFetchTheModel', { langName: langName(lang) })}
-            disabled={busy}
-            onClick={() => {
-              setBusy(true);
-              install(lang).finally(() => { setBusy(false); read(); });
-            }}
-          />
-        )}
-      </div>
-    </>
-  );
-}
-
-/** Settings › Language: System (this browser's language), English or Turkish.
- *  Kept in this browser; the words of a language other than English are the
- *  computer's pack (lib/i18n.ts). */
-export function LanguageRow() {
-  const lang = useLang();
-  const choice = langPref();
-  const missing = lang !== 'en' && !packText(lang, 'language');
-  return (
-    <Setting title={t('language')} note={t(missing ? 'langNoPack' : 'langNote')}>
-      <Choice
-        label={t('language')} value={choice}
-        options={LANG_PREFS.map((key) => ({ key, label: t(LANG_LABEL[key]) }))}
-        onChange={(v) => setLangPref(v)}
-      />
-    </Setting>
-  );
-}
-
-export function AppearanceSection() {
-  const { choice, scheme, set } = useTheme();
-  return (
-    <Card inset={false} style={{ padding: '4px 0' }}>
-      <Setting
-        first title={t('preferenTheme')}
-        note={choice === 'system' ? t('preferenFollowingThisComputerS', { scheme: t(scheme === 'dark' ? 'themeDark' : 'themeLight') }) : t('preferenSetByHandThis')}
-      >
-        <Choice
-          label={t('preferenTheme')} value={choice}
-          options={[{ key: 'system' as const, label: t('themeSystem') },
-                    { key: 'light' as const, label: t('themeLight') },
-                    { key: 'dark' as const, label: t('themeDark') }]}
-          onChange={(v) => set(v)}
-        />
-      </Setting>
-      <LanguageRow />
-      <DictationRows />
-    </Card>
-  );
-}
-
 /* ── screen ───────────────────────────────────────────────────────────── */
 
-/** `section` is which row of the column this page opens on. It is a prop and
- *  not only local state because five of the seven sections are otherwise
- *  reachable by pressing something, and a static render cannot press. Nothing
- *  passes it in the panel — the drawer opens this page on Accounts, which is
- *  the one that is usually the reason for coming. */
-export function Preferences({ section: opening = 'accounts', onSection, only, now }: {
+/** `section` is which of the three this page opens on; an old section's id
+ *  opens the one that holds it now (`sectionOf`). */
+export function Preferences({ section: opening, onSection, only, now, onScreen }: {
   /** The moment the page is drawn at, in seconds: when a sign-in ends is
    *  measured from it. */
   now?: number;
-  section?: SectionId;
+  section?: string | null;
   /** These sections and nothing else, one under the other, with no side menu:
-   *  how the tabs of the Machine place draw a section as a page of their own
-   *  (Settings › General is Appearance and New chats; Accounts is Accounts). */
+   *  how the tabs of the Machine place draw a section as a page of their own. */
   only?: SectionId[];
   /** Given, the section is the panel's — in the address, so Back and a reload
    *  come back to it — and `section` is the one on screen. */
   onSection?: (section: SectionId) => void;
+  /** Open a computer's screen (its card's Screen). */
+  onScreen?: (hostKey: string) => void;
 }) {
-  const { hosts, order, focus } = useFleet();
-  const [own, setOwn] = useState<SectionId>(opening);
-  const section = onSection ? opening : own;
+  const { hosts, focus } = useFleet();
+  const [own, setOwn] = useState<SectionId>(sectionOf(opening));
+  const section = onSection ? sectionOf(opening) : own;
   const setSection = onSection ?? setOwn;
-  const slot = focus ? hosts[focus] : null;
+  const slot = focus ? hosts[focus] ?? null : null;
   const online = slot?.status === 'online';
 
   const [tools, setTools] = useState<ToolStatus[]>([]);
   const [npm, setNpm] = useState<boolean | null>(null);
-  const [toolsLoading, setToolsLoading] = useState(false);
-  const [toolsProblem, setToolsProblem] = useState<string | null>(null);
 
-  // tool.status re-probes both CLIs, so it is asked for once per computer and
-  // then only when the user asks again.
+  // tool.status re-probes the CLIs, so it is asked for once per computer and
+  // again after one has been installed from here.
   const loadTools = useCallback(async () => {
     if (!focus || !online) return;
-    setToolsLoading(true);
-    setToolsProblem(null);
     try {
       const r: any = await toolStatus(focus);
       setTools(r?.tools ?? []);
       setNpm(typeof r?.npm === 'boolean' ? r.npm : null);
-    } catch (e) {
-      setToolsProblem(err(e));
-    } finally {
-      setToolsLoading(false);
-    }
+    } catch { /* the versions in host.info stand in */ }
   }, [focus, online]);
 
   useEffect(() => { setTools([]); setNpm(null); }, [focus]);
   useEffect(() => { if (online) loadTools(); }, [loadTools]);
 
-  const counts: Partial<Record<SectionId, number>> = {
-    hosts: order.length,
-    accounts: slot?.accounts.length,
-    security: slot?.info?.roots?.length,
+  const draw = (x: SectionId) => {
+    if (x === 'general') return <GeneralSection key={x} hostKey={focus} slot={slot} />;
+    if (x === 'computers') {
+      return <ComputersSection key={x} tools={tools} npm={npm} onTools={loadTools} onScreen={onScreen} />;
+    }
+    if (!slot || !focus) return <Aside key={x}>{t('preferenNoComputerPairedYet')}</Aside>;
+    return <AccountsSection key={x} hostKey={focus} slot={slot} tools={tools} now={now} />;
   };
 
-  const items: PanelItem[] = SECTIONS.map((x) => ({
-    key: x.id, label: x.label, icon: x.icon,
-    count: counts[x.id] != null ? counts[x.id] : undefined,
-  }));
+  if (only) return <>{only.map(draw)}</>;
 
-  if (only) {
-    const draw = (x: SectionId) => {
-      if (x === 'appearance') {
-        return (
-          <Fragment key={x}>
-            <Head title={t('preferenThisBrowser')} hint={t('preferenHowDivanLooksAnd')} />
-            <AppearanceSection />
-          </Fragment>
-        );
-      }
-      if (x === 'hosts') return <HostsSection key={x} />;
-      if (!slot || !focus) return null;
-      if (x === 'defaults') return <DefaultsSection key={x} hostKey={focus} slot={slot} />;
-      if (x === 'accounts') return <AccountsSection key={x} hostKey={focus} slot={slot} tools={tools} onTools={loadTools} now={now} />;
-      // With About in front of them the other two are cards of that page.
-      const whole = only.includes('about') && only.length > 1;
-      if (x === 'tools') {
-        return <ToolsSection key={x} tools={tools} npm={npm} loading={toolsLoading} problem={toolsProblem} onReload={loadTools} under={whole} />;
-      }
-      if (x === 'security') return <SecuritySection key={x} slot={slot} under={whole} />;
-      if (x === 'about') return <AboutSection key={x} slot={slot} whole={whole} />;
-      return null;
-    };
-    return (
-      <>
-        {only.some((x) => x !== 'appearance' && x !== 'hosts') && !slot && (
-          <Aside>{t('preferenNoComputerPairedYet')}</Aside>
-        )}
-        {only.map(draw)}
-      </>
-    );
-  }
-
+  const items: PanelItem[] = SECTIONS.map((x) => ({ key: x.id, label: x.label }));
   return (
-    <div style={{
-      flex: 1, minWidth: 0, display: 'flex', alignItems: 'stretch',
+    <div className="dv-prefs" style={{
+      flex: 1, minWidth: 0, height: '100%', display: 'flex', alignItems: 'stretch',
       overflow: 'hidden', background: T.bg,
     }}>
-      {/* Web15's own column, the same part the drawer one level up is
-          navigated by — this page is a drawer inside a drawer, and drawing it
-          with a second kind of list would say it was something else. */}
-      {/* As wide as the column itself and no wider: the sentence under the
-          rows is what a `flex: none` box would otherwise be measured by, and
-          one long line of it pushed this column to three hundred and eighty. */}
-      <div style={{
+      <div className="dv-prefs-side" style={{
         flex: 'none', width: SIZE.sidePanel, padding: '28px 12px 28px 20px', overflowY: 'auto',
+        borderRight: `1px solid ${T.line}`, boxSizing: 'border-box',
       }}>
         <SidePanel
-          title={t('shellThisComputer')}
-          note={slot ? (slot.info?.name || slot.cfg.name) : t('preferenNothingIsPairedYet')}
+          title={<span style={{ fontSize: 14, fontWeight: 500, color: T.ink3 }}>{t('settings')}</span>}
           items={items} value={section} onChange={(k) => setSection(k as SectionId)}
+          style={{ width: '100%' }}
         />
-        <div style={{ fontSize: 12.5, lineHeight: 1.5, color: T.ink3, margin: '14px 12px 0' }}>
-          {t('preferenEverySettingUnderThese')}
-        </div>
       </div>
 
-      <div style={{ flex: 1, minWidth: 0, overflowY: 'auto', padding: '28px 32px 40px 28px' }}>
-        <div style={{
-          display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0, maxWidth: 860,
-        }}>
-          {section === 'hosts' && <HostsSection />}
-
-          {section === 'appearance' && (
-            <>
-              <Head
-                title={t('preferenAppearance')}
-                hint={t('preferenDivanIsDrawnIn')}
-              />
-              <AppearanceSection />
-            </>
-          )}
-
-          {section !== 'hosts' && section !== 'appearance' && !slot && (
-            <Aside>{t('preferenNoComputerPairedYet2')}</Aside>
-          )}
-
-          {section === 'accounts' && slot && focus && (
-            <AccountsSection hostKey={focus} slot={slot} tools={tools} onTools={loadTools} />
-          )}
-          {section === 'defaults' && slot && focus && (
-            <DefaultsSection hostKey={focus} slot={slot} />
-          )}
-          {section === 'tools' && slot && (
-            <ToolsSection
-              tools={tools} npm={npm} loading={toolsLoading}
-              problem={toolsProblem} onReload={loadTools}
-            />
-          )}
-          {section === 'security' && slot && <SecuritySection slot={slot} />}
-          {section === 'about' && slot && <AboutSection slot={slot} />}
+      <div className="dv-prefs-main" style={{ flex: 1, minWidth: 0, overflowY: 'auto', padding: '28px 32px 40px' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0, maxWidth: 1000 }}>
+          {draw(section)}
         </div>
       </div>
     </div>

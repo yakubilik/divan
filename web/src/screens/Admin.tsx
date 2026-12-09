@@ -25,7 +25,7 @@ import { Button, Card, EmptyState, Row, SectionHeader, Tag } from '../ui/divan';
 import { glyph } from '../ui/kit';
 import { t } from '../lib/i18n';
 
-export function Admin({ now, onView }: { now: number; onView: (view: View) => void }) {
+export function Admin({ now, onView }: { now: number; onView: (view: View, part?: string | null) => void }) {
   const hosts = useFleet((s) => s.hosts);
   const order = useFleet((s) => s.order);
   const focus = useFleet((s) => s.focus);
@@ -79,7 +79,7 @@ export function Admin({ now, onView }: { now: number; onView: (view: View) => vo
               <span style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                 <Tag label={line.says} tone={line.tone} />
                 <Button small face="outline" label={line.action}
-                  onClick={() => onView(line.goes as View)} />
+                  onClick={() => onView(line.goes as View, line.part)} />
               </span>
             }
           />
