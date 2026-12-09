@@ -59,7 +59,7 @@ const PIECES = new Set([...FIXTURES.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\
  *  repositories, the tools and the values a tool takes as they are written
  *  on its command line. Also the terminal's own label (xterm's, not ours). */
 const NAMES = new Set([
-  'divan', 'studio', 'mini', 'laptop', 'quire', 'quire-api', 'hush', 'claude', 'codex', 'darwin',
+  'divan', 'studio', 'mini', 'laptop', 'quire', 'quire-api', 'hush', 'claude', 'codex', 'gemini', 'darwin',
   'low', 'medium', 'high', 'default', 'bypass', 'accept-edits', 'plan', 'subscription', 'max',
   'Terminal input', 'Ustabasi',
 ]);

@@ -330,11 +330,11 @@ try {
       legible.thin.length === 0, legible.thin.slice(0, 12).join('\n    '));
     ok('…and it measured a page-worth of them', legible.pairs > 600, String(legible.pairs));
 
-    // Settings opens on Accounts, and the section this ticket adds is behind a
-    // click on the rail. A source regex is not a render, so it is clicked.
+    // Settings opens on General, whose second column is this browser's: the
+    // theme among it. A source regex is not a render, so the rail is pressed.
     const appearance = await evaluate(`
-      const rail = [...document.querySelectorAll('[data-screen="Preferences"] button')];
-      const tab = rail.find((b) => b.textContent.trim().startsWith('Appearance'));
+      const rail = [...document.querySelectorAll('[data-screen="Preferences"] nav button')];
+      const tab = rail.find((b) => b.textContent.trim() === 'General');
       if (!tab) return { found: false };
       tab.click();
       await new Promise((r) => setTimeout(r, 120));
@@ -345,11 +345,11 @@ try {
         segments: [...pane.querySelectorAll('button')].map((b) => b.textContent.trim()),
       };
     `);
-    ok('this computer’s page has an Appearance section, reached by pressing its row',
+    ok('Settings has a General section, reached by pressing its row',
       appearance.found);
-    ok('…and it offers the three answers, with the one in force spelled out',
+    ok('…and it offers the theme as three answers beside the new-chat defaults',
       ['system', 'light', 'dark'].every((w) => appearance.segments.includes(w))
-      && /Following this computer|Set by hand/.test(appearance.text ?? ''),
+      && /Theme/.test(appearance.text ?? '') && /new chats start with/i.test(appearance.text ?? ''),
       (appearance.text ?? '').slice(0, 120));
     const afterClick = await evaluate('return window.__audit();');
     ok('…and it is legible too, which a regex could not have said',
@@ -358,8 +358,8 @@ try {
     // And the rest of the rail while we are in there: every section of the one
     // screen that has sections, each drawn and each measured.
     const sections = await evaluate(`
-      const rail = [...document.querySelectorAll('[data-screen="Preferences"] button')]
-        .filter((b) => b.style.width === '100%' && b.textContent.trim());
+      const rail = [...document.querySelectorAll('[data-screen="Preferences"] nav button')]
+        .filter((b) => b.textContent.trim());
       const seen = [];
       for (const b of rail) {
         const name = b.textContent.trim().split(/\\s+/)[0];
@@ -371,8 +371,8 @@ try {
       return seen;
     `);
     const unreadable = sections.flatMap((x) => x.thin.map((t) => `${x.name}: ${t}`));
-    ok('every section of this computer’s page draws something and is legible',
-      sections.length >= 6 && sections.every((x) => x.size > 40) && unreadable.length === 0,
+    ok('every section of Settings draws something and is legible',
+      sections.length === 3 && sections.every((x) => x.size > 40) && unreadable.length === 0,
       unreadable.slice(0, 6).join('\n    ') || sections.map((x) => `${x.name} ${x.size}`).join(' · '));
 
     const shot = await page('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });

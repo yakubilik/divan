@@ -1018,18 +1018,17 @@ function ComputerDetail({ hostKey, slot, tools, npm, onTools }: {
             </Setting>
           </Column>
           <Column>
-            <Setting first title={t('prefsArchiveIdle')}>
-              <Select
-                label={t('prefsArchiveIdle')} value={archiveH == null ? '' : String(archiveH)} disabled={!online || archiveH == null}
-                width={160}
-                options={archiveH == null ? [{ key: '', label: '–' }] : archives.map((h) => ({ key: String(h), label: archiveLabel(h) }))}
+            <Setting first title={t('prefsArchiveIdle')} meta={archiveH == null ? t('machineNotReported') : null}>
+              {archiveH != null && <Select
+                label={t('prefsArchiveIdle')} value={String(archiveH)} disabled={!online} width={160}
+                options={archives.map((h) => ({ key: String(h), label: archiveLabel(h) }))}
                 onChange={(v) => {
                   setProblem(null);
                   call<{ hours: number }>(hostKey, 'chat.autoarchive', { hours: Number(v) })
                     .then((r) => setArchiveH(r?.hours ?? Number(v)))
                     .catch((e) => setProblem(err(e)));
                 }}
-              />
+              />}
             </Setting>
             <Setting title={t('prefsAgentsMayOpen')}
               meta={roots.length ? (

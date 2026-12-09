@@ -367,7 +367,7 @@ group('the switch');
   env = browser({ system: 'dark' });
 
   ok('the switch is offered on a screen', /AppearanceSection/.test(src('src/screens/Preferences.tsx'))
-    && /'appearance'/.test(src('src/screens/Preferences.tsx')));
+    && /\bappearance: 'general'/.test(src('src/screens/Preferences.tsx')));
   ok('…and in the command palette', /id: 'theme'/.test(src('src/App.tsx')));
   // Rendered rather than grepped: what this is about is that the one setting
   // which is this browser's own is reachable on a panel with no computer
@@ -381,7 +381,7 @@ group('the switch');
     let alone = '';
     try { alone = renderToStaticMarkup(createElement(Preferences, {})); } catch (e) { alone = `threw: ${e.message}`; }
     ok('…and the screen that offers it stands up with no computer paired',
-      alone.includes('Appearance') && alone.includes('Computers')
+      alone.includes('Theme') && alone.includes('Computers')
       && !alone.startsWith('threw:'), alone.slice(0, 160));
   }
 }
@@ -615,10 +615,9 @@ const drawn = {};
 
 group('the screens the panel already had');
 {
-  // Every section of this computer's page, because five of the seven are
-  // behind a press and a static render cannot press one — and it is the screen
-  // this ticket rewrote hardest.
-  const SECTIONS = ['hosts', 'accounts', 'defaults', 'tools', 'appearance', 'security', 'about'];
+  // Every section of Settings, because two of the three are behind a press
+  // and a static render cannot press one.
+  const SECTIONS = ['general', 'computers', 'accounts'];
   const screens = {
     Fleet: ['src/screens/Fleet.js', 'Fleet', { onOpenChat() {}, onNewChat() {} }],
     Projects: ['src/screens/Projects.js', 'Projects', { onNewChatIn() {}, onOpenChat() {} }],
@@ -776,7 +775,7 @@ group('the screens the panel already had');
       > (drawn['screen:Preferences·accounts alone'] ?? '').length * 1.5,
     `${(drawn['screen:Preferences·accounts paired'] ?? '').length} vs `
       + `${(drawn['screen:Preferences·accounts alone'] ?? '').length}`);
-  ok('…and all seven sections of this computer’s page drew in all four worlds',
+  ok('…and all three sections of Settings drew in all four worlds',
     SECTIONS.every((x) => ['alone', 'paired', 'stale', 'unreachable']
       .every((w) => (drawn[`screen:Preferences·${x} ${w}`] ?? '').length > 400)),
     SECTIONS.map((x) => `${x} ${(drawn[`screen:Preferences·${x} unreachable`] ?? '').length}`).join(' · '));
@@ -882,7 +881,7 @@ group('the panels the screens open over themselves');
     (drawn['overlay:TicketWall'] ?? '').slice(0, 120));
   ok('the switch this ticket adds is drawn rather than grepped for',
     (drawn['overlay:AppearanceSection'] ?? '').includes('system')
-    && (drawn['overlay:AppearanceSection'] ?? '').includes('theme'));
+    && (drawn['overlay:AppearanceSection'] ?? '').includes('Theme'));
   ok('…and the mark the panel dims is drawn in both of its states',
     (drawn['overlay:ProviderMarkDim'] ?? '').includes('data-provider-icon="codex"')
     && (drawn['overlay:ProviderMarkDim'] ?? '').includes('grayscale(1)')
@@ -1294,8 +1293,10 @@ group('every carried screen asks its computer for exactly what it did');
     'src/lib/fleet.ts': ['host.default_cwd', 'limits.changed', 'agent.looks'],
     // An account added here whose sign-in was left is deleted only if the
     // computer, asked again, still has it signed out. The admin of a shared
-    // Mac gives a token sign-in to everyone on it, and takes it back.
-    'src/screens/Preferences.tsx': ['account.list', 'account.share', 'account.unshare'],
+    // Mac gives a token sign-in to everyone on it, and takes it back. A
+    // computer's card under Settings › Computers reads and sets how long a
+    // quiet chat waits before it is archived (settings redesign, 8 Dec 2026).
+    'src/screens/Preferences.tsx': ['account.list', 'account.share', 'account.unshare', 'chat.autoarchive'],
   };
   /** …and the requests dropped on purpose: the Agents page, the store and
    *  its install and remove left the panel on 2 Dec 2026. */

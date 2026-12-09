@@ -167,12 +167,13 @@ group('each page is the frame’s page');
   // W16's tracks, with one track W16 did not have. The frame says whether a
   // sign-in *works*; it cannot say how much of the plan behind it is left, and
   // a connected account nine-tenths spent read exactly like an untouched one.
-  // One computer's sign-ins, managed where they are listed (7 Nov 2026): the
-  // way to add one first — one line, and the sign-in follows (26 Nov) — then
-  // each with its plan in a line and its buttons.
+  // One computer's sign-ins, managed where they are listed (7 Nov 2026): by
+  // tool, each with its buttons and an Add row under them, what is left of the
+  // plan beside the title, and the pool and moving a sign-in under `more`
+  // (settings redesign, 8 Dec 2026).
   ok('Accounts is the chosen computer’s sign-ins, with the way to add one and each one’s buttons',
-    has(accounts.body, 'Accounts', 'the sign-in starts straight after', 'Rename', 'Sign out', 'plan used')
-    && accounts.body.includes('placeholder="e.g. Work, Second subscription"'),
+    has(accounts.body, 'Accounts', 'Add Claude account', 'Rename', 'Sign out', 'plan:', 'left',
+      'more', 'Account pool', 'Move a sign-in from another computer'),
     words(accounts.body).slice(0, 200));
 
   const quota = page('quota');
@@ -195,7 +196,7 @@ group('each page is the frame’s page');
   // A row a setting, its answer at the end of the row (26 Nov 2026): the lists
   // of every account, model and folder are a `select` each.
   ok('Settings › General is what a new chat opens with, and the theme as a choice of three',
-    has(settings.body, 'New chat defaults', 'Agent', 'Account', 'Model', 'Folder', 'This browser', 'Theme', 'system', 'light', 'dark')
+    has(settings.body, 'new chats start with', 'Agent', 'Account', 'Model', 'Default folder', 'This browser', 'Theme', 'system', 'light', 'dark')
     && (settings.body.match(/<select/g) ?? []).length >= 3,
     words(settings.body).slice(0, 200));
 }
