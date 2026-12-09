@@ -51,6 +51,12 @@ for (const f of readdirSync(out, { recursive: true, withFileTypes: true })) {
       spec.endsWith('.js') ? m : `${a}${spec}.js${z}`
     )));
 }
+// The chat window's agent mark (Sidebar's ProviderMark) imports the tools'
+// icons; outside vite a picture is its address.
+mkdirSync(join(out, 'src', 'assets'), { recursive: true });
+for (const f of readdirSync(join(web, 'src', 'assets'))) {
+  if (f.endsWith('.png')) writeFileSync(join(out, 'src', 'assets', `${f}.js`), `export default ${JSON.stringify(`/assets/${f}`)};\n`);
+}
 
 // A picture is a URL to the bundler; to node it is a module that says which.
 // The model pickers draw each tool's icon (components/ModelGroups.tsx).
@@ -330,16 +336,28 @@ group('the company board: an open item');
   ok('one answered from elsewhere stays while a reply to it is half written',
     B.askedNow(null, 'q', ' ') === null && B.askedNow(null, 'q', 'yes b') === 'q' && B.askedNow('new', 'q', 'yes b') === 'new');
 
-  const step = (stage, outcome, at) => ({ id: null, at, kind: 'step', who: '', data: { stage, round: 1, at, ...(outcome ? { ended_at: at + 50, outcome } : {}) } });
+  const step = (stage, outcome, at, extra = {}) => ({
+    id: null, at, kind: 'step', who: '',
+    data: { stage, round: 1, at, ...(outcome ? { ended_at: at + 50, outcome } : {}), ...extra },
+  });
   const did = (id, at, kind, who, data) => ({ id, at, kind, who, data });
   const rows = (events, request = null) => B.activity(CB.admin, { activity: events, request });
   const told = (events, request) => rows(events, request).map((r) => `${r.who} · ${r.kind === 'said' ? `“${r.text}”` : r.what}${r.note ? ` (${r.note})` : ''}`);
-  // A step is listed where it began and said when it ended.
-  const steps = told([step('worker', 'ok', 100), did(1, 120, 'comment', 'bora', { text: 'Nearly?' }), step('check', 'failed', 200), step('worker', 'failed', 300),
-    step('verifier', 'rejected', 400), step('verifier', 'ok', 500), step('worker', 'blocked', 600), step('worker', 'cancelled', 700), step('triage', 'ok', 800), step('worker', null, 900)]);
-  ok('a step is the Coder’s or the Verifier’s, at the time it ended; one still going and the queue’s own sorting are not said',
-    eq(steps, ['Bora · “Nearly?”', 'Coder · finished the build', 'Verifier · found failing tests', 'Coder · could not finish the build', 'Verifier · sent it back',
-      'Verifier · passed the check', 'Coder · asked a question', 'Coder · stopped']), JSON.stringify(steps));
+  // A step is listed where it began (when running) or when it ended; limit switches and stops keep their reason.
+  const steps = told([
+    step('worker', 'ok', 100), did(1, 120, 'comment', 'bora', { text: 'Nearly?' }), step('check', 'failed', 200),
+    step('worker', 'failed', 300), step('verifier', 'rejected', 400), step('verifier', 'ok', 500),
+    step('worker', 'blocked', 600), step('worker', 'limited', 650, { note: 'account brynq session limit; switching to ultra' }),
+    step('worker', 'cancelled', 700, { note: 'cancelled by owner' }), step('triage', 'ok', 800),
+    step('worker', null, 900, { account: 'ultra', model: 'gemini-4-carbon-high' }),
+  ]);
+  ok('a step is the Coder’s or the Verifier’s, including running steps with account/model and limit reasons; internal sorting is silent',
+    eq(steps, [
+      'Bora · “Nearly?”', 'Coder · finished the build', 'Verifier · found failing tests',
+      'Coder · could not finish the build', 'Verifier · sent it back', 'Verifier · passed the check',
+      'Coder · asked a question', 'Coder · hit the usage limit (account brynq session limit; switching to ultra)',
+      'Coder · stopped (cancelled by owner)', 'Coder · is building (ultra · gemini-4-carbon-high)',
+    ]), JSON.stringify(steps));
   const events = told([did(1, 1, 'created', 'bora', { column: 'ice_box' }), did(2, 2, 'moved', 'ada', { from: 'ice_box', to: 'in_progress' }),
     did(3, 3, 'moved', '', { from: 'in_progress', to: 'review' }), did(4, 4, 'assignee', 'ada', { from: { kind: 'person' }, to: { kind: 'agent' } }),
     did(5, 5, 'assignee', 'ada', { from: { kind: 'agent' }, to: { kind: 'person' } }), did(6, 6, 'priority', 'ada', { from: 'none', to: 'high' }),

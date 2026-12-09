@@ -207,7 +207,10 @@ strongest families. A picker shows a tool as one group: `top` (plus the chat's
 own model when it is not among them), then a More row opening every model in
 `ranked` order, followed by any model `ranked` leaves out in `models` order.
 A tool with no `logged_in` account in `account.list` is left out of the
-picker, unless the chat or setting is on that tool or no tool has one.
+picker, and of New chat's choice of tool, unless the chat or setting is on
+that tool or no tool has one. No event says a sign-in changed, so a client
+asks `account.list` again as such a picker opens; lists that overlap are
+answered from one round of checks.
 `models` itself keeps its order: its first row is what a new chat opens on.
 A catalog without `top`, or with an empty one, is shown from its first four
 models. Claude's `older_models` are the older versions of its aliased
@@ -903,8 +906,9 @@ An agent whose browser needs a person runs `divan handover` and blocks:
 
 `captcha` is the captcha box alone; `login` is a site's sign-in page, where the
 person types their own password; `code` is a page asking for a one-time code
-(an authenticator app's, an e-mail's). A login or a code is the visible page,
-closing in on the input field that has the focus once one has it. It is over
+(an authenticator app's, an e-mail's). A login or a code is the whole visible
+page, never closed in on a field: the person taps or Tabs to the next one as on
+a page of their own. It is over
 when `--until` holds (the address contains `SUBSTR`, an element matches `CSS`,
 or for `gone` the box goes); without it a captcha ends when its box goes or the
 page holds its token, and a login or a code when the page leaves the address it
@@ -926,7 +930,7 @@ only inside the region the phone was shown.
 | `handover.open` | `{reason?, port?, url_match?, selector?, until?, whole?, timeout_s?, wait?}` | the handover, below; with `wait`, answered only when it ended. The command's own call; `chat_id` is taken from its `DIVAN_CHAT_ID` |
 | `handover.list` | `{}` | `{handovers: [handover]}` — the open ones |
 | `handover.frame` | `{id, width?, viewer?}` | `{state, jpeg, w, h, frame, reason?, focus?}`, or `{state, same: true, frame}` when this view already has that picture, or `{state}` once closed. `viewer` is the asking view's own key (a card, a full screen, the card again after a reopen; a new one each time a view starts asking), so a new view of a still page is sent its picture; without it the view is the device, as for app builds from before it, and a device that has not asked for 3 s is sent the picture again. `w`/`h` are the region shown, in CSS pixels. For a login or a code, `focus` is the focused field in 0..1 across the region and whether it is a password field (`{x, y, w, h, secret}`), or null; never its value |
-| `handover.input` | `{id, actions, frame?}` | `{ok}`. `actions`: `{type: "tap", x, y}`, `{type: "drag", points: [[x, y, ms], …]}` (0..1 across the frame's region), `{type: "text", text}` (at most 1024 characters an action), `{type: "key", key: "Enter"\|"Backspace"\|"Tab"}`, `{type: "scroll", x, y, dx, dy}` (the mouse wheel at that spot, `dx`/`dy` in CSS pixels, at most 3000 each way; a daemon from before it ignores it). At most 20 actions a call; a client sends its calls one after another, since the daemon answers them side by side. `frame` holds a tap, a drag or a scroll to the picture it was made on; keys and text go to the focused field, so a client sends them with no `frame` and a call of only those is never refused for one. After a scroll the view stays where it is on the page, rather than following the focused field back, until a tap or a key |
+| `handover.input` | `{id, actions, frame?}` | `{ok}`. `actions`: `{type: "tap", x, y}`, `{type: "drag", points: [[x, y, ms], …]}` (0..1 across the frame's region), `{type: "text", text}` (at most 1024 characters an action), `{type: "key", key: "Enter"\|"Backspace"\|"Tab", shift?}` (`shift` with Tab goes back a field; a daemon from before it goes forward), `{type: "scroll", x, y, dx, dy}` (the mouse wheel at that spot, `dx`/`dy` in CSS pixels, at most 3000 each way; a daemon from before it ignores it). At most 20 actions a call; a client sends its calls one after another, since the daemon answers them side by side. `frame` holds a tap, a drag or a scroll to the picture it was made on; keys and text go to the focused field, so a client sends them with no `frame` and a call of only those is never refused for one. After a scroll the page is left where it was scrolled, rather than the focused field being brought back into the window, until a tap or a key |
 | `handover.finish` | `{id, cancel?}` | the handover — the person says it is done (or gives up) before the page does |
 
 A handover is `{id, chat_id, reason, url, title, state, outcome, created,

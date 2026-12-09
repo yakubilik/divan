@@ -40,7 +40,7 @@ for (const f of readdirSync(out, { recursive: true, withFileTypes: true })) {
   const path = join(f.parentPath ?? f.path, f.name);
   writeFileSync(path, readFileSync(path, 'utf8').replace(/(from\s+['"])(\.[^'"]*?)(['"])/g, (m, a, spec, z) => spec.endsWith('.js') ? m : `${a}${spec}.js${z}`));
 }
-const { typedActions, inputQueue, keyboardAfter } = await import(pathToFileURL(join(out, 'src/lib/captcha.js')));
+const { typedActions, inputQueue, keyboardAfter, swipeToScroll } = await import(pathToFileURL(join(out, 'src/lib/captcha.js')));
 
 // ── the keys ────────────────────────────────────────────────────────────────
 const text = (s) => ({ type: 'text', text: s });
@@ -96,6 +96,9 @@ assert.deepEqual(typedActions('same', 'same'), []);
   assert.equal(keyboardAfter(asked, { frame: 8, focus: { x: 0.2 } }, 1100), 'open', 'a field the tap focused brings it up');
   assert.equal(keyboardAfter(asked, { frame: 8, focus: null }, 1500), null, 'no field yet, a moment after, is no answer');
   assert.equal(keyboardAfter(asked, { frame: 9, focus: null }, 2100), 'close', 'still none a second after puts it away');
+  assert.deepEqual(swipeToScroll({ type: 'drag', points: [[0.5, 0.6, 0], [0.5, 0.55, 40], [0.52, 0.4, 90]] }, 400, 800),
+    { type: 'scroll', x: 0.5, y: 0.6, dx: -8, dy: 160 }, 'a finger swiped up scrolls the page down by as far as it went');
+  assert.deepEqual(swipeToScroll({ type: 'tap', x: 0.1, y: 0.2 }, 400, 800), { type: 'tap', x: 0.1, y: 0.2 }, 'a tap stays a tap');
 }
 
 // ── the card ────────────────────────────────────────────────────────────────

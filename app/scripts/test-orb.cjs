@@ -61,17 +61,11 @@ const chat = require('../src/components/chat.tsx');
 const orbs = (markup) => [...markup.matchAll(/data-orb="([^"]+)"/g)].map((m) => m[1]);
 const spinners = (markup) => (markup.match(/border-top-color|borderTopColor/g) || []).length;
 
-for (const scheme of ['light', 'dark']) {
-  const m = R.render(scheme, h(chat.ThinkingRow, { text: 'the keyframes are missing' }));
-  ok(`${scheme}: the model thinking is a 20 \`solving\` orb`, orbs(m).join() === 'solving-20', orbs(m).join());
-}
+// A turn's thinking and its working row are not drawn in a chat: the agent's
+// avatar pulses instead (test-working-avatar.cjs).
 {
   const m = R.render('light', h(chat.ConnectionBanner, { text: 'Reconnecting…' }));
   ok('reconnecting to the computer is `connecting`', orbs(m).join() === 'connecting-20', orbs(m).join());
-}
-for (const [orb, want] of [[undefined, 'working-20'], ['searching', 'searching-20'], ['solving', 'solving-20'], ['shaping', 'shaping-20']]) {
-  const m = R.render('light', h(chat.WorkingRow, { phase: 'working', orb, since: Date.now() }));
-  ok(`the working row draws the turn's orb (${orb ?? 'default'})`, orbs(m).join() === want, orbs(m).join());
 }
 {
   const m = R.render('light', h(chat.AssistantText, { text: 'Here is', streaming: true }));
@@ -163,7 +157,8 @@ for (const [orb, want] of [[undefined, 'working-20'], ['searching', 'searching-2
 const src = (f) => fs.readFileSync(path.join(root, f), 'utf8');
 const PLACES = [
   ['app/talk.tsx', /<AgentOrb state=\{orb\} size=\{64\}/, /const orb = orbOfTalk\(phase\)/],
-  ['app/chat/[id].tsx', /orb=\{item\.data\.orb\}/, /orbOfTool\(lastTool\.data\.tool\)/],
+  // A chat's turn at work is the agent's pulsing avatar, not an orb (test-working-avatar.cjs).
+  ['app/chat/[id].tsx', /case 'working': return <WorkingAvatar /],
   ['app/chat/index.tsx', /<AgentOrb state=\{orbOfCount\(bg\.count\)\}/, /<AgentOrb state="working" label=\{statusLine\(chat, T\)\}/],
   ['app/dashboard.tsx', /<AgentOrb state=\{orbOfCount\(rows\.length\)\} label=\{T\('cmWorkingNow'\)\}/],
   ['app/terminal.tsx', /<AgentOrb state=\{orbOfCount\(working\)\}/, /c\.status === 'running' \? <AgentOrb state="working"/],

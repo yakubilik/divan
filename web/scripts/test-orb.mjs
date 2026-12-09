@@ -76,42 +76,29 @@ const ev = (event, data) => ({ seq: ++seq, chat_id: 'c', event, data, ts: now - 
 const fold = (evs) => evs.reduce(apply, []);
 const show = (evs, busy = true) => act(async () => root.render(h(Timeline, { hostKey: 't', items: fold(evs), busy, onRespond: async () => {} })));
 const drawn = () => [...document.querySelectorAll('canvas[data-orb]')].map((c) => `${c.dataset.orb}-${c.dataset.orbSize}`);
-const said = () => [...document.querySelectorAll('canvas[data-orb]')].map((c) => c.getAttribute('aria-label'));
 const ask = ev('message.user', { text: 'look into it' });
 
+// The work itself is not drawn in the conversation: the agent's avatar pulses
+// where the reply is coming (test-working-avatar.mjs), so a turn at work, a
+// thought, a running tool or an answer being written draws no orb.
+const pulsing = () => document.querySelectorAll('.dv-avatar--working').length;
 await show([ask]);
-ok('a turn with nothing to show yet: "Thinking…" with a 20 `solving` orb',
-  drawn().join() === 'solving-20' && said()[0] === 'Thinking…', `${drawn()} ${said()}`);
+ok('a turn with nothing to show yet: the avatar pulses, no orb', drawn().length === 0 && pulsing() === 1, drawn().join());
 await show([ask, ev('thinking.delta', { text: 'The keyframes may be missing.' })]);
-ok('the model thinking is `solving`', drawn().join() === 'solving-20', drawn().join());
-for (const [tool, input, want] of [
-  ['Bash', { command: 'npm run build' }, 'working-20'],
-  ['WebSearch', { query: 'thinking orbs' }, 'searching-20'],
-  ['WebFetch', { url: 'https://libraries.dev/orbs' }, 'searching-20'],
-  ['Grep', { pattern: 'Spinner' }, 'searching-20'],
-  ['DesignSync', {}, 'shaping-20'],
-  ['Agent', { prompt: 'look' }, 'weaving-20'],
-]) {
-  await show([ask, ev('tool.use', { id: `u${seq}`, tool, input })]);
-  ok(`a running ${tool} is \`${want.split('-')[0]}\``, drawn().join() === want, drawn().join());
-}
-{
-  // The step's own row, opened: the running one carries the same orb.
-  await show([ask, ev('tool.use', { id: 'w1', tool: 'WebSearch', input: { query: 'x' } })]);
-  await act(async () => document.querySelector('[data-steps] > button').click());
-  ok('the running step\'s own row is the same orb', drawn().join() === 'searching-20,searching-20', drawn().join());
+ok('the model thinking draws no orb', drawn().length === 0 && pulsing() === 1, drawn().join());
+for (const tool of ['Bash', 'WebSearch', 'Agent']) {
+  await show([ask, ev('tool.use', { id: `u${seq}`, tool, input: {} })]);
+  ok(`a running ${tool} draws no orb`, drawn().length === 0 && pulsing() === 1, drawn().join());
 }
 await show([ask, ev('text.delta', { text: 'Here is what I', segment: 0 })]);
-ok('the answer being written: "Writing…" with a `composing` orb',
-  drawn().join() === 'composing-20' && document.querySelector('[data-waiting="writing"]')
-  && said()[0] === 'Writing…', `${drawn()} ${said()}`);
+ok('the answer being written draws no orb', drawn().length === 0 && pulsing() === 1, drawn().join());
 await show([ask, ev('message.assistant', { text: 'Done.', segment: 0, attachments: [] }), ev('turn.done', {})], false);
-ok('a finished turn draws no orb at all', drawn().length === 0, drawn().join());
+ok('a finished turn draws no orb and no pulse', drawn().length === 0 && pulsing() === 0, drawn().join());
 {
   const items = fold([ask, ev('tool.use', { id: 'q1', tool: 'Bash', input: { command: 'ls' } })]);
   items.push({ kind: 'user', id: 'q', ts: now, text: 'and then this', attachments: [], queued: true });
   await act(async () => root.render(h(Timeline, { hostKey: 't', items, busy: true, onRespond: async () => {} })));
-  ok('a message waiting its turn is `breathing`', drawn().join() === 'working-20,breathing-20', drawn().join());
+  ok('a message waiting its turn is `breathing`', drawn().join() === 'breathing-20', drawn().join());
 }
 await act(async () => root.unmount());
 

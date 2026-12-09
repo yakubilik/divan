@@ -15,8 +15,9 @@ import { Icon, Spinner, Text } from './ui';
  *  (store.ts `buildTimeline`), so it sits in the thread and comes back after a
  *  reconnect. While open it is the page, live: a tap or a drag on the picture
  *  goes to the page, and a tap on a field opens the keyboard, whose keys go
- *  to that field as they are pressed (use-handover.ts `keys`). Once over it is
- *  one line saying how it ended.
+ *  to that field as they are pressed (use-handover.ts `keys`), as on a page
+ *  of one's own: the next field is a tap on it. Once over it is one line
+ *  saying how it ended.
  *
  *  While a finger is on the picture the chat must not scroll, or a slider
  *  dragged sideways turns into a scroll: `onHold` tells the list. A card that
@@ -27,7 +28,6 @@ export type HandoverReason = 'captcha' | 'login' | 'code';
 
 const TITLE: Record<HandoverReason, Key> = { captcha: 'hoCaptcha', login: 'hoLogin', code: 'hoCode' };
 const ICON: Record<HandoverReason, string> = { captcha: 'shield', login: 'key', code: 'lock' };
-const HINT: Record<HandoverReason, Key> = { captcha: 'capHint', login: 'hoLoginHint', code: 'hoCodeHint' };
 
 /** The field the keyboard types into: there, focusable, never seen. */
 export const HIDDEN = { position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0 } as const;
@@ -98,8 +98,10 @@ export function HandoverCard({ id, reason: raw, url, title, closed, onHold, onEx
   }
 
   const f = v.frame;
-  const shownW = width;
-  const shownH = f ? Math.min(460, (shownW * f.h) / Math.max(1, f.w)) : 160;
+  // The page at its own shape, short enough to leave the buttons on screen.
+  let shownW = width;
+  let shownH = f ? (width * f.h) / Math.max(1, f.w) : 160;
+  if (f && shownH > 460) { shownH = 460; shownW = (460 * f.w) / f.h; }
   const secret = reason === 'login' && !!f?.focus?.secret;
   const chip = (label: string, onPress: () => void) => (
     <Pressable key={label} onPress={onPress} accessibilityLabel={label}
@@ -122,7 +124,7 @@ export function HandoverCard({ id, reason: raw, url, title, closed, onHold, onEx
       </View>
 
       <View onLayout={(e: LayoutChangeEvent) => setWidth(Math.round(e.nativeEvent.layout.width))}
-        style={{ borderRadius: 8, overflow: 'hidden', backgroundColor: '#000', minHeight: 120 }}>
+        style={{ borderRadius: 8, overflow: 'hidden', backgroundColor: '#000', minHeight: 120, alignItems: 'center' }}>
         {f ? (
           <View {...v.panHandlers} onLayout={v.onLayout}
             onTouchStart={() => hold(true)} onTouchEnd={() => hold(false)} onTouchCancel={() => hold(false)}
@@ -147,14 +149,13 @@ export function HandoverCard({ id, reason: raw, url, title, closed, onHold, onEx
       </View>
 
       {!!v.error && <Text style={{ fontSize: 12, color: c.danger }}>{v.error}</Text>}
-      <Text style={{ fontSize: 12, color: c.muted }}>{T(HINT[reason])}</Text>
 
-      {/* No box to type in: the keyboard's own keys go to the page. What a
-          phone keyboard lacks is a Tab, and a hidden field has no menu to
-          paste from. */}
+      {/* No box to type in: the keyboard's own keys go to the page, and it
+          comes up for a tap on a page's field by itself. A captcha's taps
+          are on pictures, so Keyboard brings it there; a hidden field has no
+          menu to paste from. */}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-        {reason !== 'captcha' && chip(T('hoTab'), () => v.send([{ type: 'key', key: 'Tab' }]))}
-        {chip(T('hoKeyboard'), v.type)}
+        {reason === 'captcha' && chip(T('hoKeyboard'), v.type)}
         {chip(T('hoPaste'), v.paste)}
         {!!onExpand && chip(T('hoExpand'), onExpand)}
       </View>

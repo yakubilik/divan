@@ -56,7 +56,7 @@ const reads = () => b.evaluate(`
     q: ask?.querySelector('.q')?.textContent ?? null, waiting: ask?.querySelector('.waiting')?.textContent ?? null,
     buttons: [...(ask?.querySelectorAll('fieldset button') ?? [])].map((x) => x.textContent + (x.matches(':disabled') ? ' (off)' : '')),
     boxes: ask?.querySelectorAll('input, textarea').length ?? 0,
-    state: el.querySelector('[data-property=State] dd').textContent };`);
+    state: el.querySelector('.side > .state').textContent };`);
 /** Where everything in it stands, and how far the activity is scrolled. */
 const stands = () => b.evaluate(`
   const box = (s) => { const r = document.querySelector(s)?.getBoundingClientRect(); return r && [r.left, r.top, r.width, r.height].map(Math.round).join(' '); };
@@ -85,7 +85,7 @@ try {
       if (open?.path !== '/board/i66' || open.ref !== 'QUI-66' || !same(after, { open: false, path: '/board', at: was, on: 'i66' })) wrong.push(say({ theme, how, open, was, after }));
     }
     await b.cold('/board', { theme });
-    await click('[data-item="i66"] .dv-cb-disc');
+    await click('[data-item="i66"] .dv-cb-mark');
     await b.reload();
     const drawn = await b.evaluate(`
       const el = document.querySelector('${peek}'), s = getComputedStyle(el), r = el.getBoundingClientRect();
@@ -100,21 +100,40 @@ try {
         details: (() => {
           const d = el.querySelector('.side > .details'), s = getComputedStyle(d), b = d.getBoundingClientRect();
           const rows = [...d.querySelectorAll('.property')].map((p) => [p.querySelector('dt').getBoundingClientRect(), p.querySelector('dd').getBoundingClientRect()]);
+          const token = (name) => { const i = document.createElement('i'); i.style.color = 'var(' + name + ')'; el.append(i); const c = getComputedStyle(i).color; i.remove(); return c; };
           return { head: d.firstElementChild.tagName + ' ' + d.firstElementChild.textContent,
+            // Each label in ink and semibold, as Jira's; each value as it was.
+            labels: [...d.querySelectorAll('dt')].every((t) => getComputedStyle(t).color === token('--ink') && Number(getComputedStyle(t).fontWeight) >= 600),
+            values: [...d.querySelectorAll('dd .value .t')].every((t) => Number(getComputedStyle(t).fontWeight) < 600),
             border: [s.borderTopWidth, s.borderTopStyle, s.borderBottomWidth, s.borderLeftWidth, s.borderRightWidth, s.borderTopColor !== 'rgba(0, 0, 0, 0)'].join(' '),
             named: d.getAttribute('aria-labelledby') === d.firstElementChild.id,
             all: rows.length === el.querySelectorAll('.property').length,
             sides: rows.every(([l, v]) => l.left > b.left && l.right <= v.left && v.right < b.right && Math.abs(l.top - v.top) < 1) };
-        })() };`);
+        })(),
+        // The state is a button with a chevron at the top of the side column,
+        // over the Details box, and not one of its rows.
+        state: (() => {
+          const side = el.querySelector('.side'), st = side.querySelector(':scope > .state'), button = st?.querySelector('button');
+          const r = button?.getBoundingClientRect(), d = side.querySelector('.details').getBoundingClientRect();
+          return { first: side.firstElementChild === st, says: button?.getAttribute('aria-label') ?? null, menu: button?.getAttribute('aria-haspopup') ?? null,
+            chevron: button?.lastElementChild?.tagName ?? null, above: !!r && r.bottom <= d.top, left: !!r && Math.abs(r.left - d.left) < 1,
+            needs: st?.querySelectorAll('.needs').length ?? 0, rows: el.querySelectorAll('.details [data-property=State], .details .needs').length };
+        })(),
+        // A step smaller than #112's: the title, the words and the rows.
+        sizes: [el.querySelector('h1'), el.querySelector('.said'), el.querySelector('.event'), el.querySelector('dt')].map((x) => parseFloat(getComputedStyle(x).fontSize)),
+        row: Math.round(el.querySelector('.details .property').getBoundingClientRect().height) };`);
     if (!same(drawn, { box: [532, 8, 1432, 892], lift: true, round: '22px', amber: true, face: false,
       tools: ['Copy link', 'Open full page', 'More', 'Close'],
-      properties: ['StateIn progress', 'Assignee</>Coder', 'PriorityHigh', 'Labelsidentity', 'ProjectQQuire'],
+      properties: ['Assignee</>Coder', 'PriorityHigh', 'Labelsidentity', 'ProjectQQuire'],
       description: ['Description'], said: true,
-      details: { head: 'H2 Details', border: '1px solid 1px 1px 1px true', named: true, all: true, sides: true } }) || (await reads())?.ref !== 'QUI-66') wrong.push(say(drawn));
+      details: { head: 'H2 Details', labels: true, values: true, border: '1px solid 1px 1px 1px true', named: true, all: true, sides: true },
+      state: { first: true, says: 'State: In progress', menu: 'menu', chevron: 'svg', above: true, left: true, needs: 1, rows: 0 },
+      sizes: [20, 13.5, 12.5, 12.5], row: 28 }) || (await reads())?.ref !== 'QUI-66') wrong.push(say(drawn));
     await picture(`peek-asking-${theme}`);
   }
   ok('a press opens it over the board in both themes; Esc, close and a press beside it give the board back as it was; a reload opens it again;'
-    + ' its words are under Description and its properties in a bordered box headed Details, labels left and values right', !wrong.length, wrong.join('\n    '));
+    + ' its words are under Description, a step smaller than before, and its properties in a bordered box headed Details, labels left in ink and semibold and values right,'
+    + ' in rows of 28; the state is a button with a chevron over that box and none of its rows', !wrong.length, wrong.join('\n    '));
 
   await b.cold('/board');
   await click('.dv-cb-tab:last-child');
@@ -188,14 +207,14 @@ try {
   await b.evaluate('window.__board.slow = 900;');
   await click(`${peek} .ask fieldset button`, 'Approve');
   const pending = await reads();
-  const approved = await until(`document.querySelector('${peek} [data-property=State] dd').textContent === 'Queued' && !document.querySelector('${peek} .ask')`);
+  const approved = await until(`document.querySelector('${peek} .side > .state').textContent === 'Queued' && !document.querySelector('${peek} .ask')`);
   const yes = await asked('board.request.decide');
   await b.cold('/board/i69');
   await click(`${peek} .ask fieldset button`, 'Reject');
   const unsaid = [(await asked('board.request.decide')).length, await b.evaluate(`return document.activeElement.placeholder;`)];
   await type('Not before the launch');
   await click(`${peek} .ask fieldset button`, 'Reject');
-  const rejected = await until(`document.querySelector('${peek} [data-property=State] dd').textContent === 'Cancelled' && !document.querySelector('${peek} .ask')`);
+  const rejected = await until(`document.querySelector('${peek} .side > .state').textContent === 'Cancelled' && !document.querySelector('${peek} .ask')`);
   ok('the admin approves it, or rejects it with a reason and not without one, and its state changes within a poll',
     same(request.buttons, ['Approve', 'Reject']) && same(pending.buttons, ['Approve (off)', 'Reject (off)']) && approved != null && rejected != null
     && same(yes.map((d) => [d.item_id, d.decision]), [['i69', 'approve']]) && same(unsaid, [0, 'Reason'])
@@ -263,7 +282,7 @@ try {
     && same(typing, ['TEXTAREA', 'Half a thou']) && last === 'Coder finished the build', say({ reading, stayed, typing, last }));
 
   console.log('── the properties and the agent face');
-  const editable = () => b.evaluate(`return Object.fromEntries([...document.querySelectorAll('${peek} .property')].map((p) => [p.dataset.property, !!p.querySelector('button')]));`);
+  const editable = () => b.evaluate(`return Object.fromEntries([...document.querySelectorAll('${peek} [data-property]')].map((p) => [p.dataset.property, !!p.querySelector('button')]));`);
   const may = {};
   for (const [who, id] of [['member', 'i66'], ['member', 'i64'], ['member', 'i69'], ['member', 'i67'], ['busy', 'i66'], ['busy', 'i67']]) {
     await b.cold(`/board/${id}`, { fixture: who });
@@ -273,13 +292,18 @@ try {
   const choose = async (property, value) => { await click(`${peek} [data-property=${property}] button`); await click(`${peek} .dv-menu .dv-cb-choice > .t`, value); await wait(250); };
   await b.cold('/board/i67', { fixture: 'member' });
   await choose('Priority', 'Urgent');
+  // The state's button opens the same list of states the row did.
+  await click(`${peek} .side > .state button`);
+  const states = await b.evaluate(`return [...document.querySelectorAll('${peek} .dv-menu[aria-label=State] [role=menuitemradio]')].map((x) => x.textContent + (x.getAttribute('aria-checked') === 'true' ? ' *' : ''));`);
+  await click(`${peek} .side > .state button`);
+  await wait(150);
   await choose('State', 'Done');
-  const changed = { sent: [await asked('board.item.update'), (await asked('board.item.move')).map((m) => [m.item_id, m.column])],
-    shown: await b.evaluate(`return ['State', 'Priority'].map((p) => document.querySelector('${peek} [data-property=' + p + '] dd').textContent);`) };
-  ok('a property is a choice where the computer allows it to this caller and plain text everywhere else, and a choice is written',
+  const changed = { states, sent: [await asked('board.item.update'), (await asked('board.item.move')).map((m) => [m.item_id, m.column])],
+    shown: await b.evaluate(`return [document.querySelector('${peek} .side > .state').textContent, document.querySelector('${peek} [data-property=Priority] dd').textContent];`) };
+  ok('a property is a choice where the computer allows it to this caller and plain text everywhere else, the state’s button opens the list of states, and a choice is written',
     same(may, { 'member i66': '', 'member i64': '', 'member i69': '', 'member i67': 'State Assignee Priority Labels',
       'busy i66': 'State Priority Labels', 'busy i67': 'State Assignee Priority Labels' })
-    && same(changed, { sent: [[{ item_id: 'i67', priority: 'urgent' }], [['i67', 'done']]], shown: ['Done', 'Urgent'] }), say({ may, changed }));
+    && same(changed, { states: ['Backlog *', 'Queued', 'In progress', 'Done'], sent: [[{ item_id: 'i67', priority: 'urgent' }], [['i67', 'done']]], shown: ['Done', 'Urgent'] }), say({ may, changed }));
   await b.cold('/board');
   await b.evaluate(`window.__board.put('QUI-67', { title: ${say(TURKISH)} });`);
   await click('[data-item="i67"] h3');
@@ -310,8 +334,10 @@ try {
   await picture('peek-asking-phone-dark');
   const phone = await b.evaluate(`
     const el = document.querySelector('${peek}'), d = el.querySelector('.details').getBoundingClientRect(), m = el.querySelector('.main').getBoundingClientRect();
-    return { headings: [...el.querySelectorAll('h2')].map((h) => h.textContent), under: d.top >= m.bottom - 1, wide: Math.round(d.left - el.getBoundingClientRect().left) };`);
-  ok('at a phone’s width the Details box goes under the activity, as wide as the words', same(phone, { headings: ['Description', 'Activity', 'Details'], under: true, wide: 16 }), say(phone));
+    const st = el.querySelector('.side > .state').getBoundingClientRect();
+    return { headings: [...el.querySelectorAll('h2')].map((h) => h.textContent), under: d.top >= m.bottom - 1, wide: Math.round(d.left - el.getBoundingClientRect().left),
+      state: st.top >= m.bottom - 1 && st.bottom <= d.top && st.height >= 44 };`);
+  ok('at a phone’s width the state and the Details box go under the activity, as wide as the words', same(phone, { headings: ['Description', 'Activity', 'Details'], under: true, wide: 16, state: true }), say(phone));
   const problems = b.drain();
   ok('no console errors on the way', !problems.length, problems.join('\n    '));
 } finally { b.close(); }

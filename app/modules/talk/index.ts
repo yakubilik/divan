@@ -1,5 +1,6 @@
-import { requireNativeModule } from 'expo-modules-core';
-import { Platform } from 'react-native';
+import { requireNativeModule, requireNativeViewManager } from 'expo-modules-core';
+import type React from 'react';
+import { Platform, type ViewProps } from 'react-native';
 
 /** The realtime call (docs/TALK.md). The whole audio path is native: the
  *  microphone, the echo canceller, Opus both ways, the socket and the playout
@@ -69,6 +70,7 @@ interface Native {
   end?(line: number | null): void;
   setCues?(start: string, stop: string): void;
   addListener(name: 'talk', fn: (e: TalkEvent) => void): { remove(): void };
+  ringAvailable?: boolean;
 }
 
 const native: Native | null = (() => {
@@ -111,3 +113,18 @@ export function confirmTalk(yes: boolean, id: string): void { native?.confirm(ye
 export function onTalk(fn: (e: TalkEvent) => void): { remove(): void } {
   return native ? native.addListener('talk', fn) : { remove() {} };
 }
+
+/** Whether this build draws the call's ring (Voice ring; iOS 17 and later). */
+export const talkRingAvailable = native?.ringAvailable === true;
+
+/** The call's ring, in the call's phase. It moves with the call's own voice
+ *  levels, read natively every frame; only the phase and the theme come from here. */
+export const TalkRing: React.ComponentType<ViewProps & { phase: TalkPhase; dark: boolean }> | null =
+  talkRingAvailable ? requireNativeViewManager('DivanTalk') : null;
+
+/** The call's three buttons, drawn natively as the iPhone's call screen draws
+ *  them; the taps come back as events. */
+export const TalkControls: React.ComponentType<ViewProps & {
+  speakerOn: boolean; muted: boolean; labels: { speaker: string; end: string; mute: string };
+  onSpeaker: () => void; onMute: () => void; onEnd: () => void;
+}> | null = native ? requireNativeViewManager('DivanTalk', 'TalkControlsView') : null;

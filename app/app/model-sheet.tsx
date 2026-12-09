@@ -86,7 +86,7 @@ function Body() {
   const accountsLoaded = useStore((s) => s.accountsLoaded);
   // Offline the sheet is for reading: a choice made now could not be saved.
   const conn = useStore((s) => s.conn);
-  useEffect(() => { void loadAccounts().catch(() => {}); }, [loadAccounts]);
+  useEffect(() => { void loadAccounts({ recent: true }).catch(() => {}); }, [loadAccounts]);
 
   const initial = { provider: chat?.provider ?? 'claude', model: chat?.model ?? '', effort: chat?.effort ?? null, perm: chat?.perm_mode ?? DEFAULT_PERM };
   const [provider, setProvider] = useState<Provider>(initial.provider);

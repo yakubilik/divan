@@ -31,6 +31,12 @@ const apart = (a, c) => {
 };
 /** A step a person sees between two surfaces of the board, on either theme. */
 const STEP = 8;
+/** How much lighter one computed colour is than another: the smallest rise of
+ *  the three channels, below zero where any of them is darker. */
+const above = (a, c) => {
+  const [x, y] = [a, c].map((v) => (String(v).match(/[\d.]+/g) ?? []).map(Number));
+  return Math.min(...[0, 1, 2].map((i) => x[i] - y[i]));
+};
 
 // ── reading the page, and a hand on it ──────────────────────────────────────
 
@@ -131,12 +137,24 @@ try {
       if (layout === 'list') { await click('.dv-cb-tab:last-child'); await wait(900); }
       if (theme === 'light' || layout === 'list') await picture(`board-${layout === 'list' ? 'list-' : ''}${theme}`);
       drawn.push(...await b.evaluate(`
-        const size = ${layout === 'list' ? 22 : 26}, bad = [];
+        const bad = [];
         const discs = [...document.querySelectorAll('.dv-cb-disc')];
-        if (discs.length < 14) bad.push('only ' + discs.length + ' icon chips');
-        for (const el of discs) {
-          const r = el.getBoundingClientRect();
-          if (r.width !== size || r.height !== size || getComputedStyle(el).borderRadius !== '50%') bad.push('a chip is ' + r.width + 'x' + r.height);
+        if (${layout === 'list'}) {
+          // A list row keeps its state in a round chip of 22.
+          if (discs.length < 14) bad.push('only ' + discs.length + ' icon chips');
+          for (const el of discs) {
+            const r = el.getBoundingClientRect();
+            if (r.width !== 22 || r.height !== 22 || getComputedStyle(el).borderRadius !== '50%') bad.push('a chip is ' + r.width + 'x' + r.height);
+          }
+        } else {
+          // A card's state and priority are the glyphs alone, with no circle round them.
+          if (discs.length) bad.push(discs.length + ' icon chips on the cards');
+          const marks = [...document.querySelectorAll('.dv-cb-card .dv-cb-mark')];
+          if (marks.length < 28) bad.push('only ' + marks.length + ' marks');
+          for (const el of marks) {
+            const s = getComputedStyle(el);
+            if (s.boxShadow !== 'none' || s.borderTopStyle !== 'none' || s.backgroundColor !== 'rgba(0, 0, 0, 0)' || !el.querySelector('svg')) bad.push('a mark is drawn in a ring: ' + s.boxShadow);
+          }
         }
         // Every edge, which is a ring 1px outside its box, inside whatever clips it.
         for (const el of document.querySelectorAll('.dv-cb-card, .dv-cb-list .stack:not(:empty)')) {
@@ -151,11 +169,11 @@ try {
         // A card is a step up from its lane; the list's box of rows is the plain card surface.
         const face = document.querySelector('.dv-cb-card, .dv-cb-list .stack');
         if (getComputedStyle(face).backgroundColor !== token(${say(layout === 'kanban' ? '--lane-card' : '--glass-1')})) bad.push('a card is not the token');
-        if (getComputedStyle(document.getElementById('root')).backgroundColor !== token('--canvas')) bad.push('the page is not the token');
+        if (getComputedStyle(document.getElementById('root')).backgroundColor !== token('--board-page')) bad.push('the page is not the token');
         return bad.map((x) => ${say(`${theme} ${layout}: `)} + x);`));
     }
   }
-  ok('both ways of reading it, in both themes: round icon chips of 26 and 22, and no edge cut off', !drawn.length, drawn.slice(0, 8).join('\n    '));
+  ok('both ways of reading it, in both themes: bare marks on a card and round chips of 22 in a row, and no edge cut off', !drawn.length, drawn.slice(0, 8).join('\n    '));
 
   await b.cold('/board');
   const says = await b.evaluate(`
@@ -169,10 +187,82 @@ try {
       after: !!fold.closest('section').querySelector('[data-item=i50]'),
       review: !!document.querySelector('section[data-state=in_progress] [data-item=i58] [aria-label="In review"]'),
       heads: [...document.querySelectorAll('.dv-cb-head')].map((h) => h.innerText.replace(/\\s+/g, ' ')) };`);
-  ok('a card says its ref, its title and one row; what asks or waits is amber; Cancelled is folded under Done; review is in In progress',
-    same(says, { words: ['QUI-66', 'Harden the identity layer: cookie prefix, CSRF check, MFA proof', 'identity', '</>'],
+  ok('a card says its title, its labels and its ref; what asks or waits is amber; Cancelled is folded under Done; review is in In progress',
+    same(says, { words: ['Harden the identity layer: cookie prefix, CSRF check, MFA proof', 'identity', 'QUI-66', '</>'],
       asks: [true, 1], waits: [true, 1], runs: [false, 0], before: false, after: true, review: true,
-      heads: ['Backlog 5', 'Queued 4', 'In progress 3', 'Done 2'] }), say(says));
+      heads: ['BACKLOG 5', 'QUEUED 4', 'IN PROGRESS 3', 'DONE 2'] }), say(says));
+
+  console.log('── a card, as Jira draws one');
+  /** What is wrong with each card's layout: its title first; under it one grey
+   *  line of labels, where it has any; and a foot with the state's glyph and the
+   *  ref on the left and what waits, the priority and the assignee on the right. */
+  const layout = () => b.evaluate(`
+    const box = (el) => el.getBoundingClientRect();
+    const token = (name) => { const i = document.createElement('i'); i.style.color = 'var(' + name + ')'; document.querySelector('.dv-cb').append(i); const c = getComputedStyle(i).color; i.remove(); return c; };
+    const grey = token('--lane-card-ink-3'), bad = [], all = document.querySelectorAll('.dv-cb-kanban .dv-cb-card');
+    if (all.length < 12) bad.push('only ' + all.length + ' cards');
+    for (const card of all) {
+      const id = card.dataset.item, kids = [...card.children];
+      const h3 = kids[0], labels = card.querySelector(':scope > .labels'), foot = card.querySelector(':scope > .foot');
+      if (h3?.tagName !== 'H3') { bad.push(id + ': the title is not first'); continue; }
+      if (!foot || kids.at(-1) !== foot || kids.length !== (labels ? 3 : 2)) { bad.push(id + ': ' + kids.map((k) => k.className || k.tagName).join(' ')); continue; }
+      const title = parseFloat(getComputedStyle(h3).fontSize);
+      if (title >= 14) bad.push(id + ': a title of ' + title + 'px');
+      if (labels) {
+        const s = getComputedStyle(labels), r = box(labels);
+        if (s.color !== grey || parseFloat(s.fontSize) >= title || r.height > parseFloat(s.lineHeight) + 0.5 || r.top < box(h3).bottom - 0.5) bad.push(id + ': labels ' + s.color + ' ' + s.fontSize + ' ' + r.height);
+      }
+      const [mark, ref] = [foot.querySelector(':scope > .dv-cb-mark'), foot.querySelector(':scope > .ref')];
+      const end = foot.querySelector(':scope > .end');
+      const pri = end?.querySelector('.dv-cb-mark'), who = end?.querySelector('[data-who]');
+      if (!mark || mark !== foot.firstElementChild || !ref || !end) { bad.push(id + ': the foot is ' + foot.innerHTML.slice(0, 80)); continue; }
+      const rs = getComputedStyle(ref);
+      if (rs.color !== grey || parseFloat(rs.fontSize) >= title) bad.push(id + ': a ref of ' + rs.color + ' ' + rs.fontSize);
+      if (box(ref).top < box(labels ?? h3).bottom || box(mark).right > box(ref).left) bad.push(id + ': the ref is not beside the state, under the rest');
+      if (!pri || box(pri).left < box(ref).right + 20 || (who && box(who).left < box(pri).right)) bad.push(id + ': priority and assignee are not on the right');
+      if (Math.abs(box(end).right - (box(card).right - parseFloat(getComputedStyle(card).paddingRight))) > 1) bad.push(id + ': the right of the foot is not at the card’s edge');
+    }
+    return bad;`);
+  const cards = [];
+  for (const theme of ['dark', 'light']) {
+    await b.cold('/board', { theme });
+    cards.push(...(await layout()).map((x) => theme + ' ' + x));
+  }
+  const agentFoot = await b.evaluate(`const f = document.querySelector('[data-item=i66] .foot');
+    return [f.querySelector('.ref').textContent, [...f.querySelector('.end').children].map((x) => x.className || x.dataset.who)];`);
+  ok('title first, one grey line of labels, and a foot with the state and the ref on the left, the amber dot, priority and assignee on the right',
+    !cards.length && same(agentFoot, ['QUI-66', ['needs', 'dv-cb-mark', 'agent']]), cards.slice(0, 8).concat(say(agentFoot)).join('\n    '));
+
+  /** The Backlog of the longer board as the window shows it: how many cards
+   *  are whole in it, how far apart they are, and how much room is in one. */
+  await b.cold('/board', { fixture: 'long' });
+  const dense = await b.evaluate(`
+    const scroller = document.querySelector('section[data-state=ice_box] .cards'), view = scroller.getBoundingClientRect();
+    const all = [...scroller.querySelectorAll('[data-stack] > .dv-cb-card')].map((el) => el.getBoundingClientRect());
+    const s = getComputedStyle(scroller.querySelector('.dv-cb-card'));
+    return { whole: all.filter((r) => r.top >= view.top - 0.5 && r.bottom <= view.bottom + 0.5).length,
+      gaps: [...new Set(all.slice(1, 8).map((r, i) => Math.round(r.top - all[i].bottom)))],
+      padding: [s.paddingTop, s.paddingRight, s.paddingBottom, s.paddingLeft].map(parseFloat) };`);
+  ok('at 1440x900 the Backlog shows seven whole cards or more, packed 4 to 6 px apart, with less room inside each than #112’s 16 px',
+    dense.whole >= 7 && dense.gaps.length === 1 && dense.gaps[0] >= 4 && dense.gaps[0] <= 6 && dense.padding.every((x) => x <= 12), say(dense));
+
+  console.log('── the column heads');
+  const heads = {};
+  for (const theme of ['dark', 'light']) {
+    await b.cold('/board', { theme });
+    heads[theme] = await b.evaluate(`
+      const token = (name) => { const i = document.createElement('i'); i.style.color = 'var(' + name + ')'; document.querySelector('.dv-cb').append(i); const c = getComputedStyle(i).color; i.remove(); return c; };
+      const lane = document.querySelector('.dv-cb-col');
+      return [...document.querySelectorAll('.dv-cb-col .dv-cb-head')].map((h) => {
+        const name = getComputedStyle(h.querySelector('h2')), n = h.querySelector('.n'), c = getComputedStyle(n);
+        const before = [...h.children].indexOf(h.querySelector('h2'));
+        return name.textTransform === 'uppercase' && name.color === token('--ink-3') && parseFloat(name.fontSize) <= 12 && before === 0
+          && n.previousElementSibling === h.querySelector('h2') && c.backgroundColor !== 'rgba(0, 0, 0, 0)' && parseFloat(c.borderTopLeftRadius) > 0
+          && parseFloat(c.fontSize) <= 11 && n.getBoundingClientRect().height <= 20 && !!h.querySelector('button[aria-label^="Add to"]');
+      });`);
+  }
+  ok('a lane’s head reads BACKLOG 5: its name small, uppercase and grey with nothing before it, the count in a small grey badge beside it, and its +',
+    same(heads, { dark: [true, true, true, true], light: [true, true, true, true] }), say(heads));
 
   console.log('── the lanes');
   /** Every kanban column: its colour against the page and against its cards,
@@ -190,6 +280,14 @@ try {
         head: inside(head) && head.top - r.top < 12 && box(s.querySelector('.dv-cb-head > :first-child')).left - r.left >= 8,
         cards: inside(cards) && [...s.querySelectorAll('.dv-cb-card')].every((c) => { const x = box(c); return x.left >= r.left + 8 && x.right <= r.right - 8; }),
         card: [...s.querySelectorAll('.dv-cb-card')].map((c) => getComputedStyle(c).backgroundColor),
+        // Corners and outlines as #112 left them: the lane's --radius-lg and no
+        // edge, a card's --radius-md and a 1px ring of --glass-edge.
+        kept: (() => {
+          const px = (name) => { const i = document.createElement('i'); i.style.cssText = 'display:block;width:var(' + name + ')'; s.append(i); const w = getComputedStyle(i).width; i.remove(); return w; };
+          const edge = (() => { const i = document.createElement('i'); i.style.color = 'var(--glass-edge)'; s.append(i); const c = getComputedStyle(i).color; i.remove(); return c; })();
+          return st.borderTopLeftRadius === px('--radius-lg') && st.boxShadow === 'none' && st.borderTopStyle === 'none'
+            && [...s.querySelectorAll('.dv-cb-card:not([data-needs])')].every((c) => { const x = getComputedStyle(c); return x.borderTopLeftRadius === px('--radius-md') && x.boxShadow === edge + ' 0px 0px 0px 1px'; });
+        })(),
       };
     });`);
   const page = () => b.evaluate(`return getComputedStyle(document.getElementById('root')).backgroundColor;`);
@@ -200,11 +298,13 @@ try {
     const [all, ground] = [await lanes(), await page()];
     const bad = all.length === 4 ? [] : [`${all.length} lanes`];
     for (const l of all) {
-      if (!/^rgb\(/.test(l.colour) || apart(l.colour, ground) < STEP) bad.push(`${l.state} is ${l.colour} on a page of ${ground}`);
+      if (!/^rgb\(/.test(l.colour) || above(l.colour, ground) < STEP) bad.push(`${l.state} is ${l.colour} on a page of ${ground}`);
+      if (!l.kept) bad.push(`${l.state}: its corners or outlines are not #112's`);
       if (l.round < 12) bad.push(`${l.state} has square corners`);
       if (!l.tall) bad.push(`${l.state} is not the board's height`);
       if (!l.head || !l.cards) bad.push(`${l.state}: ${l.head ? '' : 'the head'} ${l.cards ? '' : 'the cards'} outside it`);
-      for (const c of l.card) if (apart(c, l.colour) < STEP) bad.push(`${l.state}: a card of ${c} on ${l.colour}`);
+      // The card's is the clearest step of the three.
+      for (const c of l.card) if (above(c, l.colour) < STEP + 4) bad.push(`${l.state}: a card of ${c} on ${l.colour}`);
     }
     return bad.map((x) => `${where}: ${x}`);
   };
@@ -232,10 +332,49 @@ try {
     looks[theme].hover = await hover('i62');
   }
   const edges = Object.entries(looks).filter(([, l]) => !l.edge.includes(l.amber) || apart(l.amber, l.lane) < 40 || l.hover.fromLane < STEP || !l.hover.changed);
-  ok('every column is a lane, a rounded panel a clear step off the page in both themes, the board’s whole height, with its head and cards inside it',
+  ok('every column is a lane, a rounded panel a clear step lighter than the page in both themes, the board’s whole height, with its head and cards inside it, and corners and outlines as #112 left them',
     !laneBad.length, laneBad.join('\n    '));
-  ok('…and the cards on it stand out from it: at rest, under the pointer, and with the amber edge of one that needs somebody',
+  ok('…and the cards on it are a clearer step lighter (whiter by day) than it: at rest, under the pointer, and with the amber edge of one that needs somebody',
     !edges.length, say(looks));
+
+  /** The colours the window shows at these points, read off a screenshot:
+   *  what is painted there, with anything laid over a surface's own colour
+   *  (the page's light at the top), which getComputedStyle does not see. */
+  const painted = async (points) => {
+    const { data } = await b.page('Page.captureScreenshot', { format: 'png' });
+    return b.evaluate(`
+      const img = new Image(); img.src = 'data:image/png;base64,${data}'; await img.decode();
+      const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+      const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(img, 0, 0);
+      return ${say(points)}.map(([x, y]) => [...g.getImageData(Math.round(x), Math.round(y), 1, 1).data.slice(0, 3)]);`);
+  };
+  /** The page in the gap between the two middle lanes, and each of those lanes
+   *  beside it, near the top of the lanes (10 and 40 px down) and near their
+   *  foot, as painted. */
+  const gapAndLanes = async () => {
+    const rows = await b.evaluate(`
+      const q = document.querySelector('section[data-state=queued]').getBoundingClientRect();
+      const p = document.querySelector('section[data-state=in_progress]').getBoundingClientRect();
+      const gap = (q.right + p.left) / 2;
+      return [['top+10', q.top + 10], ['top+40', q.top + 40], ['foot-24', q.bottom - 24]]
+        .map(([at, y]) => ({ at, points: [[gap, y], [q.right - 7, y], [p.left + 7, y]] }));`);
+    const colours = await painted(rows.flatMap((r) => r.points));
+    return rows.map((r, i) => {
+      const [page, queued, progress] = colours.slice(i * 3, i * 3 + 3);
+      const rise = (lane) => Math.min(...[0, 1, 2].map((c) => lane[c] - page[c]));
+      return { at: r.at, page, queued, progress, step: Math.min(rise(queued), rise(progress)) };
+    });
+  };
+  const sampled = {};
+  for (const theme of ['dark', 'light']) {
+    await b.cold('/board', { theme });
+    sampled[theme] = await gapAndLanes();
+  }
+  await b.cold('/p/quire/board', { theme: 'light' });
+  const elsewhere = await b.evaluate(`return getComputedStyle(document.getElementById('root'), '::before').display !== 'none';`);
+  const flat = Object.entries(sampled).flatMap(([theme, rows]) => rows.filter((r) => r.step < STEP).map((r) => `${theme} ${r.at}: ${say(r)}`));
+  ok('as painted, from the top of the middle lanes to their foot, each lane is a clear step lighter than the page beside it in every channel, in both themes, while other screens keep the page’s top light',
+    !flat.length && elsewhere, flat.join('\n    ') || say({ sampled, elsewhere }));
 
   console.log('── the queue moves an item');
   await b.cold('/board');

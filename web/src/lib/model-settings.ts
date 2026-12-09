@@ -69,9 +69,19 @@ export function modelGroups(catalog: Partial<Record<Provider, ProviderCatalog>> 
     const shown = open.includes(provider) ? all : top;
     out.push({ provider, shown, more: all.length - shown.length });
   }
-  // The tool of the model in use stays, so a choice never vanishes from its
-  // own picker. Where no tool is signed in, or the sign-ins are not read yet,
-  // every tool stays: an empty picker would say less than a full one.
-  const usable = (g: ModelGroup) => !!accounts?.some((a) => a.provider === g.provider && a.logged_in);
-  return out.some(usable) ? out.filter((g) => usable(g) || g.provider === chosen?.provider) : out;
+  const offered = signedInTools(out.map((g) => g.provider), accounts, chosen?.provider);
+  return out.filter((g) => offered.includes(g.provider));
+}
+
+/** Which of `tools` a picker offers, given the computer's `accounts`: the ones
+ *  a sign-in is signed in to. The tool in use (`chosen`) stays, so a choice
+ *  never vanishes from its own picker. Where no tool is signed in, or the
+ *  sign-ins are not read yet, every tool stays: an empty picker would say less
+ *  than a full one. The model pickers (`modelGroups`) and New chat's tool cards
+ *  share it, so the two never disagree on what a tool needs to be offered. */
+export function signedInTools(tools: readonly Provider[], accounts: readonly CliAccount[] | undefined,
+                              chosen?: Provider | null): Provider[] {
+  const usable = (p: Provider) => !!accounts?.some((a) => a.provider === p && a.logged_in);
+  const any = tools.some(usable);
+  return tools.filter((p) => !any || usable(p) || p === chosen);
 }

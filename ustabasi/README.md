@@ -694,6 +694,45 @@ on a merge or waiting in the `merge` stage, and one whose branch is already in i
 closed as done with a `merged by hand (<sha>)` event, its worktree removed, and whatever
 depends on it free to start.
 
+### CI watch and local CI fallback
+
+Every pushed merge on a GitHub repository (when `gh` is on `PATH` and the repository is not
+in `ci_watch_skip`) is watched for up to `ci_watch_minutes` (default 45): one
+`gh run list --commit <sha>` per tick, never waiting inside a pass. Once every workflow run
+has completed — or the watch window has elapsed — each workflow's conclusion is recorded on
+the ticket (`ci_result`, `ci` events, `ustabasi show`), and if any workflow is red one red
+`ci` bell goes out to the owner and the ticket's `origin_chat`. The ticket itself stays
+`done`.
+
+A repository can declare a full local CI command in `local_ci` in the config, keyed by its
+main checkout like `default_verify_cmd`:
+
+- `{"/path/to/repo": "make ci"}` (or an argv list) runs as a fallback whenever GitHub
+  Actions cannot run the watched commit's CI: no run appears within `ci_watch_minutes`, a
+  run ends `startup_failure`, or GitHub refuses to start jobs for billing or a spending
+  limit (detected from `gh api` on failed runs whose jobs executed zero steps and carry
+  GitHub's payment/spending-limit check-run annotation). When GitHub runs normally — green
+  or a real test failure — the local command does not run.
+- Put the repository in `local_ci_only` (or write `{"cmd": "make ci", "only": true}` in
+  `local_ci`) to skip GitHub Actions altogether and always run CI locally after a push.
+- The command always runs in a throwaway detached worktree under `wt/ci-<repo>-<sha>` with
+  its own scratch `TMPDIR`, never in the live main checkout, and both folders (together with
+  any leftover child processes or browsers) are deleted as soon as the run ends.
+- Runs coalesce per repository: at most one local CI process runs per repository at a time,
+  and merges landing meanwhile are covered together by a single following run on the newest
+  pushed commit. Every covered ticket receives the `ci_result` and `ci` event (`ustabasi
+  show`), and a red coalesced run sends one red CI bell naming the covered tickets, the
+  commit range (`<prev>..<newest>`), that it ran locally, and why.
+- Local CI respects the disk, battery, network, build-lock and load gates. Queued ticket
+  stages always take free slots ahead of pending local CI runs; once started, an active
+  local CI run counts as one slot and executes under `nice -n 10` so it does not starve
+  ticket workers (soft ceiling `max_runtime_minutes.local_ci`, default 120).
+- If a run fails from a Docker, colima or e2e stack start-up failure before any test fails
+  (or times out under load with no failing test), it is retried once when the machine is
+  quiet — no ticket worker or mechanical check running and one-minute load under one per
+  core — before ringing a red bell. A real test failure, or a second failure on the retry,
+  rings red at once.
+
 ### Delivery and builds
 
 Putting an app on the phone is the supervisor's job, not a worker's. On 9 Oct 2026 two

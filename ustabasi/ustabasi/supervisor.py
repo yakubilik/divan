@@ -46,9 +46,13 @@ GEMINI_SIGNED_OUT_RE = re.compile(r"sign in|log in|authentication required|not a
 #: may answer a tool call itself, so Gemini is not used where one is (`_agy_customizations`).
 AGY_CUSTOM_DIRS = (".agents", ".agent", "_agents", "_agent")
 AGY_CODE_FILES = ("hooks.json", "plugins.json", "plugins", "mcp_config.json", "mcp.json")
-#: The verifier's agy settings: ask before every edit and command, never in Auto mode, no
-#: allow rules. A print-mode run that nobody answers is refused whatever asks, so it only reads.
-GEMINI_READ_ONLY = {"agentMode": "", "toolPermission": "strict", "permissions": {}}
+#: The verifier's agy settings: ask before every edit and command, never in Auto mode, and
+#: reading allowed anywhere under the person's home, where the worktree, the scratch folder and
+#: the files a card names live. A print-mode run that nobody answers is refused whatever asks,
+#: so it only reads. Not "strict": that asks for reads too, and a refused call ends a
+#: print-mode run with no report (8 Dec 2026, #135).
+GEMINI_READ_ONLY = {"agentMode": "", "toolPermission": "request-review",
+                    "permissions": {"allow": [f"read_file({os.path.expanduser('~')})"]}}
 #: Ustabasi's guard in an account's agy hooks (`_install_gemini_guard`): its name there, how
 #: long agy gives it (a hook that overruns lets the call pass), and the agy tools it judges,
 #: those that run something or change something; reading is left alone.
@@ -1698,16 +1702,89 @@ def is_gemini(cfg: dict, name: str | None) -> bool:
     return any(a.get("name") == name for a in cfg.get("gemini_accounts") or [])
 
 
+def _claude_account_key(account: dict) -> str | None:
+    """Divan's `limits.account_key` for a Claude account config entry."""
+    d = account.get("dir")
+    if not d:
+        return None
+    name = Path(d).name
+    return "default-claude" if name == ".claude" else name
+
+
+def _claude_divan_limits(cfg: dict, claude_accts: list[dict]) -> dict[str, float]:
+    """Pre-flight Claude limits read from Divan's `limits` table: account name -> epoch
+    until which that account is rejected or at/above `claude_limit_threshold`.
+
+    Only fresh windows that have not yet reset are considered; missing/unreadable DBs
+    return an empty dict so the queue never blocks on a read error."""
+    path = cfg.get("divan_db")
+    try:
+        threshold = float(cfg.get("claude_limit_threshold", 0.90))
+    except (TypeError, ValueError):
+        threshold = 0.90
+    if not path or threshold <= 0 or not claude_accts or not Path(path).exists():
+        return {}
+    key_to_names: dict[str, list[str]] = {}
+    for a in claude_accts:
+        key = _claude_account_key(a)
+        if key:
+            key_to_names.setdefault(key, []).append(a["name"])
+    if not key_to_names:
+        return {}
+    import sqlite3
+    now = db.now()
+    try:
+        dv = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+        try:
+            placeholders = ",".join("?" for _ in key_to_names)
+            rows = dv.execute(
+                f"SELECT account_key, window, payload, at FROM limits "
+                f"WHERE account_key IN ({placeholders}) AND window IN ('five_hour', 'seven_day')",
+                tuple(key_to_names),
+            ).fetchall()
+        finally:
+            dv.close()
+    except sqlite3.Error as e:
+        log(f"could not read Divan's Claude limits: {e!r}")
+        return {}
+    blocked: dict[str, float] = {}
+    for account_key, _window, raw_payload, at in rows:
+        try:
+            payload = json.loads(raw_payload or "{}")
+        except ValueError:
+            continue
+        if not isinstance(payload, dict):
+            continue
+        resets_raw = payload.get("resets_at")
+        resets_at = float(resets_raw) if isinstance(resets_raw, (int, float)) else None
+        if resets_at is not None and resets_at <= now:
+            continue
+        if resets_at is None and (not isinstance(at, (int, float)) or now - float(at) > 3600):
+            continue
+        status = str(payload.get("status") or "").lower()
+        util_raw = payload.get("utilization")
+        util = float(util_raw) if isinstance(util_raw, (int, float)) else None
+        if status == "rejected" or (util is not None and util >= threshold):
+            until = resets_at if resets_at is not None else now + 300
+            for name in key_to_names.get(account_key, ()):
+                blocked[name] = max(blocked.get(name, 0.0), until)
+    return blocked
+
+
 def account_limits(conn, cfg: dict) -> dict[str, float | None]:
     """name -> epoch until which that account is known to be limited (None = usable)."""
     out = {}
-    for a in accounts(cfg) + gemini_accounts(cfg):
+    claude_accts = accounts(cfg)
+    preflight = _claude_divan_limits(cfg, claude_accts)
+    for a in claude_accts + gemini_accounts(cfg):
         until = db.meta_get(conn, f"limit_until:{a['name']}")
         out[a["name"]] = float(until) if until and db.now() < float(until) else None
         if a.get("provider") == "gemini" and out[a["name"]] is None:
             until, signed_out = _gemini_usage_state(cfg, a)
             # a sign-in Google refuses would stop the run to ask for a code: asked again later
             out[a["name"]] = db.now() + GEMINI_USAGE_TTL_S if signed_out else until
+        elif a.get("provider") != "gemini" and out[a["name"]] is None and a["name"] in preflight:
+            out[a["name"]] = preflight[a["name"]]
     return out
 
 
@@ -3551,6 +3628,170 @@ def _hand_merge_cmd(t) -> str:
 #: failure and cancelled, and each of them leaves the base just as unverified.
 CI_RED = ("failure", "cancelled", "timed_out", "startup_failure")
 
+#: What GitHub's check-run annotations say when Actions refuses to start any job for billing,
+#: a failed payment, a spending limit or exhausted minutes. Such runs finish in seconds as
+#: `conclusion="failure"` with zero job steps rather than `startup_failure`.
+_GITHUB_BILLING_REFUSAL = re.compile(
+    r"account payments have failed"
+    r"|spending limit"
+    r"|billing\s*(?:&|and)\s*plans"
+    r"|job was not started because[^\n]*(?:payment|billing|spending|minutes|quota|disabled)",
+    re.IGNORECASE,
+)
+
+#: Lines in a local CI log that name an actual failing test case or assertion, as opposed to
+#: Docker, colima or an e2e backend failing during start-up before any test ran.
+LOCAL_CI_TEST_FAILURE_RE = re.compile(
+    r"^FAIL(?::|\s)\S"
+    r"|^FAILED\b"
+    r"|\b[1-9]\d*\s+failed\b"
+    r"|^\s*✕\s"
+    r"|^\s*\d+\)\s+\[[^\]]+\]\s+›",
+    re.MULTILINE,
+)
+
+#: Signatures of stack/container/Docker infrastructure breaking during local CI start-up under
+#: machine load (colima socket recreated mid-run, Docker daemon unreachable, testcontainers or
+#: Keycloak failing to resolve or reach its database container before tests run).
+LOCAL_CI_INFRA_RE = re.compile(
+    r"Cannot connect to the Docker daemon"
+    r"|Is the docker daemon running"
+    r"|Error while fetching server API version"
+    r"|docker\.errors\.DockerException"
+    r"|colima[^\n]*(?:docker\.sock|socket|Connection refused|No such file|aborted|reset)"
+    r"|docker\.sock[^\n]*(?:No such file|Connection refused|aborted|reset|FileNotFoundError|ConnectionRefusedError)"
+    r"|ContainerStartupException"
+    r"|(?:backend|e2e[_ -]?stack|next start):\s+(?:exited with|not ready after)[^\n]*"
+    r"|Keycloak (?:exited during start-up|not ready after)[^\n]*"
+    r"|UnknownHostException:\s*[A-Za-z0-9_.-]+"
+    r"|could not translate host name\s+\"[^\"]+\"\s+to address[^\n]*"
+    r"|Temporary failure in name resolution"
+    r"|failed to bind host port[^\n]*address already in use",
+    re.IGNORECASE,
+)
+
+#: How long an infra-failure retry waits on external load alone once no queue run is active.
+LOCAL_CI_QUIET_MAX_WAIT_SECONDS = 3600
+
+
+def _cmd_label(cmd: str | list[str]) -> str:
+    return " ".join(str(c) for c in cmd) if isinstance(cmd, list) else str(cmd).strip()
+
+
+def local_cis(cfg: dict) -> list[dict]:
+    """Every per-repo `local_ci` entry configured, in config order."""
+    only_set = {Path(p).expanduser().resolve() for p in (cfg.get("local_ci_only") or []) if p}
+    out = []
+    for raw_repo, raw in (cfg.get("local_ci") or {}).items():
+        if not raw_repo or not raw:
+            continue
+        only = False
+        if isinstance(raw, dict):
+            cmd = raw.get("cmd")
+            only = bool(raw.get("only") or raw.get("always") or raw.get("mode") == "only")
+        else:
+            cmd = raw
+        if not cmd or (isinstance(cmd, str) and not cmd.strip()):
+            continue
+        resolved = Path(raw_repo).expanduser().resolve()
+        out.append({
+            "repo": str(resolved),
+            "name": resolved.name,
+            "cmd": cmd.strip() if isinstance(cmd, str) else list(cmd),
+            "label": _cmd_label(cmd),
+            "only": only or (resolved in only_set),
+        })
+    return out
+
+
+def local_ci_for(cfg: dict, repo: str) -> dict | None:
+    """The configured local CI entry for `repo`, or None."""
+    try:
+        want = Path(repo).expanduser().resolve()
+    except OSError:
+        return None
+    return next((entry for entry in local_cis(cfg) if Path(entry["repo"]) == want), None)
+
+
+def _local_ci_key(repo: str) -> str:
+    return f"local_ci:{Path(repo).expanduser().resolve()}"
+
+
+def _local_ci_state(conn, repo: str) -> dict:
+    try:
+        raw = json.loads(db.meta_get(conn, _local_ci_key(repo)) or "{}")
+    except ValueError:
+        raw = {}
+    return {
+        "pending": [],
+        "running": None,
+        "runs": 0,
+        "last_sha": None,
+        "wait_quiet": False,
+        "quiet_since": None,
+        "infra_retried": False,
+        **raw,
+    }
+
+
+def _save_local_ci_state(conn, repo: str, st: dict) -> None:
+    db.meta_set(conn, _local_ci_key(repo), json.dumps(st, ensure_ascii=False))
+
+
+def _all_local_ci_states(conn, cfg: dict) -> list[tuple[str, dict]]:
+    """(resolved_repo, state) for every configured or persisted `local_ci:*` state."""
+    repos: list[str] = []
+    seen: set[str] = set()
+    for entry in local_cis(cfg):
+        if entry["repo"] not in seen:
+            seen.add(entry["repo"])
+            repos.append(entry["repo"])
+    for row in conn.execute("SELECT key FROM meta WHERE key LIKE 'local_ci:%' ORDER BY key").fetchall():
+        repo = row["key"].split(":", 1)[1]
+        if repo and repo not in seen:
+            seen.add(repo)
+            repos.append(repo)
+    return [(repo, _local_ci_state(conn, repo)) for repo in repos]
+
+
+def _local_ci_tickets(conn, cfg: dict) -> set[int]:
+    """Ticket ids already handed over to local CI (pending or running), so `_check_ci` does
+    not keep polling GitHub for them."""
+    tids: set[int] = set()
+    for _, st in _all_local_ci_states(conn, cfg):
+        for item in st.get("pending") or []:
+            if item.get("ticket"):
+                tids.add(int(item["ticket"]))
+        for tid in (st.get("running") or {}).get("tickets") or []:
+            tids.add(int(tid))
+    return tids
+
+
+def running_local_ci_count(conn, cfg: dict | None = None) -> int:
+    """How many repos have a local CI process running right now (each counts as one slot)."""
+    cfg = cfg or {}
+    n = 0
+    for _, st in _all_local_ci_states(conn, cfg):
+        run = st.get("running")
+        if run and _pid_alive(run.get("pid")):
+            n += 1
+    return n
+
+
+def local_ci_infra_failure(output: str, *, timed_out: bool = False) -> str | None:
+    """Short description when `output` is a Docker/stack start failure with no failing test,
+    or None when a real test failed (or the failure is ordinary code/lint/typecheck breakage)."""
+    text = output or ""
+    if LOCAL_CI_TEST_FAILURE_RE.search(text):
+        return None
+    m = LOCAL_CI_INFRA_RE.search(text)
+    if m:
+        hit = " ".join(m.group(0).split())[:120]
+        return hit
+    if timed_out:
+        return "timed out under load before any test failed"
+    return None
+
 
 def _github_slug(repo: str) -> str | None:
     """owner/name of the repo's origin when it is on GitHub, else None."""
@@ -3563,11 +3804,101 @@ def _gh(cfg: dict) -> str | None:
     return shutil.which(str(cfg.get("gh_bin") or "gh"))
 
 
-def _start_ci_watch(conn, t, cfg: dict, sha: str) -> None:
-    """Begin watching the CI of a pushed merge. Silent when there is nothing to watch: no
-    GitHub remote, no gh on this Mac. Never lets an error reach the merge that called it."""
+def _gh_api_json(gh: str, endpoint: str, cwd: str):
+    """Call `gh api <endpoint>` and return parsed JSON, or None on error."""
     try:
-        if not (_gh(cfg) and _github_slug(t["repo"])):
+        r = subprocess.run([gh, "api", endpoint], capture_output=True, text=True, timeout=60, cwd=cwd)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        log(f"gh api {endpoint}: {e!r}")
+        return None
+    if r.returncode != 0:
+        return None
+    try:
+        return json.loads(r.stdout or "null")
+    except ValueError:
+        return None
+
+
+def _github_billing_refusal(cfg: dict, t, runs: list[dict]) -> str | None:
+    """Inspect failed runs via `gh api` to tell a GitHub billing/spending-limit refusal
+    (failed jobs with zero steps and a billing annotation) from a real workflow failure."""
+    gh, slug = _gh(cfg), _github_slug(t["repo"])
+    if not (gh and slug):
+        return None
+    for run in runs:
+        if run.get("conclusion") != "failure":
+            continue
+        rid = run.get("databaseId")
+        if not rid:
+            continue
+        data = _gh_api_json(gh, f"repos/{slug}/actions/runs/{rid}/jobs", t["repo"])
+        jobs = (data.get("jobs") if isinstance(data, dict) else None) or []
+        if any(j.get("conclusion") == "startup_failure" for j in jobs if isinstance(j, dict)):
+            return "GitHub Actions ended with startup_failure"
+        for job in jobs:
+            if not isinstance(job, dict) or job.get("conclusion") != "failure":
+                continue
+            if job.get("steps"):
+                # Steps executed on a runner: an actual step failed, not a start refusal.
+                continue
+            jid = job.get("id") or job.get("databaseId")
+            if not jid:
+                continue
+            anns = _gh_api_json(gh, f"repos/{slug}/check-runs/{jid}/annotations", t["repo"])
+            for ann in anns if isinstance(anns, list) else ():
+                if not isinstance(ann, dict):
+                    continue
+                blob = " ".join(str(ann.get(k) or "") for k in ("title", "message", "raw_details"))
+                if _GITHUB_BILLING_REFUSAL.search(blob):
+                    return "GitHub Actions refused to start jobs (billing/spending limit)"
+    return None
+
+
+def _github_cannot_run(cfg: dict, t, runs: list[dict], mins: int, gh_failed: bool) -> str | None:
+    """Why GitHub Actions could not run CI for `t`, or None when GitHub actually ran it."""
+    if not runs:
+        return (f"no GitHub Actions run seen in {mins} min"
+                + (" (gh could not list the runs)" if gh_failed else ""))
+    if any(r.get("conclusion") == "startup_failure" for r in runs):
+        return "GitHub Actions ended with startup_failure"
+    if any(r.get("conclusion") == "failure" for r in runs):
+        return _github_billing_refusal(cfg, t, runs)
+    return None
+
+
+def _queue_local_ci(conn, cfg: dict, lci: dict, t, sha: str, why: str) -> None:
+    """Hand a pushed commit to the repo's local CI queue; coalesces with any other pending
+    merges of the same repo while a run is under way or gates hold."""
+    st = _local_ci_state(conn, lci["repo"])
+    already = {int(it["ticket"]) for it in st["pending"] if it.get("ticket")}
+    already |= {int(i) for i in (st.get("running") or {}).get("tickets") or []}
+    if int(t["id"]) in already:
+        return
+    st["pending"].append({"ticket": int(t["id"]), "sha": sha, "why": why})
+    _save_local_ci_state(conn, lci["repo"], st)
+    behind = (f" behind running {st['running']['sha'][:10]}"
+              if st.get("running") else "")
+    db.event(conn, t["id"], "ci", f"{why}; queued for local CI (`{lci['label']}`){behind}")
+    log(f"#{t['id']} {why}; queued for local CI (`{lci['label']}`) on {sha[:10]}{behind}")
+
+
+def _start_ci_watch(conn, t, cfg: dict, sha: str) -> None:
+    """Begin watching the CI of a pushed merge, or queue local CI right away when the repo is
+    configured local-only (or has `local_ci` without GitHub CLI/remote). Silent when there is
+    nothing to watch: no GitHub remote and no `local_ci`, no gh on this Mac, or a repo in
+    `ci_watch_skip`. Never lets an error reach the merge that called it."""
+    try:
+        repo = Path(t["repo"]).expanduser().resolve()
+        if any(Path(p).expanduser().resolve() == repo for p in cfg.get("ci_watch_skip") or []):
+            return
+        lci = local_ci_for(cfg, t["repo"])
+        has_gh = bool(_gh(cfg) and _github_slug(t["repo"]))
+        if lci and (lci["only"] or not has_gh):
+            db.update(conn, t["id"], ci_sha=sha, ci_since=db.now(), ci_result=None)
+            why = "configured local-only" if lci["only"] else "GitHub Actions unavailable here"
+            _queue_local_ci(conn, cfg, lci, t, sha, why)
+            return
+        if not has_gh:
             return
         db.update(conn, t["id"], ci_sha=sha, ci_since=db.now(), ci_result=None)
         db.event(conn, t["id"], "ci", f"watching CI of {sha[:10]} for up to {cfg.get('ci_watch_minutes', 45)} min")
@@ -3601,11 +3932,343 @@ def _ci_runs(cfg: dict, t) -> list[dict] | None:
     return [{**run, "workflow": wf} for wf, run in newest.items()]
 
 
+def _cleanup_local_ci_run(repo: str, run: dict) -> None:
+    """Stop any browsers or child processes left by a local CI run and delete its throwaway
+    worktree and scratch directory. Never touches the live checkout."""
+    pid = run.get("pid")
+    if _pid_alive(pid):
+        _kill_group(pid)
+    wt = run.get("worktree") or ""
+    scratch = run.get("scratch") or ""
+    run_dir = run.get("run_dir") or ""
+    paths = [p for p in (wt, scratch, run_dir) if p]
+    browsers_file = Path(run_dir) / reap.BROWSERS_FILE if run_dir else None
+    if paths and ((browsers_file and browsers_file.exists())
+                  or db.now() - float(run.get("started") or 0) >= 3.0):
+        try:
+            procs = reap.snapshot()
+            recorded = []
+            if browsers_file and browsers_file.exists():
+                for ln in browsers_file.read_text().splitlines():
+                    try:
+                        recorded.append(json.loads(ln))
+                    except ValueError:
+                        continue
+            browsers = reap.own_browsers(procs, recorded, paths,
+                                         started_after=float(run.get("started") or 0))
+            if browsers:
+                reap.stop(browsers)
+            found = reap.matching(procs, paths)
+            if found:
+                reap.stop(found)
+        except Exception as e:  # noqa: BLE001
+            log(f"local CI process sweep for {repo}: {e!r}")
+    if wt:
+        try:
+            remove_worktree(repo, wt)
+        except Exception:  # noqa: BLE001
+            pass
+        shutil.rmtree(wt, ignore_errors=True)
+        _git(repo, "worktree", "prune", check=False)
+    if scratch:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _record_local_ci_outcome(conn, repo: str, st: dict, run: dict, conclusion: str,
+                             out_log: Path) -> None:
+    """Write `ci_result` and `ci` events on every covered ticket and ring one red CI bell
+    when `conclusion` is red."""
+    tids = [int(i) for i in (run.get("tickets") or [])]
+    cmd = run.get("cmd") or "local"
+    why = run.get("why") or "local fallback"
+    sha = run.get("sha") or ""
+    commit_range = run.get("range")
+    st["running"] = None
+    st["last_sha"] = sha or st.get("last_sha")
+    _save_local_ci_state(conn, repo, st)
+
+    entry = {
+        "workflow": f"local ({cmd})",
+        "conclusion": conclusion,
+        "local": True,
+        "cmd": cmd,
+        "why": why,
+        "tested_sha": sha,
+        "log": str(out_log),
+    }
+    if commit_range:
+        entry["range"] = commit_range
+    range_note = f", commits {commit_range}" if commit_range else ""
+    for tid in tids:
+        db.update(conn, tid, ci_result=[entry])
+        db.event(conn, tid, "ci",
+                 f"local ({cmd}): {conclusion} (ran locally: {why}; tested {sha[:10]}{range_note})")
+    log(f"local CI ({cmd}) of {Path(repo).name} at {sha[:10]} ({', '.join(f'#{i}' for i in tids)}): {conclusion}")
+
+    if conclusion not in CI_RED or not tids:
+        return
+    newest = db.get(conn, tids[-1])
+    if newest is None:
+        return
+    word = _CI_WORDS.get(conclusion, conclusion)
+    covered = ""
+    if len(tids) > 1 or commit_range:
+        parts = [", ".join(f"#{i}" for i in tids)]
+        if commit_range:
+            parts.append(f"commits {commit_range}")
+        covered = f" (covering {'; '.join(parts)})"
+    notify.send(
+        f"#{newest['id']} 🔴 {newest['title']}{covered} — pushed to {newest['base_branch']} "
+        f"but CI is red: local `{cmd}` ({word}; ran locally: {why}). "
+        f"The work counts as done; CI needs a look.\nlog: {out_log}\n\n"
+        f"Detail: ustabasi show {newest['id']}",
+        conn=conn, ticket_id=newest["id"], kind="ci", title=newest["title"],
+    )
+
+
+def _reap_local_ci(conn, cfg: dict) -> None:
+    """Reap finished, vanished or timed-out local CI runs; retry once on a quieter machine
+    when Docker/stack infra broke before any test failed."""
+    ceiling_min = float((cfg.get("max_runtime_minutes") or {}).get("local_ci", 120))
+    for repo, st in _all_local_ci_states(conn, cfg):
+        run = st.get("running")
+        if not run:
+            continue
+        try:
+            run_dir = Path(run["run_dir"])
+            exit_file = run_dir / "exit.code"
+            timed_out = False
+            if exit_file.exists():
+                code: int | None = int(exit_file.read_text().strip() or "1")
+            elif not _pid_alive(run.get("pid")):
+                code = None
+            elif ceiling_min >= 0 and db.now() - float(run.get("started") or 0) > ceiling_min * 60:
+                _kill_group(run["pid"])
+                code = None
+                timed_out = True
+            else:
+                continue
+
+            out = _check_output(run_dir)
+            _cleanup_local_ci_run(repo, run)
+
+            if code == 0:
+                _record_local_ci_outcome(conn, repo, st, run, "success", run_dir / "stdout.log")
+                continue
+
+            infra_why = (None if run.get("infra_retry")
+                         else local_ci_infra_failure(out, timed_out=timed_out))
+            if infra_why:
+                requeued = []
+                existing = {int(it["ticket"]) for it in (st.get("pending") or []) if it.get("ticket")}
+                for tid in run.get("tickets") or []:
+                    if int(tid) in existing:
+                        continue
+                    row = db.get(conn, int(tid))
+                    requeued.append({
+                        "ticket": int(tid),
+                        "sha": (row["ci_sha"] if row and row["ci_sha"] else run["sha"]),
+                        "why": run["why"],
+                    })
+                    db.event(conn, int(tid), "ci",
+                             f"local ({run['cmd']}) hit a stack/infra start failure ({infra_why}); "
+                             "retrying once when the machine is quiet")
+                st["pending"] = requeued + list(st.get("pending") or [])
+                st["running"] = None
+                st["wait_quiet"] = True
+                st["quiet_since"] = db.now()
+                st["infra_retried"] = True
+                _save_local_ci_state(conn, repo, st)
+                log(f"local CI ({run['cmd']}) of {Path(repo).name} hit infra failure ({infra_why}); "
+                    "queued one quiet-machine retry")
+                continue
+
+            conclusion = "timed_out" if timed_out else "failure"
+            _record_local_ci_outcome(conn, repo, st, run, conclusion, run_dir / "stdout.log")
+        except Exception as e:  # noqa: BLE001
+            log(f"error while reaping local CI for {repo}: {e!r}")
+
+
+def _local_ci_quiet_hold(conn, cfg: dict, repo: str, st: dict, load: float) -> str | None:
+    """Why an infra-failure local CI retry must keep waiting for a quieter machine, or None."""
+    active_tickets = [t for t in db.all_tickets(conn, ("running",))
+                      if t["stage"] in LOAD_GATED_STAGES]
+    if active_tickets:
+        ids = ", ".join(f"#{t['id']}" for t in active_tickets)
+        return f"local CI retry of {Path(repo).name} waits for quiet machine ({ids} running)"
+    for other_repo, other_st in _all_local_ci_states(conn, cfg):
+        if other_repo != repo and (other_st.get("running") or {}).get("pid") and _pid_alive(other_st["running"]["pid"]):
+            return f"local CI retry of {Path(repo).name} waits for {Path(other_repo).name} local CI"
+    per_core = float(cfg.get("max_load_per_core") or 0)
+    if per_core > 0:
+        cores = os.cpu_count() or 1
+        quiet_limit = min(per_core, 1.0) * cores
+        waited = db.now() - float(st.get("quiet_since") or db.now())
+        if load >= quiet_limit and waited < LOCAL_CI_QUIET_MAX_WAIT_SECONDS:
+            return (f"local CI retry of {Path(repo).name} waits for quiet machine "
+                    f"(load {load:.1f} >= {quiet_limit:.0f})")
+    return None
+
+
+def _ensure_commit_present(repo: str, sha: str) -> None:
+    """Make sure `sha` is in `repo`'s object store before detaching a throwaway worktree at it.
+    Only fetches into the shared object store/remote refs, never touches `repo`'s HEAD or files."""
+    if subprocess.run(["git", "-C", repo, "cat-file", "-e", f"{sha}^{{commit}}"],
+                      capture_output=True).returncode == 0:
+        return
+    subprocess.run(["git", "-C", repo, "fetch", "--quiet", "--no-tags", "origin"],
+                   capture_output=True, timeout=REMOTE_GIT_TIMEOUT)
+
+
+def _start_local_ci(conn, cfg: dict, lci: dict, st: dict) -> bool:
+    """Detach a throwaway worktree at the newest pending commit of `lci['repo']` and spawn
+    `lci['cmd']` under `nice` and `ustabasi.wrap`. Coalesces all pending merges of this repo."""
+    items = list(st.get("pending") or [])
+    if not items:
+        return False
+    repo = lci["repo"]
+    tids = [int(it["ticket"]) for it in items]
+    sha = items[-1]["sha"]
+    why = items[-1]["why"]
+    first_sha = items[0]["sha"]
+    parent_first = _git(repo, "rev-parse", "--verify", "--quiet", f"{first_sha}^1", check=False).strip()
+    from_sha = st.get("last_sha") or parent_first or None
+    if len(items) > 1 or (from_sha and from_sha != sha and first_sha != sha):
+        base_for_range = from_sha if (from_sha and from_sha != sha) else first_sha
+        commit_range: str | None = f"{base_for_range[:10]}..{sha[:10]}"
+    else:
+        commit_range = None
+
+    slug = db.slugify(lci["name"])
+    p = config.paths()
+    wt = p["worktrees"] / f"ci-{slug}-{sha[:10]}"
+    scratch = p["scratch"] / f"ci-{slug}-{sha[:10]}"
+    run_dir = new_run_dir(p["runs"] / f"ci-{slug}", int(st.get("runs") or 0) + 1, "ci")
+    was_infra_retry = bool(st.get("infra_retried"))
+
+    if wt.exists():
+        try:
+            remove_worktree(repo, str(wt))
+        except Exception:  # noqa: BLE001
+            pass
+        shutil.rmtree(wt, ignore_errors=True)
+    _git(repo, "worktree", "prune", check=False)
+
+    try:
+        _ensure_commit_present(repo, sha)
+        _git(repo, "worktree", "add", "--detach", str(wt), sha)
+        _link_worktree(repo, str(wt), cfg)
+        (scratch / "tmp").mkdir(parents=True, exist_ok=True)
+        cmd = lci["cmd"]
+        inner = [os.path.expanduser(c) for c in cmd] if isinstance(cmd, list) else [*login_shell(), cmd]
+        nice = shutil.which("nice")
+        argv = [nice, "-n", "10", *inner] if nice else inner
+        env = _with_extra_path(cfg, {
+            "USTABASI_LOCAL_CI": "1",
+            "USTABASI_CI_SHA": sha,
+            "USTABASI_RUN_DIR": str(run_dir),
+            "USTABASI_TMP": str(scratch),
+            "TMPDIR": str(scratch / "tmp") + "/",
+        })
+        spec: dict = {"argv": argv, "cwd": str(wt), "env": env, "watch_browsers": True}
+        if cfg.get("nudge", True):
+            spec["nudge"] = [sys.executable, "-m", "ustabasi.cli", "tick"]
+        (run_dir / "cmd.json").write_text(json.dumps(spec, ensure_ascii=False))
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "ustabasi.wrap", str(run_dir)],
+            cwd=str(config.REPO_DIR),
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            env=wrap.run_env({"env": {"PYTHONPATH": str(config.REPO_DIR)}}),
+        )
+    except Exception as e:  # noqa: BLE001
+        _cleanup_local_ci_run(repo, {"worktree": str(wt), "scratch": str(scratch), "run_dir": str(run_dir)})
+        err_log = run_dir / "stdout.log"
+        err_log.write_text(f"could not start local CI on {sha}: {e!r}\n")
+        st["pending"] = []
+        st["wait_quiet"] = False
+        st["quiet_since"] = None
+        st["infra_retried"] = False
+        _record_local_ci_outcome(conn, repo, st, {
+            "tickets": tids, "cmd": lci["label"], "why": why, "sha": sha, "range": commit_range,
+        }, "failure", err_log)
+        return False
+
+    run_record = {
+        "pid": proc.pid,
+        "run_dir": str(run_dir),
+        "worktree": str(wt),
+        "scratch": str(scratch),
+        "tickets": tids,
+        "sha": sha,
+        "from_sha": from_sha,
+        "range": commit_range,
+        "cmd": lci["label"],
+        "why": why,
+        "started": db.now(),
+        "infra_retry": was_infra_retry,
+    }
+    st.update(pending=[], wait_quiet=False, quiet_since=None, infra_retried=False,
+              runs=int(st.get("runs") or 0) + 1, running=run_record)
+    _save_local_ci_state(conn, repo, st)
+
+    extra = []
+    if len(tids) > 1:
+        extra.append("covers " + ", ".join(f"#{i}" for i in tids))
+    if commit_range:
+        extra.append(f"commits {commit_range}")
+    if was_infra_retry:
+        extra.append("quiet-machine retry")
+    note = f" ({'; '.join(extra)})" if extra else ""
+    for tid in tids:
+        db.event(conn, tid, "ci",
+                 f"local CI (`{lci['label']}`) started on {sha[:10]} in {wt}{note}; "
+                 f"log {run_dir / 'stdout.log'}")
+    log(f"local CI (`{lci['label']}`) of {lci['name']} started on {sha[:10]} pid={proc.pid}{note}")
+    return True
+
+
+def _start_pending_local_ci(conn, cfg: dict, *, running: int, load: float,
+                            held: list[str] | None = None) -> int:
+    """Start at most one local CI run per repo for pending commits, after ticket stages have
+    taken first pick of slots. Respects the build lock, `slots`, `load_gate`, and the quiet-
+    machine wait of an infra retry."""
+    held = held if held is not None else []
+    for lci in local_cis(cfg):
+        st = _local_ci_state(conn, lci["repo"])
+        if st.get("running") or not st.get("pending"):
+            continue
+        if cfg.get("checks_wait_for_builds", True) and buildlock.holder() is not None:
+            held.append(f"local CI ({lci['name']}) waits for a build")
+            continue
+        if st.get("wait_quiet"):
+            hold = _local_ci_quiet_hold(conn, cfg, lci["repo"], st, load)
+            if hold:
+                held.append(hold)
+                continue
+        else:
+            if running >= cfg["slots"]:
+                held.append(f"local CI ({lci['name']}) waits for a free slot")
+                break
+            hold = load_gate(cfg, running, load)
+            if hold:
+                held.append(f"local CI ({lci['name']}): {hold}")
+                continue
+        if _start_local_ci(conn, cfg, lci, st):
+            running += 1
+    return running
+
+
 def _check_ci(conn, cfg: dict) -> None:
-    """One look per open watch, per tick. Over when every run is completed (and there is at
-    least one) or when ci_watch_minutes has passed; then one `ci` event per workflow, the
-    outcome on the ticket, and one message to the owner if anything is red. The ticket stays done."""
+    """One look per open watch, per tick. Reaps any running local CI first; for GitHub watches,
+    over when every run is completed (and there is at least one) or when ci_watch_minutes has
+    passed. When GitHub could not run CI and the repo declares `local_ci`, hands the commit to
+    the local CI queue instead of reporting an unverified/billing-refused GitHub failure."""
+    _reap_local_ci(conn, cfg)
+    in_local = _local_ci_tickets(conn, cfg)
     for t in conn.execute("SELECT * FROM tickets WHERE ci_since IS NOT NULL AND ci_result IS NULL").fetchall():
+        if int(t["id"]) in in_local:
+            continue
         try:
             runs = _ci_runs(cfg, t)
             timed_out = db.now() - t["ci_since"] >= float(cfg.get("ci_watch_minutes", 45)) * 60
@@ -3614,6 +4277,12 @@ def _check_ci(conn, cfg: dict) -> None:
                 continue
             gh_failed, runs = runs is None, runs or []
             mins = int((db.now() - t["ci_since"]) // 60)
+            lci = local_ci_for(cfg, t["repo"])
+            if lci:
+                cannot_why = _github_cannot_run(cfg, t, runs, mins, gh_failed)
+                if cannot_why:
+                    _queue_local_ci(conn, cfg, lci, t, t["ci_sha"], cannot_why)
+                    continue
             result = []
             for r in runs:
                 state = r.get("conclusion") if r.get("status") == "completed" else f"still {r.get('status')} after {mins} min"
@@ -3639,19 +4308,74 @@ _CI_WORDS = {"failure": "failed", "cancelled": "cancelled", "timed_out": "timed 
              "startup_failure": "could not start"}
 
 
-def ci_summary(t) -> str | None:
+def _format_ci_entry(r: dict, sha: str) -> str:
+    base = f"{r['workflow']} {r['conclusion']}"
+    if not r.get("local"):
+        return base
+    parts = []
+    if r.get("why"):
+        parts.append(f"ran locally: {r['why']}")
+    if r.get("range"):
+        parts.append(f"commits {r['range']}")
+    elif r.get("tested_sha") and r["tested_sha"][:10] != sha:
+        parts.append(f"tested at {r['tested_sha'][:10]}")
+    if r.get("conclusion") in CI_RED and r.get("log"):
+        parts.append(f"log {r['log']}")
+    return f"{base} ({'; '.join(parts)})" if parts else base
+
+
+def ci_summary(t, conn=None) -> str | None:
     """One line for `show`: where the CI watch of this ticket stands, or None if it never had one."""
     keys = t.keys()
     if "ci_since" not in keys or not t["ci_since"]:
         return None
     sha = (t["ci_sha"] or "")[:10]
     if not t["ci_result"]:
+        own = conn is None and "repo" in keys and bool(t["repo"])
+        c = db.connect() if own else conn
+        try:
+            if c is not None and "repo" in keys and t["repo"]:
+                st = _local_ci_state(c, t["repo"])
+                run = st.get("running")
+                if run and int(t["id"]) in {int(i) for i in (run.get("tickets") or [])}:
+                    return (f"CI {sha}: running local `{run['cmd']}` ({run['why']}) "
+                            f"since {notify.when(run['started'])}")
+                item = next((it for it in (st.get("pending") or [])
+                             if int(it.get("ticket") or 0) == int(t["id"])), None)
+                if item:
+                    lci = local_ci_for(config.load(), t["repo"])
+                    cmd = lci["label"] if lci else "local"
+                    state = "waiting for a quiet machine to retry" if st.get("wait_quiet") else "queued for"
+                    return f"CI {sha}: {state} local `{cmd}` ({item['why']})"
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            if own and c is not None:
+                c.close()
         return f"CI {sha}: watching since {notify.when(t['ci_since'])}"
     result = json.loads(t["ci_result"])
     if not result:
         return f"CI {sha}: no run seen"
     red = any(r["conclusion"] in CI_RED for r in result)
-    return f"CI {sha}: {'RED' if red else 'ok'} — " + ", ".join(f"{r['workflow']} {r['conclusion']}" for r in result)
+    return (f"CI {sha}: {'RED' if red else 'ok'} — "
+            + ", ".join(_format_ci_entry(r, sha) for r in result))
+
+
+def local_ci_status_lines(conn, cfg: dict) -> list[str]:
+    """Lines for `ustabasi ls`: active or queued per-repo local CI runs."""
+    lines = []
+    for lci in local_cis(cfg):
+        st = _local_ci_state(conn, lci["repo"])
+        run = st.get("running")
+        if run:
+            tids = ", ".join(f"#{i}" for i in (run.get("tickets") or []))
+            lines.append(f"local CI: {lci['name']} running `{run['cmd']}` on {run['sha'][:10]}"
+                         + (f" ({tids})" if tids else ""))
+        if st.get("pending"):
+            tids = ", ".join(f"#{it['ticket']}" for it in st["pending"])
+            kind = "waiting for quiet machine" if st.get("wait_quiet") else "queued"
+            lines.append(f"local CI: {lci['name']} {kind} (`{lci['label']}` for {tids})")
+    return lines
 
 
 # ---------------------------------------------------------------- the automatic merge round
@@ -4070,7 +4794,8 @@ def _check_red_on_load(conn, t, cfg: dict, output: str) -> bool:
     load = load1()
     if load / cores <= per_core:
         return False
-    tag = f"{RED_ON_LOAD} (round {t['round']})"
+    suffix = " base check" if _base_check_pending(t) else ""
+    tag = f"{RED_ON_LOAD} (round {t['round']}{suffix})"
     if conn.execute("SELECT 1 FROM events WHERE ticket_id=? AND kind='check' AND msg LIKE ?",
                     (t["id"], tag + "%")).fetchone():
         return False
@@ -4110,20 +4835,43 @@ def _start_merge_repair_round(conn, t, cfg: dict, cmdline, why: str, output: str
     _mark_fresh_round(conn, t, cfg)
 
 
+BASE_CHECK_BROKE = "merged into the branch broke the check"
+
+
+def _base_check_bounce_used(conn, t) -> bool:
+    return bool(conn.execute(
+        "SELECT 1 FROM events WHERE ticket_id=? AND kind='merge' AND msg LIKE ?",
+        (t["id"], f"%{BASE_CHECK_BROKE}%"),
+    ).fetchone())
+
+
 def _finish_base_check(conn, t, cfg: dict, code: int, tail: str, why: str | None = None) -> None:
-    """Green: the merge goes on. Red: the base is untouched and the worker gets one more
-    round with the output, since breaking against the base is work, not a decision."""
+    """Green: the merge goes on. Red: the base is untouched and the worker gets at most one
+    more round while below `max_rounds`; once at the ceiling or already bounced once, escalate
+    instead of looping past `max_rounds`."""
     if code == 0:
         _finish_done(conn, t, cfg, json.loads(t["verdict"] or "{}"))
         return
     cmdline = json.loads(t["card"]).get("verify_cmd")
     base = t["base_branch"]
+    reason = why or f"failed with exit {code}"
+    already_bounced = _base_check_bounce_used(conn, t)
     db.update(conn, t["id"], base_check_round=0, merge_round=0)
-    db.event(conn, t["id"], "merge", f"{base} merged into the branch broke the check; {base} untouched")
+    if t["round"] >= cfg["max_rounds"] or already_bounced:
+        commits = _git(t["worktree"], "log", "--oneline", f"{base}..HEAD", check=False).strip()
+        outcome = f"after merging {base} cleanly, `{cmdline}` {reason}; {base} untouched"
+        db.event(conn, t["id"], "merge",
+                 f"{base} {BASE_CHECK_BROKE} (round {t['round']} ceiling reached); {base} untouched")
+        log(f"#{t['id']} check failed after merging {base} into the branch; escalating at round {t['round']}")
+        _escalate(conn, t,
+                  _merge_escalation(t, outcome, len(commits.splitlines()) if commits else 0, auto_tried=True),
+                  ask=_merge_ask(t, outcome, auto_tried=True))
+        return
+    db.event(conn, t["id"], "merge", f"{base} {BASE_CHECK_BROKE}; {base} untouched")
     log(f"#{t['id']} check failed after merging {base} into the branch; back to the worker")
     _requeue(conn, t, "worker", next_round=True, source="supervisor", note=(
         f"The verifier passed this work, but {base} has moved on since. {base} was merged into "
-        f"the branch cleanly, and then the mechanical check `{cmdline}` {why or f'failed with exit {code}'} "
+        f"the branch cleanly, and then the mechanical check `{cmdline}` {reason} "
         f"on the combined tree, so nothing was merged into {base}. Make the branch work with "
         f"what is now in {base}; do not revert {base}'s changes. "
         f"{prompts.BASE_BROKE_CHECK_RULE} Output tail:\n{tail[-2500:]}"))
@@ -4268,6 +5016,8 @@ def _merge_ask(t, outcome: str, *, auto_tried: bool = False) -> str:
     elif "conflict" in outcome:
         why = ("another piece of work changed the same places and the two conflict"
                + (", and my own try at resolving it failed" if auto_tried else ""))
+    elif outcome.startswith("after merging "):
+        why = "the check failed after combining it with newer main changes"
     else:
         why = "something went wrong while adding it"
     return f"This work is done and checked but could not be added to the main code: {why}. Shall I add it?"
@@ -4601,8 +5351,10 @@ def handle_finished(conn, t, cfg: dict) -> None:
         if _base_check_pending(t):
             db.event(conn, t["id"], "check", f"verify_cmd {'passed' if code == 0 else f'failed ({code})'} "
                                              f"with {t['base_branch']} merged in")
-            _finish_base_check(conn, t, cfg, code,
-                               _tail(run_dir / "stdout.log", 3000) + _tail(run_dir / "stderr.log", 2000))
+            tail = _tail(run_dir / "stdout.log", 3000) + _tail(run_dir / "stderr.log", 2000)
+            if code != 0 and _check_red_on_load(conn, t, cfg, tail):
+                return
+            _finish_base_check(conn, t, cfg, code, tail)
             return
         if code == 0:
             db.event(conn, t["id"], "check", "verify_cmd passed")
@@ -6858,6 +7610,12 @@ def tick() -> None:
             for t in db.all_tickets(conn, ("queued",)):
                 if t["stage"] == "triage":
                     _triage_failed(conn, t, "queue paused: no Claude account available")
+            if low is None and flat is None:
+                _start_pending_local_ci(
+                    conn, cfg,
+                    running=len(db.all_tickets(conn, ("running",))) + running_local_ci_count(conn, cfg),
+                    load=load1(),
+                )
             log(f"paused until {notify.when(float(paused_until))}")
             return
         if paused_until:
@@ -6872,7 +7630,7 @@ def tick() -> None:
             queued = len(db.all_tickets(conn, ("queued",)))
             log(f"battery {flat}% <= {cfg['battery_min_percent']}%; nothing started ({queued} queued)")
             return
-        running = len(db.all_tickets(conn, ("running",)))
+        running = len(db.all_tickets(conn, ("running",))) + running_local_ci_count(conn, cfg)
         load = load1()              # once a pass: every start below is judged on the same number
         held = []
         for t in db.all_tickets(conn, ("queued",)):
@@ -6921,6 +7679,7 @@ def tick() -> None:
                     _triage_failed(conn, t, f"could not start triage: {e}")
                 else:
                     _gave_up(conn, t, f"could not start {t['stage']}: {e}")
+        running = _start_pending_local_ci(conn, cfg, running=running, load=load, held=held)
         if held:
             # one line a tick, not a note and not an event: a ticket that merely waits its
             # turn must leave the ticket itself untouched

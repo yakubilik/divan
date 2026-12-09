@@ -618,7 +618,21 @@ def auth_broken(acc: Account, now: float | None = None) -> bool:
 
 
 def refresh(acc: Account) -> Account:
-    """Ask the CLI whether this account is signed in. Never raises."""
+    """Ask the CLI whether this account is signed in. Never raises.
+
+    Asked on a copy, and the answer written back in one step. The account
+    used to be set to signed out first and filled in once the CLI answered,
+    and whatever read it meanwhile (an overlapping `account.list`, a chat
+    choosing its sign-in) saw a signed-in account as signed out: two of them
+    read as {logged_in: False} (8 Dec 2026)."""
+    found = _status(replace(acc), acc)
+    acc.__dict__.update({k: getattr(found, k) for k in ("logged_in", "detail", "plan", "expires_at")})
+    return acc
+
+
+def _status(acc: Account, real: Account) -> Account:
+    """`refresh`'s asking, done on `acc`, a copy of `real`. A failed
+    authentication that no longer stands is cleared on `real` itself."""
     acc.logged_in, acc.detail, acc.plan = False, "", ""
     acc.expires_at = None
     data: dict = {}
@@ -665,7 +679,7 @@ def refresh(acc: Account) -> Account:
                             else m.group(1).strip().lower() if m else "")
     except Exception as exc:
         acc.detail = str(exc)[:80]
-    if acc.logged_in and auth_broken(acc):
+    if acc.logged_in and auth_broken(real):
         acc.logged_in = False
         acc.detail = "sign-in expired — sign in again"
     if (acc.logged_in and acc.expected_email

@@ -147,3 +147,10 @@
 @keyframes dv-agent-hop { 0%,100% { transform: translateY(0) } 50% { transform: translateY(-1px) } }
 @keyframes dv-agent-pop { 0%,100% { transform: scale(1) } 50% { transform: scale(1.2) } }
 @media (prefers-reduced-motion: reduce) { .dv-agent-moves { animation: none !important } }
+
+/* The agent's face in a chat while its turn runs (components/Timeline.tsx):
+   a gentle pulse in place of the tool rows. Held still for less motion. */
+.dv-avatar{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:var(--dv-r-sm,8px);overflow:hidden;flex:none}
+@keyframes dv-avatar-pulse { 0%,100% { transform: scale(1); opacity: 1 } 50% { transform: scale(.9); opacity: .55 } }
+.dv-avatar--working{animation:dv-avatar-pulse 1.4s ease-in-out infinite}
+@media (prefers-reduced-motion: reduce) { .dv-avatar--working { animation: none } }

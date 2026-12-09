@@ -1,13 +1,14 @@
-/** A turn's work as the chat shows it: a finished run of steps (thinking, a
- *  read, commands, edits, one that failed), the answer, and a run still going.
- *  `?open=1` presses every run open. Built and photographed by
- *  `scripts/shot-steps.mjs`. */
+/** A turn's work as the chat shows it: a finished turn full of tool calls,
+ *  its answer, and a second turn still running, where Hermes' mark pulses in
+ *  place of the steps. `?done=1` lets the second turn finish. Built and
+ *  photographed by `scripts/shot-working.mjs`. */
 import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import '../src/styles/divan-tokens.css';
 import '../src/styles/divan-components.css';
 import '../src/styles/divan-app.css';
 import { Timeline } from '../src/components/Timeline';
+import { ProviderMark } from '../src/components/Sidebar';
 import { apply, type Item } from '../src/lib/timeline';
 import { setThemeChoice, themeCss } from '../src/lib/theme';
 import { KEYFRAMES } from '../src/ui/kit';
@@ -47,12 +48,17 @@ const events = [
   ev('thinking.delta', { text: 'Build writes into daemon/divan/webui.' }, 41),
   ev('tool.use', { id: '7', tool: 'Bash', input: { command: 'npm run build', description: 'Build the panel' } }, 43),
 ];
-const upTo = q.get('upto') ? Number(q.get('upto')) : events.length;
-const items = events.slice(0, upTo).reduce<Item[]>((acc, e) => apply(acc, e as any), []);
+const done = !!q.get('done');
+if (done) {
+  events.push(
+    ev('tool.result', { id: '7', output: 'built in 4.1s' }, 47),
+    ev('message.assistant', { text: 'Built: the panel is in daemon/divan/webui.', segment: 1, attachments: [] }, 48),
+    ev('turn.done', { cost_usd: 0.01, duration_ms: 8000, num_turns: 2, usage: null, stop_reason: 'end_turn' }, 49),
+  );
+}
+const items = events.reduce<Item[]>((acc, e) => apply(acc, e as any), []);
 
 createRoot(root).render(createElement(Timeline, {
-  hostKey: 'shot', items, busy: true, onRespond: () => {},
+  hostKey: 'shot', items, busy: !done, onRespond: () => {},
+  face: createElement(ProviderMark, { provider: 'claude', size: 26, agent: { glyph: 'H', color: '#3b5bdb', label: 'Hermes' } }),
 } as any));
-if (q.get('open')) {
-  setTimeout(() => document.querySelectorAll<HTMLElement>('[data-steps] > button[aria-expanded="false"]').forEach((b) => b.click()), 200);
-}

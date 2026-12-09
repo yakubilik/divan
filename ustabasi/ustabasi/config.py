@@ -54,7 +54,8 @@ DEFAULTS = {
     # a run is only silent-killed when its process group is this idle, in summed %CPU
     "idle_cpu_percent": 8.0,
     # soft ceiling per stage run, minutes: the run is asked to wrap up, not killed
-    "max_runtime_minutes": {"worker": 180, "check": 45, "verifier": 30, "triage": 30, "delivery": 120},
+    "max_runtime_minutes": {"worker": 180, "check": 45, "verifier": 30, "triage": 30,
+                            "delivery": 120, "local_ci": 120},
     # how long a run gets to commit and report after being asked to wrap up, before the
     # hard kill. Killing a worker mid-work throws the work away, so it is the last resort.
     "grace_minutes": 25,
@@ -146,6 +147,11 @@ DEFAULTS = {
     # account is back; the tick clears the flag (night watch A89, 6 Nov 2026: `ls` said "main
     # needs /login" for 35 h while chats ran on it, because no ticket ran to prove it). "" = off.
     "divan_db": str(DIVAN_HOME / "db.sqlite"),
+    # Pre-flight Claude usage threshold read from `divan_db` `limits` (0..1; 0 disables).
+    # Any Claude account whose active five-hour or seven-day window is rejected or at/above
+    # this utilization is skipped before starting a run so tickets pick a subscription with
+    # headroom instead of stopping mid-way.
+    "claude_limit_threshold": 0.90,
     # a finished ticket whose merge finds the main checkout busy (uncommitted changes, another
     # branch checked out) retries on every tick for this long before anybody is told: the
     # checkout is usually somebody's chat mid-commit, and #105 sat red 18 minutes for that
@@ -181,8 +187,25 @@ DEFAULTS = {
     # still running. Night watch A10 (10 Oct 2026): a push that broke CI went unnoticed,
     # because nothing ever looked at the run after the ticket said done.
     "ci_watch_minutes": 45,
+    # repos whose pushed merges are not watched on GitHub, by their main checkout: a repo whose
+    # whole merge gate runs here before the merge, when GitHub's runs are not wanted (8 Dec
+    # 2026: Actions stopped for billing and every merge of navi rang red with nothing wrong)
+    "ci_watch_skip": [],
     # the GitHub CLI the CI watch asks; when it is not installed the watch is skipped
     "gh_bin": "gh",
+    # per-repo full CI command run on this machine when GitHub Actions cannot run a pushed
+    # commit's CI (no run appears in `ci_watch_minutes`, a run ends `startup_failure`, or
+    # GitHub refuses to start jobs for billing/spending limit), keyed by the repo's main
+    # checkout like `default_verify_cmd`. A value is a shell command string (`"make ci"`), an
+    # argv list, or `{"cmd": "make ci", "only": true}` (`only` skips GitHub and always runs
+    # locally; `local_ci_only` below says the same). Runs in a throwaway worktree detached at
+    # the pushed commit, never in the live checkout, coalesced to one run per repo at a time on
+    # the newest pushed commit, gated by disk/battery/load/slots after ticket starts and under
+    # `nice`, with one quiet-machine retry when Docker/stack infra fails before any test runs.
+    "local_ci": {},
+    # repos (by main checkout) whose pushed merges always run `local_ci` here without asking
+    # GitHub Actions first; equivalent to `"only": true` on the repo's `local_ci` entry
+    "local_ci_only": [],
     # what simulators are listed and deleted with when a worktree goes (#268, 14 Oct 2026: the
     # simulators iOS tickets left behind took the disk from 6 to 17 GB in a day). Missing or
     # failing, it is logged once and the cleanup carries on without it.
