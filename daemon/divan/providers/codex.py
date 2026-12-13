@@ -94,6 +94,24 @@ _live_models: list[dict] | None = None
 # affordable" (codex-cli 0.172). An id is `gpt-<version>-<family>`.
 FAMILIES = ("astra", "sol", "terra", "luna")
 _ID = re.compile(r"gpt-(\d+(?:\.\d+)*)-([a-z]+)")
+_CUA_APP_PERMISSION = re.compile(r'Allow Computer Use to use "[^"\r\n]+"\?')
+
+
+def _computer_use_app_permission(request: dict) -> bool:
+    """Computer Use's per-app consent (`Allow Computer Use to use "<App>"?` on
+    `cua_repl`) is an app-access permission rather than user input: bypass
+    grants it, while real forms, URLs and other servers still ask."""
+    schema = request.get("requestedSchema")
+    return (request.get("kind") == "mcp_elicitation"
+            and request.get("mode") == "form"
+            and request.get("url") is None
+            and request.get("serverName") == "cua_repl"
+            and isinstance(request.get("message"), str)
+            and _CUA_APP_PERMISSION.fullmatch(request["message"]) is not None
+            and isinstance(schema, dict)
+            and schema.get("type") == "object"
+            and schema.get("properties") == {}
+            and not schema.get("required"))
 
 
 def _default_model() -> str:
@@ -507,7 +525,10 @@ class CodexProvider(Provider):
             request.setdefault("mode", "form")
         try:
             structured_approval.check_request(request)
-            answered = await self.approval("MCP" if mcp else "Questions", request, None)
+            if self.cfg.perm_mode == "bypass" and _computer_use_app_permission(request):
+                answered: dict | str = {"decision": "allow", "response": {"content": {}}}
+            else:
+                answered = await self.approval("MCP" if mcp else "Questions", request, None)
             decision = answered.get("decision", "deny") if isinstance(answered, dict) else answered
             payload = answered.get("response") if isinstance(answered, dict) else None
             validated = structured_approval.validate_response(request, decision, payload)

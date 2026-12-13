@@ -679,6 +679,12 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
     return rows.length ? <TaskStack>{rows}</TaskStack> : null;
   };
 
+  const sendQueuedNow = useCallback((seq: number) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    void client.call('chat.send_now', { chat_id: id!, seq }).catch((e: any) =>
+      alert(T('error'), errText(e?.code, e?.message)));
+  }, [id, T]);
+
   const renderItem = useCallback(({ item }: { item: TimelineItem }) => {
     switch (item.kind as string) {
       case 'working':
@@ -689,9 +695,13 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
       // starts a text selection, and a Pressable takes it first. Copying the
       // whole message is still one tap away — iOS offers Select All beside Copy
       // in the selection menu — and now part of a message can be taken too.
-      case 'user': return <UserBubble text={item.data.text} attachments={item.data.attachments} queued={item.data.queued} onTicket={openTicket}
-                                      from={item.data.from_chat ? String(item.data.from_name ?? '') : undefined}
-                                      out={item.data.out} onOut={item.data.client_id ? () => onOutboxTap(item.data.client_id, item.data.error) : undefined} />;
+      case 'user': {
+        const seq = item.key.startsWith('u') ? Number(item.key.slice(1)) : NaN;
+        return <UserBubble text={item.data.text} attachments={item.data.attachments} queued={item.data.queued} onTicket={openTicket}
+          onSendNow={item.data.queued && Number.isInteger(seq) && seq > 0 ? () => sendQueuedNow(seq) : undefined}
+          from={item.data.from_chat ? String(item.data.from_name ?? '') : undefined}
+          out={item.data.out} onOut={item.data.client_id ? () => onOutboxTap(item.data.client_id, item.data.error) : undefined} />;
+      }
       case 'assistant':
         if (item.data.thinking) return <ThinkingRow text={item.data.thinking.trim().slice(-240)} />;
         {
@@ -744,7 +754,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
                               from={accountLabel(item.data.from)} window={fullest(item.data.from)} reason={item.data.reason} />;
       default: return null;
     }
-  }, [id, respond, T, accounts, limits, turnStart, progress, queueWords, boardWords, answers]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [id, respond, sendQueuedNow, T, accounts, limits, turnStart, progress, queueWords, boardWords, answers]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const composerBottom = kbVisible ? 8 : Math.max(insets.bottom - 4, 10);
 
