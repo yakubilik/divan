@@ -174,9 +174,6 @@ def column_for(ticket: dict) -> str:
 MAX_TITLE = 160
 MAX_SUMMARY = 600
 
-#: The refusal of a card that would be filed with a title that is not English.
-NEEDS_ENGLISH_TITLE = "needs_english_title"
-
 #: The slug of the one row in `projects` that is not a product: where a card
 #: goes when no product owns its repository and no product answers to the name
 #: the path suggests. Seeded by the migration — never by the mirror — and
@@ -413,9 +410,9 @@ CREATE TABLE IF NOT EXISTS cards (
   -- the mirror made for that ticket. Not unique and not the request's card: it
   -- says who may read it (`request_person`)
   request_of TEXT DEFAULT '',
-  -- the title its ticket is filed with, in English. The human face may be in
-  -- the owner's language; a ticket's title ends up in git. Empty where the
-  -- card's own title is English already (`filing_title`).
+  -- an English title older clients wrote for its ticket, when a ticket's title
+  -- ended up in git. Kept and shown, never filed with: a ticket is filed under
+  -- the card's own title, in the owner's language (`ticket_spec`)
   ticket_title TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_cards_board ON cards(project_id, column, position);
@@ -765,16 +762,9 @@ def item_assignee(value, executor: str | None = None) -> tuple[str | None, str]:
 
 
 def card_ticket_title(value) -> str:
-    """The English title a card's ticket is filed with; empty is none.
-
-    Refused here with `needs_english_title`, and not only when the card is
-    filed: whoever is typing it is the one who can write it again.
-    """
-    text = " ".join(str(value or "").split())[:MAX_TITLE]
-    problem = ustabasimod.check_title(text)
-    if problem:
-        raise Err(NEEDS_ENGLISH_TITLE, problem)
-    return text
+    """A card's `ticket_title` as stored; empty is none. Phone builds from
+    before tickets took the owner's language still send one."""
+    return " ".join(str(value or "").split())[:MAX_TITLE]
 
 
 def is_agent_item(card: dict) -> bool:
@@ -2196,8 +2186,8 @@ class Board:
         it is placed now, wherever its status says, which is how boards from
         before this rule come right on their first poll.
 
-        Never the title: the card's is a person's, in their language, and the
-        ticket's is the English one it was filed with (`filing_title`).
+        Never the title: the card's is a person's, and what they renamed it to
+        after it was filed stays theirs.
         """
         status, detail = self._status_of(ticket)
         target = column_for(ticket)
@@ -2929,21 +2919,6 @@ def _constraints(written) -> list[str]:
     return out + [c for c in METHOD_CONSTRAINTS if c not in out]
 
 
-def filing_title(card: dict) -> str:
-    """The title a card's ticket is filed with, in English: its `ticket_title`,
-    else its own title where that will do.
-
-    A ticket's title becomes the branch name and the merge commit. A card whose
-    own title is in the owner's language and that nobody gave an English one is
-    refused with `needs_english_title`, and nothing is filed.
-    """
-    title = (card.get("ticket_title") or "").strip() or card["title"]
-    problem = ustabasimod.check_title(title)
-    if problem:
-        raise Err(NEEDS_ENGLISH_TITLE, f"{problem}. Give the card an English ticket title.")
-    return title
-
-
 def ticket_spec(card: dict, project: dict) -> dict:
     """The card, in the shape the queue's `add` takes.
 
@@ -2955,18 +2930,16 @@ def ticket_spec(card: dict, project: dict) -> dict:
     on falls back to the title — which is, after all, what done means on a card
     somebody wrote in a sentence.
 
-    The title is `filing_title`'s everywhere in here, and a summary that is not
-    in English stands in for nothing: what an agent is handed is English
-    whatever language the human face is in.
+    The title is the card's own, in the owner's language like the rest of the
+    board: the queue keeps it out of git (its branch slug is folded to ASCII
+    and its merge commit names the worker's commit instead).
 
     The constraints are the card's own plus `METHOD_CONSTRAINTS`, which is the
     only place this daemon gets to say anything to the worker itself.
     """
     face = card.get("agent") or {}
-    title = filing_title(card)
+    title = card["title"]
     summary = (card["summary"] or "").strip()
-    if ustabasimod.check_title(summary):
-        summary = ""
     goal = (face.get("goal") or "").strip() or summary or title
     done = list(face.get("done_criteria") or []) or [title]
     repo = card.get("repo") or (project.get("repos") or [None])[0]
@@ -3038,8 +3011,7 @@ async def after_move(board: Board, card: dict,
     Either can fail on its own — no queue here, the CLI saying no — and then the
     move stands and the second value says why: a card that springs back under a
     thumb is worse than one carrying a line saying why nothing started. The
-    third value is the refusal's code where it has one: `needs_english_title`,
-    which a client can put right by asking.
+    third value is the refusal's code where it has one.
     """
     error = code = None
     if wants_bumping(card):
