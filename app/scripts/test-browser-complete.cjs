@@ -5,9 +5,11 @@
  *  Run: node scripts/test-browser-complete.cjs
  */
 const Module = require('module');
+const { execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const { transform } = require('sucrase');
+const kit = require('./ws-live-kit.cjs');
 const { R } = require('./render-chat.cjs');
 
 const root = path.join(__dirname, '..');
@@ -224,6 +226,84 @@ const hasRawDirective = (s) => /(?<![A-Za-z0-9_])::br|browser-complete|\{title=/
       r.unmount();
       check(name, actual === expected && !hasRawDirective(actual) && !hasRawDirective(rendered),
         `actual=${JSON.stringify(actual)} rendered=${JSON.stringify(rendered)}`);
+    }
+  }
+
+  // ── 5. CodexProvider._notification/_item split-chunk emission into AssistantText ─
+  {
+    const repo = path.join(root, '..');
+    let py = kit.python();
+    if (!py) {
+      try {
+        const common = execFileSync('git', ['-C', repo, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' }).trim();
+        if (common) {
+          const mainDir = path.dirname(common);
+          py = [path.join(mainDir, 'daemon/.venv312/bin/python'), path.join(mainDir, 'daemon/.venv/bin/python')]
+            .find((p) => fs.existsSync(p)) || null;
+        }
+      } catch {}
+    }
+    if (!py) {
+      console.log('  SKIP  CodexProvider live emission check: no daemon Python (set PY)');
+      if (process.argv.includes('--require-daemon')) check('daemon Python available for CodexProvider check', false);
+    } else {
+      const pyScript = [
+        'import asyncio, json',
+        'from divan.providers.codex import CodexProvider',
+        'async def main():',
+        '    events = []',
+        '    async def emit(event, data, persist):',
+        '        events.append({"event": event, "data": data, "persist": persist})',
+        '    p = object.__new__(CodexProvider)',
+        '    p._segment = 0',
+        '    p._seg_text = []',
+        '    p._streamed = 0',
+        '    p._started_items = set()',
+        '    p._carried = False',
+        '    p.emit = emit',
+        '    raw = \'::browser-complete{title="Checked deployment status"}\'',
+        '    await p._notification("item/agentMessage/delta", {"itemId": "msg_1", "delta": raw[:17]})',
+        '    await p._notification("item/agentMessage/delta", {"itemId": "msg_1", "delta": raw[17:]})',
+        '    await p._notification("item/completed", {"item": {"id": "msg_1", "type": "agentMessage", "text": raw}})',
+        '    print(json.dumps(events))',
+        'asyncio.run(main())',
+      ].join('\n');
+
+      const emitted = JSON.parse(execFileSync(py, ['-c', pyScript], {
+        env: { ...process.env, PYTHONPATH: path.join(repo, 'daemon') },
+        encoding: 'utf8',
+      }));
+      check('CodexProvider emits two split text.delta chunks and persisted message.assistant',
+        emitted.length === 3
+        && emitted[0].event === 'text.delta'
+        && emitted[1].event === 'text.delta'
+        && emitted[2].event === 'message.assistant'
+        && emitted[2].persist === true,
+        JSON.stringify(emitted));
+
+      let streamed = emitted[0].data.text;
+      const r = mount(h(AssistantText, { text: streamed, streaming: true }));
+      const mid1 = words(r);
+      check('first CodexProvider split delta hides raw control syntax in AssistantText',
+        !hasRawDirective(mid1), mid1);
+
+      streamed += emitted[1].data.text;
+      update(r, h(AssistantText, { text: streamed, streaming: true }));
+      const mid2 = words(r);
+      check('second CodexProvider split delta reveals readable title in AssistantText',
+        mid2.includes('Checked deployment status') && !hasRawDirective(mid2), mid2);
+
+      const timeline = buildTimeline([
+        { seq: 1, chat_id: 'c1', event: 'message.user', ts: 1760000101, data: { text: 'Check deploy', attachments: [] } },
+        { seq: 2, chat_id: 'c1', event: emitted[2].event, ts: 1760000102, data: { ...emitted[2].data, attachments: [] } },
+        { seq: 3, chat_id: 'c1', event: 'turn.done', ts: 1760000103, data: { duration_ms: 400 } },
+      ]);
+      const assistantItem = timeline.find((i) => i.kind === 'assistant');
+      update(r, h(AssistantText, { text: assistantItem.data.text, streaming: false }));
+      const settled = words(r);
+      check('CodexProvider item/completed message.assistant settles cleanly via buildTimeline',
+        settled.trim() === 'Checked deployment status' && !hasRawDirective(settled), settled);
+      r.unmount();
     }
   }
 

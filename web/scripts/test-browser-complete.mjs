@@ -6,7 +6,7 @@
  *     cd web && npm test
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { JSDOM, VirtualConsole } from 'jsdom';
@@ -260,6 +260,86 @@ console.log('── missing or partial syntax stays bounded without swallowing l
   }
 }
 
+console.log('── CodexProvider._notification/_item split-chunk emission into Timeline');
+{
+  const repo = resolve(web, '..');
+  let mainRepo = repo;
+  try {
+    const common = execFileSync('git', ['-C', repo, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' }).trim();
+    if (common) mainRepo = dirname(common);
+  } catch {}
+  const candidates = [
+    process.env.PYTHON,
+    process.env.PY,
+    join(repo, 'daemon/.venv312/bin/python'),
+    join(repo, 'daemon/.venv/bin/python'),
+    join(mainRepo, 'daemon/.venv312/bin/python'),
+    join(mainRepo, 'daemon/.venv/bin/python'),
+  ].filter(Boolean);
+  const py = candidates.find((p) => existsSync(p)) || null;
+
+  if (!py) {
+    console.log('  SKIP  CodexProvider live emission check: no daemon Python (set PYTHON)');
+    if (process.argv.includes('--require-daemon')) ok('daemon Python available for CodexProvider check', false);
+  } else {
+    const pyScript = [
+      'import asyncio, json',
+      'from divan.providers.codex import CodexProvider',
+      'async def main():',
+      '    events = []',
+      '    async def emit(event, data, persist):',
+      '        events.append({"event": event, "data": data, "persist": persist})',
+      '    p = object.__new__(CodexProvider)',
+      '    p._segment = 0',
+      '    p._seg_text = []',
+      '    p._streamed = 0',
+      '    p._started_items = set()',
+      '    p._carried = False',
+      '    p.emit = emit',
+      '    raw = \'::browser-complete{title="Checked deployment status"}\'',
+      '    await p._notification("item/agentMessage/delta", {"itemId": "msg_1", "delta": raw[:17]})',
+      '    await p._notification("item/agentMessage/delta", {"itemId": "msg_1", "delta": raw[17:]})',
+      '    await p._notification("item/completed", {"item": {"id": "msg_1", "type": "agentMessage", "text": raw}})',
+      '    print(json.dumps(events))',
+      'asyncio.run(main())',
+    ].join('\n');
+
+    const emitted = JSON.parse(execFileSync(py, ['-c', pyScript], {
+      env: { ...process.env, PYTHONPATH: join(repo, 'daemon') },
+      encoding: 'utf8',
+    }));
+    ok('CodexProvider emits two split text.delta chunks and persisted message.assistant',
+      emitted.length === 3
+      && emitted[0].event === 'text.delta'
+      && emitted[1].event === 'text.delta'
+      && emitted[2].event === 'message.assistant'
+      && emitted[2].persist === true,
+      JSON.stringify(emitted));
+
+    const now = 1_760_000_300;
+    let items = apply([], { seq: 1, chat_id: 'c1', event: 'message.user', ts: now, data: { text: 'Check deploy' } });
+    items = apply(items, { seq: null, chat_id: 'c1', event: emitted[0].event, ts: now + 1, data: emitted[0].data });
+    await renderTimeline(items, true);
+    const firstChunkText = rootEl.textContent || '';
+    ok('first CodexProvider split delta hides raw control syntax in Timeline',
+      !hasRawDirective(firstChunkText), firstChunkText);
+
+    items = apply(items, { seq: null, chat_id: 'c1', event: emitted[1].event, ts: now + 1, data: emitted[1].data });
+    await renderTimeline(items, true);
+    const secondChunkText = rootEl.textContent || '';
+    ok('second CodexProvider split delta reveals readable title without control syntax',
+      secondChunkText.includes('Checked deployment status') && !hasRawDirective(secondChunkText), secondChunkText);
+
+    items = apply(items, { seq: 2, chat_id: 'c1', event: emitted[2].event, ts: now + 2, data: { ...emitted[2].data, attachments: [] } });
+    items = apply(items, { seq: 3, chat_id: 'c1', event: 'turn.done', ts: now + 3, data: { duration_ms: 400 } });
+    await renderTimeline(items, false);
+    const finalText = rootEl.textContent || '';
+    ok('CodexProvider item/completed message.assistant settles cleanly in Timeline',
+      finalText.includes('Checked deployment status') && !hasRawDirective(finalText), finalText);
+  }
+}
+
 await act(async () => root.unmount());
+rmSync(out, { recursive: true, force: true });
 if (failures) { console.error(`\n${failures} failed`); process.exit(1); }
 console.log('\nall browser-complete web checks passed');

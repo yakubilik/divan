@@ -22,7 +22,6 @@ import claudeIcon from '../assets/provider-claude.png';
 import codexIcon from '../assets/provider-codex.png';
 import geminiIcon from '../assets/provider-gemini.png';
 import { Roster } from './Roster';
-import { browserComplete } from './Bubble';
 import { useAnswered } from '../lib/first-pass';
 
 const W = 260;
@@ -417,7 +416,7 @@ function ChatRow({ chat, mark, projectMark, selected, onPick, onDrag, onArchive,
             minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
           }}>
             {light === 'background' ? bgText(chat)
-              : (!running && !awaiting ? browserComplete(chat.last_preview) : chat.last_preview) || (running ? t('running') : t('emptyChat'))}
+              : chat.last_preview || (running ? t('running') : t('emptyChat'))}
           </span>
         </div>
       </div>
