@@ -156,12 +156,13 @@ const accountsInFlight = new Map<string, Promise<void>>();
 const residentsInFlight = new Map<string, Promise<void>>();
 const rosterQueued = new Set<string>();
 const rosterStale = new Set<string>();
-const rosterTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; step: number }>();
+const rosterRetryStep = new Map<string, number>();
+const rosterTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const ROSTER_RETRY_MS = [1500, 4000, 10000, 15000];
 
 function clearRosterRetry(key: string) {
-  const r = rosterTimers.get(key);
-  if (r) { clearTimeout(r.timer); rosterTimers.delete(key); }
+  const timer = rosterTimers.get(key);
+  if (timer) { clearTimeout(timer); rosterTimers.delete(key); }
 }
 
 function oldDaemon(e: any): boolean {
@@ -804,6 +805,7 @@ async function loadDirectory(key: string, set: Setter, get: () => FleetState): P
 
 function detach(key: string) {
   clearRosterRetry(key);
+  rosterRetryStep.delete(key);
   rosterStale.delete(key);
   rosterQueued.delete(key);
   residentsInFlight.delete(key);
@@ -825,7 +827,7 @@ async function loadResidents(key: string, c: RacClient, set: Setter, fresh = fal
     if (fresh) rosterQueued.add(key);
     return inflight;
   }
-  const step = fresh ? 0 : (rosterTimers.get(key)?.step ?? 0);
+  if (fresh) rosterRetryStep.delete(key);
   clearRosterRetry(key);
   const run = (async () => {
     const [list, looks] = await Promise.allSettled([
@@ -843,28 +845,32 @@ async function loadResidents(key: string, c: RacClient, set: Setter, fresh = fal
     }
     if (list.status === 'fulfilled') {
       rosterStale.delete(key);
+      rosterRetryStep.delete(key);
       clearRosterRetry(key);
       patch(set, key, (slot) => ({ ...slot, residents: list.value?.residents ?? [] }));
     } else if (oldDaemon(list.reason)) {
       rosterStale.delete(key);
+      rosterRetryStep.delete(key);
       clearRosterRetry(key);
     } else {
       rosterStale.add(key);
       if (c.status === 'online' && !rosterTimers.has(key)) {
+        const step = rosterRetryStep.get(key) ?? 0;
         const delay = ROSTER_RETRY_MS[Math.min(step, ROSTER_RETRY_MS.length - 1)];
+        rosterRetryStep.set(key, step + 1);
         const timer = setTimeout(() => {
           rosterTimers.delete(key);
           if (clients.get(key) === c && c.status === 'online') void loadResidents(key, c, set);
         }, delay);
         (timer as any).unref?.();
-        rosterTimers.set(key, { timer, step: step + 1 });
+        rosterTimers.set(key, timer);
       }
     }
     heard(key, 'residents');
   })().finally(() => {
     if (residentsInFlight.get(key) === run) residentsInFlight.delete(key);
     if (rosterQueued.delete(key) && clients.get(key) === c && c.status === 'online') {
-      void loadResidents(key, c, set);
+      void loadResidents(key, c, set, true);
     }
   });
   residentsInFlight.set(key, run);

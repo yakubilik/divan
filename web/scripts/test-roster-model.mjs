@@ -277,6 +277,65 @@ await act(async () => { pokeAll(); });
 await wait(() => residentCalls > beforePoke);
 ok('pokeAll reloads a stale roster on tab wake', residentCalls > beforePoke);
 
+// Consecutive timer-driven retries advance through ROSTER_RETRY_MS ([1500, 4000, 10000, 15000]) and reset after recovery.
+const realSetTimeout = globalThis.setTimeout;
+const realClearTimeout = globalThis.clearTimeout;
+const scheduledBackoffs = [];
+const pendingBackoffs = new Map();
+let nextFakeTimerId = 900000;
+globalThis.setTimeout = (fn, ms, ...rest) => {
+  if (typeof ms === 'number' && ms >= 1000 && ms <= 15000) {
+    const id = ++nextFakeTimerId;
+    scheduledBackoffs.push(ms);
+    pendingBackoffs.set(id, fn);
+    return id;
+  }
+  return realSetTimeout(fn, ms, ...rest);
+};
+globalThis.clearTimeout = (id) => {
+  if (pendingBackoffs.delete(id)) return;
+  return realClearTimeout(id);
+};
+try {
+  residentBehavior = 'fail';
+  await act(async () => { await useFleet.getState().refreshResidents(key2); });
+  for (let i = 0; i < 4; i++) {
+    const [[id, fn]] = [...pendingBackoffs.entries()];
+    pendingBackoffs.delete(id);
+    await act(async () => {
+      fn();
+      await new Promise((r) => realSetTimeout(r, 20));
+    });
+  }
+  ok('consecutive timer retries advance through ROSTER_RETRY_MS backoff intervals',
+    JSON.stringify(scheduledBackoffs) === JSON.stringify([1500, 4000, 10000, 15000, 15000]),
+    JSON.stringify(scheduledBackoffs));
+
+  // Succeed on the next timer tick, then confirm a later failure starts at 1500ms again.
+  residentBehavior = 'ok';
+  const [[lastId, lastFn]] = [...pendingBackoffs.entries()];
+  pendingBackoffs.delete(lastId);
+  await act(async () => {
+    lastFn();
+    await new Promise((r) => realSetTimeout(r, 20));
+  });
+  scheduledBackoffs.length = 0;
+  residentBehavior = 'fail';
+  await act(async () => {
+    sockets.at(-1).event('agent.presence', { agent_id: 'user:new-helper', state: 'idle' });
+    await new Promise((r) => realSetTimeout(r, 20));
+  });
+  ok('backoff step resets to 1500ms after a successful resident.list',
+    JSON.stringify(scheduledBackoffs) === JSON.stringify([1500]),
+    JSON.stringify(scheduledBackoffs));
+  residentBehavior = 'ok';
+  await act(async () => { await useFleet.getState().refreshResidents(key2); });
+} finally {
+  pendingBackoffs.clear();
+  globalThis.setTimeout = realSetTimeout;
+  globalThis.clearTimeout = realClearTimeout;
+}
+
 // An older daemon without resident.list is not retried.
 residentCalls = 0;
 residentBehavior = 'old';
