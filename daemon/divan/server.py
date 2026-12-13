@@ -4759,6 +4759,24 @@ class Server:
             await s.interrupt()
         return {}
 
+    async def h_chat_send_now(self, dev: Device, d: dict) -> dict:
+        chat_id = str(d.get("chat_id") or "")
+        if not chat_id or self.db.get_chat(chat_id) is None:
+            raise Err("no_chat", "no such chat")
+        raw = d.get("seq")
+        if isinstance(raw, bool):
+            raise Err("not_queued", "that message is not in the queue")
+        try:
+            seq = int(raw)
+        except (TypeError, ValueError):
+            raise Err("not_queued", "that message is not in the queue") from None
+        if seq <= 0:
+            raise Err("not_queued", "that message is not in the queue")
+        s = self.sessions.peek(chat_id)
+        if s is None:
+            raise Err("not_queued", "that message is not in the queue")
+        return await s.send_now(seq)
+
     async def h_approval_respond(self, dev: Device, d: dict) -> dict:
         s = self.sessions.peek(d["chat_id"])
         ok = bool(s and s.respond(d["request_id"], d.get("decision", "deny"), d.get("response")))

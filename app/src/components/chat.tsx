@@ -35,8 +35,8 @@ import { NOTICE_ROW, STACK_GAP, type RowStatus } from '../task-row';
 import { DetailLine, TaskRow } from './task-row';
 import type { OutState } from '../outbox';
 
-export function UserBubble({ text, attachments, queued, onTicket, out, onOut, from }: {
-  text: string; attachments?: Attachment[]; queued?: boolean; onTicket?: (n: number) => void;
+export function UserBubble({ text, attachments, queued, onSendNow, onTicket, out, onOut, from }: {
+  text: string; attachments?: Attachment[]; queued?: boolean; onSendNow?: () => void; onTicket?: (n: number) => void;
   /** The sending agent's name, on a note another agent's chat sent here
    *  (`from_chat` / `from_name` on the event): drawn as one line, not a bubble. */
   from?: string;
@@ -85,6 +85,16 @@ export function UserBubble({ text, attachments, queued, onTicket, out, onOut, fr
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
           <AgentOrb state={ORB_QUEUED} label={T('tnQueued')} />
           <Text mono style={{ fontSize: 11, color: c.faint }}>{T('tnQueued')}</Text>
+          {onSendNow && (
+            <Pressable testID="send-now" onPress={onSendNow} hitSlop={8} accessibilityRole="button"
+              accessibilityLabel={`${T('send')} ${T('now')}`}
+              style={({ pressed }) => [{
+                paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999,
+                borderWidth: 1, borderColor: c.lineStrong, backgroundColor: c.card,
+              }, pressed ? { opacity: 0.6 } : null]}>
+              <Text style={{ fontSize: 11, fontWeight: '600', color: c.text2 }}>{`${T('send')} ${T('now')}`}</Text>
+            </Pressable>
+          )}
         </View>
       )}
       {out === 'sending' && (
