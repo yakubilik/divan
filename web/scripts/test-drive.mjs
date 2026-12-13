@@ -1740,8 +1740,8 @@ group('the four things the panel could not do to a computer');
 
   // 1 · a tool that is not installed is installed from here, rather than being
   // a row that tells you to go and do it yourself: on the computer's own card
-  // under Settings › Computers since 8 Dec 2026.
-  await goMachine('Settings');
+  // under This computer › Computers (off Settings since 13 Dec 2026).
+  await act(async () => { w.history.pushState(null, '', '/machine/preferences/computers'); w.dispatchEvent(new w.PopStateEvent('popstate')); });
   for (let i = 0; i < 3; i++) await act(async () => {});
   const install = [...doc.querySelectorAll('button')]
     .find((b) => (b.textContent ?? '').trim() === 'Install Codex') ?? null;
@@ -2902,7 +2902,10 @@ group('Chat and Machine (HANDOVER §4.8, §4.9), and where a branch link leads')
   }
   await click(machineTab('Settings'));
   const page = doc.querySelector('[data-machine-page]')?.textContent ?? '';
-  under.sections = /This computer/.test(page) && /Update/.test(page) && !doc.querySelector('nav[aria-label^="Under"]');
+  // Owner, 13 Dec 2026: Settings holds General and More; the computers' cards
+  // and the update are not on it.
+  under.sections = /new chats start with/.test(page) && !/Paired devices|Add a computer|origin\/main/.test(page)
+    && !doc.querySelector('nav[aria-label^="Under"]');
   // Terminal: a tile opened over the wall takes a command and shows what comes back.
   await click(machineTab('Terminal'));
   if (find('Chats')) await click(find('Chats'));
@@ -2940,7 +2943,7 @@ group('Chat and Machine (HANDOVER §4.8, §4.9), and where a branch link leads')
   if (confirmDel) await click(confirmDel);
   await settle();
   const deleted = sent('account.delete');
-  ok('Machine has four tabs at their own paths (Computers, Accounts, Terminal, Settings) and no sub-page row; Screen, Folders, Plan limits and Change open their pages from Computers; Settings holds This computer and Update; Terminal takes a command; account.login and account.delete still go out',
+  ok('Machine has four tabs at their own paths (Computers, Accounts, Terminal, Settings) and no sub-page row; Screen, Folders, Plan limits and Change open their pages from Computers; Settings holds General, not the computers or Update; Terminal takes a command; account.login and account.delete still go out',
     JSON.stringify(paths) === JSON.stringify(['/machine/accounts', '/machine/terminal', '/machine/settings', '/machine/machines'])
     && Object.values(under).every(Boolean) && Object.keys(under).length === 5
     && command && login && deleted,
