@@ -3461,7 +3461,7 @@ def _merge(conn, t, cfg: dict, allowed: list[str]) -> str:
     # own "would be overwritten" refusal — which it gives before writing anything, staged
     # changes included — counts as the checkout being busy. LC_ALL=C keeps that text English.
     r = subprocess.run(["git", "-C", repo, "merge", "--no-ff", "--no-edit", "-m",
-                        f"Merge ustabasi #{t['id']}: {t['title']}", branch], capture_output=True, text=True,
+                        merge_message(repo, base, branch, t["id"]), branch], capture_output=True, text=True,
                        env={**os.environ, "LC_ALL": "C"})
     if r.returncode != 0 and "would be overwritten by merge" in (r.stderr + r.stdout):
         files = [l.strip() for l in (r.stderr + r.stdout).splitlines() if l.startswith(("\t", "  "))]
@@ -3564,6 +3564,14 @@ def _fetch_base(wt: str, remote: str, rbranch: str) -> str | None:
         if attempt == 0:
             time.sleep(1)
     return err
+
+
+def merge_message(repo: str, base: str, branch: str, tid: int) -> str:
+    """The merge commit's message: the worker's first commit subject, which is written in
+    `artifact_language`, never the ticket's title, which is in the owner's language."""
+    first = _git(repo, "log", "--reverse", "--no-merges", "--format=%s", f"{base}..{branch}",
+                 check=False).strip().splitlines()
+    return f"Merge ustabasi #{tid}: {first[0]}" if first else f"Merge ustabasi #{tid}"
 
 
 def _land_on_remote(conn, t, cfg: dict, remote: str, rbranch: str) -> str:

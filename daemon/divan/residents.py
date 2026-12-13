@@ -69,6 +69,7 @@ import threading
 import time
 import unicodedata
 import uuid
+import weakref
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
@@ -650,27 +651,104 @@ def _now() -> float:
     return time.time()
 
 
+_RLOCK_TYPE = type(threading.RLock())
+_WRAPPED_LOCKS: weakref.WeakKeyDictionary[Any, _ReentrantLock] = weakref.WeakKeyDictionary()
+_WRAP_GUARD = threading.Lock()
+
+
+class _ReentrantLock:
+    """Make a plain `threading.Lock` re-entrant for callers that hand one in."""
+
+    def __init__(self, lock: Any):
+        self._lock = lock
+        self._guard = threading.Lock()
+        self._owner: int | None = None
+        self._depth = 0
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        me = threading.get_ident()
+        with self._guard:
+            if self._owner == me:
+                self._depth += 1
+                return True
+        ok = self._lock.acquire(blocking, timeout) if timeout >= 0 else self._lock.acquire(blocking)
+        if ok:
+            with self._guard:
+                self._owner = me
+                self._depth = 1
+        return ok
+
+    def release(self) -> None:
+        me = threading.get_ident()
+        with self._guard:
+            if self._owner != me:
+                raise RuntimeError("cannot release un-acquired lock")
+            self._depth -= 1
+            if self._depth > 0:
+                return
+            self._owner = None
+        self._lock.release()
+
+    def __enter__(self) -> _ReentrantLock:
+        self.acquire()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.release()
+
+
+def reentrant_lock(lock: Any) -> Any:
+    """Ensure a shared connection lock can be re-entered by nested DB calls."""
+    if isinstance(lock, (_RLOCK_TYPE, _ReentrantLock)):
+        return lock
+    with _WRAP_GUARD:
+        wrapped = _WRAPPED_LOCKS.get(lock)
+        if wrapped is None:
+            wrapped = _ReentrantLock(lock)
+            _WRAPPED_LOCKS[lock] = wrapped
+        return wrapped
+
+
 class Store:
     """Every read and write of residents, routines and runs, on the daemon's
     own connection and behind its lock (as `divan.Board` is)."""
 
-    def __init__(self, conn: sqlite3.Connection, lock: threading.Lock):
+    def __init__(self, conn: sqlite3.Connection, lock: threading.RLock | threading.Lock):
         self._c = conn
-        self._lock = lock
-        migrate(conn)
+        self._lock = reentrant_lock(lock)
+        with self._lock:
+            migrate(conn)
+
+    def _row(self, sql: str, args: tuple = ()) -> sqlite3.Row | None:
+        with self._lock:
+            cur = self._c.execute(sql, args)
+            try:
+                return cur.fetchone()
+            finally:
+                cur.close()
 
     def _one(self, sql: str, args: tuple = ()) -> dict | None:
-        r = self._c.execute(sql, args).fetchone()
+        r = self._row(sql, args)
         return dict(r) if r else None
 
     def _all(self, sql: str, args: tuple = ()) -> list[dict]:
-        return [dict(r) for r in self._c.execute(sql, args).fetchall()]
+        with self._lock:
+            cur = self._c.execute(sql, args)
+            try:
+                rows = cur.fetchall()
+            finally:
+                cur.close()
+        return [dict(r) for r in rows]
 
     def _write(self, sql: str, args: tuple = ()) -> int:
         with self._lock:
             cur = self._c.execute(sql, args)
+            try:
+                out = cur.lastrowid or cur.rowcount
+            finally:
+                cur.close()
             self._c.commit()
-            return cur.lastrowid or cur.rowcount
+            return out
 
     # residents
     def resident(self, agent_id: str) -> dict | None:
@@ -704,7 +782,7 @@ class Store:
     def put_resident(self, agent_id: str, **fields: Any) -> dict:
         now = _now()
         with self._lock:
-            if self._c.execute("SELECT 1 FROM residents WHERE agent_id=?", (agent_id,)).fetchone() is None:
+            if self._row("SELECT 1 FROM residents WHERE agent_id=?", (agent_id,)) is None:
                 self._c.execute("INSERT INTO residents (agent_id, created_at, updated_at) VALUES (?,?,?)",
                                 (agent_id, now, now))
             if fields:
@@ -712,7 +790,7 @@ class Store:
                 self._c.execute(f"UPDATE residents SET {cols}, updated_at=? WHERE agent_id=?",
                                 (*fields.values(), now, agent_id))
             self._c.commit()
-        return self.resident(agent_id)
+            return self.resident(agent_id)
 
     # routines
     def routine(self, rid: str) -> dict | None:
@@ -728,9 +806,9 @@ class Store:
                          "AND next_run_at<=? ORDER BY next_run_at", (now,))
 
     def enabled_count(self, agent_id: str, besides: str | None = None) -> int:
-        r = self._c.execute("SELECT COUNT(*) FROM routines WHERE agent_id=? AND enabled=1 AND id!=?",
-                            (agent_id, besides or "")).fetchone()
-        return int(r[0])
+        r = self._row("SELECT COUNT(*) FROM routines WHERE agent_id=? AND enabled=1 AND id!=?",
+                      (agent_id, besides or ""))
+        return int(r[0]) if r else 0
 
     def add_routine(self, **fields: Any) -> dict:
         now = _now()
@@ -761,8 +839,12 @@ class Store:
                     "INSERT INTO routine_runs (routine_id, agent_id, slot, started_at, status, note) "
                     "VALUES (?,?,?,?,?,?)",
                     (routine["id"], routine["agent_id"], slot, _now(), status, note))
+                try:
+                    out = cur.lastrowid
+                finally:
+                    cur.close()
                 self._c.commit()
-                return cur.lastrowid
+                return out
         except sqlite3.IntegrityError:
             return None
 
@@ -799,17 +881,17 @@ class Store:
 
     def digest_since(self) -> float | None:
         """Where the last memory digest that worked stopped reading."""
-        r = self._c.execute(
+        r = self._row(
             "SELECT MAX(u.until) FROM routine_runs u JOIN routines t ON t.id=u.routine_id "
-            "WHERE t.created_by='digest' AND u.status IN ('quiet', 'reported')").fetchone()
+            "WHERE t.created_by='digest' AND u.status IN ('quiet', 'reported')")
         return float(r[0]) if r and r[0] is not None else None
 
     def delivered_since(self, agent_id: str, since: float) -> int:
-        r = self._c.execute(
+        r = self._row(
             "SELECT COUNT(*) FROM routine_runs r JOIN routines t ON t.id=r.routine_id "
             "WHERE r.agent_id=? AND r.delivered IN (1, 2) AND t.kind='check' AND r.ended_at>=?",
-            (agent_id, since)).fetchone()
-        return int(r[0])
+            (agent_id, since))
+        return int(r[0]) if r else 0
 
 
 # ── the scheduler ────────────────────────────────────────────────────────────

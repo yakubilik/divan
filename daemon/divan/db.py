@@ -109,6 +109,7 @@ def _chat_row(r: sqlite3.Row) -> dict:
 class DB:
     def __init__(self, path: Path):
         self.view_lock = asyncio.Lock()
+        self._lock = threading.RLock()
         path.parent.mkdir(parents=True, exist_ok=True)
         self._c = sqlite3.connect(str(path), check_same_thread=False)
         self._c.row_factory = sqlite3.Row
@@ -116,7 +117,7 @@ class DB:
         self._c.executescript(SCHEMA)
         self._migrate()
         divanmod.migrate(self._c)
-        cols = {r["name"] for r in self._c.execute("PRAGMA table_info(chats)").fetchall()}
+        cols = {r["name"] for r in self._all("PRAGMA table_info(chats)")}
         if "session_ids" not in cols:
             self._c.execute("ALTER TABLE chats ADD COLUMN session_ids TEXT DEFAULT '{}'")
         # Nothing can be running right after start; clear stale states from a
@@ -125,7 +126,7 @@ class DB:
         self.held_at_start: list[str] = []
         live: set[str] = set()
         interrupted = [r["id"] for r in
-                       self._c.execute("SELECT id FROM chats WHERE status!='idle'").fetchall()]
+                       self._all("SELECT id FROM chats WHERE status!='idle'")]
         interrupted_at_start = set(interrupted)
         # A chat whose CLI a holder kept through the restart was not
         # interrupted at all: the server takes it back (`attach_held`).
@@ -150,7 +151,6 @@ class DB:
         # process that is now starting again.
         self._c.execute("UPDATE chats SET bg='[]' WHERE bg IS NOT NULL AND bg!='[]'")
         self._c.commit()
-        self._lock = threading.Lock()
         # The board, on this connection and behind this lock. Built here rather
         # than by the server so that anything holding a DB — a test, a script —
         # has the board too, and so that there is only ever one of it.
@@ -166,13 +166,29 @@ class DB:
         # answer needs the attempt count on disk, and writing that down before
         # the turn starts again is what stops a turn that kills the daemon from
         # being retried for ever.
-        unfinished = [r[0] for r in self._c.execute(
+        unfinished = [r[0] for r in self._all(
             "SELECT DISTINCT chat_id FROM deliveries WHERE state='running'")]
         interrupted = list(dict.fromkeys(interrupted + [c for c in unfinished if c not in live]))
-        pending = [r[0] for r in self._c.execute(
+        pending = [r[0] for r in self._all(
             "SELECT DISTINCT chat_id FROM deliveries WHERE state='pending'")]
         self.to_resume = self._plan_resumes(interrupted)
         self.to_resume += self._plan_resumes([c for c in pending if c not in interrupted], running=False)
+
+    def _one(self, sql: str, args: Any = ()) -> sqlite3.Row | None:
+        with self._lock:
+            cur = self._c.execute(sql, args)
+            try:
+                return cur.fetchone()
+            finally:
+                cur.close()
+
+    def _all(self, sql: str, args: Any = ()) -> list[sqlite3.Row]:
+        with self._lock:
+            cur = self._c.execute(sql, args)
+            try:
+                return cur.fetchall()
+            finally:
+                cur.close()
 
     # A turn is picked up again once. Twice would let a turn that stops the
     # daemon stop it on every start, and a crash loop is worse than a question
@@ -201,9 +217,9 @@ class DB:
                 # retry guard while ordinary messages use their ledger attempts.
                 chat = self.get_chat(cid) or {}
                 end = self._last_turn_end(cid)
-                if not running or not chat.get("provider_session_id") or not self._c.execute(
+                if not running or not chat.get("provider_session_id") or not self._one(
                         "SELECT 1 FROM events WHERE chat_id=? AND seq>? AND type IN "
-                        "('tool.use', 'message.assistant') LIMIT 1", (cid, end)).fetchone():
+                        "('tool.use', 'message.assistant') LIMIT 1", (cid, end)):
                     self.close_interrupted_turn(cid)
                     continue
                 tries = self.meta_get("resume_tries", {}) or {}
@@ -233,18 +249,18 @@ class DB:
                 "may not have finished. Check where things stand and carry on.")
 
     def _last_turn_end(self, chat_id: str) -> int:
-        row = self._c.execute(
+        row = self._one(
             "SELECT MAX(seq) FROM events WHERE chat_id=? AND type IN ('turn.done', 'turn.error')",
-            (chat_id,)).fetchone()
-        return int(row[0] or 0)
+            (chat_id,))
+        return int(row[0] or 0) if row else 0
 
     def _close_open_tools(self, chat_id: str) -> None:
         """End the calls the dead turn left open. Their CLI is gone, so no
         result is coming; without one a client draws the row as running for
         as long as the chat is open (27 Nov 2026: "looking at files… 39m")."""
-        rows = self._c.execute(
+        rows = self._all(
             "SELECT type, payload FROM events WHERE chat_id=? ORDER BY seq DESC LIMIT 400",
-            (chat_id,)).fetchall()
+            (chat_id,))
         done: set = set()
         open_ids: list = []
         for r in rows:
@@ -272,16 +288,16 @@ class DB:
     def deliveries(self, chat_id: str | None = None,
                    states: tuple[str, ...] = ("held",)) -> list[dict]:
         holes = ",".join("?" for _ in states)
-        rows = self._c.execute(
+        rows = self._all(
             f"SELECT d.*, e.payload FROM deliveries d JOIN events e ON e.seq=d.seq "
             f"WHERE d.state IN ({holes})" + (" AND d.chat_id=?" if chat_id else "") +
-            " ORDER BY d.seq", (*states, *((chat_id,) if chat_id else ()))).fetchall()
+            " ORDER BY d.seq", (*states, *((chat_id,) if chat_id else ())))
         return [{"attachments": [], **json.loads(r["payload"]), **dict(r)} for r in rows]
 
     def delivery(self, chat_id: str, client_id: str) -> dict | None:
-        row = self._c.execute(
+        row = self._one(
             "SELECT d.*, e.payload FROM deliveries d JOIN events e ON e.seq=d.seq "
-            "WHERE d.chat_id=? AND d.client_id=?", (chat_id, client_id)).fetchone()
+            "WHERE d.chat_id=? AND d.client_id=?", (chat_id, client_id))
         return {"attachments": [], **json.loads(row["payload"]), **dict(row)} if row else None
 
     def delivery_state(self, seq: int, state: str, turn_id: str | None = None) -> dict | None:
@@ -292,7 +308,7 @@ class DB:
                             (state, turn_id, state, seq))
             if not changed.rowcount:
                 return None
-            row = self._c.execute("SELECT chat_id FROM deliveries WHERE seq=?", (seq,)).fetchone()
+            row = self._one("SELECT chat_id FROM deliveries WHERE seq=?", (seq,))
             return self._delivery_event(row["chat_id"], [{"seq": seq, "state": state}]) if row else None
 
     def delivery_ack(self, chat_id: str, client_id: str, ack: dict) -> None:
@@ -311,15 +327,15 @@ class DB:
         with self._lock, self._c:
             self._c.execute("UPDATE deliveries SET state='pending', turn_id=NULL, "
                             "attempts=MAX(0, attempts-1) WHERE seq=? AND state='running'", (seq,))
-            row = self._c.execute("SELECT chat_id,state FROM deliveries WHERE seq=?", (seq,)).fetchone()
+            row = self._one("SELECT chat_id,state FROM deliveries WHERE seq=?", (seq,))
             return self._delivery_event(row["chat_id"], [{"seq": seq, "state": row["state"]}]) if row else None
 
     def cancel_deliveries(self, chat_id: str,
                           states: tuple[str, ...] = ("pending", "running", "held")) -> dict | None:
         holes = ",".join("?" for _ in states)
         with self._lock, self._c:
-            rows = self._c.execute(f"SELECT seq FROM deliveries WHERE chat_id=? AND state IN ({holes}) ORDER BY seq",
-                                   (chat_id, *states)).fetchall()
+            rows = self._all(f"SELECT seq FROM deliveries WHERE chat_id=? AND state IN ({holes}) ORDER BY seq",
+                             (chat_id, *states))
             self._c.execute("UPDATE deliveries SET state='cancelled' WHERE chat_id=? "
                             f"AND state IN ({holes})", (chat_id, *states))
             return self._delivery_event(chat_id, [{"seq": r["seq"], "state": "cancelled"} for r in rows])
@@ -329,9 +345,14 @@ class DB:
             return None
         ts = time.time()
         payload = {"deliveries": rows}
-        cur = self._c.execute("INSERT INTO events(chat_id,type,payload,ts) VALUES(?,?,?,?)",
-                              (chat_id, "message.delivery", json.dumps(payload), ts))
-        return {"seq": cur.lastrowid, "chat_id": chat_id, "event": "message.delivery",
+        with self._lock:
+            cur = self._c.execute("INSERT INTO events(chat_id,type,payload,ts) VALUES(?,?,?,?)",
+                                  (chat_id, "message.delivery", json.dumps(payload), ts))
+            try:
+                seq = cur.lastrowid
+            finally:
+                cur.close()
+        return {"seq": seq, "chat_id": chat_id, "event": "message.delivery",
                 "data": payload, "ts": ts}
 
     def _migrate_deliveries(self, interrupted: set[str]) -> None:
@@ -407,10 +428,10 @@ class DB:
         greys out reads like one nobody cared about, and an Allow pressed on
         it later has to be able to say why it went nowhere (15 Oct 2026).
         """
-        rows = self._c.execute(
-            "SELECT chat_id, payload FROM events WHERE type='approval.request' ORDER BY seq").fetchall()
-        resolved = {json.loads(r["payload"]).get("request_id") for r in self._c.execute(
-            "SELECT payload FROM events WHERE type='approval.resolved'").fetchall()}
+        rows = self._all(
+            "SELECT chat_id, payload FROM events WHERE type='approval.request' ORDER BY seq")
+        resolved = {json.loads(r["payload"]).get("request_id") for r in self._all(
+            "SELECT payload FROM events WHERE type='approval.resolved'")}
         for r in rows:
             rid = json.loads(r["payload"]).get("request_id")
             if rid and rid not in resolved:
@@ -423,10 +444,10 @@ class DB:
         process ended is over — the agent's command lost its answer with it —
         so the card is closed as `dropped` rather than left asking for hands
         nothing is waiting on."""
-        closed = {json.loads(r["payload"]).get("handover_id") for r in self._c.execute(
-            "SELECT payload FROM events WHERE type='handover.closed'").fetchall()}
-        for r in self._c.execute(
-                "SELECT chat_id, payload FROM events WHERE type='handover.open' ORDER BY seq").fetchall():
+        closed = {json.loads(r["payload"]).get("handover_id") for r in self._all(
+            "SELECT payload FROM events WHERE type='handover.closed'")}
+        for r in self._all(
+                "SELECT chat_id, payload FROM events WHERE type='handover.open' ORDER BY seq"):
             data = json.loads(r["payload"])
             hid = data.get("handover_id")
             if hid and hid not in closed:
@@ -436,9 +457,9 @@ class DB:
 
     def approval_outcome(self, chat_id: str, request_id: str) -> dict | None:
         """How an approval request ended, or None if it never did (or never was)."""
-        for r in self._c.execute(
+        for r in self._all(
                 "SELECT payload FROM events WHERE chat_id=? AND type='approval.resolved' ORDER BY seq DESC",
-                (chat_id,)).fetchall():
+                (chat_id,)):
             data = json.loads(r["payload"])
             if data.get("request_id") == request_id:
                 return data
@@ -446,41 +467,42 @@ class DB:
 
     def _migrate(self) -> None:
         """Additive column migrations for databases created by older versions."""
-        have = {r[1] for r in self._c.execute("PRAGMA table_info(chats)")}
-        for col, decl in (("account_id", "TEXT"), ("agent_id", "TEXT"),
-                          ("pool_pinned", "INTEGER DEFAULT 0"), ("project_id", "TEXT"),
-                          ("project_set", "INTEGER DEFAULT 0"), ("owner", "TEXT"),
-                          # who the title is by ('user' once a person renamed it) and how
-                          # many messages had been sent when it was last looked at (`naming`)
-                          ("title_by", "TEXT"), ("named_at", "INTEGER DEFAULT 0"),
-                          # what the chat is working on, in a line, and what has
-                          # been done in it, a line each (`recap`)
-                          ("task", "TEXT"), ("done", "TEXT"),
-                          # the list's lights (`mark_chat`): when a turn last
-                          # ended and whether it failed, when somebody last
-                          # looked, and what the chat left running in the
-                          # background after its turn ended
-                          ("done_at", "REAL"), ("done_failed", "INTEGER DEFAULT 0"),
-                          ("seen_at", "REAL"), ("bg", "TEXT DEFAULT '[]'"),
-                          # what filed the chat (`file_chat`): 'work' or 'folder'
-                          ("project_by", "TEXT"),
-                          # a job's own chat, kept out of sight (`BACKGROUND_OPENERS`)
-                          ("background", "INTEGER DEFAULT 0")):
-            if col not in have:
-                self._c.execute(f"ALTER TABLE chats ADD COLUMN {col} {decl}")
-        if "project_by" not in have:
-            # Filed before anybody wrote down what by; `_file_unfiled` sorts out which.
-            self._c.execute("UPDATE chats SET project_by='before' "
-                            "WHERE project_set=0 AND project_id IS NOT NULL AND project_id!=''")
-        if "background" not in have:
-            # Opened by a job before jobs said so: known by the first message the job sends.
-            like = " OR ".join("json_extract(e.payload, '$.text') LIKE ?" for _ in self.BACKGROUND_OPENERS)
-            self._c.execute(
-                "UPDATE chats SET background=1 WHERE archived=1 AND id IN ("
-                " SELECT e.chat_id FROM events e JOIN (SELECT chat_id, MIN(seq) s FROM events"
-                f" WHERE type='message.user' GROUP BY chat_id) f ON e.seq=f.s WHERE {like})",
-                [p + "%" for p in self.BACKGROUND_OPENERS])
-        self._c.commit()
+        with self._lock:
+            have = {r[1] for r in self._all("PRAGMA table_info(chats)")}
+            for col, decl in (("account_id", "TEXT"), ("agent_id", "TEXT"),
+                              ("pool_pinned", "INTEGER DEFAULT 0"), ("project_id", "TEXT"),
+                              ("project_set", "INTEGER DEFAULT 0"), ("owner", "TEXT"),
+                              # who the title is by ('user' once a person renamed it) and how
+                              # many messages had been sent when it was last looked at (`naming`)
+                              ("title_by", "TEXT"), ("named_at", "INTEGER DEFAULT 0"),
+                              # what the chat is working on, in a line, and what has
+                              # been done in it, a line each (`recap`)
+                              ("task", "TEXT"), ("done", "TEXT"),
+                              # the list's lights (`mark_chat`): when a turn last
+                              # ended and whether it failed, when somebody last
+                              # looked, and what the chat left running in the
+                              # background after its turn ended
+                              ("done_at", "REAL"), ("done_failed", "INTEGER DEFAULT 0"),
+                              ("seen_at", "REAL"), ("bg", "TEXT DEFAULT '[]'"),
+                              # what filed the chat (`file_chat`): 'work' or 'folder'
+                              ("project_by", "TEXT"),
+                              # a job's own chat, kept out of sight (`BACKGROUND_OPENERS`)
+                              ("background", "INTEGER DEFAULT 0")):
+                if col not in have:
+                    self._c.execute(f"ALTER TABLE chats ADD COLUMN {col} {decl}")
+            if "project_by" not in have:
+                # Filed before anybody wrote down what by; `_file_unfiled` sorts out which.
+                self._c.execute("UPDATE chats SET project_by='before' "
+                                "WHERE project_set=0 AND project_id IS NOT NULL AND project_id!=''")
+            if "background" not in have:
+                # Opened by a job before jobs said so: known by the first message the job sends.
+                like = " OR ".join("json_extract(e.payload, '$.text') LIKE ?" for _ in self.BACKGROUND_OPENERS)
+                self._c.execute(
+                    "UPDATE chats SET background=1 WHERE archived=1 AND id IN ("
+                    " SELECT e.chat_id FROM events e JOIN (SELECT chat_id, MIN(seq) s FROM events"
+                    f" WHERE type='message.user' GROUP BY chat_id) f ON e.seq=f.s WHERE {like})",
+                    [p + "%" for p in self.BACKGROUND_OPENERS])
+            self._c.commit()
 
     # How the jobs that run out of sight (posting agents, their repairs, the
     # daily Vice runs, the job watch) opened their chats before `background`
@@ -496,14 +518,14 @@ class DB:
 
     # ── groups ─────────────────────────────────────────────────────────────
     def list_groups(self) -> list[dict]:
-        rows = self._c.execute("SELECT * FROM groups ORDER BY sort, created_at").fetchall()
+        rows = self._all("SELECT * FROM groups ORDER BY sort, created_at")
         return [dict(r) for r in rows]
 
     def create_group(self, name: str) -> dict:
-        if any(g["name"].strip().lower() == name.strip().lower() for g in self.list_groups()):
-            raise ValueError("a group with that name already exists")
-        g = {"id": new_id(), "name": name, "sort": 0, "created_at": time.time()}
         with self._lock:
+            if any(g["name"].strip().lower() == name.strip().lower() for g in self.list_groups()):
+                raise ValueError("a group with that name already exists")
+            g = {"id": new_id(), "name": name, "sort": 0, "created_at": time.time()}
             self._c.execute("INSERT INTO groups VALUES (:id,:name,:sort,:created_at)", g)
             self._c.commit()
         return g
@@ -536,10 +558,10 @@ class DB:
         order = " ORDER BY chats.pinned DESC, chats.updated_at DESC"
         if not include_archived or archived_limit is None:
             q = self._CHATS + ("" if include_archived else " WHERE chats.archived=0") + order
-            return [_chat_row(r) for r in self._c.execute(q).fetchall()]
+            return [_chat_row(r) for r in self._all(q)]
         q = (self._CHATS + " WHERE chats.archived=0 OR chats.id IN (SELECT id FROM chats"
              " WHERE archived=1 ORDER BY updated_at DESC LIMIT ?)" + order)
-        return [_chat_row(r) for r in self._c.execute(q, (max(0, int(archived_limit)),)).fetchall()]
+        return [_chat_row(r) for r in self._all(q, (max(0, int(archived_limit)),))]
 
     def archived_page(self, before: float | None, limit: int) -> list[dict]:
         """Archived chats, newest first, older than `before` (updated_at)."""
@@ -550,10 +572,10 @@ class DB:
             args.append(float(before))
         q += " ORDER BY chats.updated_at DESC LIMIT ?"
         args.append(max(1, int(limit)))
-        return [_chat_row(r) for r in self._c.execute(q, args).fetchall()]
+        return [_chat_row(r) for r in self._all(q, args)]
 
     def get_chat(self, cid: str) -> dict | None:
-        r = self._c.execute(self._CHATS + " WHERE chats.id=?", (cid,)).fetchone()
+        r = self._one(self._CHATS + " WHERE chats.id=?", (cid,))
         return _chat_row(r) if r else None
 
     def file_chat(self, cid: str) -> None:
@@ -572,16 +594,17 @@ class DB:
         replaces it — or a chat opened in the Divan repo is a Divan chat for
         good, whatever it turns out to be about.
         """
-        chat = self._c.execute("SELECT cwd, project_id, project_set, project_by FROM chats "
-                               "WHERE id=?", (cid,)).fetchone()
-        if (not chat or chat["project_set"]
-                or (chat["project_id"] and chat["project_by"] != "folder")):
-            return
-        repos = [(r["path"], r["project_id"])
-                 for r in self._c.execute("SELECT project_id, path FROM project_repos")]
-        inputs = (r["payload"] for r in self._c.execute(
-            "SELECT payload FROM events WHERE chat_id=? AND type='tool.use' "
-            "ORDER BY seq DESC LIMIT ?", (cid, filing.WINDOW)))
+        with self._lock:
+            chat = self._one("SELECT cwd, project_id, project_set, project_by FROM chats "
+                             "WHERE id=?", (cid,))
+            if (not chat or chat["project_set"]
+                    or (chat["project_id"] and chat["project_by"] != "folder")):
+                return
+            repos = [(r["path"], r["project_id"])
+                     for r in self._all("SELECT project_id, path FROM project_repos")]
+            inputs = [r["payload"] for r in self._all(
+                "SELECT payload FROM events WHERE chat_id=? AND type='tool.use' "
+                "ORDER BY seq DESC LIMIT ?", (cid, filing.WINDOW))]
         pid, by = filing.decide(inputs, chat["cwd"], filing.matcher(repos))
         with self._lock:
             self._c.execute("UPDATE chats SET project_id=?, project_by=? "
@@ -591,35 +614,35 @@ class DB:
     def set_project(self, cid: str, pid: str | None) -> dict | None:
         """A person files the chat under `pid` (None/'' = Unfiled), for good."""
         pid = pid or ""
-        if pid and not self._c.execute("SELECT 1 FROM projects WHERE id=?", (pid,)).fetchone():
-            raise ValueError("no such project")
         with self._lock:
+            if pid and not self._one("SELECT 1 FROM projects WHERE id=?", (pid,)):
+                raise ValueError("no such project")
             self._c.execute("UPDATE chats SET project_id=?, project_set=1, updated_at=? WHERE id=?",
                             (pid, time.time(), cid))
             self._c.commit()
-        return self.get_chat(cid)
+            return self.get_chat(cid)
 
     def _file_unfiled(self) -> None:
         """File every chat whose product is still a guess: the ones from before
         chats were filed at all, and the ones only their folder filed. At start,
         and when the company's products or their folders changed
         (`Server.sync_company`)."""
-        before = self._c.execute("SELECT id, cwd, project_id FROM chats "
-                                 "WHERE project_by='before'").fetchall()
+        before = self._all("SELECT id, cwd, project_id FROM chats "
+                           "WHERE project_by='before'")
         if before:
             # Filed before what filed it was written down. One whose product is
             # its folder's was most likely filed by that folder and never looked
             # at again; any other was filed by its work.
             repos = [(r["path"], r["project_id"])
-                     for r in self._c.execute("SELECT project_id, path FROM project_repos")]
+                     for r in self._all("SELECT project_id, path FROM project_repos")]
             found = filing.matcher(repos)
             with self._lock:
                 for r in before:
                     by = "folder" if r["project_id"] in found(r["cwd"] or "") else "work"
                     self._c.execute("UPDATE chats SET project_by=? WHERE id=?", (by, r["id"]))
                 self._c.commit()
-        for r in self._c.execute("SELECT id FROM chats WHERE project_set=0 AND "
-                                 "(project_id IS NULL OR project_by='folder')").fetchall():
+        for r in self._all("SELECT id FROM chats WHERE project_set=0 AND "
+                           "(project_id IS NULL OR project_by='folder')"):
             self.file_chat(r["id"])
 
     def create_chat(self, **kw: Any) -> dict:
@@ -767,22 +790,21 @@ class DB:
         args = () if cid is None else (cid,)
         if cid is not None:
             query += " AND chat_id=?"
-        return {p for row in self._c.execute(query, args)
+        return {p for row in self._all(query, args)
                 for p in attachments.view_paths(json.loads(row["payload"]))}
 
     def chats_that_showed(self, path: str) -> list[str]:
         """The chats with an event whose attachments name this exact path."""
-        with self._lock:
-            rows = self._c.execute(
-                "SELECT DISTINCT e.chat_id FROM events e, json_each(e.payload, '$.attachments') a "
-                "WHERE json_type(e.payload, '$.attachments')='array' "
-                "AND json_extract(a.value, '$.path')=?", (path,)).fetchall()
+        rows = self._all(
+            "SELECT DISTINCT e.chat_id FROM events e, json_each(e.payload, '$.attachments') a "
+            "WHERE json_type(e.payload, '$.attachments')='array' "
+            "AND json_extract(a.value, '$.path')=?", (path,))
         return [r["chat_id"] for r in rows]
 
     def delete_chat(self, cid: str) -> set[Path]:
         """Delete a confirmed chat and return copies whose last owner went away."""
         with self._lock, self._c:
-            if not self._c.execute("SELECT 1 FROM chats WHERE id=?", (cid,)).fetchone():
+            if not self._one("SELECT 1 FROM chats WHERE id=?", (cid,)):
                 return set()
             owned = self._view_paths(cid)
             self._c.execute("DELETE FROM deliveries WHERE chat_id=?", (cid,))
@@ -797,51 +819,62 @@ class DB:
         ts = time.time()
         # Nothing stored holds the value of a keychain item the daemon knows.
         payload = secret_values.scrub_obj(payload)
-        with self._lock, self._c:
-            origin = payload.get("origin") or {}
-            if type_ == "message.assistant" and origin.get("kind") == "routine" and origin.get("run_id"):
-                previous = self._c.execute(
-                    "SELECT * FROM events WHERE type='message.assistant' "
-                    "AND json_extract(payload,'$.origin.kind')='routine' "
-                    "AND json_extract(payload,'$.origin.run_id')=? LIMIT 1", (origin["run_id"],)).fetchone()
-                if previous:
-                    return self._event_row(previous)
-            if type_ in ("turn.done", "turn.error") and turn_id:
-                rows = self._c.execute("SELECT seq FROM deliveries WHERE chat_id=? "
-                                       "AND turn_id=? AND state='running'", (chat_id, turn_id)).fetchall()
-                payload = {**payload, "deliveries": [{"seq": r["seq"], "state": "done"} for r in rows]}
-            cur = self._c.execute(
-                "INSERT INTO events (chat_id,type,payload,ts) VALUES (?,?,?,?)",
-                (chat_id, type_, json.dumps(payload, ensure_ascii=False), ts),
-            )
-            seq = cur.lastrowid
-            if type_ == "message.user":
-                self._c.execute("INSERT INTO deliveries(seq,chat_id,client_id,state,turn_id,attempts) VALUES(?,?,?,?,?,?)",
-                                (seq, chat_id, payload.get("client_id"),
-                                 "held" if payload.get("held") else "running" if turn_id else "pending",
-                                 turn_id, int(bool(turn_id))))
-            elif type_ in ("turn.done", "turn.error") and turn_id:
-                self._c.execute("UPDATE deliveries SET state='done' WHERE chat_id=? "
-                                "AND turn_id=? AND state='running'", (chat_id, turn_id))
-        event = {"seq": seq, "chat_id": chat_id, "event": type_, "data": payload, "ts": ts}
-        event = self._project_delivery(event)
+        with self._lock:
+            with self._c:
+                origin = payload.get("origin") or {}
+                if type_ == "message.assistant" and origin.get("kind") == "routine" and origin.get("run_id"):
+                    previous = self._one(
+                        "SELECT * FROM events WHERE type='message.assistant' "
+                        "AND json_extract(payload,'$.origin.kind')='routine' "
+                        "AND json_extract(payload,'$.origin.run_id')=? LIMIT 1", (origin["run_id"],))
+                    if previous:
+                        return self._event_row(previous)
+                if type_ in ("turn.done", "turn.error") and turn_id:
+                    rows = self._all("SELECT seq FROM deliveries WHERE chat_id=? "
+                                     "AND turn_id=? AND state='running'", (chat_id, turn_id))
+                    payload = {**payload, "deliveries": [{"seq": r["seq"], "state": "done"} for r in rows]}
+                cur = self._c.execute(
+                    "INSERT INTO events (chat_id,type,payload,ts) VALUES (?,?,?,?)",
+                    (chat_id, type_, json.dumps(payload, ensure_ascii=False), ts),
+                )
+                try:
+                    seq = cur.lastrowid
+                finally:
+                    cur.close()
+                if type_ == "message.user":
+                    self._c.execute("INSERT INTO deliveries(seq,chat_id,client_id,state,turn_id,attempts) VALUES(?,?,?,?,?,?)",
+                                    (seq, chat_id, payload.get("client_id"),
+                                     "held" if payload.get("held") else "running" if turn_id else "pending",
+                                     turn_id, int(bool(turn_id))))
+                elif type_ in ("turn.done", "turn.error") and turn_id:
+                    self._c.execute("UPDATE deliveries SET state='done' WHERE chat_id=? "
+                                    "AND turn_id=? AND state='running'", (chat_id, turn_id))
+            event = {"seq": seq, "chat_id": chat_id, "event": type_, "data": payload, "ts": ts}
+            event = self._project_delivery(event)
         if type_ == "message.user":
             event["data"]["queued"] = bool(payload.get("queued"))
         return event
 
     def events(self, chat_id: str, since_seq: int = 0, limit: int = 500) -> list[dict]:
-        rows = self._c.execute(
-            "SELECT * FROM events WHERE chat_id=? AND seq>? ORDER BY seq LIMIT ?",
-            (chat_id, since_seq, limit),
-        ).fetchall()
-        return self._event_rows(rows)
+        with self._lock:
+            rows = self._all(
+                "SELECT * FROM events WHERE chat_id=? AND seq>? ORDER BY seq LIMIT ?",
+                (chat_id, since_seq, limit),
+            )
+            return self._event_rows(rows)
 
     def last_phone_message_ts(self, chat_id: str) -> float | None:
         """When a phone last wrote to this chat: a `message.user` marked `phone`."""
-        row = self._c.execute("SELECT MAX(ts) FROM events WHERE chat_id=? AND type='message.user'"
-                              " AND json_extract(payload, '$.phone')",
-                              (chat_id,)).fetchone()
+        row = self._one("SELECT MAX(ts) FROM events WHERE chat_id=? AND type='message.user'"
+                        " AND json_extract(payload, '$.phone')",
+                        (chat_id,))
         return row[0] if row else None
+
+    def last_user_text(self, chat_id: str) -> str | None:
+        """The text of the person's most recent own message in a chat."""
+        row = self._c.execute("SELECT payload FROM events WHERE chat_id=? AND type='message.user'"
+                              " ORDER BY seq DESC LIMIT 1", (chat_id,)).fetchone()
+        return json.loads(row[0]).get("text") if row else None
 
     def recent_events(self, chat_id: str, limit: int = 500) -> list[dict]:
         """The last `limit` events of a chat, oldest first.
@@ -853,12 +886,13 @@ class DB:
         word said since is missing until the client asks two thousand five
         hundred more times.
         """
-        rows = self._c.execute(
-            "SELECT * FROM (SELECT * FROM events WHERE chat_id=? ORDER BY seq DESC LIMIT ?)"
-            " ORDER BY seq",
-            (chat_id, limit),
-        ).fetchall()
-        return self._event_rows(rows)
+        with self._lock:
+            rows = self._all(
+                "SELECT * FROM (SELECT * FROM events WHERE chat_id=? ORDER BY seq DESC LIMIT ?)"
+                " ORDER BY seq",
+                (chat_id, limit),
+            )
+            return self._event_rows(rows)
 
     def events_before(self, chat_id: str, before_seq: int, limit: int = 500) -> list[dict]:
         """The `limit` events just above a sequence number, oldest first.
@@ -868,18 +902,19 @@ class DB:
         top of that. Read from the back so the page is the one nearest to what
         is already on screen.
         """
-        rows = self._c.execute(
-            "SELECT * FROM (SELECT * FROM events WHERE chat_id=? AND seq<? ORDER BY seq DESC LIMIT ?)"
-            " ORDER BY seq",
-            (chat_id, before_seq, limit),
-        ).fetchall()
-        return self._event_rows(rows)
+        with self._lock:
+            rows = self._all(
+                "SELECT * FROM (SELECT * FROM events WHERE chat_id=? AND seq<? ORDER BY seq DESC LIMIT ?)"
+                " ORDER BY seq",
+                (chat_id, before_seq, limit),
+            )
+            return self._event_rows(rows)
 
     def count_events(self, chat_id: str, since_seq: int = 0) -> int:
-        row = self._c.execute(
+        row = self._one(
             "SELECT COUNT(*) AS n FROM events WHERE chat_id=? AND seq>?",
             (chat_id, since_seq),
-        ).fetchone()
+        )
         return int(row["n"]) if row else 0
 
     def _event_row(self, r) -> dict:
@@ -907,7 +942,7 @@ class DB:
         for offset in range(0, len(targets), 500):
             batch = targets[offset:offset + 500]
             holes = ",".join("?" for _ in batch)
-            rows = self._c.execute(f"SELECT seq,chat_id,state FROM deliveries WHERE seq IN ({holes})", batch)
+            rows = self._all(f"SELECT seq,chat_id,state FROM deliveries WHERE seq IN ({holes})", batch)
             states.update(((r["chat_id"], r["seq"]), r["state"]) for r in rows)
         for event in events:
             data, cid = event["data"], event["chat_id"]
@@ -931,57 +966,60 @@ class DB:
         if not types:
             return []
         holes = ",".join("?" * len(types))
-        rows = self._c.execute(
+        rows = self._all(
             f"SELECT * FROM events WHERE chat_id=? AND type IN ({holes}) "
             "ORDER BY seq DESC LIMIT ?",
             (chat_id, *types, limit),
-        ).fetchall()
+        )
         return [{"seq": r["seq"], "chat_id": r["chat_id"], "event": r["type"],
                  "data": json.loads(r["payload"]), "ts": r["ts"]} for r in rows]
 
     def notice_event(self, chat_id: str, key: str) -> dict | None:
         """The notice (`resident.notice`) said in a chat under `key`, if one was."""
         with self._lock:
-            row = self._c.execute(
+            row = self._one(
                 "SELECT * FROM events WHERE chat_id=? AND type='message.assistant' "
                 "AND json_extract(payload,'$.origin.kind')='notice' "
-                "AND json_extract(payload,'$.origin.key')=? ORDER BY seq LIMIT 1", (chat_id, key)).fetchone()
-        return self._event_row(row) if row else None
+                "AND json_extract(payload,'$.origin.key')=? ORDER BY seq LIMIT 1", (chat_id, key))
+            return self._event_row(row) if row else None
 
     def last_tool_use(self, chat_id: str, tools: tuple[str, ...]) -> int:
         """The seq of the chat's newest call of one of `tools`, 0 for none."""
         if not tools:
             return 0
         holes = ",".join("?" * len(tools))
-        row = self._c.execute(
+        row = self._one(
             f"SELECT MAX(seq) FROM events WHERE chat_id=? AND type='tool.use' "
-            f"AND json_extract(payload, '$.tool') IN ({holes})", (chat_id, *tools)).fetchone()
-        return int(row[0] or 0)
+            f"AND json_extract(payload, '$.tool') IN ({holes})", (chat_id, *tools))
+        return int(row[0] or 0) if row else 0
 
     def spoken(self, chat_id: str) -> list[dict]:
         """What was said in a chat, by either side, oldest first: no tool
         calls, no deltas. What `naming` reads."""
-        rows = self._c.execute(
-            "SELECT * FROM events WHERE chat_id=? AND type IN ('message.user','message.assistant') "
-            "ORDER BY seq", (chat_id,)).fetchall()
-        return self._event_rows(rows)
+        with self._lock:
+            rows = self._all(
+                "SELECT * FROM events WHERE chat_id=? AND type IN ('message.user','message.assistant') "
+                "ORDER BY seq", (chat_id,))
+            return self._event_rows(rows)
 
     def spoken_between(self, since: float, until: float, limit: int = 20000) -> list[dict]:
         """What was said after `since` and up to `until`, by either side, in
         every chat the person said something in then: what the nightly memory
         digest reads (`agent_memory.collect`). Oldest first, at most `limit`;
         the rest is for a read that starts where this one ended."""
-        rows = self._c.execute(
-            "SELECT * FROM events WHERE type IN ('message.user','message.assistant') AND ts>? AND ts<=? "
-            "AND chat_id IN (SELECT chat_id FROM events WHERE type='message.user' AND ts>? AND ts<=?) "
-            "ORDER BY ts, seq LIMIT ?",
-            (float(since), float(until), float(since), float(until), int(limit))).fetchall()
-        return self._event_rows(rows)
+        with self._lock:
+            rows = self._all(
+                "SELECT * FROM events WHERE type IN ('message.user','message.assistant') AND ts>? AND ts<=? "
+                "AND chat_id IN (SELECT chat_id FROM events WHERE type='message.user' AND ts>? AND ts<=?) "
+                "ORDER BY ts, seq LIMIT ?",
+                (float(since), float(until), float(since), float(until), int(limit)))
+            return self._event_rows(rows)
 
     def said_count(self, chat_id: str) -> int:
-        return self._c.execute(
+        r = self._one(
             "SELECT COUNT(*) FROM events WHERE chat_id=? AND type='message.user'", (chat_id,)
-        ).fetchone()[0]
+        )
+        return int(r[0]) if r else 0
 
     def brief_spoken(self, chat_id: str, first: int, last: int, replies: int) -> list[dict]:
         """Only the opening and latest text that the title/recap can use.
@@ -990,17 +1028,18 @@ class DB:
         of a long conversation are never loaded or decoded in Python.
         """
         def page(kind: str, count: int, direction: str) -> list[dict]:
-            rows = self._c.execute(
+            rows = self._all(
                 "SELECT seq, type, ts, substr(json_extract(payload, '$.text'), 1, 8192) AS text "
                 "FROM events WHERE chat_id=? AND type=? "
                 "AND length(trim(COALESCE(json_extract(payload, '$.text'), ''), char(9,10,13,32))) > 0 "
-                f"ORDER BY seq {direction} LIMIT ?", (chat_id, kind, count)).fetchall()
+                f"ORDER BY seq {direction} LIMIT ?", (chat_id, kind, count))
             return [{"seq": r["seq"], "event": r["type"], "ts": r["ts"],
                      "chat_id": chat_id, "data": {"text": r["text"]}} for r in rows]
 
-        head = page("message.user", first, "ASC")
-        tail = page("message.user", last + 1, "DESC")
-        kept = {e["seq"]: e for e in head + tail[:last] + page("message.assistant", replies, "DESC")}
+        with self._lock:
+            head = page("message.user", first, "ASC")
+            tail = page("message.user", last + 1, "DESC")
+            kept = {e["seq"]: e for e in head + tail[:last] + page("message.assistant", replies, "DESC")}
         if len(tail) > last and head and tail[-1]["seq"] > head[-1]["seq"]:
             e = tail[-1]
             kept[e["seq"]] = {**e, "data": {"text": "[…]"}}
@@ -1017,22 +1056,23 @@ class DB:
         This walks idx_events_chat (chat_id, seq) backwards from the newest row
         and stops at the `limit`-th message.
         """
-        rows = self._c.execute(
-            "SELECT * FROM (SELECT * FROM events WHERE chat_id=?"
-            " AND type IN ('message.user','message.assistant')"
-            " ORDER BY seq DESC LIMIT ?) ORDER BY seq",
-            (chat_id, limit),
-        ).fetchall()
-        return self._event_rows(rows)
+        with self._lock:
+            rows = self._all(
+                "SELECT * FROM (SELECT * FROM events WHERE chat_id=?"
+                " AND type IN ('message.user','message.assistant')"
+                " ORDER BY seq DESC LIMIT ?) ORDER BY seq",
+                (chat_id, limit),
+            )
+            return self._event_rows(rows)
 
     def last_event_ts(self) -> float | None:
         """When anything last happened in any chat."""
-        r = self._c.execute("SELECT ts FROM events ORDER BY seq DESC LIMIT 1").fetchone()
+        r = self._one("SELECT ts FROM events ORDER BY seq DESC LIMIT 1")
         return float(r[0]) if r else None
 
     def last_seq(self, chat_id: str) -> int:
-        r = self._c.execute("SELECT MAX(seq) FROM events WHERE chat_id=?", (chat_id,)).fetchone()
-        return int(r[0] or 0)
+        r = self._one("SELECT MAX(seq) FROM events WHERE chat_id=?", (chat_id,))
+        return int(r[0] or 0) if r else 0
 
     # ── plan limits ────────────────────────────────────────────────────────
     # The tool reports what is left of the plan only while a turn is running.
@@ -1094,10 +1134,10 @@ class DB:
 
         def like(n: str) -> str:
             return "%" + n.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-        r = self._c.execute(
+        r = self._one(
             "SELECT ts FROM events WHERE chat_id=? AND type='message.assistant' AND ("
             + " OR ".join(["payload LIKE ? ESCAPE '\\'"] * len(needles)) + ") ORDER BY seq DESC LIMIT 1",
-            (chat_id, *[like(n) for n in needles])).fetchone()
+            (chat_id, *[like(n) for n in needles]))
         return float(r["ts"]) if r else None
 
     def shared_services(self, limit: int = 256) -> list[str]:
@@ -1107,9 +1147,9 @@ class DB:
         blanking their values (`secret_values`). Names only; once, off the loop."""
         from . import secret_share
         found: list[str] = []
-        rows = self._c.execute(
+        rows = self._all(
             "SELECT payload FROM events WHERE type IN ('message.assistant', 'tool.result') "
-            "AND payload LIKE '%[secret-share rac-secret-%' ORDER BY seq DESC").fetchall()
+            "AND payload LIKE '%[secret-share rac-secret-%' ORDER BY seq DESC")
         for r in rows:
             for m in secret_share.TOKEN.finditer(r["payload"]):
                 if m.group(1) not in found:
@@ -1119,7 +1159,7 @@ class DB:
         return found
 
     def meta_get(self, key: str, default: Any = None) -> Any:
-        r = self._c.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        r = self._one("SELECT value FROM meta WHERE key=?", (key,))
         if r is None:
             return default
         try:
@@ -1149,7 +1189,7 @@ class DB:
         turn of any chat, so a row that should go does not last long.
         """
         out: dict[str, dict[str, dict]] = {}
-        for r in self._c.execute("SELECT * FROM limits").fetchall():
+        for r in self._all("SELECT * FROM limits"):
             try:
                 d = json.loads(r["payload"])
             except Exception:

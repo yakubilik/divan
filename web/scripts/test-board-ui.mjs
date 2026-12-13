@@ -469,29 +469,21 @@ try {
   ok('somebody who is not the admin writes into the Backlog and nowhere else',
     same(backlog, ['Backlog', 'SPAN', 0]) && (await asked('board.item.create'))[0]?.column === 'ice_box' && (await columns()).ice_box[0] === 'i70', say(backlog));
 
-  // A title the queue will not file: one more field, only there.
+  // A title in the owner's language is filed as it is: no second, English one is asked for.
   await b.cold('/board');
   await click('.dv-cb-add');
   await wait(200);
   await type(TURKISH);
-  const field = () => b.evaluate(`return !!document.querySelector('[name=ticket_title]');`);
-  const person = await field();
   await click('.dv-cb-new .who button:last-child');
   await wait(60);
-  const agent = await field();
-  await key('Escape', 27); // what is written is not thrown away
-  const kept = await field();
+  const fields = await b.evaluate(`return document.querySelectorAll('.dv-cb-new input').length;`);
   await click('.dv-cb-new .dv-btn--ghost');
   await drag('i63', '[data-item="i68"]');
-  await wait(300);
-  const asks = await b.evaluate(`return document.activeElement?.name;`);
-  await type('Simplify the payment page');
-  await key('Enter', 13);
   await wait(500);
-  ok('the agent’s item with a title that is not English asks for an English one, when it is made and when it is dragged to it',
-    same([person, agent, kept], [false, true, true]) && asks === 'ticket_title'
-    && same(await asked('board.item.update'), [{ item_id: 'i63', ticket_title: 'Simplify the payment page' }])
-    && (await columns()).in_progress.includes('i63'), say({ person, agent, kept, asks, now: await columns() }));
+  ok('the agent’s item with a title in the owner’s language is made and dragged to it without asking for an English one',
+    fields === 1 && same(await asked('board.item.update'), [])
+    && (await asked('board.item.move')).some((m) => m.item_id === 'i63' && m.column === 'in_progress')
+    && (await columns()).in_progress.includes('i63'), say({ fields, now: await columns() }));
 
   console.log('── the liquid');
   await b.cold('/board');

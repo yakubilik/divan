@@ -29,6 +29,7 @@ import sys
 from pathlib import Path
 
 from . import askpass, keychain, residents
+from .config import language_name
 
 log = logging.getLogger("rac.preamble")
 
@@ -130,6 +131,20 @@ CODEX_FINISH_LINE = (
 )
 
 
+def language_line(cfg) -> str:
+    """What the daemon's `language` asks of a session; empty when none is set."""
+    name = language_name(getattr(cfg, "language", ""))
+    if not name:
+        return ""
+    return (f"Language: this Divan speaks {name}. Write every line meant for a person in {name}: "
+            "replies, the short notes between tool calls, and a turn that a background result or "
+            "a notification started, even though that text reaches you in English. The same goes "
+            "for every Divan board card or queue ticket you open or edit (its title, description "
+            "and comments) and every message you send to another chat (`divan chat send`) or to "
+            "another Divan. Code, commits, files in a repository, and pull requests and issues on "
+            "a code host keep that repository's own language rule.")
+
+
 def build(cfg, pc, tool: str = "claude") -> str:
     """The preamble for one session: where it is, then how to talk.
 
@@ -196,6 +211,7 @@ def build(cfg, pc, tool: str = "claude") -> str:
         f"- {secret_line()}",
         *([f"- {askpass.guidance(cfg)}"] if askpass.guidance(cfg) else []),
         f"- {captcha_line()}",
+        *([f"- {language_line(cfg)}"] if language_line(cfg) else []),
         f"- {agent_note_line()}",
         f"- {residents.skill_line(sys.executable)}",
         "",

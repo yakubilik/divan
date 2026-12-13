@@ -29,6 +29,7 @@ export const STUDIO_KEY = `${STUDIO.host}:${STUDIO.port}`;
  *  the steady load keeps its two. It answers with chats and an agent of its
  *  own, so a list drawn from the studio's is told apart from its own. */
 const FAR = localStorage.getItem('load.far') === '1';
+let failResidents = Number(localStorage.getItem('load.failResidents') || '0');
 const FAR_PEER = { id: 'far', name: 'far.local', host: '10.0.0.9', port: 8765, addr: '10.0.0.9:8765' };
 
 /** What a person who has used the panel has kept in this browser: the two
@@ -166,6 +167,13 @@ class FakeSocket {
     asked.push(type);
     setTimeout(() => {
       if (this.readyState !== 1) return;
+      if (type === 'resident.list' && !this.far && failResidents > 0) {
+        failResidents -= 1;
+        this.onmessage?.({ data: JSON.stringify({
+          type: 'error', id, data: { message: 'bad parameter or other API misuse', code: null },
+        }) });
+        return;
+      }
       this.onmessage?.({ data: JSON.stringify({ type: 'ok', id, data: answer(type, data ?? {}, this.far) }) });
     }, LATE[type] ?? 100);
   }
