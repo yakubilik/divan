@@ -132,10 +132,10 @@ def language_line(cfg) -> str:
     return (f"Language: this Divan speaks {name}. Write every line meant for a person in {name}: "
             "replies, the short notes between tool calls, and a turn that a background result or "
             "a notification started, even though that text reaches you in English. The same goes "
-            "for every ticket or board card you open or edit (its title, description and "
-            "comments) and every message you send to another chat (`divan chat send`) or to "
-            "another Divan. Code, commits and files in a repository keep that repository's own "
-            "language rule.")
+            "for every Divan board card or queue ticket you open or edit (its title, description "
+            "and comments) and every message you send to another chat (`divan chat send`) or to "
+            "another Divan. Code, commits, files in a repository, and pull requests and issues on "
+            "a code host keep that repository's own language rule.")
 
 
 def build(cfg, pc, tool: str = "claude") -> str:

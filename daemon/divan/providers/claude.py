@@ -290,6 +290,8 @@ class ClaudeProvider(Provider):
         those pay no tokens.
         """
         name = language_name(getattr(self.cfg, "language", ""))
+        if name == "English":           # what the model writes anyway: no tokens for it
+            return {}
         said = "This Divan speaks" if name else "The person writes in"
         if not name:
             try:

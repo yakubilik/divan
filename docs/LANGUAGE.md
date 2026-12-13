@@ -41,8 +41,9 @@ rule. Claude chats are reminded of it again before each turn's first word and
 after each tool call (`ClaudeProvider._language_line`). The queue takes it as
 its `owner_language` when its own `config.json` names none, and the queue's
 lines on a Plane item are worded from `<lang>/daemon/plane.json`. Without it,
-an agent follows the language of the person's own messages. Read at start-up:
-a change takes effect with the daemon's next restart.
+an agent follows the language of the person's own messages. A running daemon
+takes a change at its next start; a chat already open keeps the line it started
+with until its session is started again.
 
 ## What reads a pack
 

@@ -118,3 +118,7 @@ def test_the_last_message_is_the_persons_newest_own_one(tmp_path):
     db.append_event(cid, "message.user", {"text": TURKISH})
     db.append_event(cid, "message.assistant", {"text": "Done, here it is."})
     assert db.last_user_text(cid) == TURKISH
+
+
+def test_english_configured_adds_nothing_even_for_a_turkish_message(tmp_path):
+    assert _hook(_provider(tmp_path, lambda: TURKISH, language="en")) == {}

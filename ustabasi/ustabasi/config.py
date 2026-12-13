@@ -459,7 +459,7 @@ def setup_artifact_language(inp=None, out=None) -> str:
     inp = inp or sys.stdin
     out = out or sys.stderr
     default = DEFAULTS["artifact_language"]
-    out.write("Which language should commits, branches, code comments and ticket titles be written in?\n"
+    out.write("Which language should commits, branches and code comments be written in?\n"
               f"Language code or name [{default}]: ")
     out.flush()
     answer = (inp.readline() or "").strip() or default
