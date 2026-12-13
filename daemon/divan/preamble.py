@@ -123,6 +123,13 @@ WIDGETS_LINE = (
     "gist (what the card is and its headline, e.g. the recipe's name), saying the card is above."
 )
 
+# Codex misreads the house style's brevity rule as a limit on the turn itself
+# and stops after one lookup or an explanation instead of finishing the job.
+CODEX_FINISH_LINE = (
+    "Short applies to the reply, not to the work: finish the task the person asked "
+    "for before replying, and do not end a turn on an explanation when a fix was asked."
+)
+
 
 def language_line(cfg) -> str:
     """What the daemon's `language` asks of a session; empty when none is set."""
@@ -190,6 +197,7 @@ def build(cfg, pc, tool: str = "claude") -> str:
             "  one line what it is checking, and end your turn; its result wakes you and",
             "  you answer then. A scheduled run that says to finish in its turn wins.",
         ] if tool == "claude" else []),
+        *([f"- {CODEX_FINISH_LINE}"] if tool == "codex" else []),
         "- To show the person a file, name it in Markdown with its absolute path:",
         "  `![caption](/abs/path.png)` for a picture, `[name](/abs/path.pdf)` for",
         "  anything else. The app shows pictures inline and other files as an",
