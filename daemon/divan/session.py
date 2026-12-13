@@ -296,8 +296,10 @@ class ChatSession:
         #: What a silent turn was asked: on no timeline, so a move to another
         #: sign-in has to carry it along itself.
         self._unsaid: str | None = None
-        # The surface the model was last told the person writes from.
-        self._told_via: str | None = None
+        # The message the running turn delivers, and the surface it tells the
+        # model about, once the provider has the prompt (_surface_note).
+        self._turn_seq: int | None = None
+        self._surface_pending: str | None = None
         # limit refusals handed to the pool in this run of turns (LIMIT_MOVES_MAX)
         self._limit_moves = 0
         # A wait the pool asked for before the turn opened, done by `_run`
@@ -967,17 +969,19 @@ class ChatSession:
             said["via"] = via
         return said
 
-    def _surface_note(self) -> str:
-        """A line telling the model where the person now writes from, when
-        that is news: the first turn this session runs, or a move between the
-        phone and the web panel. The newest message the person typed decides;
-        notes from other agents, routines and scripts carry no `via`."""
-        via = next((e["data"]["via"] for e in self.db.tail_events(self.chat_id, ("message.user",), limit=8)
-                    if e["data"].get("via") in SURFACES), None)
-        if via is None or via == getattr(self, "_told_via", None):
-            return ""
-        self._told_via = via
-        return f"[{SURFACES[via]}]\n\n"
+    def _surface_note(self, text: str | None) -> tuple[str | None, str]:
+        """The surface the message this turn runs was typed on, and the line
+        that tells the model so, when that is news to this provider: its first
+        such message, or a move between the phone and the web panel. Nothing
+        for a turn that is not the person's own words (a restart's carry-on,
+        a note from another agent, a script)."""
+        seq = getattr(self, "_turn_seq", None)
+        said = self.db.events(self.chat_id, seq - 1, 1) if seq and text else []
+        via = (said[0]["data"].get("via") if said and said[0]["event"] == "message.user"
+               and said[0]["data"].get("text") == text else None)
+        if via not in SURFACES or via == getattr(self.provider, "surface_told", None):
+            return None, ""
+        return via, f"[{SURFACES[via]}]\n\n"
 
     async def send(self, text: str, attachments: list[dict] | None,
                    client_id: str | None = None, silent: bool = False, phone: bool = False,
@@ -1113,6 +1117,7 @@ class ChatSession:
         if self._stopped.is_set():
             return False
         self._turn_id = new_id()
+        self._turn_seq = seq
         if seq is not None:
             event = self.db.delivery_state(seq, "running", self._turn_id)
             if event is None:
@@ -1507,9 +1512,13 @@ class ChatSession:
         provider.submitted_delivery_id = None
         provider.stop_event = self._stopped
         note = getattr(provider, "skills_note", None)
+        surface, self._surface_pending = getattr(self, "_surface_pending", None), None
         try:
             return await provider.run(prompt, attachments)
         finally:
+            if (surface and f"[{SURFACES[surface]}]" in prompt
+                    and provider.submitted_delivery_id == turn_id):
+                provider.surface_told = surface
             if (note and prompt.endswith("\n\n" + note)
                     and provider.submitted_delivery_id == turn_id):
                 # The send owns this acknowledgement, even when waiting for
@@ -1535,7 +1544,8 @@ class ChatSession:
             # the person's answer to a report reaches an agent that has read it.
             lead = residents.notes_block(residents.pop_notes(self.db, self.chat_id))
             handoff, self._handoff = self._handoff, None
-            prompt, self._recap = f"{handoff or self._recap or ''}{lead}{self._surface_note()}{text}", None
+            self._surface_pending, surface = self._surface_note(text)
+            prompt, self._recap = f"{handoff or self._recap or ''}{lead}{surface}{text}", None
             note = getattr(self.provider, "skills_note", None)
             if note:
                 # Behind the message, as Hermes delivers it: the system prompt

@@ -4065,6 +4065,7 @@ class Server:
             dev.voip_token = d["voip_token"] or None
         if d.get("device_name"):
             dev.name = d["device_name"]
+            dev.app = True
         if d.get("lang") in DEVICE_LANGS:
             dev.lang = d["lang"]
         self.cfg.save()
@@ -4586,11 +4587,11 @@ class Server:
                 # A note from another agent is not the person asking: its
                 # turn is not pushed, whichever device carried it.
                 phone = dev is not None and bool(dev.push_token) and sender is None
-                # Where the person typed it, for the model (Session._surface_note):
-                # the phone app is the client that registers for pushes, and a
-                # one-off `cli` device is a script, not a person.
+                # Where the person typed it, for the model (Session._surface_note).
+                # A one-off `cli` device is a script, not a person.
                 via = (None if dev is None or sender is not None or getattr(dev, "name", "") == "cli"
-                       else "phone" if getattr(dev, "push_token", None) else "web")
+                       else "phone" if getattr(dev, "app", False) or getattr(dev, "push_token", None)
+                       else "web")
                 existing = self.db.delivery(chat_id, client_id) if client_id else None
                 if existing:
                     if existing["state"] == "failed":
