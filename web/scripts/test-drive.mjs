@@ -711,6 +711,28 @@ group('what needs a person opens itself as a conversation');
   ok('…and the window says what was sent, because the board will not for a minute',
     windows().includes('sent · Use the live ones now'));
 
+  // The reply box has a send button beside its microphone, not only the
+  // return key: on a phone there is no key to see (ticket 746).
+  const asking = [...doc.querySelectorAll('section[data-panel]')]
+    .find((e) => (e.textContent ?? '').includes('Stripe keys'));
+  const reply = asking?.querySelector('input[placeholder^="Reply to"]') ?? null;
+  const sendBtn = () => asking?.querySelector('button[aria-label="Send"]') ?? null;
+  ok('the asks-you box has a send button', !!reply && !!sendBtn());
+  ok('…not armed while the box is empty', sendBtn()?.disabled === true
+    && sendBtn()?.dataset.send === 'rest');
+  asked.length = 0;
+  await click(sendBtn());
+  ok('…and pressing it then sends nothing', !asked.some((a) => a.type === 'ustabasi.note'),
+    JSON.stringify(asked.slice(0, 3)));
+  await type(reply, 'Use the test keys first');
+  ok('typing arms it', sendBtn()?.disabled === false && sendBtn()?.dataset.send === 'armed');
+  await click(sendBtn());
+  ok('pressing it sends the reply as a note on that ticket, to the machine that asked',
+    asked.some((a) => a.key === 'studio' && a.type === 'ustabasi.note'
+      && a.data.id === 42 && a.data.text === 'Use the test keys first'),
+    JSON.stringify(asked.slice(0, 3)));
+  ok('…and the box clears', reply.value === '' && sendBtn()?.disabled === true, reply.value);
+
   const away = [...doc.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Put this away');
   ok('a window can be put away', !!away);
   await click(away);
