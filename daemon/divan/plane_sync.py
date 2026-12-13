@@ -37,7 +37,24 @@ from typing import Callable
 
 import httpx
 
+from . import lang
+
 log = logging.getLogger("divan.plane.sync")
+
+#: The queue's lines on a Plane item, in English. A pack
+#: `<language>/daemon/plane.json` with the same keys words them in the daemon's
+#: `language` (Config.language), as the rest of the board is.
+SAID = {
+    "unassigned": "Nobody has said who does this: pick the \u201c{bot}\u201d or the \u201c{human}\u201d label, "
+                  "then move it to In Progress.",
+    "no_repo": "This product has no repository to work in, so the queue could not start it.",
+    "refused": "The queue did not take it: {why}",
+    "queued": "Queued as ticket #{n}.",
+    "done": "Ticket #{n} is done.",
+    "cancelled": "Ticket #{n} was cancelled.",
+    "blocked": "Ticket #{n} is blocked; see its page in Divan.",
+    "failed": "Ticket #{n} failed; see its page in Divan.",
+}
 
 # The label names when config.toml's [plane] does not name them.
 BOT = "bot"
@@ -200,6 +217,16 @@ class PlaneSync:
             cursors.add(cursor)
         return out, out[0]["updated_at"] if out else since
 
+    def _said(self, key: str, **values) -> str:
+        """`SAID[key]` in the daemon's language, English where no pack has it."""
+        code = str(getattr(self.cfg, "language", "") or "")
+        pack = lang.load(code, "daemon/plane") if code and code.lower() != "en" else {}
+        text = pack.get(key)
+        try:
+            return (text if isinstance(text, str) else SAID[key]).format(**values)
+        except (KeyError, IndexError, ValueError):
+            return SAID[key].format(**values)
+
     async def _comment(self, c, pid: str, iid: str, text: str) -> None:
         path = f"projects/{pid}/issues/{iid}/comments/"
         body = f"<p>{html.escape(text)}</p>"
@@ -319,16 +346,15 @@ class PlaneSync:
                 await self._patch(c, pid, it["id"], {"state": target})
                 it["returned"] = True
                 self._save()
-            await self._comment(c, pid, it["id"],
-                "Nobody has said who does this: pick the “{}” or the “{}” label, then move it to In Progress."
-                .format(*self.labels))
+            bot, human = self.labels
+            await self._comment(c, pid, it["id"], self._said("unassigned", bot=bot, human=human))
             done["returned"] += 1
             return True
         if it.get("external_source") == SOURCE and it.get("external_id") or it["id"] in self.state["filed"]:
             return True
         repos = self.repos_for(slug)
         if not repos or not self.is_allowed(repos[0]):
-            await self._comment(c, pid, it["id"], "This product has no repository to work in, so the queue could not start it.")
+            await self._comment(c, pid, it["id"], self._said("no_repo"))
             return True
         try:
             spec = spec_for(it, repos[0])
@@ -336,7 +362,7 @@ class PlaneSync:
             n = await self._add(spec)
         except (ValueError, OSError) as e:
             try:
-                await self._comment(c, pid, it["id"], f"The queue did not take it: {e}")
+                await self._comment(c, pid, it["id"], self._said("refused", why=e))
             except httpx.HTTPError as error:
                 log.warning("Could not report queue rejection for %s: %s", it["id"], error)
             return False
@@ -368,7 +394,7 @@ class PlaneSync:
             f["linked"] = True
             self._save()
         if not f.get("queued_comment"):
-            await self._comment(c, pid, iid, f"Queued as ticket #{f['ticket']}.")
+            await self._comment(c, pid, iid, self._said("queued", n=f["ticket"]))
             f["queued_comment"] = True
             if f.get("said") is None:
                 f["said"] = "queued"
@@ -387,14 +413,13 @@ class PlaneSync:
                 await self._patch(c, pid, iid, {"state": target_id})
                 f["state_sent"] = target
                 self._save()
-            await self._comment(c, pid, iid, f"Ticket #{f['ticket']} {'is done' if status == 'done' else 'was cancelled'}.")
+            await self._comment(c, pid, iid, self._said(status, n=f["ticket"]))
             del self.state["filed"][iid]
             self._save()
             done["closed"] += 1
             return
         if status in ("blocked", "failed"):
-            await self._comment(c, pid, iid,
-                f"Ticket #{f['ticket']} {'is blocked' if status == 'blocked' else 'failed'}; see its page in Divan.")
+            await self._comment(c, pid, iid, self._said(status, n=f["ticket"]))
         f["said"] = status
         self._save()
 

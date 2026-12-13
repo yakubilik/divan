@@ -812,9 +812,6 @@ a.dv-wg-row:hover{background:var(--dv-s2)}
 :is(.dv-cb-new,.dv-cb-peek) ::placeholder{color:var(--ink-3);opacity:1}
 .dv-cb-new [name=title]{flex:none;height:38px;font-size:19px;font-weight:600;letter-spacing:-.01em}
 .dv-cb-new textarea{flex:none;resize:none;font-size:14.5px;line-height:1.55}
-.dv-cb-new .english{flex:none;height:38px;padding:0 12px;border-radius:var(--radius-sm);box-shadow:inset 0 0 0 1px var(--hairline);font-size:14px}
-.dv-cb-new .english:focus{box-shadow:inset 0 0 0 1.5px var(--focus)}
-.dv-cb-new .english[aria-invalid]{box-shadow:inset 0 0 0 1.5px var(--red)}
 .dv-cb-new .said{margin:0 0 6px;font-size:15px;line-height:1.4;font-weight:500}
 .dv-cb-new .chips{flex:none;padding:8px 22px 18px;display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .dv-cb-chipslot{display:inline-flex;min-width:0;max-width:100%}

@@ -89,6 +89,9 @@ export interface HostSlot {
   projects: Project[];
   /** The computer's resident agents (`resident.list`), with what each is doing. */
   residents: Resident[];
+  /** Why the last `resident.list` failed, until one succeeds. */
+  residentsError?: string | null;
+  residentsFailedAt?: number | null;
   /** What they can be drawn as (`agent.looks`); null on a daemon from before it. */
   looks?: AgentLooks | null;
   accounts: CliAccount[];
@@ -165,12 +168,16 @@ function clearRosterRetry(key: string) {
   if (timer) { clearTimeout(timer); rosterTimers.delete(key); }
 }
 
-function oldDaemon(e: any): boolean {
-  return !!e && e.code !== 'offline' && /unknown (type|request)/i.test(String(e.message ?? ''));
+function oldResidentHost(e: any): boolean {
+  return !!e && e.code !== 'offline' && /unknown (type|request)|no such type/i.test(String(e?.message ?? ''));
 }
 
 function rosterAgent(id: unknown): id is string {
   return typeof id === 'string' && !!id && id !== 'default' && !id.startsWith('chat:') && !id.startsWith('divan:');
+}
+
+function sameResidents(a: Resident[], b: Resident[]): boolean {
+  return a.length === b.length && JSON.stringify(a) === JSON.stringify(b);
 }
 
 let activitySeq = 0;
@@ -223,8 +230,8 @@ interface FleetState {
   setFocus: (key: string | null) => void;
   setAllHosts: (on: boolean) => void;
   refresh: (key: string) => Promise<void>;
-  refreshResidents: (key: string) => Promise<void>;
   loadArchive: (key: string) => Promise<void>;
+  refreshResidents: (key: string) => Promise<void>;
   refreshAccounts: (key: string) => Promise<void>;
   refreshLimits: (key: string) => Promise<void>;
   call: <T = any>(key: string, type: string, data?: Record<string, any>, timeoutMs?: number) => Promise<T>;
@@ -461,11 +468,6 @@ export const useFleet = create<FleetState>((set, get) => ({
     ]);
   },
 
-  refreshResidents: async (key) => {
-    const c = clients.get(key);
-    if (c) await loadResidents(key, c, set, true);
-  },
-
   loadArchive: async (key) => {
     const slot = get().hosts[key];
     const c = clients.get(key);
@@ -534,6 +536,15 @@ export const useFleet = create<FleetState>((set, get) => ({
     })();
     accountsInFlight.set(key, run);
     return run;
+  },
+
+  refreshResidents: async (key) => {
+    const c = clients.get(key);
+    const caller = c ?? (get().hosts[key]
+      ? { call: <T = any>(type: string, data?: Record<string, any>) => get().call<T>(key, type, data) }
+      : null);
+    if (!caller) return;
+    await loadResidents(key, caller, set, true);
   },
 
   /** Every sign-in's plan, asked of the service rather than remembered: what
@@ -660,7 +671,12 @@ function attach(cfg: HostConfig, set: Setter, get: () => FleetState) {
           // before the next greeting. A name somebody gave is left alone.
           const now = get().hosts[key]?.cfg;
           const named = now && !now.via && now.name === now.host && r.host?.name ? String(r.host.name) : null;
-          if (named) saveHosts(loadHosts().map((h) => (hostKey(h) === key ? { ...h, name: named } : h)));
+          // Only a computer still kept is renamed: a greeting that lands after
+          // the pairings were cleared must not write an empty list back.
+          const kept = named ? loadHosts() : [];
+          if (kept.some((h) => hostKey(h) === key)) {
+            saveHosts(kept.map((h) => (hostKey(h) === key ? { ...h, name: named! } : h)));
+          }
           patch(set, key, (slot) => ({
             ...slot, cfg: named ? { ...slot.cfg, name: named } : slot.cfg,
             info: r.host ?? slot.info, catalog: r.catalog ?? slot.catalog,
@@ -701,10 +717,11 @@ function attach(cfg: HostConfig, set: Setter, get: () => FleetState) {
     // `resident.list` failed or an agent this slot does not hold yet spoke up.
     if (ev.event === 'routines.changed') void loadResidents(key, c, set, true);
     if (ev.event === 'agent.presence') {
+      const slot = get().hosts[key];
       const aid = ev.data?.agent_id;
-      const known = get().hosts[key]?.residents ?? [];
-      if (rosterStale.has(key) || (rosterAgent(aid) && !known.some((r) => r.agent_id === aid))) {
-        void loadResidents(key, c, set, !rosterStale.has(key));
+      const stale = rosterStale.has(key) || !!slot?.residentsError;
+      if (slot && (stale || (rosterAgent(aid) && !(slot.residents ?? []).some((r) => r.agent_id === aid)))) {
+        void loadResidents(key, c, set, !stale);
       }
     }
     const line = activityText(ev);
@@ -820,8 +837,10 @@ function detach(key: string) {
 /** The roster, asked again, and the looks it is drawn in: a pack changed on
  *  that computer is a new version, and the pictures are fetched again by it.
  *  A daemon from before either says no, and that part stays empty. */
-async function loadResidents(key: string, c: RacClient, set: Setter, fresh = false): Promise<void> {
-  if (clients.get(key) !== c) return;
+async function loadResidents(key: string, c: RacClient | Pick<RacClient, 'call'>, set: Setter, fresh = false): Promise<void> {
+  const isClient = c instanceof RacClient;
+  const active = () => (isClient ? clients.get(key) === c : !clients.has(key) && !!useFleet.getState().hosts[key]);
+  if (!active()) return;
   const inflight = residentsInFlight.get(key);
   if (inflight) {
     if (fresh) rosterQueued.add(key);
@@ -829,52 +848,70 @@ async function loadResidents(key: string, c: RacClient, set: Setter, fresh = fal
   }
   if (fresh) rosterRetryStep.delete(key);
   clearRosterRetry(key);
-  const run = (async () => {
-    const [list, looks] = await Promise.allSettled([
-      c.call('resident.list', {}),
-      c.call('agent.looks', {}),
-    ]);
-    if (clients.get(key) !== c) return;
-    if (looks.status === 'fulfilled') {
-      const next = looks.value;
-      patch(set, key, (slot) => (slot.looks?.version === next?.version ? slot : { ...slot, looks: next }));
-    } else if (oldDaemon(looks.reason)) {
-      patch(set, key, (slot) => ({ ...slot, looks: null }));
-    } else {
-      patch(set, key, (slot) => (slot.looks === undefined ? { ...slot, looks: null } : slot));
-    }
-    if (list.status === 'fulfilled') {
-      rosterStale.delete(key);
-      rosterRetryStep.delete(key);
-      clearRosterRetry(key);
-      patch(set, key, (slot) => ({ ...slot, residents: list.value?.residents ?? [] }));
-    } else if (oldDaemon(list.reason)) {
-      rosterStale.delete(key);
-      rosterRetryStep.delete(key);
-      clearRosterRetry(key);
-    } else {
-      rosterStale.add(key);
-      if (c.status === 'online' && !rosterTimers.has(key)) {
-        const step = rosterRetryStep.get(key) ?? 0;
-        const delay = ROSTER_RETRY_MS[Math.min(step, ROSTER_RETRY_MS.length - 1)];
-        rosterRetryStep.set(key, step + 1);
-        const timer = setTimeout(() => {
-          rosterTimers.delete(key);
-          if (clients.get(key) === c && c.status === 'online') void loadResidents(key, c, set);
-        }, delay);
-        (timer as any).unref?.();
-        rosterTimers.set(key, timer);
+  let run: Promise<void> | null = null;
+  run = (async () => {
+    try {
+      const [list, looks] = await Promise.allSettled([
+        c.call('resident.list', {}),
+        c.call('agent.looks', {}),
+      ]);
+      if (!active()) return;
+      if (looks.status === 'fulfilled') {
+        const next = looks.value;
+        patch(set, key, (slot) => (slot.looks?.version === next?.version ? slot : { ...slot, looks: next }));
+      } else if (oldResidentHost(looks.reason)) {
+        patch(set, key, (slot) => ({ ...slot, looks: null }));
+      } else {
+        patch(set, key, (slot) => (slot.looks === undefined ? { ...slot, looks: null } : slot));
+      }
+      if (list.status === 'fulfilled') {
+        const next: Resident[] = list.value?.residents ?? [];
+        rosterStale.delete(key);
+        rosterRetryStep.delete(key);
+        clearRosterRetry(key);
+        patch(set, key, (slot) => (slot.residentsError === null && slot.residentsFailedAt === null && sameResidents(slot.residents, next)
+          ? slot
+          : { ...slot, residents: next, residentsError: null, residentsFailedAt: null }));
+      } else if (oldResidentHost(list.reason)) {
+        rosterStale.delete(key);
+        rosterRetryStep.delete(key);
+        clearRosterRetry(key);
+        patch(set, key, (slot) => (slot.residentsError === null && slot.residentsFailedAt === null
+          ? slot
+          : { ...slot, residentsError: null, residentsFailedAt: null }));
+      } else {
+        const err = list.reason;
+        const message = err?.message || String(err) || 'resident.list failed';
+        rosterStale.add(key);
+        patch(set, key, (slot) => {
+          const why = slot.residents.length ? null : message;
+          const failedAt = why ? (slot.residentsFailedAt ?? Date.now()) : null;
+          return slot.residentsError === why && slot.residentsFailedAt === failedAt
+            ? slot
+            : { ...slot, residentsError: why, residentsFailedAt: failedAt };
+        });
+        if (isClient && c.status === 'online' && !rosterTimers.has(key)) {
+          const step = rosterRetryStep.get(key) ?? 0;
+          const delay = ROSTER_RETRY_MS[Math.min(step, ROSTER_RETRY_MS.length - 1)];
+          rosterRetryStep.set(key, step + 1);
+          const timer = setTimeout(() => {
+            rosterTimers.delete(key);
+            if (clients.get(key) === c && c.status === 'online') void loadResidents(key, c, set);
+          }, delay);
+          (timer as any).unref?.();
+          rosterTimers.set(key, timer);
+        }
+      }
+      heard(key, 'residents');
+    } finally {
+      if (residentsInFlight.get(key) === run) residentsInFlight.delete(key);
+      if (rosterQueued.delete(key) && isClient && clients.get(key) === c && c.status === 'online') {
+        void loadResidents(key, c, set, true);
       }
     }
-    heard(key, 'residents');
-  })().finally(() => {
-    if (residentsInFlight.get(key) === run) residentsInFlight.delete(key);
-    if (rosterQueued.delete(key) && clients.get(key) === c && c.status === 'online') {
-      void loadResidents(key, c, set, true);
-    }
-  });
+  })();
   residentsInFlight.set(key, run);
-  await run;
+  return run;
 }
 
 /** A first answer in, or given up on: whatever waited for it is drawn. */
@@ -931,7 +968,10 @@ export function clientFor(key: string): RacClient | undefined {
 export function pokeAll(): void {
   for (const [key, c] of clients) {
     c.poke();
-    if (c.status === 'online' && rosterStale.has(key)) void loadResidents(key, c, useFleet.setState);
+    const slot = useFleet.getState().hosts[key];
+    if ((c.status === 'online' || slot?.status === 'online') && (rosterStale.has(key) || slot?.residentsError)) {
+      void loadResidents(key, c, useFleet.setState);
+    }
   }
 }
 
