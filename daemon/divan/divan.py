@@ -2628,9 +2628,15 @@ class Board:
                 "SELECT COUNT(*) FROM cards WHERE project_id=? AND column=?",
                 (project["id"], card["column"])).fetchone()[0]
             seq = self._take_seq(project["id"])
+            # Planned on no board of the new product: its sprint, epic and
+            # parent were the old one's.
             self._c.execute(
-                "UPDATE cards SET project_id=?, branch_id=?, position=?, seq=?, updated_at=?"
+                "UPDATE cards SET project_id=?, branch_id=?, position=?, seq=?, updated_at=?,"
+                " sprint_id='', epic_id='', parent_id='',"
+                " kind=CASE WHEN kind IN ('epic', 'subtask') THEN 'task' ELSE kind END"
                 " WHERE id=?", (project["id"], branch["id"], n, seq, time.time(), card["id"]))
+            self._c.execute("UPDATE cards SET epic_id='' WHERE epic_id=?", (card["id"],))
+            self._c.execute("UPDATE cards SET parent_id='', kind='task' WHERE parent_id=?", (card["id"],))
             # …and the gap it left behind in the holding place.
             self._c.execute(
                 "UPDATE cards SET position = position - 1"

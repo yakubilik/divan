@@ -23,7 +23,7 @@ import { useStore, useT } from '../src/store';
 import { errText, locale } from '../src/i18n';
 import { HOME } from '../src/shell';
 import { em, RADIUS, useTokens } from '../src/theme';
-import { AGENT, asksEnglish, backlogSections, BOARD_COLUMNS, BOARD_LABEL, boardHost, COLUMN_ICON, columnView, createOf, filtering,
+import { AGENT, asksEnglish, backlogSections, BOARD_COLUMNS, sprintsOf, BOARD_LABEL, boardHost, COLUMN_ICON, columnView, createOf, filtering,
          heldItems, holding, labelsOn, landing, landings, newItem, NO_FILTER, NOBODY, OPENS_ON, PRIORITIES, PRIORITY_LABEL,
          productOn, products, toggled, withBoard, type BoardFilter, type Held, type NewItem } from '../src/board';
 import type { BoardItem, BoardProject, BoardSnapshot, DivanColumn } from '../src/protocol';
@@ -115,9 +115,10 @@ export default function BoardScreen() {
               <Icon name="unfold_more" size={22} color={t.ink2} />
             </View>
           </Pressable>
-          <Segments style={{ marginHorizontal: 15, marginBottom: 12 }} value={face} onChange={(k) => setFace(k as 'board' | 'backlog')}
-            segments={[{ key: 'board', label: T('plBoard') }, { key: 'backlog', label: T('boBacklog') }]} />
-          {face === 'backlog' ? <Backlog snap={snap} project={project.id} onOpen={open} bottom={insets.bottom} /> : <>
+          {/* A product that plans in sprints has a backlog worth its own face. */}
+          {sprintsOf(snap, project.id).length > 0 && <Segments style={{ marginHorizontal: 15, marginBottom: 12 }} value={face} onChange={(k) => setFace(k as 'board' | 'backlog')}
+            segments={[{ key: 'board', label: T('plBoard') }, { key: 'backlog', label: T('boBacklog') }]} />}
+          {face === 'backlog' && sprintsOf(snap, project.id).length > 0 ? <Backlog snap={snap} project={project.id} onOpen={open} bottom={insets.bottom} /> : <>
           <ColumnChips chips={view.chips} on={view.on} onPick={(c) => { setColumn(c); setUnfolded(false); }} />
           <ScrollView key={`${project.id}|${view.on}`} style={{ flex: 1 }}
             // What is folded open under Done stays put when a card lands above it.

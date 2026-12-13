@@ -20,6 +20,7 @@ import type {
 } from '../lib/protocol';
 import { EmptyState } from '../ui/divan';
 import { Chip, Foot } from './BoardCreate';
+import { pathTo } from './BoardPeek';
 import { KindGlyph, KindMark, LINE, Line, PriorityMark, StateDisc, StateGlyph, Who, WhoMark } from './BoardMarks';
 import { Modal } from './Modal';
 
@@ -45,7 +46,7 @@ function ItemRow({ item, epic, lift, onDragStart, children }: {
       {lift !== undefined && <span className="grip" aria-hidden="true"><Line path={LINE.grip} width={2.2} /></span>}
       <KindMark kind={kindOf(item)} />
       <span className="ref">{item.ref}</span>
-      <h3><a href={`#${item.id}`} draggable={false}>{item.title}</a></h3>
+      <h3><a href={pathTo(item.id)} draggable={false}>{item.title}</a></h3>
       <span className="end">
         {!!epic && <span className="label" title={epic}>{epic}</span>}
         <StateDisc icon={stateIcon(item)} size={22} />
@@ -186,7 +187,7 @@ export function Summary({ board, live, project, onOpen, onComplete }: PlanProps 
             <ul className="dv-cb-lines">
               {epics.map((e) => (
                 <li key={e.id} data-item={e.id}><KindGlyph kind="epic" /><span className="ref">{e.ref}</span>
-                  <a className="t" href={`#${e.id}`}>{e.title}</a>
+                  <a className="t" href={pathTo(e.id)}>{e.title}</a>
                   <Progress done={e.progress?.done ?? 0} total={e.progress?.total ?? 0} />
                   <span className="num">{e.progress?.done ?? 0}/{e.progress?.total ?? 0}</span></li>
               ))}
@@ -533,7 +534,7 @@ export function Roadmap({ board, project, onOpen, zoom }: PlanProps & { zoom: Zo
                   <Line path={unfolded ? LINE.down : LINE.right} size={13} width={1.8} />
                 </button>
                 <KindGlyph kind="epic" /><span className="ref">{epic.ref}</span>
-                <a className="t" href={`#${epic.id}`}>{epic.title}</a><span className="pct">{pct}%</span>
+                <a className="t" href={pathTo(epic.id)}>{epic.title}</a><span className="pct">{pct}%</span>
               </div>
               {timeline(!!b && (
                 <span className="bar" data-low={pct < 25 || undefined} style={{ left: `${b.left}%`, width: `${b.width}%` }}>
@@ -547,7 +548,7 @@ export function Roadmap({ board, project, onOpen, zoom }: PlanProps & { zoom: Zo
               const done = stateOf(c) === 'done';
               return (
                 <div key={c.id} className="row child" data-item={c.id}>
-                  <div className="name"><KindGlyph kind={kindOf(c)} /><span className="ref">{c.ref}</span><a className="t" href={`#${c.id}`}>{c.title}</a></div>
+                  <div className="name"><KindGlyph kind={kindOf(c)} /><span className="ref">{c.ref}</span><a className="t" href={pathTo(c.id)}>{c.title}</a></div>
                   {timeline(!!cb && <span className="bar thin" style={{ left: `${cb.left}%`, width: `${cb.width}%` }}>
                     <i style={{ width: done ? '100%' : stateOf(c) === 'in_progress' ? '50%' : '0%' }} /></span>)}
                 </div>
