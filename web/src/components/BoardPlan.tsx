@@ -538,7 +538,7 @@ export function Roadmap({ board, project, onOpen, zoom }: PlanProps & { zoom: Zo
               </div>
               {timeline(!!b && (
                 <span className="bar" data-low={pct < 25 || undefined} style={{ left: `${b.left}%`, width: `${b.width}%` }}>
-                  <i style={{ width: `${pct}%` }} /><b>{p.done}/{p.total}</b>
+                  <i style={{ width: `${pct}%` }} /><b style={pct < 25 ? { paddingLeft: `calc(${pct}% + 8px)` } : undefined}>{p.done}/{p.total}</b>
                 </span>
               ))}
             </div>
