@@ -4065,6 +4065,7 @@ class Server:
             dev.voip_token = d["voip_token"] or None
         if d.get("device_name"):
             dev.name = d["device_name"]
+            dev.app = True
         if d.get("lang") in DEVICE_LANGS:
             dev.lang = d["lang"]
         self.cfg.save()
@@ -4586,6 +4587,11 @@ class Server:
                 # A note from another agent is not the person asking: its
                 # turn is not pushed, whichever device carried it.
                 phone = dev is not None and bool(dev.push_token) and sender is None
+                # Where the person typed it, for the model (Session._surface_note).
+                # A one-off `cli` device is a script, not a person.
+                via = (None if dev is None or sender is not None or getattr(dev, "name", "") == "cli"
+                       else "phone" if getattr(dev, "app", False) or getattr(dev, "push_token", None)
+                       else "web")
                 existing = self.db.delivery(chat_id, client_id) if client_id else None
                 if existing:
                     if existing["state"] == "failed":
@@ -4605,7 +4611,7 @@ class Server:
                 else:
                     await self._route_first(chat_id, text)
                     if self.draining:
-                        ack = await self._hold(s, chat_id, text, d.get("attachments"), client_id, phone, sender)
+                        ack = await self._hold(s, chat_id, text, d.get("attachments"), client_id, phone, sender, via)
                     else:
                         # Older unstarted work keeps its order, but a failed
                         # preparation must not block or revive on a fresh send.
@@ -4618,7 +4624,7 @@ class Server:
                             self.db.mark_chat(chat_id, seen_at=time.time())
                         queued = await s.send(text, d.get("attachments"), client_id=client_id,
                                               silent=bool(d.get("silent")) and not client_id and sender is None,
-                                              phone=phone, sender=sender)
+                                              phone=phone, sender=sender, via=via)
                         ack = {"accepted": True, "queued": queued,
                                **({"client_id": client_id} if client_id else {})}
             if answer is not None:
@@ -4691,8 +4697,8 @@ class Server:
                               "data": chat, "ts": time.time()})
 
     async def _hold(self, s, chat_id: str, text: str, attachments, client_id: str | None,
-                    phone: bool = False, sender: dict | None = None) -> dict:
-        await s.hold(text, attachments, client_id=client_id, phone=phone, sender=sender)
+                    phone: bool = False, sender: dict | None = None, via: str | None = None) -> dict:
+        await s.hold(text, attachments, client_id=client_id, phone=phone, sender=sender, via=via)
         return {"accepted": True, "queued": True, "held": True,
                 **({"client_id": client_id} if client_id else {})}
 
