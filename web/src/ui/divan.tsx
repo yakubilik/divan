@@ -1103,9 +1103,12 @@ export function Quoted({ children, style }: {
 
 /** The box at the bottom of a panel: `height:40px; border-radius:20px` on the
  *  page's colour under a hairline ring, `400 13.5px`, its placeholder in the
- *  meta grey. A real field — what a session is for is answering it — and the
- *  return key sends, because a send button inside a 40 pt box is the frame's
- *  own arrangement for the command bar and not for this one.
+ *  meta grey. A real field — what a session is for is answering it. Given
+ *  `onSend`, the return key sends and so does a round send disc at the end of
+ *  the row, the chat composer's own (`TicketChat.tsx`): the ink disc while
+ *  there is something to send, the quiet fill and a disabled button while
+ *  there is not. The frame drew the key alone, and on a phone there is no key
+ *  to see (6 Dec 2026: a reply nobody could find how to send).
  *
  *  Nothing about it is ever faded or shut: an answer in flight is a moment, and
  *  a box that greyed itself for it would be a screen saying "you cannot type"
@@ -1124,6 +1127,8 @@ export function Composer({ placeholder, value, onChange, onSend, readOnly, style
   after?: React.ReactNode;
 }) {
   const margin = '0 12px 12px';
+  const row = !!(after || onSend);
+  const ready = !!value.trim();
   const field = (
     <input
       type="text" value={value} readOnly={readOnly} placeholder={placeholder} aria-label={placeholder}
@@ -1134,20 +1139,34 @@ export function Composer({ placeholder, value, onChange, onSend, readOnly, style
         onSend();
       }}
       style={{
-        flex: after ? 1 : 'none', minWidth: 0, margin: after ? 0 : margin,
+        flex: row ? 1 : 'none', minWidth: 0, margin: row ? 0 : margin,
         height: SIZE.field, boxSizing: 'border-box',
         borderRadius: RADIUS.field, background: T.bg, border: 'none',
         boxShadow: `0 0 0 1px ${T.line}`, padding: '0 14px',
         fontFamily: 'inherit', fontSize: 13.5, color: T.ink, outline: 'none',
-        ...(after ? null : style),
+        ...(row ? null : style),
       }}
     />
   );
-  if (!after) return field;
+  if (!row) return field;
   return (
     <div style={{ flex: 'none', margin, display: 'flex', alignItems: 'center', gap: 8, ...style }}>
       {field}
       {after}
+      {onSend && (
+        <button
+          type="button" onClick={onSend} disabled={!ready}
+          title={tl('divanSend')} aria-label={tl('divanSend')} data-send={ready ? 'armed' : 'rest'}
+          style={{
+            width: SIZE.field, height: SIZE.field, borderRadius: SIZE.field / 2, flexShrink: 0,
+            cursor: ready ? 'pointer' : 'default', border: 'none', padding: 0,
+            background: ready ? T.ink : T.s2,
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+          }}
+        >
+          <Icon path={P.send} size={16} color={ready ? T.onInk : T.ink3} width={2.4} />
+        </button>
+      )}
     </div>
   );
 }

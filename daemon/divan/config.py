@@ -104,6 +104,18 @@ DEFAULT_PORT = 8790
 BOARD_GROUP = "divanpeople"
 
 
+#: The language codes `Config.language` is usually written as, by the name a
+#: prompt calls them; anything else is used as written ("Swedish").
+LANGUAGES = {"en": "English", "tr": "Turkish", "de": "German", "fr": "French", "es": "Spanish",
+             "it": "Italian", "nl": "Dutch", "pt": "Portuguese", "ru": "Russian", "ar": "Arabic",
+             "ja": "Japanese", "zh": "Chinese", "ko": "Korean"}
+
+
+def language_name(code: str | None) -> str:
+    """"tr" -> "Turkish"; empty for no language set."""
+    code = (code or "").strip()
+    return LANGUAGES.get(code.lower(), code)
+
 def _mtime(path: Path) -> float | None:
     try:
         return path.stat().st_mtime_ns
@@ -381,6 +393,14 @@ class Config:
     # The language the panel and the app open in for a person who has not
     # picked one (`en`, `tr`); empty, they follow the device. Set by hand.
     default_lang: str = ""
+    # The language this daemon's agents speak (`tr`, `en`): every line to the
+    # person, the cards and tickets they file and the messages they send to
+    # other chats and other Divans (preamble.build, the Claude reminder hooks),
+    # and the queue's own lines on a card. Code, commits and repository files
+    # keep their repository's rule. Empty, an agent follows the language of
+    # the person's own messages. Not the panel's language (`default_lang`).
+    # Set by hand.
+    language: str = ""
     # Follow origin/main by itself. Safe to leave on even where the code is
     # written: a checkout with uncommitted work is never touched (see updater).
     auto_update: bool = True
@@ -455,6 +475,8 @@ class Config:
             cfg.owner_name = ""
         if not isinstance(cfg.default_lang, str):
             cfg.default_lang = ""
+        if not isinstance(cfg.language, str):
+            cfg.language = ""
         if not isinstance(cfg.preview_host, str):
             cfg.preview_host = ""
         if not isinstance(cfg.sudo_secret, str):
@@ -549,6 +571,7 @@ class Config:
             **({"memory_inbox": self.memory_inbox} if self.memory_inbox else {}),
             "owner_name": self.owner_name,
             "default_lang": self.default_lang,
+            **({"language": self.language} if self.language else {}),
             # Left out once, and `bypass_asks = false` set by hand was gone
             # after the next pairing — the exact trap the comment above names.
             "bypass_asks": self.bypass_asks,
@@ -733,13 +756,15 @@ class Config:
                       self._talk_on(raw) if key == "talk" else raw[key])
                 if key in seen and on != seen[key]:
                     setattr(self, key, on)
-        # The name, the default language and the call transcript are only ever set by hand, so the
+        # The name, the languages and the call transcript are only ever set by hand, so the
         # file wins outright: a line
         # deleted to clear it is a cleared name, not one to write back.
         name = raw.get("owner_name")
         self.owner_name = name if isinstance(name, str) else ""
         lang = raw.get("default_lang")
         self.default_lang = lang if isinstance(lang, str) else ""
+        lang = raw.get("language")
+        self.language = lang if isinstance(lang, str) else ""
         self.talk_transcript = raw.get("talk_transcript") is True
 
     def _keep_link(self) -> None:

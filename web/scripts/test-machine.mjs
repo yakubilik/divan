@@ -196,7 +196,9 @@ group('each page is the frame’s page');
   // A row a setting, its answer at the end of the row (26 Nov 2026): the lists
   // of every account, model and folder are a `select` each.
   ok('Settings › General is what a new chat opens with, and the theme as a choice of three',
-    has(settings.body, 'new chats start with', 'Agent', 'Account', 'Model', 'Default folder', 'This browser', 'Theme', 'system', 'light', 'dark')
+    has(settings.body, 'new chats start with', 'Agent', 'Account', 'Model', 'This browser', 'Theme', 'system', 'light', 'dark')
+    // Owner, 13 Dec 2026: the computers' cards, pairing and the update are not on Settings.
+    && !has(settings.body, 'Paired devices') && !has(settings.body, 'Add a computer')
     && (settings.body.match(/<select/g) ?? []).length >= 3,
     words(settings.body).slice(0, 200));
 }

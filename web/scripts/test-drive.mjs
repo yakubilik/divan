@@ -711,6 +711,28 @@ group('what needs a person opens itself as a conversation');
   ok('…and the window says what was sent, because the board will not for a minute',
     windows().includes('sent · Use the live ones now'));
 
+  // The reply box has a send button beside its microphone, not only the
+  // return key: on a phone there is no key to see (ticket 746).
+  const asking = [...doc.querySelectorAll('section[data-panel]')]
+    .find((e) => (e.textContent ?? '').includes('Stripe keys'));
+  const reply = asking?.querySelector('input[placeholder^="Reply to"]') ?? null;
+  const sendBtn = () => asking?.querySelector('button[aria-label="Send"]') ?? null;
+  ok('the asks-you box has a send button', !!reply && !!sendBtn());
+  ok('…not armed while the box is empty', sendBtn()?.disabled === true
+    && sendBtn()?.dataset.send === 'rest');
+  asked.length = 0;
+  await click(sendBtn());
+  ok('…and pressing it then sends nothing', !asked.some((a) => a.type === 'ustabasi.note'),
+    JSON.stringify(asked.slice(0, 3)));
+  await type(reply, 'Use the test keys first');
+  ok('typing arms it', sendBtn()?.disabled === false && sendBtn()?.dataset.send === 'armed');
+  await click(sendBtn());
+  ok('pressing it sends the reply as a note on that ticket, to the machine that asked',
+    asked.some((a) => a.key === 'studio' && a.type === 'ustabasi.note'
+      && a.data.id === 42 && a.data.text === 'Use the test keys first'),
+    JSON.stringify(asked.slice(0, 3)));
+  ok('…and the box clears', reply.value === '' && sendBtn()?.disabled === true, reply.value);
+
   const away = [...doc.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Put this away');
   ok('a window can be put away', !!away);
   await click(away);
@@ -1718,8 +1740,8 @@ group('the four things the panel could not do to a computer');
 
   // 1 · a tool that is not installed is installed from here, rather than being
   // a row that tells you to go and do it yourself: on the computer's own card
-  // under Settings › Computers since 8 Dec 2026.
-  await goMachine('Settings');
+  // under This computer › Computers (off Settings since 13 Dec 2026).
+  await act(async () => { w.history.pushState(null, '', '/machine/preferences/computers'); w.dispatchEvent(new w.PopStateEvent('popstate')); });
   for (let i = 0; i < 3; i++) await act(async () => {});
   const install = [...doc.querySelectorAll('button')]
     .find((b) => (b.textContent ?? '').trim() === 'Install Codex') ?? null;
@@ -2880,7 +2902,10 @@ group('Chat and Machine (HANDOVER §4.8, §4.9), and where a branch link leads')
   }
   await click(machineTab('Settings'));
   const page = doc.querySelector('[data-machine-page]')?.textContent ?? '';
-  under.sections = /This computer/.test(page) && /Update/.test(page) && !doc.querySelector('nav[aria-label^="Under"]');
+  // Owner, 13 Dec 2026: Settings holds General and More; the computers' cards
+  // and the update are not on it.
+  under.sections = /new chats start with/.test(page) && !/Paired devices|Add a computer|origin\/main/.test(page)
+    && !doc.querySelector('nav[aria-label^="Under"]');
   // Terminal: a tile opened over the wall takes a command and shows what comes back.
   await click(machineTab('Terminal'));
   if (find('Chats')) await click(find('Chats'));
@@ -2918,7 +2943,7 @@ group('Chat and Machine (HANDOVER §4.8, §4.9), and where a branch link leads')
   if (confirmDel) await click(confirmDel);
   await settle();
   const deleted = sent('account.delete');
-  ok('Machine has four tabs at their own paths (Computers, Accounts, Terminal, Settings) and no sub-page row; Screen, Folders, Plan limits and Change open their pages from Computers; Settings holds This computer and Update; Terminal takes a command; account.login and account.delete still go out',
+  ok('Machine has four tabs at their own paths (Computers, Accounts, Terminal, Settings) and no sub-page row; Screen, Folders, Plan limits and Change open their pages from Computers; Settings holds General, not the computers or Update; Terminal takes a command; account.login and account.delete still go out',
     JSON.stringify(paths) === JSON.stringify(['/machine/accounts', '/machine/terminal', '/machine/settings', '/machine/machines'])
     && Object.values(under).every(Boolean) && Object.keys(under).length === 5
     && command && login && deleted,

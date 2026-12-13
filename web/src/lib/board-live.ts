@@ -56,15 +56,11 @@ export interface BoardLive {
   none: 'old' | 'failed' | null;
   /** Why the queue was not asked to start an item that was moved, by item. */
   unfiled: Record<string, string>;
-  /** A move refused because the item has no English title to be filed under. */
-  untitled: BoardMove | null;
   /** Nothing is taken from the computer while this is on. */
   hold: (on: boolean) => void;
   move: (move: BoardMove) => Promise<void>;
   /** Write an item down; `then` moves it on, which is what starts the agent. */
   create: (draft: BoardDraft, then?: Omit<BoardMove, 'id'>) => Promise<void>;
-  /** Answer `untitled`, and make that move again; null gives it up. */
-  entitle: (title: string | null) => Promise<void>;
   update: (id: string, fields: BoardChange) => Promise<void>;
   comment: (id: string, text: string) => Promise<void>;
   /** The admin's two. */
@@ -81,7 +77,6 @@ export function useBoardLive(key: string, open: string | null): BoardLive {
   const [moves, setMoves] = useState<BoardMove[]>([]);
   const [none, setNone] = useState<BoardLive['none']>(null);
   const [unfiled, setUnfiled] = useState<Record<string, string>>({});
-  const [untitled, setUntitled] = useState<BoardMove | null>(null);
   const [opened, setOpened] = useState<OpenItem | null>(null);
   const [deciding, setDeciding] = useState<string[]>([]);
   /** What a poll has to know at the moment it answers rather than when it was
@@ -199,10 +194,8 @@ export function useBoardLive(key: string, open: string | null): BoardLive {
       const { item, error } = await write(() => moveBoardItem(key, m.id, m.column, m.position));
       take((items) => afterMove(items, m).map((i) => (i.id === item.id ? item : i)));
       if (error) setUnfiled((u) => ({ ...u, [m.id]: error }));
-    } catch (e: any) {
-      // Refused, or never heard: the card is back where it was. The one thing
-      // a person can put right is asked for.
-      if (e?.code === 'needs_english_title') setUntitled(m);
+    } catch {
+      // Refused, or never heard: the card is back where it was.
     } finally {
       setMoves((list) => list.filter((x) => x !== m));
     }
@@ -213,15 +206,6 @@ export function useBoardLive(key: string, open: string | null): BoardLive {
     take((items) => withItem(items, item));
     if (then) void move({ ...then, id: item.id });
   }, [key, move, take, write]);
-
-  const entitle = useCallback(async (title: string | null) => {
-    if (title != null && untitled) {
-      const { id } = untitled;
-      await write(() => updateBoardItem(key, id, { ticket_title: title }));
-      void move(untitled);
-    }
-    setUntitled(null);
-  }, [key, move, untitled, write]);
 
   const update = useCallback(async (id: string, fields: BoardChange) => {
     settle(id, (await write(() => updateBoardItem(key, id, fields))).item);
@@ -260,7 +244,7 @@ export function useBoardLive(key: string, open: string | null): BoardLive {
     () => base && (moves.length ? { ...base, items: moves.reduce(afterMove, base.items) } : base), [base, moves]);
 
   return {
-    board, none, unfiled, untitled, deciding, opened: opened?.id === open ? opened : null,
-    hold, move, create, entitle, update, comment, answer, decide,
+    board, none, unfiled, deciding, opened: opened?.id === open ? opened : null,
+    hold, move, create, update, comment, answer, decide,
   };
 }
