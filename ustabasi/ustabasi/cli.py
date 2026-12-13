@@ -14,24 +14,6 @@ from . import buildlock, config, db, notify, simlock, supervisor
 
 RED = ("blocked", "failed")     # the statuses that wait for an answer from the owner
 
-#: letters only Turkish uses among the languages a title is likely to be typed in; a
-#: title goes into the branch name and the merge commit, so with artifact_language=en
-#: one of these is Turkish about to land in git history
-# written as escapes so this file carries none of them (scripts/audit.py reads it)
-TURKISH_LETTERS = set("\u00e7\u011f\u0131\u00f6\u015f\u00fc\u00c7\u011e\u0130\u00d6\u015e\u00dc")
-
-
-def check_title(title: str, cfg: dict) -> str | None:
-    """Why this title cannot be queued under the configured artifact language, or None."""
-    if config.language_name(cfg.get("artifact_language", "en")) != "English":
-        return None
-    found = sorted({c for c in title if c in TURKISH_LETTERS})
-    if found:
-        return (f"title must be in English (artifact_language=en): it contains {' '.join(found)}."
-                " The title becomes the branch name and the merge commit; write it in English.")
-    return None
-
-
 def _fmt_age(ts: float | None) -> str:
     if not ts:
         return "-"
@@ -243,9 +225,6 @@ def cmd_add(a) -> None:
     gone = supervisor.missing_programs(card.get("verify_cmd"))
     if gone:
         sys.exit(f"card.verify_cmd runs {', '.join(gone)}, which is not on PATH here; every check would exit 127")
-    problem = check_title(spec.get("title") or "", config.load())
-    if problem:
-        sys.exit(problem)
     # per-ticket model choice: --model / --verifier-model, or "models" at the top level of the JSON spec
     models = dict(spec.get("models") or card.get("models") or {})
     if getattr(a, "model", None):
@@ -766,9 +745,6 @@ def cmd_edit(a) -> None:
             db.event(conn, a.id, "lane", f"{lane} (repo default)")
             print(f"lane {lane}: this repo's default lane, the ticket had none")
         if a.title:
-            problem = check_title(a.title, config.load())
-            if problem:
-                sys.exit(problem)
             fields["title"] = a.title
         db.update(conn, a.id, **fields)
         only_verify = a.verify is not None and not (a.title or a.goal is not None or a.criteria)

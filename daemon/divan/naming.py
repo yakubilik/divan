@@ -133,11 +133,13 @@ async def call(text: str, system: str, env: dict[str, str], *,
                 servers = {}
             if any(not re.fullmatch(r"[A-Za-z0-9_-]+", name) for name in servers):
                 return None
+            from .providers.codex import PLUGIN_OVERRIDES
             argv = [cli, "exec", "--ephemeral", "--json", "--skip-git-repo-check",
                     "--sandbox", "read-only", "-c", 'approval_policy="never"',
                     "-c", 'model_reasoning_effort="low"',
                     "-c", "features.shell_tool=false", "-c", "features.memories=false",
                     "-c", "developer_instructions=" + json.dumps(system),
+                    *PLUGIN_OVERRIDES,
                     *[arg for name in servers for arg in ("-c", f"mcp_servers.{name}.enabled=false")],
                     *(["--model", model] if model else []), text]
         else:

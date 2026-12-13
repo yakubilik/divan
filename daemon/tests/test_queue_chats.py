@@ -10,7 +10,9 @@ What is guarded here:
   * an origin-less ticket's notifications open one Hermes chat (chat.create, on
     the owner's accounts in the queue's order) and every later one is posted
     there (chat.send) — one create, two sends for two notifications;
-  * a ticket with an origin chat still goes to that chat, and only there;
+  * a ticket with an origin chat still goes to that chat, and only there —
+    except a question (`blocked`), which opens a '#N <title>' chat of its own,
+    for a ticket of any repo, and every later question for it goes there too;
   * the same notification read again after a restart opens no second chat and
     is not posted twice;
   * the message tells Hermes to lead with what Yakup has to do;
@@ -177,21 +179,64 @@ def test_origin_less_ticket_opens_one_hermes_chat_and_posts_every_notification(w
     assert not named(calls, "origin.send")
 
 
-def test_ticket_with_origin_chat_goes_to_that_chat_only(world):
-    srv, conn, calls = spy(world["srv"], world["calls"]), world["conn"], world["calls"]
+def origin_of_2(srv, conn, root) -> str:
     origin = srv.db.create_chat(provider="claude", model="opus", effort="high", perm_mode="bypass",
-                                cwd=str(world["root"]), title="where it was filed")
+                                cwd=str(root), title="where it was filed")
     conn.execute("UPDATE tickets SET card=? WHERE id=2",
                  (json.dumps({"goal": "g", "origin_chat": origin["id"]}),))
     conn.commit()
+    return origin["id"]
+
+
+def test_ticket_with_origin_chat_goes_to_that_chat_only(world):
+    srv, conn, calls = spy(world["srv"], world["calls"]), world["conn"], world["calls"]
+    origin = origin_of_2(srv, conn, world["root"])
     start = u.newest_notification()
-    notify(conn, 2, "blocked", "#2 ⛔ Pick a colour\nRed or blue?")
-    notify(conn, 2, "reminder", "#2 still waiting")
+    notify(conn, 2, "done", "#2 ✅ Pick a colour — done\nBlue it is.")
+    notify(conn, 2, "failed", "#2 ✖ Pick a colour — failed")
     asyncio.run(srv._follow_pass(start))
     assert not named(calls, "chat.create") and not named(calls, "origin.send")
     told = named(calls, "chat.send")
-    assert [t["chat_id"] for t in told] == [origin["id"]]
-    assert "Red or blue?" in told[0]["text"]
+    assert [t["chat_id"] for t in told] == [origin, origin]
+    assert "Blue it is." in told[0]["text"]
+
+
+def test_a_question_opens_the_tickets_own_chat_not_the_origin(world):
+    srv, conn, calls = spy(world["srv"], world["calls"]), world["conn"], world["calls"]
+    origin = origin_of_2(srv, conn, world["root"])
+    start = u.newest_notification()
+    notify(conn, 2, "blocked", "#2 ⛔ Pick a colour\nRed or blue?")
+    last = asyncio.run(srv._follow_pass(start))
+    conn.execute("UPDATE tickets SET ask='Which shade?' WHERE id=2")
+    conn.commit()
+    notify(conn, 2, "blocked", "#2 ⛔ Pick a colour\nWhich shade?")
+    asyncio.run(srv._follow_pass(last))
+    creates, told = named(calls, "chat.create"), named(calls, "chat.send")
+    assert [c["title"] for c in creates] == ["#2 Pick a colour"]
+    assert len(told) == 2 and told[0]["chat_id"] == told[1]["chat_id"] != origin
+    # Every chat title leads with its project (`session.with_project`).
+    assert srv.db.get_chat(told[0]["chat_id"])["title"].endswith("· #2 Pick a colour")
+    assert "Red or blue?" in told[0]["text"] and "ustabasi note 2" in told[0]["text"]
+    assert "Which shade?" in told[1]["text"]
+    # The banner for that question opens the same chat.
+    assert asyncio.run(srv.h_ustabasi_notice_chat(None, {"ticket": 2, "kind": "blocked"})) == {
+        "chat_id": told[0]["chat_id"]}
+
+
+def test_a_question_on_a_repo_that_is_no_product_gets_its_own_chat(world):
+    srv, conn, calls = spy(world["srv"], world["calls"]), world["conn"], world["calls"]
+    conn.execute("UPDATE tickets SET ask='Keep or drop?' WHERE id=3")
+    conn.commit()
+    start = u.newest_notification()
+    notify(conn, 3, "blocked", "#3 ⛔ Tidy scripts\nKeep or drop?")
+    asyncio.run(srv._follow_pass(start))
+    creates, told = named(calls, "chat.create"), named(calls, "chat.send")
+    assert [c["title"] for c in creates] == ["#3 Tidy scripts"]
+    assert creates[0]["title"] != srv.NOTICE_GENERAL
+    assert creates[0]["cwd"] == str(world["root"] / "loose")
+    chat = srv.db.get_chat(told[0]["chat_id"])
+    assert chat["title"].endswith("· #3 Tidy scripts") and chat["project_set"] == 1   # Unfiled, by hand
+    assert "Keep or drop?" in told[0]["text"]
 
 
 def test_projectless_and_ticketless_share_the_general_chat(world):

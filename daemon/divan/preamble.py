@@ -29,6 +29,7 @@ import sys
 from pathlib import Path
 
 from . import askpass, keychain, residents
+from .config import language_name
 
 log = logging.getLogger("rac.preamble")
 
@@ -122,6 +123,27 @@ WIDGETS_LINE = (
     "gist (what the card is and its headline, e.g. the recipe's name), saying the card is above."
 )
 
+# Codex misreads the house style's brevity rule as a limit on the turn itself
+# and stops after one lookup or an explanation instead of finishing the job.
+CODEX_FINISH_LINE = (
+    "Short applies to the reply, not to the work: finish the task the person asked "
+    "for before replying, and do not end a turn on an explanation when a fix was asked."
+)
+
+
+def language_line(cfg) -> str:
+    """What the daemon's `language` asks of a session; empty when none is set."""
+    name = language_name(getattr(cfg, "language", ""))
+    if not name:
+        return ""
+    return (f"Language: this Divan speaks {name}. Write every line meant for a person in {name}: "
+            "replies, the short notes between tool calls, and a turn that a background result or "
+            "a notification started, even though that text reaches you in English. The same goes "
+            "for every Divan board card or queue ticket you open or edit (its title, description "
+            "and comments) and every message you send to another chat (`divan chat send`) or to "
+            "another Divan. Code, commits, files in a repository, and pull requests and issues on "
+            "a code host keep that repository's own language rule.")
+
 
 def build(cfg, pc, tool: str = "claude") -> str:
     """The preamble for one session: where it is, then how to talk.
@@ -175,6 +197,7 @@ def build(cfg, pc, tool: str = "claude") -> str:
             "  one line what it is checking, and end your turn; its result wakes you and",
             "  you answer then. A scheduled run that says to finish in its turn wins.",
         ] if tool == "claude" else []),
+        *([f"- {CODEX_FINISH_LINE}"] if tool == "codex" else []),
         "- To show the person a file, name it in Markdown with its absolute path:",
         "  `![caption](/abs/path.png)` for a picture, `[name](/abs/path.pdf)` for",
         "  anything else. The app shows pictures inline and other files as an",
@@ -188,6 +211,7 @@ def build(cfg, pc, tool: str = "claude") -> str:
         f"- {secret_line()}",
         *([f"- {askpass.guidance(cfg)}"] if askpass.guidance(cfg) else []),
         f"- {captcha_line()}",
+        *([f"- {language_line(cfg)}"] if language_line(cfg) else []),
         f"- {agent_note_line()}",
         f"- {residents.skill_line(sys.executable)}",
         "",

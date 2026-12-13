@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import os
 import logging
+import re
 import time
 import uuid
 from pathlib import Path
@@ -27,7 +28,7 @@ from claude_agent_sdk import (
     UserMessage,
 )
 
-from ..config import UPLOAD_DIR
+from ..config import UPLOAD_DIR, language_name
 from ..security import MONEY, asked, destructive_reason, prints_secret, redact
 from .. import accounts, agents, held, legacy, widgets
 from . import claude_models
@@ -95,6 +96,31 @@ PERM_MODES = {
     "bypass": "bypassPermissions",
 }
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]
+
+
+# The languages a person's message can be told apart in, each by the letters
+# only it uses and by common words of it typed without those letters. Two
+# words, or one letter, decide; anything else is English or unknown, and both
+# are left alone (`ClaudeProvider._post_tool_hook`).
+# audit: language-data — the letters and common words the language detector looks for
+_LANGUAGES = {
+    "Turkish": (re.compile(r"[ğĞşŞıİ]"),
+                frozenset("ve bir bu ne mi mu var yok ama icin degil nasil neden simdi kanka abi tamam "
+                          "evet olur bak yap misin musun lazim bence sonra daha gibi naber hadi bunu "
+                          "sunu onu hepsi".split())),
+}
+# audit: end-language-data
+
+
+def person_language(text: str | None) -> str | None:
+    """The language `text` is written in, when it is one of `_LANGUAGES`."""
+    if not text:
+        return None
+    words = set(re.findall(r"\w+", text.lower()))
+    for name, (letters, common) in _LANGUAGES.items():
+        if letters.search(text) or len(words & common) >= 2:
+            return name
+    return None
 
 
 _REAL_CLI: str | None = None
@@ -252,6 +278,47 @@ class ClaudeProvider(Provider):
             "permissionDecisionReason": EXPIRED_TO_AGENT if decision == EXPIRED else "Denied from the phone.",
         }}
 
+    def _language_line(self, event: str) -> dict:
+        """One line naming the language to write in, as `event`'s added context.
+
+        The house style says so already, but far from where the words are
+        written; after a tool result, which is English, the next line drifted
+        to English (one block in four in Turkish chats, Dec 2026), and so did a
+        turn woken by a background task's English notification. The daemon's
+        `language` decides; without it, the language of the person's last own
+        message, and nothing for English or a language not told apart, so
+        those pay no tokens.
+        """
+        name = language_name(getattr(self.cfg, "language", ""))
+        if name == "English":           # what the model writes anyway: no tokens for it
+            return {}
+        said = "This Divan speaks" if name else "The person writes in"
+        if not name:
+            try:
+                name = person_language(self.last_said() if self.last_said else None)
+            except Exception:
+                log.exception("could not read the person's last message")
+                return {}
+        if not name:
+            return {}
+        where = ("including the short notes between tool calls" if event == "PostToolUse" else
+                 "including a turn a background result or notification started")
+        return {"hookSpecificOutput": {
+            "hookEventName": event,
+            "additionalContext": f"{said} {name}: keep every line you write to them in {name}, {where}.",
+        }}
+
+    async def _post_tool_hook(self, input_data: dict, tool_use_id: str | None, context: Any) -> dict:
+        """After every tool call: keep writing in the person's language."""
+        return self._language_line("PostToolUse")
+
+    async def _prompt_hook(self, input_data: dict, tool_use_id: str | None, context: Any) -> dict:
+        """Before a turn's first word: the CLI runs it for the person's message
+        and for a `<task-notification>` that wakes an idle chat alike (checked
+        against Claude Code 2.1.334), so a woken turn that answers before any
+        tool call is reminded too."""
+        return self._language_line("UserPromptSubmit")
+
     async def _ask(self, tool: str, tool_input: dict, reason: str | None, hazard: str | None | bool = False):
         self._asking += 1
         try:
@@ -401,7 +468,9 @@ class ClaudeProvider(Provider):
         # the 900 s a request may wait never ran, so a request left unanswered
         # was cut off at ten minutes instead of expiring (30 Oct 2026).
         kw["hooks"] = {"PreToolUse": [HookMatcher(matcher="Bash", hooks=[self._pre_tool_hook],
-                                                  timeout=c.approval_timeout_s + 60)]}
+                                                  timeout=c.approval_timeout_s + 60)],
+                       "PostToolUse": [HookMatcher(matcher=None, hooks=[self._post_tool_hook])],
+                       "UserPromptSubmit": [HookMatcher(matcher=None, hooks=[self._prompt_hook])]}
         # Where it is first, then who it is. An agent's own definition is the
         # more specific instruction and so goes last, but it never replaces the
         # context: an agent that does not know it is being read on a phone

@@ -527,6 +527,7 @@ class ChatSession:
             chat_id=self.chat_id, bypass_asks=self.cfg.bypass_asks,
             ask_for=self.cfg.ask_for, approval_timeout_s=self.cfg.approval_timeout_s,
             extra_env=askpass.configure(self.cfg),
+            language=getattr(self.cfg, "language", "") or "",
         )
         pc.preamble = preamble.build(self.cfg, pc, chat["provider"])
         # A settings edit can change the chat row while this provider is still
@@ -569,6 +570,7 @@ class ChatSession:
         provider = cls(pc, emit, self._approval)
         provider.on_idle_output = self._on_idle_output
         provider.on_tasks = self._on_tasks
+        provider.last_said = lambda: self.db.last_user_text(self.chat_id)
         return provider
 
     async def _on_tasks(self, tasks: list[dict]) -> None:

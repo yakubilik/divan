@@ -248,14 +248,13 @@ function Page(props: MachineProps) {
   // addresses still open this one.
   if (view === 'quota') return <Quota view={fleet} />;
   if (view === 'admin') return <Admin now={fleet.now} onView={onView} />;
-  // General (what a new chat opens with, and this browser) over Computers
-  // (each computer's card: its folder, archive, roots, tools and facts), then
-  // the update. Tools, Security and About were sub-pages until 6 Dec 2026.
+  // General (what a new chat opens with, and this browser), then More. The
+  // computers' cards, pairing and the update left this page on 13 Dec 2026
+  // (owner); they stay on This computer and on Admin › Update.
   if (view === 'settings' || view === 'about' || view === 'tools' || view === 'security') {
     return (
       <>
-        <Preferences only={['general', 'computers']} onScreen={screen} />
-        <Update only={fs.order.filter((k) => k === only || updateWaiting(fs.hosts[k]?.info?.update))} />
+        <Preferences only={['general']} />
         <More onView={onView} />
       </>
     );

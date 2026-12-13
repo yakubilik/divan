@@ -934,7 +934,8 @@ export interface BoardRequest {
 export interface BoardItemDetail {
   item: BoardItem;
   summary: string;
-  /** The English title its ticket is filed with; empty where nobody wrote one. */
+  /** Legacy: an English title older clients wrote for its ticket. Nothing files with it;
+   *  a ticket takes the item's own title. */
   ticket_title: string;
   /** The agent's face, null on a person's item. */
   agent: { goal: string; done_criteria: string[] } | null;
@@ -958,7 +959,7 @@ export interface BoardDraft {
   project_id: string;
   title: string;
   summary?: string;
-  /** The English title its ticket is filed with, where its own is not. */
+  /** Legacy: older clients sent an English title; nothing files with it. */
   ticket_title?: string;
   assignee?: { kind: 'agent' } | { kind: 'person'; key?: string };
   priority?: BoardPriority;
