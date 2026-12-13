@@ -1,9 +1,13 @@
 """Per-message `chat.send_now`: steer when supported, else preempt current turn."""
 import asyncio
+from pathlib import Path
+import time
 
 import pytest
 
+from divan.db import DB
 from divan.errors import Err
+from divan.pool import Wait
 from divan.providers.base import TurnResult
 from test_delivery_review import Provider, chat, rig, send, until  # noqa: F401
 
@@ -263,5 +267,160 @@ def test_stop_still_clears_entire_queue(rig):
         assert [c[0] for c in provider.calls] == ["Running"]
         reloaded = await host.h_chat_get(None, {"chat_id": cid})
         assert all(not d["queued"] for d in users(reloaded["events"]).values())
+
+    asyncio.run(go())
+
+
+def test_send_now_waking_pending_limit_wait_with_dirty_session_runs_and_closes_preempted_delivery(rig):
+    async def go():
+        host = rig[0]()
+        cid = host.db.create_chat(cwd="/tmp", title="Codex limit wait", provider="codex")["id"]
+        session = host.sessions.get(cid)
+        provider = rig[1][cid] = InterruptibleProvider()
+
+        picks = [Wait(time.time() + 3600, True)]
+
+        async def pick(_chat):
+            return picks.pop(0) if picks else None
+
+        session.pool_pick = pick
+        await send(host, cid, "Blocked on limit", "m0")
+        await until(lambda: session._wake is not None)
+        session.dirty = True
+
+        await send(host, cid, "Queued A", "ma")
+        await send(host, cid, "Queued B", "mb")
+        _, _, seq_b = list(users(host.db.events(cid)))
+
+        res = await host.h_chat_send_now(None, {"chat_id": cid, "seq": seq_b})
+        assert res == {"ok": True, "steered": False}
+        await session.running
+
+        assert [c[0] for c in provider.calls] == ["Queued B", "Queued A"]
+        assert host.db.get_chat(cid)["status"] == "idle"
+        assert host.db.delivery(cid, "m0")["state"] == "cancelled"
+        assert host.db.delivery(cid, "mb")["state"] == "done"
+        assert host.db.delivery(cid, "ma")["state"] == "done"
+        assert host.db.deliveries(cid, ("pending", "held", "running")) == []
+
+        # A subsequent send or restart does not replay the preempted limit-wait message.
+        await send(host, cid, "Follow up", "m_next")
+        await session.running
+        assert [c[0] for c in provider.calls] == ["Queued B", "Queued A", "Follow up"]
+
+    asyncio.run(go())
+
+
+def test_send_now_non_steer_marks_running_once_and_resumes_after_daemon_restart(rig):
+    async def go():
+        host = rig[0]()
+        db_path = Path(host.db._c.execute("PRAGMA database_list").fetchone()[2])
+        cid = host.db.create_chat(cwd="/tmp", title="Codex restart", provider="codex")["id"]
+        session = host.sessions.get(cid)
+        provider = rig[1][cid] = InterruptibleProvider()
+        g_run, g_b = asyncio.Event(), asyncio.Event()
+        provider.gates = [g_run, g_b]
+
+        await send(host, cid, "Running turn", "m0")
+        await until(lambda: len(provider.calls) == 1)
+        await send(host, cid, "Queued A", "ma")
+        await send(host, cid, "Queued B", "mb")
+        _, _, seq_b = list(users(host.db.events(cid)))
+
+        res = await host.h_chat_send_now(None, {"chat_id": cid, "seq": seq_b})
+        assert res == {"ok": True, "steered": False}
+        await until(lambda: len(provider.calls) == 2)
+        assert provider.calls[1][0] == "Queued B"
+
+        row_b = host.db.delivery(cid, "mb")
+        row_a = host.db.delivery(cid, "ma")
+        assert row_b["state"] == "running" and row_b["attempts"] == 1
+        assert row_b["attempts"] <= DB.RESUME_TRIES
+        assert row_a["state"] == "pending" and row_a["attempts"] == 0
+
+        # Detach for daemon restart while Queued B is running on its first attempt.
+        await host.sessions.detach_all()
+        rig[1].clear()
+        restarted = rig[0](DB(db_path))
+        await restarted.resume_interrupted()
+        await restarted.sessions.get(cid).running
+
+        assert sorted(c[0] for c in rig[1][cid].calls) == ["Queued A", "Queued B"]
+        assert restarted.db.delivery(cid, "mb")["state"] == "done"
+        assert restarted.db.delivery(cid, "mb")["attempts"] == 2
+        assert restarted.db.delivery(cid, "ma")["state"] == "done"
+        assert restarted.db.delivery(cid, "ma")["attempts"] == 1
+        assert restarted.db.tail_events(cid, ("turn.error",)) == []
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("exit_at", ["before_turn", "turn_started"])
+def test_send_now_preempting_turn_before_run_provider_closes_delivery_without_replay(rig, exit_at):
+    async def go():
+        host = rig[0]()
+        db_path = Path(host.db._c.execute("PRAGMA database_list").fetchone()[2])
+        cid = host.db.create_chat(cwd="/tmp", title="Codex early stop", provider="codex")["id"]
+        session = host.sessions.get(cid)
+        provider = rig[1][cid] = InterruptibleProvider()
+
+        paused, proceed = asyncio.Event(), asyncio.Event()
+        if exit_at == "before_turn":
+            real_turn = session._turn
+            first = True
+
+            async def gated_turn(text, attachments, continuation=False):
+                nonlocal first
+                if first:
+                    first = False
+                    paused.set()
+                    await proceed.wait()
+                return await real_turn(text, attachments, continuation)
+
+            session._turn = gated_turn
+        else:
+            real_emit = session.emit
+            first = True
+
+            async def gated_emit(type_, data, *args, **kwargs):
+                nonlocal first
+                ev = await real_emit(type_, data, *args, **kwargs)
+                if type_ == "turn.started" and first:
+                    first = False
+                    paused.set()
+                    await proceed.wait()
+                return ev
+
+            session.emit = gated_emit
+
+        await send(host, cid, "Preempted before provider", "m0")
+        await paused.wait()
+        assert host.db.delivery(cid, "m0")["state"] == "running"
+
+        await send(host, cid, "Queued A", "ma")
+        await send(host, cid, "Queued B", "mb")
+        _, _, seq_b = list(users(host.db.events(cid)))
+
+        res = await host.h_chat_send_now(None, {"chat_id": cid, "seq": seq_b})
+        assert res == {"ok": True, "steered": False}
+        proceed.set()
+        await session.running
+
+        assert [c[0] for c in provider.calls] == ["Queued B", "Queued A"]
+        assert host.db.delivery(cid, "m0")["state"] == "cancelled"
+        assert host.db.delivery(cid, "mb")["state"] == "done"
+        assert host.db.delivery(cid, "ma")["state"] == "done"
+        assert host.db.deliveries(cid, ("pending", "held", "running")) == []
+
+        # Neither a later chat.send nor a daemon restart replays the preempted turn.
+        await send(host, cid, "Fresh message", "m_fresh")
+        await session.running
+        assert [c[0] for c in provider.calls] == ["Queued B", "Queued A", "Fresh message"]
+
+        await host.sessions.detach_all()
+        rig[1].clear()
+        restarted = rig[0](DB(db_path))
+        await restarted.resume_interrupted()
+        assert cid not in rig[1]
 
     asyncio.run(go())

@@ -913,7 +913,8 @@ class ChatSession:
             was = chat.get("account_id")
             settled = await self._settle(chat, account_id, reason)
             if settled is None:
-                await self._finish(last_preview="Stopped at the usage limit")
+                if not self._send_now:
+                    await self._finish(last_preview="Stopped at the usage limit")
                 return None
             chat = settled
             await self._swap_provider(chat)
@@ -1077,7 +1078,6 @@ class ChatSession:
                 self._owned_deliveries.add(seq)
                 return {"ok": True, "steered": True}
             self._send_now.append((text, attachments, seq))
-            await self._broadcast_delivery(self.db.delivery_state(seq, "running"))
             self._owned_deliveries.add(seq)
             self._stopped.set()
             self._handover = None
@@ -1151,6 +1151,13 @@ class ChatSession:
                 await self.broadcast(event)
             except Exception:
                 log.exception("could not broadcast delivery state; reconnect will replay it")
+
+    async def _close_stopped_deliveries(self) -> None:
+        event = self.db.cancel_deliveries(self.chat_id, ("running",))
+        if event is not None:
+            for row in event["data"].get("deliveries", ()):
+                self._owned_deliveries.discard(row["seq"])
+            await self._broadcast_delivery(event)
 
     async def _start_delivery(self, seq: int | None) -> bool:
         if self._stopped.is_set():
@@ -1445,6 +1452,8 @@ class ChatSession:
         try:
             await self._run_all(text, attachments, continuation)
         finally:
+            if self._stopped.is_set():
+                self.db.cancel_deliveries(self.chat_id, ("running",))
             self._retry_handover = False
             self._unsaid = None
             self._owned_deliveries.clear()
@@ -1465,18 +1474,22 @@ class ChatSession:
                     if not self._send_now:
                         await self._finish(last_preview="Stopped at the usage limit")
                         return
-                if self.dirty:
-                    await self._swap_provider(settled)
-                    self._recap = (None if settled.get("provider_session_id")
-                                   else self._build_recap(text or ""))
-                if text == getattr(self.db, "CARRY_ON", None):
-                    await self._set_status("running")
-                else:
-                    await self._set_status("running", last_preview=plain(secrets.shown(text or ""))[:200])
+                elif not self._stopped.is_set():
+                    if self.dirty:
+                        await self._swap_provider(settled)
+                        if not self._stopped.is_set():
+                            self._recap = (None if settled.get("provider_session_id")
+                                           else self._build_recap(text or ""))
+                    if not self._stopped.is_set():
+                        if text == getattr(self.db, "CARRY_ON", None):
+                            await self._set_status("running")
+                        else:
+                            await self._set_status("running", last_preview=plain(secrets.shown(text or ""))[:200])
             await self._turn(text, attachments, continuation)
             continuation = False
             if self._stopped.is_set():
                 self._handover = None
+                await self._close_stopped_deliveries()
                 await self._finish(last_preview="Stopped")
             if self._handover is not None:
                 # The turn was stopped, not finished. Same chat, same model,
@@ -1493,21 +1506,26 @@ class ChatSession:
                     await self._finish(last_preview="Error: could not change account")
                     return
                 if text is None:
-                    return
-                if retry and original is not None:
-                    # The refusal did not submit this message. An existing
-                    # resume id remembers earlier turns, not these words or
-                    # attachments. Replay them after the wait or account move.
-                    text = original
-                    chat = self.db.get_chat(self.chat_id) or {}
-                    self._recap = (None if chat.get("provider_session_id")
-                                   else self._build_recap(text))
+                    if self._stopped.is_set():
+                        await self._close_stopped_deliveries()
+                        await self._finish(last_preview="Stopped")
+                    if not self._send_now:
+                        return
+                else:
+                    if retry and original is not None:
+                        # The refusal did not submit this message. An existing
+                        # resume id remembers earlier turns, not these words or
+                        # attachments. Replay them after the wait or account move.
+                        text = original
+                        chat = self.db.get_chat(self.chat_id) or {}
+                        self._recap = (None if chat.get("provider_session_id")
+                                       else self._build_recap(text))
+                        continue
+                    if self._unsaid and text != RESUME_NOTE:
+                        text += ("\n\nWhat that turn was asked, which the transcript does not show:\n\n"
+                                 + self._unsaid)
+                    attachments = None
                     continue
-                if self._unsaid and text != RESUME_NOTE:
-                    text += ("\n\nWhat that turn was asked, which the transcript does not show:\n\n"
-                             + self._unsaid)
-                attachments = None
-                continue
             while True:
                 async with self.lock:
                     if self._interrupting:
