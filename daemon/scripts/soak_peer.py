@@ -75,6 +75,7 @@ log = logging.getLogger("rac.soak")
 async def outbox_turn(self, prompt, attachments=None):
     # Count actual provider entry, not timeline acceptance. This dummy returns
     # immediately so later messages cannot hide in an approval queue.
+    self.submitted_delivery_id = self.delivery_id
     await self.emit("soak.provider", {"text": prompt, "attachments": attachments or []}, True)
     return TurnResult(self._session_id, None, None, 0, 1)
 
