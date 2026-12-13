@@ -1486,6 +1486,8 @@ class Server:
                 same_plan = (slot is self.limits.get(account_key)
                              and getattr(self, "_quota_aliases", {}).get((account_key, own_generation)) is slot)
                 if own_slot is slot or same_plan:
+                    log.warning("pool: %s reads as spent, moving chat %s off it; readings %s",
+                                account_key, s.chat_id, list(slot.values()))
                     await s.handover(None, "limit")
         except Exception:
             log.exception("the pool could not move a chat off %s", account_key)
