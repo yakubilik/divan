@@ -28,7 +28,7 @@ from claude_agent_sdk import (
     UserMessage,
 )
 
-from ..config import UPLOAD_DIR
+from ..config import UPLOAD_DIR, language_name
 from ..security import MONEY, asked, destructive_reason, prints_secret, redact
 from .. import accounts, agents, held, legacy, widgets
 from . import claude_models
@@ -278,26 +278,44 @@ class ClaudeProvider(Provider):
             "permissionDecisionReason": EXPIRED_TO_AGENT if decision == EXPIRED else "Denied from the phone.",
         }}
 
-    async def _post_tool_hook(self, input_data: dict, tool_use_id: str | None, context: Any) -> dict:
-        """One line after every tool call: keep writing in the person's language.
+    def _language_line(self, event: str) -> dict:
+        """One line naming the language to write in, as `event`'s added context.
 
         The house style says so already, but far from where the words are
         written; after a tool result, which is English, the next line drifted
-        to English (one block in four in Turkish chats, Dec 2026). Nothing for
-        English or a language not told apart, so those pay no tokens.
+        to English (one block in four in Turkish chats, Dec 2026), and so did a
+        turn woken by a background task's English notification. The daemon's
+        `language` decides; without it, the language of the person's last own
+        message, and nothing for English or a language not told apart, so
+        those pay no tokens.
         """
-        try:
-            name = person_language(self.last_said() if self.last_said else None)
-        except Exception:
-            log.exception("could not read the person's last message")
-            return {}
+        name = language_name(getattr(self.cfg, "language", ""))
+        said = "This Divan speaks" if name else "The person writes in"
+        if not name:
+            try:
+                name = person_language(self.last_said() if self.last_said else None)
+            except Exception:
+                log.exception("could not read the person's last message")
+                return {}
         if not name:
             return {}
+        where = ("including the short notes between tool calls" if event == "PostToolUse" else
+                 "including a turn a background result or notification started")
         return {"hookSpecificOutput": {
-            "hookEventName": "PostToolUse",
-            "additionalContext": f"The person writes in {name}: keep every line you write to them "
-                                 f"in {name}, including the short notes between tool calls.",
+            "hookEventName": event,
+            "additionalContext": f"{said} {name}: keep every line you write to them in {name}, {where}.",
         }}
+
+    async def _post_tool_hook(self, input_data: dict, tool_use_id: str | None, context: Any) -> dict:
+        """After every tool call: keep writing in the person's language."""
+        return self._language_line("PostToolUse")
+
+    async def _prompt_hook(self, input_data: dict, tool_use_id: str | None, context: Any) -> dict:
+        """Before a turn's first word: the CLI runs it for the person's message
+        and for a `<task-notification>` that wakes an idle chat alike (checked
+        against Claude Code 2.1.334), so a woken turn that answers before any
+        tool call is reminded too."""
+        return self._language_line("UserPromptSubmit")
 
     async def _ask(self, tool: str, tool_input: dict, reason: str | None, hazard: str | None | bool = False):
         self._asking += 1
@@ -449,7 +467,8 @@ class ClaudeProvider(Provider):
         # was cut off at ten minutes instead of expiring (30 Oct 2026).
         kw["hooks"] = {"PreToolUse": [HookMatcher(matcher="Bash", hooks=[self._pre_tool_hook],
                                                   timeout=c.approval_timeout_s + 60)],
-                       "PostToolUse": [HookMatcher(matcher=None, hooks=[self._post_tool_hook])]}
+                       "PostToolUse": [HookMatcher(matcher=None, hooks=[self._post_tool_hook])],
+                       "UserPromptSubmit": [HookMatcher(matcher=None, hooks=[self._prompt_hook])]}
         # Where it is first, then who it is. An agent's own definition is the
         # more specific instruction and so goes last, but it never replaces the
         # context: an agent that does not know it is being read on a phone

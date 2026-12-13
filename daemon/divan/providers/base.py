@@ -70,6 +70,9 @@ class ProviderConfig:
     # Variables the daemon adds to the agent's environment: SUDO_ASKPASS when
     # `sudo_secret` is set (askpass.py). Empty adds nothing.
     extra_env: dict[str, str] = field(default_factory=dict)
+    # Config.language: the language every line to the person is written in,
+    # empty when it follows the person's own messages.
+    language: str = ""
 
 
 @dataclass

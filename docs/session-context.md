@@ -53,6 +53,10 @@ Two things this is **not**, both of which sessions have confused it with:
   Transcription artifacts in a message are transcription artifacts, not intent.
 * An idle chat is reaped after `idle_disconnect_s` (default 1800s); an unanswered
   permission request expires after `approval_timeout_s` (default 900s).
+* `language` in `config.toml` (`tr`, `en`; empty by default) is the language
+  the agents speak: the preamble states it, and a Claude chat is reminded of it
+  before each turn and after each tool call. Empty, they follow the person's
+  own messages. See `docs/LANGUAGE.md`.
 
 ## Accounts
 

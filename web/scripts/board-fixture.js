@@ -10,8 +10,8 @@ const AGENT = { kind: 'agent' };
 const ADA = { kind: 'person', key: 'ada', name: 'Ada' };
 const BORA = { kind: 'person', key: 'bora', name: 'Bora' };
 
-/** A title nobody wrote in English, which the queue will not file. */
-// audit: language-data — a card title in the language a person writes in, for the English title rule
+/** A title in the language a person writes in, filed as it is. */
+// audit: language-data — a card title in the language a person writes in
 export const TURKISH = '\u00d6deme ekran\u0131n\u0131 sadele\u015ftir';
 // audit: end-language-data
 
@@ -65,7 +65,6 @@ const OPENED = {
 };
 
 const refuse = (code, message) => { throw Object.assign(new Error(message), { code }); };
-const english = (s) => !/[\u00e7\u011f\u0131\u00f6\u015f\u00fc\u00c7\u011e\u0130\u00d6\u015e\u00dc]/.test(s);
 
 export function company({ you = 'ada', at = 0, extra = 0 } = {}) {
   const admin = you === 'ada';
@@ -203,7 +202,6 @@ export function company({ you = 'ada', at = 0, extra = 0 } = {}) {
           const i = find(data.item_id);
           if (this.refusing || !may(i)) refuse('not_allowed', 'that is not yours to move');
           const starts = data.column === 'in_progress' && i.assignee?.kind === 'agent' && !i.ticket;
-          if (starts && !english(titles[i.id] ?? i.title)) refuse('needs_english_title', 'the title is not English');
           place(i, data.column, data.position);
           if (data.column !== i.column) note(i.id, 'moved', you, { from: i.column, to: data.column });
           if (starts) items = items.map((x) => (x.id === i.id ? { ...x, status: 'queued', ticket: i.seq } : x));
