@@ -16,9 +16,12 @@
  */
 import { memo, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent } from 'react';
 import { AskEnglish, BoardCreate } from '../components/BoardCreate';
-import { LINE, Line, Needs, PriorityGlyph, PriorityMark, StateDisc, StateGlyph, StateMark, Who } from '../components/BoardMarks';
+import { KindMark, LINE, Line, Needs, PriorityGlyph, PriorityMark, StateDisc, StateGlyph, StateMark, Who } from '../components/BoardMarks';
 import { DisplayMenu, FiltersMenu, ViewToggle } from '../components/BoardMenus';
 import { BoardPeek, pathTo } from '../components/BoardPeek';
+import {
+  Backlog, CompleteDialog, MeetingDialog, Meetings, Roadmap, SprintDialog, SprintPicker, Sprints, Summary,
+} from '../components/BoardPlan';
 import {
   COLUMN_ICON, LIST_STATES, face, groupsOf, labelsFor, landing, listed, mayLift, needsSomebody, priorityName, stateIcon,
   stateName,
@@ -29,7 +32,8 @@ import { hasCardDrag, setCardDrag } from '../lib/dnd';
 import { hostName, useFleet } from '../lib/fleet';
 import { t } from '../lib/i18n';
 import { boardPrefs, usePrefs, type BoardPrefs } from '../lib/prefs';
-import type { BoardItem, BoardSnapshot } from '../lib/protocol';
+import { ALL, TABS, boardSprint, kindOf, onBoard, sprintsOf, tabName, type BoardTab } from '../lib/plan';
+import type { BoardItem, BoardKind, BoardSnapshot, BoardSprint } from '../lib/protocol';
 import { dialable } from '../lib/ws';
 import { EmptyState, Monogram } from '../ui/divan';
 
@@ -80,11 +84,19 @@ function Drawn({ hostKey, live, board, open, onOpen, covered, onExpand }: {
   const stored = usePrefs((s) => s.boards[hostKey]);
   const prefs = useMemo(() => boardPrefs(stored), [stored]);
   const set = (patch: Partial<BoardPrefs>) => usePrefs.getState().setBoard(hostKey, patch);
-  const [creating, setCreating] = useState<{ in: BoardState | null } | null>(null);
+  const [creating, setCreating] = useState<{ in: BoardState | null; kind?: BoardKind } | null>(null);
+  const [sprintEdit, setSprintEdit] = useState<{ sprint: BoardSprint | null } | null>(null);
+  const [completing, setCompleting] = useState<BoardSprint | null>(null);
+  const [meeting, setMeeting] = useState(false);
 
   const projects = listed(board.projects, board.items);
   const project = projects.find((p) => p.id === prefs.project) ?? projects[0] ?? board.projects[0];
-  const mine = useMemo(() => board.items.filter((i) => i.project_id === project.id), [board.items, project.id]);
+  const sprints = sprintsOf(board, project.id);
+  const sprint = boardSprint(prefs.sprint, sprints);
+  const tab: BoardTab = prefs.tab;
+  // The Board tab: the sprint it shows, and never an epic, which is the roadmap's.
+  const mine = useMemo(() => board.items.filter((i) => i.project_id === project.id && onBoard(i)
+    && (!sprint || i.sprint_id === sprint.id)), [board.items, project.id, sprint]);
   const { groups, cancelled } = useMemo(
     () => groupsOf(mine, project.id, prefs.filter, prefs.order), [mine, project.id, prefs.filter, prefs.order]);
   const drag = useDrag(board, groups, prefs, live);
@@ -116,6 +128,13 @@ function Drawn({ hostKey, live, board, open, onOpen, covered, onExpand }: {
   const under = open ? { inert: '' } : {};
 
   const faces = { board, unfiled: live.unfiled, hidden: prefs.hidden, drag, pick };
+  const plan = { board, live, project: project.id, onOpen: (id: string) => onOpen(id) };
+  const admin = board.you.admin;
+  const add = (label: string, run: () => void) => (
+    <button type="button" className="dv-btn dv-btn--primary dv-cb-add" onClick={run}>
+      <Line path={LINE.plus} width={1.8} />{label}
+    </button>
+  );
   return (
     <div className="dv-cb" data-board="" data-layout={prefs.layout}>
       <nav className="dv-cb-projects" aria-label={t('shellProjects')} {...under}>
@@ -132,26 +151,59 @@ function Drawn({ hostKey, live, board, open, onOpen, covered, onExpand }: {
           <span title={project.key}><Monogram name={project.name} size={32} /></span>
           <h1>{project.name}</h1>
           <div className="tools">
-            <ViewToggle value={prefs.layout} onPick={(layout) => set({ layout })} />
-            <FiltersMenu filter={prefs.filter} items={mine} people={board.people} onChange={(filter) => set({ filter })} />
-            <DisplayMenu order={prefs.order} hidden={prefs.hidden}
-              onOrder={(order) => set({ order })} onHidden={(hidden) => set({ hidden })} />
-            <button type="button" className="dv-btn dv-btn--primary dv-cb-add" onClick={() => setCreating({ in: null })}>
-              <Line path={LINE.plus} width={1.8} />{t('boardNewItem')}
-            </button>
+            {tab === 'board' && <>
+              <SprintPicker sprints={sprints} value={sprint} onPick={(id) => set({ sprint: id === ALL ? ALL : id })} />
+              <ViewToggle value={prefs.layout} onPick={(layout) => set({ layout })} />
+              <FiltersMenu filter={prefs.filter} items={mine} people={board.people} onChange={(filter) => set({ filter })} />
+              <DisplayMenu order={prefs.order} hidden={prefs.hidden}
+                onOrder={(order) => set({ order })} onHidden={(hidden) => set({ hidden })} />
+            </>}
+            {tab === 'backlog' && (
+              <FiltersMenu filter={prefs.filter} items={board.items.filter((i) => i.project_id === project.id)} people={board.people}
+                onChange={(filter) => set({ filter })} />
+            )}
+            {tab === 'roadmap' && (
+              <div className="dv-cb-zoom" role="radiogroup" aria-label={t('planRoadmap')}>
+                {(['weeks', 'months'] as const).map((z) => (
+                  <button key={z} type="button" role="radio" aria-checked={prefs.zoom === z} onClick={() => set({ zoom: z })}>
+                    {t(z === 'weeks' ? 'planWeeks' : 'planMonths')}
+                  </button>
+                ))}
+              </div>
+            )}
+            {tab === 'sprints' ? (admin && add(t('planNewSprint'), () => setSprintEdit({ sprint: null })))
+              : tab === 'roadmap' ? add(t('planEpic'), () => setCreating({ in: null, kind: 'epic' }))
+                : tab === 'meetings' ? add(t('planNewMeeting'), () => setMeeting(true))
+                  : add(t('boardNewItem'), () => setCreating({ in: null }))}
           </div>
         </header>
-        {prefs.layout === 'kanban'
+        <nav className="dv-cb-tabs" aria-label={project.name}>
+          {TABS.map((k) => (
+            <button key={k} type="button" aria-current={k === tab ? 'page' : undefined} onClick={() => set({ tab: k })}>{tabName(k)}</button>
+          ))}
+        </nav>
+        {tab === 'summary' && <Summary key={project.id} {...plan} onComplete={setCompleting} />}
+        {tab === 'backlog' && <Backlog key={project.id} {...plan} filter={prefs.filter} onComplete={setCompleting}
+          onEditSprint={(s) => setSprintEdit({ sprint: s })} />}
+        {tab === 'sprints' && <Sprints key={project.id} {...plan} onComplete={setCompleting} onEditSprint={(s) => setSprintEdit({ sprint: s })} />}
+        {tab === 'roadmap' && <Roadmap key={project.id} {...plan} zoom={prefs.zoom} />}
+        {tab === 'meetings' && <Meetings key={project.id} {...plan} picked={prefs.meeting} onPick={(id) => set({ meeting: id })} />}
+        {tab === 'board' && (prefs.layout === 'kanban'
           ? <Kanban key={project.id} groups={groups} cancelled={cancelled} onAdd={(state) => setCreating({ in: state })} {...faces} />
-          : <List key={project.id} groups={groups} cancelled={cancelled} {...faces} />}
+          : <List key={project.id} groups={groups} cancelled={cancelled} {...faces} />)}
       </main>
       {!!open && (
         <BoardPeek key={open} hostKey={hostKey} id={open} board={board} live={live} why={item ? refusedWhy(item, live.unfiled) : undefined}
           covered={!!covered || !!asked} onClose={() => onOpen(null)} onExpand={onExpand} />
       )}
       {!!creating && (
-        <BoardCreate board={board} project={project.id} column={creating.in} onCreate={live.create} onClose={() => setCreating(null)} />
+        <BoardCreate board={board} project={project.id} column={creating.in} kind={creating.kind}
+          sprint={tab === 'board' && sprint ? sprint.id : ''} onCreate={live.create} onClose={() => setCreating(null)} />
       )}
+      {!!sprintEdit && <SprintDialog board={board} live={live} project={project.id} sprint={sprintEdit.sprint} onClose={() => setSprintEdit(null)} />}
+      {!!completing && <CompleteDialog board={board} live={live} sprint={completing} onClose={() => setCompleting(null)} />}
+      {meeting && <MeetingDialog board={board} live={live} project={project.id} onMade={(id) => set({ meeting: id, tab: 'meetings' })}
+        onClose={() => setMeeting(false)} />}
       {!!asked && <AskEnglish title={asked.title} onGive={live.entitle} />}
     </div>
   );
@@ -331,10 +383,11 @@ const Card = memo(function Card(p: FaceProps) {
       <Title item={item} />
       {labels && <p className="labels" title={item.labels.join(', ')}><Labels labels={item.labels} room={ROOM.card} /></p>}
       <div className="foot">
-        <StateMark icon={why ? 'stuck' : stateIcon(item)} why={why} />
+        <KindMark kind={kindOf(item)} />
         <span className="ref">{item.ref}</span>
         <span className="end">
           <Needs item={item} admin={admin} />
+          <StateMark icon={why ? 'stuck' : stateIcon(item)} why={why} />
           {!hidden.includes('priority') && <PriorityMark priority={item.priority} />}
           {!hidden.includes('assignee') && <Who who={item.assignee} size={20} />}
         </span>
@@ -351,6 +404,7 @@ const Row = memo(function Row(p: FaceProps) {
       {!hidden.includes('priority') && (
         <span role="img" aria-label={priority} title={priority} className="pri"><PriorityGlyph priority={item.priority} /></span>
       )}
+      <KindMark kind={kindOf(item)} />
       <span className="ref">{item.ref}</span>
       <Title item={item} />
       <Needs item={item} admin={admin} />

@@ -24,7 +24,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  answerBoardItem, boardItem, boardSnapshot, commentBoardItem, createBoardItem, decideBoardRequest, moveBoardItem,
+  answerBoardItem, askBoard, boardItem, boardSnapshot, commentBoardItem, createBoardItem, decideBoardRequest, moveBoardItem,
   updateBoardItem,
 } from './actions';
 import { afterMove, fold, keep, withItem, type BoardMove } from './board';
@@ -72,6 +72,9 @@ export interface BoardLive {
   decide: (id: string, decision: 'approve' | 'reject', note: string) => Promise<void>;
   /** The requests being decided: it can take the computer two minutes. */
   deciding: readonly string[];
+  /** Any other write to the board (`board.item.plan`, `board.sprint.*`,
+   *  `board.meeting.*`), held like the rest; the board is read again behind it. */
+  ask: <V = any>(type: string, data: Record<string, unknown>) => Promise<V>;
 }
 
 /** `open` is the item that is open over the board, if one is. */
@@ -251,6 +254,9 @@ export function useBoardLive(key: string, open: string | null): BoardLive {
     }
   }, [key, poll, read, settle]);
 
+  const ask = useCallback(<V,>(type: string, data: Record<string, unknown>) => (
+    write(() => askBoard<V>(key, type, data))), [key, write]);
+
   const hold = useCallback((on: boolean) => {
     now.current.held = on;
     if (!on) void poll();
@@ -261,6 +267,6 @@ export function useBoardLive(key: string, open: string | null): BoardLive {
 
   return {
     board, none, unfiled, untitled, deciding, opened: opened?.id === open ? opened : null,
-    hold, move, create, entitle, update, comment, answer, decide,
+    hold, move, create, entitle, update, comment, answer, decide, ask,
   };
 }

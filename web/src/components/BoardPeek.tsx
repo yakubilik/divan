@@ -32,12 +32,13 @@ import { copyText } from '../lib/clipboard';
 import { appendSpeech } from '../lib/dictate';
 import { activeLang, errText, locale, t } from '../lib/i18n';
 import { HOME, pathOf } from '../lib/nav';
-import type { BoardChange, BoardItem, BoardItemDetail, BoardPriority, BoardRequest, BoardSnapshot } from '../lib/protocol';
+import { KINDS, dayValue, fromValue, kindName, kindOf, sprintsOf } from '../lib/plan';
+import type { BoardChange, BoardItem, BoardItemDetail, BoardKind, BoardPriority, BoardRequest, BoardSnapshot } from '../lib/protocol';
 import { T } from '../lib/theme';
 import { EmptyState, Monogram, Pill } from '../ui/divan';
 import { Spinner } from '../ui/kit';
 import { AskEnglish, Chip, LabelsChip, useDrop } from './BoardCreate';
-import { LINE, Letter, Line, Needs, PriorityGlyph, StateGlyph, WhoMark } from './BoardMarks';
+import { KindGlyph, LINE, Letter, Line, Needs, PriorityGlyph, StateGlyph, WhoMark } from './BoardMarks';
 import { DictatingComposer, MicButton, MicNote, useMic } from './Mic';
 
 /** Where an item is, for the address and for a link to it. */
@@ -97,6 +98,7 @@ export function BoardPeek({ hostKey, id, board, live, why, covered, onClose, onE
         className="dv-cb-peek" data-peek={id}>
         <header>
           {!!project && <><span className="in">{project.name}</span><i aria-hidden="true">/</i></>}
+          {!!item && <KindGlyph kind={kindOf(item)} />}
           <span className="ref">{item?.ref}</span>
           <span className="tools">
             {!!item && <CopyLink path={pathTo(id)} />}
@@ -455,6 +457,65 @@ function CommentBox({ hostKey, id, me, onSend }: {
 
 // ── the properties ──────────────────────────────────────────────────────────
 
+/** What it is and where it is planned: its kind, its sprint, its epic and the
+ *  card a subtask belongs to; an epic has its days instead. A parent picked
+ *  makes it a subtask, and none makes a subtask a task again. */
+function Planning({ item, board, may, onChange }: {
+  item: BoardItem; board: BoardSnapshot; may: boolean; onChange: (fields: BoardChange) => void;
+}) {
+  const kind = kindOf(item);
+  const mine = board.items.filter((i) => i.project_id === item.project_id && i.id !== item.id);
+  const sprints = sprintsOf(board, item.project_id).filter((s) => s.state !== 'closed' || s.id === item.sprint_id);
+  const sprint = sprints.find((s) => s.id === item.sprint_id);
+  const epics = mine.filter((i) => kindOf(i) === 'epic');
+  const epic = epics.find((e) => e.id === item.epic_id);
+  const parents = mine.filter((i) => ['story', 'task', 'bug'].includes(kindOf(i)));
+  const parent = parents.find((p) => p.id === item.parent_id);
+  const glyph = <KindGlyph kind={kind} />;
+  const date = (key: 'start_at' | 'due_at', label: string) => (
+    <Property label={label}>
+      {may ? <input type="date" className="dv-cb-date" value={dayValue(item[key])} aria-label={label}
+        onChange={(e) => onChange({ [key]: fromValue(e.target.value) })} />
+        : <Said text={dayValue(item[key]) || t('none')} quiet={item[key] == null} />}
+    </Property>
+  );
+  return (<>
+    <Property label={t('planType')}>
+      {may ? (
+        <Chip name={t('planType')} text={kindName(kind)} lead={glyph} value={kind}
+          onPick={(v) => { if (v !== kind) onChange({ kind: v as BoardKind, ...(kind === 'subtask' ? { parent_id: '' } : {}) }); }}
+          choices={KINDS.filter((k) => k !== 'subtask' || kind === 'subtask').map((k) => ({ value: k, label: kindName(k), lead: <KindGlyph kind={k} /> }))} />
+      ) : <Said lead={glyph} text={kindName(kind)} />}
+    </Property>
+    {kind === 'epic' ? <>{date('start_at', t('planStart'))}{date('due_at', t('planEnd'))}</> : <>
+      <Property label={t('planSprint')}>
+        {may ? (
+          <Chip name={t('planSprint')} text={sprint?.name ?? t('boardBacklog')} value={item.sprint_id ?? ''} lead={<Line path={LINE.calendar} />}
+            onPick={(v) => { if (v !== (item.sprint_id ?? '')) onChange({ sprint_id: v }); }}
+            choices={[{ value: '', label: t('boardBacklog') }, ...sprints.map((s) => ({ value: s.id, label: s.name }))]} />
+        ) : <Said text={sprint?.name ?? t('boardBacklog')} />}
+      </Property>
+      <Property label={t('planEpic')}>
+        {may ? (
+          <Chip name={t('planEpic')} text={epic?.title ?? t('none')} value={item.epic_id ?? ''} lead={epic && <KindGlyph kind="epic" />}
+            onPick={(v) => { if (v !== (item.epic_id ?? '')) onChange({ epic_id: v }); }}
+            choices={[{ value: '', label: t('none') }, ...epics.map((e) => ({ value: e.id, label: e.title, lead: <KindGlyph kind="epic" /> }))]} />
+        ) : <Said text={epic?.title ?? t('none')} quiet={!epic} />}
+      </Property>
+      <Property label={t('planParent')}>
+        {may ? (
+          <Chip name={t('planParent')} text={parent ? `${parent.ref} ${parent.title}` : t('none')} value={item.parent_id ?? ''}
+            onPick={(v) => {
+              if (v === (item.parent_id ?? '')) return;
+              onChange(v ? { kind: 'subtask', parent_id: v } : { kind: 'task', parent_id: '' });
+            }}
+            choices={[{ value: '', label: t('none') }, ...parents.map((p) => ({ value: p.id, label: `${p.ref} ${p.title}`, lead: <KindGlyph kind={kindOf(p)} /> }))]} />
+        ) : <Said text={parent ? `${parent.ref} ${parent.title}` : t('none')} quiet={!parent} />}
+      </Property>
+    </>}
+  </>);
+}
+
 function Property({ label, children }: { label: string; children: ReactNode }) {
   return <div className="property" data-property={label}><dt>{label}</dt><dd>{children}</dd></div>;
 }
@@ -524,6 +585,7 @@ function Properties({ item, detail, board, live, may, why, onNaming }: {
                   .map((c) => ({ ...c, lead: <WhoMark value={c.value} name={c.label} size={20} /> }))} />
             ) : <Said lead={item.assignee && mark} text={name} quiet={!item.assignee} />}
           </Property>
+          <Planning item={item} board={board} may={may.edit} onChange={(fields) => void change(fields)} />
           <Property label={t('boardPriority')}>
             {may.edit ? (
               <Chip name={t('boardPriority')} text={priorityName(item.priority)} lead={bars} value={item.priority}

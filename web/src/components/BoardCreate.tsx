@@ -17,9 +17,10 @@ import {
   type BoardMove, type BoardState,
 } from '../lib/board';
 import { t } from '../lib/i18n';
-import type { BoardDraft, BoardPriority, BoardSnapshot } from '../lib/protocol';
+import type { BoardDraft, BoardKind, BoardPriority, BoardSnapshot } from '../lib/protocol';
+import { KINDS, kindName } from '../lib/plan';
 import { Monogram } from '../ui/divan';
-import { LINE, Line, PriorityGlyph, StateGlyph, WhoMark } from './BoardMarks';
+import { KindGlyph, LINE, Line, PriorityGlyph, StateGlyph, WhoMark } from './BoardMarks';
 import { Modal } from './Modal';
 
 /** The daemon's own limits (divan.py): more is refused or cut. */
@@ -98,12 +99,15 @@ export function Chip({ name, text, lead, choices, value, onPick, first, children
   );
 }
 
-export function BoardCreate({ board, project, column, onCreate, onClose }: {
+export function BoardCreate({ board, project, column, kind: kind0 = 'task', sprint = '', onCreate, onClose }: {
   board: BoardSnapshot;
   /** The product being read. */
   project: string;
   /** The column whose + was pressed; null is New item. */
   column: BoardState | null;
+  /** What it is to be, and the sprint it goes into ('' is the backlog). */
+  kind?: BoardKind;
+  sprint?: string;
   onCreate: (draft: BoardDraft, then?: Omit<BoardMove, 'id'>) => Promise<void>;
   onClose: () => void;
 }) {
@@ -119,6 +123,7 @@ export function BoardCreate({ board, project, column, onCreate, onClose }: {
   const [chosen, setChosen] = useState<BoardState | null>(column);
   const [priority, setPriority] = useState<BoardPriority>('medium');
   const [labels, setLabels] = useState<string[]>([]);
+  const [kind, setKind] = useState<BoardKind>(kind0);
   const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState('');
 
@@ -142,7 +147,8 @@ export function BoardCreate({ board, project, column, onCreate, onClose }: {
         ...(summary.trim() ? { summary: summary.trim() } : {}),
         ...(asksEnglish && english.trim() ? { ticket_title: english.trim() } : {}),
         assignee: agent ? { kind: 'agent' } : { kind: 'person', ...(person ? { key: person } : {}) },
-        priority, labels, column: starts ? 'queued' : state,
+        priority, labels, column: starts ? 'queued' : state, kind,
+        ...(kind !== 'epic' && sprint && where === project ? { sprint_id: sprint } : {}),
       }, starts ? { column: 'in_progress', position: 0 } : undefined);
       onClose();
     } catch (e: any) {
@@ -192,6 +198,9 @@ export function BoardCreate({ board, project, column, onCreate, onClose }: {
               <StateGlyph icon={COLUMN_ICON[state]} /><span className="t">{stateName(state)}</span>
             </span>
           )}
+          <Chip name={t('planType')} text={kindName(kind)} value={kind} onPick={(v) => setKind(v as BoardKind)}
+            lead={<KindGlyph kind={kind} />}
+            choices={KINDS.filter((k) => k !== 'subtask').map((k) => ({ value: k, label: kindName(k), lead: <KindGlyph kind={k} /> }))} />
           <Chip name={t('boardPriority')} text={priorityName(priority)} value={priority} onPick={(v) => setPriority(v as BoardPriority)}
             lead={<PriorityGlyph priority={priority} />}
             choices={PRIORITIES.map((p) => ({ value: p, label: priorityName(p), lead: <PriorityGlyph priority={p} /> }))} />
@@ -256,7 +265,7 @@ function EnglishTitle({ value, onChange, autoFocus }: { value: string; onChange:
   );
 }
 
-function Foot({ refused, disabled, go, onCancel }: { refused: string; disabled: boolean; go: string; onCancel: () => void }) {
+export function Foot({ refused, disabled, go, onCancel }: { refused: string; disabled: boolean; go: string; onCancel: () => void }) {
   return (
     <div className="foot">
       {/* Why it was not taken, in the computer's words, in room the line has. */}

@@ -600,6 +600,10 @@ class Server:
         self._board_said: str | None = None
         # person's key -> when each of their recent writes arrived, same clock.
         self._board_writes: dict[str, list[float]] = {}
+        # The people who reach this board through a socket of their own
+        # (`boarddoor.BoardDoor.sync` keeps it), by their key: they can be
+        # handed an item as much as config.people can.
+        self.door_people: list[str] = []
         self.golive = golivemod.GoLive(self.db.divan)
         # A person's daemon: the company board's revision and products as its
         # socket last said them (`sync_company`), and the last refusal logged.
@@ -5721,7 +5725,16 @@ class Server:
         something under it, who sent a request)."""
         admin = self._board_admin()
         out, seen = [admin], {admin["key"]}
-        for key in [*self.cfg.person_names(), *sorted(self.db.divan.people_keys())]:
+        for key in self.cfg.person_names():
+            if key not in seen:
+                seen.add(key)
+                out.append({"key": key, "name": key})
+        # Called as their socket calls them (`boarddoor.Caller`).
+        for key in self.door_people:
+            if key not in seen:
+                seen.add(key)
+                out.append({"key": key, "name": key.capitalize()})
+        for key in sorted(self.db.divan.people_keys()):
             if key not in seen:
                 seen.add(key)
                 out.append({"key": key, "name": key})
@@ -5765,7 +5778,8 @@ class Server:
         the admin, exactly as written there. Not `_board_people`, which also
         lists whoever a card already names: a key nobody has is how an item
         comes to say it is the admin's."""
-        if key and key not in (self._board_admin()["key"], *self.cfg.person_names()):
+        if key and key not in (self._board_admin()["key"], *self.cfg.person_names(),
+                               *self.door_people):
             raise Err("no_person", "nobody by that name is on this board")
 
     def _board_item(self, card: dict) -> dict:
@@ -5794,16 +5808,28 @@ class Server:
             return {"rev": rev, "same": True}
         names = {p["key"]: p["name"] for p in people}
 
-        def build() -> tuple[list[dict], list[dict]]:
+        def build() -> dict:
             projects, cards = board.company(self.golive.projects)
             states = board.request_states()
-            return projects, [divanmod.item_view(c, names, states.get(c["id"]))
-                              for c in cards if divanmod.may(actor, "read", c)]
+            progress = board.epic_progress()
+            items = []
+            for c in cards:
+                if divanmod.may(actor, "read", c):
+                    item = divanmod.item_view(c, names, states.get(c["id"]))
+                    if item["kind"] == "epic":
+                        item["progress"] = progress.get(c["id"], {"done": 0, "total": 0})
+                    items.append(item)
+            ids = {p["id"] for p in projects}
+            return {"projects": projects, "items": items,
+                    "sprints": [s for s in board.sprints() if s["project_id"] in ids],
+                    "meetings": [m for m in board.meetings() if m["project_id"] in ids],
+                    "open_items": [{k: o[k] for k in ("id", "project_id", "title", "state", "owner")}
+                                   for p in projects if not p["hidden"]
+                                   for o in board.open_items(p["id"], include_done=False)]}
 
-        projects, items = await asyncio.to_thread(build)
+        built = await asyncio.to_thread(build)
         return {"rev": rev, "home": self.cfg.host_name, "you": actor,
-                "admin": self._board_admin(), "people": people,
-                "projects": projects, "items": items}
+                "admin": self._board_admin(), "people": people, **built}
 
     async def h_board_item_get(self, dev: Device, d: dict) -> dict:
         """One item: its description, the agent's face, the question it is
@@ -5857,7 +5883,8 @@ class Server:
                 summary=str(d.get("summary") or ""), column=column, executor=executor,
                 machine=self.cfg.host_name, assignee=assignee,
                 priority=d.get("priority"), labels=d.get("labels"),
-                created_by=actor["key"], ticket_title=d.get("ticket_title"))
+                created_by=actor["key"], ticket_title=d.get("ticket_title"),
+                plan={k: d[k] for k in divanmod.PLAN_FIELDS if k in d})
         except Err:                     # a code of its own, not `bad_card`
             raise
         except ValueError as exc:
@@ -5873,7 +5900,7 @@ class Server:
         card = self._board_card(d, actor, "edit")
         self._board_write(actor)
         fields = {k: d[k] for k in ("title", "summary", "ticket_title", "assignee",
-                                    "priority", "labels") if k in d}
+                                    "priority", "labels", *divanmod.PLAN_FIELDS) if k in d}
         try:
             if "assignee" in fields:
                 _, key = divanmod.item_assignee(fields["assignee"], card["executor"])
@@ -5923,6 +5950,178 @@ class Server:
         self._board_write(actor)
         event = self.db.divan.add_event(card["id"], "comment", actor["key"], {"text": text})
         return {"event": event}
+
+    async def h_board_item_plan(self, dev: Device, d: dict) -> dict:
+        """Put an item in a sprint or in the backlog (`sprint_id` ''), in front
+        of `before` there or last: the backlog's drag. Moving it, by right."""
+        actor = self._board_actor(dev)
+        card = self._board_card(d, actor, "move")
+        self._board_write(actor)
+        before = d.get("before")
+        try:
+            card = self.db.divan.plan(card["id"], str(d.get("sprint_id") or ""),
+                                      str(before) if before else None, who=actor["key"])
+        except ValueError as exc:
+            raise Err("bad_card", str(exc))
+        return {"item": self._board_item(card)}
+
+    def _board_project(self, d: dict) -> dict:
+        project = self.db.divan.get_project(str(d.get("project_id") or ""))
+        if project is None or project["hidden"] or project["archived"]:
+            raise Err("no_such_project", "no such project")
+        return project
+
+    def _board_sprint(self, d: dict, actor: dict) -> dict:
+        """The sprint a request names, once the caller may plan."""
+        if not divanmod.may(actor, "plan", None):
+            raise Err("not_allowed", "only the admin plans sprints")
+        sprint = self.db.divan.get_sprint(str(d.get("sprint_id") or ""))
+        if sprint is None:
+            raise Err("no_such_sprint", "no such sprint")
+        return sprint
+
+    async def h_board_sprint_create(self, dev: Device, d: dict) -> dict:
+        """A planned sprint on a product. The admin's."""
+        actor = self._board_actor(dev)
+        project = self._board_project(d)
+        if not divanmod.may(actor, "plan", None):
+            raise Err("not_allowed", "only the admin plans sprints")
+        self._board_write(actor)
+        try:
+            sprint = self.db.divan.create_sprint(project["id"], d.get("name"), d.get("goal"),
+                                                 d.get("start_at"), d.get("end_at"))
+        except ValueError as exc:
+            raise Err("bad_sprint", str(exc))
+        return {"sprint": sprint}
+
+    async def h_board_sprint_update(self, dev: Device, d: dict) -> dict:
+        """A sprint's name, goal and days: only what is sent. The admin's."""
+        actor = self._board_actor(dev)
+        sprint = self._board_sprint(d, actor)
+        self._board_write(actor)
+        try:
+            sprint = self.db.divan.update_sprint(
+                sprint["id"], **{k: d[k] for k in ("name", "goal", "start_at", "end_at") if k in d})
+        except ValueError as exc:
+            raise Err("bad_sprint", str(exc))
+        return {"sprint": sprint}
+
+    async def h_board_sprint_start(self, dev: Device, d: dict) -> dict:
+        actor = self._board_actor(dev)
+        sprint = self._board_sprint(d, actor)
+        self._board_write(actor)
+        try:
+            return {"sprint": self.db.divan.start_sprint(sprint["id"])}
+        except ValueError as exc:
+            raise Err("bad_sprint", str(exc))
+
+    async def h_board_sprint_complete(self, dev: Device, d: dict) -> dict:
+        """Close the active sprint; what is not done goes to `to`, a planned
+        sprint, or to the backlog."""
+        actor = self._board_actor(dev)
+        sprint = self._board_sprint(d, actor)
+        self._board_write(actor)
+        try:
+            return {"sprint": self.db.divan.complete_sprint(sprint["id"], str(d.get("to") or ""),
+                                                            who=actor["key"])}
+        except ValueError as exc:
+            raise Err("bad_sprint", str(exc))
+
+    async def h_board_sprint_delete(self, dev: Device, d: dict) -> dict:
+        actor = self._board_actor(dev)
+        sprint = self._board_sprint(d, actor)
+        self._board_write(actor)
+        try:
+            self.db.divan.delete_sprint(sprint["id"], who=actor["key"])
+        except ValueError as exc:
+            raise Err("bad_sprint", str(exc))
+        return {}
+
+    def _board_meeting(self, d: dict, actor: dict) -> dict:
+        meeting = self.db.divan.get_meeting(str(d.get("meeting_id") or ""))
+        if meeting is None:
+            raise Err("no_such_meeting", "no such meeting")
+        if not divanmod.may(actor, "meeting", meeting):
+            raise Err("not_allowed", "you may not change this meeting")
+        return meeting
+
+    def _meeting_people(self, d: dict) -> None:
+        for key in d.get("attendees") or []:
+            self._board_known(str(key))
+        if d.get("who"):
+            self._board_known(str(d["who"]))
+
+    async def h_board_meeting_create(self, dev: Device, d: dict) -> dict:
+        """A meeting on a product: anyone may write one down."""
+        actor = self._board_actor(dev)
+        project = self._board_project(d)
+        self._board_write(actor)
+        self._meeting_people(d)
+        try:
+            meeting = self.db.divan.create_meeting(
+                project["id"], actor["key"],
+                **{k: d[k] for k in ("title", "at", "sprint_id", "attendees") if k in d})
+        except ValueError as exc:
+            raise Err("bad_meeting", str(exc))
+        return {"meeting": meeting}
+
+    async def h_board_meeting_update(self, dev: Device, d: dict) -> dict:
+        actor = self._board_actor(dev)
+        meeting = self._board_meeting(d, actor)
+        self._board_write(actor)
+        self._meeting_people(d)
+        try:
+            meeting = self.db.divan.update_meeting(
+                meeting["id"], **{k: d[k] for k in ("title", "at", "sprint_id", "attendees") if k in d})
+        except ValueError as exc:
+            raise Err("bad_meeting", str(exc))
+        return {"meeting": meeting}
+
+    async def h_board_meeting_entry(self, dev: Device, d: dict) -> dict:
+        """Add, change or remove one talking point or decision of a meeting."""
+        actor = self._board_actor(dev)
+        meeting = self._board_meeting(d, actor)
+        self._board_write(actor)
+        self._meeting_people(d)
+        try:
+            meeting = self.db.divan.meeting_entry(
+                meeting["id"], str(d.get("list") or ""), str(d.get("op") or ""),
+                str(d.get("entry_id") or ""), **{k: d[k] for k in ("text", "done", "who") if k in d})
+        except ValueError as exc:
+            raise Err("bad_meeting", str(exc))
+        return {"meeting": meeting}
+
+    async def h_board_meeting_card(self, dev: Device, d: dict) -> dict:
+        """A decision of a meeting, made a card on its product: written down as
+        `board.item.create` writes one (in `ice_box`), and the decision says
+        which card it became."""
+        actor = self._board_actor(dev)
+        meeting = self._board_meeting(d, actor)
+        entry = next((e for e in meeting["decisions"] if e.get("id") == d.get("entry_id")), None)
+        if entry is None:
+            raise Err("bad_meeting", "no such decision")
+        if entry.get("item_id") and self.db.divan.get_card(entry["item_id"]):
+            raise Err("bad_meeting", "this decision is a card already")
+        self._board_write(actor)
+        try:
+            card = self.db.divan.create_card(
+                meeting["project_id"], title=entry["text"], summary=entry["text"],
+                column="ice_box", executor="human", machine=self.cfg.host_name,
+                created_by=actor["key"], ticket_title=d.get("ticket_title"))
+        except Err:
+            raise
+        except ValueError as exc:
+            raise Err("bad_card", str(exc))
+        meeting = self.db.divan.meeting_entry(meeting["id"], "decisions", "update", entry["id"],
+                                              item_id=card["id"])
+        return {"meeting": meeting, "item": self._board_item(card)}
+
+    async def h_board_meeting_delete(self, dev: Device, d: dict) -> dict:
+        actor = self._board_actor(dev)
+        meeting = self._board_meeting(d, actor)
+        self._board_write(actor)
+        self.db.divan.delete_meeting(meeting["id"])
+        return {}
 
     async def h_board_answer(self, dev: Device, d: dict) -> dict:
         """Answer the agent on an item whose ticket is asking: the queue's

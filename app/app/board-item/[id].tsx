@@ -19,7 +19,7 @@ import { SayBox } from '../../src/components/card';
 import { Icon } from '../../src/components/icon';
 import { alert, prompt } from '../../src/components/overlay';
 import { Spinner } from '../../src/components/ui';
-import { ActivityLine, AssigneeMark, assigneeMenu, BoardSheet, columnMenu, DetailRow, HeaderButton, LabelChip, labelMenu,
+import { ActivityLine, AssigneeMark, assigneeMenu, BoardSheet, columnMenu, DetailRow, HeaderButton, KindGlyph, LabelChip, labelMenu,
          PriorityGlyph, priorityMenu, StatePill, WaitingFor } from '../../src/components/board';
 import { useBoardItem, useNow } from '../../src/queue';
 import { useNavGuard } from '../../src/nav';
@@ -27,7 +27,7 @@ import { useStore, useT } from '../../src/store';
 import { errText, locale } from '../../src/i18n';
 import { answers } from '../../src/waiting';
 import { em, RADIUS, useTokens } from '../../src/theme';
-import { activity, ACTIVITY_MIN, assigneeKey, assignees, BOARD_COLUMNS, boardHost, controls, DECIDE_TIMEOUT_MS, labelsOn,
+import { activity, ACTIVITY_MIN, KIND_LABEL, KINDS, kindOf, sprintsOf, assigneeKey, assignees, BOARD_COLUMNS, boardHost, controls, DECIDE_TIMEOUT_MS, labelsOn,
          owesEnglish, PRIORITY_LABEL, questionShown, shownIn, toNewest, when } from '../../src/board';
 import type { BoardItem, BoardItemDetail, BoardSnapshot, DivanColumn } from '../../src/protocol';
 
@@ -347,6 +347,7 @@ function Details({ host, snap, item, detail, onClose }: {
           <EnglishTitle value={detail?.ticket_title ?? ''} onDone={(ticket_title) => change({ ticket_title })} />
         </DetailRow>
       )}
+      <Planning snap={snap} item={item} may={may.change} onChange={change} />
       <DetailRow label={T('boPriority')} value={T(PRIORITY_LABEL[item.priority])}
         items={may.change ? () => priorityMenu(T, item.priority, (priority) => change({ priority })) : null}>
         <PriorityGlyph priority={item.priority} />
@@ -363,6 +364,52 @@ function Details({ host, snap, item, detail, onClose }: {
       </DetailRow>
     </BoardSheet>
   );
+}
+
+/** What it is and where it is planned: its kind, sprint, epic and the card a
+ *  subtask belongs to. A parent picked makes it a subtask; none makes it a task. */
+function Planning({ snap, item, may, onChange }: {
+  snap: BoardSnapshot; item: BoardItem; may: boolean; onChange: (patch: Record<string, unknown>) => void;
+}) {
+  const t = useTokens();
+  const T = useT();
+  const kind = kindOf(item);
+  const mine = snap.items.filter((i) => i.project_id === item.project_id && i.id !== item.id);
+  const sprints = sprintsOf(snap, item.project_id).filter((s) => s.state !== 'closed' || s.id === item.sprint_id);
+  const sprint = sprints.find((s) => s.id === item.sprint_id);
+  const epics = mine.filter((i) => kindOf(i) === 'epic');
+  const epic = epics.find((e) => e.id === item.epic_id);
+  const parents = mine.filter((i) => ['story', 'task', 'bug'].includes(kindOf(i)));
+  const parent = parents.find((p) => p.id === item.parent_id);
+  const said = (text: string, quiet = false) => (
+    <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 15, color: quiet ? t.ink3 : t.ink }}>{text}</Text>
+  );
+  return (<>
+    <DetailRow label={T('plType')} value={T(KIND_LABEL[kind])}
+      items={may ? () => KINDS.filter((k) => k !== 'subtask' || kind === 'subtask').map((k) => ({
+        label: T(KIND_LABEL[k]), checked: k === kind,
+        onPress: () => { if (k !== kind) onChange({ kind: k, ...(kind === 'subtask' ? { parent_id: '' } : {}) }); } })) : null}>
+      <KindGlyph kind={kind} />{said(T(KIND_LABEL[kind]))}
+    </DetailRow>
+    {kind !== 'epic' && <>
+      <DetailRow label={T('plSprint')} value={sprint?.name ?? T('boBacklog')}
+        items={may ? () => [{ id: '', name: T('boBacklog') }, ...sprints].map((s) => ({
+          label: s.name, checked: s.id === (item.sprint_id ?? ''), onPress: () => onChange({ sprint_id: s.id }) })) : null}>
+        {said(sprint?.name ?? T('boBacklog'), !sprint)}
+      </DetailRow>
+      <DetailRow label={T('plEpic')} value={epic?.title ?? T('none')}
+        items={may ? () => [{ id: '', title: T('none') }, ...epics].map((e) => ({
+          label: e.title, checked: e.id === (item.epic_id ?? ''), onPress: () => onChange({ epic_id: e.id }) })) : null}>
+        {!!epic && <KindGlyph kind="epic" />}{said(epic?.title ?? T('none'), !epic)}
+      </DetailRow>
+      <DetailRow label={T('plParent')} value={parent ? `${parent.ref} ${parent.title}` : T('none')}
+        items={may ? () => [{ id: '', label: T('none') }, ...parents.map((p) => ({ id: p.id, label: `${p.ref} ${p.title}` }))].map((p) => ({
+          label: p.label, checked: p.id === (item.parent_id ?? ''),
+          onPress: () => onChange(p.id ? { kind: 'subtask', parent_id: p.id } : { kind: 'task', parent_id: '' }) })) : null}>
+        {said(parent ? `${parent.ref} ${parent.title}` : T('none'), !parent)}
+      </DetailRow>
+    </>}
+  </>);
 }
 
 /** The English title its ticket will be filed with, written when the field is

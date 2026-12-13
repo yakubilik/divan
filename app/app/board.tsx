@@ -20,10 +20,10 @@ import { assigneeMenu, Avatar, BoardCard, BoardSheet, CancelledFold, Choice, Col
 import { useBoard } from '../src/queue';
 import { useNavGuard } from '../src/nav';
 import { useStore, useT } from '../src/store';
-import { errText } from '../src/i18n';
+import { errText, locale } from '../src/i18n';
 import { HOME } from '../src/shell';
 import { em, RADIUS, useTokens } from '../src/theme';
-import { AGENT, asksEnglish, BOARD_COLUMNS, BOARD_LABEL, boardHost, COLUMN_ICON, columnView, createOf, filtering,
+import { AGENT, asksEnglish, backlogSections, BOARD_COLUMNS, BOARD_LABEL, boardHost, COLUMN_ICON, columnView, createOf, filtering,
          heldItems, holding, labelsOn, landing, landings, newItem, NO_FILTER, NOBODY, OPENS_ON, PRIORITIES, PRIORITY_LABEL,
          productOn, products, toggled, withBoard, type BoardFilter, type Held, type NewItem } from '../src/board';
 import type { BoardItem, BoardProject, BoardSnapshot, DivanColumn } from '../src/protocol';
@@ -57,6 +57,8 @@ export default function BoardScreen() {
   const [column, setColumn] = useState<DivanColumn>(() => BOARD_COLUMNS.find((c) => c === one(params.col)) ?? OPENS_ON);
   const [filter, setFilter] = useState<BoardFilter>(NO_FILTER);
   const [unfolded, setUnfolded] = useState(false);
+  /** The columns of the board, or the backlog's sprints. */
+  const [face, setFace] = useState<'board' | 'backlog'>('board');
   const [sheet, setSheet] = useState<'projects' | 'filter' | 'create' | null>(null);
   /** What quick create holds, kept while the board is open: a sheet pulled down
    *  by accident is not a lost item. */
@@ -113,6 +115,9 @@ export default function BoardScreen() {
               <Icon name="unfold_more" size={22} color={t.ink2} />
             </View>
           </Pressable>
+          <Segments style={{ marginHorizontal: 15, marginBottom: 12 }} value={face} onChange={(k) => setFace(k as 'board' | 'backlog')}
+            segments={[{ key: 'board', label: T('plBoard') }, { key: 'backlog', label: T('boBacklog') }]} />
+          {face === 'backlog' ? <Backlog snap={snap} project={project.id} onOpen={open} bottom={insets.bottom} /> : <>
           <ColumnChips chips={view.chips} on={view.on} onPick={(c) => { setColumn(c); setUnfolded(false); }} />
           <ScrollView key={`${project.id}|${view.on}`} style={{ flex: 1 }}
             // What is folded open under Done stays put when a card lands above it.
@@ -124,6 +129,7 @@ export default function BoardScreen() {
             )}
             {unfolded && folded.map((i) => <BoardCard key={i.id} item={i} admin={snap.admin.name} onOpen={open} />)}
           </ScrollView>
+          </>}
         </>
       ) : !host || (snap && !project) ? (
         <EmptyState title={T('plNone')} />
@@ -156,6 +162,32 @@ export default function BoardScreen() {
           }} />
       )}
     </View>
+  );
+}
+
+/** The backlog: the active sprint, the planned ones and what is in none, each
+ *  under its name, its days and how many. An item goes into a sprint from its
+ *  own screen; dragging is the panel's. */
+function Backlog({ snap, project, onOpen, bottom }: {
+  snap: BoardSnapshot; project: string; onOpen: (id: string) => void; bottom: number;
+}) {
+  const t = useTokens();
+  const T = useT();
+  const day = (at: number | null) => (at == null ? '' : new Date(at * 1000).toLocaleDateString(locale(), { day: 'numeric', month: 'short' }));
+  return (
+    <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: 15, paddingTop: 4, paddingBottom: bottom + 24, gap: 12 }}>
+      {backlogSections(snap, project).map(({ sprint, items }) => (
+        <View key={sprint?.id ?? 'backlog'} style={{ gap: 10 }}>
+          <View style={{ minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 4, paddingTop: 8 }}>
+            <Text accessibilityRole="header" style={{ fontSize: 17, fontWeight: '600' }}>{sprint ? sprint.name : T('boBacklog')}</Text>
+            {!!sprint && <Text mono style={{ fontSize: 12, color: t.ink3 }}>{`${day(sprint.start_at)} – ${day(sprint.end_at)}`}</Text>}
+            <Text mono style={{ marginLeft: 'auto', fontSize: 12, color: t.ink3 }}>{items.length}</Text>
+          </View>
+          {!!sprint?.goal && <Text style={{ paddingHorizontal: 4, marginTop: -6, fontSize: 14, color: t.ink2 }}>{sprint.goal}</Text>}
+          {items.map((i) => <BoardCard key={i.id} item={i} admin={snap.admin.name} onOpen={onOpen} />)}
+        </View>
+      ))}
+    </ScrollView>
   );
 }
 
