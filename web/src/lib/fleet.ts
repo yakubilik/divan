@@ -152,6 +152,25 @@ function watchList(key: string): { events: RacEvent[]; stop: () => void } {
 
 /** The `account.list` each computer is answering right now, by key. */
 const accountsInFlight = new Map<string, Promise<void>>();
+/** `resident.list` in flight, and retries owed after a transient failure. */
+const residentsInFlight = new Map<string, Promise<void>>();
+const rosterQueued = new Set<string>();
+const rosterStale = new Set<string>();
+const rosterTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; step: number }>();
+const ROSTER_RETRY_MS = [1500, 4000, 10000, 15000];
+
+function clearRosterRetry(key: string) {
+  const r = rosterTimers.get(key);
+  if (r) { clearTimeout(r.timer); rosterTimers.delete(key); }
+}
+
+function oldDaemon(e: any): boolean {
+  return !!e && e.code !== 'offline' && /unknown (type|request)/i.test(String(e.message ?? ''));
+}
+
+function rosterAgent(id: unknown): id is string {
+  return typeof id === 'string' && !!id && id !== 'default' && !id.startsWith('chat:') && !id.startsWith('divan:');
+}
 
 let activitySeq = 0;
 
@@ -203,6 +222,7 @@ interface FleetState {
   setFocus: (key: string | null) => void;
   setAllHosts: (on: boolean) => void;
   refresh: (key: string) => Promise<void>;
+  refreshResidents: (key: string) => Promise<void>;
   loadArchive: (key: string) => Promise<void>;
   refreshAccounts: (key: string) => Promise<void>;
   refreshLimits: (key: string) => Promise<void>;
@@ -433,11 +453,16 @@ export const useFleet = create<FleetState>((set, get) => ({
         patch(set, key, (slot) => ({ ...slot, info }));
         await adoptLocalCwd(key, info);
       }),
-      loadResidents(key, c, set),
+      loadResidents(key, c, set, true),
       c.call('limits.get', {}).then((lim) => {
         if (current()) patch(set, key, (slot) => ({ ...slot, limits: lim?.accounts ?? {} }));
       }).finally(() => heard(key, 'limits')),
     ]);
+  },
+
+  refreshResidents: async (key) => {
+    const c = clients.get(key);
+    if (c) await loadResidents(key, c, set, true);
   },
 
   loadArchive: async (key) => {
@@ -619,6 +644,7 @@ function attach(cfg: HostConfig, set: Setter, get: () => FleetState) {
       ...(status === 'offline' || status === 'unauthorized' ? { unheard: {} } : null),
     }));
     for (const tap of statusTaps) tap(key, status);
+    if (status === 'offline' || status === 'unauthorized') clearRosterRetry(key);
     // The directory's own computer cannot be reached: nothing is coming from it.
     if ((status === 'offline' || status === 'unauthorized') && get().pending && directoryKey(get()) === key) {
       set(() => ({ pending: null }));
@@ -670,8 +696,16 @@ function attach(cfg: HostConfig, set: Setter, get: () => FleetState) {
     for (const tap of taps) tap(key, ev);
     if (ev.event === 'fleet.changed') void loadDirectory(key, set, get);
     // A routine added, run or finished, or an agent made: read the roster again.
-    // Presence alone is folded in by `reduce`, without asking.
-    if (ev.event === 'routines.changed') void loadResidents(key, c, set);
+    // Presence alone is folded in by `reduce`, without asking — unless the last
+    // `resident.list` failed or an agent this slot does not hold yet spoke up.
+    if (ev.event === 'routines.changed') void loadResidents(key, c, set, true);
+    if (ev.event === 'agent.presence') {
+      const aid = ev.data?.agent_id;
+      const known = get().hosts[key]?.residents ?? [];
+      if (rosterStale.has(key) || (rosterAgent(aid) && !known.some((r) => r.agent_id === aid))) {
+        void loadResidents(key, c, set, !rosterStale.has(key));
+      }
+    }
     const line = activityText(ev);
     if (line) pushActivity(set, key, name, ev, line);
     // The computer asked the service and a sign-in's plan moved.
@@ -769,6 +803,10 @@ async function loadDirectory(key: string, set: Setter, get: () => FleetState): P
 }
 
 function detach(key: string) {
+  clearRosterRetry(key);
+  rosterStale.delete(key);
+  rosterQueued.delete(key);
+  residentsInFlight.delete(key);
   refreshes.delete(key);
   listEvents.delete(key);
   for (const off of unsubs.get(key) ?? []) off();
@@ -780,14 +818,57 @@ function detach(key: string) {
 /** The roster, asked again, and the looks it is drawn in: a pack changed on
  *  that computer is a new version, and the pictures are fetched again by it.
  *  A daemon from before either says no, and that part stays empty. */
-async function loadResidents(key: string, c: RacClient, set: Setter): Promise<void> {
-  await Promise.allSettled([
-    c.call('resident.list', {}).then((r) => patch(set, key, (slot) => ({ ...slot, residents: r?.residents ?? [] }))),
-    c.call('agent.looks', {}).then(
-      (looks) => patch(set, key, (slot) => (slot.looks?.version === looks?.version ? slot : { ...slot, looks })),
-      () => patch(set, key, (slot) => ({ ...slot, looks: null }))),
-  ]);
-  heard(key, 'residents');
+async function loadResidents(key: string, c: RacClient, set: Setter, fresh = false): Promise<void> {
+  if (clients.get(key) !== c) return;
+  const inflight = residentsInFlight.get(key);
+  if (inflight) {
+    if (fresh) rosterQueued.add(key);
+    return inflight;
+  }
+  const step = fresh ? 0 : (rosterTimers.get(key)?.step ?? 0);
+  clearRosterRetry(key);
+  const run = (async () => {
+    const [list, looks] = await Promise.allSettled([
+      c.call('resident.list', {}),
+      c.call('agent.looks', {}),
+    ]);
+    if (clients.get(key) !== c) return;
+    if (looks.status === 'fulfilled') {
+      const next = looks.value;
+      patch(set, key, (slot) => (slot.looks?.version === next?.version ? slot : { ...slot, looks: next }));
+    } else if (oldDaemon(looks.reason)) {
+      patch(set, key, (slot) => ({ ...slot, looks: null }));
+    } else {
+      patch(set, key, (slot) => (slot.looks === undefined ? { ...slot, looks: null } : slot));
+    }
+    if (list.status === 'fulfilled') {
+      rosterStale.delete(key);
+      clearRosterRetry(key);
+      patch(set, key, (slot) => ({ ...slot, residents: list.value?.residents ?? [] }));
+    } else if (oldDaemon(list.reason)) {
+      rosterStale.delete(key);
+      clearRosterRetry(key);
+    } else {
+      rosterStale.add(key);
+      if (c.status === 'online' && !rosterTimers.has(key)) {
+        const delay = ROSTER_RETRY_MS[Math.min(step, ROSTER_RETRY_MS.length - 1)];
+        const timer = setTimeout(() => {
+          rosterTimers.delete(key);
+          if (clients.get(key) === c && c.status === 'online') void loadResidents(key, c, set);
+        }, delay);
+        (timer as any).unref?.();
+        rosterTimers.set(key, { timer, step: step + 1 });
+      }
+    }
+    heard(key, 'residents');
+  })().finally(() => {
+    if (residentsInFlight.get(key) === run) residentsInFlight.delete(key);
+    if (rosterQueued.delete(key) && clients.get(key) === c && c.status === 'online') {
+      void loadResidents(key, c, set);
+    }
+  });
+  residentsInFlight.set(key, run);
+  await run;
 }
 
 /** A first answer in, or given up on: whatever waited for it is drawn. */
@@ -842,7 +923,10 @@ export function clientFor(key: string): RacClient | undefined {
  *  was doing while it was in the background is exactly what kills a socket
  *  quietly, so coming back to the front is the moment to ask. */
 export function pokeAll(): void {
-  for (const c of clients.values()) c.poke();
+  for (const [key, c] of clients) {
+    c.poke();
+    if (c.status === 'online' && rosterStale.has(key)) void loadResidents(key, c, useFleet.setState);
+  }
 }
 
 /** Everything that is running, anywhere, newest first — the one question the

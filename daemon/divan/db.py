@@ -106,11 +106,120 @@ def _chat_row(r: sqlite3.Row) -> dict:
     return d
 
 
+class _Cursor:
+    """Materialized rows from one locked SQLite statement, so no live
+    `sqlite3.Cursor` (or its `__del__` reset) outlives the connection lock."""
+    __slots__ = ("_rows", "_i", "lastrowid", "rowcount", "description")
+
+    def __init__(self, rows: list, lastrowid: int | None, rowcount: int, description: Any):
+        self._rows = rows
+        self._i = 0
+        self.lastrowid = lastrowid
+        self.rowcount = rowcount
+        self.description = description
+
+    def fetchall(self) -> list:
+        out = self._rows if self._i == 0 else self._rows[self._i:]
+        self._rows = []
+        self._i = 0
+        return out
+
+    def fetchone(self) -> Any:
+        if self._i >= len(self._rows):
+            return None
+        row = self._rows[self._i]
+        self._i += 1
+        return row
+
+    def fetchmany(self, size: int = 1) -> list:
+        if size <= 0 or self._i >= len(self._rows):
+            return []
+        out = self._rows[self._i:self._i + size]
+        self._i += len(out)
+        return out
+
+    def close(self) -> None:
+        self._rows = []
+        self._i = 0
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        row = self.fetchone()
+        if row is None:
+            raise StopIteration
+        return row
+
+
+class _LockedConn(sqlite3.Connection):
+    """A `sqlite3.Connection` whose every statement, fetch, commit, rollback
+    and transaction block is serialized on one re-entrant lock (`DB._lock`)."""
+
+    def __init__(self, *args: Any, **kw: Any):
+        super().__init__(*args, **kw)
+        self._lock = threading.RLock()
+
+    def execute(self, sql: str, parameters: Any = ()) -> _Cursor:  # type: ignore[override]
+        with self._lock:
+            cur = super().execute(sql, parameters)
+            try:
+                rows = cur.fetchall() if cur.description is not None else []
+                return _Cursor(rows, cur.lastrowid, cur.rowcount, cur.description)
+            finally:
+                cur.close()
+
+    def executemany(self, sql: str, parameters: Any) -> _Cursor:  # type: ignore[override]
+        with self._lock:
+            cur = super().executemany(sql, parameters)
+            try:
+                rows = cur.fetchall() if cur.description is not None else []
+                return _Cursor(rows, cur.lastrowid, cur.rowcount, cur.description)
+            finally:
+                cur.close()
+
+    def executescript(self, sql_script: str) -> _Cursor:  # type: ignore[override]
+        with self._lock:
+            cur = super().executescript(sql_script)
+            try:
+                return _Cursor([], cur.lastrowid, cur.rowcount, cur.description)
+            finally:
+                cur.close()
+
+    def commit(self) -> None:
+        with self._lock:
+            super().commit()
+
+    def rollback(self) -> None:
+        with self._lock:
+            super().rollback()
+
+    def close(self) -> None:
+        with self._lock:
+            super().close()
+
+    def __enter__(self):
+        self._lock.acquire()
+        try:
+            super().__enter__()
+        except BaseException:
+            self._lock.release()
+            raise
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
+        try:
+            return super().__exit__(exc_type, exc, tb)
+        finally:
+            self._lock.release()
+
+
 class DB:
     def __init__(self, path: Path):
         self.view_lock = asyncio.Lock()
         path.parent.mkdir(parents=True, exist_ok=True)
-        self._c = sqlite3.connect(str(path), check_same_thread=False)
+        self._c = sqlite3.connect(str(path), check_same_thread=False, factory=_LockedConn)
+        self._lock = self._c._lock
         self._c.row_factory = sqlite3.Row
         self._c.execute("PRAGMA journal_mode=WAL")
         self._c.executescript(SCHEMA)
@@ -150,7 +259,6 @@ class DB:
         # process that is now starting again.
         self._c.execute("UPDATE chats SET bg='[]' WHERE bg IS NOT NULL AND bg!='[]'")
         self._c.commit()
-        self._lock = threading.Lock()
         # The board, on this connection and behind this lock. Built here rather
         # than by the server so that anything holding a DB — a test, a script —
         # has the board too, and so that there is only ever one of it.
