@@ -407,7 +407,7 @@ function Assistant({ item, hostKey, chatId }: { item: Extract<Item, { kind: 'ass
           {item.origin.title ? `${item.origin.title} · ` : ''}{item.origin.status === 'failed' ? tl('timelineDidNotRun') : tl('timelineOnItsOwn')}
         </div>
       )}
-      <ShareContext.Provider value={where}><Prose text={stripLocalRefs(item.text, atts)} /></ShareContext.Provider>
+      <ShareContext.Provider value={where}><Prose text={stripLocalRefs(item.text, atts)} streaming={!item.done} fallback={!atts.length} /></ShareContext.Provider>
       {atts.length > 0 && <div style={{ marginTop: 8 }}><Attachments list={atts} hostKey={hostKey} /></div>}
       {!item.done && (
         <span style={{
