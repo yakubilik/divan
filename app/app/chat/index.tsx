@@ -31,7 +31,6 @@ import { FirstWord, useFreshChat } from '../../src/components/first-word';
 import type { Chat } from '../../src/protocol';
 import { chatSections, FLAT, type Section } from '../../src/chat-sections';
 import { EVERYONE, filedProject, ownerOf } from '../../src/chat-list';
-import { browserComplete } from '../../src/components/chat';
 
 const NO_ORDER: string[] = [];
 const NO_RESIDENTS: never[] = [];
@@ -502,7 +501,7 @@ export default function ChatPlace() {
 function statusLine(chat: Chat, T: ReturnType<typeof useT>): string {
   if (chat.status === 'running') return T('runningFor', { m: Math.max(1, Math.round((Date.now() / 1000 - chat.updated_at) / 60)) });
   if (chat.status === 'awaiting_approval') return T('awaiting');
-  return browserComplete(chat.last_preview) || T('emptyChat');
+  return chat.last_preview || T('emptyChat');
 }
 
 /** A heading: its name and how many chats are under it, then — like the web's
@@ -654,7 +653,7 @@ const ChatRow = React.memo(function ChatRow({ chat, onPress, onLongPress, onArch
               {!!chat.last_preview && <Text numberOfLines={1} style={{ fontSize: 13, color: c.muted, flexShrink: 1 }}>· {chat.last_preview}</Text>}
             </View>
           ) : (
-            <Text numberOfLines={1} style={{ fontSize: 13, color: archived ? c.faint : c.muted }}>{browserComplete(chat.last_preview) || T('emptyChat')}</Text>
+            <Text numberOfLines={1} style={{ fontSize: 13, color: archived ? c.faint : c.muted }}>{chat.last_preview || T('emptyChat')}</Text>
           )}
           {/* Only Flat view passes a group: it has no headings to say it. Model,
               effort and permission live on the chat screen, not on every row. */}

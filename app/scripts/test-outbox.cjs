@@ -260,6 +260,8 @@ async function live() {
     if (!revisions.length) throw new Error('no committed outbox revision');
     return JSON.parse(fs.readFileSync(path.join(dir, 'outbox', revisions[0]), 'utf8'));
   };
+  const samePrompt = (prompt, text) =>
+    typeof text === 'string' && (prompt === text || prompt === `[Sent from the Divan app on the phone]\n\n${text}`);
   const completed = async (phone, count) => until(async () => {
     const transcript = await phone.ask('transcript', { chat: peer.info.chat_id });
     if (transcript.errors.length) throw new Error(JSON.stringify(transcript.errors));
@@ -290,7 +292,7 @@ async function live() {
     const gotA = await users(phone, a.client_id);
     check('live a: the computer back, it is delivered exactly once', gotA.length === 1, JSON.stringify(gotA));
     const ranA = await completed(phone, 1);
-    check('live a: the outgoing provider ran the message once', ranA.provider.length === 1 && ranA.provider[0].text === gotA[0]?.text, JSON.stringify(ranA));
+    check('live a: the outgoing provider ran the message once', ranA.provider.length === 1 && samePrompt(ranA.provider[0].text, gotA[0]?.text), JSON.stringify(ranA));
     // "sent" is the moment between the answer and the timeline's own copy, and
     // the copy usually arrives first: either way the waiting bubble gives way
     // to the delivered one, and nothing in between says it failed.
@@ -319,7 +321,7 @@ async function live() {
     check('live b: exactly one user message in the transcript', gotB.length === 1, JSON.stringify(gotB));
     const ranB = await completed(phone, 2);
     check('live b: the lost acknowledgement did not run the provider twice',
-      ranB.provider.length === 2 && ranB.provider.filter((p) => p.text === gotB[0]?.text).length === 1, JSON.stringify(ranB));
+      ranB.provider.length === 2 && ranB.provider.filter((p) => samePrompt(p.text, gotB[0]?.text)).length === 1, JSON.stringify(ranB));
     await phone.ask('open', { chat });
     await until(async () => !(await phone.ask('state')).outbox.some((m) => m.client_id === b.client_id), 5000, 'timeline reconciliation');
     check('live b: reopening the chat replaces the pending bubble with its timeline copy',
@@ -346,7 +348,7 @@ async function live() {
     check('live c: …reconnects and delivers it, once', gotC.length === 1, JSON.stringify(gotC));
     const ranC = await completed(again, 3);
     check('live c: the restarted daemon runs the restored message once and keeps prior turns',
-      ranC.provider.length === 3 && ranC.provider.filter((p) => p.text === savedC?.text).length === 1, JSON.stringify(ranC));
+      ranC.provider.length === 3 && ranC.provider.filter((p) => samePrompt(p.text, savedC?.text)).length === 1, JSON.stringify(ranC));
     const disk = (await again.ask('state')).disk;
     check('live c: …and the disk no longer holds it', !diskItems(dir).some((m) => m.client_id === c.client_id), disk);
 
