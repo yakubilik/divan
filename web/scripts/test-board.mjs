@@ -299,8 +299,6 @@ group('the company board: who may pick an item up, and where it lands');
     B.landing(of('QUI-62'), 'queued', queued, 'i61', 'manual') === null
     && B.landing(of('QUI-62'), 'queued', queued, null, 'priority') === null
     && eq(B.landing(of('QUI-67'), 'queued', queued, 'i61', 'priority'), { id: 'i67', column: 'queued' }));
-  ok('only the letters the queue refuses make a title ask for an English one',
-    !B.isEnglish(of('QUI-63').title) && B.isEnglish('Café menú, 2nd try') && B.isEnglish(''));
 }
 
 group('the company board: a poll redraws only what changed');

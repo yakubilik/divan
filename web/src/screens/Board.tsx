@@ -15,7 +15,7 @@
  *  its way is `lib/board-live.ts`. Here is only the drawing and the drag.
  */
 import { memo, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent } from 'react';
-import { AskEnglish, BoardCreate } from '../components/BoardCreate';
+import { BoardCreate } from '../components/BoardCreate';
 import { LINE, Line, Needs, PriorityGlyph, PriorityMark, StateDisc, StateGlyph, StateMark, Who } from '../components/BoardMarks';
 import { DisplayMenu, FiltersMenu, ViewToggle } from '../components/BoardMenus';
 import { BoardPeek, pathTo } from '../components/BoardPeek';
@@ -88,7 +88,6 @@ function Drawn({ hostKey, live, board, open, onOpen, covered, onExpand }: {
   const { groups, cancelled } = useMemo(
     () => groupsOf(mine, project.id, prefs.filter, prefs.order), [mine, project.id, prefs.filter, prefs.order]);
   const drag = useDrag(board, groups, prefs, live);
-  const asked = live.untitled && board.items.find((i) => i.id === live.untitled!.id);
 
   const item = open ? board.items.find((i) => i.id === open) ?? live.opened?.detail?.item : null;
   // A link to an item of another product opens it over that product's board.
@@ -147,12 +146,11 @@ function Drawn({ hostKey, live, board, open, onOpen, covered, onExpand }: {
       </main>
       {!!open && (
         <BoardPeek key={open} hostKey={hostKey} id={open} board={board} live={live} why={item ? refusedWhy(item, live.unfiled) : undefined}
-          covered={!!covered || !!asked} onClose={() => onOpen(null)} onExpand={onExpand} />
+          covered={!!covered} onClose={() => onOpen(null)} onExpand={onExpand} />
       )}
       {!!creating && (
         <BoardCreate board={board} project={project.id} column={creating.in} onCreate={live.create} onClose={() => setCreating(null)} />
       )}
-      {!!asked && <AskEnglish title={asked.title} onGive={live.entitle} />}
     </div>
   );
 }

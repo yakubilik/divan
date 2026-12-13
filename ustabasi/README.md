@@ -302,12 +302,16 @@ triage and verifier alike; left empty, Claude Code's own default applies.
 ### Languages
 
 Two settings in `config.json`. `artifact_language` (default `en`) is everything that lands in
-git or on a ticket: the worker is told to write commit messages and code comments in it, and
-with `en` a title with Turkish letters is refused by `add` and `edit`, because the title
-becomes the branch name and the merge commit. `owner_language` (default `en`) is what reaches
-the owner's phone: the questions triage and the lead session ask. `bin/install-launchd.sh`
-runs `ustabasi setup`, which asks for the artifact language once when it is not set; so does
-the first `ustabasi` run from a terminal.
+git: the worker is told to write commit messages and code comments in it. `owner_language` is
+what the owner reads: ticket titles and descriptions, the questions triage and the lead
+session ask, and what reaches the phone. When `config.json` does not set it, Divan's own
+`language` (in the `config.toml` that `divan_config` names) is used, and `en` without that.
+
+A ticket's title is in the owner's language and never reaches git: `add` and `edit` take it in
+any language, the branch name carries an ASCII fold of it (`db.slugify`), and the merge commit
+names the worker's first commit instead (`Merge ustabasi #N: <subject>`, or just
+`Merge ustabasi #N`). `bin/install-launchd.sh` runs `ustabasi setup`, which asks for the
+artifact language once when it is not set; so does the first `ustabasi` run from a terminal.
 
 ## Running it
 

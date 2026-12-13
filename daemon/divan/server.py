@@ -1573,7 +1573,7 @@ class Server:
                 continue
             try:
                 cid = await self._queue_chat(f["ticket"], f["title"], f["repo"], own=asks)
-                lang = await asyncio.to_thread(ustabasimod.owner_language)
+                lang = await asyncio.to_thread(ustabasimod.owner_language) or self.cfg.language
                 await self.h_chat_send(None, {"chat_id": cid,
                                               "text": ustabasimod.notice_message(f, lang)})
                 self._notice_sent(f["id"], cid)
@@ -5909,25 +5909,18 @@ class Server:
         agent, it is filed with the queue, by the same rule as
         `divan.card.move`: a change of column files it, putting In Progress in
         order does not. That half failing leaves the move standing and says
-        why in `error`. The one thing asked first is a title the queue will
-        take: without one the item is refused where it is, so the client can
-        ask for the English title and send the same move again."""
+        why in `error`."""
         actor = self._board_actor(dev)
         card = self._board_card(d, actor, "move")
         self._board_write(actor)
         column = str(d.get("column") or "")
-        if (divanmod.wants_ustabasi({**card, "column": column})
-                and (card["column"] != column or self.db.divan.start_owed(card["id"]))):
-            divanmod.filing_title(card)             # raises `needs_english_title`
         try:
             card = self.db.divan.move(card["id"], column, d.get("position"),
                                       who=actor["key"])
         except (ValueError, TypeError) as exc:
             raise Err("bad_move", str(exc))
-        card, error, code = await divanmod.after_move(
+        card, error, _ = await divanmod.after_move(
             self.db.divan, card, is_allowed=self.policy.is_allowed_cwd, warn=log.warning)
-        if code:                        # the title was changed while it was being filed
-            raise Err(code, error)
         return {"item": self._board_item(card), "error": error}
 
     async def h_board_comment(self, dev: Device, d: dict) -> dict:
