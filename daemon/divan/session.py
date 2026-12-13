@@ -65,6 +65,10 @@ def is_untitled(title: str) -> bool:
 # A queue is a convenience, not an inbox: past this the phone is typing into
 # a chat that will not catch up for a very long time.
 MAX_QUEUED = 20
+# The note a turn opens with when the person changes where they write from
+# (`Session._surface_note`); the system prompt says what it means.
+SURFACES = {"phone": "Sent from the Divan app on the phone",
+            "web": "Sent from the Divan web panel in a browser"}
 # A chat archived by hand while a turn is running stays archived through the
 # rest of that turn; only these bring it back before the turn is over — the
 # person wrote to it, or it needs the person.
@@ -292,6 +296,8 @@ class ChatSession:
         #: What a silent turn was asked: on no timeline, so a move to another
         #: sign-in has to carry it along itself.
         self._unsaid: str | None = None
+        # The surface the model was last told the person writes from.
+        self._told_via: str | None = None
         # limit refusals handed to the pool in this run of turns (LIMIT_MOVES_MAX)
         self._limit_moves = 0
         # A wait the pool asked for before the turn opened, done by `_run`
@@ -951,9 +957,31 @@ class ChatSession:
     def is_busy(self) -> bool:
         return self.running is not None and not self.running.done()
 
+    @staticmethod
+    def _said(client_id: str | None, phone: bool, sender: dict | None, via: str | None) -> dict:
+        """What a person's message carries besides its words."""
+        said = {**({"client_id": client_id} if client_id else {}), **(sender or {})}
+        if phone:
+            said["phone"] = True
+        if via and not sender:
+            said["via"] = via
+        return said
+
+    def _surface_note(self) -> str:
+        """A line telling the model where the person now writes from, when
+        that is news: the first turn this session runs, or a move between the
+        phone and the web panel. The newest message the person typed decides;
+        notes from other agents, routines and scripts carry no `via`."""
+        via = next((e["data"]["via"] for e in self.db.tail_events(self.chat_id, ("message.user",), limit=8)
+                    if e["data"].get("via") in SURFACES), None)
+        if via is None or via == getattr(self, "_told_via", None):
+            return ""
+        self._told_via = via
+        return f"[{SURFACES[via]}]\n\n"
+
     async def send(self, text: str, attachments: list[dict] | None,
                    client_id: str | None = None, silent: bool = False, phone: bool = False,
-                   sender: dict | None = None) -> bool:
+                   sender: dict | None = None, via: str | None = None) -> bool:
         """Start a turn, or queue the message behind the one already running.
 
         Returns True when the message went to the back of the queue. Waiting for
@@ -975,10 +1003,11 @@ class ChatSession:
 
         `sender`: the mark of a note from another agent's chat (`from_chat`,
         `from_name`), kept on the message; the turn it starts is not pushed.
+
+        `via`: the surface the person wrote from, `phone` or `web` (see
+        `_surface_note`); None for anything a person did not type.
         """
-        said = {**({"client_id": client_id} if client_id else {}), **(sender or {})}
-        if phone:
-            said["phone"] = True
+        said = self._said(client_id, phone, sender, via)
         text = await self._capture_secrets(text)
         async with self.lock, self._view_ownership({"attachments": attachments}) as views_locked:
             busy = self.is_busy()
@@ -1094,11 +1123,9 @@ class ChatSession:
 
     async def hold(self, text: str, attachments: list[dict] | None,
                    client_id: str | None = None, phone: bool = False,
-                   sender: dict | None = None) -> tuple[str, list[dict]]:
+                   sender: dict | None = None, via: str | None = None) -> tuple[str, list[dict]]:
         """Accept durably during a restart without opening a provider turn."""
-        said = {**({"client_id": client_id} if client_id else {}), **(sender or {})}
-        if phone:
-            said["phone"] = True
+        said = self._said(client_id, phone, sender, via)
         text = await self._capture_secrets(text)
         await self.emit("message.user", {"text": text, "attachments": attachments or [],
                                          "queued": True, "held": True, **said}, True)
@@ -1508,7 +1535,7 @@ class ChatSession:
             # the person's answer to a report reaches an agent that has read it.
             lead = residents.notes_block(residents.pop_notes(self.db, self.chat_id))
             handoff, self._handoff = self._handoff, None
-            prompt, self._recap = f"{handoff or self._recap or ''}{lead}{text}", None
+            prompt, self._recap = f"{handoff or self._recap or ''}{lead}{self._surface_note()}{text}", None
             note = getattr(self.provider, "skills_note", None)
             if note:
                 # Behind the message, as Hermes delivers it: the system prompt
