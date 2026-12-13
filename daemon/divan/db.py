@@ -843,6 +843,12 @@ class DB:
                               (chat_id,)).fetchone()
         return row[0] if row else None
 
+    def last_user_text(self, chat_id: str) -> str | None:
+        """The text of the person's most recent own message in a chat."""
+        row = self._c.execute("SELECT payload FROM events WHERE chat_id=? AND type='message.user'"
+                              " ORDER BY seq DESC LIMIT 1", (chat_id,)).fetchone()
+        return json.loads(row[0]).get("text") if row else None
+
     def recent_events(self, chat_id: str, limit: int = 500) -> list[dict]:
         """The last `limit` events of a chat, oldest first.
 

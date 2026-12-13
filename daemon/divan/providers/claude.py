@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import os
 import logging
+import re
 import time
 import uuid
 from pathlib import Path
@@ -95,6 +96,31 @@ PERM_MODES = {
     "bypass": "bypassPermissions",
 }
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]
+
+
+# The languages a person's message can be told apart in, each by the letters
+# only it uses and by common words of it typed without those letters. Two
+# words, or one letter, decide; anything else is English or unknown, and both
+# are left alone (`ClaudeProvider._post_tool_hook`).
+# audit: language-data — the letters and common words the language detector looks for
+_LANGUAGES = {
+    "Turkish": (re.compile(r"[ğĞşŞıİ]"),
+                frozenset("ve bir bu ne mi mu var yok ama icin degil nasil neden simdi kanka abi tamam "
+                          "evet olur bak yap misin musun lazim bence sonra daha gibi naber hadi bunu "
+                          "sunu onu hepsi".split())),
+}
+# audit: end-language-data
+
+
+def person_language(text: str | None) -> str | None:
+    """The language `text` is written in, when it is one of `_LANGUAGES`."""
+    if not text:
+        return None
+    words = set(re.findall(r"\w+", text.lower()))
+    for name, (letters, common) in _LANGUAGES.items():
+        if letters.search(text) or len(words & common) >= 2:
+            return name
+    return None
 
 
 _REAL_CLI: str | None = None
@@ -252,6 +278,27 @@ class ClaudeProvider(Provider):
             "permissionDecisionReason": EXPIRED_TO_AGENT if decision == EXPIRED else "Denied from the phone.",
         }}
 
+    async def _post_tool_hook(self, input_data: dict, tool_use_id: str | None, context: Any) -> dict:
+        """One line after every tool call: keep writing in the person's language.
+
+        The house style says so already, but far from where the words are
+        written; after a tool result, which is English, the next line drifted
+        to English (one block in four in Turkish chats, Dec 2026). Nothing for
+        English or a language not told apart, so those pay no tokens.
+        """
+        try:
+            name = person_language(self.last_said() if self.last_said else None)
+        except Exception:
+            log.exception("could not read the person's last message")
+            return {}
+        if not name:
+            return {}
+        return {"hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": f"The person writes in {name}: keep every line you write to them "
+                                 f"in {name}, including the short notes between tool calls.",
+        }}
+
     async def _ask(self, tool: str, tool_input: dict, reason: str | None, hazard: str | None | bool = False):
         self._asking += 1
         try:
@@ -401,7 +448,8 @@ class ClaudeProvider(Provider):
         # the 900 s a request may wait never ran, so a request left unanswered
         # was cut off at ten minutes instead of expiring (30 Oct 2026).
         kw["hooks"] = {"PreToolUse": [HookMatcher(matcher="Bash", hooks=[self._pre_tool_hook],
-                                                  timeout=c.approval_timeout_s + 60)]}
+                                                  timeout=c.approval_timeout_s + 60)],
+                       "PostToolUse": [HookMatcher(matcher=None, hooks=[self._post_tool_hook])]}
         # Where it is first, then who it is. An agent's own definition is the
         # more specific instruction and so goes last, but it never replaces the
         # context: an agent that does not know it is being read on a phone

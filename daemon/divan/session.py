@@ -568,6 +568,7 @@ class ChatSession:
         provider = cls(pc, emit, self._approval)
         provider.on_idle_output = self._on_idle_output
         provider.on_tasks = self._on_tasks
+        provider.last_said = lambda: self.db.last_user_text(self.chat_id)
         return provider
 
     async def _on_tasks(self, tasks: list[dict]) -> None:
