@@ -183,6 +183,9 @@ class Device:
     # itself (`access_device`): the one every later sign-in of that mail at
     # that hostname is given again.
     access_for: str | None = None
+    # Set by the phone app's `hello` (it names itself; the web panel does not):
+    # what tells the model the person writes from the phone (Session._surface_note).
+    app: bool = False
 
 
 # How many addresses a tunnel device is remembered at. A browser that has been
@@ -561,7 +564,7 @@ class Config:
             # line somebody will one day flip to see what happens.
             "devices": {
                 d.id: {k: v for k, v in d.__dict__.items()
-                       if k != "id" and v is not None and v != [] and (k != "tunnel" or v)}
+                       if k != "id" and v is not None and v != [] and (k not in ("tunnel", "app") or v)}
                 for d in self.devices.values()
             },
             "revoked_tokens": self.revoked_tokens,
