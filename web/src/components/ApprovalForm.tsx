@@ -53,7 +53,7 @@ export function ApprovalForm({ input, onDecide }: {
     {error && <div role="alert" style={{ color: C.danger }}>{error}</div>}
     <div style={{ display: 'flex', gap: 12 }}>
       <button type="button" style={controlStyle} disabled={busy} onClick={() => void submit('deny')}>{t('deny')}</button>
-      <button type="submit" style={{ ...controlStyle, background: C.accent, color: C.onAccent, opacity: busy || !response ? 0.5 : 1 }} disabled={busy || !response}>{input.mode === 'url' ? t('approvalIHaveCompletedThe') : t('approvalSubmitAnswers')}</button>
+      <button type="submit" style={{ ...controlStyle, background: C.accent, color: C.onAccent, opacity: busy || !response ? 0.5 : 1 }} disabled={busy || !response}>{input.mode === 'url' ? t('approvalIHaveCompletedThe') : input.kind === 'mcp_elicitation' && fields?.length === 0 ? t('allow') : t('approvalSubmitAnswers')}</button>
     </div>
   </form>;
 }
