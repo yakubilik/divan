@@ -1413,14 +1413,24 @@ def followed(after: int) -> tuple[list[dict], int]:
             continue
         lines = [ln for ln in secrets.mask(r["text"] or "").splitlines() if ln.strip()]
         said = _first_line_news(lines[0] if lines else "", r["title"] or "")
-        body = "\n".join([said] * bool(said) + [
-            ln for ln in lines[1:]
-            if not ln.strip().removeprefix("Detail:").strip().startswith("ustabasi ")])
+        body = "\n".join([said] * bool(said) + [ln for ln in lines[1:] if not _points_at_queue(ln)])
         out.append({"id": r["id"], "chat": chat, "ticket": r["ticket_id"], "kind": r["kind"],
                     "title": r["title"] or (lines[0] if lines else ""), "body": body.strip(),
                     "repo": r["repo"] or "",
                     "ask": secrets.mask(r["ask"] or "") if r["kind"] == "blocked" else ""})
     return out, max(last, after)
+
+
+#: `Detail: ustabasi show 7`, the pointer a notification ends on, behind a label in whatever
+#: language the queue words it in (`ustabasi/words.py`): a letter-only label, a colon, the command.
+_SHOW_POINTER = re.compile(r"^[^\W\d_]+:\s*ustabasi show \d+$")
+
+
+def _points_at_queue(line: str) -> bool:
+    """Whether a line of a notification only tells where to read more: a bare
+    `ustabasi ...` command, or `ustabasi show N` behind a label."""
+    s = line.strip()
+    return s.startswith("ustabasi ") or bool(_SHOW_POINTER.match(s))
 
 
 def _first_line_news(first: str, title: str) -> str:
