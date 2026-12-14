@@ -92,3 +92,21 @@ def test_archived_while_idle_comes_back_on_the_next_event():
         await s.emit("message.assistant", {"text": "a background task finished"}, True)
         assert not _archived(db, s)
     asyncio.run(go())
+
+
+def test_a_quiet_note_keeps_a_jobs_hidden_chat_hidden():
+    # The queue's hidden chats (server.py, `_surface_notices`): the daemon's
+    # own note starts a turn there without putting the chat in the list; a
+    # person writing in it still does.
+    async def go():
+        db = DB(Path(tempfile.mkdtemp()) / "db.sqlite")
+        chat = db.create_chat(provider="claude", model="opus", effort="high", perm_mode="bypass",
+                              cwd=tempfile.mkdtemp(), background=1)
+        db.update_chat(chat["id"], archived=1)
+        s = ChatSession(db.get_chat(chat["id"]), db, Config(), _nothing, _nothing)
+        await s.emit("message.user", {"text": "notice", "quiet": True}, True)
+        await s.emit("message.assistant", {"text": "[SILENT]"}, True)
+        assert _archived(db, s)
+        await s.emit("message.user", {"text": "hey"}, True)
+        assert not _archived(db, s)
+    asyncio.run(go())
