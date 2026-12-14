@@ -934,9 +934,9 @@ a.dv-wg-row:hover{background:var(--dv-s2)}
 button.dv-cb-chip{cursor:pointer}
 button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(--hairline)}
 .dv-cb-chip .t{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dv-cb-chipslot .dv-menu button span.dv-cb-choice{min-width:0;display:flex;align-items:center;gap:10px}
-.dv-cb-chipslot .dv-menu .dv-cb-choice>:not(.t){flex:none}
-.dv-cb-chipslot .dv-menu .dv-cb-choice>.t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dv-menu button span.dv-cb-choice{min-width:0;display:flex;align-items:center;gap:10px}
+.dv-menu .dv-cb-choice>:not(.t){flex:none}
+.dv-menu .dv-cb-choice>.t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dv-cb-word{flex:none;height:36px;padding:0 10px;display:flex;align-items:center;gap:10px;color:var(--ink-3)}
 .dv-cb-word input{flex:1;min-width:0;font-size:13px}
 .dv-cb-new .who{display:inline-flex;box-sizing:border-box;height:30px;padding:2px;border-radius:var(--radius-pill);box-shadow:inset 0 0 0 1px var(--hairline)}
