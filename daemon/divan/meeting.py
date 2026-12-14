@@ -369,7 +369,12 @@ class Meetings:
             self.start(mid)
         m = self._get(mid)
         if m.get("pieces") is not None and seq >= m["pieces"]:
-            raise ValueError("the meeting ended before that piece")
+            if not m.get("expired"):
+                raise ValueError("the meeting ended before that piece")
+            # Ended for want of news, and here is the news: open again, and
+            # write the summary again, into the same chat, once it ends.
+            m.update(pieces=None, ended_at=None, status="recording", expired=False, summary="", failed=False)
+            self.store.save(m)
         if await asyncio.to_thread(self.store.put_piece, mid, seq, data):
             self.kick(mid)
         return {"id": mid, "seq": seq}
@@ -433,19 +438,28 @@ class Meetings:
             return
         self._tasks[mid] = asyncio.create_task(self._run(mid))
 
-    def expire(self) -> None:
-        """End, at the pieces it has, every meeting nothing has come in for a
-        day: the browser that held the rest lost it, and what did arrive is
-        still worth its summary."""
+    def abandoned(self) -> list[str]:
+        """Meetings nothing has come in for a day. Reads every meeting: a thread's work."""
         now = time.time()
-        for m in self.store.all():
-            if m.get("pieces") is None and now - (m.get("updated_at") or 0) > ABANDONED_S:
-                log.info("meeting %s: nothing for a day, ended as it stands", m["id"])
-                self.end(m["id"])
+        return [m["id"] for m in self.store.all()
+                if m.get("pieces") is None and now - (m.get("updated_at") or 0) > ABANDONED_S]
+
+    def expire(self, ids: list[str]) -> None:
+        """End them at the pieces they have: the browser that held the rest
+        is likely gone, and what did arrive is worth its summary. Should the
+        rest come after all, the meeting opens again (`piece`)."""
+        for mid in ids:
+            m = self.store.get(mid)
+            if m is None or m.get("pieces") is not None:
+                continue
+            log.info("meeting %s: nothing for a day, ended as it stands", mid)
+            m["expired"] = True
+            self.store.save(m)
+            self.end(mid)
 
     async def recover(self) -> None:
         """After a restart: carry on with every meeting not finished."""
-        self.expire()
+        self.expire(await asyncio.to_thread(self.abandoned))
         for m in await asyncio.to_thread(self.store.all):
             if m.get("status") != "done":
                 if m.get("failed"):
@@ -669,4 +683,5 @@ class Meetings:
             return
         m["chat_id"], m["status"] = chat_id, "done"
         self.store.save(m)
+        self._streams.pop(mid, None)
         log.info("meeting %s: summary delivered to %s", mid, m.get("chat_id"))

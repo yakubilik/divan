@@ -2638,7 +2638,7 @@ class Server:
     async def meeting_list(self, authorization: str = Header(default=""),
                            cf_connecting_ip: str | None = Header(default=None)) -> dict:
         self._device(authorization, cf_connecting_ip)
-        self.meetings.expire()
+        self.meetings.expire(await asyncio.to_thread(self.meetings.abandoned))
         return {"meetings": await asyncio.to_thread(self.meetings.list)}
 
     async def meeting_get(self, id: str = Query(default=""), authorization: str = Header(default=""),

@@ -607,6 +607,7 @@ export function MeetingsScreen({ hostKey, onOpenChat }: {
   const local = useMeetings((s) => s.local);
   const waiting = useMeetings((s) => s.waiting);
   const problem = useMeetings((s) => s.problem);
+  const notice = useMeetings((s) => s.notice);
 
   const [meetings, setMeetings] = useState<MeetingView[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
@@ -853,6 +854,7 @@ export function MeetingsScreen({ hostKey, onOpenChat }: {
             </div>
 
             {!!startError && <p className="dv-meet-error" role="status">{startError}</p>}
+            {!!notice && !recId && <p className="dv-meet-error" role="status">{notice}</p>}
 
             {recId && (
               <LiveSection

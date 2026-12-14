@@ -89,11 +89,16 @@ interface MeetingsState {
   /** The last try to send had no answer: offline, or the computer is not reachable.
    *  Everything is kept and sent when it answers again. */
   waiting: boolean;
-  /** Why, in words, when `waiting`; or a storage that would not keep the recording. */
+  /** Why, in words, when `waiting`. */
   problem: string | null;
+  /** What stopped a recording here: a storage that would not keep it, or
+   *  another tab that ended it. Stays until the next meeting starts. */
+  notice: string | null;
 }
 
-export const useMeetings = create<MeetingsState>(() => ({ rec: null, local: [], waiting: false, problem: null }));
+export const useMeetings = create<MeetingsState>(() => ({
+  rec: null, local: [], waiting: false, problem: null, notice: null,
+}));
 
 /* ── this browser's storage ─────────────────────────────────────────────── */
 
@@ -107,7 +112,12 @@ function idb(): Promise<IDBDatabase> {
       r.result.createObjectStore('meetings', { keyPath: 'id' });
       r.result.createObjectStore('pieces');
     };
-    r.onsuccess = () => resolve(r.result);
+    r.onsuccess = () => {
+      // Safari closes a connection under a page now and then; the next
+      // request opens another rather than failing on the closed one.
+      r.result.onclose = () => { opening = null; };
+      resolve(r.result);
+    };
     r.onerror = () => { opening = null; reject(r.error); };
   });
 }
@@ -206,9 +216,26 @@ function newId(): string {
 
 function keep(work: () => Promise<unknown>): Promise<unknown> {
   keeping = keeping.then(work).catch((e) => {
-    useMeetings.setState({ problem: t('meetingNotKept', { why: String(e?.message ?? e) }) });
+    // Nothing more can be kept here: stop, rather than record into nothing.
+    const why = t('meetingNotKept', { why: String(e?.message ?? e) });
+    if (useMeetings.getState().rec) halt(why);
+    else useMeetings.setState({ notice: why });
   });
   return keeping;
+}
+
+/** A piece written down here, tried again on a fresh connection before it is given up. */
+async function putPieceSurely(id: string, seq: number, pcm: ArrayBuffer): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await putPiece(id, seq, pcm);
+      return;
+    } catch (e) {
+      if (attempt >= 2) throw e;
+      opening = null;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  }
 }
 
 function onBlock(block: Float32Array) {
@@ -243,14 +270,21 @@ const taken = () => buf.slice(0, len).buffer as ArrayBuffer;
  *  into a meeting that is over. */
 function lost(m: Local | undefined): boolean {
   if (m && !m.ended_at) return false;
+  halt(t('meetingEndedElsewhere'));
+  return true;
+}
+
+/** Stop recording here, saying why; what was kept goes on being sent. */
+function halt(why: string) {
   mic?.close();
   mic = null;
   len = 0;
   unlock?.();
   unlock = null;
-  useMeetings.setState({ rec: null, problem: t('meetingEndedElsewhere') });
+  useMeetings.setState({ rec: null, notice: why });
   window.removeEventListener('beforeunload', warnLeaving);
-  return true;
+  void refresh();
+  void drain();
 }
 
 function cut() {
@@ -261,7 +295,7 @@ function cut() {
   void keep(async () => {
     const m = await getLocal(rec.id);
     if (lost(m) || !m) return;
-    await putPiece(rec.id, m.cut, piece);
+    await putPieceSurely(rec.id, m.cut, piece);
     await change(rec.id, (x) => { x.cut += 1; x.open = false; x.beat = Date.now(); });
     void refresh();
     void drain();
@@ -323,7 +357,7 @@ export async function startMeeting(host: string, title: string): Promise<string>
   }
   mic = opened;
   void (navigator.storage as any)?.persist?.();
-  useMeetings.setState({ rec: { id, host, title, started: now, seconds: 0, level: 0 }, problem: null });
+  useMeetings.setState({ rec: { id, host, title, started: now, seconds: 0, level: 0 }, notice: null });
   void holdScreen();
   window.addEventListener('beforeunload', warnLeaving);
   void refresh();
@@ -342,7 +376,7 @@ export async function stopMeeting(): Promise<void> {
   await keep(async () => {
     const m = await getLocal(rec.id);
     if (!m) return;
-    if (tail) await putPiece(rec.id, m.cut, tail);
+    if (tail) await putPieceSurely(rec.id, m.cut, tail);
     else await dropPiece(rec.id, m.cut);
     await change(rec.id, (x) => {
       if (tail) x.cut += 1;
@@ -377,17 +411,33 @@ export async function drain(): Promise<void> {
   if (draining) { again = true; return; }
   draining = true;
   clearTimeout(timer);
+  let failure: unknown = null;
   try {
     do {
       again = false;
-      for (const m of await locals()) await push(m);
+      failure = null;
+      // Each meeting on its own: one whose computer does not answer must not
+      // hold up the others, the one being recorded least of all.
+      for (const m of await locals()) {
+        try {
+          await push(m);
+        } catch (e) {
+          failure ??= e;
+        }
+      }
     } while (again);
-    backoff = 0;
-    useMeetings.setState({ waiting: false });
   } catch (e) {
-    backoff = Math.min(BACKOFF_MAX_MS, backoff ? backoff * 2 : 2000);
-    useMeetings.setState({ waiting: true, problem: (e as Error)?.message ?? String(e) });
-    timer = setTimeout(() => void drain(), backoff);
+    failure = e;           // no storage to read
+  }
+  try {
+    if (failure) {
+      backoff = Math.min(BACKOFF_MAX_MS, backoff ? backoff * 2 : 2000);
+      useMeetings.setState({ waiting: true, problem: (failure as Error)?.message ?? String(failure) });
+      timer = setTimeout(() => void drain(), backoff);
+    } else {
+      backoff = 0;
+      useMeetings.setState({ waiting: false, problem: null });
+    }
   } finally {
     draining = false;
     void refresh();
@@ -424,8 +474,14 @@ async function push(m: Local): Promise<void> {
     }
   } catch (e) {
     const status = (e as Failure).status ?? 0;
-    // Gone from the computer: open it there again, and send on.
-    if (status === 404) await change(m.id, (x) => { x.opened = false; });
+    // Gone from the computer: open it there again, and send on. A computer
+    // that does not know the route at all (a Divan from before meetings)
+    // answers the opening itself with 404, and will not learn it by retrying.
+    if (status === 404 && m.opened) await change(m.id, (x) => { x.opened = false; });
+    else if (status === 404) {
+      await change(m.id, (x) => { x.refused = (e as Error).message; });
+      return;
+    }
     // 503: a computer that cannot write meetings down at all (not a Mac
     // with Apple silicon); the recording stays here, said so.
     else if (status === 503 || (status >= 400 && status < 500 && ![401, 408, 429].includes(status))) {

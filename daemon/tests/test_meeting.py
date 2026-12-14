@@ -101,3 +101,29 @@ def test_pieces_twice_late_and_a_summary_that_fails_once(world):
             await w.m.piece(mid, 3, piece)      # past the end it was given
 
     asyncio.run(run())
+
+
+def test_a_meeting_ended_for_want_of_news_opens_again_when_the_rest_comes(world):
+    w = world
+    mid = "meeting-0002"
+
+    async def run():
+        w.m.start(mid, "Offline")
+        await w.m.piece(mid, 0, b"\x00\x00" * 160)
+        await settle(w, mid)
+        m = w.m.store.get(mid)
+        m["updated_at"] = 0
+        meeting._write_json(w.m.store.dir(mid) / "meeting.json", m)
+        w.answers.append("First.")
+        w.m.expire(w.m.abandoned())
+        full = await settle(w, mid)
+        assert full["status"] == "done" and w.delivered == ["**Offline**\n\nFirst."]
+        # The browser was only away: the rest arrives, and the summary is written again.
+        w.answers.append("Second.")
+        await w.m.piece(mid, 1, b"\x00\x00" * 160)
+        w.m.end(mid, 2)
+        full = await settle(w, mid)
+        assert full["status"] == "done" and full["written"] == 2
+        assert w.delivered[-1] == "**Offline**\n\nSecond." and full["chat_id"] == "chat-1"
+
+    asyncio.run(run())

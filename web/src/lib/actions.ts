@@ -401,9 +401,14 @@ export async function meetingRequest<T = any>(key: string, path: string, query: 
   stillWelcome(cfg);
   const q = new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)]));
   const binary = body instanceof ArrayBuffer;
+  // A connection that went half-dead holds a request open for minutes, and
+  // the uploader behind it: given up on, it is simply sent again.
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), binary ? 120_000 : 20_000);
   let r: Response;
   try {
     r = await fetch(`${base(cfg)}/meeting/${path}?${q}`, {
+      signal: abort.signal,
       method: body === undefined ? 'GET' : 'POST',
       headers: {
         Authorization: `Bearer ${cfg.token}`,
@@ -413,6 +418,8 @@ export async function meetingRequest<T = any>(key: string, path: string, query: 
     });
   } catch (e) {
     throw Object.assign(new Error(t('meetingNoAnswer')), { status: 0 });
+  } finally {
+    clearTimeout(timer);
   }
   if (!r.ok) {
     if (r.status === 401) throw Object.assign(new Error(refusalText(await noteRefusal(cfg.token, r)).long), { status: 401 });
