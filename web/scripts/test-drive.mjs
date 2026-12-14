@@ -499,7 +499,7 @@ group('the bar');
 
   await toMachines();
   ok('…and the Machine place opens on the first row of its list',
-    place() === 'Machine' && page() === 'Computers', `${place()} › ${page()}`);
+    place() === 'Machine' && page() === 'Accounts', `${place()} › ${page()}`);
 
   await click(find('Dashboard', doc.querySelector('header')));
   ok('…and the Dashboard comes back', place() === 'Dashboard' && home());
@@ -555,11 +555,11 @@ group('the line: Settings, and the machines count');
       && box.querySelectorAll('[data-machine]').length === 1,
     `${!!box} · ${at} → ${w.location.pathname} · ${page()}`);
   await click(box.querySelector('button[data-all-machines]'));
-  ok('…and its foot opens the machines list, with a card for each machine',
-    w.location.pathname === '/machine/machines' && page() === 'Computers'
-      && doc.querySelectorAll('article.dv-machine').length > 0
+  ok('…and its foot opens the Machine place with the title picker and fleet summary',
+    w.location.pathname === '/machine/machines' && page() === 'Accounts'
+      && !!doc.querySelector('[data-machine-picker]') && !!doc.querySelector('[data-quota]')
       && machinesBtn()?.getAttribute('aria-current') === 'page' && nav('Settings')?.getAttribute('aria-current') == null,
-    `${w.location.pathname} · ${page()} · ${doc.querySelectorAll('article.dv-machine').length} cards`);
+    `${w.location.pathname} · ${page()} · ${!!doc.querySelector('[data-machine-picker]')}`);
 
   await click(find('Dashboard', doc.querySelector('header')) ?? doc.querySelector('header a.dv-word'));
   await goHome();
@@ -1101,12 +1101,12 @@ group('the sign-in that is expiring is counted before that page is opened');
     seed(useFleet, { hosts: { studio: { ...fakeHost(), accounts: [], loading: {} } } });
   });
   asked.length = 0;
-  await toMachines();
+  await goMachine('Terminal');
   await act(async () => {});
   ok('entering the Machine place asks the computer which sign-ins it has',
     asked.some((a) => a.key === 'studio' && a.type === 'account.list'),
     JSON.stringify(asked.map((a) => a.type)));
-  const marked = page() === 'Computers' && (machineTab('Accounts')?.textContent ?? '').includes('needs you');
+  const marked = page() === 'Terminal' && (machineTab('Accounts')?.textContent ?? '').includes('needs you');
   await click(machineTab('Accounts'));
   ok('…and the tabs mark the ones that want a person: on Accounts',
     marked && page() === 'Accounts', `${marked} · ${page()}`);
@@ -1819,30 +1819,26 @@ group('the four things the panel could not do to a computer');
     && text().includes("Restart is 'on-failure', which does not restart after a clean exit"),
     text().slice(0, 400));
 
-  // 4 · unpairing. It used to be local only — the panel forgot the computer
-  // and the computer went on trusting the token in it forever.
-  // Settings is ⌘, and the computers are one press further in — that page is
-  // the panel's own, and a computer is removed from it.
-  // Since 7 Nov 2026 a computer is removed where it is listed: its own card
-  // under Computers, online or not, rather than a side menu inside Settings.
-  await goMachine('Machines');
-  const remove = [...doc.querySelectorAll('article.dv-machine button')]
+  // 4 · unpairing: an answering computer from its own card on Settings, and an
+  // unreachable computer directly from its row in the title computer picker.
+  await goMachine('Settings');
+  const removeOnCard = () => [...doc.querySelectorAll('[data-computer="studio"] button')]
     .find((b) => (b.textContent ?? '').trim() === 'Remove') ?? null;
-  ok('the computer can be removed from its own card, while it answers', !!remove);
+  const confirmModalBtn = () => [...doc.querySelectorAll('button')]
+    .filter((b) => (b.textContent ?? '').trim() === 'Remove').pop() ?? null;
+  ok('the computer can be removed from its own card, while it answers', !!removeOnCard());
   asked.length = 0;
-  await click(remove);
-  const confirm = [...doc.querySelectorAll('article.dv-machine button')]
-    .find((b) => (b.textContent ?? '').trim() === 'Sure?') ?? null;
-  ok('…which asks first, and says what it will do', !!confirm
-    && /Unpair .* from this panel/.test(confirm?.getAttribute('aria-label') ?? ''), confirm?.getAttribute('aria-label') ?? '');
+  await click(removeOnCard());
+  ok('…which asks first, and says what it will do',
+    text().includes('Remove computer') && /revoke this browser.s key/.test(text()));
   revokeFail = true;
-  await click(confirm);
+  await click(confirmModalBtn());
   for (let i = 0; i < 3; i++) await act(async () => {});
   ok('a failed removal is visible and keeps the computer available to retry',
     text().includes('Removal was not confirmed') && !!useFleet.getState().hosts.studio);
   revokeFail = false;
-  await click([...doc.querySelectorAll('article.dv-machine button')].find((b) => b.textContent.trim() === 'Remove'));
-  await click([...doc.querySelectorAll('article.dv-machine button')].find((b) => b.textContent.trim() === 'Sure?'));
+  await click(removeOnCard());
+  await click(confirmModalBtn());
   for (let i = 0; i < 3; i++) await act(async () => {});
   ok('…and removing it revokes this browser’s pairing on that computer',
     asked.some((a) => a.key === 'studio' && a.type === 'device.revoke_self'),
@@ -1853,11 +1849,12 @@ group('the four things the panel could not do to a computer');
   await act(async () => {
     seed(useFleet, { hosts: { studio: { ...fakeHost(), status: 'offline' } }, order: ['studio'], focus: 'studio' });
   });
-  await goMachine('Machines');
-  await click([...doc.querySelectorAll('article.dv-machine button')].find((b) => b.textContent.trim() === 'Remove'));
+  await goMachine('Accounts & sign-ins');
+  await click(doc.querySelector('[data-machine-picker]'));
+  await click([...doc.querySelectorAll('[data-machine-picker-menu] button')].find((b) => b.textContent.trim() === 'Remove'));
   ok('offline confirmation promises local forgetting only', text().includes('its key will not be revoked'));
   asked.length = 0;
-  await click([...doc.querySelectorAll('article.dv-machine button')].find((b) => b.textContent.trim() === 'Sure?'));
+  await click([...doc.querySelectorAll('[data-machine-picker-menu] button')].find((b) => b.textContent.trim() === 'Sure?'));
   for (let i = 0; i < 3; i++) await act(async () => {});
   ok('offline removal reports the actual outcome without requesting revocation',
     text().includes('Its key was not revoked') && !asked.some((a) => a.type === 'device.revoke_self'));
@@ -2884,28 +2881,50 @@ group('Chat and Machine (HANDOVER §4.8, §4.9), and where a branch link leads')
   ok('a reload draws each filed ticket once and closed; a second press folds the card away; the entry is a real button',
     once && folded && isButton, JSON.stringify({ once, folded, isButton }));
 
-  // 4 · four tabs, each at its own path; every page under one; the calls
+  // 4 · three underline tabs (Accounts, Terminal, Settings), each at its own
+  // path; Settings holds the focused computer's settings (Screen, Folders,
+  // default folder, idle-chat archiving, CLI tools), waiting Update, General
+  // and More (Passwords, Update); Accounts holds Quota and Executors above sign-ins.
   await reload('/machine/machines');
+  // With one computer paired, clicking the title still opens the picker list.
+  await click(doc.querySelector('[data-machine-picker]'));
+  const singlePickerOpened = doc.querySelectorAll('[data-machine-picker-menu] [data-machine]').length === 1;
+  await click(doc.querySelector('[data-machine-picker]'));
+  // Add button beside the title opens pairing.
+  await click(doc.querySelector('.dv-mhead-add'));
+  const pairOpened = (doc.querySelector('.dv-mhead-pair')?.textContent ?? '').includes('divan pair --name Panel');
+  await click(doc.querySelector('.dv-mhead-add'));
+
   const paths = [];
-  for (const label of ['Accounts', 'Terminal', 'Settings', 'Computers']) {
+  for (const label of ['Accounts', 'Terminal', 'Settings']) {
     await click(machineTab(label));
     paths.push(w.location.pathname);
   }
-  // No row of sub-page links under the tabs (6 Dec 2026): Computers opens its
-  // other pages from its own buttons, and Settings draws This computer and the
-  // update as sections of its one page.
-  const under = {};
-  for (const [label, v] of [['Screen', 'screen'], ['Folders', 'projects'], ['Plan limits', 'fleet'], ['Change', 'quota']]) {
-    await click(machineTab('Computers'));
+  const under = { singlePickerOpened, pairOpened };
+  for (const [label, v] of [['Screen', 'screen'], ['Folders', 'projects'], ['Update', 'update']]) {
+    await click(machineTab('Settings'));
+    await click([...doc.querySelectorAll('[data-machine-page] button')].find((b) => (b.textContent ?? '').trim().startsWith(label)));
+    under[v] = w.location.pathname === `/machine/${v}`;
+  }
+  for (const [label, v] of [['Plan limits', 'fleet'], ['Change', 'quota'], ['All', 'executors']]) {
+    await click(machineTab('Accounts'));
     await click([...doc.querySelectorAll('[data-machine-page] button')].find((b) => (b.textContent ?? '').trim() === label));
     under[v] = w.location.pathname === `/machine/${v}`;
   }
+  await click(machineTab('Accounts'));
+  const accountsText = doc.querySelector('[data-machine-page]')?.textContent ?? '';
+  under.accountsOrder = accountsText.includes('Quota') && accountsText.includes('Executors')
+    && accountsText.indexOf('Quota') < accountsText.indexOf('Executors')
+    && accountsText.indexOf('Executors') < accountsText.indexOf('Add Claude account');
   await click(machineTab('Settings'));
-  const page = doc.querySelector('[data-machine-page]')?.textContent ?? '';
-  // Owner, 13 Dec 2026: Settings holds General and More; the computers' cards
-  // and the update are not on it.
-  under.sections = /new chats start with/.test(page) && !/Paired devices|Add a computer|origin\/main/.test(page)
-    && !doc.querySelector('nav[aria-label^="Under"]');
+  const settingsText = doc.querySelector('[data-machine-page]')?.textContent ?? '';
+  under.sections = settingsText.includes('Default folder') && settingsText.includes('Archive idle chats')
+    && settingsText.includes('Installed') && settingsText.includes('new chats start with')
+    && settingsText.includes('Passwords') && !/Add a computer|origin\/main/.test(settingsText)
+    && settingsText.indexOf('Default folder') < settingsText.indexOf('General')
+    && settingsText.indexOf('General') < settingsText.indexOf('Passwords')
+    && !doc.querySelector('nav[aria-label^="Under"]')
+    && !doc.querySelector('[aria-label="Machine"].dv-seg');
   // Terminal: a tile opened over the wall takes a command and shows what comes back.
   await click(machineTab('Terminal'));
   if (find('Chats')) await click(find('Chats'));
@@ -2943,26 +2962,23 @@ group('Chat and Machine (HANDOVER §4.8, §4.9), and where a branch link leads')
   if (confirmDel) await click(confirmDel);
   await settle();
   const deleted = sent('account.delete');
-  ok('Machine has four tabs at their own paths (Computers, Accounts, Terminal, Settings) and no sub-page row; Screen, Folders, Plan limits and Change open their pages from Computers; Settings holds General, not the computers or Update; Terminal takes a command; account.login and account.delete still go out',
-    JSON.stringify(paths) === JSON.stringify(['/machine/accounts', '/machine/terminal', '/machine/settings', '/machine/machines'])
-    && Object.values(under).every(Boolean) && Object.keys(under).length === 5
+  ok('Machine has three underline tabs at their own paths (Accounts, Terminal, Settings), Add pairing toggle, and single-computer picker; Screen, Folders and Update open from Settings; Plan limits, Change and All open from Accounts; Quota and Executors stand above sign-ins on Accounts; Settings orders computer settings, General and More; Terminal takes a command; account.login and account.delete still go out',
+    JSON.stringify(paths) === JSON.stringify(['/machine/accounts', '/machine/terminal', '/machine/settings'])
+    && Object.values(under).every(Boolean)
     && command && login && deleted,
     JSON.stringify({ paths, under, command, login, deleted }));
 
-  // 5 · unreachable, running, the quota ring
+  // 5 · opening the title lists every computer (online/unreachable + last seen);
+  // choosing another changes fleet focus and the page follows it; quota ring on Accounts
   studioSnap = { ...fixture.studio(), quota: { enabled: true, accounts: 2, blocked: 0, spent: false,
     left: 0.64, resets_at: now + 2 * 86_400, unknown: false } };
-  const mini = { ...fakeHost(), cfg: { ...fakeHost().cfg, name: 'mini' }, status: 'offline', chats: [] };
+  const mini = { ...fakeHost(), cfg: { ...fakeHost().cfg, name: 'mini' }, info: { ...fakeHost().info, name: 'mini', default_cwd: '/Users/x/work', default_cwd_chosen: true }, status: 'offline', chats: [] };
   await act(async () => {
-    seed(useFleet, { hosts: { studio: useFleet.getState().hosts.studio, mini }, order: ['studio', 'mini'] });
+    seed(useFleet, { hosts: { studio: useFleet.getState().hosts.studio, mini }, order: ['studio', 'mini'], focus: 'studio' });
     seed(useDivanStore, { snaps: { studio: answered(studioSnap, now),
       mini: silent(answered(fixture.mini(), now - 3 * 3600), 'connection refused') } });
   });
-  await reload('/machine/machines');
-  const card = (name) => doc.querySelector(`article[data-machine="${name}"]`);
-  const studioCard = card('studio')?.textContent ?? '';
-  const miniCard = card('mini');
-  const red = miniCard?.querySelector('.dv-status--stuck.dv-said');
+  await reload('/machine/accounts');
   const ring = doc.querySelector('[data-quota] .dv-ring');
   const quotaText = doc.querySelector('[data-quota]')?.textContent ?? '';
   const okRing = ring?.style.getPropertyValue('--p') === '64%' && !ring.classList.contains('dv-ring--low')
@@ -2971,11 +2987,28 @@ group('Chat and Machine (HANDOVER §4.8, §4.9), and where a branch link leads')
   const lowRing = doc.querySelector('[data-quota] .dv-ring')?.classList.contains('dv-ring--low')
     && doc.querySelector('[data-quota] [data-low]')?.textContent === 'low';
   await act(async () => { useThresholds.setState({ thresholds: DEFAULT_THRESHOLDS }); });
-  ok('an unreachable machine says unreachable in red, that its data may be stale, and when it was last seen; an online one says what it runs; the ring is the real share and reset, amber with low when low',
-    red?.textContent === 'unreachable' && (miniCard?.textContent ?? '').includes('What it last reported may be stale.')
-    && (miniCard?.textContent ?? '').includes('last seen 3h') && studioCard.includes('Running 1: Webhook retry policy.')
-    && okRing && lowRing,
-    JSON.stringify({ red: red?.textContent, mini: miniCard?.textContent, studioCard, quotaText, okRing, lowRing }));
+
+  await reload('/machine/settings');
+  await click(doc.querySelector('[data-machine-picker]'));
+  const menu = doc.querySelector('[data-machine-picker-menu]');
+  const studioRow = menu?.querySelector('[data-machine="studio"]')?.textContent ?? '';
+  const miniRowEl = menu?.querySelector('[data-machine="mini"]');
+  const miniRow = miniRowEl?.textContent ?? '';
+  const hasRetryRemove = !!miniRowEl && [...miniRowEl.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Try again')
+    && [...miniRowEl.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Remove');
+  await click(miniRowEl?.querySelector('.dv-mpick-pick'));
+  await settle();
+  const switchedFocus = useFleet.getState().focus === 'mini'
+    && w.location.pathname === '/machine/on/mini/settings'
+    && (doc.querySelector('[data-machine-picker] .dv-mpick-title')?.textContent ?? '') === 'mini'
+    && !!doc.querySelector('[data-computer="mini"]');
+  await act(async () => { useFleet.getState().setFocus('studio'); });
+  await settle();
+  ok('opening the title lists every computer with online or unreachable and last seen (plus Try again and Remove on the unreachable row); choosing another changes fleet focus and the page follows it; the quota ring on Accounts shows share, reset and low state',
+    studioRow.includes('studio') && studioRow.includes('online') && studioRow.includes('seen just now')
+    && miniRow.includes('mini') && miniRow.includes('unreachable') && miniRow.includes('last seen 3h')
+    && hasRetryRemove && switchedFocus && okRing && lowRing,
+    JSON.stringify({ studioRow, miniRow, hasRetryRemove, switchedFocus, path: w.location.pathname, okRing, lowRing }));
 
   // 6 · Machine › Settings sets what the next new chat opens with
   await reload('/machine/settings');

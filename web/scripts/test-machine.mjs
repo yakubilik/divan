@@ -82,7 +82,9 @@ const D = await load('src/lib/divan.js');
 const M = await load('src/lib/machine.js');
 const F = await load('src/lib/fields.js');
 const { useFleet } = await load('src/lib/fleet.js');
+const shell = await load('src/lib/shell.js');
 const MachineUI = await load('src/screens/Machine.js');
+const MachinesScreen = await load('src/screens/Machines.js');
 const { createElement: h } = await import('react');
 const { renderToStaticMarkup } = await import('react-dom/server');
 const fixture = await import(pathToFileURL(join(web, 'scripts', 'divan-fixture.js')).href);
@@ -144,16 +146,23 @@ const has = (markup, ...all) => all.every((w) => words(markup).includes(w));
 
 // ── 1 · the eight pages are the frames' pages ──────────────────────────────
 
-group('each page is the frame’s page');
+group('title computer picker, underline tabs, and moved sections');
 {
+  ok('MACHINE_TABS holds Accounts, Terminal and Settings and no Computers',
+    eq(shell.MACHINE_TABS.map((t) => t.key), ['accounts', 'terminal', 'settings'])
+    && eq(shell.MACHINE_TABS.map((t) => t.label), ['Accounts', 'Terminal', 'Settings']));
+
   const machines = page('machines');
-  ok('Machines is a card per computer (HANDOVER §4.9): its name, online, what it runs, when it was seen',
-    (machines.body.match(/class="dv-glass dv-machine"/g) ?? []).length === 2
-    && has(machines.body, 'Computers', 'studio', 'mini', 'online', 'seen just now'),
-    words(machines.body).slice(0, 200));
-  ok('…with the quota and the executors beside them, and pairing and the quiet machine under them',
-    has(machines.body, 'Quota', 'warn 20%', 'stop 5%', 'Executors',
-      'Pair a new computer', 'divan pair', 'When a computer goes quiet'));
+  ok('the Machine place title is the focused computer name with an Add button beside it, and underline tabs (not dv-seg)',
+    /data-machine-picker[^>]*>[\s\S]*?<span class="dv-mpick-title">studio<\/span>/.test(machines.drawer)
+    && has(machines.drawer, 'studio', 'Add', 'Accounts', 'Terminal', 'Settings')
+    && !has(machines.drawer, 'Computers')
+    && machines.drawer.includes('class="dv-mtabs"')
+    && !machines.drawer.includes('dv-seg'),
+    words(machines.drawer).slice(0, 200));
+  ok('old /machine/machines opens Accounts: quota ring and executors summary above the sign-ins',
+    has(machines.body, 'Quota', 'warn 20%', 'stop 5%', 'Change', 'Plan limits', 'Executors', 'All', 'Accounts', 'Add Claude account'),
+    words(machines.body).slice(0, 240));
 
   const executors = page('executors');
   ok('Executors is W13’s table without the column its `···` stood in, and everyone who can do work is on it',
@@ -164,17 +173,13 @@ group('each page is the frame’s page');
     words(executors.body).slice(0, 240));
 
   const accounts = page('accounts');
-  // W16's tracks, with one track W16 did not have. The frame says whether a
-  // sign-in *works*; it cannot say how much of the plan behind it is left, and
-  // a connected account nine-tenths spent read exactly like an untouched one.
-  // One computer's sign-ins, managed where they are listed (7 Nov 2026): by
-  // tool, each with its buttons and an Add row under them, what is left of the
-  // plan beside the title, and the pool and moving a sign-in under `more`
-  // (settings redesign, 8 Dec 2026).
-  ok('Accounts is the chosen computer’s sign-ins, with the way to add one and each one’s buttons',
-    has(accounts.body, 'Accounts', 'Add Claude account', 'Rename', 'Sign out', 'plan:', 'left',
-      'more', 'Account pool', 'Move a sign-in from another computer'),
-    words(accounts.body).slice(0, 200));
+  const bodyWords = words(accounts.body);
+  ok('Accounts shows the quota ring and executors summary above the chosen computer’s sign-ins',
+    has(accounts.body, 'Quota', 'warn 20%', 'stop 5%', 'Executors', 'Accounts', 'Add Claude account',
+      'Rename', 'Sign out', 'plan:', 'left', 'more', 'Account pool', 'Move a sign-in from another computer')
+    && bodyWords.indexOf('Quota') < bodyWords.indexOf('Executors')
+    && bodyWords.indexOf('Executors') < bodyWords.indexOf('Add Claude account'),
+    bodyWords.slice(0, 260));
 
   const quota = page('quota');
   const sliders = [...quota.body.matchAll(/role="slider"[^>]*/g)].map((m) => m[0]);
@@ -193,39 +198,79 @@ group('each page is the frame’s page');
     words(admin.body).slice(0, 240));
 
   const settings = page('settings');
-  // A row a setting, its answer at the end of the row (26 Nov 2026): the lists
-  // of every account, model and folder are a `select` each.
-  ok('Settings › General is what a new chat opens with, and the theme as a choice of three',
-    has(settings.body, 'new chats start with', 'Agent', 'Account', 'Model', 'This browser', 'Theme', 'system', 'light', 'dark')
-    // Owner, 13 Dec 2026: the computers' cards, pairing and the update are not on Settings.
-    && !has(settings.body, 'Paired devices') && !has(settings.body, 'Add a computer')
-    && (settings.body.match(/<select/g) ?? []).length >= 3,
-    words(settings.body).slice(0, 200));
+  const sw = words(settings.body);
+  ok('Settings shows, in order, the focused computer’s own settings (with Screen and Folders), General, and More (without Update when up to date)',
+    has(settings.body, 'This computer', 'Screen', 'Folders', 'Default folder', 'Archive idle chats', 'Installed',
+      'General', 'new chats start with', 'Agent', 'Account', 'Model', 'This browser', 'Theme', 'system', 'light', 'dark',
+      'more', 'Passwords', 'Update')
+    && !has(settings.body, 'Add a computer') && !has(settings.body, 'origin/main')
+    && sw.indexOf('This computer') < sw.indexOf('General')
+    && sw.indexOf('General') < sw.lastIndexOf('more')
+    && (settings.body.match(/<select/g) ?? []).length >= 4,
+    sw.slice(0, 260));
+
+  const waitingHost = {
+    hosts: { studio: { ...fakeHost(), info: { ...fakeHost().info, update: { behind: 2, ahead: 0, auto: false, repo: true } } } },
+    order: ['studio'], focus: 'studio', ready: true,
+  };
+  const settingsWithUpdate = page('settings', 'fresh', waitingHost);
+  const suw = words(settingsWithUpdate.body);
+  ok('…and when an update is waiting on the focused computer, Update sits between its settings and General, and Settings tab carries an amber dot',
+    has(settingsWithUpdate.body, 'origin/main')
+    && suw.indexOf('Default folder') < suw.indexOf('origin/main')
+    && suw.indexOf('origin/main') < suw.indexOf('General')
+    && /Settings<i class="dv-dot dv-dot--ask"/.test(settingsWithUpdate.drawer),
+    suw.slice(0, 300));
 }
 
-group('with nothing paired, and with a machine that cannot be reached');
+group('with nothing paired, one computer, unreachable focused computer, and old views');
 {
   for (const name of ['machines', 'executors', 'accounts', 'admin', 'settings']) {
     const alone = page(name, 'alone');
-    ok(`${name} with nothing paired says so rather than drawing an empty table`,
-      !anyStyle(alone.body, (d) => !!d['grid-template-columns']?.includes('minmax'))
-      && /No computer|Nobody|No sign-ins|Nothing/.test(words(alone.body)),
+    ok(`${name} with nothing paired shows the pairing card rather than an empty table`,
+      !alone.drawer.includes('dv-mhead')
+      && !alone.drawer.includes('dv-mtabs')
+      && !anyStyle(alone.body, (d) => !!d['grid-template-columns']?.includes('minmax'))
+      && has(alone.body, 'No computer is paired yet.', 'divan pair --name Panel', 'Pair'),
       words(alone.body).slice(0, 160));
   }
   const alone = page('quota', 'alone');
   ok('quota thresholds are still settable with nothing paired, and say nothing was measured',
     [...alone.body.matchAll(/role="slider"/g)].length === 3
-    && has(alone.body, 'no window has been measured yet'),
+    && has(alone.body, 'No computer is paired yet.', 'no window has been measured yet'),
     words(alone.body).slice(-160));
 
-  const gone = page('machines', 'unreachable');
-  ok('the machine that cannot be reached says unreachable in red, and is offered the two buttons worth pressing',
-    /dv-status--stuck dv-said"[^>]*><i[^>]*><\/i>unreachable/.test(gone.body)
-    && has(gone.body, 'unreachable', 'last seen', 'Try again', 'Remove')
-    && has(gone.body, 'Terminal', 'Screen', 'Folders'),
-    words(gone.body).slice(0, 240));
-  ok('…and what it last reported is said to be possibly stale',
-    has(gone.body, 'What it last reported may be stale.'), words(gone.body).slice(0, 240));
+  const one = renderToStaticMarkup(h(MachineUI.Machine, {
+    view: 'settings', fleet: D.merge([entry('studio', 'studio', D.answered(fixture.studio(), NOW))], NOW),
+    onView() {}, onOpenChat() {}, onNewChat() {}, onNewChatIn() {}, onPeek() {},
+  }));
+  ok('one computer paired renders its name as the title without error',
+    /<span class="dv-mpick-title">studio<\/span>/.test(one));
+
+  const unreachableFocused = page('settings', 'unreachable', {
+    hosts: {
+      studio: fakeHost(),
+      mini: { ...fakeHost(), cfg: { ...fakeHost().cfg, name: 'mini' }, info: { ...fakeHost().info, name: 'mini' }, status: 'offline' },
+    },
+    order: ['studio', 'mini'], focus: 'mini', ready: true,
+  });
+  ok('an unreachable focused computer shows its name and red mark on the title without error',
+    /data-machine-picker[\s\S]*?dv-dot--stuck[\s\S]*?<span class="dv-hidden">unreachable<\/span><span class="dv-mpick-title">mini<\/span>/.test(unreachableFocused.drawer),
+    words(unreachableFocused.drawer).slice(0, 160));
+
+  const oldViews = ['machines', 'screen', 'projects', 'fleet', 'quota', 'executors', 'preferences', 'update', 'about', 'tools', 'security'];
+  ok('every old view opens a non-empty page',
+    oldViews.every((v) => words(page(v).body).trim().length > 20),
+    oldViews.filter((v) => words(page(v).body).trim().length <= 20).join(', '));
+
+  seed(paired);
+  const standaloneMachines = renderToStaticMarkup(h(MachinesScreen.Machines, {
+    view: view('unreachable'), onView() {}, onFocus() {},
+  }));
+  ok('Machines pieces: unreachable computer says unreachable in red, offers Try again and Remove, and warns stale',
+    /dv-status--stuck dv-said"[^>]*><i[^>]*><\/i>unreachable/.test(standaloneMachines)
+    && has(standaloneMachines, 'unreachable', 'last seen', 'Try again', 'Remove', 'What it last reported may be stale.'),
+    words(standaloneMachines).slice(0, 240));
 }
 
 // ── 2 · a sign-in that is about to stop working ────────────────────────────

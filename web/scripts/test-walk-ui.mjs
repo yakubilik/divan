@@ -89,7 +89,7 @@ try {
     ['chat', '/chats/c1', `document.querySelector('textarea[name="composer"]')`, ['.dv-topline button', 'Chats'], '/'],
     ['waiting', '/waiting', `/answer|task|Nothing/.test(document.querySelector('h1')?.textContent ?? '')`, ['a[href="/waiting"]', 'See all'], '/'],
     // The line's machine count opens a box of them; Machines is its foot.
-    ['machine › machines', '/machine/machines', machineTab('Computers'), async () => (await press('[data-sys="machines"]', ''))
+    ['machine › machines', '/machine/machines', machineTab('Accounts'), async () => (await press('[data-sys="machines"]', ''))
       && press('[data-all-machines]', 'All machines'), '/'],
     ['machine › accounts', '/machine/accounts', machineTab('Accounts'), ['[aria-label="Machine"] button', 'Accounts'], '/machine/machines'],
     ['machine › terminal', '/machine/terminal', machineTab('Terminal'), ['[aria-label="Machine"] button', 'Terminal'], '/machine/machines'],

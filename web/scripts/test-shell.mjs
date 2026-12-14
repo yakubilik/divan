@@ -307,15 +307,17 @@ group('nothing was dropped in the move');
   // Accounts and Settings are sections of Preferences since 7 Nov 2026 (one
   // computer's sign-ins, managed where they are listed; General, and each
   // computer's card since 8 Dec 2026), so it is Preferences that draws them.
-  for (const name of ['Machines', 'Executors', 'Terminal', 'Screen', 'Quota',
+  for (const name of ['Executors', 'Terminal', 'Screen', 'Quota',
                       'Admin', 'Fleet', 'Projects', 'Update',
                       'Preferences']) {
     ok(`${name} is still drawn, from the place it moved to`,
       new RegExp(`import \\{[^}]*\\b${name}\\b[^}]*\\} from './${name}'`).test(machine));
   }
-  ok('Accounts and Settings are drawn by Preferences, as pages of their tabs',
-    /view === 'accounts'[\s\S]{0,400}<Preferences only=\{\['accounts'\]\}/.test(machine)
-    && /view === 'settings'[^\n]*\{[\s\S]{0,200}<Preferences only=\{\['general'\]\} \/>\s*<More /.test(machine));
+  ok('Machines pieces (FleetSummary, PairCard, PickerRow) are reused by Machine',
+    /import \{[^}]*\bFleetSummary\b[^}]*\bPairCard\b[^}]*\bPickerRow\b[^}]*\} from '\.\/Machines'/.test(machine));
+  ok('Accounts and Settings are drawn by Preferences, with FleetSummary above Accounts and focused computer settings + waiting Update above General',
+    /view === 'accounts'[\s\S]{0,250}<FleetSummary[\s\S]{0,120}<Preferences only=\{\['accounts'\]\}/.test(machine)
+    && /view === 'settings'[^\n]*\{[\s\S]{0,300}<Preferences only=\{\['computer'\]\}[\s\S]{0,200}<Update only=\{\[only\]\}[\s\S]{0,120}<Preferences only=\{\['general'\]\} \/>\s*<More /.test(machine));
 
   // …and a page with no row of its own is opened from the page above it: a
   // screen that is only in a list is a screen nobody gets to.
@@ -378,14 +380,20 @@ group('nothing was dropped in the move');
   ok('…and the Machine tabs draw them again on the tab each is about',
     /Terminal<i class="dv-dot dv-dot--ask"/.test(column) && /Settings<i class="dv-dot dv-dot--ask"/.test(column),
     column.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').slice(0, 200));
-  // Owner, 6 Dec 2026: no row of sub-page links under the tabs, only the
-  // computer picker.
+  ok('MACHINE_TABS holds Accounts, Terminal and Settings and no Computers',
+    eq(shell.MACHINE_TABS.map((t) => t.key), ['accounts', 'terminal', 'settings'])
+    && eq(shell.MACHINE_TABS.map((t) => t.label), ['Accounts', 'Terminal', 'Settings'])
+    && !shell.MACHINE_TABS.some((t) => t.key === 'machines' || t.label === 'Computers'));
   const settingsColumn = renderToStaticMarkup(h(MachineUI.Machine, machineProps('settings', view('fresh'))))
     .split('data-machine-page')[0];
-  ok('…and under the tabs there is no row of sub-page links, only the computer picker',
-    !/<nav/.test(column) && !/<nav/.test(settingsColumn) && /aria-label="Computer"/.test(settingsColumn)
-    && shell.MACHINE_TABS.every((t) => machine.includes(`view === '${t.pages[0]}'`) || t.pages[0] === 'machines'),
-    column.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').slice(0, 200));
+  ok('the Machine place title is the focused computer name with an Add button beside it, and underline tabs under it (not a dv-seg)',
+    !/<nav/.test(column) && !/<nav/.test(settingsColumn)
+    && !column.includes('dv-seg') && !settingsColumn.includes('dv-seg')
+    && /data-machine-picker[^>]*>[\s\S]*?<span class="dv-mpick-title">studio<\/span>/.test(settingsColumn)
+    && /class="dv-btn dv-hit dv-mhead-add"[^>]*>[\s\S]*?Add<\/button>/.test(settingsColumn)
+    && /class="dv-mtabs" role="group" aria-label="Machine"/.test(settingsColumn)
+    && shell.MACHINE_TABS.every((t) => machine.includes(`view === '${t.pages[0]}'`)),
+    settingsColumn.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').slice(0, 200));
 }
 
 group('what the panel offers, it can still do');
@@ -772,9 +780,34 @@ group('every screen renders with nothing, with something stale and with a machin
     MachineUI.machineNote(view('unreachable')).includes('mini cannot be reached')
     && MachineUI.machineNote(view('fresh')).includes('all reachable')
     && MachineUI.machineNote(view('alone')).includes('No computer'));
-  ok('…and marks the tab it is under in red, with the word',
-    /Computers<i class="dv-dot dv-dot--stuck"[^>]*><\/i><span class="dv-hidden">unreachable/
-      .test(drawn['unreachable dark Machine › Machines'] ?? ''));
+  ok('…and marks the title in red, with the word, both when another computer is unreachable and when the focused one is',
+    /data-machine-picker[\s\S]*?dv-dot--stuck[\s\S]*?<span class="dv-hidden">unreachable/
+      .test((drawn['unreachable dark Machine › Machines'] ?? '').split('data-machine-page')[0])
+    && (() => {
+      seed({
+        hosts: { studio: fakeHost(), mini: { ...fakeHost(), cfg: { ...fakeHost().cfg, name: 'mini' }, info: { ...fakeHost().info, name: 'mini' }, status: 'offline' } },
+        order: ['studio', 'mini'], focus: 'mini', ready: true,
+      });
+      const focusedGone = renderToStaticMarkup(h(MachineUI.Machine, machineProps('settings', view('unreachable')))).split('data-machine-page')[0];
+      return /data-machine-picker[\s\S]*?dv-dot--stuck[\s\S]*?<span class="dv-hidden">unreachable[\s\S]*?<span class="dv-mpick-title">mini<\/span>/.test(focusedGone);
+    })());
+  {
+    const oldViews = ['machines', 'screen', 'projects', 'fleet', 'quota', 'executors', 'preferences', 'update', 'about', 'tools', 'security'];
+    seed({ hosts: { studio: fakeHost() }, order: ['studio'], focus: 'studio', ready: true });
+    const allNonEmpty = oldViews.every((v) => {
+      const html = renderToStaticMarkup(h(MachineUI.Machine, machineProps(v, view('fresh'))));
+      const cut = html.indexOf('data-machine-page');
+      return cut > 0 && html.slice(cut).replace(/<[^>]*>/g, '').trim().length > 10;
+    });
+    const oneComputer = renderToStaticMarkup(h(MachineUI.Machine, machineProps('accounts',
+      D.merge([entry('studio', 'studio', D.answered(fixture.studio(), NOW))], NOW))));
+    seed({ hosts: {}, order: [], focus: null, ready: true });
+    const noComputer = renderToStaticMarkup(h(MachineUI.Machine, machineProps('accounts', view('alone'))));
+    ok('every old view opens a non-empty page, and one computer / no computer paired render name / pairing card',
+      allNonEmpty
+      && /<span class="dv-mpick-title">studio<\/span>/.test(oneComputer)
+      && noComputer.includes('No computer is paired yet.') && noComputer.includes('divan pair --name Panel'));
+  }
 
   // The whole panel, with the shell around it: the one render that proves the
   // three places, the bar and the pages are wired to each other rather than
