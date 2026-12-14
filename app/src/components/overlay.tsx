@@ -113,7 +113,7 @@ export function MenuHost() {
   }, [spec?.anchor, fade]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!spec) return null;
 
-  const width = spec.width ?? 236;
+  const width = Math.min(spec.width ?? 236, Math.max(0, win.width - 24));
   const gap = spec.preview ? 12 : 8;
   const below = spec.anchor.y + spec.anchor.height + gap;
   // A list taller than the screen scrolls inside the menu, capped at the
@@ -123,9 +123,10 @@ export function MenuHost() {
   const cap = Math.max(roomBelow, spec.anchor.y - gap - 56);
   const fitsBelow = menuH <= roomBelow;
   const top = fitsBelow ? below : Math.max(56, spec.anchor.y - gap - menuH);
-  const left = spec.align === 'right'
-    ? Math.max(12, spec.anchor.x + spec.anchor.width - width)
-    : Math.min(spec.anchor.x, win.width - width - 12);
+  const left = Math.max(12, Math.min(
+    spec.align === 'right' ? spec.anchor.x + spec.anchor.width - width : spec.anchor.x,
+    win.width - width - 12,
+  ));
   const scrim = !!spec.preview;
 
   return (

@@ -21,6 +21,7 @@ export function InboxBell({ onOpen }: { onOpen: (n: Notice) => void }) {
   const seen = useInbox((s) => s.seen);
   const markSeen = useInbox((s) => s.markSeen);
   const [open, setOpen] = useState(false);
+  const [, setTick] = useState(0);
   // What had been seen before this opening: the rows newer than it are the
   // ones marked, for as long as the list stays open. Opening marks them seen,
   // so the next opening shows them plain.
@@ -32,10 +33,29 @@ export function InboxBell({ onOpen }: { onOpen: (n: Notice) => void }) {
     if (!open) return;
     const away = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) setOpen(false); };
     const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    const fit = () => setTick((n) => n + 1);
     window.addEventListener('mousedown', away);
     window.addEventListener('keydown', esc);
-    return () => { window.removeEventListener('mousedown', away); window.removeEventListener('keydown', esc); };
+    window.addEventListener('resize', fit);
+    return () => {
+      window.removeEventListener('mousedown', away);
+      window.removeEventListener('keydown', esc);
+      window.removeEventListener('resize', fit);
+    };
   }, [open]);
+
+  const panelPos = (): React.CSSProperties => {
+    const r = box.current?.getBoundingClientRect();
+    if (!r || !r.width || typeof window === 'undefined' || !window.innerWidth) {
+      return { position: 'absolute', right: 0, top: 'calc(100% + 8px)', width: 440, maxWidth: 'calc(100vw - 24px)', maxHeight: '70vh' };
+    }
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const width = Math.min(440, Math.max(0, vw - 24));
+    const left = Math.max(12, Math.min(r.right - width, vw - width - 12));
+    const top = Math.max(12, Math.min(r.bottom + 8, vh - 12));
+    return { position: 'fixed', left, top, width, maxHeight: Math.max(0, Math.min(Math.round(vh * 0.7), vh - top - 12)) };
+  };
 
   const toggle = () => {
     const next = !open;
@@ -69,9 +89,9 @@ export function InboxBell({ onOpen }: { onOpen: (n: Notice) => void }) {
       </button>
       {open && (
         <div role="dialog" aria-label={t('inboxInbox')} style={{
-          position: 'absolute', right: 0, top: 'calc(100% + 8px)', zIndex: 40, width: 440,
-          maxHeight: '70vh', overflowY: 'auto', borderRadius: 14, background: T.s1,
-          boxShadow: SHADOW.drawer, padding: 6,
+          ...panelPos(), zIndex: 40,
+          overflowY: 'auto', borderRadius: 14, background: T.s1,
+          boxShadow: SHADOW.drawer, padding: 6, boxSizing: 'border-box',
         }}>
           {!items.length && (
             <div style={{ padding: 16, fontSize: 13, color: T.ink3 }}>{t('inboxNothingFromTheQueue')}</div>

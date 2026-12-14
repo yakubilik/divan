@@ -208,10 +208,10 @@ export function Choice({ label, count, on, mark, role = 'button', onPress }: {
   return (
     <Pressable onPress={onPress} accessibilityRole={role} accessibilityState={{ selected: on }}
       accessibilityLabel={count == null ? label : `${label} ${count}`} hitSlop={{ top: 4, bottom: 4 }}
-      style={{ height: 36, borderRadius: RADIUS.pill, paddingHorizontal: 13, flexDirection: 'row', alignItems: 'center', gap: 7,
+      style={{ height: 36, maxWidth: '100%', borderRadius: RADIUS.pill, paddingHorizontal: 13, flexDirection: 'row', alignItems: 'center', gap: 7,
                backgroundColor: on ? t.ink : t.s1, borderWidth: 1, borderColor: on ? t.ink : t.line }}>
       {mark}
-      <Text numberOfLines={1} style={{ fontSize: 14, fontWeight: '500', color: on ? t.onInk : t.ink2 }}>{label}</Text>
+      <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 14, fontWeight: '500', color: on ? t.onInk : t.ink2 }}>{label}</Text>
       {count != null && (
         <Text mono style={{ fontSize: 12, color: on ? t.onInk : t.ink2, opacity: 0.7 }}>{count}</Text>
       )}
@@ -480,22 +480,23 @@ export function BoardSheet({ label, onClose, children }: { label: string; onClos
 
 /** One property in the details: its name, and its value in a column of their
  *  own. With `items` the value is a control; without, it is only said. */
-export function DetailRow({ label, value, first, items, children }: {
+export function DetailRow({ label, value, first, wrap = false, items, children }: {
   label: string;
   /** What the value says, for a reader who cannot see the marks in it. */
   value?: string;
   first?: boolean;
+  wrap?: boolean;
   items?: (() => MenuItem[]) | null;
   children: React.ReactNode;
 }) {
   const t = useTokens();
-  const body = <View style={{ minHeight: 52, paddingVertical: 8, flexDirection: 'row', flexWrap: 'wrap',
+  const body = <View style={{ minHeight: 52, minWidth: 0, paddingVertical: 8, flexDirection: 'row', flexWrap: wrap ? 'wrap' : 'nowrap',
                              alignItems: 'center', alignContent: 'center', gap: 8 }}>{children}</View>;
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', borderTopWidth: first ? 0 : 1, borderTopColor: t.line }}>
       <Text style={{ width: 96, fontSize: 15, color: t.ink3 }}>{label}</Text>
-      {items ? <MenuButton label={value ? `${label}: ${value}` : label} items={items} style={{ flex: 1 }}>{body}</MenuButton>
-        : <View style={{ flex: 1 }}>{body}</View>}
+      {items ? <MenuButton label={value ? `${label}: ${value}` : label} items={items} style={{ flex: 1, minWidth: 0 }}>{body}</MenuButton>
+        : <View style={{ flex: 1, minWidth: 0 }}>{body}</View>}
     </View>
   );
 }
@@ -506,13 +507,13 @@ export function PropertyChip({ label, text, mark, items }: {
 }) {
   const t = useTokens();
   const chip = (
-    <View style={{ height: 34, borderRadius: RADIUS.pill, borderWidth: 1, borderColor: t.line2, paddingHorizontal: 12,
+    <View style={{ height: 34, maxWidth: '100%', borderRadius: RADIUS.pill, borderWidth: 1, borderColor: t.line2, paddingHorizontal: 12,
                    flexDirection: 'row', alignItems: 'center', gap: 7 }}>
       {mark}
       <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 13.5, color: t.ink }}>{text}</Text>
     </View>
   );
-  return items ? <MenuButton label={`${label}: ${text}`} items={items}>{chip}</MenuButton> : chip;
+  return items ? <MenuButton label={`${label}: ${text}`} items={items} style={{ maxWidth: '100%' }}>{chip}</MenuButton> : chip;
 }
 
 /** A round 44 pt button in a header. */

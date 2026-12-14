@@ -236,7 +236,7 @@ function Main({ hostKey, item, detail, board, live, may, sent, say }: {
 }
 
 /** One of the answers, as long as its words are. */
-const ANSWER = { height: 'auto', maxWidth: '100%', padding: '7px 16px', fontSize: 13.5, lineHeight: '20px',
+const ANSWER = { height: 'auto', maxWidth: '100%', padding: '7px 16px', fontSize: 14, lineHeight: '20px',
                  whiteSpace: 'normal', textAlign: 'left', overflowWrap: 'anywhere' } as const;
 
 const Waiting = ({ name }: { name: string }) => (
@@ -286,12 +286,13 @@ function Question({ hostKey, id, now, may, onAnswer }: {
           {!!q.answers.length && (
             <fieldset disabled={busy || given || !now} aria-busy={busy || undefined}>
               {q.answers.map((words, i) => (
-                <Pill key={words} label={words} face={i ? 'outline' : 'amber'} style={ANSWER} onClick={() => void answer(words)} />
+                <Pill key={words} label={words} face={i ? 'outline' : 'amber'}
+                  style={i ? { ...ANSWER, background: T.sLift } : ANSWER} onClick={() => void answer(words)} />
               ))}
             </fieldset>
           )}
           <DictatingComposer hostKey={hostKey} placeholder={t('askingReplyTo', { who: t('overviewCoder') })} value={reply}
-            onChange={setReply} onSend={() => void answer(reply)} style={{ margin: 0 }} pill />
+            onChange={setReply} onSend={() => void answer(reply)} style={{ margin: 0, background: T.sLift }} pill />
         </>
       )}
       {!!refused && <p role="alert" className="refused">{refused}</p>}
@@ -322,9 +323,9 @@ function Decide({ hostKey, id, busy, onDecide }: {
     <section ref={box} className="ask" data-decide="">
       <fieldset disabled={busy} aria-busy={busy || undefined}>
         <Pill label={wait('approve', t('boardApprove'), T.onAmber)} face="amber" style={ANSWER} onClick={() => void decide('approve')} />
-        <Pill label={wait('reject', t('boardReject'), T.ink)} face="outline" style={ANSWER} onClick={() => void decide('reject')} />
+        <Pill label={wait('reject', t('boardReject'), T.ink)} face="outline" style={{ ...ANSWER, background: T.sLift }} onClick={() => void decide('reject')} />
       </fieldset>
-      <DictatingComposer hostKey={hostKey} placeholder={t('boardReason')} value={note} onChange={setNote} style={{ margin: 0 }} pill />
+      <DictatingComposer hostKey={hostKey} placeholder={t('boardReason')} value={note} onChange={setNote} style={{ margin: 0, background: T.sLift }} pill />
       {!!refused && <p role="alert" className="refused">{refused}</p>}
     </section>
   );
@@ -469,14 +470,14 @@ function Planning({ item, board, may, onChange }: {
       </Property>
       <Property label={t('planEpic')}>
         {may ? (
-          <Chip name={t('planEpic')} text={epic?.title ?? t('none')} value={item.epic_id ?? ''} lead={epic && <KindGlyph kind="epic" />}
+          <Chip name={t('planEpic')} text={epic?.title ?? t('none')} quiet={!epic} value={item.epic_id ?? ''} lead={epic && <KindGlyph kind="epic" />}
             onPick={(v) => { if (v !== (item.epic_id ?? '')) onChange({ epic_id: v }); }}
             choices={[{ value: '', label: t('none') }, ...epics.map((e) => ({ value: e.id, label: e.title, lead: <KindGlyph kind="epic" /> }))]} />
         ) : <Said text={epic?.title ?? t('none')} quiet={!epic} />}
       </Property>
       <Property label={t('planParent')}>
         {may ? (
-          <Chip name={t('planParent')} text={parent ? `${parent.ref} ${parent.title}` : t('none')} value={item.parent_id ?? ''}
+          <Chip name={t('planParent')} text={parent ? `${parent.ref} ${parent.title}` : t('none')} quiet={!parent} value={item.parent_id ?? ''}
             onPick={(v) => {
               if (v === (item.parent_id ?? '')) return;
               onChange(v ? { kind: 'subtask', parent_id: v } : { kind: 'task', parent_id: '' });
@@ -534,7 +535,7 @@ function Properties({ item, detail, board, live, may, why }: {
           <Chip name={t('boardState')} text={state} value={stateOf(item)}
             onPick={(v) => { if (v !== stateOf(item)) void live.move({ id: item.id, column: v as BoardState }); }}
             choices={BOARD_STATES.map((s) => ({ value: s, label: stateName(s), lead: <StateGlyph icon={COLUMN_ICON[s]} /> }))}>
-            {glyph}<span className="t">{state}</span><Line path={LINE.down} size={14} width={1.6} />
+            {glyph}<span className="t" title={state}>{state}</span><Line path={LINE.down} size={14} width={1.6} />
           </Chip>
         ) : <Said lead={glyph} text={state} />}
       </div>
@@ -543,7 +544,7 @@ function Properties({ item, detail, board, live, may, why }: {
         <dl>
           <Property label={t('boardAssignee')}>
             {may.assign ? (
-              <Chip name={t('boardAssignee')} text={name} lead={mark} value={who}
+              <Chip name={t('boardAssignee')} text={name} quiet={!item.assignee} lead={mark} value={who}
                 onPick={(v) => {
                   if (v !== who) void change({ assignee: assignTo(v) });
                 }}
@@ -555,7 +556,7 @@ function Properties({ item, detail, board, live, may, why }: {
           <Planning item={item} board={board} may={may.edit} onChange={(fields) => void change(fields)} />
           <Property label={t('boardPriority')}>
             {may.edit ? (
-              <Chip name={t('boardPriority')} text={priorityName(item.priority)} lead={bars} value={item.priority}
+              <Chip name={t('boardPriority')} text={priorityName(item.priority)} quiet={item.priority === 'none'} lead={bars} value={item.priority}
                 onPick={(v) => { if (v !== item.priority) void change({ priority: v as BoardPriority }); }}
                 choices={PRIORITIES.map((p) => ({ value: p, label: priorityName(p), lead: <PriorityGlyph priority={p} /> }))} />
             ) : <Said lead={bars} text={priorityName(item.priority)} quiet={item.priority === 'none'} />}
@@ -563,7 +564,7 @@ function Properties({ item, detail, board, live, may, why }: {
           <Property label={t('boardLabels')}>
             {may.edit ? (
               <LabelsChip labels={labels} known={labelsOn(board.items.filter((i) => i.project_id === item.project_id), labels)}
-                empty={t('none')} onChange={(next) => void label(next)}>{tags}</LabelsChip>
+                empty={t('none')} quiet={!labels.length} onChange={(next) => void label(next)}>{tags}</LabelsChip>
             ) : labels.length ? <span className="tags">{tags}</span> : <Said text={t('none')} quiet />}
           </Property>
           <Property label={t('workProject')}>

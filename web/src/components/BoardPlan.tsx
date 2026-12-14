@@ -348,7 +348,7 @@ export function Backlog({ board, live, project, onOpen, filter, onComplete, onEd
         </label>
         <Chip name={t('planEpic')} text={epic ? names.get(epic) ?? '' : t('planEpic')} value={epic} onPick={setEpic}
           choices={[{ value: '', label: t('boardAny') }, ...epics.map((e) => ({ value: e.id, label: e.title, lead: <KindGlyph kind="epic" /> }))]}>
-          {epic ? <><KindGlyph kind="epic" /><span className="t">{names.get(epic)}</span></> : <><span className="t">{t('planEpic')}</span><Line path={LINE.down} size={12} width={1.8} /></>}
+          {epic ? <><KindGlyph kind="epic" /><span className="t" title={names.get(epic)}>{names.get(epic)}</span></> : <><span className="t">{t('planEpic')}</span><Line path={LINE.down} size={14} width={1.6} /></>}
         </Chip>
         {!!refused && <span role="alert" className="refused">{refused}</span>}
       </div>
