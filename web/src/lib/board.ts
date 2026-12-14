@@ -491,7 +491,7 @@ function stepPhrase(d: Record<string, any>): { who: Key; phrase: Phrase; note: s
   // Whichever of them stopped to ask, the question is the Coder's.
   if (d.outcome === 'blocked') return { who: 'overviewCoder', phrase: ['boardDidAsk', STATE_MARK.asking, 'amber'], note: '' };
   if (d.outcome === 'ok') {
-    return { who, phrase: built ? ['boardDidBuild', PLAIN, 'ink3'] : [tests ? 'boardDidPassTests' : 'boardDidPass', STATE_MARK.done, 'run'], note: '' };
+    return { who, phrase: [built ? 'boardDidBuild' : tests ? 'boardDidPassTests' : 'boardDidPass', STATE_MARK.done, 'run'], note: '' };
   }
   if (d.outcome === 'rejected') return { who, phrase: ['boardDidSendBack', STATE_MARK.stuck, 'red'], note: '' };
   if (d.outcome === 'failed' && (built || tests)) {

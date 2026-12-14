@@ -132,7 +132,7 @@ function Sys({ fleet, view, here, dots, onView, inbox, work, board, office, meet
       {heard && used != null && (
         <>
           <span className="sep" />
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }} data-sys="quota"
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flex: 'none', whiteSpace: 'nowrap' }} data-sys="quota"
             title={week?.resets_at ? tl('shellWeeklyLimitResets', { v1: new Date(week.resets_at * 1000).toLocaleString(uiLocale()) }) : tl('shellWeeklyLimit')}>
             <span className={`dv-ring${low ? ' dv-ring--low' : ''}`} aria-hidden="true"
               style={{ ['--p' as any]: `${Math.round(used * 100)}%` }} />
@@ -215,8 +215,8 @@ export function Shell({ view, onView, fleet, dots, back, onHome, inbox, lead, wo
   const here = placeOf(view);
   const home = here === 'dashboard' && !back;
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100vh', overflow: 'hidden' }}>
-      <header style={{ flex: 'none', padding: '4px 20px' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', width: '100%', maxWidth: '100vw', height: '100vh', boxSizing: 'border-box', overflow: 'hidden' }}>
+      <header style={{ flex: 'none', minWidth: 0, maxWidth: '100%', boxSizing: 'border-box', padding: '4px 20px' }}>
         <div className="dv-topline" style={home ? { maxWidth: 1016, margin: '0 auto' } : undefined}>
           {lead ? (
             // The header's 20px in, the list's 8px in: the control's right edge
@@ -246,7 +246,7 @@ export function Shell({ view, onView, fleet, dots, back, onHome, inbox, lead, wo
             meetings={meetings} />
         </div>
       </header>
-      <div style={{ flex: 1, minHeight: 0, display: 'flex', overflow: 'hidden' }}>
+      <div style={{ flex: 1, minWidth: 0, minHeight: 0, width: '100%', maxWidth: '100%', display: 'flex', overflow: 'hidden' }}>
         {children}
       </div>
     </div>

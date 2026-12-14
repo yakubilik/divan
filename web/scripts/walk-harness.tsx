@@ -80,6 +80,10 @@ const residents = PRESENCE.map((state, i) => ({
 }));
 if (fixture === 'states') (studioSlot as any).residents = residents;
 const miniSlot = { ...host(), cfg: { ...base.cfg, port: 8766, name: 'mini' }, status: 'offline', chats: [], info: null };
+// Four computers, two of them with the long names real ones have (`'fleet'` only).
+const fleet = fixture === 'fleet' ? ['Navi-MacBook-Pro', 'Windows-Render-PC'] : [];
+const fleetSlots = Object.fromEntries(fleet.map((name, i) =>
+  [name, { ...host(), cfg: { ...base.cfg, port: 8767 + i, name }, status: 'offline', chats: [], info: null }]));
 const snapshot: any = bare ? empty() : studio();
 // A running figure with no agent row behind it, which the project page says
 // without naming an agent.
@@ -180,8 +184,8 @@ class FakeSocket {
 };
 
 useFleet.setState({
-  hosts: { studio: studioSlot as any, mini: miniSlot as any },
-  order: ['studio', 'mini'], focus: 'studio', ready: true, call: answer as any,
+  hosts: { studio: studioSlot as any, mini: miniSlot as any, ...fleetSlots as any },
+  order: ['studio', 'mini', ...fleet], focus: 'studio', ready: true, call: answer as any,
 });
 useDivanStore.setState({
   snaps: {

@@ -125,6 +125,8 @@ the same path for both the queue and the daemon.
    |---|---|---|
    | `slots` | 1 | tickets running at the same time |
    | `default_allowed` | `["merge"]` | `[]` to merge nothing by yourself |
+   | `command_timeout_minutes`, `long_command_timeout_minutes` | `10`, `45` | per-command watchdog: kills only a hung tool command's process tree (45 min for `verify_cmd` and known test/build runners) so the worker carries on |
+   | `stale_minutes` | `15` | last-resort whole-run kill for a silent, idle run |
    | `claude_accounts` | `[]` (`~/.claude`) | accounts in priority order, `{name, dir}` |
    | `gemini_accounts` | `[]` | Gemini (agy) Google sign-ins used while every Claude account is spent, or for a ticket's own Gemini model, `{name, dir}` |
    | `gemini_models` | empty | the agy model a fallback run on Gemini gets, `{"worker": …, "verifier": …}` |

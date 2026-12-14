@@ -315,7 +315,7 @@ export function Machine(props: MachineProps) {
   );
 }
 
-/** Which computer a page is about (kept for Board and Office in App.tsx).
+/** Which computer a page is about (kept for Office and Meetings in App.tsx).
  *  It is the fleet's focus, so every page scoped to one computer follows it. */
 export function ComputerPicker() {
   const { hosts, order, focus, setFocus } = useFleet();
@@ -333,7 +333,7 @@ export function ComputerPicker() {
               title={off ? tl('machineIsNotAnswering', { name: name(k) }) : undefined}
               onClick={() => { if (k !== held) setFocus(k); }}>
               <i className={`dv-dot${off ? '' : ' dv-dot--run'}`} aria-hidden="true" />
-              {name(k)}
+              <span>{name(k)}</span>
             </button>
           );
         })}

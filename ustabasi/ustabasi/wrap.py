@@ -348,6 +348,10 @@ def main() -> int:
         state = {"reported": False}
         try:
             proc = subprocess.Popen(spec["argv"], cwd=spec["cwd"], env=env, stdin=stdin, stdout=out, stderr=err)
+            try:
+                (run_dir / "agent.pid").write_text(str(proc.pid))
+            except OSError:
+                pass
             if wfd is not None:
                 if rfd is not None:
                     os.close(rfd)    # the child has its own copy; ours would delay EOF

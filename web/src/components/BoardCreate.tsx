@@ -11,7 +11,7 @@
  *  do an item whose title is not English there is one more field, and nowhere
  *  else.
  */
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import {
   AGENT, BOARD_STATES, COLUMN_ICON, NOBODY, PRIORITIES, labelsOn, landsIn, priorityName, stateName,
   type BoardMove, type BoardState,
@@ -26,7 +26,42 @@ import { Modal } from './Modal';
 /** The daemon's own limits (divan.py): more is refused or cut. */
 const MAX = { title: 160, summary: 600, labels: 5, label: 24 };
 
-interface Choice { value: string; label: string; lead?: ReactNode }
+interface Choice { value: string; label: string; lead?: ReactNode; title?: string }
+
+const EDGE = 12;
+const MENU_MAX_W = 320;
+
+function placeDrop(el: HTMLElement, menu: HTMLElement | null, width: number): React.CSSProperties {
+  const r = el.getBoundingClientRect();
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const roomW = Math.max(0, vw - 2 * EDGE);
+  const maxW = Math.min(Math.max(width, MENU_MAX_W), roomW);
+  const minW = Math.min(width, maxW);
+  const realW = menu ? Math.min(Math.ceil(menu.getBoundingClientRect().width) || minW, maxW) : minW;
+  const left = Math.max(EDGE, Math.min(r.left, vw - realW - EDGE));
+  const under = vh - r.bottom - 18;
+  const above = r.top - 18;
+  // Upwards where there is more room there.
+  const down = under >= 220 || under >= r.top;
+  if (down) {
+    const top = Math.max(EDGE, Math.min(r.bottom + 6, vh - EDGE));
+    return {
+      position: 'fixed', zIndex: 60, left, minWidth: minW, maxWidth: maxW,
+      top, maxHeight: Math.max(0, Math.min(320, vh - top - EDGE)),
+    };
+  }
+  const bottom = Math.max(EDGE, vh - r.top + 6);
+  return {
+    position: 'fixed', zIndex: 60, left, minWidth: minW, maxWidth: maxW,
+    top: 'auto', bottom, maxHeight: Math.max(0, Math.min(320, Math.min(above, vh - bottom - EDGE))),
+  };
+}
+
+function sameDrop(a: React.CSSProperties | null, b: React.CSSProperties): boolean {
+  return !!a && a.left === b.left && a.top === b.top && a.bottom === b.bottom
+    && a.minWidth === b.minWidth && a.maxWidth === b.maxWidth && a.maxHeight === b.maxHeight;
+}
 
 /** What a press on `slot`'s button opens, and where: laid over the window
  *  rather than in the dialog, which would cut it off at its own edge. */
@@ -34,14 +69,31 @@ export function useDrop(width = 220) {
   const [at, setAt] = useState<React.CSSProperties | null>(null);
   const slot = useRef<HTMLSpanElement>(null);
   const open = () => {
-    const r = slot.current!.getBoundingClientRect();
-    const under = window.innerHeight - r.bottom - 18;
-    const left = Math.max(12, Math.min(r.left, window.innerWidth - width - 12));
-    // Upwards where there is more room there.
-    const down = under >= 220 || under >= r.top;
-    setAt({ position: 'fixed', zIndex: 60, left, minWidth: width, ...(down ? { top: r.bottom + 6, maxHeight: Math.min(320, under) }
-      : { top: 'auto', bottom: window.innerHeight - r.top + 6, maxHeight: Math.min(320, r.top - 18) }) });
+    setAt(placeDrop(slot.current!, null, width));
   };
+  useLayoutEffect(() => {
+    if (!at || !slot.current) return;
+    const menu = slot.current.querySelector<HTMLElement>('.dv-menu');
+    const next = placeDrop(slot.current, menu, width);
+    if (!sameDrop(at, next)) setAt(next);
+  });
+  useLayoutEffect(() => {
+    if (!at || !slot.current) return undefined;
+    const sync = () => {
+      if (!slot.current) return;
+      const menu = slot.current.querySelector<HTMLElement>('.dv-menu');
+      const next = placeDrop(slot.current, menu, width);
+      setAt((was) => (!was || sameDrop(was, next) ? was : next));
+    };
+    const menu = slot.current.querySelector<HTMLElement>('.dv-menu');
+    const ro = menu && typeof ResizeObserver === 'function' ? new ResizeObserver(sync) : null;
+    if (menu && ro) ro.observe(menu);
+    window.addEventListener('resize', sync);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', sync);
+    };
+  }, [!!at, width]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!at) return undefined;
     const away = (e: MouseEvent) => { if (!slot.current?.contains(e.target as Node)) setAt(null); };
@@ -65,8 +117,8 @@ export function useDrop(width = 220) {
 }
 
 /** A chip and the list it opens. */
-export function Chip({ name, text, lead, choices, value, onPick, first, children }: {
-  name: string; text: string; lead?: ReactNode; choices: Choice[];
+export function Chip({ name, text, lead, quiet, choices, value, onPick, first, children }: {
+  name: string; text: string; lead?: ReactNode; quiet?: boolean; choices: Choice[];
   /** What is picked; several where a press puts one in or takes it out. */
   value: string | string[];
   onPick: (value: string) => void;
@@ -79,18 +131,23 @@ export function Chip({ name, text, lead, choices, value, onPick, first, children
   const many = Array.isArray(value);
   return (
     <span ref={slot} className="dv-cb-chipslot" data-chip={name}>
-      <button type="button" className="dv-cb-chip" data-lead={lead ? '' : undefined} aria-haspopup="menu" aria-expanded={!!at}
-        aria-label={`${name}: ${text}`} title={name} onClick={toggle}>
-        {children ?? <>{lead}<span className="t">{text}</span></>}
+      <button type="button" className="dv-cb-chip" data-lead={lead ? '' : undefined} data-quiet={quiet ? '' : undefined}
+        aria-haspopup="menu" aria-expanded={!!at} aria-label={`${name}: ${text}`} title={name} onClick={toggle}>
+        {children ?? <>{lead}<span className="t" title={text}>{text}</span></>}
       </button>
       {!!at && (
         <div className="dv-menu" role="menu" aria-label={name} style={at}>
           {first}
           {choices.map((c) => (
             <button key={c.value || '-'} type="button" role={many ? 'menuitemcheckbox' : 'menuitemradio'}
+              title={c.title ?? c.label}
               aria-checked={many ? value.includes(c.value) : c.value === value}
-              onClick={() => { onPick(c.value); if (!many) close(); }}>
-              <span className="dv-cb-choice">{c.lead}<span className="t">{c.label}</span></span>
+              onClick={() => {
+                onPick(c.value);
+                // A pick puts the list away and gives the button its focus back, as Esc does.
+                if (!many) { close(); slot.current?.querySelector('button')?.focus(); }
+              }}>
+              <span className="dv-cb-choice">{c.lead}<span className="t" title={c.title ?? c.label}>{c.label}</span></span>
             </button>
           ))}
         </div>
@@ -211,18 +268,19 @@ export function BoardCreate({ board, project, column, kind: kind0 = 'task', spri
 
 /** An item's labels, each put on and taken off by a press, and new ones
  *  written over them. */
-export function LabelsChip({ labels, known, empty, onChange, children }: {
+export function LabelsChip({ labels, known, empty, quiet, onChange, children }: {
   labels: string[];
   /** The ones the product uses. */
   known: string[];
   /** What the chip says with none on. */
   empty: string;
+  quiet?: boolean;
   onChange: (labels: string[]) => void;
   children?: ReactNode;
 }) {
   const add = (word: string) => { if (!labels.includes(word) && labels.length < MAX.labels) onChange([...labels, word]); };
   return (
-    <Chip name={t('boardLabels')} text={labels.join(', ') || empty} value={labels}
+    <Chip name={t('boardLabels')} text={labels.join(', ') || empty} quiet={quiet} value={labels}
       onPick={(l) => (labels.includes(l) ? onChange(labels.filter((x) => x !== l)) : add(l))}
       choices={known.map((l) => ({ value: l, label: l }))} first={<NewLabel onAdd={add} />}>
       {labels.length ? children : undefined}

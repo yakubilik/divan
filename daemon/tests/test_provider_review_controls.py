@@ -80,6 +80,7 @@ def server(tmp_path):
     srv._live_account = AsyncMock(return_value=None)
     srv._owner = lambda *a: None
     srv.catalog = lambda: CAT
+    srv.warm_models = AsyncMock()
     srv.new_chat_cwd = lambda: str(tmp_path)
     srv.accounts = {f'default-{p}': SimpleNamespace(
         id=f'default-{p}', provider=p, home=str(tmp_path / p), plan='subscription', api_key=None,
@@ -215,6 +216,26 @@ def test_model_effort_is_authoritative_on_create_update_and_adapters(server, mon
         p = ClaudeProvider(cfg, AsyncMock(), AsyncMock())
         monkeypatch.setattr(p, '_env', lambda: {})
         assert p._options().effort is None
+    asyncio.run(run())
+
+
+def test_a_model_the_list_has_not_brought_yet_is_waited_for_not_refused(server):
+    # Right after a restart: only the fallback default, until the live list arrives.
+    live = {**CAT, 'claude': {**CAT['claude'], 'models': [{'id': 'opus', 'efforts': ['high']}]}}
+    seen = {'cat': live}
+    server.catalog = lambda: seen['cat']
+
+    async def arrives(only=None, wait=3):
+        seen['cat'] = CAT
+    server.warm_models = AsyncMock(side_effect=arrives)
+
+    async def run():
+        chat = await server.h_chat_create(None, {'model': 'haiku'})
+        assert chat['model'] == 'haiku'
+        server.warm_models.assert_awaited_once_with('claude', wait=30)
+        with pytest.raises(Err) as caught:
+            await server.h_chat_create(None, {'model': 'absent'})
+        assert caught.value.code == 'unknown_model'
     asyncio.run(run())
 
 

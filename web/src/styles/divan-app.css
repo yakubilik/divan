@@ -12,8 +12,8 @@
 
 /* The page column every screen sits in. */
 .dv-page{max-width:1080px;margin:0 auto;padding:20px 32px 96px;display:flex;flex-direction:column;width:100%}
-.dv-topline{position:relative}
-.dv-topline .dv-back{appearance:none;border:0;background:transparent;color:var(--ink-2);font:inherit;font-size:13px;font-weight:500;display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 6px;border-radius:var(--radius-pill);cursor:pointer}
+.dv-topline{position:relative;min-width:0;max-width:100%}
+.dv-topline .dv-back{appearance:none;flex:none;white-space:nowrap;border:0;background:transparent;color:var(--ink-2);font:inherit;font-size:13px;font-weight:500;display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 6px;border-radius:var(--radius-pill);cursor:pointer}
 .dv-topline .dv-back:hover{color:var(--ink);background:var(--hairline)}
 .dv-topline .dv-back svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 .dv-topline a.dv-word,.dv-topline button.dv-word{appearance:none;border:0;background:transparent;color:var(--ink);text-decoration:none;cursor:pointer;padding:0;font-family:inherit}
@@ -24,7 +24,8 @@
    than being pushed there by a margin: something put in at its start later (the
    machines, the week) then goes into room the group already had, and the group
    itself does not move. */
-.dv-topline .sys{flex:1 0 auto;justify-content:flex-end}
+.dv-topline .sys{flex:1 1 0%;min-width:0;justify-content:flex-end}
+.dv-topline .sys .dv-btn{flex:none;white-space:nowrap}
 .dv-topline-lead{flex:none;display:flex;align-items:center;justify-content:flex-end;gap:8px}
 .dv-topline-lead .dv-back{margin-right:auto}
 /* A light or a count on a line button's icon, not after its word: the button
@@ -47,12 +48,12 @@
 .dv-send:disabled{background:var(--hairline);color:var(--ink-3);cursor:default}
 
 /* The menu a chip opens: --glass-2, --radius-md. */
-.dv-menu{position:absolute;z-index:20;top:calc(100% + 6px);left:0;min-width:220px;max-height:320px;overflow-y:auto;padding:4px;background:var(--glass-2);border:1px solid var(--glass-edge);border-radius:var(--radius-md);box-shadow:var(--shadow-float);display:flex;flex-direction:column}
-.dv-menu button{appearance:none;border:0;background:transparent;color:var(--ink-2);font:inherit;font-size:13px;line-height:18px;text-align:left;min-height:36px;padding:8px 10px;border-radius:var(--radius-sm);display:flex;align-items:center;gap:10px;cursor:pointer}
+.dv-menu{position:absolute;z-index:20;top:calc(100% + 6px);left:0;box-sizing:border-box;min-width:220px;max-width:min(320px,calc(100vw - 24px));max-height:320px;overflow-y:auto;padding:4px;background:var(--glass-2);border:1px solid var(--glass-edge);border-radius:var(--radius-md);box-shadow:var(--shadow-float);display:flex;flex-direction:column}
+.dv-menu button{appearance:none;min-width:0;border:0;background:transparent;color:var(--ink-2);font:inherit;font-size:13px;line-height:18px;text-align:left;min-height:36px;padding:8px 10px;border-radius:var(--radius-sm);display:flex;align-items:center;gap:10px;cursor:pointer}
 .dv-menu button span:first-child{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dv-menu button:hover{background:var(--hairline);color:var(--ink)}
 .dv-menu button[aria-checked="true"]{color:var(--ink);font-weight:500}
-.dv-menu button[aria-checked="true"]::after{content:"";width:6px;height:6px;border-radius:50%;background:var(--ink)}
+.dv-menu button[aria-checked="true"]::after{content:"";flex:none;width:6px;height:6px;border-radius:50%;background:var(--ink)}
 /* A Composer at the foot of a pane opens its menus upward: under it there is
    only the pane's edge, which clips them. */
 .dv-menus-up .dv-menu{top:auto;bottom:calc(100% + 6px)}
@@ -731,47 +732,48 @@ a.dv-wg-row:hover{background:var(--dv-s2)}
 .dv-topline .sys .nav{display:contents}
 .dv-topline .sys .nav>.dv-icon-btn{order:1}
 
-/* The board's own page: the computer over the projects on the left, and the
-   product's page beside them. The picker is the app's, drawn here as a label
-   over one segmented control. */
-[data-board-screen]:has(>.dv-cb){display:grid!important;grid-template-columns:224px minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
-[data-board-screen]>[data-whose]{grid-area:1/1;padding:8px 16px 0!important}
-[data-board-screen]>[data-whose]>div{flex-direction:column!important;align-items:stretch!important;gap:8px!important}
-[data-board-screen]>[data-whose] .dv-meta{padding:0 4px;font:500 13px/18px var(--font-sans);letter-spacing:0;color:var(--ink-3)}
-[data-board-screen]>[data-whose] .dv-meta::first-letter{text-transform:uppercase}
-[data-board-screen]>[data-whose] .dv-seg{height:36px;box-sizing:border-box;padding:2px;border:1px solid var(--glass-edge);background:var(--glass-1)}
-[data-board-screen]>[data-whose] .dv-seg button{flex:1;justify-content:center;height:auto;padding:0;gap:7px;font:500 12px var(--font-mono);color:var(--ink-2)}
-[data-board-screen]>[data-whose] .dv-seg button[aria-pressed="true"]{background:var(--glass-2);box-shadow:none;color:var(--ink)}
-[data-board-screen]>[data-whose] .dv-dot:not(.dv-dot--run){background:transparent;box-shadow:inset 0 0 0 1.5px var(--ink-3)}
-[data-board-screen]>[data-whose] .dv-seg button::after{display:none}
-
-/* Kanban's surfaces: the page, a lane on it, a card on the lane. */
-.dv-cb{display:contents;color:var(--ink);--lane:var(--glass-1);--panel:var(--glass-1);--lane-card:var(--glass-2);--lane-card-hover:#2e2f33;--ring:color-mix(in srgb,var(--ink-3) 45%,transparent)}
+/* The board's own page, laid out as Jira's is: a breadcrumb line with the
+   computer and the product in it, the product's title with its one button, its
+   tabs, a toolbar where the tab has one, and then the page itself: the whole
+   width of the window, down to its foot. */
+.dv-cb{flex:1;min-width:0;max-width:100%;min-height:0;overflow:hidden;display:flex;flex-direction:column;color:var(--ink);--lane:var(--glass-1);--panel:var(--glass-1);--lane-card:var(--glass-2);--lane-card-hover:#2e2f33;--ring:color-mix(in srgb,var(--ink-3) 45%,transparent)}
 .dv-root[data-theme="light"] .dv-cb{--panel:var(--glass-2);--lane-card-hover:#f6f6f4}
 :where(.dv-cb) button{appearance:none;font-family:inherit;cursor:pointer}
 :where(.dv-cb) :is(h1,h2,h3,p){margin:0}
-.dv-cb-projects{grid-area:2/1;box-sizing:border-box;min-height:0;overflow-y:auto;padding:8px 16px 16px;display:flex;flex-direction:column;gap:2px}
-[data-board-screen]:has(>[data-whose]) .dv-cb-projects{padding-top:28px}
-.dv-cb-projects p{flex:none;margin-bottom:6px;padding:0 4px;font-size:13px;line-height:18px;font-weight:500;color:var(--ink-3)}
-.dv-cb-projects button{flex:none;height:40px;box-sizing:border-box;padding:0 8px;border:1px solid transparent;border-radius:10px;background:transparent;display:flex;align-items:center;gap:10px;font-size:14px;font-weight:500;color:var(--ink-2);text-align:left}
-.dv-cb-projects button span:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dv-cb-projects button:hover{background:var(--glass-1)}
-.dv-cb-projects button[aria-current]{background:var(--glass-1);border-color:var(--glass-edge);color:var(--ink)}
-.dv-cb-main{grid-area:1/2/3/3;min-width:0;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto auto minmax(0,1fr);column-gap:12px;padding:8px 24px 0 8px}
-/* The page's own children: its head, its tools, its tabs, and then whatever
-   the tab is, which has the room that is left. */
-.dv-cb-main>:nth-child(n+4){grid-area:3/1/4/3;margin-top:16px;min-width:0;min-height:0}
-/* Over the board, so a menu that grows out of a pill lies on the cards. */
-.dv-cb-top{grid-area:1/1;position:relative;z-index:2;height:40px;display:flex;align-items:center;gap:12px;min-width:0}
+.dv-cb-main{flex:1;min-width:0;max-width:100%;min-height:0;box-sizing:border-box;overflow:hidden;display:flex;flex-direction:column;padding:8px 24px 0}
+/* Where the board is: the computer and the product, each a compact button
+   that opens the list of them. */
+.dv-cb-crumbs{flex:none;display:flex;align-items:center;gap:2px;min-width:0;min-height:28px;margin:0 -8px;font-size:13px;line-height:18px;color:var(--ink-3)}
+.dv-cb-crumbs .sep{flex:none;padding:0 2px}
+.dv-cb-crumbs .dv-cb-chipslot{min-width:0}
+.dv-cb-crumbs .dv-cb-chip{height:28px;max-width:100%;padding:0 6px 0 8px;gap:6px;border-radius:8px;background:transparent;box-shadow:none;font-size:13px;line-height:18px;font-weight:500;color:var(--ink-2)}
+.dv-cb-crumbs .dv-cb-chip:is(:hover,[aria-expanded="true"]){background:var(--hairline);color:var(--ink)}
+.dv-cb-crumbs .dv-cb-chip .t{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dv-cb-crumbs .dv-cb-chip>svg{flex:none;color:var(--ink-3)}
+.dv-cb-crumbs .dv-dot:not(.dv-dot--run){background:transparent;box-shadow:inset 0 0 0 1.5px var(--ink-3)}
+.dv-cb-crumbs .dv-dot{flex:none}
+.dv-cb-crumbs .dv-menu{max-width:min(320px,calc(100vw - 24px))}
+/* The product's title, and the one button of the page at the far end of it. */
+.dv-cb-top{flex:none;position:relative;z-index:2;height:40px;display:flex;align-items:center;gap:12px;min-width:0}
 .dv-cb-top>span{display:flex;flex:none}
 .dv-cb-top h1{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:24px;line-height:32px;font-weight:600;letter-spacing:-.02em}
-.dv-cb-tools{grid-area:1/2;position:relative;z-index:2;display:flex;align-items:center;gap:8px}
 .dv-cb-add.dv-btn{height:36px;padding:0 16px 0 12px;font-size:14px;line-height:20px;gap:6px;white-space:nowrap}
 .dv-cb-add.dv-btn svg{width:16px;height:16px;stroke-width:1.8}
-.dv-cb-tabs{grid-area:2/1/3/3;margin-top:12px;height:44px;display:flex;gap:24px;border-bottom:1px solid var(--glass-edge);overflow-x:auto;scrollbar-width:none}
+.dv-cb-tabs{flex:none;margin-top:8px;height:44px;display:flex;gap:24px;border-bottom:1px solid var(--glass-edge);overflow-x:auto;scrollbar-width:none}
 .dv-cb-tabs button{flex:none;height:44px;box-sizing:border-box;margin-bottom:-1px;padding:0;border:0;border-bottom:2px solid transparent;background:transparent;font-size:14px;line-height:20px;font-weight:500;color:var(--ink-2)}
 .dv-cb-tabs button:hover{color:var(--ink)}
 .dv-cb-tabs button[aria-current]{color:var(--ink);border-bottom-color:var(--ink)}
+/* …at the far end of the title row; in an empty tab's box it is the box's own. */
+.dv-cb-top .dv-cb-add.dv-btn{margin-left:auto}
+/* Over the page, so a menu that grows out of a pill lies on the cards. */
+.dv-cb-tools{flex:none;position:relative;z-index:2;margin-top:8px;min-height:36px;display:flex;align-items:center;gap:12px}
+.dv-cb-tools .start,.dv-cb-tools .end{display:flex;align-items:center;gap:8px;min-width:0}
+.dv-cb-tools .end{margin-left:auto}
+.dv-cb-tools .dv-cb-chip,.dv-cb-tools .dv-cb-chip[data-lead]{height:36px;padding:0 14px 0 12px;gap:6px;font-size:14px;font-weight:500;line-height:20px;color:var(--ink-2)}
+.dv-cb-tools .dv-cb-chip:is(:hover,[aria-expanded="true"]){color:var(--ink)}
+/* What the tab is, which has the room that is left. */
+.dv-cb-page{flex:1;min-width:0;min-height:0;margin-top:12px;display:grid;grid-template:minmax(0,1fr) / minmax(0,1fr)}
+.dv-cb-page>*{min-width:0;min-height:0}
 
 /* the toggle */
 .dv-cb-toggle{box-sizing:border-box;height:36px;padding:2px;border:1px solid var(--glass-edge);border-radius:var(--radius-pill);background:var(--glass-1)}
@@ -836,7 +838,8 @@ a.dv-wg-row:hover{background:var(--dv-s2)}
    the whole height of the board whether it holds a card or none, with its head
    at the top and its cards scrolling inside it. */
 .dv-cb-kanban{flex:1;min-height:0;overflow-x:auto;overflow-y:hidden;padding-bottom:16px}
-.dv-cb-kanban .cols{height:100%;min-width:1100px;display:grid;grid-template:minmax(0,1fr) / repeat(5,minmax(0,1fr));gap:12px}
+/* The lanes share the width equally, and scroll sideways below 224px each. */
+.dv-cb-kanban .cols{height:100%;display:grid;grid-template:minmax(0,1fr) / repeat(5,minmax(224px,1fr));gap:12px}
 .dv-cb-col{min-width:0;min-height:0;box-sizing:border-box;display:flex;flex-direction:column;border-radius:16px;background:var(--lane);box-shadow:0 0 0 1px var(--glass-edge);overflow:hidden}
 .dv-cb-col .dv-cb-head{height:44px;padding:0 6px 0 14px}
 /* Each column scrolls by itself, and the browser keeps its place when a card
@@ -861,7 +864,8 @@ a.dv-wg-row:hover{background:var(--dv-s2)}
 .dv-cb-card[data-over] .dv-cb-avatar{color:var(--ink-3)}
 
 /* List: one scroller, a box of rows for each state. */
-.dv-cb-list{flex:1;min-height:0;overflow:auto;padding:0 2px 32px;margin:0 -12px 0 -2px;scrollbar-gutter:stable}
+/* A page that scrolls has its bar at the window's edge, not 24px in from it. */
+.dv-cb-list{flex:1;min-height:0;overflow:auto;padding:0 24px 32px;margin:0 -24px;scrollbar-gutter:stable}
 .dv-cb-list::-webkit-scrollbar-corner{background:transparent}
 .dv-cb-list .groups{min-width:820px;display:flex;flex-direction:column;gap:16px}
 .dv-cb-list section{display:flex;flex-direction:column}
@@ -918,14 +922,14 @@ a.dv-wg-row:hover{background:var(--dv-s2)}
 .dv-cb-new .said{margin:0 0 6px;font-size:15px;line-height:1.4;font-weight:500}
 .dv-cb-new .chips{flex:none;padding:8px 22px 18px;display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .dv-cb-chipslot{display:inline-flex;min-width:0;max-width:100%}
-.dv-cb-chip{appearance:none;box-sizing:border-box;max-width:220px;height:30px;padding:0 12px;border:0;border-radius:var(--radius-pill);background:transparent;box-shadow:inset 0 0 0 1px var(--hairline);display:inline-flex;align-items:center;gap:8px;font:inherit;font-size:13px;line-height:30px;color:var(--ink)}
+.dv-cb-chip{appearance:none;box-sizing:border-box;min-width:0;max-width:min(220px,100%);height:30px;padding:0 12px;border:0;border-radius:var(--radius-pill);background:transparent;box-shadow:inset 0 0 0 1px var(--hairline);display:inline-flex;align-items:center;gap:8px;font:inherit;font-size:13px;line-height:30px;color:var(--ink)}
 .dv-cb-chip[data-lead]{padding-left:5px}
 button.dv-cb-chip{cursor:pointer}
 button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(--hairline)}
 .dv-cb-chip .t{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dv-cb-chipslot .dv-menu button span.dv-cb-choice{display:flex;align-items:center;gap:10px}
-.dv-cb-chipslot .dv-menu .dv-cb-choice>:not(.t){flex:none}
-.dv-cb-chipslot .dv-menu .dv-cb-choice>.t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.dv-menu button span.dv-cb-choice{min-width:0;display:flex;align-items:center;gap:10px}
+.dv-menu .dv-cb-choice>:not(.t){flex:none}
+.dv-menu .dv-cb-choice>.t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dv-cb-word{flex:none;height:36px;padding:0 10px;display:flex;align-items:center;gap:10px;color:var(--ink-3)}
 .dv-cb-word input{flex:1;min-width:0;font-size:13px}
 .dv-cb-new .who{display:inline-flex;box-sizing:border-box;height:30px;padding:2px;border-radius:var(--radius-pill);box-shadow:inset 0 0 0 1px var(--hairline)}
@@ -944,13 +948,14 @@ button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(-
 .dv-cb-peek{position:absolute;top:8px;right:8px;bottom:8px;box-sizing:border-box;width:920px;max-width:calc(100% - 16px);border-radius:22px;background:var(--glass-strong);box-shadow:0 0 0 1px var(--hairline),var(--shadow-float);display:flex;flex-direction:column;overflow:hidden;font-size:14px;color:var(--ink)}
 .dv-root .dv-cb-peek:focus-visible,.dv-cb-peek .body:focus-visible{outline:0}
 .dv-cb-peek header{flex:none;height:52px;box-sizing:border-box;padding:0 12px 0 28px;border-bottom:1px solid var(--glass-edge);display:flex;align-items:center;gap:8px;font-size:14px;color:var(--ink-3)}
+.dv-cb-peek header .dv-cb-kind:not([data-kind="bug"]){color:var(--ink-3)}
 .dv-cb-peek header .in{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;color:var(--ink-2)}
 .dv-cb-peek header i{font-style:normal}
 .dv-cb-peek header .ref{flex:none;font:500 12px/1 var(--font-mono);color:var(--ink-2)}
 .dv-cb-peek .tools{flex:none;margin-left:auto;display:flex}
 .dv-cb-peek .tool{flex:none;width:36px;height:36px;padding:0;border:0;border-radius:10px;background:transparent;color:var(--ink-2);display:grid;place-items:center}
 .dv-cb-peek .tool:is(:hover,[aria-expanded="true"]){background:var(--hairline);color:var(--ink)}
-.dv-cb-peek .body{flex:1;min-height:0;overflow-y:auto;display:flex;align-items:flex-start}
+.dv-cb-peek .body{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;display:flex;align-items:flex-start}
 .dv-cb-peek .main{flex:1;min-width:0;box-sizing:border-box;padding:20px 24px 24px 28px;display:flex;flex-direction:column}
 .dv-cb-peek .top{display:contents}
 .dv-cb-peek h1{flex:none;font-size:22px;line-height:30px;font-weight:600;letter-spacing:-.015em;overflow-wrap:anywhere}
@@ -987,7 +992,7 @@ button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(-
 .dv-cb-peek time{margin-left:8px;font:400 12px/1 var(--font-mono);color:var(--ink-3);white-space:nowrap}
 .dv-cb-peek li b{font-weight:500;color:var(--ink)}
 .dv-cb-peek .event{min-height:24px;padding:2px 0;display:flex;align-items:center;gap:10px;font-size:14px;line-height:20px;color:var(--ink-2)}
-.dv-cb-peek .event>i{flex:none;width:16px;height:16px;display:grid;place-items:center;font-size:0;font-style:normal}
+.dv-cb-peek .event>i{flex:none;width:16px;height:16px;display:flex;align-items:center;justify-content:center;font-size:0;font-style:normal}
 .dv-cb-peek .event>i::before{content:"";display:block}
 .dv-cb-peek .event>i:is([data-mark="quiet"],[data-mark="running"])::before{width:6px;height:6px;border-radius:50%;background:currentColor}
 .dv-cb-peek .event>i[data-mark="stuck"]::before{width:7px;height:7px;border-radius:1.5px;background:currentColor}
@@ -1027,11 +1032,12 @@ button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(-
 .dv-cb-peek .property{min-height:36px;padding:0 16px;display:flex;align-items:center}
 .dv-cb-peek dt{flex:none;width:68px;font-size:13px;line-height:20px;font-weight:500;color:var(--ink-3)}
 .dv-cb-peek dd{flex:1;min-width:0;min-height:36px;margin:0;display:flex;align-items:center;gap:8px}
-.dv-cb-peek .value{min-width:0;display:flex;align-items:center;gap:8px;font-size:14px;line-height:20px}
+.dv-cb-peek .value{min-width:0;max-width:100%;display:flex;align-items:center;gap:8px;font-size:14px;line-height:20px}
 .dv-cb-peek .value .t{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dv-cb-peek .value[data-quiet]{color:var(--ink-3)}
 .dv-cb-peek .value[data-code]{font:400 12px/20px var(--font-mono)}
-.dv-cb-peek .side .dv-cb-chip{height:auto;min-height:36px;padding:0 6px 0 0;border-radius:var(--radius-sm);box-shadow:none;font-size:14px;line-height:20px;text-align:left}
+.dv-cb-peek .side .dv-cb-chip{min-width:0;max-width:100%;height:auto;min-height:36px;padding:0 6px 0 0;border-radius:var(--radius-sm);box-shadow:none;font-size:14px;line-height:20px;text-align:left}
+.dv-cb-peek .side .dv-cb-chip[data-quiet]{color:var(--ink-3)}
 .dv-cb-peek .side .dv-cb-chip:not([data-lead]){padding-left:0}
 .dv-cb-peek .tags,.dv-cb-peek .side .dv-cb-chip:has(.label){display:flex;flex-wrap:wrap;gap:4px}
 .dv-cb-peek .side .dv-cb-chip:has(.label){padding-block:6px}
@@ -1059,7 +1065,8 @@ button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(-
 .dv-cb-panel .goal{margin-top:4px;font-size:14px;line-height:22px;color:var(--ink-2)}
 .dv-cb-panel .line{margin-top:8px;display:flex;align-items:center;gap:10px;font-size:14px}
 .dv-cb-panel .line .dv-cb-people{margin-left:auto}
-.dv-cb-scroll,.dv-cb-summary,.dv-cb-backlog{overflow-y:auto;padding:0 2px 32px;margin:0 -12px 0 -2px;scrollbar-gutter:stable}
+.dv-cb-scroll,.dv-cb-summary,.dv-cb-backlog{min-width:0;overflow-y:auto;padding:0 24px 32px;margin:0 -24px;scrollbar-gutter:stable}
+.dv-cb-summary,.dv-cb-backlog{overflow-x:hidden}
 .dv-cb-summary{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:16px;align-content:start;align-items:start}
 .dv-cb-summary .col{display:flex;flex-direction:column;gap:16px;min-width:0}
 /* The active sprint: its name and days, its goal, how far it is, and what
@@ -1120,6 +1127,7 @@ button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(-
 .dv-cb-search{box-sizing:border-box;width:260px;height:36px;padding:0 14px;border-radius:var(--radius-pill);background:var(--glass-1);box-shadow:inset 0 0 0 1px var(--hairline);display:flex;align-items:center;gap:8px;color:var(--ink-3)}
 .dv-cb-search input{flex:1;min-width:0;border:0;background:transparent;font:inherit;font-size:14px;color:var(--ink);outline:0}
 .dv-cb-bar .dv-cb-chip{height:36px;padding:0 12px 0 14px;font-size:14px;font-weight:500;line-height:20px;color:var(--ink-2)}
+.dv-cb-bar .dv-cb-chip>svg:last-child{color:var(--ink-3)}
 .dv-cb-sprint{display:flex;flex-direction:column}
 .dv-cb-sprint>header{display:flex;align-items:center;gap:10px;height:44px;padding:0 4px}
 .dv-cb-sprint .fold{display:flex;align-items:center;gap:10px;border:0;background:transparent;padding:0;color:var(--ink-2)}
@@ -1163,9 +1171,9 @@ button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(-
 .dv-cb-empty{height:200px;box-sizing:border-box;border:1px dashed var(--ring);border-radius:16px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;color:var(--ink-3)}
 .dv-cb-empty h2{font-size:16px;line-height:24px;font-weight:600;color:var(--ink)}
 /* Dialogs: dates side by side, a quiet line. */
-.dv-cb-dates{display:flex;gap:12px;padding-top:4px}
-.dv-cb-dates label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--ink-3)}
-.dv-cb-dates input,.dv-cb-date{height:34px;padding:0 10px;border:0;border-radius:var(--radius-sm);box-shadow:inset 0 0 0 1px var(--hairline);background:transparent;font:inherit;font-size:13px;color:var(--ink);color-scheme:light dark}
+.dv-cb-dates{display:flex;flex-wrap:wrap;gap:12px;padding-top:4px}
+.dv-cb-dates label{flex:1 1 132px;min-width:0;display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--ink-3)}
+.dv-cb-dates input,.dv-cb-date{box-sizing:border-box;min-width:0;max-width:100%;height:34px;padding:0 10px;border:0;border-radius:var(--radius-sm);box-shadow:inset 0 0 0 1px var(--hairline);background:transparent;font:inherit;font-size:13px;color:var(--ink);color-scheme:light dark}
 .dv-cb-date{height:30px}
 .dv-cb-quiet{margin:0;font-size:13px;color:var(--ink-3)}
 /* Roadmap: the epics down the left, their days across a grid of weeks. */
@@ -1245,37 +1253,35 @@ button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(-
 .dv-cb-addline input::placeholder{color:var(--ink-3)}
 @media (prefers-reduced-motion:reduce){.dv-cb *{transition:none!important}}
 
-/* A narrow window: the computer and the projects in one strip across the top,
-   the page under them. */
+@media (max-width:1360px) and (min-width:721px){
+  #root:has([data-board-screen]) .dv-topline .sys [data-sys="quota"] .sys-word{display:none}
+  #root:has([data-board-screen]) .dv-topline .sys .dv-btn{padding:0 8px;gap:6px}
+}
+@media (max-width:1100px) and (min-width:721px){
+  #root:has([data-board-screen]) .dv-topline .sys [data-sys="machines"] .sys-word{display:none}
+  #root:has([data-board-screen]) .dv-topline .sys .nav .dv-btn:not([aria-current="page"]) .sys-word{display:none}
+}
+@media (max-width:1100px) and (min-width:861px){
+  .dv-cb-summary{grid-template-columns:minmax(0,1fr) 280px}
+}
+/* A narrow window. */
 @media (max-width:860px){
-  [data-board-screen]:has(>.dv-cb){grid-template-columns:auto minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
-  [data-board-screen]>[data-whose]{padding:6px 0 6px 12px!important}
-  [data-board-screen]>[data-whose]>div{flex-direction:row!important;align-items:center!important}
-  [data-board-screen]>[data-whose] .dv-meta{display:none}
-  [data-board-screen]>[data-whose] .dv-seg button{flex:none;padding:0 14px}
-  .dv-cb-projects{grid-area:1/2;flex-direction:row;gap:6px;overflow-x:auto;scrollbar-width:none;padding:6px 12px!important}
-  .dv-cb-projects p{display:none}
-  .dv-cb-projects button{white-space:nowrap}
-  .dv-cb-main{grid-area:2/1/3/3;padding:8px 16px 0}
   .dv-cb-summary,.dv-cb-meetings{grid-template-columns:minmax(0,1fr)}
   .dv-cb-meetings{grid-template-rows:auto minmax(0,1fr)}
   .dv-cb-meetings nav{flex-direction:row;max-height:none;overflow:auto hidden}
   .dv-cb-search{width:auto;flex:1}
+  /* Filters first, so that its menu has the room to open in. */
+  .dv-cb-bar .dv-cb-slot{order:-1}
   .dv-cb-plan-row .label{display:none}
   .dv-cb-sprint>header{flex-wrap:wrap;height:auto;min-height:44px}
+  /* The active sprint's head: its days and its button go under its name, not off the edge. */
+  .dv-cb-panel.sprint>header{flex-wrap:wrap;row-gap:8px}
+  .dv-cb-panel.sprint>header h2{white-space:nowrap}
+  .dv-cb-panel.sprint>header .right{flex:1 0 100%;margin-left:0}
 }
-/* A window too narrow for the title and the Board's five tools abreast: the
-   tools go under the title, and wrap there, rather than squeeze the name to
-   nothing. (The other tabs have two tools at most.) */
-@media (max-width:1000px) and (min-width:721px){
-  .dv-cb[data-tab="board"] .dv-cb-main{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto auto minmax(0,1fr)}
-  .dv-cb[data-tab="board"] .dv-cb-tools{grid-area:2/1;margin-top:12px;flex-wrap:wrap}
-  .dv-cb[data-tab="board"] .dv-cb-tabs{grid-area:3/1}
-  .dv-cb[data-tab="board"] .dv-cb-main>:nth-child(n+4){grid-area:4/1}
-}
-/* A phone: one line on top, with the product in it and the buttons behind a
-   menu; the tabs scroll along; the tools in one row of 44px buttons; the
-   board high on the screen. */
+/* A phone: the same order, compact. One line on top with the buttons behind a
+   menu; the breadcrumb on one line; the title with its button; the tabs scroll
+   along; the tools in one row of 44px buttons; the board high on the screen. */
 @media (max-width:720px){
   #root:has([data-board-screen]) header:has(>.dv-topline){padding:6px 4px 6px 4px!important}
   #root:has([data-board-screen]) .dv-topline{height:44px}
@@ -1292,47 +1298,46 @@ button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(-
   #root:has([data-board-screen]) .dv-topline .sys .dv-menu-btn{order:9;display:inline-flex;width:44px;height:44px;padding:0;border:0;border-radius:var(--radius-pill);background:transparent;color:var(--ink-2);align-items:center;justify-content:center}
   #root:has([data-board-screen]) .dv-topline .sys .dv-menu-btn svg{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round}
   /* Its menu: the line's own buttons, one under another. */
-  #root:has([data-board-screen]) .dv-topline .sys[data-menu] .nav{display:flex;flex-direction:column;position:absolute;top:calc(100% + 4px);right:4px;z-index:6;width:200px;box-sizing:border-box;padding:6px;border-radius:16px;background:var(--glass-strong);box-shadow:0 0 0 1px var(--hairline),var(--shadow-float)}
+  #root:has([data-board-screen]) .dv-topline .sys[data-menu] .nav{display:flex;flex-direction:column;position:absolute;top:calc(100% + 4px);right:4px;z-index:6;width:200px;max-width:calc(100vw - 16px);max-height:calc(100vh - 68px);overflow-y:auto;box-sizing:border-box;padding:6px;border-radius:16px;background:var(--glass-strong);box-shadow:0 0 0 1px var(--hairline),var(--shadow-float)}
   #root:has([data-board-screen]) .dv-topline .sys .nav :is(.dv-btn,.dv-icon-btn){width:100%;height:44px;margin:0;padding:0 12px;justify-content:flex-start;border-radius:10px}
   #root:has([data-board-screen]) .dv-topline .sys .nav .sys-word{display:inline}
-  .dv-cb-top{position:fixed;z-index:1;top:0;left:48px;height:56px;pointer-events:none;gap:10px;max-width:calc(100% - 200px)}
+  .dv-cb-main{padding:0}
+  .dv-cb-crumbs{margin:0;padding:0 8px;min-height:44px}
+  .dv-cb-crumbs .dv-cb-chip{height:44px;max-width:60vw}
+  .dv-cb-top{height:48px;margin-top:0;padding:0 16px;gap:10px}
   .dv-cb-top>span>span{width:26px!important;height:26px!important;border-radius:8px!important;font-size:12px!important}
   .dv-cb-top h1{font-size:18px;line-height:24px;letter-spacing:-.015em}
-  .dv-cb-main{position:relative;display:flex;flex-direction:column;padding:0}
-  .dv-cb-main>:nth-child(n+4){margin-top:0}
-  .dv-cb-top{order:0}
-  .dv-cb-tabs{order:1;flex:none;margin-top:0;gap:24px;padding:0 16px}
-  .dv-cb-tools{order:2;flex:none;height:60px;box-sizing:border-box;padding:0 12px;gap:6px}
-  .dv-cb-main>:nth-child(n+4){order:3}
-  .dv-cb-tools .dv-cb-add{margin-left:auto}
+  .dv-cb-add.dv-btn{height:44px}
+  .dv-cb-tabs{margin-top:0;gap:24px;padding:0 16px}
+  .dv-cb-tools{margin-top:0;height:60px;box-sizing:border-box;padding:0 12px;gap:6px}
+  .dv-cb-tools .start,.dv-cb-tools .end{display:contents}
+  .dv-cb-page{margin-top:0}
   .dv-cb-toggle{height:44px;padding:3px}
-  .dv-cb-tab{width:44px;height:36px;padding:0;justify-content:center}
+  .dv-root .dv-cb-tab{min-height:0;width:44px;height:36px;padding:0;justify-content:center}
+  .dv-root .dv-cb-tab::after{content:"";position:absolute;inset:-4px 0}
   .dv-cb-tab svg,.dv-cb-pill svg{width:18px;height:18px}
   /* The words go, for a screen reader to keep. */
   :is(.dv-cb-tab,.dv-cb-pill) .lbl{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
   /* A choice that has only its mark here keeps its word for a screen reader. */
-  .dv-cb-tools .dv-cb-chip{width:44px;height:44px;padding:0;justify-content:center}
+  .dv-cb-tools .dv-cb-chip,.dv-cb-tools .dv-cb-chip[data-lead]{width:44px;height:44px;padding:0;justify-content:center}
   .dv-cb-tools .dv-cb-chip .t{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
   .dv-cb-tools .dv-cb-chip svg:last-child:not(:first-child){display:none}
   .dv-cb-pill{width:44px;height:44px;padding:0;justify-content:center;gap:0}
   .dv-cb-box[data-still]{box-shadow:inset 0 0 0 1px var(--hairline)}
   .dv-cb-add.dv-btn{height:44px}
-  .dv-cb[data-tab="backlog"] .dv-cb-add.dv-btn{width:44px;padding:0;justify-content:center}
-  .dv-cb[data-tab="backlog"] .dv-cb-add .lbl{display:none}
   .dv-cb-kanban{overflow-x:auto;padding:0 0 12px 16px;scroll-snap-type:x proximity}
   .dv-cb-kanban .cols{display:flex;gap:10px;min-width:0;width:max-content}
   .dv-cb-col{flex:none;width:300px;scroll-snap-align:start}
   .dv-cb-col .dv-cb-head{height:44px}
   .dv-cb-col .dv-cb-head button{width:44px;height:44px}
+  .dv-cb-col .cards{padding-top:4px}
+  .dv-cb .dv-cb-card h3 a::after{inset:-4px 0}
   .dv-cb-list{margin:0;padding:0 12px 32px}
   .dv-cb-summary,.dv-cb-scroll,.dv-cb-backlog{margin:0;padding:0 12px 32px}
   .dv-cb-backlog{gap:16px}
   .dv-cb-bar{height:60px;margin:0 -12px;padding:0 12px}
   .dv-cb-bar .dv-cb-search{height:44px}
   .dv-cb-bar .dv-cb-chipslot{display:none}
-  /* The backlog's filter and add buttons stand on the search's own row. */
-  .dv-cb[data-tab="backlog"] .dv-cb-tools{position:absolute;z-index:3;top:44px;right:0;height:60px;padding:0 12px}
-  .dv-cb[data-tab="backlog"] .dv-cb-bar{padding-right:112px}
   /* A backlog row has two lines: the title over the ref and what it waits for,
      the state before them and the priority and the person after. */
   .dv-cb-sprint .dv-cb-plan-row{display:grid;grid-template-columns:16px auto minmax(0,1fr) auto auto;grid-template-rows:auto auto;column-gap:12px;row-gap:2px;align-items:center;min-height:60px;padding:8px 14px}
@@ -1344,11 +1349,11 @@ button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(-
   .dv-cb-sprint .dv-cb-plan-row>.waiting{display:flex;grid-area:2/3;font-size:12px}
   .dv-cb-sprint .dv-cb-plan-row .end>[data-mark="priority"]{grid-area:1/4/3/5}
   .dv-cb-sprint .dv-cb-plan-row .end>[data-who]{grid-area:1/5/3/6}
-  .dv-cb-sprint>header{padding:0 0 6px 4px;align-items:center;flex-wrap:wrap;height:auto}
+  .dv-cb-sprint>header{row-gap:0;padding:0 0 10px 4px;align-items:center;flex-wrap:wrap;height:auto}
   .dv-cb-sprint .right{display:contents}
   .dv-cb-sprint .right .counts{order:3;flex:1 0 100%;margin:0}
   .dv-cb-sprint .right>.dv-btn,.dv-cb-sprint .right .wide{display:none}
-  .dv-cb-sprint .right .narrow{display:flex;order:2;margin-left:auto}
+  .dv-cb-sprint .right .narrow{display:flex;order:2;margin:-6px 0 -6px auto}
   .dv-cb-sprint .fold h2{font-size:16px;line-height:24px}
   .dv-cb-sprint .fold svg{display:none}
   .dv-cb-peek header{padding-left:16px}
@@ -1358,6 +1363,12 @@ button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(-
   .dv-cb-peek .main{flex:none;width:100%;padding:16px 16px 12px}
   .dv-cb-peek .side{width:100%;padding:4px 16px 16px}
   .dv-cb-peek .say{padding:10px 12px}
+  .dv-cb-peek .say .box{min-height:44px;gap:8px}
+  .dv-root .dv-cb-peek .say :is(.send,button){position:relative;min-width:0;min-height:0;width:36px;height:36px}
+  .dv-root .dv-cb-peek .say :is(.send,button)::after{content:"";position:absolute;inset:-4px}
+  .dv-cb-peek .ask>div:has(>input){min-height:44px;height:auto!important;gap:8px!important}
+  .dv-root .dv-cb-peek .ask>div:has(>input) button{position:relative;min-width:0;min-height:0;width:36px!important;height:36px!important}
+  .dv-root .dv-cb-peek .ask>div:has(>input) button::after{content:"";position:absolute;inset:-4px}
   .dv-cb-peek .said a{min-height:0;min-width:0}
 }
 
