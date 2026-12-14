@@ -1,6 +1,7 @@
 import { modelEffort, modelRows } from './model-settings';
 import { create } from 'zustand';
 import type { BoardFilter, BoardOrder, BoardProperty } from './board';
+import type { BoardTab, Zoom } from './plan';
 import type { BoardPriority, CliAccount, Provider, ProviderCatalog } from './protocol';
 import { t } from './i18n';
 
@@ -67,6 +68,12 @@ export interface BoardPrefs {
   order: BoardOrder;
   /** What a card leaves out. */
   hidden: BoardProperty[];
+  /** The product's tab, the sprint the Board tab shows ('' is the active one,
+   *  `*` every item), the roadmap's scale, and the meeting open. */
+  tab: BoardTab;
+  sprint: string;
+  zoom: Zoom;
+  meeting: string | null;
 }
 
 const BOARD_KEY = 'rac.board';
@@ -86,6 +93,10 @@ export function boardPrefs(d: Partial<BoardPrefs> | undefined): BoardPrefs {
     },
     order: d?.order === 'priority' || d?.order === 'updated' ? d.order : 'manual',
     hidden: words<BoardProperty>(d?.hidden),
+    tab: (['summary', 'backlog', 'board', 'sprints', 'roadmap', 'meetings'] as const).find((x) => x === d?.tab) ?? 'board',
+    sprint: typeof d?.sprint === 'string' ? d.sprint : '',
+    zoom: d?.zoom === 'weeks' ? 'weeks' : 'months',
+    meeting: typeof d?.meeting === 'string' ? d.meeting : null,
   };
 }
 
