@@ -189,6 +189,13 @@ try {
   buttons = [...document.querySelectorAll('button[data-send-now]')];
   assert.deepEqual(buttons.map((b) => Number(b.getAttribute('data-send-now'))), [fixture.seqs[1]]);
   assert.equal(queuedLabels().length, 1);
+  // A held message during daemon restart renders the maintenance notice and no Send now button.
+  await act(async () => root.render(h(Timeline, {
+    items: [{ kind: 'user', id: 's99', ts: 1, text: 'Held note', attachments: [], queued: true, held: true }],
+    hostKey: host, chatId: cid, busy: false, onRespond() {},
+  })));
+  assert.equal(document.querySelectorAll('button[data-send-now]').length, 0, 'held bubble omits Send now button');
+  assert(document.body.textContent.includes('on hold during brief maintenance'), 'held bubble shows maintenance notice');
   releaseReload();
 
   console.log('Web Send now: rendered control, sent chat.send_now with seq, cleared on live and reload');

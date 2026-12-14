@@ -697,8 +697,8 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
       // in the selection menu — and now part of a message can be taken too.
       case 'user': {
         const seq = item.key.startsWith('u') ? Number(item.key.slice(1)) : NaN;
-        return <UserBubble text={item.data.text} attachments={item.data.attachments} queued={item.data.queued} onTicket={openTicket}
-          onSendNow={item.data.queued && Number.isInteger(seq) && seq > 0 ? () => sendQueuedNow(seq) : undefined}
+        return <UserBubble text={item.data.text} attachments={item.data.attachments} queued={item.data.queued} held={item.data.held} onTicket={openTicket}
+          onSendNow={item.data.queued && !item.data.held && Number.isInteger(seq) && seq > 0 ? () => sendQueuedNow(seq) : undefined}
           from={item.data.from_chat ? String(item.data.from_name ?? '') : undefined}
           out={item.data.out} onOut={item.data.client_id ? () => onOutboxTap(item.data.client_id, item.data.error) : undefined} />;
       }

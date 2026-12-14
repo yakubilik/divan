@@ -424,3 +424,24 @@ def test_send_now_preempting_turn_before_run_provider_closes_delivery_without_re
         assert cid not in rig[1]
 
     asyncio.run(go())
+
+
+def test_send_now_for_held_message_returns_held_error_without_side_effects(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        host.draining = {"reason": "update", "since": time.time(), "deadline": time.time() + 180, "force": False, "pending": []}
+        ack = await send(host, cid, "Held during maintenance", "held-1")
+        assert ack["queued"] is True and ack["held"] is True
+        held_seq = next(iter(users(host.db.events(cid))))
+        assert host.db.delivery(cid, "held-1")["state"] == "held"
+
+        host.broadcast.reset_mock()
+        with pytest.raises(Err) as exc:
+            await host.h_chat_send_now(None, {"chat_id": cid, "seq": held_seq})
+        assert exc.value.code == "held"
+        assert "maintenance" in str(exc.value).lower()
+        assert host.db.delivery(cid, "held-1")["state"] == "held"
+        assert host.broadcast.call_count == 0
+
+    asyncio.run(go())

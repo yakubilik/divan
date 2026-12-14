@@ -15,7 +15,13 @@ function badges(events, expected) {
   assert.deepEqual(rows.map((row) => row.data.queued), expected);
   for (const [i, row] of rows.entries()) {
     const html = R.render('dark', h(UserBubble, row.data));
-    assert.equal(/>queued</.test(html), expected[i], `rendered row ${row.key}`);
+    const isNotice = typeof row.data.text === 'string' && row.data.text.startsWith('🔔');
+    if (expected[i] && row.data.held && !isNotice) {
+      assert(html.includes('on hold during brief maintenance'), `held row ${row.key} renders maintenance notice`);
+      assert(!/>queued</.test(html), `held row ${row.key} does not render queued`);
+    } else {
+      assert.equal(/>queued</.test(html), expected[i], `rendered row ${row.key}`);
+    }
   }
 }
 badges([event(9, 'message.user', { text: 'Idle dummy', delivery_state: 'pending', queued: false })], [false]);

@@ -145,6 +145,21 @@ with tempfile.TemporaryDirectory(prefix='divan-send-now-') as d:
       ['chat.send_now', { chat_id: 'c1', seq: 12 }],
     ]);
 
+    // A held message during maintenance renders the maintenance notice and no Send now button.
+    const heldEvents = [
+      ev(20, 'message.user', { text: 'Held during maintenance', attachments: [], queued: true, held: true, delivery_state: 'held' }),
+    ];
+    R.store.set({ events: { c1: heldEvents, c2: [] } });
+    const heldHtml = R.render('dark', h(Conversation, { id: 'c1' }));
+    assert(heldHtml.includes('on hold during brief maintenance'), 'held bubble renders maintenance notice');
+    assert.equal(R.presses().filter((p) => p.text === 'Send now' || p.label === 'Send now').length, 0, 'held bubble omits Send now');
+
+    // Releasing a held message into a busy queue restores queued + Send now.
+    R.store.set({ events: { c1: [...heldEvents, ev(21, 'message.delivery', { deliveries: [{ seq: 20, state: 'pending' }] })], c2: [] } });
+    const releasedHtml = R.render('dark', h(Conversation, { id: 'c1' }));
+    assert(!releasedHtml.includes('on hold during brief maintenance'), 'released pending bubble leaves maintenance notice');
+    assert.equal(R.presses().filter((p) => p.text === 'Send now' || p.label === 'Send now').length, 1, 'released pending bubble restores Send now');
+
     // Verify live delivery events and cold reload from the real Python daemon clear queued & Send now.
     const py = require('./ws-live-kit.cjs').python();
     assert(py, 'Set PY to the daemon Python');
