@@ -51,6 +51,7 @@ class Proc:
     cwd: str | None = None
     stat: str = ""          # `ps -o stat`: Z is a zombie, already gone
     seen: float = field(default_factory=time.time)   # when `age` was read
+    pgid: int = 0
 
     @property
     def started(self) -> float:
@@ -159,18 +160,18 @@ def snapshot(cwds: bool = True) -> list[Proc]:
     worktree can be reported (`unstoppable`); they are never signalled."""
     uid = os.getuid()
     try:
-        r = subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,uid=,etime=,stat=,command="],
+        r = subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,pgid=,uid=,etime=,stat=,command="],
                            capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.SubprocessError):
         return []
     procs = []
     for line in r.stdout.splitlines():
-        parts = line.split(None, 5)
-        if len(parts) < 5:
+        parts = line.split(None, 6)
+        if len(parts) < 6:
             continue
         try:
-            p = Proc(int(parts[0]), int(parts[1]), int(parts[2]), _seconds(parts[3]),
-                     parts[5] if len(parts) > 5 else "", stat=parts[4])
+            p = Proc(int(parts[0]), int(parts[1]), int(parts[3]), _seconds(parts[4]),
+                     parts[6] if len(parts) > 6 else "", stat=parts[5], pgid=int(parts[2]))
         except ValueError:
             continue
         procs.append(p)
@@ -422,6 +423,81 @@ def own_browsers(procs: list[Proc], recorded: list[dict], paths, *, started_afte
         p = by_pid.get(pid)
         if (p is None or pid in skip or p.uid != uid or p.stat.startswith("Z") or _is_protected(p)
                 or not browser_name(p) or p.started < started_after - same_start):
+            continue
+        out.append(p)
+    return out
+
+
+def command_tree(procs: list[Proc], wrap_pid: int, *, agent_pid: int | None = None,
+                 recorded: list[dict] | tuple = (), paths=(), started_after: float,
+                 run_started: float = 0.0, same_start: float = 5.0) -> list[Proc]:
+    """The processes an open tool command started under `wrap_pid`'s run: the command's
+    descendants below the agent process, processes re-parented inside its process group(s) or
+    `paths` started for this step, and browsers started for this step (`own_browsers`). Never
+    `wrap_pid`, never the agent process itself, never us or our ancestors, never another user's."""
+    if not wrap_pid:
+        return []
+    uid = os.getuid()
+    by_pid = {p.pid: p for p in procs}
+    trunk = {wrap_pid}
+    agents: set[int] = set()
+    if agent_pid and agent_pid in by_pid and by_pid[agent_pid].ppid == wrap_pid:
+        agents.add(agent_pid)
+    else:
+        for p in procs:
+            if p.ppid == wrap_pid and os.path.basename((p.command.split() or [""])[0]) not in ("ps", "lsof"):
+                agents.add(p.pid)
+    # a wrapper script around claude/agy that forked without exec at run start is part of
+    # the agent trunk too, never a tool command to kill
+    for aid in list(agents):
+        ap = by_pid.get(aid)
+        for p in procs:
+            if (p.ppid == aid and "--output-format" in p.command and "stream-json" in p.command
+                    and (ap is None or abs(p.started - ap.started) <= same_start)):
+                agents.add(p.pid)
+    trunk |= agents
+    skip = _ours(procs) | trunk
+
+    # direct children of the agent process(es): when there is only one, it is the active
+    # command whatever ps's 1s rounding says; when an earlier backgrounded daemon also sits
+    # under the agent, only what started for this step (or the newest child) is picked
+    direct = [p for p in procs if p.ppid in agents and p.pid not in skip
+              and p.uid == uid and not p.stat.startswith("Z")]
+    if len(direct) <= 1:
+        roots = direct
+    else:
+        recent = [p for p in direct if p.started >= started_after - same_start]
+        roots = recent if recent else [max(direct, key=lambda p: p.started)]
+
+    floor = min([started_after] + [p.started for p in roots])
+    picked = descendants(procs, [p.pid for p in roots], not_through=skip)
+
+    # re-parented children that stayed in a picked child's process group (agy puts each
+    # run_command in its own pgid) or, re-parented to launchd/init, in the wrapper's group
+    trunk_pgids = {by_pid[pid].pgid for pid in trunk if pid in by_pid and by_pid[pid].pgid} | {wrap_pid}
+    cmd_pgids = {by_pid[pid].pgid for pid in picked if pid in by_pid and by_pid[pid].pgid > 1} - trunk_pgids
+    for p in procs:
+        if p.pid in skip or p.uid != uid or p.stat.startswith("Z"):
+            continue
+        if cmd_pgids and p.pgid in cmd_pgids:
+            picked.add(p.pid)
+        elif p.ppid <= 1 and p.pgid in trunk_pgids and p.started >= floor - same_start:
+            picked.add(p.pid)
+    picked = descendants(procs, picked, not_through=skip)
+
+    # detached processes in the ticket's own folders started for this step, plus browsers
+    for p in matching(procs, paths, exclude=trunk):
+        if p.started >= floor - same_start:
+            picked.add(p.pid)
+    for p in own_browsers(procs, list(recorded), paths, started_after=max(run_started, floor),
+                          same_start=same_start):
+        picked.add(p.pid)
+    picked = descendants(procs, picked, not_through=skip)
+
+    out = []
+    for pid in sorted(picked):
+        p = by_pid.get(pid)
+        if p is None or pid in skip or p.uid != uid or p.stat.startswith("Z"):
             continue
         out.append(p)
     return out

@@ -51,10 +51,21 @@ DEFAULTS = {
     # "merge": after the independent verifier passes, the supervisor merges the ticket branch into
     #          base_branch in the main checkout (plain git, no LLM); "push": then pushes base_branch.
     "default_allowed": ["merge"],
-    # a worker/verifier whose output log has not changed for this long is considered stuck.
-    # Checked against real liveness first: a run whose process group is burning CPU is
-    # waiting on one long command (a test suite, a build) and is not stuck at all.
-    "stale_minutes": 20,
+    # per-command watchdog for worker/verifier runs: when one open tool command (an ACTIVE
+    # agy run_command step, or an open Claude Bash tool_use with no tool_result) runs longer
+    # than this, only that command's process tree (browsers included) is killed so the tool
+    # call returns an error and the session carries on (#182, 14 Dec 2026: a headless Chrome
+    # screenshot script hung in ACTIVE for 20 min; a spinning one would have burned CPU until
+    # the 180-minute ceiling). Negative or null turns it off.
+    "command_timeout_minutes": 10,
+    # the longer per-command allowance for a command matching the card's verify_cmd or a
+    # known test/build runner (scripts/check.sh, scripts/test.sh, pytest, npm test,
+    # xcodebuild, playwright, ustabasi build-lock, and their equivalents)
+    "long_command_timeout_minutes": 45,
+    # last-resort whole-run kill: a worker/verifier/triage run whose output log has not
+    # changed for this long AND whose process group is under idle_cpu_percent (with no active
+    # command still within its allowance) is killed and restarted
+    "stale_minutes": 15,
     # a run is only silent-killed when its process group is this idle, in summed %CPU
     "idle_cpu_percent": 8.0,
     # soft ceiling per stage run, minutes: the run is asked to wrap up, not killed

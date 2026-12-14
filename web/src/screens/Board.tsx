@@ -18,6 +18,7 @@
  */
 import { memo, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent } from 'react';
 import { BoardCreate } from '../components/BoardCreate';
+import { Crumbs } from '../components/BoardCrumbs';
 import { KindMark, LINE, Line, Needs, PriorityGlyph, PriorityMark, StateGlyph, StateMark, Waiting, Who } from '../components/BoardMarks';
 import { DisplayMenu, FiltersMenu, ViewToggle } from '../components/BoardMenus';
 import { BoardOpenPeek } from '../components/BoardOpenPeek';
@@ -69,15 +70,19 @@ export function Board({ hostKey, ...opening }: { hostKey: string } & Opening) {
   const live = useBoardLive(hostKey, opening.open);
   const away = useAway(hostKey);
   const name = useFleet((s) => (s.hosts[hostKey] ? hostName(s.hosts[hostKey]) : '')) || t('screenThatComputer');
+  // Where there is nothing to draw the computer is still said, and still changed, on the line over it.
+  const bare = (page: React.ReactNode) => (
+    <div className="dv-cb"><div className="dv-cb-main"><Crumbs hostKey={hostKey} />{page}</div></div>
+  );
   if (live.none === 'old') {
-    return <EmptyState title={t('planeNoBoardOn', { name })} body={t('overviewTheDaemonOnThe')} />;
+    return bare(<EmptyState title={t('planeNoBoardOn', { name })} body={t('overviewTheDaemonOnThe')} />);
   }
   if (!live.board) {
     return away || live.none
-      ? <EmptyState title={t('planeNoAnswerFrom', { v1: name })} body={t('planeItsBoardShowsHere')} />
-      : <div style={{ flex: 1 }} data-board="loading" />;
+      ? bare(<EmptyState title={t('planeNoAnswerFrom', { v1: name })} body={t('planeItsBoardShowsHere')} />)
+      : bare(<div style={{ flex: 1 }} data-board="loading" />);
   }
-  if (!live.board.projects.length) return <EmptyState title={t('overviewNoProductsYet')} />;
+  if (!live.board.projects.length) return bare(<EmptyState title={t('overviewNoProductsYet')} />);
   return <Drawn hostKey={hostKey} live={live} board={live.board} {...opening} />;
 }
 
@@ -148,64 +153,65 @@ function Drawn({ hostKey, live, board, open, onOpen, covered, onExpand }: {
   };
   return (
     <div className="dv-cb" data-board="" data-layout={prefs.layout} data-tab={tab}>
-      <nav className="dv-cb-projects" aria-label={t('shellProjects')} {...under}>
-        <p>{t('shellProjects')}</p>
-        {projects.map((p) => (
-          <button key={p.id} type="button" aria-current={p.id === project.id || undefined} onClick={() => set({ project: p.id })}>
-            <Monogram name={p.name} size={24} style={{ fontSize: 12 }} />
-            <span>{p.name}</span>
-          </button>
-        ))}
-      </nav>
       <main className="dv-cb-main" {...under}>
+        <Crumbs hostKey={hostKey} projects={projects} project={project} onProject={(id) => set({ project: id })} />
         <header className="dv-cb-top">
           <span title={project.key}><Monogram name={project.name} size={32} /></span>
           <h1>{project.name}</h1>
-        </header>
-        <div className="dv-cb-tools">
-          {tab === 'board' && <>
-            <SprintPicker sprints={sprints} value={sprint} onPick={(id) => set({ sprint: id === ALL ? ALL : id })} />
-            <ViewToggle value={prefs.layout} onPick={(layout) => set({ layout })} />
-            <FiltersMenu filter={prefs.filter} items={mine} people={board.people} onChange={(filter) => set({ filter })} />
-            <DisplayMenu order={prefs.order} hidden={prefs.hidden}
-              onOrder={(order) => set({ order })} onHidden={(hidden) => set({ hidden })} />
-          </>}
-          {tab === 'backlog' && (
-            <FiltersMenu filter={prefs.filter} items={board.items.filter((i) => i.project_id === project.id)} people={board.people}
-              onChange={(filter) => set({ filter })} />
-          )}
-          {tab === 'roadmap' && !bare.roadmap && (
-            <div className="dv-cb-zoom" role="radiogroup" aria-label={t('planRoadmap')}>
-              {(['weeks', 'months'] as const).map((z) => (
-                <button key={z} type="button" role="radio" aria-checked={prefs.zoom === z} onClick={() => set({ zoom: z })}>
-                  {t(z === 'weeks' ? 'planWeeks' : 'planMonths')}
-                </button>
-              ))}
-            </div>
-          )}
           {tab === 'sprints' ? (admin && !bare.sprints && add(t('planNewSprint'), () => setSprintEdit({ sprint: null })))
             : tab === 'roadmap' ? (!bare.roadmap && add(t('planEpic'), () => setCreating({ in: null, kind: 'epic' })))
               : tab === 'meetings' ? (!bare.meetings && add(t('planNewMeeting'), () => setMeeting(true)))
                 : add(t('boardNewItem'), () => setCreating({ in: null }))}
-        </div>
+        </header>
         <nav className="dv-cb-tabs" aria-label={project.name}>
           {TABS.map((k) => (
             <button key={k} type="button" aria-current={k === tab ? 'page' : undefined} onClick={() => set({ tab: k })}>{tabName(k)}</button>
           ))}
         </nav>
-        {tab === 'summary' && <Summary key={project.id} {...plan} onComplete={setCompleting} onOpenItem={setWaitingOn}
-          onKind={(kind) => set({ tab: 'backlog', filter: { ...NO_FILTER, kind: [kind] } })}
-          onMeeting={(id) => set({ tab: 'meetings', meeting: id })} />}
-        {tab === 'backlog' && <Backlog key={project.id} {...plan} filter={prefs.filter} onComplete={setCompleting}
-          onEditSprint={(s) => setSprintEdit({ sprint: s })} />}
-        {tab === 'sprints' && <Sprints key={project.id} {...plan} onComplete={setCompleting} onEditSprint={(s) => setSprintEdit({ sprint: s })}
-          action={admin && add(t('planNewSprint'), () => setSprintEdit({ sprint: null }))} />}
-        {tab === 'roadmap' && <Roadmap key={project.id} {...plan} zoom={prefs.zoom} action={add(t('planEpic'), () => setCreating({ in: null, kind: 'epic' }))} />}
-        {tab === 'meetings' && <Meetings key={project.id} {...plan} picked={prefs.meeting} onPick={(id) => set({ meeting: id })}
-          action={add(t('planNewMeeting'), () => setMeeting(true))} />}
-        {tab === 'board' && (prefs.layout === 'kanban'
-          ? <Kanban key={project.id} groups={groups} cancelled={cancelled} onAdd={(state) => setCreating({ in: state })} {...faces} />
-          : <List key={project.id} groups={groups} cancelled={cancelled} {...faces} />)}
+        {/* Under the tabs, as Jira's toolbar is: what narrows the page on the left, how it is read on the right. */}
+        {tab === 'board' && (
+          <div className="dv-cb-tools">
+            <div className="start">
+              <SprintPicker sprints={sprints} value={sprint} onPick={(id) => set({ sprint: id === ALL ? ALL : id })} />
+              <FiltersMenu filter={prefs.filter} items={mine} people={board.people} onChange={(filter) => set({ filter })} />
+            </div>
+            <div className="end">
+              <DisplayMenu order={prefs.order} hidden={prefs.hidden}
+                onOrder={(order) => set({ order })} onHidden={(hidden) => set({ hidden })} />
+              <ViewToggle value={prefs.layout} onPick={(layout) => set({ layout })} />
+            </div>
+          </div>
+        )}
+        {tab === 'roadmap' && !bare.roadmap && (
+          <div className="dv-cb-tools">
+            <div className="end">
+              <div className="dv-cb-zoom" role="radiogroup" aria-label={t('planRoadmap')}>
+                {(['weeks', 'months'] as const).map((z) => (
+                  <button key={z} type="button" role="radio" aria-checked={prefs.zoom === z} onClick={() => set({ zoom: z })}>
+                    {t(z === 'weeks' ? 'planWeeks' : 'planMonths')}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+        <div className="dv-cb-page">
+          {tab === 'summary' && <Summary key={project.id} {...plan} onComplete={setCompleting} onOpenItem={setWaitingOn}
+            onKind={(kind) => set({ tab: 'backlog', filter: { ...NO_FILTER, kind: [kind] } })}
+            onMeeting={(id) => set({ tab: 'meetings', meeting: id })} />}
+          {tab === 'backlog' && <Backlog key={project.id} {...plan} filter={prefs.filter} onComplete={setCompleting}
+            onEditSprint={(s) => setSprintEdit({ sprint: s })}
+            filters={<FiltersMenu filter={prefs.filter} items={board.items.filter((i) => i.project_id === project.id)} people={board.people}
+              onChange={(filter) => set({ filter })} />} />}
+          {tab === 'sprints' && <Sprints key={project.id} {...plan} onComplete={setCompleting} onEditSprint={(s) => setSprintEdit({ sprint: s })}
+            action={admin && add(t('planNewSprint'), () => setSprintEdit({ sprint: null }))} />}
+          {tab === 'roadmap' && <Roadmap key={project.id} {...plan} zoom={prefs.zoom} action={add(t('planEpic'), () => setCreating({ in: null, kind: 'epic' }))} />}
+          {tab === 'meetings' && <Meetings key={project.id} {...plan} picked={prefs.meeting} onPick={(id) => set({ meeting: id })}
+            action={add(t('planNewMeeting'), () => setMeeting(true))} />}
+          {tab === 'board' && (prefs.layout === 'kanban'
+            ? <Kanban key={project.id} groups={groups} cancelled={cancelled} onAdd={(state) => setCreating({ in: state })} {...faces} />
+            : <List key={project.id} groups={groups} cancelled={cancelled} {...faces} />)}
+        </div>
       </main>
       {!!open && (
         <BoardPeek key={open} hostKey={hostKey} id={open} board={board} live={live} why={item ? refusedWhy(item, live.unfiled) : undefined}

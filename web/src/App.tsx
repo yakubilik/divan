@@ -1094,7 +1094,8 @@ export function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  /** Whose board, whose office: said on the page, and changed there. Neither
+  /** Whose office and whose meetings: said on the page, and changed there. (The
+   *  board says it in its own breadcrumb, `components/BoardCrumbs.tsx`.) Neither
    *  has a computer in its address, and a frame says nothing about where it
    *  came from, so with several computers the page read as the wrong one's.
    *  While the computer picked last time is still on its way (`pending`) the
@@ -1144,7 +1145,6 @@ export function App() {
             page under the line (screens/Board.tsx). */}
         {view === 'board' && (
           <div data-board-screen="" style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-            {whose}
             {!fleet.pending && !!picked && (
               <Board key={picked} hostKey={picked} open={item} onOpen={setItem} covered={palette || !!field || !!blocking}
                 onExpand={(it, slug) => openItemPage(picked, it, slug)} />
