@@ -57,12 +57,15 @@ def test_change_is_shown_again_after_a_failed_model_run(tmp_path):
     ok = host.wait
     async def failed(chat_id, timeout):
         return residents.Outcome(error="limit")
-    host.wait = failed
-    asyncio.run(_fire_next(db, sched, r["id"], now))
-    assert db.residents.routine(r["id"])["gate_last"] is None
+    async def said_failed(chat_id, timeout):
+        return residents.Outcome(text=f"{residents.FAILED_MARKER}\ngh is not signed in")
+    for wait in (failed, said_failed):
+        host.wait = wait
+        asyncio.run(_fire_next(db, sched, r["id"], now))
+        assert db.residents.routine(r["id"])["gate_last"] is None
     host.wait = ok
     asyncio.run(_fire_next(db, sched, r["id"], now))
-    assert len(host.started) == 2
+    assert len(host.started) == 3
     assert db.residents.routine(r["id"])["gate_last"] == "stuck=1"
 
 

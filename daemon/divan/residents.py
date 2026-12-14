@@ -987,7 +987,7 @@ async def _kill_gate(proc: asyncio.subprocess.Process) -> None:
     if os.name != "nt":
         try:
             os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
             pass
     elif proc.returncode is None:
         try:
@@ -1032,7 +1032,8 @@ async def run_gate(cmd: str, cwd: str | None = None,
         if os.name != "nt":
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):
+                # macOS answers EPERM for a group left with only zombies.
                 pass
     out = out_b.decode("utf-8", "replace")
     if proc.returncode != 0:
@@ -1377,21 +1378,21 @@ class Scheduler:
                     self.store.set_run(run_id, chat_id=chat_id)
                 self.host.changed(agent_id)
                 outcome = await self.host.wait(chat_id, RUN_TIMEOUT_S)
-                if seen is not None and not outcome.error:
-                    self.store.set_routine(routine["id"], gate_last=seen)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             log.exception("routine %s run %s could not run", routine["id"], run_id)
             outcome = Outcome(error=str(exc) or exc.__class__.__name__)
-        await self._finish(run_id, routine, outcome)
+        await self._finish(run_id, routine, outcome, seen)
 
     def _told(self, routine: dict) -> list[str]:
         sent = [r["result"] for r in self.store.runs(routine["id"], limit=10)
                 if r["status"] == "reported" and r.get("delivered") and r.get("result")]
         return sent[:TOLD_KEEP][::-1]
 
-    async def _finish(self, run_id: int, routine: dict, outcome: Outcome) -> None:
+    async def _finish(self, run_id: int, routine: dict, outcome: Outcome,
+                      seen: str | None = None) -> None:
+        """`seen`: what the gate printed for this run, remembered only if it did not fail."""
         now = self.clock()
         agent_id = routine["agent_id"]
         res = self.store.resident(agent_id)
@@ -1409,6 +1410,8 @@ class Scheduler:
             return
         if failed is None and empty and fresh["kind"] != "check":
             failed = "the run ended without a message"
+        if seen is not None and failed is None:
+            self.store.set_routine(routine["id"], gate_last=seen)
         if failed is not None:
             streak = int(fresh.get("fail_streak") or 0) + 1
             fields: dict[str, Any] = {"fail_streak": streak, "last_status": "failed", "last_run_at": now}
