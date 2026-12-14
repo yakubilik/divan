@@ -234,7 +234,7 @@ const CB = await (async () => {
   const snapshot = (you) => company({ you, at: NOW }).answer('board.snapshot', {});
   return { company, admin: await snapshot('ada'), member: await snapshot('bora') };
 })();
-const ANY = { state: [], assignee: [], priority: [], labels: [] };
+const ANY = { state: [], assignee: [], priority: [], labels: [], kind: [] };
 const of = (ref, snap = CB.admin) => snap.items.find((i) => i.ref === ref);
 const refs = (items) => items.map((i) => i.seq);
 const grouped = (filter = ANY, order = 'manual') => B.groupsOf(CB.admin.items, 'b-quire', { ...ANY, ...filter }, order);

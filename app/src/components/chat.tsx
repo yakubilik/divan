@@ -19,7 +19,7 @@ import * as Haptics from 'expo-haptics';
 import { em, family, useColors, type Palette } from '../theme';
 import { brandChanges } from '../brand';
 import { useStore, useT } from '../store';
-import { locale as appLocale, t as tl } from '../i18n';
+import { activeLang, locale as appLocale, t as tl } from '../i18n';
 import { Icon, SelectableText, Spinner, Text } from './ui';
 import { AgentOrb } from './orb';
 import { ORB_CONNECTING, ORB_QUEUED, ORB_WRITING, type OrbState } from '../orb';
@@ -158,23 +158,27 @@ const NOTICE_TONE = {
  *  One capsule row — its badge, title, number and pill — and a tap drops the
  *  report out under it, the same as the web's. The paragraph that tells the
  *  agent what to do is part of the stored message and of what the agent read;
- *  it is not drawn at all. */
+ *  it is not drawn at all. The queue's report and status lines are English: in
+ *  another language the row points to the agent's reply under it instead. */
 export function TicketNoticeRow({ notice, queued, onTicket, index = 0 }: {
   notice: TicketNotice; queued?: boolean; onTicket?: (n: number) => void; index?: number;
 }) {
   const c = useColors();
   const T = useT();
   const word = T(NOTICE_TONE[notice.state].word);
+  const english = activeLang() === 'en';
   return (
     <TaskRow state={NOTICE_ROW[notice.state]} title={notice.title} meta={`#${notice.ticket}`} word={word} index={index}
       pill={NOTICE_PILL[notice.state]}
       label={`${word} #${notice.ticket}: ${notice.title}`} regionLabel={T('tnReport', { n: notice.ticket })}
       after={queued ? <Text mono style={{ fontSize: 11, color: c.faint, flexShrink: 0 }}>{T('tnQueued')}</Text> : undefined}
       details={[
-        notice.report
-          ? <SelectableText style={{ color: c.ink, fontSize: 15, lineHeight: 22 }}>{withSecrets(notice.report, c)}</SelectableText>
-          : <Text style={{ fontSize: 15, color: c.muted }}>{T('tnNoReport')}</Text>,
-        ...notice.facts.map((f) => <SelectableText mono style={{ fontSize: 12, lineHeight: 18, color: c.muted }}>{f}</SelectableText>),
+        !english
+          ? <Text style={{ fontSize: 15, color: c.muted }}>{T('tnToldBelow')}</Text>
+          : notice.report
+            ? <SelectableText style={{ color: c.ink, fontSize: 15, lineHeight: 22 }}>{withSecrets(notice.report, c)}</SelectableText>
+            : <Text style={{ fontSize: 15, color: c.muted }}>{T('tnNoReport')}</Text>,
+        ...(english ? notice.facts : []).map((f) => <SelectableText mono style={{ fontSize: 12, lineHeight: 18, color: c.muted }}>{f}</SelectableText>),
         onTicket ? <GoDetails ticket={notice.ticket} onPress={() => onTicket(notice.ticket)} /> : null,
       ]} />
   );

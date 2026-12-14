@@ -22,7 +22,7 @@ import { filedStatus, NOTICE_KEY, NOTICE_PILL, NOTICE_ROW, type RowStatus } from
 import { DetailLine, TaskRow, TaskStack } from './TaskRow';
 import { blocks, counted, doingNow, langOf, tell, workOf, type Lang, type Step, type Work } from '../lib/steps';
 import { changedFiles, lineDiff, stepFace } from '../lib/step-face';
-import { sendError, locale as uiLocale, t as tl } from '../lib/i18n';
+import { activeLang, sendError, locale as uiLocale, t as tl } from '../lib/i18n';
 import { Marked } from './Marked';
 import { isMoney, moneyWhy } from '../lib/money';
 
@@ -379,11 +379,16 @@ function PersonBubble({ item, hostKey, onTicket, onSendNow }: {
  *  One capsule row — its badge, number, title and pill — and the report behind
  *  it. The paragraph that tells the agent what to do is part of the stored
  *  message and of what the agent read; it is not drawn here at all. Where the
- *  screen can open tickets, the report ends with the way to the ticket itself. */
+ *  screen can open tickets, the report ends with the way to the ticket itself.
+ *
+ *  The queue writes its report and status lines in English. A panel shown in
+ *  another language draws neither: the agent's reply under the notice says
+ *  what came of it in that language, and the row points there. */
 function Notice({ notice, queued, onTicket }: {
   notice: TicketNotice; queued: boolean; onTicket?: ((id: number) => void) | null;
 }) {
   const word = tl(NOTICE_KEY[notice.state]);
+  const english = activeLang() === 'en';
   return (
     <TaskRow state={NOTICE_ROW[notice.state]} title={notice.title} meta={`#${notice.ticket}`} word={word}
       pill={NOTICE_PILL[notice.state]} label={`#${notice.ticket} ${word}: ${notice.title}`}
@@ -395,10 +400,12 @@ function Notice({ notice, queued, onTicket }: {
         </span>
       ) : undefined}
       details={[
-        notice.report
-          ? <div className="dv-task-text">{withSecrets(notice.report)}</div>
-          : <div className="dv-task-text is-quiet">{tl('timelineNoReportCameWith')}</div>,
-        ...notice.facts.map((f, i) => <div key={i} className="dv-task-fact">{withSecrets(f, `f${i}`)}</div>),
+        !english
+          ? <div className="dv-task-text is-quiet">{tl('noticeToldBelow')}</div>
+          : notice.report
+            ? <div className="dv-task-text">{withSecrets(notice.report)}</div>
+            : <div className="dv-task-text is-quiet">{tl('timelineNoReportCameWith')}</div>,
+        ...(english ? notice.facts : []).map((f, i) => <div key={i} className="dv-task-fact">{withSecrets(f, `f${i}`)}</div>),
         onTicket ? <button type="button" className="dv-btn dv-btn--primary dv-hit" data-go-details={notice.ticket}
           onClick={() => onTicket(notice.ticket)}>{tl('timelineGoDetails')}</button> : null,
       ]} />

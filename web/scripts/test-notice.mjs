@@ -147,6 +147,18 @@ await show(fold([user(BLOCKED_139), user(FAILED)]));
   assert.ok(document.body.textContent.includes('how is this related to you'), 'what the person added is still theirs to see');
 }
 
+// ── a panel in another language shows none of the queue's English, only where the answer is ──
+{
+  const { setLangPref } = await import(pathToFileURL(join(out, 'src/lib/i18n.js')));
+  setLangPref('tr');
+  await show(fold([user(DONE_157)]));
+  const [n] = notices();
+  await click(toggle(n));
+  assert.ok(!n.textContent.includes('the phone was unreachable') && !n.textContent.includes('merged into main'));
+  assert.ok(n.querySelector('.dv-task-text.is-quiet'), 'the row points to the reply under it');
+  setLangPref('en');
+}
+
 await act(async () => root.unmount());
 dom.window.close();
 console.log('Ticket notices: all good');

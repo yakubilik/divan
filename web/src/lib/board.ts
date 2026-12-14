@@ -28,7 +28,7 @@
  *  Held without a browser by `scripts/test-board.mjs`.
  */
 import type {
-  BoardEvent, BoardItem, BoardItemDetail, BoardPriority, BoardProject, BoardSnapshot, BoardYou, DivanColumn,
+  BoardEvent, BoardItem, BoardItemDetail, BoardKind, BoardPriority, BoardProject, BoardSnapshot, BoardYou, DivanColumn,
 } from './protocol';
 import type { MergedCard, MergedProject } from './divan';
 import { stuck, waiting } from './divan';
@@ -605,9 +605,11 @@ export interface BoardFilter {
   assignee: string[];
   priority: BoardPriority[];
   labels: string[];
+  kind: BoardKind[];
 }
 export type FilterField = keyof BoardFilter;
-export const FILTER_FIELDS: readonly FilterField[] = ['state', 'assignee', 'priority', 'labels'];
+export const FILTER_FIELDS: readonly FilterField[] = ['kind', 'state', 'assignee', 'priority', 'labels'];
+export const NO_FILTER: BoardFilter = { state: [], assignee: [], priority: [], labels: [], kind: [] };
 
 export type BoardOrder = 'manual' | 'priority' | 'updated';
 export const ORDERS: readonly BoardOrder[] = ['manual', 'priority', 'updated'];
@@ -622,7 +624,7 @@ export const assigneeOf = (item: BoardItem): string => (
 export function passes(item: BoardItem, f: BoardFilter): boolean {
   const among = (wanted: readonly string[], value: string) => !wanted.length || wanted.includes(value);
   return among(f.state, stateOf(item)) && among(f.assignee, assigneeOf(item))
-    && among(f.priority, item.priority)
+    && among(f.priority, item.priority) && among(f.kind, item.kind ?? 'task')
     && (!f.labels.length || item.labels.some((l) => f.labels.includes(l)));
 }
 

@@ -43,6 +43,12 @@ ticket's chip, below):
 - **Motion:** rows fade up as they arrive (filed together, 80ms apart), a running ring turns, a badge pops in, and the dropdown opens and folds in 300ms on `cubic-bezier(0.23, 1, 0.32, 1)`. Under `prefers-reduced-motion` none of it moves and the dropdown is simply open or shut.
 - The agent instruction is never drawn in either state.
 
+The queue writes the report and the fact lines in English. Where the screen is
+shown in another language, neither is drawn: the opened row holds one line
+saying the reply below tells what came of it (`noticeToldBelow`, the phone's
+`tnToldBelow`), since the agent answers the notice in the person's language,
+and **Go details**.
+
 The native client should read the same format and keep the same rules:
 recognize a notice only when both ends match, never show the instruction, and
 show the person's trailing words.
@@ -55,7 +61,7 @@ app's `npm test`) holds it to the web's answers on the fixtures above.
 `TicketNoticeRow`:
 
 - **Collapsed and expanded:** the same capsule task row as the web (`app/src/components/task-row.tsx`): badge, title, mono `#N`, pill and a turning chevron, then the report as selectable text and the fact lines in mono under a rail, and **Go details**. The row is one `Pressable` with `accessibilityState.expanded`. Each mount starts collapsed. With Reduce Motion on, nothing spins, staggers or drops.
-- The agent instruction is never drawn; the person's trailing words are their own bubble; a message with attachments stays a plain bubble.
+- The agent instruction is never drawn; the person's trailing words are their own bubble; a message with attachments stays a plain bubble. In another language than English the report and fact lines are not drawn either (above).
 
 ### Tickets the chat filed
 

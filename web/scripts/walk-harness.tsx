@@ -25,7 +25,7 @@ import { Fallback } from '../src/components/Fallback';
 import { answered, silent, useDivanStore } from '../src/lib/divan';
 import { useFleet } from '../src/lib/fleet';
 import { useLogs } from '../src/lib/timeline';
-import { company } from './board-fixture.js';
+import { OPEN, company } from './board-fixture.js';
 import { empty, mini, studio } from './divan-fixture.js';
 import { chat, host, items } from './panel-fixture.js';
 import { ticket, wall } from './ticket-fixture.js';
@@ -141,7 +141,13 @@ const answer = async (key: string, type: string, data: any = {}) => {
         notes: [], note_count: 0, verdict: null, last_event: null, created_at: at - 86400, updated_at: at - 60,
         started_at: at - 7200, round_started_at: at - 125 }) };
     }
-    case 'divan.project.open': return { items: [] };
+    case 'divan.project.open': {
+      // What a product is waiting on: a state or a line under one, then the list.
+      const o = OPEN.find((x) => x.id === data.item_id);
+      if (o && data.set) Object.assign(o, data.set);
+      if (o && data.comment) o.comments.push({ at: Date.now() / 1000, who: data.who ?? 'you', text: data.comment });
+      return { items: [], project_id: data.project_id, open_items: structuredClone(OPEN.filter((x) => x.project_id === data.project_id)) };
+    }
     case 'host.git': return { repos: [] };
     default: return {};
   }
