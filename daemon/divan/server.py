@@ -1637,15 +1637,22 @@ class Server:
                 continue
             since = int(checked.get(cid) or 0)
             events = sorted((e for e in self.db.tail_events(
-                cid, ("message.assistant", "turn.done", "turn.error"), limit=200) if e["seq"] > since),
-                key=lambda e: e["seq"])
-            reply, needed, upto = None, False, since
+                cid, ("message.user", "message.assistant", "turn.done", "turn.error", "pool.exhausted"),
+                limit=200) if e["seq"] > since), key=lambda e: e["seq"])
+            reply, needed, upto, asked = None, False, since, None
             for e in events:
+                if e["event"] == "message.user":
+                    asked = e["seq"]
+                    continue
                 if e["event"] == "message.assistant":
                     reply = str((e["data"] or {}).get("text") or "")
                     continue
-                needed = needed or e["event"] == "turn.error" or not _silent_reply(reply)
-                reply, upto = None, e["seq"]
+                needed = needed or e["event"] != "turn.done" or not _silent_reply(reply)
+                reply, upto, asked = None, e["seq"], None
+            if asked is not None:
+                # Idle with a notice nothing answered: a turn that stopped at a
+                # usage limit or with every account out ends without either event.
+                needed, upto = True, asked
             if upto == since:
                 continue
             if needed:

@@ -470,3 +470,14 @@ def test_the_queue_push_carries_the_chat_id_and_nothing_more(monkeypatch):
     posted.clear()
     asyncio.run(pushmod.send_push(["ExponentPushToken[x]"], "t", "b", dict(data)))
     assert posted[0]["data"] == data
+
+
+def test_a_notice_left_unanswered_is_shown(world):
+    # Every account out: the turn ends with neither turn.done nor turn.error.
+    srv, conn, calls = spy(world["srv"], world["calls"]), world["conn"], world["calls"]
+    srv.notify = lambda kind, chat: asyncio.sleep(0)
+    cid = hidden_chat(srv, calls, conn)
+    srv.db.append_event(cid, "message.user", {"text": "notice", "quiet": True})
+    srv.db.append_event(cid, "pool.exhausted", {})
+    asyncio.run(srv._surface_notices())
+    assert srv.db.get_chat(cid)["archived"] == 0
