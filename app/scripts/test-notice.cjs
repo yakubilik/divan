@@ -54,6 +54,9 @@ checks.push(['notice: #157 reads as done, its title, a report with the build lim
   n157?.state === 'done' && n157.ticket === 157 && n157.title === 'Match mobile chat grouping to the web'
   && /built before those merges/.test(n157.report) && /not installed because the phone was unreachable/.test(n157.report)
   && n157.facts.length === 2 && !INSTRUCTION.test(JSON.stringify(n157))]);
+checks.push(['notice: a red CI (stored or new) and a queue chat\'s question are notices, not the person\'s words',
+  N.ticketNotice(F.CI_171_STORED)?.state === 'ci' && N.ticketNotice(F.CI_171)?.state === 'ci'
+  && N.ticketNotice(F.QUEUE_176)?.state === 'blocked' && !INSTRUCTION.test(JSON.stringify(N.ticketNotice(F.QUEUE_176)))]);
 checks.push(['notice: #139 is blocked and #161 failed; a person\'s words, a quote and a mismatched ticket are not notices',
   N.ticketNotice(F.BLOCKED_139)?.state === 'blocked' && N.ticketNotice(F.FAILED)?.state === 'failed'
   && [F.CONTROL, F.QUOTED, SAMPLES.OTHER_TICKET, SAMPLES.NO_INSTRUCTION].every((s) => N.ticketNotice(s) === null)]);

@@ -1568,7 +1568,8 @@ class Server:
         got, last = await asyncio.to_thread(ustabasimod.followed, after)
         for f in got:
             asks = f["kind"] == "blocked" and bool(f["ticket"])
-            if f["chat"] and not asks and self.db.get_chat(f["chat"]):
+            if f["chat"] and not asks and f["kind"] in ustabasimod.FOLLOW_KINDS \
+                    and self.db.get_chat(f["chat"]):
                 try:
                     await self.h_chat_send(None, {"chat_id": f["chat"],
                                                   "text": ustabasimod.follow_message(f),
@@ -1802,7 +1803,8 @@ class Server:
             return self.notice_chat_of(ticket=ticket) if ticket else None
         brief = await asyncio.to_thread(ustabasimod.ticket_brief, ticket) if ticket else None
         asks = kind == "blocked" and bool(ticket)
-        if brief and brief["origin"] and not asks and self.db.get_chat(brief["origin"]):
+        if brief and brief["origin"] and not asks and kind in ustabasimod.FOLLOW_KINDS \
+                and self.db.get_chat(brief["origin"]):
             return brief["origin"]
         return await self._queue_chat(ticket, (brief or {}).get("title") or "",
                                       (brief or {}).get("repo") or "", own=asks)
@@ -5346,7 +5348,7 @@ class Server:
         for item in got.get("items") or []:
             origin = item.pop("origin", None)
             cid = self.notice_chat_of(nid=item["id"])
-            if not cid and origin and ustabasimod.wants_chat(item["kind"]) and self.db.get_chat(origin):
+            if not cid and origin and item["kind"] in ustabasimod.FOLLOW_KINDS and self.db.get_chat(origin):
                 cid = origin
             if not cid and ustabasimod.wants_chat(item["kind"]):
                 cid = self.notice_chat_of(ticket=item["ticket"])

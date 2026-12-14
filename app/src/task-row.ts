@@ -67,7 +67,12 @@ export function cardWords(
 }
 
 /** A notice is a ticket that ended: its state is the notice's own. */
-export const NOTICE_ROW: Record<NoticeState, RowState> = { done: 'done', blocked: 'blocked', failed: 'failed' };
+export const NOTICE_ROW: Record<NoticeState, RowState> = {
+  done: 'done', blocked: 'blocked', failed: 'failed', ci: 'failed', note: 'unknown',
+};
+
+/** A notice whose pill is not its row's: a red CI is not a failed ticket. */
+export const NOTICE_PILL: Partial<Record<NoticeState, Key>> = { ci: 'tnCiRed' };
 
 /** The pill's word: `Completed` for a finished ticket, the notice's own word
  *  for the others (`Failed`, `Needs an answer`). The notice's spoken word for a

@@ -1291,9 +1291,10 @@ def report(ticket_id: int) -> dict:
 
 # ── following a ticket from the chat that filed it ─────────────────────────
 #
-# Every notification that needs the owner is delivered into a chat. A ticket
-# filed from a chat (`card.origin_chat`) wakes that chat, as it always did; any
-# other — filed by the CLI, the night watch, triage, another agent, or no
+# Every notification that needs the owner is delivered into a chat. How a
+# ticket filed from a chat (`card.origin_chat`) ended wakes that chat
+# (`FOLLOW_KINDS`). Anything else — the queue's housekeeping about that ticket,
+# or a ticket filed by the CLI, the night watch, triage, another agent, or no
 # ticket at all — goes to a Hermes chat the daemon opens for it (server.py,
 # `follow_tickets`), so the person answers in a conversation instead of working
 # out what a banner wanted.
@@ -1305,7 +1306,15 @@ def report(ticket_id: int) -> dict:
 #: written, which is why this is the list of exceptions and not the rule.
 QUIET_KINDS = ("limit", "reminder", "last_call", "digest", "delivered")
 
-_KIND_WORD = {"done": "is done", "blocked": "is asking something", "failed": "failed"}
+_KIND_WORD = {"done": "is done", "blocked": "is asking something", "failed": "failed",
+              "ci": "CI is red"}
+
+#: What the chat a ticket was filed from is told: how the ticket ended. The
+#: screens draw each as a ticket notice (docs/ticket-notices.md) and know no
+#: other kind, so the queue's housekeeping about a ticket (a process it left
+#: behind, a checkout it held) goes to a queue chat instead, never into that
+#: chat as words the person seems to have written.
+FOLLOW_KINDS = frozenset(_KIND_WORD)
 
 #: The owner's accounts a queue chat runs on, in the queue's own priority order
 #: (names from `claude_accounts` in the queue's config.json).
@@ -1403,12 +1412,31 @@ def followed(after: int) -> tuple[list[dict], int]:
         if not wants_chat(r["kind"]):
             continue
         lines = [ln for ln in secrets.mask(r["text"] or "").splitlines() if ln.strip()]
-        body = "\n".join(ln for ln in lines[1:] if not ln.strip().startswith("ustabasi "))
+        said = _first_line_news(lines[0] if lines else "", r["title"] or "")
+        body = "\n".join([said] * bool(said) + [
+            ln for ln in lines[1:]
+            if not ln.strip().removeprefix("Detail:").strip().startswith("ustabasi ")])
         out.append({"id": r["id"], "chat": chat, "ticket": r["ticket_id"], "kind": r["kind"],
                     "title": r["title"] or (lines[0] if lines else ""), "body": body.strip(),
                     "repo": r["repo"] or "",
                     "ask": secrets.mask(r["ask"] or "") if r["kind"] == "blocked" else ""})
     return out, max(last, after)
+
+
+def _first_line_news(first: str, title: str) -> str:
+    """What the queue's first line says after the ticket's title
+    (`#7 🔴 <title> — pushed to main but CI is red: …`): for some kinds that is
+    all the news there is. Empty when it is only the status word, or when there
+    is no title to read past (a line with no ticket is the head already). The
+    queue cuts a long title at 70 characters on some lines."""
+    if not title:
+        return ""
+    cut = next((t for t in (title, title[:70]) if t in first), None)
+    if cut is None:
+        return ""
+    rest = first.split(cut, 1)[1]
+    said = rest.split(" — ", 1)[1].strip() if " — " in rest else ""
+    return "" if said.lower() in ("done", "blocked", "failed") else said
 
 
 def newest_notification() -> int:
