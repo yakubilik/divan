@@ -369,9 +369,9 @@ group('started: first in line, or exactly what holds it');
   // the queue words its lines in the owner's language (ustabasi/words.py): the clock is read without the word before it
   const said = (msg) => queue().map((x) => (x.id === 201 ? { ...x, last_event: { ts: NOW - 20, kind: 'limit', msg } } : x));
   ok('the time of a limit is read from a line in another language, with its date when it has one',
-    block(201, said("le compte main est limite jusqu'a 17:05; on attend")) === 'usage limit until 17:05'
-    && block(201, said("le compte main est limite jusqu'a 02.10 17:05")) === 'usage limit until 02.10 17:05'
-    && block(201, said('le compte main est limite')) === 'usage limit');
+    block(201, said('zorvek main blimta vesh 17:05; quorr')) === 'usage limit until 17:05'
+    && block(201, said('zorvek main blimta vesh 02.10 17:05')) === 'usage limit until 02.10 17:05'
+    && block(201, said('zorvek main blimta')) === 'usage limit');
   const lanes = queue().map((x) => (x.id === 44 || x.id === 41 ? { ...x, lane: 'web' } : x));
   ok('a lane another ticket is running in', block(44, lanes) === 'waits for #41 (lane web)', block(44, lanes));
   ok('the disk gate', block(44, queue(), { disk_low_since: NOW - 60 }) === 'the disk is nearly full, so the queue starts nothing');

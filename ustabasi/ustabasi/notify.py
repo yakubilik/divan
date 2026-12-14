@@ -247,7 +247,7 @@ def resend(conn, row) -> bool:
     should count it as delivered once it is, and `retried_at` is what keeps it from being
     tried a third time whatever this attempt does."""
     t = db.get(conn, row["ticket_id"]) if row["ticket_id"] else None
-    text = f"{words.say('notify.delayed', when=when(row['ts']))}\n{row['text']}"
+    text = f"⏳ {words.say('notify.delayed', when=when(row['ts']))}\n{row['text']}"
     ok, paths, tried = _deliver(text, row["ticket_id"], t["title"] if t else None, row["kind"])
     ok = ok or not tried
     if not ok:
@@ -276,8 +276,9 @@ def when(ts: float, now: float | None = None) -> str:
 # ---------------------------------------------------------------- message shape
 
 # End of a sentence followed by more text. Turkish "ustabasi note 7" style commands and
-# version numbers are not sentences, so a period has to be followed by whitespace to count.
-_SENTENCE_END = re.compile(r"[.!?…](?=\s)")
+# version numbers are not sentences, so a period has to be followed by whitespace to count;
+# nor is a period after a digit, which in some languages makes an ordinal ("round 2" is "2. ...").
+_SENTENCE_END = re.compile(r"(?:(?<!\d)\.|[!?…])(?=\s)")
 
 
 def one_line(text: str, width: int = 160) -> str:

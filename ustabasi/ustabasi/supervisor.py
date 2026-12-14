@@ -4954,12 +4954,12 @@ def _finish_done(conn, t, cfg: dict, verdict: dict) -> None:
         if retrying:
             db.update(conn, t["id"], status="done", finished_at=db.now(), merge_wait_since=None,
                       checkout_held=None, escalation=None, ask=None)
-            merge_line += words.say("notify.merge_checkout_was_busy") + "\n"
+            merge_line += "⏳ " + words.say("notify.merge_checkout_was_busy") + "\n"
         if held:
             db.event(conn, t["id"], "merge", f"checkout free again: merged by itself after being held "
                                              f"{_fmt_wait(db.now() - t['checkout_held'])}")
         if auto:
-            merge_line += words.say("notify.merge_settled", base=t["base_branch"], round=t["round"]) + "\n"
+            merge_line += "🤝 " + words.say("notify.merge_settled", base=t["base_branch"], round=t["round"]) + "\n"
     else:
         # said out loud: a done ticket whose work is not in the base is the owner's to merge
         # or drop (a comparison run: the better of the two branches)

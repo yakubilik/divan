@@ -101,6 +101,11 @@ class WholeQuestionTest(unittest.TestCase):
         s = "Sentence one is here. Sentence two."
         self.assertEqual(notify.one_question(s), notify.one_line(s))
 
+    def test_an_ordinal_number_does_not_end_the_sentence(self):
+        # Some languages write "round 2" as "2. round"; the owner must still get the numbers.
+        s = "Not a one-round job: 2. round ran out of its 45 minutes 3 times."
+        self.assertEqual(notify.one_line(s), s)
+
 
 class BlockCriterionTest(unittest.TestCase):
     """3. A settled_by_owner entry naming no criterion falls back to the one the block was about."""

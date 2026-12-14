@@ -53,14 +53,14 @@ NOTIFY = {
     "no_detail": "(no detail)",
     "no_detail_recorded": "(no detail recorded)",
     "more": "(+{n} more)",
-    "delayed": "⏳ delayed, first written {when} (no network then):",
+    "delayed": "delayed, first written {when} (no network then):",
     # a ticket that finished
     "done_tail": "{commits} commit · {where}",
     "done_worktree": "worktree {path}",
     "done_worktree_removed": "worktree removed, branch kept",
     "merge_delivery_queued": "📦 {name} delivery queued; one build once the other tickets are in.",
-    "merge_checkout_was_busy": "⏳ the main checkout was busy; the merge went through once it was free.",
-    "merge_settled": "🤝 ustabasi resolved the conflict with {base} itself (merge round {round}), nobody waited.",
+    "merge_checkout_was_busy": "the main checkout was busy; the merge went through once it was free.",
+    "merge_settled": "ustabasi resolved the conflict with {base} itself (merge round {round}), nobody waited.",
     "hand_merged": "merged by hand ({sha}), closed.",
     "kept": "not merged ({why}): branch {branch} kept, not merged and not pushed",
     "kept_comparison": "comparison run",
@@ -288,7 +288,8 @@ def pack(area: str, lang: str) -> dict:
     """The pack of one area in one language: `<lang dir>/<lang>/ustabasi/<area>.json`. {} for
     English, for anything that is not a language code, and where there is no such pack."""
     code = str(lang or "").strip()
-    if not _CODE.match(code) or code.lower() == "en" or area not in TABLES:
+    code = code.strip().lower()
+    if not _CODE.match(code) or code == "en" or area not in TABLES:
         return {}
     return _read(lang_dir() / code / "ustabasi" / f"{area}.json")
 
