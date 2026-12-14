@@ -1,6 +1,6 @@
 import { modelEffort, modelRows } from './model-settings';
 import { create } from 'zustand';
-import type { BoardFilter, BoardOrder, BoardProperty } from './board';
+import type { BoardFilter, BoardOrder, BoardProperty, BoardState } from './board';
 import type { BoardTab, Zoom } from './plan';
 import type { BoardKind, BoardPriority, CliAccount, Provider, ProviderCatalog } from './protocol';
 import { t } from './i18n';
@@ -74,9 +74,18 @@ export interface BoardPrefs {
   sprint: string;
   zoom: Zoom;
   meeting: string | null;
+  /** How many columns the board had when this was written (`COLUMNS`); stored
+   *  only, and absent from what `boardPrefs` returns. */
+  columns?: number;
 }
 
 const BOARD_KEY = 'rac.board';
+
+/** Before In review was a column of its own, a filter on In progress held what
+ *  was being checked too. A filter stored then is read with In review added to
+ *  it, once: `setBoard` writes a board down with this number, and from then on
+ *  what is stored is what the person chose, so that unticking In review sticks. */
+const COLUMNS = 5;
 
 /** What is stored for a board, read back whole: a field an older panel never
  *  wrote, or one it wrote differently, is the board as it opens. */
@@ -84,11 +93,13 @@ export function boardPrefs(d: Partial<BoardPrefs> | undefined): BoardPrefs {
   const words = <V extends string>(v: unknown): V[] => (
     Array.isArray(v) ? v.filter((x): x is V => typeof x === 'string') : []);
   const f: Partial<BoardFilter> = d?.filter ?? {};
+  const state = words<BoardState>(f.state);
   return {
     project: typeof d?.project === 'string' ? d.project : null,
     layout: d?.layout === 'list' ? 'list' : 'kanban',
     filter: {
-      state: words(f.state), assignee: words(f.assignee),
+      state: d?.columns === COLUMNS || !state.includes('in_progress') || state.includes('review') ? state : [...state, 'review'],
+      assignee: words(f.assignee),
       priority: words<BoardPriority>(f.priority), labels: words(f.labels), kind: words<BoardKind>(f.kind),
     },
     order: d?.order === 'priority' || d?.order === 'updated' ? d.order : 'manual',
@@ -114,7 +125,9 @@ export const usePrefs = create<PrefsState>((set, get) => ({
   boards: load(BOARD_KEY),
 
   setBoard: (key, patch) => {
-    const boards = { ...get().boards, [key]: { ...get().boards[key], ...patch } };
+    const was = get().boards[key];
+    const own = !was || was.columns === COLUMNS ? was : { ...was, filter: boardPrefs(was).filter };
+    const boards = { ...get().boards, [key]: { ...own, ...patch, columns: COLUMNS } };
     set({ boards });
     try { localStorage.setItem(BOARD_KEY, JSON.stringify(boards)); } catch { /* private mode */ }
   },

@@ -355,6 +355,17 @@ export function Backlog({ board, live, project, onOpen, filter, onComplete, onEd
       {list.map((s) => {
         const id = s.sprint?.id ?? '';
         const closed = shut[id] ?? (s.sprint?.state === 'planned' && s.items.length > 6);
+        const sprint = s.sprint;
+        /** What there is to do with the section as a whole: complete it, start it, or make a sprint. */
+        const go = !admin ? null
+          : sprint?.state === 'active' ? { label: t('planCompleteSprint'), run: () => onComplete(sprint), primary: false, off: false }
+            : sprint?.state === 'planned' ? {
+              label: t('planStartSprint'), run: () => void run(() => live.ask('board.sprint.start', { sprint_id: sprint.id })), primary: !hasActive, off: hasActive }
+              : !sprint ? { label: t('planCreateSprint'), run: () => onEditSprint(null), primary: false, off: false } : null;
+        const more = admin && sprint ? [
+          { label: t('planEditSprint'), run: () => onEditSprint(sprint) },
+          ...(sprint.state === 'planned' ? [{ label: t('delete'), run: () => void run(() => live.ask('board.sprint.delete', { sprint_id: sprint.id })) }] : []),
+        ] : [];
         return (
           <section key={id || 'backlog'} className="dv-cb-sprint" data-sprint={id || 'backlog'} {...drop(id)}>
             <header>
@@ -365,22 +376,14 @@ export function Backlog({ board, live, project, onOpen, filter, onComplete, onEd
               {!!s.sprint && <span className="meta">{span(s.sprint.start_at, s.sprint.end_at)}</span>}
               <span className="right">
                 <Counts items={s.items} />
-                {admin && s.sprint?.state === 'active' && (
-                  <button type="button" className="dv-btn dv-btn--ghost dv-cb-small" onClick={() => onComplete(s.sprint!)}>{t('planCompleteSprint')}</button>
+                {!!go && (
+                  <button type="button" className={`dv-btn ${go.primary ? 'dv-btn--primary' : 'dv-btn--ghost'} dv-cb-small`} disabled={go.off}
+                    onClick={go.run}>{go.label}</button>
                 )}
-                {admin && s.sprint?.state === 'planned' && (
-                  <button type="button" className={`dv-btn ${hasActive ? 'dv-btn--ghost' : 'dv-btn--primary'} dv-cb-small`} disabled={hasActive}
-                    onClick={() => void run(() => live.ask('board.sprint.start', { sprint_id: s.sprint!.id }))}>{t('planStartSprint')}</button>
-                )}
-                {admin && !s.sprint && (
-                  <button type="button" className="dv-btn dv-btn--ghost dv-cb-small" onClick={() => onEditSprint(null)}>{t('planCreateSprint')}</button>
-                )}
-                {admin && !!s.sprint && (
-                  <More name={s.sprint.name} actions={[
-                    { label: t('planEditSprint'), run: () => onEditSprint(s.sprint) },
-                    ...(s.sprint.state === 'planned' ? [{ label: t('delete'), run: () => void run(() => live.ask('board.sprint.delete', { sprint_id: s.sprint!.id })) }] : []),
-                  ]} />
-                )}
+                {more.length > 0 && <span className="wide"><More name={sprint!.name} actions={more} /></span>}
+                {/* On a phone the buttons are folded into the one menu. */}
+                {(!!go && !go.off) || more.length > 0
+                  ? <span className="narrow"><More name={sprint?.name ?? t('boardBacklog')} actions={[...(go && !go.off ? [go] : []), ...more]} /></span> : null}
               </span>
             </header>
             {!closed && (

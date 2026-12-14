@@ -763,7 +763,7 @@ a.dv-wg-row:hover{background:var(--dv-s2)}
 .dv-cb-main>:nth-child(n+4){grid-area:3/1/4/3;margin-top:16px;min-width:0;min-height:0}
 /* Over the board, so a menu that grows out of a pill lies on the cards. */
 .dv-cb-top{grid-area:1/1;position:relative;z-index:2;height:40px;display:flex;align-items:center;gap:12px;min-width:0}
-.dv-cb-top>span{display:flex}
+.dv-cb-top>span{display:flex;flex:none}
 .dv-cb-top h1{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:24px;line-height:32px;font-weight:600;letter-spacing:-.02em}
 .dv-cb-tools{grid-area:1/2;position:relative;z-index:2;display:flex;align-items:center;gap:8px}
 .dv-cb-add.dv-btn{height:36px;padding:0 16px 0 12px;font-size:14px;line-height:20px;gap:6px;white-space:nowrap}
@@ -942,7 +942,7 @@ button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(-
    properties move together, and nothing inside them has a scroll of its own. */
 .dv-cb-over{position:fixed;inset:0;z-index:40}
 .dv-cb-peek{position:absolute;top:8px;right:8px;bottom:8px;box-sizing:border-box;width:920px;max-width:calc(100% - 16px);border-radius:22px;background:var(--glass-strong);box-shadow:0 0 0 1px var(--hairline),var(--shadow-float);display:flex;flex-direction:column;overflow:hidden;font-size:14px;color:var(--ink)}
-.dv-root .dv-cb-peek:focus-visible{outline:0}
+.dv-root .dv-cb-peek:focus-visible,.dv-cb-peek .body:focus-visible{outline:0}
 .dv-cb-peek header{flex:none;height:52px;box-sizing:border-box;padding:0 12px 0 28px;border-bottom:1px solid var(--glass-edge);display:flex;align-items:center;gap:8px;font-size:14px;color:var(--ink-3)}
 .dv-cb-peek header .in{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;color:var(--ink-2)}
 .dv-cb-peek header i{font-style:normal}
@@ -1008,7 +1008,7 @@ button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(-
 .dv-cb-peek .say .field{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
 .dv-cb-peek .say .box{box-sizing:border-box;min-height:40px;padding:0 4px 0 16px;border-radius:var(--radius-pill);box-shadow:inset 0 0 0 1px var(--hairline);display:flex;align-items:center;gap:4px}
 .dv-cb-peek .say .box:focus-within{box-shadow:inset 0 0 0 1px var(--ink-3)}
-.dv-cb-peek textarea{flex:1;min-width:0;box-sizing:border-box;height:40px;max-height:120px;padding:10px 0;resize:none;font-size:14px;line-height:20px;field-sizing:content}
+.dv-cb-peek textarea{flex:1;min-width:0;box-sizing:border-box;min-height:40px;max-height:120px;padding:10px 0;resize:none;font-size:14px;line-height:20px;field-sizing:content}
 .dv-cb-peek .say .send{flex:none;width:32px;height:32px;padding:0;border:0;border-radius:50%;background:var(--ink);color:var(--on-ink);display:grid;place-items:center}
 .dv-cb-peek .say .send:disabled{background:var(--hairline);color:var(--ink-3);cursor:default}
 .dv-cb-peek .say .refused{padding-left:16px}
@@ -1037,9 +1037,6 @@ button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(-
 .dv-cb-peek .side .dv-cb-chip:has(.label){padding-block:6px}
 .dv-cb-peek .label{max-width:100%;height:24px;padding:0 10px;font-size:12px;line-height:24px;font-weight:500}
 
-@media (max-height:740px){
-  .dv-cb-peek .top{flex:0 1 auto;min-height:0;display:flex;flex-direction:column}
-}
 
 /* Planning (components/BoardPlan.tsx): the product's tabs under its title, and
    the pages beside the board. The same surfaces as the List: a box one step off
@@ -1130,6 +1127,7 @@ button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(-
 .dv-cb-sprint .counts{font-size:13px;line-height:18px;color:var(--ink-2)}
 .dv-cb-sprint .right{margin-left:auto;display:flex;align-items:center;gap:8px}
 .dv-cb-sprint .right .counts{margin-right:4px}
+.dv-cb-sprint .right .narrow{display:none}
 .dv-cb-sprint .stack{position:relative;border-radius:16px;background:var(--panel);box-shadow:0 0 0 1px var(--glass-edge)}
 .dv-cb-sprint .dv-cb-row{border-radius:0}
 .dv-cb-sprint .slot:first-child .dv-cb-row{border-top-left-radius:16px;border-top-right-radius:16px}
@@ -1205,8 +1203,9 @@ button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(-
 .dv-cb-roadmap .sprint[data-state="active"]{font-weight:600;color:var(--ink)}
 .dv-cb-roadmap [data-item]{cursor:pointer}
 /* Meetings: the list down the left, the one open beside it. */
-.dv-cb-meetings{flex:1;min-height:0;display:grid;grid-template-columns:minmax(220px,280px) minmax(0,1fr);gap:16px;align-items:start;padding-bottom:16px}
-.dv-cb-meetings nav{min-height:0;display:flex;flex-direction:column;gap:4px}
+.dv-cb-meetings{flex:1;min-height:0;display:grid;grid-template-columns:minmax(220px,280px) minmax(0,1fr);grid-template-rows:minmax(0,1fr);gap:16px;align-items:start;padding-bottom:16px}
+/* The list has the page's height and scrolls in it, however many meetings there are. */
+.dv-cb-meetings nav{min-height:0;max-height:100%;overflow-y:auto;display:flex;flex-direction:column;gap:4px}
 .dv-cb-meetings nav button{border:1px solid transparent;border-radius:16px;background:transparent;padding:12px 16px;display:flex;flex-direction:column;align-items:flex-start;gap:2px;text-align:left;color:var(--ink-2)}
 .dv-cb-meetings nav b{font-size:14px;line-height:20px;font-weight:600}
 .dv-cb-meetings nav .meta{line-height:18px}
@@ -1259,10 +1258,20 @@ button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(-
   .dv-cb-projects button{white-space:nowrap}
   .dv-cb-main{grid-area:2/1/3/3;padding:8px 16px 0}
   .dv-cb-summary,.dv-cb-meetings{grid-template-columns:minmax(0,1fr)}
-  .dv-cb-meetings nav{flex-direction:row;overflow-x:auto}
+  .dv-cb-meetings{grid-template-rows:auto minmax(0,1fr)}
+  .dv-cb-meetings nav{flex-direction:row;max-height:none;overflow:auto hidden}
   .dv-cb-search{width:auto;flex:1}
-  .dv-cb-sprint .goal,.dv-cb-plan-row .label{display:none}
+  .dv-cb-plan-row .label{display:none}
   .dv-cb-sprint>header{flex-wrap:wrap;height:auto;min-height:44px}
+}
+/* A window too narrow for the title and the Board's five tools abreast: the
+   tools go under the title, and wrap there, rather than squeeze the name to
+   nothing. (The other tabs have two tools at most.) */
+@media (max-width:1000px) and (min-width:721px){
+  .dv-cb[data-tab="board"] .dv-cb-main{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto auto minmax(0,1fr)}
+  .dv-cb[data-tab="board"] .dv-cb-tools{grid-area:2/1;margin-top:12px;flex-wrap:wrap}
+  .dv-cb[data-tab="board"] .dv-cb-tabs{grid-area:3/1}
+  .dv-cb[data-tab="board"] .dv-cb-main>:nth-child(n+4){grid-area:4/1}
 }
 /* A phone: one line on top, with the product in it and the buttons behind a
    menu; the tabs scroll along; the tools in one row of 44px buttons; the
@@ -1280,7 +1289,7 @@ button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(-
   #root:has([data-board-screen]) .dv-topline [data-inbox]{position:relative}
   #root:has([data-board-screen]) .dv-topline [data-inbox] .dv-badge{position:absolute;top:5px;right:4px;min-width:16px;height:16px;padding:0 4px;border-radius:8px;box-shadow:0 0 0 2px var(--canvas)}
   #root:has([data-board-screen]) .dv-topline .sys .nav{display:none}
-  #root:has([data-board-screen]) .dv-topline .sys .dv-menu-btn{display:inline-flex;width:44px;height:44px;padding:0;border:0;border-radius:var(--radius-pill);background:transparent;color:var(--ink-2);align-items:center;justify-content:center}
+  #root:has([data-board-screen]) .dv-topline .sys .dv-menu-btn{order:9;display:inline-flex;width:44px;height:44px;padding:0;border:0;border-radius:var(--radius-pill);background:transparent;color:var(--ink-2);align-items:center;justify-content:center}
   #root:has([data-board-screen]) .dv-topline .sys .dv-menu-btn svg{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round}
   /* Its menu: the line's own buttons, one under another. */
   #root:has([data-board-screen]) .dv-topline .sys[data-menu] .nav{display:flex;flex-direction:column;position:absolute;top:calc(100% + 4px);right:4px;z-index:6;width:200px;box-sizing:border-box;padding:6px;border-radius:16px;background:var(--glass-strong);box-shadow:0 0 0 1px var(--hairline),var(--shadow-float)}
@@ -1335,9 +1344,11 @@ button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(-
   .dv-cb-sprint .dv-cb-plan-row>.waiting{display:flex;grid-area:2/3;font-size:12px}
   .dv-cb-sprint .dv-cb-plan-row .end>[data-mark="priority"]{grid-area:1/4/3/5}
   .dv-cb-sprint .dv-cb-plan-row .end>[data-who]{grid-area:1/5/3/6}
-  .dv-cb-sprint>header{padding:4px 4px 10px;align-items:baseline;flex-wrap:wrap;height:auto}
-  .dv-cb-sprint .right{margin-left:0;flex:1 0 100%}
-  .dv-cb-sprint .right>.dv-btn,.dv-cb-sprint .right>.dv-cb-chipslot{display:none}
+  .dv-cb-sprint>header{padding:0 0 6px 4px;align-items:center;flex-wrap:wrap;height:auto}
+  .dv-cb-sprint .right{display:contents}
+  .dv-cb-sprint .right .counts{order:3;flex:1 0 100%;margin:0}
+  .dv-cb-sprint .right>.dv-btn,.dv-cb-sprint .right .wide{display:none}
+  .dv-cb-sprint .right .narrow{display:flex;order:2;margin-left:auto}
   .dv-cb-sprint .fold h2{font-size:16px;line-height:24px}
   .dv-cb-sprint .fold svg{display:none}
   .dv-cb-peek header{padding-left:16px}

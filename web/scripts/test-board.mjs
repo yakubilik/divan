@@ -304,8 +304,10 @@ group('the company board: who may pick an item up, and where it lands');
     eq(B.landing(of('QUI-68'), 'review', review, null, 'priority'), { id: 'i68', column: 'review' })
     && eq(B.landing(of('QUI-58'), 'in_progress', grouped().groups[2].items, null, 'priority'), { id: 'i58', column: 'in_progress' })
     && B.landing(of('QUI-58'), 'review', review, null, 'priority') === null);
-  ok('an item is the Verifier’s while it is checked and the Coder’s the rest of the time',
-    eq([58, 66, 49, 50].map((n) => B.agentRole(of(`QUI-${n}`))), ['verifier', 'coder', 'coder', 'coder']));
+  ok('an item is the Verifier’s only while a ticket is running in review, and the Coder’s the rest of the time',
+    eq([58, 66, 49, 50].map((n) => B.agentRole(of(`QUI-${n}`))), ['verifier', 'coder', 'coder', 'coder'])
+    && B.agentRole({ ...of('QUI-58'), ticket: null }) === 'coder' && B.agentRole({ ...of('QUI-58'), status: 'queued' }) === 'coder'
+    && B.agentRole({ ...of('QUI-58'), status: null, ticket: null, assignee: null }) === 'coder');
 }
 
 group('the company board: a poll redraws only what changed');

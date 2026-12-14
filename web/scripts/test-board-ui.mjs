@@ -286,13 +286,13 @@ try {
       const lane = document.querySelector('.dv-cb-col');
       return [...document.querySelectorAll('.dv-cb-col .dv-cb-head')].map((h) => {
         const name = getComputedStyle(h.querySelector('h2')), n = h.querySelector('.n'), c = getComputedStyle(n);
-        const add = h.querySelector('button[aria-label^="Add to"]');
+        const add = h.querySelector('button[aria-label^="Add to"]'), review = h.closest('section').dataset.state === 'review';
         return name.textTransform === 'none' && name.color === token('--ink') && parseFloat(name.fontSize) === 14 && name.fontWeight === '600'
           && [...h.children].indexOf(h.querySelector('h2')) === 0 && n.previousElementSibling === h.querySelector('h2')
-          && parseFloat(c.fontSize) === 12 && c.color === token('--ink-3') && !!add && add.getBoundingClientRect().width === 32;
+          && parseFloat(c.fontSize) === 12 && c.color === token('--ink-3') && (review ? !add : !!add && add.getBoundingClientRect().width === 32);
       });`);
   }
-  ok('a lane’s head reads Backlog 5: its name in 14px semibold with nothing before it, the count in 12px grey beside it, and its +',
+  ok('a lane’s head reads Backlog 5: its name in 14px semibold with nothing before it, the count in 12px grey beside it, and its + (In review has none: the queue puts items there)',
     same(heads, { dark: [true, true, true, true, true], light: [true, true, true, true, true] }), say(heads));
 
   console.log('── the lanes');

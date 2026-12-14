@@ -60,6 +60,20 @@ function useDraft(key: string): [string, (next: string | ((was: string) => strin
   }];
 }
 
+/** Focus is on the panel when it opens, and on its one scroll once it has
+ *  something to scroll, so that the arrow keys, space and Page Down read it. */
+export function usePeekFocus(loaded: boolean) {
+  const panel = useRef<HTMLElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const here = panel.current;
+    // Somebody already in a box of it is left there.
+    if (here?.contains(document.activeElement) && document.activeElement !== here) return;
+    (loaded ? body.current : here)?.focus({ preventScroll: true });
+  }, [loaded]);
+  return { panel, body };
+}
+
 export function BoardPeek({ hostKey, id, board, live, why, covered, onClose, onExpand }: {
   hostKey: string;
   id: string;
@@ -78,7 +92,7 @@ export function BoardPeek({ hostKey, id, board, live, why, covered, onClose, onE
   const item = board.items.find((i) => i.id === id) ?? detail?.item ?? null;
   const project = item && board.projects.find((p) => p.id === item.project_id);
   const may = item && controls(board, item);
-  const panel = useRef<HTMLElement>(null);
+  const { panel, body } = usePeekFocus(!!item && !!may && !live.opened?.refused);
   /** Something was said from here: the activity goes to it when it arrives. */
   const sent = useRef(false);
   const say = async (send: () => Promise<void>) => {
@@ -86,7 +100,6 @@ export function BoardPeek({ hostKey, id, board, live, why, covered, onClose, onE
     try { await send(); } catch (e) { sent.current = false; throw e; }
   };
 
-  useEffect(() => { panel.current?.focus({ preventScroll: true }); }, []);
   useEffect(() => {
     if (covered) return undefined;
     const esc = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing) onClose(); };
@@ -116,7 +129,7 @@ export function BoardPeek({ hostKey, id, board, live, why, covered, onClose, onE
           </span>
         </header>
         {!!item && !!may && !live.opened?.refused ? (<>
-          <div className="body">
+          <div ref={body} className="body" tabIndex={-1}>
             <Main hostKey={hostKey} item={item} detail={detail} board={board} live={live} may={may} sent={sent} say={say} />
             <Properties item={item} detail={detail} board={board} live={live} may={may} why={why} />
           </div>

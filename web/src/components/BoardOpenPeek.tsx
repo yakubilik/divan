@@ -17,7 +17,7 @@ import { T } from '../lib/theme';
 import { Monogram } from '../ui/divan';
 import { Chip } from './BoardCreate';
 import { LINE, Line } from './BoardMarks';
-import { Activity, CommentBox, Property, Said, Tool } from './BoardPeek';
+import { Activity, CommentBox, Property, Said, Tool, usePeekFocus } from './BoardPeek';
 import { openStateName } from './BoardPlan';
 
 const STATES = ['blocked', 'waiting', 'todo', 'done'] as const;
@@ -34,7 +34,6 @@ export function BoardOpenPeek({ hostKey, id, board, covered, onClose }: {
   const [refused, setRefused] = useState('');
   const projectId = seen?.project_id ?? full?.project_id ?? '';
   const project = board.projects.find((p) => p.id === projectId);
-  const panel = useRef<HTMLElement>(null);
   const sent = useRef(false);
 
   const take = (list: DivanOpenItem[]) => setFull(list.find((o) => o.id === id) ?? null);
@@ -44,7 +43,6 @@ export function BoardOpenPeek({ hostKey, id, board, covered, onClose }: {
     openItems(hostKey, projectId).then((r) => { if (!gone) { take(r.open_items); setMine(board.you.admin); } }, () => {});
     return () => { gone = true; };
   }, [hostKey, projectId, id]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { panel.current?.focus({ preventScroll: true }); }, []);
   useEffect(() => {
     if (covered) return undefined;
     const esc = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing) onClose(); };
@@ -57,6 +55,7 @@ export function BoardOpenPeek({ hostKey, id, board, covered, onClose }: {
     try { take((await run()).open_items); } catch (e: any) { setRefused(errText(e?.code, e?.message)); throw e; }
   };
   const item = full ?? seen;
+  const { panel, body: scroll } = usePeekFocus(!!item);
   const state = item?.state ?? 'todo';
   const owner = item?.owner ?? '';
   const ownerName = board.people.find((p) => p.key === owner)?.name ?? owner;
@@ -81,7 +80,7 @@ export function BoardOpenPeek({ hostKey, id, board, covered, onClose }: {
           <span className="tools"><Tool name={t('divanClose')} path={LINE.cross} onClick={onClose} /></span>
         </header>
         {!!item && (<>
-          <div className="body">
+          <div ref={scroll} className="body" tabIndex={-1}>
             <div className="main">
               <h1>{item.title}</h1>
               <section className="description">

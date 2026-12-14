@@ -481,7 +481,8 @@ function Kanban({ groups, cancelled, onAdd, ...faces }: LayoutProps & { onAdd: (
       <div className="cols">
         {groups.map((g) => (
           <section key={g.state} className="dv-cb-col" data-state={g.state} aria-label={stateName(g.state)} {...drag.over(g.state)}>
-            <Head group={g} mark={false} onAdd={() => onAdd(g.state)} />
+            {/* The queue opens a ticket on a move into In progress and takes it to review by itself: nothing is made there by hand. */}
+            <Head group={g} mark={false} onAdd={g.state === 'review' ? undefined : () => onAdd(g.state)} />
             {/* Each column scrolls by itself, and the browser keeps its place
                 when a card above the ones being read comes or goes. */}
             <div className="cards">

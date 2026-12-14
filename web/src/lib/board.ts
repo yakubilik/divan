@@ -333,8 +333,10 @@ export const priorityName = (p: BoardPriority): string => tl(PRIORITY_NAME[p]);
 export const bars = (p: BoardPriority): number => ({ urgent: 3, high: 3, medium: 2, low: 1, none: 0 })[p];
 
 /** Who the agent is on an item: the Coder while it is being written, and the
- *  Verifier while a second agent checks it. */
-export const agentRole = (item: BoardItem): 'coder' | 'verifier' => (item.column === 'review' && !item.cancelled ? 'verifier' : 'coder');
+ *  Verifier while a second agent really is checking it: a ticket is running in
+ *  review. An item somebody put in the column by hand is nobody's being checked. */
+export const agentRole = (item: BoardItem): 'coder' | 'verifier' => (
+  item.column === 'review' && item.ticket != null && item.status === 'running' && !item.cancelled ? 'verifier' : 'coder');
 
 /** A person's letter. */
 export const initial = (name: string): string => ([...name.trim()][0] ?? '').toUpperCase();
