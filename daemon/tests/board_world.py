@@ -7,8 +7,7 @@ stub CLI, because that database belongs to another program — with a real
 
 The stub CLI takes the three things the daemon and `divan-people requests` ask
 of the real one: `add --json -` (filing a card), `add --repo ... --base ...`
-(filing an approved request) and `note ID TEXT` (answering a ticket). Like the
-real one it takes no ticket whose title is not English.
+(filing an approved request) and `note ID TEXT` (answering a ticket).
 """
 from __future__ import annotations
 
@@ -73,8 +72,6 @@ elif args[:1] == ["note"]:
     sys.exit(0)
 else:
     sys.exit("usage: add | note")
-if not title.isascii():                      # the real one's `check_title`
-    sys.exit("title must be in English")
 tid = conn.execute("SELECT COALESCE(MAX(id), 0) FROM tickets").fetchone()[0] + 1
 conn.execute("INSERT INTO tickets (id,title,status,stage,round,repo,branch,base_branch,worktree,"
              "run_dir,created_at,updated_at,started_at,finished_at,card,escalation,verdict,notes)"
@@ -213,7 +210,7 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(u, "DB_PATH", queue_db)
     monkeypatch.setattr(u, "HEARTBEAT", queue / "supervisor.heartbeat")
     monkeypatch.setattr(u, "CLI", cli)
-    # …and its config, whatever this shell names: none, so titles are English.
+    # …and its config, whatever this shell names: none.
     monkeypatch.setenv("USTABASI_CONFIG", str(tmp / "ustabasi.json"))
     # A database of this test's own: every test starts from an empty board.
     monkeypatch.setattr(servermod, "DB_PATH", tmp / "divan.sqlite")

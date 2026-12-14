@@ -809,7 +809,8 @@ export interface BoardRequest {
 export interface BoardItemDetail {
   item: BoardItem;
   summary: string;
-  /** The English title its ticket is filed with; empty where nobody wrote one. */
+  /** Legacy: an English title older builds wrote for its ticket. Nothing files with
+   *  it; a ticket takes the item's own title. */
   ticket_title: string;
   agent: { goal: string; done_criteria: string[] } | null;
   question: { text: string; since: number | null } | null;

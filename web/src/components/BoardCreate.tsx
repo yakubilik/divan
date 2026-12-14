@@ -13,7 +13,7 @@
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-  AGENT, BOARD_STATES, COLUMN_ICON, NOBODY, PRIORITIES, isEnglish, labelsOn, landsIn, priorityName, stateName,
+  AGENT, BOARD_STATES, COLUMN_ICON, NOBODY, PRIORITIES, labelsOn, landsIn, priorityName, stateName,
   type BoardMove, type BoardState,
 } from '../lib/board';
 import { t } from '../lib/i18n';
@@ -116,7 +116,6 @@ export function BoardCreate({ board, project, column, kind: kind0 = 'task', spri
   const products = projects.filter((p) => !p.hidden);
   const [title, setTitle] = useState('');
   const [summary, setSummary] = useState('');
-  const [english, setEnglish] = useState('');
   const [where, setWhere] = useState((products.find((p) => p.id === project) ?? products[0])?.id ?? '');
   const [agent, setAgent] = useState(false);
   const [person, setPerson] = useState(you.key);
@@ -131,8 +130,7 @@ export function BoardCreate({ board, project, column, kind: kind0 = 'task', spri
   // Left alone, a person's item is a thought and the agent's is next in line.
   const state = landsIn(you, chosen ?? (agent ? 'queued' : 'ice_box'));
   const names = new Map(people.map((p) => [p.key, p.name]));
-  const asksEnglish = agent && !isEnglish(title);
-  const ready = !!title.trim() && !!product && !(asksEnglish && !isEnglish(english)) && !busy;
+  const ready = !!title.trim() && !!product && !busy;
 
   const create = async () => {
     if (!ready || !product) return;
@@ -145,7 +143,6 @@ export function BoardCreate({ board, project, column, kind: kind0 = 'task', spri
       await onCreate({
         project_id: product.id, title: title.trim(),
         ...(summary.trim() ? { summary: summary.trim() } : {}),
-        ...(asksEnglish && english.trim() ? { ticket_title: english.trim() } : {}),
         assignee: agent ? { kind: 'agent' } : { kind: 'person', ...(person ? { key: person } : {}) },
         priority, labels, column: starts ? 'queued' : state, kind,
         ...(kind !== 'epic' && sprint && where === project ? { sprint_id: sprint } : {}),
@@ -167,7 +164,6 @@ export function BoardCreate({ board, project, column, kind: kind0 = 'task', spri
             aria-label={t('boardTitle')} placeholder={t('boardTitle')} onChange={(e) => setTitle(e.target.value)} />
           <textarea name="summary" rows={3} maxLength={MAX.summary} value={summary}
             aria-label={t('boardAddDescription')} placeholder={t('boardAddDescription')} onChange={(e) => setSummary(e.target.value)} />
-          {asksEnglish && <EnglishTitle value={english} onChange={setEnglish} />}
         </div>
         <div className="chips">
           <Chip name={t('workProject')} text={product?.name ?? ''} value={where} onPick={setWhere}
@@ -257,14 +253,6 @@ function NewLabel({ onAdd }: { onAdd: (label: string) => void }) {
   );
 }
 
-function EnglishTitle({ value, onChange, autoFocus }: { value: string; onChange: (v: string) => void; autoFocus?: boolean }) {
-  return (
-    <input name="ticket_title" autoFocus={autoFocus} autoComplete="off" maxLength={MAX.title} value={value} className="english"
-      aria-label={t('boardEnglishTitle')} placeholder={t('boardEnglishTitle')} aria-invalid={!isEnglish(value) || undefined}
-      onChange={(e) => onChange(e.target.value)} />
-  );
-}
-
 export function Foot({ refused, disabled, go, onCancel }: { refused: string; disabled: boolean; go: string; onCancel: () => void }) {
   return (
     <div className="foot">
@@ -273,31 +261,5 @@ export function Foot({ refused, disabled, go, onCancel }: { refused: string; dis
       <button type="button" className="dv-btn dv-btn--ghost" onClick={onCancel}>{t('cancel')}</button>
       <button type="submit" className="dv-btn dv-btn--primary" disabled={disabled}>{go}</button>
     </div>
-  );
-}
-
-/** An item handed to the agent by a drag, whose title the queue will not take:
- *  the same field, on its own. Once it is written the same move is made. */
-export function AskEnglish({ title, onGive }: { title: string; onGive: (english: string | null) => Promise<void> }) {
-  const [english, setEnglish] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [refused, setRefused] = useState('');
-  const ready = !!english.trim() && isEnglish(english) && !busy;
-  const give = async () => {
-    if (!ready) return;
-    setBusy(true);
-    try { await onGive(english.trim()); } catch (e: any) { setRefused(e?.message || t('error')); setBusy(false); }
-  };
-  return (
-    <Modal onClose={() => { void onGive(null); }} width={640} align="top" raised pinned={busy}>
-      <form role="dialog" aria-modal="true" aria-label={t('boardEnglishTitle')} className="dv-cb-new"
-        onSubmit={(e) => { e.preventDefault(); void give(); }}>
-        <div className="words" style={{ paddingBottom: 16 }}>
-          <p className="said">{title}</p>
-          <EnglishTitle value={english} onChange={setEnglish} autoFocus />
-        </div>
-        <Foot refused={refused} disabled={!ready} go={t('save')} onCancel={() => { void onGive(null); }} />
-      </form>
-    </Modal>
   );
 }

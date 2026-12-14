@@ -75,6 +75,7 @@ from typing import Any, Callable
 
 from . import ustabasi as ustabasimod
 from .errors import Err
+from .residents import reentrant_lock
 
 # ── the vocabulary ───────────────────────────────────────────────────────────
 
@@ -172,9 +173,6 @@ def column_for(ticket: dict) -> str:
 #: or three sentences; anything longer is the agent face, or it is a new card.
 MAX_TITLE = 160
 MAX_SUMMARY = 600
-
-#: The refusal of a card that would be filed with a title that is not English.
-NEEDS_ENGLISH_TITLE = "needs_english_title"
 
 #: The slug of the one row in `projects` that is not a product: where a card
 #: goes when no product owns its repository and no product answers to the name
@@ -433,9 +431,9 @@ CREATE TABLE IF NOT EXISTS cards (
   -- the mirror made for that ticket. Not unique and not the request's card: it
   -- says who may read it (`request_person`)
   request_of TEXT DEFAULT '',
-  -- the title its ticket is filed with, in English. The human face may be in
-  -- the owner's language; a ticket's title ends up in git. Empty where the
-  -- card's own title is English already (`filing_title`).
+  -- an English title older clients wrote for its ticket, when a ticket's title
+  -- ended up in git. Kept and shown, never filed with: a ticket is filed under
+  -- the card's own title, in the owner's language (`ticket_spec`)
   ticket_title TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_cards_board ON cards(project_id, column, position);
@@ -825,16 +823,9 @@ def item_assignee(value, executor: str | None = None) -> tuple[str | None, str]:
 
 
 def card_ticket_title(value) -> str:
-    """The English title a card's ticket is filed with; empty is none.
-
-    Refused here with `needs_english_title`, and not only when the card is
-    filed: whoever is typing it is the one who can write it again.
-    """
-    text = " ".join(str(value or "").split())[:MAX_TITLE]
-    problem = ustabasimod.check_title(text)
-    if problem:
-        raise Err(NEEDS_ENGLISH_TITLE, problem)
-    return text
+    """A card's `ticket_title` as stored; empty is none. Phone builds from
+    before tickets took the owner's language still send one."""
+    return " ".join(str(value or "").split())[:MAX_TITLE]
 
 
 def card_kind(value) -> str:
@@ -1090,9 +1081,9 @@ class Board:
     writer waiting on the first for no reason.
     """
 
-    def __init__(self, conn: sqlite3.Connection, lock: threading.Lock):
+    def __init__(self, conn: sqlite3.Connection, lock: threading.RLock | threading.Lock):
         self._c = conn
-        self._lock = lock
+        self._lock = reentrant_lock(lock)
         # …and a second lock, held across a whole mirror pass rather than
         # around one statement.
         #
@@ -1118,10 +1109,27 @@ class Board:
         self._revs = itertools.count(int(time.time() * 1000))
         self.rev = next(self._revs)
 
+    def _one(self, sql: str, args: Any = ()) -> sqlite3.Row | None:
+        with self._lock:
+            cur = self._c.execute(sql, args)
+            try:
+                return cur.fetchone()
+            finally:
+                cur.close()
+
+    def _all(self, sql: str, args: Any = ()) -> list[sqlite3.Row]:
+        with self._lock:
+            cur = self._c.execute(sql, args)
+            try:
+                return cur.fetchall()
+            finally:
+                cur.close()
+
     def _commit(self) -> None:
         """Commit, and say the board changed."""
-        self._c.commit()
-        self.rev = next(self._revs)
+        with self._lock:
+            self._c.commit()
+            self.rev = next(self._revs)
 
     def touch(self) -> int:
         """A new revision with nothing written: something the board snapshot
@@ -1140,19 +1148,22 @@ class Board:
 
     def list_projects(self) -> list[dict]:
         """The products. Not the archived ones, and never the holding place."""
-        rows = self._c.execute(
-            "SELECT * FROM projects WHERE archived=0 AND hidden=0 ORDER BY sort, name"
-        ).fetchall()
-        return [self._project(r) for r in rows]
+        with self._lock:
+            rows = self._all(
+                "SELECT * FROM projects WHERE archived=0 AND hidden=0 ORDER BY sort, name"
+            )
+            return [self._project(r) for r in rows]
 
     def get_project(self, pid: str) -> dict | None:
-        r = self._c.execute("SELECT * FROM projects WHERE id=?", (pid,)).fetchone()
-        return self._project(r) if r else None
+        with self._lock:
+            r = self._one("SELECT * FROM projects WHERE id=?", (pid,))
+            return self._project(r) if r else None
 
     def project_by_name(self, name: str) -> dict | None:
-        r = self._c.execute("SELECT * FROM projects WHERE slug=?",
-                            (slugify(name),)).fetchone()
-        return self._project(r) if r else None
+        with self._lock:
+            r = self._one("SELECT * FROM projects WHERE slug=?",
+                          (slugify(name),))
+            return self._project(r) if r else None
 
     def find_project(self, ref: str) -> dict | None:
         """A product by its id, its slug, or the name on the screen.
@@ -1166,12 +1177,13 @@ class Board:
         ref = (ref or "").strip()
         if not ref:
             return None
-        for sql, arg in (("id=?", ref), ("slug=?", ref), ("slug=?", slugify(ref)),
-                         ("name=?", ref)):
-            r = self._c.execute(f"SELECT * FROM projects WHERE {sql} ORDER BY sort, name",
-                                (arg,)).fetchone()
-            if r is not None:
-                return self._project(r)
+        with self._lock:
+            for sql, arg in (("id=?", ref), ("slug=?", ref), ("slug=?", slugify(ref)),
+                             ("name=?", ref)):
+                r = self._one(f"SELECT * FROM projects WHERE {sql} ORDER BY sort, name",
+                              (arg,))
+                if r is not None:
+                    return self._project(r)
         return None
 
     def unfiled_project(self) -> dict:
@@ -1182,10 +1194,11 @@ class Board:
         mirror already made an `unfiled` project has that row adopted as the
         holding place.
         """
-        r = self._c.execute("SELECT * FROM projects WHERE slug=?", (UNFILED,)).fetchone()
-        if r is None:                                            # pragma: no cover
-            raise ValueError("the unfiled holding place is missing; run the migration")
-        return self._project(r)
+        with self._lock:
+            r = self._one("SELECT * FROM projects WHERE slug=?", (UNFILED,))
+            if r is None:                                            # pragma: no cover
+                raise ValueError("the unfiled holding place is missing; run the migration")
+            return self._project(r)
 
     def create_project(self, name: str, repos: list[str] | None = None,
                        branches: list[str] | None = None, *, slug: str | None = None,
@@ -1221,7 +1234,7 @@ class Board:
         key = slugify(slug) if (slug or "").strip() else slugify(name)
         if key == UNFILED:
             raise ValueError(f"'{UNFILED}' is reserved for the cards no product has claimed")
-        if self._c.execute("SELECT 1 FROM projects WHERE slug=?", (key,)).fetchone():
+        if self._one("SELECT 1 FROM projects WHERE slug=?", (key,)):
             raise ValueError("a project with that name already exists")
         now = time.time()
         row = {"id": new_id(), "name": name[:MAX_TITLE], "slug": key,
@@ -1235,7 +1248,7 @@ class Board:
             # The short key is read off the slug here, under the lock that
             # also guards every other project write, so two products made at
             # once cannot both be given DIV.
-            row["key"] = key_for(key, {r[0] for r in self._c.execute(
+            row["key"] = key_for(key, {r[0] for r in self._all(
                 "SELECT key FROM projects WHERE key != ''")})
             self._c.execute(f"INSERT INTO projects ({cols}) VALUES ({vals})", row)
             self._commit()
@@ -1298,8 +1311,8 @@ class Board:
             # Every card's number is said with it, so a new key renames them
             # all at once (DIV-12 becomes DVN-12); the numbers themselves stay.
             out["key"] = project_key(fields["key"])
-            if self._c.execute("SELECT 1 FROM projects WHERE key=? AND id!=?",
-                               (out["key"], project_id)).fetchone():
+            if self._one("SELECT 1 FROM projects WHERE key=? AND id!=?",
+                         (out["key"], project_id)):
                 raise ValueError(f"another project has the key {out['key']}")
         if out:
             out["updated_at"] = time.time()
@@ -1341,14 +1354,15 @@ class Board:
         if not path:
             return None
         best: tuple[str, str] | None = None
-        for row in self._c.execute("SELECT project_id, path FROM project_repos"):
-            owned = repo_path(row["path"])
-            if not owned:
-                continue
-            if path == owned or path.startswith(owned + "/"):
-                if best is None or len(owned) > len(best[1]):
-                    best = (row["project_id"], owned)
-        return self.get_project(best[0]) if best else None
+        with self._lock:
+            for row in self._all("SELECT project_id, path FROM project_repos"):
+                owned = repo_path(row["path"])
+                if not owned:
+                    continue
+                if path == owned or path.startswith(owned + "/"):
+                    if best is None or len(owned) > len(best[1]):
+                        best = (row["project_id"], owned)
+            return self.get_project(best[0]) if best else None
 
     def project_for_ticket(self, ticket: dict,
                            project_for: Callable[[str], str | None] | None = None
@@ -1390,9 +1404,9 @@ class Board:
         history, and a page that kept them in two lists would have to decide
         which of them "next" belongs to.
         """
-        rows = self._c.execute(
+        rows = self._all(
             "SELECT * FROM milestones WHERE project_id=? ORDER BY at, rowid",
-            (project_id,)).fetchall()
+            (project_id,))
         return [{"id": r["id"], "at": r["at"], "title": r["title"],
                  "note": r["note"] or "", "kind": r["kind"] or ""} for r in rows]
 
@@ -1455,9 +1469,9 @@ class Board:
         second is a reminder to chase, the third is a list. Done sinks to the
         bottom and stays — a beta is partly described by what it was waiting for.
         """
-        rows = self._c.execute(
+        rows = self._all(
             "SELECT * FROM open_items WHERE project_id=? ORDER BY sort, created_at, rowid",
-            (project_id,)).fetchall()
+            (project_id,))
         out = [self._open_view(r) for r in rows]
         if not include_done:
             out = [o for o in out if o["state"] != "done"]
@@ -1474,7 +1488,7 @@ class Board:
                 "closed_at": r["closed_at"]}
 
     def get_open_item(self, item_id: str) -> dict | None:
-        r = self._c.execute("SELECT * FROM open_items WHERE id=?", (item_id,)).fetchone()
+        r = self._one("SELECT * FROM open_items WHERE id=?", (item_id,))
         return self._open_view(r) if r else None
 
     def add_open_item(self, project_id: str, title: str, body: str = "",
@@ -1572,46 +1586,47 @@ class Board:
             self._commit()
 
     def branches(self, project_id: str) -> list[dict]:
-        rows = self._c.execute(
+        rows = self._all(
             "SELECT * FROM branches WHERE project_id=? ORDER BY sort, kind",
-            (project_id,)).fetchall()
+            (project_id,))
         return [dict(r) for r in rows]
 
     def branch(self, project_id: str, kind: str) -> dict | None:
-        r = self._c.execute("SELECT * FROM branches WHERE project_id=? AND kind=?",
-                            (project_id, kind)).fetchone()
+        r = self._one("SELECT * FROM branches WHERE project_id=? AND kind=?",
+                      (project_id, kind))
         return dict(r) if r else None
 
     def ensure_branch(self, project_id: str, kind: str, name: str | None = None,
                       sort: int = 99) -> dict:
-        found = self.branch(project_id, kind)
-        if found:
-            return found
-        row = {"id": new_id(), "project_id": project_id, "kind": kind,
-               "name": name or BRANCH_NAMES.get(kind) or kind.replace("_", " ").title(),
-               "summary": "", "summary_at": None, "sort": sort, "created_at": time.time()}
         with self._lock:
+            found = self.branch(project_id, kind)
+            if found:
+                return found
+            row = {"id": new_id(), "project_id": project_id, "kind": kind,
+                   "name": name or BRANCH_NAMES.get(kind) or kind.replace("_", " ").title(),
+                   "summary": "", "summary_at": None, "sort": sort, "created_at": time.time()}
             self._c.execute(
                 "INSERT INTO branches (id,project_id,kind,name,summary,summary_at,sort,created_at)"
                 " VALUES (:id,:project_id,:kind,:name,:summary,:summary_at,:sort,:created_at)", row)
             self._commit()
-        return self.branch(project_id, kind)
+            return self.branch(project_id, kind)
 
     # ── the board ──────────────────────────────────────────────────────────
 
     def board(self, project_id: str) -> dict:
         """One project's board: its branches, and its cards by column in order."""
-        project = self.get_project(project_id)
-        if project is None:
-            raise ValueError("no such project")
-        rows = self._c.execute(
-            _CARD_SELECT
-            + " WHERE c.project_id=? ORDER BY c.column, c.position", (project_id,)).fetchall()
-        cards = [self._card(r) for r in rows]
-        columns = {col: [c for c in cards if c["column"] == col] for col in COLUMNS}
-        return {"project": project,
-                "branches": self._branch_views(project_id, cards),
-                "columns": columns}
+        with self._lock:
+            project = self.get_project(project_id)
+            if project is None:
+                raise ValueError("no such project")
+            rows = self._all(
+                _CARD_SELECT
+                + " WHERE c.project_id=? ORDER BY c.column, c.position", (project_id,))
+            cards = [self._card(r) for r in rows]
+            columns = {col: [c for c in cards if c["column"] == col] for col in COLUMNS}
+            return {"project": project,
+                    "branches": self._branch_views(project_id, cards),
+                    "columns": columns}
 
     def cards(self, project_id: str | None = None) -> list[dict]:
         q = _CARD_SELECT
@@ -1620,18 +1635,18 @@ class Board:
             q += " WHERE c.project_id=?"
             args = (project_id,)
         q += " ORDER BY c.column, c.position"
-        return [self._card(r) for r in self._c.execute(q, args).fetchall()]
+        return [self._card(r) for r in self._all(q, args)]
 
     def get_card(self, card_id: str, agent: bool = True) -> dict | None:
-        r = self._c.execute(
+        r = self._one(
             _CARD_SELECT
-            + " WHERE c.id=?", (card_id,)).fetchone()
+            + " WHERE c.id=?", (card_id,))
         return self._card(r, agent=agent) if r else None
 
     def card_by_ustabasi(self, ticket_id: int) -> dict | None:
-        r = self._c.execute(
+        r = self._one(
             _CARD_SELECT
-            + " WHERE c.ustabasi_id=?", (int(ticket_id),)).fetchone()
+            + " WHERE c.ustabasi_id=?", (int(ticket_id),))
         return self._card(r) if r else None
 
     def create_card(self, project_id: str, title: str, summary: str = "",
@@ -1707,8 +1722,8 @@ class Board:
         vals = ",".join(":" + k for k in row)
         with self._lock:
             try:
-                n = self._c.execute("SELECT COUNT(*) FROM cards WHERE project_id=? AND column=?",
-                                    (project_id, column)).fetchone()[0]
+                n = self._one("SELECT COUNT(*) FROM cards WHERE project_id=? AND column=?",
+                              (project_id, column))[0]
                 row["position"] = n if position is None else max(0, min(int(position), n))
                 self._c.execute("UPDATE cards SET position = position + 1"
                                 " WHERE project_id=? AND column=? AND position >= ?",
@@ -1730,13 +1745,14 @@ class Board:
         """The next number on a product, taken. Called under the lock, inside
         the write that uses it. Never lower than one already given, whatever
         `next_seq` says."""
-        have = self._c.execute("SELECT next_seq FROM projects WHERE id=?",
-                               (project_id,)).fetchone()
-        top = self._c.execute("SELECT COALESCE(MAX(seq), 0) FROM cards WHERE project_id=?",
-                              (project_id,)).fetchone()[0]
-        seq = max(int(top) + 1, int((have[0] if have else None) or 1))
-        self._c.execute("UPDATE projects SET next_seq=? WHERE id=?", (seq + 1, project_id))
-        return seq
+        with self._lock:
+            have = self._one("SELECT next_seq FROM projects WHERE id=?",
+                             (project_id,))
+            top = self._one("SELECT COALESCE(MAX(seq), 0) FROM cards WHERE project_id=?",
+                            (project_id,))[0]
+            seq = max(int(top) + 1, int((have[0] if have else None) or 1))
+            self._c.execute("UPDATE projects SET next_seq=? WHERE id=?", (seq + 1, project_id))
+            return seq
 
     def _event(self, card_id: str, kind: str, who: str, data: dict,
                at: float | None = None) -> dict:
@@ -1745,15 +1761,20 @@ class Board:
             raise ValueError(f"no such event: {kind}")
         row = {"card_id": card_id, "at": at or time.time(), "kind": kind,
                "who": who or "", "data": json.dumps(data or {}, ensure_ascii=False)}
-        cur = self._c.execute(
-            "INSERT INTO card_events (card_id, at, kind, who, data)"
-            " VALUES (:card_id, :at, :kind, :who, :data)", row)
-        if kind in CAPPED_EVENTS:
-            self._c.execute(
-                "DELETE FROM card_events WHERE card_id=? AND kind=? AND id NOT IN"
-                " (SELECT id FROM card_events WHERE card_id=? AND kind=?"
-                " ORDER BY id DESC LIMIT ?)", (card_id, kind, card_id, kind, MAX_COMMENTS))
-        return {"id": cur.lastrowid, "at": row["at"], "kind": kind, "who": row["who"],
+        with self._lock:
+            cur = self._c.execute(
+                "INSERT INTO card_events (card_id, at, kind, who, data)"
+                " VALUES (:card_id, :at, :kind, :who, :data)", row)
+            try:
+                eid = cur.lastrowid
+            finally:
+                cur.close()
+            if kind in CAPPED_EVENTS:
+                self._c.execute(
+                    "DELETE FROM card_events WHERE card_id=? AND kind=? AND id NOT IN"
+                    " (SELECT id FROM card_events WHERE card_id=? AND kind=?"
+                    " ORDER BY id DESC LIMIT ?)", (card_id, kind, card_id, kind, MAX_COMMENTS))
+        return {"id": eid, "at": row["at"], "kind": kind, "who": row["who"],
                 "data": data or {}}
 
     def add_event(self, card_id: str, kind: str, who: str, data: dict) -> dict:
@@ -1767,25 +1788,25 @@ class Board:
 
     def events(self, card_id: str, limit: int = MAX_ACTIVITY) -> list[dict]:
         """The newest `limit` lines of a card's history, oldest first."""
-        rows = self._c.execute(
+        rows = self._all(
             "SELECT id, at, kind, who, data FROM card_events WHERE card_id=?"
-            " ORDER BY id DESC LIMIT ?", (card_id, int(limit))).fetchall()
+            " ORDER BY id DESC LIMIT ?", (card_id, int(limit)))
         return [{"id": r["id"], "at": r["at"], "kind": r["kind"], "who": r["who"] or "",
                  "data": _json(r["data"], {})} for r in reversed(rows)]
 
     def request_states(self) -> dict[str, dict]:
         """The latest `request` event's values, by card: where each production
         request stands as this board last wrote it down."""
-        rows = self._c.execute(
+        rows = self._all(
             "SELECT card_id, data FROM card_events WHERE id IN"
             " (SELECT MAX(id) FROM card_events WHERE kind='request' GROUP BY card_id)"
-        ).fetchall()
+        )
         return {r["card_id"]: _json(r["data"], {}) for r in rows}
 
     def request_state(self, card_id: str) -> dict | None:
-        r = self._c.execute(
+        r = self._one(
             "SELECT data FROM card_events WHERE card_id=? AND kind='request'"
-            " ORDER BY id DESC LIMIT 1", (card_id,)).fetchone()
+            " ORDER BY id DESC LIMIT 1", (card_id,))
         return _json(r["data"], {}) if r else None
 
     def start_owed(self, card_id: str) -> bool:
@@ -1798,24 +1819,25 @@ class Board:
         true of a card that became the agent's while it was already sitting
         there: nobody moved an agent's card, so putting the column in order
         starts nothing."""
-        r = self._c.execute(
+        r = self._one(
             "SELECT kind, data FROM card_events WHERE card_id=? AND kind IN"
-            " ('moved', 'assignee') ORDER BY id DESC LIMIT 1", (card_id,)).fetchone()
+            " ('moved', 'assignee') ORDER BY id DESC LIMIT 1", (card_id,))
         return (r is not None and r["kind"] == "moved"
                 and _json(r["data"], {}).get("to") == "in_progress")
 
     def card_by_request(self, ref: str) -> dict | None:
-        r = self._c.execute(_CARD_SELECT + " WHERE c.request_ref=?", (ref,)).fetchone()
+        r = self._one(_CARD_SELECT + " WHERE c.request_ref=?", (ref,))
         return self._card(r) if r else None
 
     def people_keys(self) -> set[str]:
         """Every person the board names somewhere: who has a card, who wrote
         one down, who said something under one."""
         keys: set[str] = set()
-        for sql in ("SELECT DISTINCT assignee FROM cards",
-                    "SELECT DISTINCT created_by FROM cards",
-                    "SELECT DISTINCT who FROM card_events"):
-            keys.update(r[0] for r in self._c.execute(sql) if r[0])
+        with self._lock:
+            for sql in ("SELECT DISTINCT assignee FROM cards",
+                        "SELECT DISTINCT created_by FROM cards",
+                        "SELECT DISTINCT who FROM card_events"):
+                keys.update(r[0] for r in self._all(sql) if r[0])
         return keys
 
     def move(self, card_id: str, column: str, position: int | None = None,
@@ -1854,25 +1876,26 @@ class Board:
     def _place(self, card: dict, column: str, position: int | None, who: str,
                now: float) -> None:
         """`move`'s own writes, under the lock and inside the caller's write."""
-        # Close the gap the card leaves behind, then open one where it goes.
-        self._c.execute(
-            "UPDATE cards SET position = position - 1"
-            " WHERE project_id=? AND column=? AND position > ?",
-            (card["project_id"], card["column"], card["position"]))
-        n = self._c.execute(
-            "SELECT COUNT(*) FROM cards WHERE project_id=? AND column=? AND id!=?",
-            (card["project_id"], column, card["id"])).fetchone()[0]
-        at = n if position is None else max(0, min(position, n))
-        self._c.execute(
-            "UPDATE cards SET position = position + 1"
-            " WHERE project_id=? AND column=? AND position >= ? AND id!=?",
-            (card["project_id"], column, at, card["id"]))
-        self._c.execute(
-            "UPDATE cards SET column=?, position=?, updated_at=?, moved_at=? WHERE id=?",
-            (column, at, now, now, card["id"]))
-        if card["column"] != column:
-            self._event(card["id"], "moved", who, {"from": card["column"], "to": column},
-                        at=now)
+        with self._lock:
+            # Close the gap the card leaves behind, then open one where it goes.
+            self._c.execute(
+                "UPDATE cards SET position = position - 1"
+                " WHERE project_id=? AND column=? AND position > ?",
+                (card["project_id"], card["column"], card["position"]))
+            n = self._one(
+                "SELECT COUNT(*) FROM cards WHERE project_id=? AND column=? AND id!=?",
+                (card["project_id"], column, card["id"]))[0]
+            at = n if position is None else max(0, min(position, n))
+            self._c.execute(
+                "UPDATE cards SET position = position + 1"
+                " WHERE project_id=? AND column=? AND position >= ? AND id!=?",
+                (card["project_id"], column, at, card["id"]))
+            self._c.execute(
+                "UPDATE cards SET column=?, position=?, updated_at=?, moved_at=? WHERE id=?",
+                (column, at, now, now, card["id"]))
+            if card["column"] != column:
+                self._event(card["id"], "moved", who, {"from": card["column"], "to": column},
+                            at=now)
 
     def set_executor(self, card_id: str, executor: str | None,
                      machine: str | None = None) -> dict:
@@ -2011,56 +2034,57 @@ class Board:
         epic, a parent and a sprint are of the same product, and a sprint that
         is closed takes nothing more.
         """
-        kind = card_kind(fields["kind"]) if "kind" in fields else card["kind"]
-        got = {k: (str(fields[k] or "") if k in fields else card[k])
-               for k in ("epic_id", "parent_id", "sprint_id")}
-        if kind == "epic":
-            if any(k in fields and got[k] for k in got):
-                raise ValueError("an epic has no epic, parent or sprint")
-            got = dict.fromkeys(got, "")
-        if kind == "subtask" and not got["parent_id"]:
-            raise ValueError("a subtask needs the card it belongs to")
-        if kind != "subtask" and got["parent_id"]:
-            raise ValueError("only a subtask has a parent")
-        if card["id"] and kind != card["kind"]:
-            if card["kind"] == "epic" and self._c.execute(
-                    "SELECT 1 FROM cards WHERE epic_id=? LIMIT 1", (card["id"],)).fetchone():
-                raise ValueError("this epic still has cards in it")
-            if kind in ("epic", "subtask") and self._c.execute(
-                    "SELECT 1 FROM cards WHERE parent_id=? LIMIT 1", (card["id"],)).fetchone():
-                raise ValueError("this card has subtasks of its own")
-        for key, want in (("epic_id", ("epic",)), ("parent_id", ("story", "task", "bug"))):
-            ref = got[key]
-            if ref and ref != card[key]:
-                other = self.get_card(ref, agent=False)
-                if (other is None or other["id"] == card["id"]
-                        or other["project_id"] != card["project_id"] or other["kind"] not in want):
-                    raise ValueError(f"no such {'epic' if key == 'epic_id' else 'card'} on this product")
-        if got["sprint_id"] and got["sprint_id"] != card["sprint_id"]:
-            sprint = self.get_sprint(got["sprint_id"])
-            if sprint is None or sprint["project_id"] != card["project_id"]:
-                raise ValueError("no such sprint on this product")
-            if sprint["state"] == "closed":
-                raise ValueError("that sprint is closed")
-        out: dict[str, Any] = {}
-        events: list[tuple[str, dict]] = []
-        if kind != card["kind"]:
-            out["kind"] = kind
-            events.append(("kind", {"from": card["kind"], "to": kind}))
-        for key, event in (("epic_id", "epic"), ("parent_id", "parent"), ("sprint_id", "sprint")):
-            if got[key] != card[key]:
-                out[key] = got[key]
-                events.append((event, {"from": card[key], "to": got[key]}))
-        for key in ("start_at", "due_at"):
-            if key in fields:
-                when = parse_when(fields[key])
-                if when != card[key]:
-                    out[key] = when
-        start = out.get("start_at", card["start_at"])
-        due = out.get("due_at", card["due_at"])
-        if start is not None and due is not None and due < start:
-            raise ValueError("it cannot end before it starts")
-        return out, events
+        with self._lock:
+            kind = card_kind(fields["kind"]) if "kind" in fields else card["kind"]
+            got = {k: (str(fields[k] or "") if k in fields else card[k])
+                   for k in ("epic_id", "parent_id", "sprint_id")}
+            if kind == "epic":
+                if any(k in fields and got[k] for k in got):
+                    raise ValueError("an epic has no epic, parent or sprint")
+                got = dict.fromkeys(got, "")
+            if kind == "subtask" and not got["parent_id"]:
+                raise ValueError("a subtask needs the card it belongs to")
+            if kind != "subtask" and got["parent_id"]:
+                raise ValueError("only a subtask has a parent")
+            if card["id"] and kind != card["kind"]:
+                if card["kind"] == "epic" and self._c.execute(
+                        "SELECT 1 FROM cards WHERE epic_id=? LIMIT 1", (card["id"],)).fetchone():
+                    raise ValueError("this epic still has cards in it")
+                if kind in ("epic", "subtask") and self._c.execute(
+                        "SELECT 1 FROM cards WHERE parent_id=? LIMIT 1", (card["id"],)).fetchone():
+                    raise ValueError("this card has subtasks of its own")
+            for key, want in (("epic_id", ("epic",)), ("parent_id", ("story", "task", "bug"))):
+                ref = got[key]
+                if ref and ref != card[key]:
+                    other = self.get_card(ref, agent=False)
+                    if (other is None or other["id"] == card["id"]
+                            or other["project_id"] != card["project_id"] or other["kind"] not in want):
+                        raise ValueError(f"no such {'epic' if key == 'epic_id' else 'card'} on this product")
+            if got["sprint_id"] and got["sprint_id"] != card["sprint_id"]:
+                sprint = self.get_sprint(got["sprint_id"])
+                if sprint is None or sprint["project_id"] != card["project_id"]:
+                    raise ValueError("no such sprint on this product")
+                if sprint["state"] == "closed":
+                    raise ValueError("that sprint is closed")
+            out: dict[str, Any] = {}
+            events: list[tuple[str, dict]] = []
+            if kind != card["kind"]:
+                out["kind"] = kind
+                events.append(("kind", {"from": card["kind"], "to": kind}))
+            for key, event in (("epic_id", "epic"), ("parent_id", "parent"), ("sprint_id", "sprint")):
+                if got[key] != card[key]:
+                    out[key] = got[key]
+                    events.append((event, {"from": card[key], "to": got[key]}))
+            for key in ("start_at", "due_at"):
+                if key in fields:
+                    when = parse_when(fields[key])
+                    if when != card[key]:
+                        out[key] = when
+            start = out.get("start_at", card["start_at"])
+            due = out.get("due_at", card["due_at"])
+            if start is not None and due is not None and due < start:
+                raise ValueError("it cannot end before it starts")
+            return out, events
 
     def plan(self, card_id: str, sprint_id: str, before: str | None = None,
              who: str = "") -> dict:
@@ -2097,23 +2121,25 @@ class Board:
         """A product's sprints, or every product's, newest first, each with
         how many of its cards are done: counted now while it runs, and as it
         ended once it is closed."""
-        q, args = "SELECT * FROM sprints", ()
-        if project_id:
-            q, args = q + " WHERE project_id=?", (project_id,)
-        rows = self._c.execute(q + " ORDER BY seq DESC", args).fetchall()
-        counts = {r[0]: r[1:] for r in self._c.execute(
-            "SELECT sprint_id, SUM(column='done'), SUM(column IN ('in_progress','review')),"
-            " COUNT(*) FROM cards WHERE sprint_id!='' AND kind!='epic' GROUP BY sprint_id")}
-        return [self._sprint(r, counts.get(r["id"])) for r in rows]
+        with self._lock:
+            q, args = "SELECT * FROM sprints", ()
+            if project_id:
+                q, args = q + " WHERE project_id=?", (project_id,)
+            rows = self._c.execute(q + " ORDER BY seq DESC", args).fetchall()
+            counts = {r[0]: r[1:] for r in self._c.execute(
+                "SELECT sprint_id, SUM(column='done'), SUM(column IN ('in_progress','review')),"
+                " COUNT(*) FROM cards WHERE sprint_id!='' AND kind!='epic' GROUP BY sprint_id")}
+            return [self._sprint(r, counts.get(r["id"])) for r in rows]
 
     def get_sprint(self, sprint_id: str) -> dict | None:
-        r = self._c.execute("SELECT * FROM sprints WHERE id=?", (sprint_id,)).fetchone()
-        if r is None:
-            return None
-        n = self._c.execute(
-            "SELECT SUM(column='done'), SUM(column IN ('in_progress','review')), COUNT(*)"
-            " FROM cards WHERE sprint_id=? AND kind!='epic'", (sprint_id,)).fetchone()
-        return self._sprint(r, n)
+        with self._lock:
+            r = self._c.execute("SELECT * FROM sprints WHERE id=?", (sprint_id,)).fetchone()
+            if r is None:
+                return None
+            n = self._c.execute(
+                "SELECT SUM(column='done'), SUM(column IN ('in_progress','review')), COUNT(*)"
+                " FROM cards WHERE sprint_id=? AND kind!='epic'", (sprint_id,)).fetchone()
+            return self._sprint(r, n)
 
     @staticmethod
     def _sprint(r: sqlite3.Row, n) -> dict:
@@ -2247,21 +2273,24 @@ class Board:
 
     def epic_progress(self) -> dict[str, dict]:
         """Every epic's cards, done and all, counted over the whole board."""
-        return {r[0]: {"done": int(r[1] or 0), "total": int(r[2])} for r in self._c.execute(
-            "SELECT epic_id, SUM(column='done'), COUNT(*) FROM cards WHERE epic_id!=''"
-            " GROUP BY epic_id")}
+        with self._lock:
+            return {r[0]: {"done": int(r[1] or 0), "total": int(r[2])} for r in self._c.execute(
+                "SELECT epic_id, SUM(column='done'), COUNT(*) FROM cards WHERE epic_id!=''"
+                " GROUP BY epic_id")}
 
     def meetings(self, project_id: str | None = None) -> list[dict]:
         """A product's meetings, or every product's, the latest first."""
-        q, args = "SELECT * FROM meetings", ()
-        if project_id:
-            q, args = q + " WHERE project_id=?", (project_id,)
-        return [self._meeting(r) for r in
-                self._c.execute(q + " ORDER BY at DESC, created_at DESC", args).fetchall()]
+        with self._lock:
+            q, args = "SELECT * FROM meetings", ()
+            if project_id:
+                q, args = q + " WHERE project_id=?", (project_id,)
+            return [self._meeting(r) for r in
+                    self._c.execute(q + " ORDER BY at DESC, created_at DESC", args).fetchall()]
 
     def get_meeting(self, meeting_id: str) -> dict | None:
-        r = self._c.execute("SELECT * FROM meetings WHERE id=?", (meeting_id,)).fetchone()
-        return self._meeting(r) if r else None
+        with self._lock:
+            r = self._c.execute("SELECT * FROM meetings WHERE id=?", (meeting_id,)).fetchone()
+            return self._meeting(r) if r else None
 
     @staticmethod
     def _meeting(r: sqlite3.Row) -> dict:
@@ -2390,9 +2419,9 @@ class Board:
         """
         now = time.time()
         with self._lock:
-            dup = self._c.execute(
+            dup = self._one(
                 "SELECT * FROM cards WHERE ustabasi_id=? AND id!=?",
-                (int(ticket_id), card_id)).fetchone()
+                (int(ticket_id), card_id))
             if dup is not None and dup["request_ref"]:
                 raise ValueError(f"ticket #{int(ticket_id)} is another request's")
             # A card dragged into In Progress and filed is a queued ticket in a
@@ -2624,9 +2653,9 @@ class Board:
         if branch is None:
             return False
         with self._lock:
-            n = self._c.execute(
+            n = self._one(
                 "SELECT COUNT(*) FROM cards WHERE project_id=? AND column=?",
-                (project["id"], card["column"])).fetchone()[0]
+                (project["id"], card["column"]))[0]
             seq = self._take_seq(project["id"])
             # Planned on no board of the new product: its sprint, epic and
             # parent were the old one's.
@@ -2656,8 +2685,8 @@ class Board:
         it is placed now, wherever its status says, which is how boards from
         before this rule come right on their first poll.
 
-        Never the title: the card's is a person's, in their language, and the
-        ticket's is the English one it was filed with (`filing_title`).
+        Never the title: the card's is a person's, and what they renamed it to
+        after it was filed stays theirs.
         """
         status, detail = self._status_of(ticket)
         target = column_for(ticket)
@@ -2706,9 +2735,9 @@ class Board:
     # ── rows into answers ──────────────────────────────────────────────────
 
     def _project(self, r: sqlite3.Row) -> dict:
-        repos = [x["path"] for x in self._c.execute(
+        repos = [x["path"] for x in self._all(
             "SELECT path FROM project_repos WHERE project_id=? ORDER BY path",
-            (r["id"],)).fetchall()]
+            (r["id"],))]
         return {"id": r["id"], "name": r["name"], "slug": r["slug"],
                 "key": r["key"] or "",
                 "summary": r["summary"] or "", "kind": r["kind"] or "",
@@ -2800,24 +2829,25 @@ class Board:
         agent that stopped to ask, one that was turned down, and every card
         whose executor is a person.
         """
-        cards = self.cards(project["id"])
-        running = sum(1 for c in cards if c["agent_status"] == "running")
-        waiting = sum(1 for c in cards if _waiting(c))
-        queued = sum(1 for c in cards if c["column"] == "queued")
-        counts = {col: sum(1 for c in cards if c["column"] == col) for col in COLUMNS}
-        return {**project,
-                "branches": self._branch_views(project["id"], cards),
-                # Its own history travels with it: a page that had to ask for it
-                # separately would draw a product's life one round trip after the
-                # product, which on a phone holding four computers is the timeline
-                # arriving last on every screen.
-                "milestones": self.milestones(project["id"]),
-                # …and so does what it is still waiting on. Same reason: a panel
-                # that asked for this separately would draw every product's
-                # blockers one round trip after the product.
-                "open_items": self.open_items(project["id"]),
-                "counts": counts, "running": running, "waiting": waiting,
-                "summary_line": _summary_line(running, waiting, queued)}
+        with self._lock:
+            cards = self.cards(project["id"])
+            running = sum(1 for c in cards if c["agent_status"] == "running")
+            waiting = sum(1 for c in cards if _waiting(c))
+            queued = sum(1 for c in cards if c["column"] == "queued")
+            counts = {col: sum(1 for c in cards if c["column"] == col) for col in COLUMNS}
+            return {**project,
+                    "branches": self._branch_views(project["id"], cards),
+                    # Its own history travels with it: a page that had to ask for it
+                    # separately would draw a product's life one round trip after the
+                    # product, which on a phone holding four computers is the timeline
+                    # arriving last on every screen.
+                    "milestones": self.milestones(project["id"]),
+                    # …and so does what it is still waiting on. Same reason: a panel
+                    # that asked for this separately would draw every product's
+                    # blockers one round trip after the product.
+                    "open_items": self.open_items(project["id"]),
+                    "counts": counts, "running": running, "waiting": waiting,
+                    "summary_line": _summary_line(running, waiting, queued)}
 
     # ── the whole board, for a phone holding several machines ──────────────
 
@@ -2857,28 +2887,31 @@ class Board:
         same checkout on both from two halves of one product; which of its
         products each path belongs to is already in `projects`.
         """
-        projects = self.list_projects()
-        mine = {p["id"] for p in projects}
-        # A card whose project has been archived belongs to a board nobody is
-        # looking at: the lists have to agree, or the phone holds cards of a
-        # project it was never told about.
-        recent = time.time() - DONE_WINDOW_S
-        cards = [c for c in self.cards()
-                 if c["project_id"] in mine
-                 and (c["column"] != "done" or (c["moved_at"] or 0) >= recent)]
-        holder = self.unfiled_project()
-        # All of them, `done` included, unlike the boards above. A card in the
-        # holding place is not a card somebody has finished with — the column it
-        # is in was read off a ticket's status and no person has ever looked at
-        # it — so dropping the finished ones would be the one way a ticket out of
-        # an unknown folder could still go unseen. The list stays short on its
-        # own: a card leaves it as soon as a product claims its path.
-        unfiled = self.cards(holder["id"])
+        with self._lock:
+            projects = self.list_projects()
+            mine = {p["id"] for p in projects}
+            # A card whose project has been archived belongs to a board nobody is
+            # looking at: the lists have to agree, or the phone holds cards of a
+            # project it was never told about.
+            recent = time.time() - DONE_WINDOW_S
+            cards = [c for c in self.cards()
+                     if c["project_id"] in mine
+                     and (c["column"] != "done" or (c["moved_at"] or 0) >= recent)]
+            holder = self.unfiled_project()
+            # All of them, `done` included, unlike the boards above. A card in the
+            # holding place is not a card somebody has finished with — the column it
+            # is in was read off a ticket's status and no person has ever looked at
+            # it — so dropping the finished ones would be the one way a ticket out of
+            # an unknown folder could still go unseen. The list stays short on its
+            # own: a card leaves it as soon as a product claims its path.
+            unfiled = self.cards(holder["id"])
+            project_views = [self.project_view(p) for p in projects]
         names = {p["id"]: p["name"] for p in projects}
         names[holder["id"]] = holder["name"]
+        repos = [path for p in projects for path in p["repos"]]
         return {
             "machine": machine,
-            "projects": [self.project_view(p) for p in projects],
+            "projects": project_views,
             "cards": cards,
             "unfiled": unfiled,
             "unfiled_project_id": holder["id"],
@@ -2887,12 +2920,12 @@ class Board:
             # board has worked out whose product it is.
             "agents": [self._agent_view(c, machine, names.get(c["project_id"], ""))
                        for c in cards + unfiled if c["agent_status"] == "running"],
-            "activity": activity_of([path for p in projects for path in p["repos"]]),
+            "activity": activity_of(repos),
             # …and what the code host says about those same repositories, which
             # is the one reading here that leaves the machine. Absent per path
             # where nobody could be asked, and an empty list where nothing is
             # open: the phone draws the two differently.
-            "pulls": pulls_of([path for p in projects for path in p["repos"]]),
+            "pulls": pulls_of(repos),
         }
 
     def company(self, under: str = "") -> tuple[list[dict], list[dict]]:
@@ -2909,16 +2942,17 @@ class Board:
         a person's daemon reads them to know which of its clones are the
         product's (`adopt_company`).
         """
-        shown = self.list_projects() + [self.unfiled_project()]
-        ids = {p["id"] for p in shown}
-        recent = time.time() - DONE_WINDOW_S
-        # …and further back, what is done in a sprint that is still running,
-        # so a long sprint's board and its count agree.
-        running = {r[0] for r in self._c.execute("SELECT id FROM sprints WHERE state!='closed'")}
-        cards = [c for c in self.cards()
-                 if c["project_id"] in ids
-                 and (c["column"] != "done" or (c["moved_at"] or 0) >= recent
-                      or c["sprint_id"] in running)]
+        with self._lock:
+            shown = self.list_projects() + [self.unfiled_project()]
+            ids = {p["id"] for p in shown}
+            recent = time.time() - DONE_WINDOW_S
+            # …and further back, what is done in a sprint that is still running,
+            # so a long sprint's board and its count agree.
+            running = {r[0] for r in self._c.execute("SELECT id FROM sprints WHERE state!='closed'")}
+            cards = [c for c in self.cards()
+                     if c["project_id"] in ids
+                     and (c["column"] != "done" or (c["moved_at"] or 0) >= recent
+                          or c["sprint_id"] in running)]
         return ([{"id": p["id"], "key": p["key"], "name": p["name"], "slug": p["slug"],
                   "summary": p["summary"], "kind": p["kind"], "sort": p["sort"],
                   "hidden": p["hidden"], "repos": repo_names(p["repos"], under)}
@@ -2944,12 +2978,12 @@ class Board:
         with self._lock:
             for p in products:
                 seen.add(p["id"])
-                row = self._c.execute("SELECT * FROM projects WHERE id=?", (p["id"],)).fetchone()
+                row = self._one("SELECT * FROM projects WHERE id=?", (p["id"],))
                 if row is not None and not row["company"]:
                     continue
                 said = {k: p[k] for k in ("name", "slug", "key", "summary", "kind", "sort")}
-                if said["key"] and self._c.execute("SELECT 1 FROM projects WHERE key=? AND id!=?",
-                                                   (said["key"], p["id"])).fetchone():
+                if said["key"] and self._one("SELECT 1 FROM projects WHERE key=? AND id!=?",
+                                             (said["key"], p["id"])):
                     said["key"] = ""
                 try:
                     if row is None:
@@ -2968,15 +3002,15 @@ class Board:
                 except sqlite3.IntegrityError:
                     continue
                 paths = sorted({repo_path(x) for name in p["repos"] for x in clones.get(name, ())} - {""})
-                have = sorted(r[0] for r in self._c.execute(
+                have = sorted(r[0] for r in self._all(
                     "SELECT path FROM project_repos WHERE project_id=?", (p["id"],)))
                 if paths != have:
                     self._c.execute("DELETE FROM project_repos WHERE project_id=?", (p["id"],))
                     self._c.executemany("INSERT OR IGNORE INTO project_repos (project_id, path)"
                                         " VALUES (?,?)", [(p["id"], x) for x in paths])
                     changed = True
-            for row in self._c.execute(
-                    "SELECT id FROM projects WHERE company=1 AND archived=0").fetchall():
+            for row in self._all(
+                    "SELECT id FROM projects WHERE company=1 AND archived=0"):
                 if row["id"] not in seen:
                     self._c.execute("UPDATE projects SET archived=1, updated_at=? WHERE id=?",
                                     (time.time(), row["id"]))
@@ -3397,21 +3431,6 @@ def _constraints(written) -> list[str]:
     return out + [c for c in METHOD_CONSTRAINTS if c not in out]
 
 
-def filing_title(card: dict) -> str:
-    """The title a card's ticket is filed with, in English: its `ticket_title`,
-    else its own title where that will do.
-
-    A ticket's title becomes the branch name and the merge commit. A card whose
-    own title is in the owner's language and that nobody gave an English one is
-    refused with `needs_english_title`, and nothing is filed.
-    """
-    title = (card.get("ticket_title") or "").strip() or card["title"]
-    problem = ustabasimod.check_title(title)
-    if problem:
-        raise Err(NEEDS_ENGLISH_TITLE, f"{problem}. Give the card an English ticket title.")
-    return title
-
-
 def ticket_spec(card: dict, project: dict) -> dict:
     """The card, in the shape the queue's `add` takes.
 
@@ -3423,18 +3442,16 @@ def ticket_spec(card: dict, project: dict) -> dict:
     on falls back to the title — which is, after all, what done means on a card
     somebody wrote in a sentence.
 
-    The title is `filing_title`'s everywhere in here, and a summary that is not
-    in English stands in for nothing: what an agent is handed is English
-    whatever language the human face is in.
+    The title is the card's own, in the owner's language like the rest of the
+    board: the queue keeps it out of git (its branch slug is folded to ASCII
+    and its merge commit names the worker's commit instead).
 
     The constraints are the card's own plus `METHOD_CONSTRAINTS`, which is the
     only place this daemon gets to say anything to the worker itself.
     """
     face = card.get("agent") or {}
-    title = filing_title(card)
+    title = card["title"]
     summary = (card["summary"] or "").strip()
-    if ustabasimod.check_title(summary):
-        summary = ""
     goal = (face.get("goal") or "").strip() or summary or title
     done = list(face.get("done_criteria") or []) or [title]
     repo = card.get("repo") or (project.get("repos") or [None])[0]
@@ -3506,8 +3523,7 @@ async def after_move(board: Board, card: dict,
     Either can fail on its own — no queue here, the CLI saying no — and then the
     move stands and the second value says why: a card that springs back under a
     thumb is worse than one carrying a line saying why nothing started. The
-    third value is the refusal's code where it has one: `needs_english_title`,
-    which a client can put right by asking.
+    third value is the refusal's code where it has one.
     """
     error = code = None
     if wants_bumping(card):

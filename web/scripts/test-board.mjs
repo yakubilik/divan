@@ -51,12 +51,6 @@ for (const f of readdirSync(out, { recursive: true, withFileTypes: true })) {
       spec.endsWith('.js') ? m : `${a}${spec}.js${z}`
     )));
 }
-// The chat window's agent mark (Sidebar's ProviderMark) imports the tools'
-// icons; outside vite a picture is its address.
-mkdirSync(join(out, 'src', 'assets'), { recursive: true });
-for (const f of readdirSync(join(web, 'src', 'assets'))) {
-  if (f.endsWith('.png')) writeFileSync(join(out, 'src', 'assets', `${f}.js`), `export default ${JSON.stringify(`/assets/${f}`)};\n`);
-}
 
 // A picture is a URL to the bundler; to node it is a module that says which.
 // The model pickers draw each tool's icon (components/ModelGroups.tsx).
@@ -305,8 +299,6 @@ group('the company board: who may pick an item up, and where it lands');
     B.landing(of('QUI-62'), 'queued', queued, 'i61', 'manual') === null
     && B.landing(of('QUI-62'), 'queued', queued, null, 'priority') === null
     && eq(B.landing(of('QUI-67'), 'queued', queued, 'i61', 'priority'), { id: 'i67', column: 'queued' }));
-  ok('only the letters the queue refuses make a title ask for an English one',
-    !B.isEnglish(of('QUI-63').title) && B.isEnglish('Café menú, 2nd try') && B.isEnglish(''));
 }
 
 group('the company board: a poll redraws only what changed');

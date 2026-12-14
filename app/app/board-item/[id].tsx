@@ -28,7 +28,7 @@ import { errText, locale } from '../../src/i18n';
 import { answers } from '../../src/waiting';
 import { em, RADIUS, useTokens } from '../../src/theme';
 import { activity, ACTIVITY_MIN, KIND_LABEL, KINDS, kindOf, sprintsOf, assigneeKey, assignees, BOARD_COLUMNS, boardHost, controls, DECIDE_TIMEOUT_MS, labelsOn,
-         owesEnglish, PRIORITY_LABEL, questionShown, shownIn, toNewest, when } from '../../src/board';
+         PRIORITY_LABEL, questionShown, shownIn, toNewest, when } from '../../src/board';
 import type { BoardItem, BoardItemDetail, BoardSnapshot, DivanColumn } from '../../src/protocol';
 
 const one = (v: string | string[] | undefined): string => (Array.isArray(v) ? v[0] : v) || '';
@@ -164,18 +164,7 @@ function Item({ host, snap, item, detail }: {
     if (got.error) alert(got.error);
   };
   const moveTo = async (column: DivanColumn) => {
-    try { await move(column); } catch (e: any) {
-      if (e?.code !== 'needs_english_title') { refused(e); return; }
-      prompt({
-        title: T('boEnglishTitle'), value: detail?.ticket_title ?? '', confirm: T('save'), cancel: T('cancel'),
-        submit: async (v) => {
-          try {
-            await writeBoard(host, 'board.item.update', { item_id: item.id, ticket_title: v.trim() });
-            await move(column);
-          } catch (again: any) { return errText(again?.code, again?.message); }
-        },
-      });
-    }
+    try { await move(column); } catch (e: any) { refused(e); }
   };
 
   // ── the activity ──
@@ -342,11 +331,6 @@ function Details({ host, snap, item, detail, onClose }: {
         <AssigneeMark assignee={item.assignee} size={24} />
         {value(who, !item.assignee)}
       </DetailRow>
-      {may.change && owesEnglish(item) && (
-        <DetailRow label={T('boEnglishTitle')}>
-          <EnglishTitle value={detail?.ticket_title ?? ''} onDone={(ticket_title) => change({ ticket_title })} />
-        </DetailRow>
-      )}
       <Planning snap={snap} item={item} may={may.change} onChange={change} />
       <DetailRow label={T('boPriority')} value={T(PRIORITY_LABEL[item.priority])}
         items={may.change ? () => priorityMenu(T, item.priority, (priority) => change({ priority })) : null}>
@@ -410,18 +394,4 @@ function Planning({ snap, item, may, onChange }: {
       </DetailRow>
     </>}
   </>);
-}
-
-/** The English title its ticket will be filed with, written when the field is
- *  left rather than at every letter. */
-function EnglishTitle({ value, onDone }: { value: string; onDone: (title: string) => void }) {
-  const t = useTokens();
-  const T = useT();
-  const [text, setText] = useState(value);
-  return (
-    <TextInput value={text} onChangeText={setText} maxLength={160} returnKeyType="done"
-      accessibilityLabel={T('boEnglishTitle')} placeholder={T('ntTitle')} placeholderTextColor={t.ink3}
-      onEndEditing={() => { if (text.trim() !== value) onDone(text.trim()); }}
-      style={{ flex: 1, fontSize: 15, paddingVertical: 6 }} />
-  );
 }

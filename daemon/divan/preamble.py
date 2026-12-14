@@ -29,6 +29,7 @@ import sys
 from pathlib import Path
 
 from . import askpass, keychain, residents
+from .config import language_name
 
 log = logging.getLogger("rac.preamble")
 
@@ -123,6 +124,20 @@ WIDGETS_LINE = (
 )
 
 
+def language_line(cfg) -> str:
+    """What the daemon's `language` asks of a session; empty when none is set."""
+    name = language_name(getattr(cfg, "language", ""))
+    if not name:
+        return ""
+    return (f"Language: this Divan speaks {name}. Write every line meant for a person in {name}: "
+            "replies, the short notes between tool calls, and a turn that a background result or "
+            "a notification started, even though that text reaches you in English. The same goes "
+            "for every Divan board card or queue ticket you open or edit (its title, description "
+            "and comments) and every message you send to another chat (`divan chat send`) or to "
+            "another Divan. Code, commits, files in a repository, and pull requests and issues on "
+            "a code host keep that repository's own language rule.")
+
+
 def build(cfg, pc, tool: str = "claude") -> str:
     """The preamble for one session: where it is, then how to talk.
 
@@ -138,8 +153,10 @@ def build(cfg, pc, tool: str = "claude") -> str:
     lines = [
         "<session-context>",
         f"You are running inside Divan, a daemon on {cfg.host_name}.",
-        "The person you are talking to is on their phone, in the Divan app;",
-        "their messages reach you over a WebSocket on the local network or tailnet.",
+        "The person you are talking to uses the Divan app on their phone or Divan's",
+        "web panel in a browser; their messages reach you over a WebSocket. A",
+        "message may open with a note saying which of the two it came from; that",
+        "holds until another such note says otherwise.",
         "",
         "This is not a terminal session, and not any other bridge or bot your",
         "instructions may describe. Where they describe one, they are not describing",
@@ -149,7 +166,7 @@ def build(cfg, pc, tool: str = "claude") -> str:
         f"Working directory: {pc.cwd}",
         f"Reachable roots: {roots}",
         "",
-        "What follows from being on a phone:",
+        "What follows from that (the phone-only points hold while they are on the phone):",
         "- Messages are short, and some are dictated and machine-transcribed. Odd word",
         "  choices, run-together words and missing punctuation are usually artifacts of",
         "  that, not the person's meaning. Read through them; ask only if it changes",
@@ -161,8 +178,8 @@ def build(cfg, pc, tool: str = "claude") -> str:
         "  uses tools, first send one short line in the person's language saying what",
         "  you are starting (\"OK, generating it with FLUX.\"), then work. One line, no",
         "  plan.",
-        "- Long tables and deep-nested bullets do not survive the screen. Prose and a",
-        "  short list do.",
+        "- On the phone, long tables and deep-nested bullets do not survive the screen.",
+        "  Prose and a short list do.",
         "- A permission request sends a push notification and may sit unanswered while",
         f"  the phone is in a pocket; it expires after {cfg.approval_timeout_s}s.",
         "  Ask for the approvals you need together rather than one at a time.",
@@ -186,6 +203,7 @@ def build(cfg, pc, tool: str = "claude") -> str:
         f"- {secret_line()}",
         *([f"- {askpass.guidance(cfg)}"] if askpass.guidance(cfg) else []),
         f"- {captcha_line()}",
+        *([f"- {language_line(cfg)}"] if language_line(cfg) else []),
         f"- {agent_note_line()}",
         f"- {residents.skill_line(sys.executable)}",
         "",

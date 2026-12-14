@@ -309,13 +309,10 @@ try {
   await click('[data-item="i67"] h3');
   await until(`document.querySelector('${peek} h1')?.textContent === ${say(TURKISH)}`, 5000);
   await choose('Assignee', 'Coder');
-  const field = await b.evaluate(`return document.activeElement?.name;`);
-  await type('Simplify the payment page');
-  await key('Enter', 13);
   await wait(300);
-  ok('handed to the agent, an item whose title is not English asks for an English one first',
-    field === 'ticket_title' && same(await asked('board.item.update'), [{ item_id: 'i67', assignee: { kind: 'agent' }, ticket_title: 'Simplify the payment page' }]),
-    say({ field, sent: await asked('board.item.update') }));
+  ok('handed to the agent, an item whose title is in the owner’s language is handed over as it is',
+    same(await asked('board.item.update'), [{ item_id: 'i67', assignee: { kind: 'agent' } }]),
+    say({ sent: await asked('board.item.update') }));
   await b.cold('/board/i66');
   const goal = () => b.evaluate(`const d = document.querySelector('${peek} .agent'); return [d.open, d.querySelector('.said').checkVisibility(), d.querySelectorAll('li').length];`);
   const shut = await goal();

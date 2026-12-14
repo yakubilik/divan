@@ -24,7 +24,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
 import {
   AGENT, BOARD_STATES, COLUMN_ICON, MAX_COMMENT, NOBODY, PRIORITIES, activity, asked, askedNow, assignTo, assigneeOf,
-  controls, isEnglish, labelsOn, linked, priorityName, stateIcon, stateName, stateOf, toNewest, when,
+  controls, labelsOn, linked, priorityName, stateIcon, stateName, stateOf, toNewest, when,
   type ActivityRow, type BoardControls, type BoardState,
 } from '../lib/board';
 import { BOARD_POLL_MS, type BoardLive } from '../lib/board-live';
@@ -37,7 +37,7 @@ import type { BoardChange, BoardItem, BoardItemDetail, BoardKind, BoardPriority,
 import { T } from '../lib/theme';
 import { EmptyState, Monogram, Pill } from '../ui/divan';
 import { Spinner } from '../ui/kit';
-import { AskEnglish, Chip, LabelsChip, useDrop } from './BoardCreate';
+import { Chip, LabelsChip, useDrop } from './BoardCreate';
 import { KindGlyph, LINE, Letter, Line, Needs, PriorityGlyph, StateGlyph, WhoMark } from './BoardMarks';
 import { DictatingComposer, MicButton, MicNote, useMic } from './Mic';
 
@@ -77,16 +77,15 @@ export function BoardPeek({ hostKey, id, board, live, why, covered, onClose, onE
   const item = board.items.find((i) => i.id === id) ?? detail?.item ?? null;
   const project = item && board.projects.find((p) => p.id === item.project_id);
   const may = item && controls(board, item);
-  const [naming, setNaming] = useState(false);
   const panel = useRef<HTMLElement>(null);
 
   useEffect(() => { panel.current?.focus({ preventScroll: true }); }, []);
   useEffect(() => {
-    if (covered || naming) return undefined;
+    if (covered) return undefined;
     const esc = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing) onClose(); };
     window.addEventListener('keydown', esc);
     return () => window.removeEventListener('keydown', esc);
-  }, [covered, naming, onClose]);
+  }, [covered, onClose]);
 
   return (<>
     <div className="dv-cb-over" style={{ background: T.scrim }} onMouseDown={(e) => {
@@ -112,17 +111,11 @@ export function BoardPeek({ hostKey, id, board, live, why, covered, onClose, onE
         {!!item && !!may && !live.opened?.refused ? (
           <div className="body">
             <Main hostKey={hostKey} item={item} detail={detail} board={board} live={live} may={may} />
-            <Properties item={item} detail={detail} board={board} live={live} may={may} why={why} onNaming={() => setNaming(true)} />
+            <Properties item={item} detail={detail} board={board} live={live} may={may} why={why} />
           </div>
         ) : !!live.opened?.refused && <EmptyState title={live.opened.refused} />}
       </aside>
     </div>
-    {naming && !!item && (
-      <AskEnglish title={item.title} onGive={async (title) => {
-        if (title != null) await live.update(id, { assignee: { kind: 'agent' }, ticket_title: title });
-        setNaming(false);
-      }} />
-    )}
   </>);
 }
 
@@ -525,11 +518,9 @@ const Said = ({ lead, text, quiet, code }: { lead?: ReactNode; text: string; qui
   <span className="value" data-quiet={quiet || undefined} data-code={code || undefined}>{lead}<span className="t" title={text}>{text}</span></span>
 );
 
-function Properties({ item, detail, board, live, may, why, onNaming }: {
+function Properties({ item, detail, board, live, may, why }: {
   item: BoardItem; detail: BoardItemDetail | null; board: BoardSnapshot; live: BoardLive; may: BoardControls;
   why?: string;
-  /** It goes to the agent, and its title is not one the queue takes. */
-  onNaming: () => void;
 }) {
   const [refused, setRefused] = useState('');
   const change = async (fields: BoardChange) => {
@@ -574,11 +565,7 @@ function Properties({ item, detail, board, live, may, why, onNaming }: {
             {may.assign ? (
               <Chip name={t('boardAssignee')} text={name} lead={mark} value={who}
                 onPick={(v) => {
-                  if (v === who) return;
-                  // The queue files a ticket under an English title, and once it
-                  // is the agent's only the admin could still write one.
-                  if (v === AGENT && !isEnglish(item.title) && !detail?.ticket_title) onNaming();
-                  else void change({ assignee: assignTo(v) });
+                  if (v !== who) void change({ assignee: assignTo(v) });
                 }}
                 choices={[...board.people.map((p) => ({ value: p.key, label: p.name })), { value: AGENT, label: t('overviewCoder') },
                   { value: NOBODY, label: t('overviewNobody') }]

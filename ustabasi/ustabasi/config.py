@@ -19,14 +19,16 @@ CONFIG_FILE = Path(os.environ.get("USTABASI_CONFIG", REPO_DIR / "config.json"))
 _DIVAN_PY = REPO_DIR.parent / "daemon" / ".venv312" / "bin" / "python"
 
 DEFAULTS = {
-    # the language of everything that lands in git or on a ticket: commit messages, branch
-    # names, merge messages, code comments, notes written into a repo, ticket titles.
-    # Turkish titles once put Turkish into the public Divan history through the merge
-    # commit (`Merge ustabasi #N: <title>`) and the branch slug.
+    # the language of everything that lands in git: commit messages, merge messages, code
+    # comments, notes written into a repo. A ticket's title is the owner's and stays out of
+    # git: the branch slug is folded to ASCII (db.slugify) and the merge commit names the
+    # worker's first commit (supervisor.merge_message). Turkish titles once put Turkish into
+    # the public Divan history through `Merge ustabasi #N: <title>`.
     "artifact_language": "en",
     # the language of what reaches the owner's phone: pushes, escalations, the questions
-    # a triage or lead session asks. The questions agents write follow it; the queue's own
-    # notification texts are English.
+    # a triage or lead session asks, ticket titles. The questions agents write follow it; the
+    # queue's own notification texts are English. Unset here, Divan's own `language`
+    # (config.toml at `divan_config`) is used, and English without that.
     "owner_language": "en",
     # extra words (regular expressions) that make a blocked question the owner's alone, beside
     # the English keys/money/billing list in supervisor.OWNER_ONLY_WORDS: the same words in the
@@ -407,14 +409,26 @@ DEFAULTS = {
 
 def load() -> dict:
     cfg = json.loads(json.dumps(DEFAULTS))
-    if CONFIG_FILE.exists():
-        user = json.loads(CONFIG_FILE.read_text())
-        for k, v in user.items():
-            if isinstance(v, dict) and isinstance(cfg.get(k), dict):
-                cfg[k].update(v)
-            else:
-                cfg[k] = v
+    user = json.loads(CONFIG_FILE.read_text()) if CONFIG_FILE.exists() else {}
+    for k, v in user.items():
+        if isinstance(v, dict) and isinstance(cfg.get(k), dict):
+            cfg[k].update(v)
+        else:
+            cfg[k] = v
+    if not user.get("owner_language"):
+        cfg["owner_language"] = divan_language(cfg.get("divan_config")) or cfg["owner_language"]
     return cfg
+
+
+def divan_language(path) -> str:
+    """Divan's own `language` (config.toml), the language its owner is spoken to in; ""
+    when it sets none or the file cannot be read."""
+    try:
+        import tomllib
+        value = tomllib.loads(Path(path).expanduser().read_text()).get("language")
+    except (ImportError, OSError, TypeError, ValueError):
+        return ""
+    return value.strip() if isinstance(value, str) else ""
 
 
 #: language codes the prompts can name; anything else is passed through as written
@@ -445,7 +459,7 @@ def setup_artifact_language(inp=None, out=None) -> str:
     inp = inp or sys.stdin
     out = out or sys.stderr
     default = DEFAULTS["artifact_language"]
-    out.write("Which language should commits, branches, code comments and ticket titles be written in?\n"
+    out.write("Which language should commits, branches and code comments be written in?\n"
               f"Language code or name [{default}]: ")
     out.flush()
     answer = (inp.readline() or "").strip() or default

@@ -23,7 +23,7 @@ import { useStore, useT } from '../src/store';
 import { errText, locale } from '../src/i18n';
 import { HOME } from '../src/shell';
 import { em, RADIUS, useTokens } from '../src/theme';
-import { AGENT, asksEnglish, backlogSections, BOARD_COLUMNS, sprintsOf, BOARD_LABEL, boardHost, COLUMN_ICON, columnView, createOf, filtering,
+import { AGENT, backlogSections, BOARD_COLUMNS, sprintsOf, BOARD_LABEL, boardHost, COLUMN_ICON, columnView, createOf, filtering,
          heldItems, holding, labelsOn, landing, landings, newItem, NO_FILTER, NOBODY, OPENS_ON, PRIORITIES, PRIORITY_LABEL,
          productOn, products, toggled, withBoard, type BoardFilter, type Held, type NewItem } from '../src/board';
 import type { BoardItem, BoardProject, BoardSnapshot, DivanColumn } from '../src/protocol';
@@ -299,11 +299,6 @@ function CreateSheet({ snap, host, draft: d, onDraft, onMade, onClose }: {
       <TextInput value={d.title} onChangeText={(title) => put({ title })} autoFocus multiline maxLength={160}
         accessibilityLabel={T('ntTitle')} placeholder={T('ntTitle')} placeholderTextColor={t.ink3} submitBehavior="blurAndSubmit"
         style={{ fontSize: 19, fontWeight: '600', lineHeight: 25, paddingVertical: 4 }} />
-      {asksEnglish(d) && (
-        <TextInput value={d.english} onChangeText={(english) => put({ english })} maxLength={160}
-          accessibilityLabel={T('boEnglishTitle')} placeholder={T('boEnglishTitle')} placeholderTextColor={t.ink3}
-          style={{ fontSize: 15, paddingVertical: 8 }} />
-      )}
       <TextInput value={d.summary} onChangeText={(summary) => put({ summary })} multiline maxLength={600}
         accessibilityLabel={T('boDescription')} placeholder={T('boDescription')} placeholderTextColor={t.ink3}
         style={{ fontSize: 15, lineHeight: 22, minHeight: 60, maxHeight: 140, paddingVertical: 8, textAlignVertical: 'top' }} />

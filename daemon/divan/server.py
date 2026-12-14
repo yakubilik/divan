@@ -1490,6 +1490,8 @@ class Server:
                 same_plan = (slot is self.limits.get(account_key)
                              and getattr(self, "_quota_aliases", {}).get((account_key, own_generation)) is slot)
                 if own_slot is slot or same_plan:
+                    log.warning("pool: %s reads as spent, moving chat %s off it; readings %s",
+                                account_key, s.chat_id, list(slot.values()))
                     await s.handover(None, "limit")
         except Exception:
             log.exception("the pool could not move a chat off %s", account_key)
@@ -1523,10 +1525,13 @@ class Server:
         done" and then could not: nothing woke it. This reads what the queue
         sent; a ticket filed from a chat (`card.origin_chat`) has the result sent
         into that chat as a message — the agent there picks it up and tells the
-        person, who gets the chat's own notification for it. Everything else
-        that needs the owner goes to a Hermes chat opened for its ticket
-        (`_queue_chat`), so a push or a Telegram line is never the only place it
-        is said.
+        person, who gets the chat's own notification for it. A question
+        (`blocked`) never goes there: an old chat that does not carry the
+        ticket's name is where #732, #733 and #735 waited for hours unseen, so
+        it gets a Hermes chat of its own titled after the ticket, new or bumped
+        to the top of the list. Everything else that needs the owner goes to a
+        Hermes chat opened for its ticket (`_queue_chat`), so a push or a
+        Telegram line is never the only place it is said.
 
         The place in the queue's notifications is kept on disk. The first run
         starts at the end: an old result is not news.
@@ -1556,7 +1561,8 @@ class Server:
         """Deliver every notification newer than `after` once; the newest id read."""
         got, last = await asyncio.to_thread(ustabasimod.followed, after)
         for f in got:
-            if f["chat"] and self.db.get_chat(f["chat"]):
+            asks = f["kind"] == "blocked" and bool(f["ticket"])
+            if f["chat"] and not asks and self.db.get_chat(f["chat"]):
                 try:
                     await self.h_chat_send(None, {"chat_id": f["chat"],
                                                   "text": ustabasimod.follow_message(f),
@@ -1570,8 +1576,8 @@ class Server:
             if str(f["id"]) in self._notices()["sent"]:
                 continue
             try:
-                cid = await self._queue_chat(f["ticket"], f["title"], f["repo"])
-                lang = await asyncio.to_thread(ustabasimod.owner_language)
+                cid = await self._queue_chat(f["ticket"], f["title"], f["repo"], own=asks)
+                lang = await asyncio.to_thread(ustabasimod.owner_language) or self.cfg.language
                 await self.h_chat_send(None, {"chat_id": cid,
                                               "text": ustabasimod.notice_message(f, lang)})
                 self._notice_sent(f["id"], cid)
@@ -1613,12 +1619,15 @@ class Server:
             cid = state["chats"].get(f"ticket:{int(ticket)}")
         return cid if cid and self.db.get_chat(cid) else None
 
-    async def _queue_chat(self, ticket: int | None, title: str, repo: str) -> str:
+    async def _queue_chat(self, ticket: int | None, title: str, repo: str,
+                          own: bool = False) -> str:
         """The chat a ticket's notifications go to, opened the first time.
 
         A ticket whose repository is a Divan product gets a chat of its own,
-        filed under that product; one with no product, and whatever the queue
-        says about no ticket at all, share one general queue chat (`NOTICE_GENERAL`). Opened
+        filed under that product, and so does any ticket with `own` (a question
+        for the owner), filed under its product or Unfiled; one with no product,
+        and whatever the queue says about no ticket at all, share one general
+        queue chat (`NOTICE_GENERAL`). Opened
         the way the night watch opens its chat (~/server/divan-nightly): through
         `chat.create` and `chat.update` as a client would call them, Hermes as
         the agent, on the owner's accounts in the queue's order.
@@ -1630,13 +1639,14 @@ class Server:
                     project = await asyncio.to_thread(self.db.divan.project_for_repo, repo)
                 except Exception:
                     project = None
-            key = f"ticket:{int(ticket)}" if project else "general"
+            mine = bool(ticket) and (bool(project) or own)
+            key = f"ticket:{int(ticket)}" if mine else "general"
             state = self._notices()
             cid = state["chats"].get(key)
             if cid and self.db.get_chat(cid):
                 return cid
-            if project:
-                cwd = repo if not self.policy.cwd_error(repo) else self.cfg.allowed_roots[0]
+            if mine:
+                cwd = repo if repo and not self.policy.cwd_error(repo) else self.cfg.allowed_roots[0]
                 name = f"#{ticket} {(title or '').strip()}".strip()
             else:
                 cwd, name = self.cfg.allowed_roots[0], self.NOTICE_GENERAL
@@ -1687,10 +1697,11 @@ class Server:
         if not ustabasimod.wants_chat(kind):
             return {"chat_id": self.notice_chat_of(ticket=ticket) if ticket else None}
         brief = await asyncio.to_thread(ustabasimod.ticket_brief, ticket) if ticket else None
-        if brief and brief["origin"] and self.db.get_chat(brief["origin"]):
+        asks = kind == "blocked" and bool(ticket)
+        if brief and brief["origin"] and not asks and self.db.get_chat(brief["origin"]):
             return {"chat_id": brief["origin"]}
         cid = await self._queue_chat(ticket, (brief or {}).get("title") or "",
-                                     (brief or {}).get("repo") or "")
+                                     (brief or {}).get("repo") or "", own=asks)
         return {"chat_id": cid}
 
     async def resume_interrupted(self, chat_id: str | None = None) -> None:
@@ -4069,6 +4080,7 @@ class Server:
             dev.voip_token = d["voip_token"] or None
         if d.get("device_name"):
             dev.name = d["device_name"]
+            dev.app = True
         if d.get("lang") in DEVICE_LANGS:
             dev.lang = d["lang"]
         self.cfg.save()
@@ -4590,6 +4602,11 @@ class Server:
                 # A note from another agent is not the person asking: its
                 # turn is not pushed, whichever device carried it.
                 phone = dev is not None and bool(dev.push_token) and sender is None
+                # Where the person typed it, for the model (Session._surface_note).
+                # A one-off `cli` device is a script, not a person.
+                via = (None if dev is None or sender is not None or getattr(dev, "name", "") == "cli"
+                       else "phone" if getattr(dev, "app", False) or getattr(dev, "push_token", None)
+                       else "web")
                 existing = self.db.delivery(chat_id, client_id) if client_id else None
                 if existing:
                     if existing["state"] == "failed":
@@ -4609,7 +4626,7 @@ class Server:
                 else:
                     await self._route_first(chat_id, text)
                     if self.draining:
-                        ack = await self._hold(s, chat_id, text, d.get("attachments"), client_id, phone, sender)
+                        ack = await self._hold(s, chat_id, text, d.get("attachments"), client_id, phone, sender, via)
                     else:
                         # Older unstarted work keeps its order, but a failed
                         # preparation must not block or revive on a fresh send.
@@ -4622,7 +4639,7 @@ class Server:
                             self.db.mark_chat(chat_id, seen_at=time.time())
                         queued = await s.send(text, d.get("attachments"), client_id=client_id,
                                               silent=bool(d.get("silent")) and not client_id and sender is None,
-                                              phone=phone, sender=sender)
+                                              phone=phone, sender=sender, via=via)
                         ack = {"accepted": True, "queued": queued,
                                **({"client_id": client_id} if client_id else {})}
             if answer is not None:
@@ -4695,8 +4712,8 @@ class Server:
                               "data": chat, "ts": time.time()})
 
     async def _hold(self, s, chat_id: str, text: str, attachments, client_id: str | None,
-                    phone: bool = False, sender: dict | None = None) -> dict:
-        await s.hold(text, attachments, client_id=client_id, phone=phone, sender=sender)
+                    phone: bool = False, sender: dict | None = None, via: str | None = None) -> dict:
+        await s.hold(text, attachments, client_id=client_id, phone=phone, sender=sender, via=via)
         return {"accepted": True, "queued": True, "held": True,
                 **({"client_id": client_id} if client_id else {})}
 
@@ -5919,25 +5936,18 @@ class Server:
         agent, it is filed with the queue, by the same rule as
         `divan.card.move`: a change of column files it, putting In Progress in
         order does not. That half failing leaves the move standing and says
-        why in `error`. The one thing asked first is a title the queue will
-        take: without one the item is refused where it is, so the client can
-        ask for the English title and send the same move again."""
+        why in `error`."""
         actor = self._board_actor(dev)
         card = self._board_card(d, actor, "move")
         self._board_write(actor)
         column = str(d.get("column") or "")
-        if (divanmod.wants_ustabasi({**card, "column": column})
-                and (card["column"] != column or self.db.divan.start_owed(card["id"]))):
-            divanmod.filing_title(card)             # raises `needs_english_title`
         try:
             card = self.db.divan.move(card["id"], column, d.get("position"),
                                       who=actor["key"])
         except (ValueError, TypeError) as exc:
             raise Err("bad_move", str(exc))
-        card, error, code = await divanmod.after_move(
+        card, error, _ = await divanmod.after_move(
             self.db.divan, card, is_allowed=self.policy.is_allowed_cwd, warn=log.warning)
-        if code:                        # the title was changed while it was being filed
-            raise Err(code, error)
         return {"item": self._board_item(card), "error": error}
 
     async def h_board_comment(self, dev: Device, d: dict) -> dict:

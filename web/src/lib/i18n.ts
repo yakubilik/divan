@@ -840,7 +840,7 @@ const en = {
   boardState: 'State', boardAssignee: 'Assignee', boardPriority: 'Priority', boardLabels: 'Labels', boardAny: 'Any',
   boardProperties: 'Properties', boardManual: 'Manual', boardLastUpdated: 'Last updated',
   boardNeeds: 'Needs {name}',
-  boardTitle: 'Title', boardEnglishTitle: 'English title', boardAddDescription: 'Add description',
+  boardTitle: 'Title', boardAddDescription: 'Add description',
   boardWhoDoesIt: 'Who does it', boardPerson: 'Person', boardNewLabel: 'New label',
   // …an item open over it (components/BoardPeek.tsx), and what happened to it
   boardOpenFull: 'Open full page', boardCopyRef: 'Copy {ref}',

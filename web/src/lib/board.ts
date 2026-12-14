@@ -407,12 +407,6 @@ export function controls(board: Pick<BoardSnapshot, 'you' | 'admin' | 'projects'
  *  the admin's in the Backlog. */
 export const landsIn = (you: BoardYou, wanted: BoardState): BoardState => (you.admin ? wanted : 'ice_box');
 
-/** Whether the queue would take this as a ticket's title (`check_title` in the
- *  daemon's ustabasi.py): none of the letters only Turkish uses. Escapes, so
- *  this file carries none of them. */
-export const isEnglish = (title: string): boolean => (
-  !/[\u00e7\u011f\u0131\u00f6\u015f\u00fc\u00c7\u011e\u0130\u00d6\u015e\u00dc]/.test(title));
-
 // ── an open item ────────────────────────────────────────────────────────────
 
 /** What the agent is asking on an item and the answers its words offer, read as

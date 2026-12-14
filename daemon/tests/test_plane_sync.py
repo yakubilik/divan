@@ -573,3 +573,17 @@ def test_rejected_queue_item_allows_current_and_later_items_and_can_be_edited(tm
     asyncio.run(sync.run_once())
     assert [s["title"] for s in filed] == ["item a", "item later", "Corrected ticket"]
     assert PID not in sync.state["pending"]
+
+
+def test_the_queues_lines_follow_the_daemons_language(tmp_path, monkeypatch):
+    sync, _ = make(tmp_path, FakePlane())
+    assert sync._said("queued", n=7) == "Queued as ticket #7."
+    pack = tmp_path / "lang" / "xx" / "daemon"
+    pack.mkdir(parents=True)
+    (pack / "plane.json").write_text(json.dumps({"queued": "Q {n}", "done": "D {missing}"}))
+    monkeypatch.setenv("DIVAN_LANG_DIR", str(tmp_path / "lang"))
+    sync.cfg.language = "xx"
+    assert sync._said("queued", n=7) == "Q 7"
+    # A line the pack lacks, or words it wrongly, stays English.
+    assert sync._said("done", n=7) == "Ticket #7 is done."
+    assert sync._said("cancelled", n=7) == "Ticket #7 was cancelled."

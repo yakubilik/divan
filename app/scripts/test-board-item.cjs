@@ -237,30 +237,23 @@ async function moving() {
     && B.mayChange(sam, of(64)) && !B.mayChange(sam, { ...of(64), assignee: F.person(F.YAKUP) })
     && F.ITEMS.every((i) => B.mayChange(admin, i)) && !B.controls(F.snapshot(), of(47)).move]);
 
-  // The queue takes no title with Turkish letters: asked for once, then the same move again.
+  // A title in the owner's language is filed as it is: the move goes straight through.
   const turkish = { ...F.ASKING, item: { ...of(62), title: `Mail${String.fromCharCode(0x131)}` }, question: null, activity: [] };
   const t = await open(Item, { detail: turkish }, ITEM(turkish));
   const asked = [];
   R.store.set({ writeBoard: async (_h, type, data) => {
     asked.push([type, data]);
-    if (type === 'board.item.move' && asked.length === 1) throw Object.assign(new Error('needs an English title'), { code: 'needs_english_title' });
     return { item: turkish.item, error: null };
   } });
   t.redraw();
+  const before = ASKED.length;
   await t.press('State: Queued');
   await t.choose('In progress');
-  const title = ASKED[0]?.title;
-  await act(async () => { await ASKED[0].submit('Mail'); });
   await t.press('Details');
-  const there = !!t.field('English title');
+  checks.push(['an item in the owner\u2019s language handed to the agent moves without asking for an English title',
+    ASKED.length === before && eq(asked, [['board.item.move', { item_id: 'i62', column: 'in_progress' }]])
+    && !t.field('English title')]);
   t.close();
-  const plain = await open(Item, { detail: { ...turkish, item: of(62) } }, { id: 'i62', host: 'h1' });
-  await plain.press('Details');
-  checks.push(['an item handed to the agent asks for an English title only when its own is not, and the move then goes through',
-    title === 'English title' && eq(asked, [['board.item.move', { item_id: 'i62', column: 'in_progress' }],
-      ['board.item.update', { item_id: 'i62', ticket_title: 'Mail' }], ['board.item.move', { item_id: 'i62', column: 'in_progress' }]])
-    && there && !plain.field('English title')]);
-  plain.close();
 }
 
 // ── 5 · the board's own sheets ──────────────────────────────────────────────
