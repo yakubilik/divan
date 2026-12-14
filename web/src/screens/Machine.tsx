@@ -333,7 +333,7 @@ export function ComputerPicker() {
               title={off ? tl('machineIsNotAnswering', { name: name(k) }) : undefined}
               onClick={() => { if (k !== held) setFocus(k); }}>
               <i className={`dv-dot${off ? '' : ' dv-dot--run'}`} aria-hidden="true" />
-              {name(k)}
+              <span>{name(k)}</span>
             </button>
           );
         })}
