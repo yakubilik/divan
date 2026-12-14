@@ -845,7 +845,7 @@ const en = {
   boardWhoDoesIt: 'Who does it', boardPerson: 'Person', boardNewLabel: 'New label',
   // …an item open over it (components/BoardPeek.tsx), and what happened to it
   boardOpenFull: 'Open full page', boardCopyRef: 'Copy {ref}',
-  boardActivity: 'Activity', boardNewest: 'Newest', boardLeaveComment: 'Leave a comment',
+  boardActivity: 'Activity', boardLeaveComment: 'Leave a comment',
   boardDescription: 'Description', boardNoDescription: 'No description', boardDetails: 'Details',
   boardWaitingFor: 'Waiting for {name}', boardApprove: 'Approve', boardReject: 'Reject', boardReason: 'Reason',
   boardDidCreate: 'created the item', boardDidMove: 'moved it to {column}',
@@ -866,6 +866,7 @@ const en = {
   planCompleteSprint: 'Complete sprint', planStartSprint: 'Start sprint', planCreateSprint: 'Create sprint',
   planNewSprint: 'New sprint', planEditSprint: 'Edit sprint', planCompleteNamed: 'Complete {name}',
   planUnfinished: 'Unfinished items: {n}', planMoveTo: 'Move them to', planToDo: 'To do', planTodoState: 'to do',
+  planNToDo: '{n} to do', planNDoing: '{n} in progress', planNDone: '{n} done', planOfDone: '{done} of {total} done',
   planOpenItems: 'Open items', planOwner: 'Owner', planArea: 'Area', planBlocked: 'blocked', planWaiting: 'waiting',
   planRecentlyUpdated: 'Recently updated', planNextMeeting: 'Next meeting', planByType: 'By type',
   planDates: 'Dates', planGoal: 'Goal', planProgress: 'Progress',
@@ -1113,7 +1114,7 @@ const en = {
   shellAbout: 'About',
   shellScreen: 'Screen',
   shellPanel: 'Panel',
-  shellProjects: 'Projects',
+  shellProjects: 'Projects', shellMenu: 'Menu',
   shellComputers: 'Computers',
   // lib/signin.ts
   signinTheSignInDid: 'The sign-in did not complete.',

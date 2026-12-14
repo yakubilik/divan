@@ -1114,7 +1114,7 @@ export function Quoted({ children, style }: {
  *  a box that greyed itself for it would be a screen saying "you cannot type"
  *  about the one thing it is for. Whether a press lands while the last one is
  *  still out is the screen's business, and it says so in words. */
-export function Composer({ placeholder, value, onChange, onSend, readOnly, style, after }: {
+export function Composer({ placeholder, value, onChange, onSend, readOnly, style, after, pill }: {
   placeholder: string;
   value: string;
   onChange: (text: string) => void;
@@ -1125,6 +1125,8 @@ export function Composer({ placeholder, value, onChange, onSend, readOnly, style
   /** Drawn on the right of the box, inside its margin: the microphone
    *  (`components/Mic.tsx`). A box with nothing beside it is the bare field. */
   after?: React.ReactNode;
+  /** The microphone and the button inside one round box, which is the field. */
+  pill?: boolean;
 }) {
   const margin = '0 12px 12px';
   const row = !!(after || onSend);
@@ -1140,17 +1142,21 @@ export function Composer({ placeholder, value, onChange, onSend, readOnly, style
       }}
       style={{
         flex: row ? 1 : 'none', minWidth: 0, margin: row ? 0 : margin,
-        height: SIZE.field, boxSizing: 'border-box',
-        borderRadius: RADIUS.field, background: T.bg, border: 'none',
-        boxShadow: `0 0 0 1px ${T.line}`, padding: '0 14px',
-        fontFamily: 'inherit', fontSize: 13.5, color: T.ink, outline: 'none',
+        height: pill ? 38 : SIZE.field, boxSizing: 'border-box',
+        borderRadius: pill ? 0 : RADIUS.field, background: pill ? 'transparent' : T.bg, border: 'none',
+        boxShadow: pill ? 'none' : `0 0 0 1px ${T.line}`, padding: pill ? 0 : '0 14px',
+        fontFamily: 'inherit', fontSize: pill ? 14 : 13.5, color: T.ink, outline: 'none',
         ...(row ? null : style),
       }}
     />
   );
   if (!row) return field;
   return (
-    <div style={{ flex: 'none', margin, display: 'flex', alignItems: 'center', gap: 8, ...style }}>
+    <div style={{
+      flex: 'none', margin, display: 'flex', alignItems: 'center', gap: pill ? 4 : 8,
+      ...(pill ? { boxSizing: 'border-box', height: 40, padding: '0 4px 0 16px', borderRadius: 20, boxShadow: `inset 0 0 0 1px ${T.line2}` } : null),
+      ...style,
+    }}>
       {field}
       {after}
       {onSend && (
@@ -1158,9 +1164,9 @@ export function Composer({ placeholder, value, onChange, onSend, readOnly, style
           type="button" onClick={onSend} disabled={!ready}
           title={tl('divanSend')} aria-label={tl('divanSend')} data-send={ready ? 'armed' : 'rest'}
           style={{
-            width: SIZE.field, height: SIZE.field, borderRadius: SIZE.field / 2, flexShrink: 0,
+            width: pill ? 32 : SIZE.field, height: pill ? 32 : SIZE.field, borderRadius: (pill ? 32 : SIZE.field) / 2, flexShrink: 0,
             cursor: ready ? 'pointer' : 'default', border: 'none', padding: 0,
-            background: ready ? T.ink : T.s2,
+            background: ready ? T.ink : pill ? T.line2 : T.s2,
             display: 'flex', alignItems: 'center', justifyContent: 'center',
           }}
         >

@@ -81,7 +81,7 @@ export function ViewToggle({ value, onPick }: { value: BoardPrefs['layout']; onP
   );
   const tabs = VIEWS.map((v) => (
     <button key={v.key} type="button" className="dv-cb-tab" aria-pressed={v.key === value} onClick={() => onPick(v.key)}>
-      <Line path={v.icon} />{t(v.label)}
+      <Line path={v.icon} /><span className="lbl">{t(v.label)}</span>
     </button>
   ));
   return (
@@ -178,7 +178,7 @@ function PillMenu({ name, label, icon, width, dot, layer, children }: {
   const face = (
     <>
       <span className="dv-badged"><Line path={icon} />{dot && <i className="dv-cb-set" aria-hidden="true" />}</span>
-      {label}
+      <span className="lbl">{label}</span>
     </>
   );
   const box = (

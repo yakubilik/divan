@@ -3,10 +3,12 @@
  *  from the daemon's `board.*` requests.
  *
  *  Plain on purpose: names, ids, titles, labels and counts, and no sentence
- *  anywhere. A card is dense, as a Jira card is: its title first, one grey line
- *  of labels under it, and a foot with its state and its ref on the left and how
- *  urgent it is and who has it on the right; the amber edge and dot are for the
- *  one thing that waits for somebody. A press on it opens the
+ *  anywhere but "Waiting for you" on a row. A card is dense, as a Jira card is:
+ *  its title first, one grey line of labels under it, and a foot with its kind
+ *  and its ref on the left and its state, how urgent it is and who has it (a
+ *  round mark: a letter for a person, a glyph in a ring for the agent) on the
+ *  right; the amber edge and dot are for the one thing that waits for somebody.
+ *  Five columns, In review between In progress and Done. A press on it opens the
  *  item over the board (`components/BoardPeek.tsx`), which is in the address;
  *  the board stays as it is underneath.
  *
@@ -16,7 +18,7 @@
  */
 import { memo, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent } from 'react';
 import { BoardCreate } from '../components/BoardCreate';
-import { KindMark, LINE, Line, Needs, PriorityGlyph, PriorityMark, StateDisc, StateGlyph, StateMark, Who } from '../components/BoardMarks';
+import { AddButton, KindMark, LINE, Line, Needs, PriorityGlyph, PriorityMark, StateGlyph, StateMark, Waiting, Who } from '../components/BoardMarks';
 import { DisplayMenu, FiltersMenu, ViewToggle } from '../components/BoardMenus';
 import { BoardOpenPeek } from '../components/BoardOpenPeek';
 import { BoardPeek, pathTo } from '../components/BoardPeek';
@@ -33,7 +35,7 @@ import { hasCardDrag, setCardDrag } from '../lib/dnd';
 import { hostName, useFleet } from '../lib/fleet';
 import { t } from '../lib/i18n';
 import { boardPrefs, usePrefs, type BoardPrefs } from '../lib/prefs';
-import { ALL, TABS, boardSprint, kindOf, onBoard, sprintsOf, tabName, type BoardTab } from '../lib/plan';
+import { ALL, TABS, boardSprint, kindOf, meetingsOf, onBoard, sprintsOf, tabName, type BoardTab } from '../lib/plan';
 import type { BoardItem, BoardKind, BoardSnapshot, BoardSprint } from '../lib/protocol';
 import { dialable } from '../lib/ws';
 import { EmptyState, Monogram } from '../ui/divan';
@@ -132,18 +134,19 @@ function Drawn({ hostKey, live, board, open, onOpen, covered, onExpand }: {
   const faces = { board, unfiled: live.unfiled, hidden: prefs.hidden, drag, pick };
   const plan = { board, live, project: project.id, onOpen: (id: string) => onOpen(id) };
   const admin = board.you.admin;
-  const add = (label: string, run: () => void) => (
-    <button type="button" className="dv-btn dv-btn--primary dv-cb-add" onClick={run}>
-      <Line path={LINE.plus} width={1.8} />{label}
-    </button>
-  );
+  const add = (label: string, run: () => void) => <AddButton label={label} onClick={run} />;
+  // A tab with nothing in it says so in its own box, with its one action there.
+  const bare = {
+    sprints: !sprints.length, roadmap: !board.items.some((i) => i.project_id === project.id && kindOf(i) === 'epic'),
+    meetings: !meetingsOf(board, project.id).length,
+  };
   return (
-    <div className="dv-cb" data-board="" data-layout={prefs.layout}>
+    <div className="dv-cb" data-board="" data-layout={prefs.layout} data-tab={tab}>
       <nav className="dv-cb-projects" aria-label={t('shellProjects')} {...under}>
         <p>{t('shellProjects')}</p>
         {projects.map((p) => (
           <button key={p.id} type="button" aria-current={p.id === project.id || undefined} onClick={() => set({ project: p.id })}>
-            <Monogram name={p.name} size={22} style={{ fontSize: 11 }} />
+            <Monogram name={p.name} size={24} style={{ fontSize: 12 }} />
             <span>{p.name}</span>
           </button>
         ))}
@@ -152,33 +155,33 @@ function Drawn({ hostKey, live, board, open, onOpen, covered, onExpand }: {
         <header className="dv-cb-top">
           <span title={project.key}><Monogram name={project.name} size={32} /></span>
           <h1>{project.name}</h1>
-          <div className="tools">
-            {tab === 'board' && <>
-              <SprintPicker sprints={sprints} value={sprint} onPick={(id) => set({ sprint: id === ALL ? ALL : id })} />
-              <ViewToggle value={prefs.layout} onPick={(layout) => set({ layout })} />
-              <FiltersMenu filter={prefs.filter} items={mine} people={board.people} onChange={(filter) => set({ filter })} />
-              <DisplayMenu order={prefs.order} hidden={prefs.hidden}
-                onOrder={(order) => set({ order })} onHidden={(hidden) => set({ hidden })} />
-            </>}
-            {tab === 'backlog' && (
-              <FiltersMenu filter={prefs.filter} items={board.items.filter((i) => i.project_id === project.id)} people={board.people}
-                onChange={(filter) => set({ filter })} />
-            )}
-            {tab === 'roadmap' && (
-              <div className="dv-cb-zoom" role="radiogroup" aria-label={t('planRoadmap')}>
-                {(['weeks', 'months'] as const).map((z) => (
-                  <button key={z} type="button" role="radio" aria-checked={prefs.zoom === z} onClick={() => set({ zoom: z })}>
-                    {t(z === 'weeks' ? 'planWeeks' : 'planMonths')}
-                  </button>
-                ))}
-              </div>
-            )}
-            {tab === 'sprints' ? (admin && add(t('planNewSprint'), () => setSprintEdit({ sprint: null })))
-              : tab === 'roadmap' ? add(t('planEpic'), () => setCreating({ in: null, kind: 'epic' }))
-                : tab === 'meetings' ? add(t('planNewMeeting'), () => setMeeting(true))
-                  : add(t('boardNewItem'), () => setCreating({ in: null }))}
-          </div>
         </header>
+        <div className="dv-cb-tools">
+          {tab === 'board' && <>
+            <SprintPicker sprints={sprints} value={sprint} onPick={(id) => set({ sprint: id === ALL ? ALL : id })} />
+            <ViewToggle value={prefs.layout} onPick={(layout) => set({ layout })} />
+            <FiltersMenu filter={prefs.filter} items={mine} people={board.people} onChange={(filter) => set({ filter })} />
+            <DisplayMenu order={prefs.order} hidden={prefs.hidden}
+              onOrder={(order) => set({ order })} onHidden={(hidden) => set({ hidden })} />
+          </>}
+          {tab === 'backlog' && (
+            <FiltersMenu filter={prefs.filter} items={board.items.filter((i) => i.project_id === project.id)} people={board.people}
+              onChange={(filter) => set({ filter })} />
+          )}
+          {tab === 'roadmap' && !bare.roadmap && (
+            <div className="dv-cb-zoom" role="radiogroup" aria-label={t('planRoadmap')}>
+              {(['weeks', 'months'] as const).map((z) => (
+                <button key={z} type="button" role="radio" aria-checked={prefs.zoom === z} onClick={() => set({ zoom: z })}>
+                  {t(z === 'weeks' ? 'planWeeks' : 'planMonths')}
+                </button>
+              ))}
+            </div>
+          )}
+          {tab === 'sprints' ? (admin && !bare.sprints && add(t('planNewSprint'), () => setSprintEdit({ sprint: null })))
+            : tab === 'roadmap' ? (!bare.roadmap && add(t('planEpic'), () => setCreating({ in: null, kind: 'epic' })))
+              : tab === 'meetings' ? (!bare.meetings && add(t('planNewMeeting'), () => setMeeting(true)))
+                : add(t('boardNewItem'), () => setCreating({ in: null }))}
+        </div>
         <nav className="dv-cb-tabs" aria-label={project.name}>
           {TABS.map((k) => (
             <button key={k} type="button" aria-current={k === tab ? 'page' : undefined} onClick={() => set({ tab: k })}>{tabName(k)}</button>
@@ -190,8 +193,8 @@ function Drawn({ hostKey, live, board, open, onOpen, covered, onExpand }: {
         {tab === 'backlog' && <Backlog key={project.id} {...plan} filter={prefs.filter} onComplete={setCompleting}
           onEditSprint={(s) => setSprintEdit({ sprint: s })} />}
         {tab === 'sprints' && <Sprints key={project.id} {...plan} onComplete={setCompleting} onEditSprint={(s) => setSprintEdit({ sprint: s })} />}
-        {tab === 'roadmap' && <Roadmap key={project.id} {...plan} zoom={prefs.zoom} />}
-        {tab === 'meetings' && <Meetings key={project.id} {...plan} picked={prefs.meeting} onPick={(id) => set({ meeting: id })} />}
+        {tab === 'roadmap' && <Roadmap key={project.id} {...plan} zoom={prefs.zoom} onNewEpic={() => setCreating({ in: null, kind: 'epic' })} />}
+        {tab === 'meetings' && <Meetings key={project.id} {...plan} picked={prefs.meeting} onPick={(id) => set({ meeting: id })} onNew={() => setMeeting(true)} />}
         {tab === 'board' && (prefs.layout === 'kanban'
           ? <Kanban key={project.id} groups={groups} cancelled={cancelled} onAdd={(state) => setCreating({ in: state })} {...faces} />
           : <List key={project.id} groups={groups} cancelled={cancelled} {...faces} />)}
@@ -330,8 +333,10 @@ interface FaceProps {
   item: BoardItem;
   hidden: BoardProperty[];
   lift: boolean;
-  /** Who the amber is about: the admin, who answers and approves. */
+  /** Who the amber is about: the admin, who answers and approves… */
   admin: string;
+  /** …and whether that is whoever is looking. */
+  mine: boolean;
   /** Why the queue was not asked to start it, when it was not. */
   why?: string;
   flying?: boolean;
@@ -341,7 +346,7 @@ interface FaceProps {
 /** Drawn again only when something it draws has changed. */
 const same = (a: FaceProps, b: FaceProps): boolean => (
   (a.item === b.item || (a.item.id === b.item.id && face(a.item) === face(b.item)))
-  && a.hidden === b.hidden && a.lift === b.lift && a.admin === b.admin && a.why === b.why
+  && a.hidden === b.hidden && a.lift === b.lift && a.admin === b.admin && a.mine === b.mine && a.why === b.why
   && a.flying === b.flying && a.aim === b.aim);
 
 /** Given to the queue and not taken: said on the icon while the item stands in
@@ -350,7 +355,7 @@ const refusedWhy = (item: BoardItem, unfiled: Record<string, string>): string | 
   item.column === 'in_progress' && item.status !== 'running' ? unfiled[item.id] : undefined);
 
 const propsFor = ({ board, unfiled, hidden, drag }: Faces, item: BoardItem, state?: BoardState, items: readonly BoardItem[] = []): FaceProps => ({
-  item, hidden, lift: mayLift(board.you, item), admin: board.admin.name, why: refusedWhy(item, unfiled),
+  item, hidden, lift: mayLift(board.you, item), admin: board.admin.name, mine: board.you.admin, why: refusedWhy(item, unfiled),
   flying: drag.id === item.id || undefined, aim: state && aimOn(drag, state, items, item),
 });
 
@@ -379,11 +384,13 @@ function Labels({ labels, room }: { labels: string[]; room: number }) {
 }
 
 /** Its title; its labels as one grey line, where it has any; and a foot with
- *  its state and ref on the left, and what waits, how urgent and who on the
- *  right. The marks have no circle round them. */
+ *  its kind and ref on the left, and what waits, its state, how urgent and who
+ *  on the right. The marks have no circle round them. A finished item says
+ *  less: no labels and no priority, and a quieter face (the stylesheet). */
 const Card = memo(function Card(p: FaceProps) {
   const { item, hidden, admin, why } = p;
-  const labels = !hidden.includes('labels') && item.labels.length > 0;
+  const over = item.cancelled || item.column === 'done';
+  const labels = !over && !hidden.includes('labels') && item.labels.length > 0;
   return (
     <article className="dv-cb-card" {...rowOf(p)}>
       <Title item={item} />
@@ -394,8 +401,8 @@ const Card = memo(function Card(p: FaceProps) {
         <span className="end">
           <Needs item={item} admin={admin} />
           <StateMark icon={why ? 'stuck' : stateIcon(item)} why={why} />
-          {!hidden.includes('priority') && <PriorityMark priority={item.priority} />}
-          {!hidden.includes('assignee') && <Who who={item.assignee} size={20} />}
+          {!over && !hidden.includes('priority') && <PriorityMark priority={item.priority} />}
+          {!hidden.includes('assignee') && <Who item={item} />}
         </span>
       </div>
     </article>
@@ -403,21 +410,20 @@ const Card = memo(function Card(p: FaceProps) {
 }, same);
 
 const Row = memo(function Row(p: FaceProps) {
-  const { item, hidden, admin, why } = p;
+  const { item, hidden, admin, mine, why } = p;
   const priority = `${t('boardPriority')}: ${priorityName(item.priority)}`;
   return (
     <article className="dv-cb-row" {...rowOf(p)}>
       {!hidden.includes('priority') && (
         <span role="img" aria-label={priority} title={priority} className="pri"><PriorityGlyph priority={item.priority} /></span>
       )}
-      <KindMark kind={kindOf(item)} />
+      <StateMark icon={why ? 'stuck' : stateIcon(item)} why={why} />
       <span className="ref">{item.ref}</span>
       <Title item={item} />
-      <Needs item={item} admin={admin} />
+      <Waiting item={item} admin={admin} mine={mine} />
       <span className="end">
-        <StateDisc icon={why ? 'stuck' : stateIcon(item)} why={why} size={22} />
         {!hidden.includes('labels') && <Labels labels={item.labels} room={ROOM.row} />}
-        {!hidden.includes('assignee') && <Who who={item.assignee} size={22} />}
+        {!hidden.includes('assignee') && <Who item={item} />}
       </span>
     </article>
   );
@@ -425,9 +431,8 @@ const Row = memo(function Row(p: FaceProps) {
 
 // ── the two ways of reading it ──────────────────────────────────────────────
 
-/** A state's name and how many are in it, and its + where it has one. A
- *  kanban lane's is quiet, as Jira's is: no mark, the name small, uppercase and
- *  grey, and the count in a small badge beside it (the stylesheet). */
+/** A state's name and how many are in it, and its + where it has one. A kanban
+ *  lane's has no mark; a list group's has the state's own. */
 function Head({ group, onAdd, mark = true }: { group: BoardGroup; onAdd?: () => void; mark?: boolean }) {
   const name = stateName(group.state);
   return (
@@ -437,7 +442,7 @@ function Head({ group, onAdd, mark = true }: { group: BoardGroup; onAdd?: () => 
       <span className="n">{group.items.length}</span>
       {!!onAdd && (
         <button type="button" aria-label={t('boardAddTo', { name })} title={t('boardAddTo', { name })} onClick={onAdd}>
-          <Line path={LINE.plus} size={15} />
+          <Line path={LINE.plus} size={16} width={1.6} />
         </button>
       )}
     </div>
@@ -452,7 +457,7 @@ function Cancelled({ items, children }: { items: BoardItem[]; children: () => Re
   return (
     <>
       <button type="button" className="dv-cb-cancelled" aria-expanded={open} onClick={() => setOpen(!open)}>
-        {t('boardCancelled')}<Line path={LINE.down} size={12} />
+        {t('boardCancelled')}<span className="n">{items.length}</span><Line path={LINE.down} size={14} width={1.6} />
       </button>
       {open && children()}
     </>

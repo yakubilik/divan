@@ -276,23 +276,24 @@ export function settled(moved: Moves, cards: MergedCard[]): Moves {
 // shares a computer reads, its people's items and the agent's. Everything that
 // is a judgement about it is here; the screen only draws.
 
-/** The column an item is drawn in. Two things fold into another: an item the
- *  queue is checking (`review`) is In progress to a person, and a cancelled one
- *  is put away under Done wherever it was. */
-export type BoardState = 'ice_box' | 'queued' | 'in_progress' | 'done';
+/** The column an item is drawn in: the daemon's five. A cancelled one is put
+ *  away under Done wherever it was. */
+export type BoardState = 'ice_box' | 'queued' | 'in_progress' | 'review' | 'done';
 
-export const BOARD_STATES: readonly BoardState[] = ['ice_box', 'queued', 'in_progress', 'done'];
+export const BOARD_STATES: readonly BoardState[] = ['ice_box', 'queued', 'in_progress', 'review', 'done'];
 
 /** The List's groups, what is being worked on first. */
-export const LIST_STATES: readonly BoardState[] = ['in_progress', 'queued', 'ice_box', 'done'];
+export const LIST_STATES: readonly BoardState[] = ['in_progress', 'review', 'queued', 'ice_box', 'done'];
 
 const STATE_NAME: Record<BoardState, Key> = {
-  ice_box: 'boardBacklog', queued: 'boardQueued', in_progress: 'boardInProgress', done: 'boardDone',
+  ice_box: 'boardBacklog', queued: 'boardQueued', in_progress: 'boardInProgress', review: 'boardInReview', done: 'boardDone',
 };
 export const stateName = (state: BoardState): string => tl(STATE_NAME[state]);
 
-export const stateOf = (item: BoardItem): BoardState => (
-  item.cancelled ? 'done' : shown(item.column) as BoardState);
+export const stateOf = (item: BoardItem): BoardState => (item.cancelled ? 'done' : item.column);
+
+/** Being written or being checked: what a sprint counts as under way. */
+export const underway = (state: BoardState): boolean => state === 'in_progress' || state === 'review';
 
 // ── what a card wears ───────────────────────────────────────────────────────
 
@@ -301,16 +302,15 @@ export const stateOf = (item: BoardItem): BoardState => (
 export type StateIcon = 'backlog' | 'queued' | 'progress' | 'review' | 'asking' | 'stuck' | 'done' | 'cancelled';
 
 export const COLUMN_ICON: Record<BoardState, StateIcon> = {
-  ice_box: 'backlog', queued: 'queued', in_progress: 'progress', done: 'done',
+  ice_box: 'backlog', queued: 'queued', in_progress: 'progress', review: 'review', done: 'done',
 };
 
 export function stateIcon(item: BoardItem): StateIcon {
   if (item.cancelled) return 'cancelled';
   if (item.column === 'done') return 'done';
   if (item.asking) return 'asking';
-  if (stateOf(item) === 'in_progress' && (item.status === 'failed' || item.status === 'blocked')) return 'stuck';
-  if (item.column === 'review') return 'review';
-  return COLUMN_ICON[stateOf(item)];
+  if (underway(item.column) && (item.status === 'failed' || item.status === 'blocked')) return 'stuck';
+  return COLUMN_ICON[item.column];
 }
 
 const ICON_NAME: Record<StateIcon, Key> = {
@@ -332,6 +332,10 @@ export const priorityName = (p: BoardPriority): string => tl(PRIORITY_NAME[p]);
 /** How many of the three bars are lit. */
 export const bars = (p: BoardPriority): number => ({ urgent: 3, high: 3, medium: 2, low: 1, none: 0 })[p];
 
+/** Who the agent is on an item: the Coder while it is being written, and the
+ *  Verifier while a second agent checks it. */
+export const agentRole = (item: BoardItem): 'coder' | 'verifier' => (item.column === 'review' && !item.cancelled ? 'verifier' : 'coder');
+
 /** A person's letter. */
 export const initial = (name: string): string => ([...name.trim()][0] ?? '').toUpperCase();
 
@@ -352,7 +356,8 @@ export function labelsFor(labels: readonly string[], room: number): { shown: str
 /** What a card draws of an item. Two items that say the same here are the same
  *  card: a poll that only renumbers a column redraws nothing in it. */
 export const face = (item: BoardItem): string => JSON.stringify([
-  item.ref, item.title, stateIcon(item), item.priority, item.labels, item.assignee, needsSomebody(item), item.kind ?? 'task']);
+  item.ref, item.title, stateIcon(item), item.priority, item.labels, item.assignee, needsSomebody(item), item.kind ?? 'task',
+  agentRole(item)]);
 
 // ── who may ─────────────────────────────────────────────────────────────────
 
@@ -515,8 +520,7 @@ export function activity(board: Pick<BoardSnapshot, 'you' | 'admin' | 'people'> 
     switch (e.kind) {
       case 'created': return { ...plain, what: tl('boardDidCreate') };
       case 'moved': {
-        // Being checked is In progress to a person, so going there is no move.
-        const [from, to] = [shown(d.from), shown(d.to)] as BoardState[];
+        const [from, to] = [d.from, d.to] as BoardState[];
         if (from === to || !STATE_NAME[to]) return null;
         const what = tl('boardDidMove', { column: stateName(to) });
         return to === 'in_progress' ? { ...plain, what, mark: STATE_MARK.running, tone: 'run' } : { ...plain, what };
@@ -640,11 +644,8 @@ export function labelsOn(items: readonly BoardItem[], picked: readonly string[] 
   return [...new Set([...items.flatMap((i) => i.labels), ...picked])].sort((a, b) => a.localeCompare(b));
 }
 
-/** The order somebody put them in. In In progress, what the queue is checking
- *  comes first: an item it starts arrives at the end and pushes nothing down, and
- *  the one that has been worked on longest is checked where it stands. */
-const byHand = (a: BoardItem, b: BoardItem): number => (
-  (a.column === 'review' ? 0 : 1) - (b.column === 'review' ? 0 : 1) || a.position - b.position || b.seq - a.seq);
+/** The order somebody put them in. */
+const byHand = (a: BoardItem, b: BoardItem): number => a.position - b.position || b.seq - a.seq;
 
 const BY: Record<BoardOrder, (a: BoardItem, b: BoardItem) => number> = {
   manual: byHand,
@@ -687,9 +688,7 @@ export interface BoardMove { id: string; column: DivanColumn; position?: number 
 export function landing(
   item: BoardItem, state: BoardState, drawn: readonly BoardItem[], before: string | null, order: BoardOrder,
 ): BoardMove | null {
-  // Being checked is In progress to a person, so a drop there on an item the
-  // queue is checking only puts it in order among the others being checked.
-  const column: DivanColumn = state === 'in_progress' && item.column === 'review' ? 'review' : state;
+  const column: DivanColumn = state;
   const same = column === item.column;
   // An order nobody made by hand has no places to drop into, only columns.
   if (order !== 'manual') return same ? null : { id: item.id, column };
