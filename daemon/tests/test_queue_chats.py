@@ -298,9 +298,11 @@ def hidden_chat(srv, calls, conn) -> str:
     return named(calls, "chat.send")[0]["chat_id"]
 
 
-def finish(srv, cid, reply: str, failed: bool = False) -> None:
-    srv.db.append_event(cid, "message.assistant", {"text": reply})
-    srv.db.mark_chat(cid, done_at=__import__("time").time(), done_failed=int(failed))
+def finish(srv, cid, *replies: str, failed: bool = False) -> None:
+    """One turn: the agent's messages, then how it ended."""
+    for reply in replies:
+        srv.db.append_event(cid, "message.assistant", {"text": reply})
+    srv.db.append_event(cid, "turn.error" if failed else "turn.done", {})
 
 
 def test_a_queue_chat_stays_hidden_when_its_agent_says_silent(world):
@@ -313,23 +315,54 @@ def test_a_queue_chat_stays_hidden_when_its_agent_says_silent(world):
     cid = hidden_chat(srv, calls, conn)
     chat = srv.db.get_chat(cid)
     assert chat["archived"] == 1 and chat["background"] == 1
-    finish(srv, cid, "[SILENT]")
+    finish(srv, cid, "Checking the ticket.", "[SILENT]")
     asyncio.run(srv._surface_notices())
     assert srv.db.get_chat(cid)["archived"] == 1 and pushed == []
     # The next reply needs him: the chat is his now, with a push.
     finish(srv, cid, "Needs a decision: A or B?")
     asyncio.run(srv._surface_notices())
     chat = srv.db.get_chat(cid)
-    assert chat["archived"] == 0 and chat["background"] == 0 and pushed == ["done"]
+    assert chat["archived"] == 0 and chat["background"] == 0 and pushed == ["queue"]
     asyncio.run(srv._surface_notices())
-    assert pushed == ["done"]
+    assert pushed == ["queue"]
+
+    # Put away again, the next notice goes out of sight, and what it said
+    # while in the list does not bring it back.
+    srv.db.update_chat(cid, archived=1)
+    start = u.newest_notification()
+    notify(conn, 1, "done", "#1 ✅ Fix the login — done")
+    asyncio.run(srv._follow_pass(start))
+    assert named(calls, "chat.send")[-1]["quiet"] is True
+    assert srv.db.get_chat(cid)["background"] == 1 and pushed == ["queue"]
+    finish(srv, cid, "[SILENT]")
+    asyncio.run(srv._surface_notices())
+    assert srv.db.get_chat(cid)["archived"] == 1 and pushed == ["queue"]
+
+
+def test_a_question_followed_by_a_silent_turn_is_still_shown(world):
+    srv, conn, calls = spy(world["srv"], world["calls"]), world["conn"], world["calls"]
+    srv.notify = lambda kind, chat: asyncio.sleep(0)
+    cid = hidden_chat(srv, calls, conn)
+    finish(srv, cid, "Which provider, Yakup?")
+    finish(srv, cid, "[SILENT]")
+    asyncio.run(srv._surface_notices())
+    assert srv.db.get_chat(cid)["archived"] == 0
+
+
+def test_a_reply_that_only_ends_in_silent_is_shown(world):
+    srv, conn, calls = spy(world["srv"], world["calls"]), world["conn"], world["calls"]
+    srv.notify = lambda kind, chat: asyncio.sleep(0)
+    cid = hidden_chat(srv, calls, conn)
+    finish(srv, cid, "Which provider, Yakup?\n[SILENT]")
+    asyncio.run(srv._surface_notices())
+    assert srv.db.get_chat(cid)["archived"] == 0
 
 
 def test_a_failed_turn_in_a_hidden_queue_chat_is_shown(world):
     srv, conn, calls = spy(world["srv"], world["calls"]), world["conn"], world["calls"]
     srv.notify = lambda kind, chat: asyncio.sleep(0)
     cid = hidden_chat(srv, calls, conn)
-    finish(srv, cid, "[SILENT]", failed=True)
+    finish(srv, cid, failed=True)
     asyncio.run(srv._surface_notices())
     assert srv.db.get_chat(cid)["archived"] == 0
 
@@ -361,6 +394,9 @@ def test_the_banner_for_a_hidden_chat_is_held_back(world, monkeypatch):
     asyncio.run(pushmod.send_push(["ExponentPushToken[x]"], "t", "b",
                                   {"source": "ustabasi", "ticket": 1, "kind": "blocked"}))
     assert posted == []
+    # A reminder never reaches the chat, so its banner still goes.
+    assert asyncio.run(srv.h_ustabasi_notice_chat(None, {"ticket": 1, "kind": "reminder"}))[
+        "hidden"] is False
 
 
 def test_accounts_skip_one_the_queue_knows_is_limited(world):

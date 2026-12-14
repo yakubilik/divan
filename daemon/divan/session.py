@@ -960,9 +960,10 @@ class ChatSession:
         typed into it or a question for the person brings it back."""
         self._archived_mid_turn = self.is_busy()
 
-    def surfaced(self) -> None:
-        """A job's hidden chat was handed to the person: from now on it is theirs."""
-        self._job = False
+    def out_of_sight(self, hidden: bool) -> None:
+        """The ticket queue hid this chat (True) or handed it to the person
+        (False); see server.py, `_surface_notices`."""
+        self._job = hidden
 
     # ── turn ───────────────────────────────────────────────────────────────
     def is_busy(self) -> bool:

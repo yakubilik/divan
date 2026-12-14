@@ -153,6 +153,12 @@ if isinstance(_TR.get("link_push"), str):
 DEVICE_LANGS = ("en", "tr")
 
 
+def _silent_reply(text: str | None) -> bool:
+    """A hidden queue chat's turn that left nothing for the owner: its last
+    reply is `[SILENT]` and nothing else (server.py, `_surface_notices`)."""
+    return (text or "").strip().strip("`").strip().upper() == "[SILENT]"
+
+
 def _bare_url(url: str) -> str:
     """An address without its query and fragment: a sign-in page's address can
     carry a one-time token, and the chat's log and a push have no use for it."""
@@ -1574,9 +1580,26 @@ class Server:
             try:
                 cid = await self._queue_chat(f["ticket"], f["title"], f["repo"], own=asks)
                 lang = await asyncio.to_thread(ustabasimod.owner_language) or self.cfg.language
-                hidden = bool((self.db.get_chat(cid) or {}).get("background"))
-                await self.h_chat_send(None, {"chat_id": cid, "quiet": hidden,
-                                              "text": ustabasimod.notice_message(f, lang, hidden)})
+                # Out of the list (new, or put away since) stays out of it
+                # until its agent needs the owner (`_surface_notices`); a
+                # chat he has in front of him gets the notice in the open.
+                chat = self.db.get_chat(cid) or {}
+                hidden = bool(chat.get("archived"))
+                if hidden and not chat.get("background"):
+                    # Hidden again: what it said while in the list is old news.
+                    last = self.db.tail_events(cid, ("message.assistant", "turn.done", "turn.error"), 1)
+                    self._notices()["checked"][cid] = last[0]["seq"] if last else 0
+                    self.db.update_chat(cid, background=1)
+                    if s := self.sessions.peek(cid):
+                        s.out_of_sight(True)
+                try:
+                    await self.h_chat_send(None, {"chat_id": cid, "quiet": hidden,
+                                                  "text": ustabasimod.notice_message(f, lang, hidden)})
+                except Exception:
+                    # A notice that could not start is not one to lose out of sight.
+                    if hidden:
+                        await self._show_notice_chat(cid)
+                    raise
                 self._notice_sent(f["id"], cid)
                 log.info("notification %s (#%s %s): told queue chat %s",
                          f["id"], f["ticket"], f["kind"], cid)
@@ -1589,36 +1612,60 @@ class Server:
         """Bring a hidden queue chat to the person once its agent needs them.
 
         The owner, 14 Dec 2026: a queue chat he can see opens only when
-        something is needed from him. So a queue chat starts out of sight
-        (`_queue_chat`), its agent handles the notification through the queue
-        and ends with `[SILENT]` when nothing is left for him; any other ending,
-        or a failed turn, puts the chat in his list with a push. Read from the
-        chat itself every pass, so a restart mid-turn loses nothing.
+        something is needed from him. So a queue chat works out of sight
+        (`_queue_chat`, `_follow_pass`); its agent handles each notification
+        through the queue and ends the turn with exactly `[SILENT]` when
+        nothing is left for him. Any turn since the last look that ended
+        otherwise — another reply, no reply, an error — puts the chat in his
+        list with a push. Read from the chat's own events every pass, so
+        neither a restart nor two turns in a row lose one.
         """
         state = self._notices()
         checked = state["checked"]
         for cid in set(state["chats"].values()):
             chat = self.db.get_chat(cid)
-            if not chat or not chat.get("background") or chat.get("status") != "idle":
+            if not chat or not chat.get("background"):
                 continue
             s = self.sessions.peek(cid)
-            done = float(chat.get("done_at") or 0)
-            if (s and s.is_busy()) or done <= float(checked.get(cid) or 0):
+            if not chat.get("archived"):
+                # Back already: he wrote in it, or it asked him for approval.
+                self.db.update_chat(cid, background=0)
+                if s:
+                    s.out_of_sight(False)
                 continue
-            checked[cid] = done
-            self._notices_save()
-            said = self.db.tail_events(cid, ("message.assistant",), limit=1)
-            text = str((said[0]["data"] or {}).get("text") or "") if said else ""
-            if not chat.get("done_failed") and residentsmod.is_silent(text):
+            if chat.get("status") != "idle" or (s and s.is_busy()):
+                continue
+            since = int(checked.get(cid) or 0)
+            events = sorted((e for e in self.db.tail_events(
+                cid, ("message.assistant", "turn.done", "turn.error"), limit=200) if e["seq"] > since),
+                key=lambda e: e["seq"])
+            reply, needed, upto = None, False, since
+            for e in events:
+                if e["event"] == "message.assistant":
+                    reply = str((e["data"] or {}).get("text") or "")
+                    continue
+                needed = needed or e["event"] == "turn.error" or not _silent_reply(reply)
+                reply, upto = None, e["seq"]
+            if upto == since:
+                continue
+            if needed:
+                await self._show_notice_chat(cid)
+            else:
                 log.info("queue chat %s: handled, nothing for the owner", cid)
-                continue
-            chat = self.db.update_chat(cid, archived=0) or chat
-            if s:
-                s.surfaced()
-            await self.broadcast({"seq": None, "chat_id": cid, "event": "chat.updated",
-                                  "data": chat, "ts": time.time()})
-            await self.notify("done", chat)
-            log.info("queue chat %s: needs the owner, shown", cid)
+            checked[cid] = upto
+            self._notices_save()
+
+    async def _show_notice_chat(self, cid: str) -> None:
+        """Put a hidden queue chat in the owner's list, with a push."""
+        chat = self.db.update_chat(cid, archived=0)
+        if chat is None:
+            return
+        if s := self.sessions.peek(cid):
+            s.out_of_sight(False)
+        await self.broadcast({"seq": None, "chat_id": cid, "event": "chat.updated",
+                              "data": chat, "ts": time.time()})
+        await self.notify("queue", chat)
+        log.info("queue chat %s: needs the owner, shown", cid)
 
     def _notices(self) -> dict:
         if self._notice_state is None:
@@ -1723,7 +1770,13 @@ class Server:
         or `{id}` (a notification already recorded). `chat_id` is null for a
         kind that opens no chat."""
         found = await self._notice_chat_id(d)
-        return {"chat_id": found, "hidden": bool(found and (self.db.get_chat(found) or {}).get("background"))}
+        # A queue chat out of the list takes the notice out of sight
+        # (`_follow_pass`), and its banner is held back with it; a reminder or
+        # a pause never reaches the chat, so its banner still goes.
+        hidden = bool(found and found in self._notices()["chats"].values()
+                      and ustabasimod.wants_chat(str(d.get("kind") or ""))
+                      and (self.db.get_chat(found) or {}).get("archived"))
+        return {"chat_id": found, "hidden": hidden}
 
     async def _notice_chat_id(self, d: dict) -> str | None:
         nid = d.get("id")
@@ -2226,7 +2279,9 @@ class Server:
                 # Something an agent did on its own: a routine's result in
                 # its home chat. The banner carries no conversation content.
                 body = push_words(PUSH_TEXT, "push_text", d.lang)["report"]
-            elif kind == "done" and d.push_done:
+            elif kind == "queue" or (kind == "done" and d.push_done):
+                # `queue`: a hidden queue chat that needs him, pushed like the
+                # queue's own banner it stands in for, whatever push_done says.
                 # Sent to connected phones too. A phone that is looking at this
                 # very chat silences it itself — the computer cannot know what
                 # is on screen, and staying silent for every open app meant the
@@ -2242,7 +2297,7 @@ class Server:
             await send_push([d.push_token], title, body, {
                 # A report opens its chat the way a finished turn does; a
                 # phone from before reports knows `done` and nothing else.
-                "chat_id": chat.get("id"), "kind": "done" if kind == "report" else kind,
+                "chat_id": chat.get("id"), "kind": "done" if kind in ("report", "queue") else kind,
                 "device_id": d.id, "host_name": self.cfg.host_name,
             })
 
