@@ -392,6 +392,36 @@ export async function dictate(key: string, pcm: Int16Array, prompt: string, lang
   }
 }
 
+/** One request to a computer's meetings (daemon meeting.py, `lib/meeting.ts`).
+ *  The answer's JSON, or an Error carrying the HTTP status (0: no answer at
+ *  all), which is how the uploader tells "try again" from "never". */
+export async function meetingRequest<T = any>(key: string, path: string, query: Record<string, string | number>,
+                                              body?: ArrayBuffer | object): Promise<T> {
+  const { cfg } = slot(key);
+  stillWelcome(cfg);
+  const q = new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)]));
+  const binary = body instanceof ArrayBuffer;
+  let r: Response;
+  try {
+    r = await fetch(`${base(cfg)}/meeting/${path}?${q}`, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: {
+        Authorization: `Bearer ${cfg.token}`,
+        ...(body === undefined ? {} : { 'Content-Type': binary ? 'application/octet-stream' : 'application/json' }),
+      },
+      ...(body === undefined ? {} : { body: binary ? body : JSON.stringify(body) }),
+    });
+  } catch (e) {
+    throw Object.assign(new Error(t('meetingNoAnswer')), { status: 0 });
+  }
+  if (!r.ok) {
+    if (r.status === 401) throw Object.assign(new Error(refusalText(await noteRefusal(cfg.token, r)).long), { status: 401 });
+    if (r.status === 503) throw Object.assign(new Error(t('errNoTranscriber')), { status: 503 });
+    throw Object.assign(new Error(t('meetingRefused', { status: r.status })), { status: r.status });
+  }
+  return r.json();
+}
+
 /** Where a computer is dictated to live (`lib/talk.ts`): the voice call's
  *  socket, on the computer itself or through the gateway it is reached by. */
 export function dictateTalk(key: string): string {

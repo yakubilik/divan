@@ -1,0 +1,488 @@
+/** Meetings: the room recorded here and written down on the computer while it
+ *  talks.
+ *
+ *  What the computer does with it is daemon/divan/meeting.py. What is here is
+ *  the half that must not lose a word. The microphone is cut into pieces of
+ *  about two minutes, at a pause, and a piece is in this browser's own storage
+ *  (IndexedDB) before anything tries to send it; the piece still being
+ *  recorded is written there too, every few seconds. Sending is a queue that
+ *  keeps going until the computer has said yes to every piece, in order: a
+ *  dropped connection or a computer that does not answer only makes it wait,
+ *  and what is left goes when the line is back or the panel is open again. A
+ *  piece leaves this browser once the computer has it, and the meeting once
+ *  the computer has its end.
+ *
+ *  A tab closed in the middle of a meeting ends it there: the next panel to
+ *  open sends what was kept, the open piece included, and the end with it.
+ */
+import { create } from 'zustand';
+import { meetingRequest } from './actions';
+import { openMic, type Mic } from './dictate';
+import { useFleet } from './fleet';
+import { t } from './i18n';
+
+const RATE = 16000;
+/** A piece is cut at the first pause after this long… */
+const PIECE_S = 120;
+/** …and here whatever is being said. */
+const PIECE_MAX_S = 140;
+/** A pause: this long under `QUIET`. */
+const PAUSE_S = 0.4;
+const QUIET = 0.012;
+/** How often the open piece is written down here as well. */
+const KEEP_S = 15;
+/** A meeting whose recording tab has not said it is alive for this long was
+ *  cut off (a reload, a crash, a closed lid) and is ended as it stands. */
+const ORPHAN_MS = 60_000;
+/** The shortest last piece worth sending. */
+const MIN_TAIL_S = 0.5;
+const BACKOFF_MAX_MS = 60_000;
+
+export interface Line { speaker: number; start: number; end: number; text: string }
+export interface Speaker { name: string; by: string }
+
+/** A meeting as the computer has it. */
+export interface MeetingView {
+  id: string; title: string; started_at: number; ended_at: number | null;
+  /** `writing`: over, and the last of it is being written down and summed up. */
+  status: 'recording' | 'writing' | 'done';
+  /** Pieces the computer was told the meeting has (once it is over), has, and has written down. */
+  pieces: number | null; received: number; written: number;
+  /** Seconds of it the computer has. */
+  seconds: number;
+  speakers: Record<string, Speaker>;
+  summary: string;
+  /** The summary could not be written or posted; `retryMeeting` tries again. */
+  failed: boolean;
+  /** The chat the summary was posted in. */
+  chat_id: string | null;
+}
+export interface MeetingFull extends MeetingView { lines: Line[]; notes: string[] }
+
+/** A meeting as this browser holds it, until the computer has all of it. */
+export interface Local {
+  id: string; host: string; title: string; started_at: number; ended_at: number | null;
+  /** Pieces cut and kept here, and how many of them the computer has. */
+  cut: number; sent: number;
+  /** The piece being recorded is kept here as piece `cut`. */
+  open: boolean;
+  /** The computer has the meeting, with its title as it is now. */
+  opened: boolean;
+  /** When the tab recording it last said it still is. */
+  beat: number;
+  /** Why the computer will never take it: shown, not tried again forever. */
+  refused?: string;
+}
+
+/** The recording in this tab. */
+export interface Recording {
+  id: string; host: string; title: string; started: number;
+  seconds: number;
+  /** The microphone's level, 0–1, for a meter. */
+  level: number;
+}
+
+interface MeetingsState {
+  rec: Recording | null;
+  /** What this browser still has to send, by meeting. */
+  local: Local[];
+  /** The last try to send had no answer: offline, or the computer is not reachable.
+   *  Everything is kept and sent when it answers again. */
+  waiting: boolean;
+  /** Why, in words, when `waiting`; or a storage that would not keep the recording. */
+  problem: string | null;
+}
+
+export const useMeetings = create<MeetingsState>(() => ({ rec: null, local: [], waiting: false, problem: null }));
+
+/* ── this browser's storage ─────────────────────────────────────────────── */
+
+type StoreName = 'meetings' | 'pieces';
+let opening: Promise<IDBDatabase> | null = null;
+
+function idb(): Promise<IDBDatabase> {
+  return opening ??= new Promise((resolve, reject) => {
+    const r = indexedDB.open('divan-meetings', 1);
+    r.onupgradeneeded = () => {
+      r.result.createObjectStore('meetings', { keyPath: 'id' });
+      r.result.createObjectStore('pieces');
+    };
+    r.onsuccess = () => resolve(r.result);
+    r.onerror = () => { opening = null; reject(r.error); };
+  });
+}
+
+/** One request in a transaction of its own, answered once it is on disk. */
+async function one<T>(store: StoreName, mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest): Promise<T> {
+  const d = await idb();
+  return new Promise<T>((resolve, reject) => {
+    const tx = d.transaction(store, mode);
+    const r = fn(tx.objectStore(store));
+    tx.oncomplete = () => resolve(r.result as T);
+    tx.onerror = tx.onabort = () => reject(tx.error ?? r.error);
+  });
+}
+
+const pieceKey = (id: string, seq: number) => `${id}:${seq}`;
+const locals = () => one<Local[]>('meetings', 'readonly', (s) => s.getAll());
+const getLocal = (id: string) => one<Local | undefined>('meetings', 'readonly', (s) => s.get(id));
+const dropLocal = (id: string) => one('meetings', 'readwrite', (s) => s.delete(id));
+const putPiece = (id: string, seq: number, pcm: ArrayBuffer) => one('pieces', 'readwrite', (s) => s.put(pcm, pieceKey(id, seq)));
+const getPiece = (id: string, seq: number) => one<ArrayBuffer | undefined>('pieces', 'readonly', (s) => s.get(pieceKey(id, seq)));
+const dropPiece = (id: string, seq: number) => one('pieces', 'readwrite', (s) => s.delete(pieceKey(id, seq)));
+
+/** Read, change and write one meeting in a single transaction: the recorder
+ *  and the sender both change it, and neither may undo the other. */
+async function change(id: string, fn: (m: Local) => void): Promise<Local | undefined> {
+  const d = await idb();
+  return new Promise((resolve, reject) => {
+    const tx = d.transaction('meetings', 'readwrite');
+    const s = tx.objectStore('meetings');
+    let m: Local | undefined;
+    const r = s.get(id);
+    r.onsuccess = () => {
+      m = r.result;
+      if (m) { fn(m); s.put(m); }
+    };
+    tx.oncomplete = () => resolve(m);
+    tx.onerror = tx.onabort = () => reject(tx.error);
+  });
+}
+
+/** The recording tab holds a lock named after its meeting for as long as it
+ *  records (Web Locks, shared by every tab of this panel and let go when the
+ *  tab goes). Where there are no locks, its heartbeat stands in. */
+const lockName = (id: string) => `divan-meeting:${id}`;
+let unlock: (() => void) | null = null;
+
+function holdLock(id: string): void {
+  const locks = (navigator as any).locks;
+  if (!locks?.request) return;
+  void locks.request(lockName(id), () => new Promise<void>((done) => { unlock = done; }));
+}
+
+async function recordedElsewhere(id: string): Promise<boolean | null> {
+  const locks = (navigator as any).locks;
+  if (!locks?.query) return null;
+  const { held = [] } = await locks.query();
+  return held.some((l: { name?: string }) => l.name === lockName(id));
+}
+
+/** Ended as it stands: a tab that stopped recording it without saying so.
+ *  Decided again inside the transaction, on the meeting as it is now. */
+function orphaned(live: boolean | null) {
+  return (m: Local) => {
+    if (m.ended_at || live || (live === null && Date.now() - m.beat <= ORPHAN_MS)) return;
+    if (m.open) { m.cut += 1; m.open = false; }
+    m.ended_at = m.beat / 1000;
+  };
+}
+
+async function refresh(): Promise<void> {
+  try {
+    useMeetings.setState({ local: await locals() });
+  } catch { /* no storage: `problem` says so where it matters */ }
+}
+
+/* ── the microphone ─────────────────────────────────────────────────────── */
+
+let mic: Mic | null = null;
+let buf = new Int16Array(RATE * (PIECE_MAX_S + 2));
+let len = 0;
+let quiet = 0;
+let heard = 0;
+let keptAt = 0;
+let shownAt = 0;
+let peak = 0;
+/** The recorder's writes, in the order they were made. */
+let keeping: Promise<unknown> = Promise.resolve();
+let wake: { release: () => Promise<void>; released?: boolean } | null = null;
+
+function newId(): string {
+  // crypto.randomUUID needs a secure page; getRandomValues does not.
+  const b = crypto.getRandomValues(new Uint8Array(12));
+  return Date.now().toString(36) + '-' + Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+}
+
+function keep(work: () => Promise<unknown>): Promise<unknown> {
+  keeping = keeping.then(work).catch((e) => {
+    useMeetings.setState({ problem: t('meetingNotKept', { why: String(e?.message ?? e) }) });
+  });
+  return keeping;
+}
+
+function onBlock(block: Float32Array) {
+  const rec = useMeetings.getState().rec;
+  if (!rec) return;
+  if (len + block.length > buf.length) cut();
+  let sum = 0;
+  for (let i = 0; i < block.length; i++) {
+    const v = Math.max(-1, Math.min(1, block[i]));
+    buf[len++] = v * 32767;
+    sum += v * v;
+  }
+  const rms = Math.sqrt(sum / Math.max(1, block.length));
+  peak = Math.max(peak, rms);
+  quiet = rms < QUIET ? quiet + block.length : 0;
+  heard += block.length;
+  const s = len / RATE;
+  if ((s >= PIECE_S && quiet >= PAUSE_S * RATE) || s >= PIECE_MAX_S) cut();
+  else if ((heard - keptAt) / RATE >= KEEP_S) keepOpen();
+  if (heard - shownAt >= RATE / 10) {
+    shownAt = heard;
+    useMeetings.setState({ rec: { ...rec, seconds: heard / RATE, level: Math.min(1, peak * 4) } });
+    peak = 0;
+  }
+}
+
+/** The piece so far, as a buffer of its own. */
+const taken = () => buf.slice(0, len).buffer as ArrayBuffer;
+
+/** The meeting was ended under this tab (another tab took it for cut off):
+ *  what was kept is on its way, and this recording stops rather than record
+ *  into a meeting that is over. */
+function lost(m: Local | undefined): boolean {
+  if (m && !m.ended_at) return false;
+  mic?.close();
+  mic = null;
+  len = 0;
+  unlock?.();
+  unlock = null;
+  useMeetings.setState({ rec: null, problem: t('meetingEndedElsewhere') });
+  window.removeEventListener('beforeunload', warnLeaving);
+  return true;
+}
+
+function cut() {
+  const rec = useMeetings.getState().rec;
+  if (!rec || !len) return;
+  const piece = taken();
+  len = 0; quiet = 0; keptAt = heard;
+  void keep(async () => {
+    const m = await getLocal(rec.id);
+    if (lost(m) || !m) return;
+    await putPiece(rec.id, m.cut, piece);
+    await change(rec.id, (x) => { x.cut += 1; x.open = false; x.beat = Date.now(); });
+    void refresh();
+    void drain();
+  });
+}
+
+function keepOpen() {
+  const rec = useMeetings.getState().rec;
+  if (!rec || !len) return;
+  const piece = taken();
+  keptAt = heard;
+  void keep(async () => {
+    const m = await getLocal(rec.id);
+    if (lost(m) || !m) return;
+    await putPiece(rec.id, m.cut, piece);
+    await change(rec.id, (x) => { x.open = true; x.beat = Date.now(); });
+  });
+}
+
+async function holdScreen() {
+  try {
+    wake = await (navigator as any).wakeLock?.request('screen') ?? null;
+  } catch {
+    wake = null;
+  }
+}
+
+function warnLeaving(e: BeforeUnloadEvent) {
+  e.preventDefault();
+  e.returnValue = '';
+}
+
+/** Start recording a meeting on computer `host`. Throws when the microphone
+ *  or this browser's storage will not do it; nothing is left behind then. */
+export async function startMeeting(host: string, title: string): Promise<string> {
+  if (useMeetings.getState().rec) throw new Error(t('meetingAlreadyRecording'));
+  const id = newId();
+  holdLock(id);
+  len = 0; quiet = 0; heard = 0; keptAt = 0; shownAt = 0; peak = 0;
+  let opened: Mic;
+  try {
+    // The microphone first: a meeting is kept, and sent, only once there is one.
+    opened = await openMic(onBlock, true);
+  } catch (e) {
+    unlock?.();
+    throw e;
+  }
+  const now = Date.now();
+  try {
+    // Then storage: a recording that could not be kept is worse than none.
+    await one('meetings', 'readwrite', (s) => s.put({
+      id, host, title, started_at: now / 1000, ended_at: null, cut: 0, sent: 0,
+      open: false, opened: false, beat: now,
+    } satisfies Local));
+  } catch (e) {
+    opened.close();
+    unlock?.();
+    throw e;
+  }
+  mic = opened;
+  void (navigator.storage as any)?.persist?.();
+  useMeetings.setState({ rec: { id, host, title, started: now, seconds: 0, level: 0 }, problem: null });
+  void holdScreen();
+  window.addEventListener('beforeunload', warnLeaving);
+  void refresh();
+  void drain();
+  return id;
+}
+
+/** Stop and end the meeting: the rest of it is sent, and the computer sums it up. */
+export async function stopMeeting(): Promise<void> {
+  const rec = useMeetings.getState().rec;
+  if (!rec) return;
+  mic?.close();
+  mic = null;
+  const tail = len >= MIN_TAIL_S * RATE ? taken() : null;
+  len = 0;
+  await keep(async () => {
+    const m = await getLocal(rec.id);
+    if (!m) return;
+    if (tail) await putPiece(rec.id, m.cut, tail);
+    else await dropPiece(rec.id, m.cut);
+    await change(rec.id, (x) => {
+      if (tail) x.cut += 1;
+      x.open = false;
+      x.ended_at = Date.now() / 1000;
+      x.beat = Date.now();
+    });
+  });
+  useMeetings.setState({ rec: null });
+  unlock?.();
+  unlock = null;
+  window.removeEventListener('beforeunload', warnLeaving);
+  void wake?.release().catch(() => {});
+  wake = null;
+  void refresh();
+  void drain();
+}
+
+/* ── sending ────────────────────────────────────────────────────────────── */
+
+let draining = false;
+let again = false;
+let backoff = 0;
+let timer: ReturnType<typeof setTimeout> | undefined;
+
+type Failure = Error & { status?: number };
+
+/** Send whatever this browser still holds, in order, until the computer has
+ *  it all or stops answering; then try again later, less often the longer it
+ *  lasts. Safe to call at any time and as often as anything likes. */
+export async function drain(): Promise<void> {
+  if (draining) { again = true; return; }
+  draining = true;
+  clearTimeout(timer);
+  try {
+    do {
+      again = false;
+      for (const m of await locals()) await push(m);
+    } while (again);
+    backoff = 0;
+    useMeetings.setState({ waiting: false });
+  } catch (e) {
+    backoff = Math.min(BACKOFF_MAX_MS, backoff ? backoff * 2 : 2000);
+    useMeetings.setState({ waiting: true, problem: (e as Error)?.message ?? String(e) });
+    timer = setTimeout(() => void drain(), backoff);
+  } finally {
+    draining = false;
+    void refresh();
+  }
+}
+
+async function push(m: Local): Promise<void> {
+  if (m.refused) return;
+  if (!m.ended_at && m.id !== useMeetings.getState().rec?.id) {
+    m = await change(m.id, orphaned(await recordedElsewhere(m.id))) ?? m;
+  }
+  // A computer no longer paired here: kept, in case it comes back.
+  if (!useFleet.getState().hosts[m.host]) return;
+  try {
+    if (!m.opened) {
+      const title = m.title;
+      await meetingRequest(m.host, 'start', { id: m.id }, { title, started_at: m.started_at });
+      // Renamed while that was on its way: the new name goes next time round.
+      m = await change(m.id, (x) => { if (x.title === title) x.opened = true; }) ?? m;
+    }
+    while (m.sent < m.cut) {
+      const seq = m.sent;
+      // A piece this browser lost (storage cleared under it) goes as silence:
+      // the computer writes pieces in order and would wait for it forever.
+      const pcm = await getPiece(m.id, seq) ?? new ArrayBuffer(0);
+      await meetingRequest(m.host, 'chunk', { id: m.id, seq }, pcm);
+      await dropPiece(m.id, seq);
+      m = await change(m.id, (x) => { x.sent = Math.max(x.sent, seq + 1); }) ?? m;
+      void refresh();
+    }
+    if (m.ended_at && !m.open && m.sent >= m.cut) {
+      await meetingRequest(m.host, 'end', { id: m.id, pieces: m.cut }, { ended_at: m.ended_at });
+      await dropLocal(m.id);
+    }
+  } catch (e) {
+    const status = (e as Failure).status ?? 0;
+    // Gone from the computer: open it there again, and send on.
+    if (status === 404) await change(m.id, (x) => { x.opened = false; });
+    // 503: a computer that cannot write meetings down at all (not a Mac
+    // with Apple silicon); the recording stays here, said so.
+    else if (status === 503 || (status >= 400 && status < 500 && ![401, 408, 429].includes(status))) {
+      await change(m.id, (x) => { x.refused = (e as Error).message; });
+      return;
+    }
+    throw e;
+  }
+}
+
+/** Once per panel: send what an earlier visit left behind, and again whenever
+ *  the line comes back or the panel is looked at. */
+let booted = false;
+export function bootMeetings(): void {
+  if (booted || typeof indexedDB === 'undefined') return;
+  booted = true;
+  window.addEventListener('online', () => void drain());
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    // The screen lock is let go of while the page is hidden.
+    if (useMeetings.getState().rec && (!wake || wake.released)) void holdScreen();
+    void drain();
+  });
+  void drain();
+  // A meeting cut off moments ago is not an orphan yet; it will be by then.
+  setTimeout(() => void drain(), ORPHAN_MS + 1000);
+}
+
+/* ── the computer's side ────────────────────────────────────────────────── */
+
+export const listMeetings = (host: string) =>
+  meetingRequest<{ meetings: MeetingView[] }>(host, 'list', {}).then((r) => r.meetings);
+export const getMeeting = (host: string, id: string) => meetingRequest<MeetingFull>(host, 'get', { id });
+export const nameSpeaker = (host: string, id: string, speaker: number, name: string) =>
+  meetingRequest<MeetingView>(host, 'speaker', { id }, { speaker, name });
+/** Try again what failed at the end: the summary, or posting it. */
+export const retryMeeting = (host: string, id: string) => meetingRequest<MeetingView>(host, 'end', { id }, {});
+
+export async function renameMeeting(host: string, id: string, title: string): Promise<void> {
+  const rec = useMeetings.getState().rec;
+  if (rec?.id === id) useMeetings.setState({ rec: { ...rec, title } });
+  const kept = await change(id, (x) => { x.title = title; x.opened = false; }).catch(() => undefined);
+  if (kept) {
+    void refresh();
+    void drain();
+    return;
+  }
+  await meetingRequest(host, 'start', { id }, { title });
+}
+
+/** "Ayse", or "Speaker 2" where no name is known. */
+export function speakerName(speakers: Record<string, Speaker>, n: number): string {
+  return speakers[String(n)]?.name || t('meetingSpeaker', { n: n + 1 });
+}
+
+/** Notes call the voices S1, S2 (meeting.py), sometimes "S1 (Ayse)"; shown
+ *  here by the names they have now. */
+export function withNames(text: string, speakers: Record<string, Speaker>): string {
+  return text.replace(/\bS(\d+)(?: \([^)]*\))?/g, (_, d) => speakerName(speakers, Number(d) - 1));
+}

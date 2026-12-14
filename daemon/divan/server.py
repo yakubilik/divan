@@ -68,6 +68,8 @@ from . import captcha as captchamod
 from . import term as termmod
 from . import ustabasi as ustabasimod
 from . import residents as residentsmod
+from . import meeting as meetingmod
+from . import naming
 from . import divan as divanmod
 from . import golive as golivemod
 from . import boarddoor
@@ -551,6 +553,15 @@ class Server:
         # Dictation, which is an upload with nothing to upload: see `dictate`.
         self.app.post("/dictate")(self.dictate)
         self.app.post("/dictate/warm")(self.dictate_warm)
+        # Meetings recorded in the panel, written down piece by piece (meeting.py).
+        self.meetings = meetingmod.Meetings(CONFIG_DIR / "meetings", ask=self._meeting_ask,
+                                            deliver=self._meeting_deliver, language=lambda: self.cfg.language)
+        self.app.post("/meeting/start")(self.meeting_start)
+        self.app.post("/meeting/chunk")(self.meeting_chunk)
+        self.app.post("/meeting/end")(self.meeting_end)
+        self.app.post("/meeting/speaker")(self.meeting_speaker)
+        self.app.get("/meeting/list")(self.meeting_list)
+        self.app.get("/meeting/get")(self.meeting_get)
         self.app.get("/files")(self.files)
         # An agent's pictures (agent_art.py), behind the same header as /files.
         self.app.get("/agent-art")(self.agent_art_file)
@@ -2559,6 +2570,106 @@ class Server:
         transcribe_warm()
         return {"warming": True}
 
+    # ── meetings ───────────────────────────────────────────────────────────
+    #
+    # A meeting recorded in the panel (meeting.py). Its pieces arrive while it
+    # is recorded, or later, once a connection that dropped is back; every
+    # route here can be sent twice, and the panel sends again until it hears.
+
+    async def _meeting_body(self, request: Request) -> dict:
+        data = bytearray()
+        async for chunk in _body_chunks(request, 4096):
+            data.extend(chunk)
+        try:
+            body = json.loads(bytes(data) or b"{}")
+        except ValueError:
+            raise HTTPException(status_code=400, detail="bad body")
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="bad body")
+        return body
+
+    async def _meeting_door(self, authorization: str, cf_connecting_ip: str | None) -> None:
+        self._device(authorization, cf_connecting_ip)
+        if not await self.learn_transcription() or not await asyncio.to_thread(meetingmod.supported):
+            raise HTTPException(status_code=503, detail="this computer cannot write meetings down")
+
+    @staticmethod
+    async def _meeting_answer(fn, *args) -> dict:
+        # On the loop, not a thread: what changes a meeting may start its work.
+        try:
+            out = fn(*args)
+            return await out if asyncio.iscoroutine(out) else out
+        except KeyError:
+            raise HTTPException(status_code=404, detail="no such meeting")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    async def meeting_start(self, request: Request, id: str = Query(default=""),
+                            authorization: str = Header(default=""),
+                            cf_connecting_ip: str | None = Header(default=None)) -> dict:
+        await self._meeting_door(authorization, cf_connecting_ip)
+        body = await self._meeting_body(request)
+        return await self._meeting_answer(self.meetings.start, id, body.get("title") or "", body.get("started_at"))
+
+    async def meeting_chunk(self, request: Request, id: str = Query(default=""), seq: int = Query(default=-1),
+                            authorization: str = Header(default=""),
+                            cf_connecting_ip: str | None = Header(default=None)) -> dict:
+        await self._meeting_door(authorization, cf_connecting_ip)
+        data = bytearray()
+        async for chunk in _body_chunks(request, meetingmod.MAX_PIECE_BYTES):
+            data.extend(chunk)
+        return await self._meeting_answer(self.meetings.piece, id, seq, bytes(data))
+
+    async def meeting_end(self, request: Request, id: str = Query(default=""), pieces: int = Query(default=-1),
+                          authorization: str = Header(default=""),
+                          cf_connecting_ip: str | None = Header(default=None)) -> dict:
+        await self._meeting_door(authorization, cf_connecting_ip)
+        body = await self._meeting_body(request)
+        return await self._meeting_answer(self.meetings.end, id, None if pieces < 0 else pieces,
+                                          body.get("ended_at"))
+
+    async def meeting_speaker(self, request: Request, id: str = Query(default=""),
+                              authorization: str = Header(default=""),
+                              cf_connecting_ip: str | None = Header(default=None)) -> dict:
+        self._device(authorization, cf_connecting_ip)
+        body = await self._meeting_body(request)
+        return await self._meeting_answer(self.meetings.name, id, body.get("speaker"), body.get("name") or "")
+
+    async def meeting_list(self, authorization: str = Header(default=""),
+                           cf_connecting_ip: str | None = Header(default=None)) -> dict:
+        self._device(authorization, cf_connecting_ip)
+        self.meetings.expire()
+        return {"meetings": await asyncio.to_thread(self.meetings.list)}
+
+    async def meeting_get(self, id: str = Query(default=""), authorization: str = Header(default=""),
+                          cf_connecting_ip: str | None = Header(default=None)) -> dict:
+        self._device(authorization, cf_connecting_ip)
+        return await self._meeting_answer(asyncio.to_thread, self.meetings.full, id)
+
+    async def _meeting_ask(self, text: str, system: str) -> str | None:
+        """A meeting's notes and summary, on the best Claude sign-in with room:
+        a meeting has no chat of its own to take an account from."""
+        if self.cfg.demo:
+            return None
+        aid = await self._first_signed_in("claude", set())
+        if aid is None:
+            return None
+        return await naming.call(text, system, self.accounts[aid].env(), provider="claude")
+
+    async def _meeting_deliver(self, m: dict, text: str, transcript: Path) -> str | None:
+        """The summary, said in the meeting's own chat: opened the first time,
+        named after the meeting, and pushed like a routine's report. Its agent
+        is told where the whole transcript is (`residents.notes_block`)."""
+        chat = self.db.get_chat(m["chat_id"]) if m.get("chat_id") else None
+        if chat is None:
+            chat = await self.open_as_agent({"provider": "claude", "title": m["title"]})
+            self.db.update_chat(chat["id"], title_by="user")
+            self.meetings.chat_opened(m["id"], chat["id"])
+        ev = await self.say_at_home(chat["id"], text, residentsmod.DELIVERED_SEGMENT,
+                                    {"kind": "meeting", "meeting_id": m["id"]},
+                                    {"kind": "meeting", "title": m["title"], "transcript": str(transcript)})
+        return chat["id"] if ev is not None else None
+
     # ── the office ─────────────────────────────────────────────────────────
     async def _start_office(self) -> None:
         if self._office_task is None and self.cfg.office:
@@ -3412,6 +3523,7 @@ class Server:
     #: The HTTP routes a peer is reached on through `/peer/<id>/…`. Only these:
     #: the gateway is a door to a Divan daemon, not a proxy to anything on it.
     PEER_HTTP = {"upload", "files", "screen.jpg", "dictate", "dictate/warm", "plane/pass", "agent-art",
+                 "meeting/start", "meeting/chunk", "meeting/end", "meeting/speaker", "meeting/list", "meeting/get",
                  "office/stream", "office/poll", "office/chat", "office/status",
                  "office/send", "office/archive", "office/report"}
     PEER_OFFICE_ASSETS = {"", "index.html", "office.js", "pixtuoid_web.js",

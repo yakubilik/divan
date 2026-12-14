@@ -1173,3 +1173,75 @@ button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(-
   .dv-cb-sprint .goal,.dv-cb-plan-row .label{display:none}
   .dv-cb-sprint>header{flex-wrap:wrap}
 }
+
+/* Meetings (screens/Meetings.tsx): live recorder, pending uploads, list and detail. */
+.dv-meet{gap:20px}
+.dv-meet-section{display:flex;flex-direction:column;gap:10px;min-width:0}
+.dv-meet-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap;min-width:0}
+.dv-meet-back{appearance:none;border:0;background:transparent;color:var(--ink-2);font:inherit;font-size:13px;font-weight:500;display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 10px 0 4px;margin-left:-4px;border-radius:var(--radius-pill);cursor:pointer;align-self:flex-start}
+.dv-meet-back:hover{color:var(--ink);background:var(--hairline)}
+.dv-meet-error{margin:0;font-size:13px;line-height:19px;color:var(--red)}
+.dv-meet-quiet{margin:0;font-size:13px;line-height:19px;color:var(--ink-3)}
+.dv-meet-loading{display:flex;align-items:center;gap:10px;padding:12px 2px;font-family:var(--font-mono);font-size:12.5px;color:var(--ink-3)}
+.dv-meet-inline{appearance:none;width:100%;min-width:0;box-sizing:border-box;font:inherit;color:var(--ink);caret-color:var(--amber);background:transparent;border:1px solid transparent;border-radius:var(--radius-sm);padding:4px 8px;margin:-4px -8px;outline:0;transition:background .15s ease,border-color .15s ease}
+.dv-meet-inline::placeholder{color:var(--ink-3)}
+.dv-meet-inline:hover{background:var(--hairline)}
+.dv-meet-inline:focus{background:var(--glass-2);border-color:var(--ink-3)}
+.dv-meet-inline--title{flex:1;font-size:18px;line-height:24px;font-weight:600;letter-spacing:-.015em;margin:-4px 0 -4px -8px}
+.dv-meet-inline--detail{flex:1;font-size:26px;line-height:32px;font-weight:600;letter-spacing:-.02em;margin:-4px 0 -4px -8px}
+.dv-meet-inline--speaker{flex:1;font-size:13.5px;line-height:20px;font-weight:500;padding:4px 8px;margin:0}
+.dv-meet-live-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
+.dv-meet-live-title{flex:1 1 220px;min-width:0;display:flex;align-items:center;gap:8px}
+.dv-meet-live-main{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.dv-meet-live-clock{display:flex;align-items:center;gap:14px;min-width:0}
+.dv-meet-timer{font:500 32px/1 var(--font-mono);letter-spacing:-.02em;font-variant-numeric:tabular-nums;color:var(--ink)}
+.dv-meet-meter{display:inline-flex;align-items:center;gap:3px;height:24px;padding:0 2px}
+.dv-meet-meter i{display:block;width:3px;border-radius:2px;background:var(--hairline);transition:height 80ms ease,background-color 80ms ease}
+.dv-meet-meter i[data-on="true"]{background:var(--run)}
+.dv-meet-live-status{display:flex;align-items:center;gap:8px;font-size:13px;line-height:19px;padding-top:10px;border-top:1px solid var(--hairline)}
+.dv-meet-banner{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px;border-radius:var(--radius-md);background:var(--glass-1);box-shadow:0 0 0 1px var(--run);font-size:13px}
+.dv-meet-row{appearance:none;border:0;border-top:1px solid var(--glass-edge);background:transparent;width:100%;padding:13px 18px;display:flex;align-items:center;gap:14px;text-align:left;font:inherit;color:var(--ink);cursor:pointer;transition:background .15s ease}
+.dv-meet-row:first-child{border-top:0}
+.dv-meet-row:hover{background:var(--glass-2)}
+.dv-meet-row:focus-visible{outline-offset:-2px}
+.dv-meet-row-info{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.dv-meet-row-title{font-size:14px;line-height:20px;font-weight:600;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dv-meet-row-sub{font-family:var(--font-mono);font-size:12px;line-height:16px;color:var(--ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dv-meet-row-end{flex:none;display:flex;align-items:center;gap:14px}
+.dv-meet-row-len{font-family:var(--font-mono);font-size:12.5px;color:var(--ink-2);white-space:nowrap;font-variant-numeric:tabular-nums}
+.dv-meet-detail-head{display:flex;flex-direction:column;gap:8px;min-width:0}
+.dv-meet-detail-title{display:flex;align-items:center;gap:8px;min-width:0}
+.dv-meet-detail-meta{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-family:var(--font-mono);font-size:12px;color:var(--ink-3)}
+.dv-meet-status-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.dv-meet-progress{display:flex;align-items:center;gap:8px;font-size:13px;line-height:19px;color:var(--ink-2)}
+.dv-meet-summary{font-size:14px;line-height:1.6;color:var(--ink)}
+.dv-meet-summary>:first-child{margin-top:0}
+.dv-meet-summary>:last-child{margin-bottom:0}
+.dv-meet-speakers{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,240px),1fr));gap:8px 14px}
+.dv-meet-speaker{display:flex;align-items:center;gap:8px;min-width:0}
+.dv-meet-notes{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px;font-size:14px;line-height:1.55;color:var(--ink)}
+.dv-meet-notes li{overflow-wrap:anywhere}
+.dv-meet-card-head{padding:14px 18px 10px;border-bottom:1px solid var(--hairline)}
+.dv-meet-card-empty{margin:0;padding:14px 18px;font-size:13.5px;line-height:1.5;color:var(--ink-3)}
+.dv-meet-lines{display:flex;flex-direction:column}
+.dv-meet-lines--live{max-height:380px;overflow-y:auto}
+.dv-meet-line{display:grid;grid-template-columns:58px minmax(80px,132px) minmax(0,1fr);gap:4px 12px;align-items:baseline;padding:9px 18px;border-top:1px solid var(--hairline);font-size:14px;line-height:1.55}
+.dv-meet-line:first-child{border-top:0}
+.dv-meet-line-at{font:400 12px/20px var(--font-mono);font-variant-numeric:tabular-nums;color:var(--ink-3);white-space:nowrap}
+.dv-meet-line-who{font-size:13px;line-height:20px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dv-meet-line-text{color:var(--ink);min-width:0;overflow-wrap:anywhere}
+@media (max-width:720px){
+  .dv-meet-inline{margin:0}
+  .dv-meet-inline--detail{font-size:22px;line-height:28px}
+  .dv-meet-timer{font-size:28px}
+  .dv-meet-row{flex-wrap:wrap;gap:6px 12px;padding:12px 14px}
+  .dv-meet-row-info{flex:1 1 100%}
+  .dv-meet-row-end{width:100%;justify-content:space-between}
+  .dv-meet-card-head{padding:12px 14px 10px}
+  .dv-meet-card-empty{padding:12px 14px}
+  .dv-meet-line{grid-template-columns:auto minmax(0,1fr);gap:2px 10px;padding:10px 14px}
+  .dv-meet-line-text{grid-column:1 / -1}
+}
+@media (prefers-reduced-motion:reduce){
+  .dv-meet-meter i,.dv-meet-inline,.dv-meet-row{transition:none}
+}

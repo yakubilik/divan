@@ -1,0 +1,103 @@
+"""A meeting recorded in the panel: its pieces may come twice, late or after a
+restart, and none of that may lose words, write them twice or end it early.
+
+No model runs here: hearing a piece is replaced by its lines, and the small
+model by a function that answers, or does not.
+"""
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from divan import meeting
+
+
+def test_each_word_goes_to_the_voice_heard_at_it():
+    words = [{"text": " one two three", "words": [
+        {"start": 0.0, "end": 0.5, "word": " one"},
+        {"start": 2.0, "end": 2.5, "word": " two"},
+        # far from anybody's speech: made up in a quiet stretch
+        {"start": 9.0, "end": 9.5, "word": " three"}]}]
+    turns = [(10.0, 11.0, 0), (11.5, 13.0, 1)]
+    lines = meeting.attribute(words, turns, offset=10.0, end=20.0)
+    assert [(line["speaker"], line["text"]) for line in lines] == [(0, "one"), (1, "two")]
+    # A piece the diarizer heard nobody in (it did not run) keeps every word.
+    lines = meeting.attribute(words, [], offset=10.0, end=20.0)
+    assert [(line["speaker"], line["text"]) for line in lines] == [(0, "one two three")]
+
+
+def test_notes_answer():
+    points, names = meeting.parse_notes("- Ship on Friday\n* Ayse writes the script\n"
+                                        "NAMES: S1=Ayse, S3=unknown, S2 = Mehmet.\nsomething else")
+    assert points == ["Ship on Friday", "Ayse writes the script"]
+    assert names == {0: "Ayse", 1: "Mehmet"}
+    assert meeting.parse_notes("NOTHING") == ([], {})
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    heard: list[int] = []
+
+    async def exclusive(fn, mid, seq, data, offset, prompt, last):
+        heard.append(seq)
+        return {"lines": [{"speaker": seq % 2, "start": offset, "end": offset + 1, "text": f"part {seq}"}],
+                "language": "en"}
+
+    monkeypatch.setattr(meeting.transcribe, "exclusive", exclusive)
+    monkeypatch.setattr(meeting, "_fetch_diarizer", lambda: None)
+    monkeypatch.setattr(meeting, "RETRY_S", 0.0)
+    w = type("World", (), {})()
+    w.heard, w.delivered, w.answers = heard, [], []
+
+    async def ask(text, system):
+        if "summary" in system:
+            return w.answers.pop(0) if w.answers else None
+        return "- a point\nNAMES: S1=Guess"
+
+    async def deliver(m, text, transcript):
+        w.delivered.append(text)
+        return "chat-1"
+
+    w.m = meeting.Meetings(tmp_path, ask=ask, deliver=deliver)
+    return w
+
+
+async def settle(w, mid):
+    for _ in range(200):
+        await asyncio.sleep(0.01)
+        if not any(not t.done() for t in w.m._tasks.values()):
+            return w.m.full(mid)
+    raise AssertionError("the work did not settle")
+
+
+def test_pieces_twice_late_and_a_summary_that_fails_once(world):
+    w = world
+    mid = "meeting-0001"
+
+    async def run():
+        w.m.start(mid, "Planning")
+        piece = b"\x00\x00" * 160
+        await w.m.piece(mid, 0, piece)
+        await w.m.piece(mid, 0, piece)          # a retried upload
+        await w.m.piece(mid, 2, piece)          # ahead of the one before it
+        full = await settle(w, mid)
+        assert w.heard == [0] and full["written"] == 1
+        w.m.name(mid, 0, "Ayse")                # the person's name beats a guess
+        w.m.end(mid, 3)
+        await w.m.piece(mid, 1, piece)          # the missing piece comes late
+        full = await settle(w, mid)
+        assert w.heard == [0, 1, 2]
+        assert [line["text"] for line in full["lines"]] == ["part 0", "part 1", "part 2"]
+        assert full["speakers"]["0"]["name"] == "Ayse"
+        # No model to write the summary: the meeting waits, nothing is posted.
+        assert full["failed"] and full["status"] == "writing" and not w.delivered
+        w.answers.append("It went well.")
+        w.m.end(mid)                            # the panel's retry
+        full = await settle(w, mid)
+        assert full["status"] == "done" and full["chat_id"] == "chat-1"
+        assert w.delivered == ["**Planning**\n\nIt went well."]
+        with pytest.raises(ValueError):
+            await w.m.piece(mid, 3, piece)      # past the end it was given
+
+    asyncio.run(run())
