@@ -18,12 +18,13 @@ import { memo, useEffect, useMemo, useRef, useState, type DragEvent, type MouseE
 import { BoardCreate } from '../components/BoardCreate';
 import { KindMark, LINE, Line, Needs, PriorityGlyph, PriorityMark, StateDisc, StateGlyph, StateMark, Who } from '../components/BoardMarks';
 import { DisplayMenu, FiltersMenu, ViewToggle } from '../components/BoardMenus';
+import { BoardOpenPeek } from '../components/BoardOpenPeek';
 import { BoardPeek, pathTo } from '../components/BoardPeek';
 import {
   Backlog, CompleteDialog, MeetingDialog, Meetings, Roadmap, SprintDialog, SprintPicker, Sprints, Summary,
 } from '../components/BoardPlan';
 import {
-  COLUMN_ICON, LIST_STATES, face, groupsOf, labelsFor, landing, listed, mayLift, needsSomebody, priorityName, stateIcon,
+  COLUMN_ICON, LIST_STATES, NO_FILTER, face, groupsOf, labelsFor, landing, listed, mayLift, needsSomebody, priorityName, stateIcon,
   stateName,
   type BoardGroup, type BoardProperty, type BoardState,
 } from '../lib/board';
@@ -88,6 +89,8 @@ function Drawn({ hostKey, live, board, open, onOpen, covered, onExpand }: {
   const [sprintEdit, setSprintEdit] = useState<{ sprint: BoardSprint | null } | null>(null);
   const [completing, setCompleting] = useState<BoardSprint | null>(null);
   const [meeting, setMeeting] = useState(false);
+  /** One of what the product is waiting on, open over the page. */
+  const [waitingOn, setWaitingOn] = useState<string | null>(null);
 
   const projects = listed(board.projects, board.items);
   const project = projects.find((p) => p.id === prefs.project) ?? projects[0] ?? board.projects[0];
@@ -124,7 +127,7 @@ function Drawn({ hostKey, live, board, open, onOpen, covered, onExpand }: {
     onOpen(el.dataset.item!);
   };
   /** Under the open item nothing is pressed, tabbed to or read out. */
-  const under = open ? { inert: '' } : {};
+  const under = open || waitingOn ? { inert: '' } : {};
 
   const faces = { board, unfiled: live.unfiled, hidden: prefs.hidden, drag, pick };
   const plan = { board, live, project: project.id, onOpen: (id: string) => onOpen(id) };
@@ -181,7 +184,9 @@ function Drawn({ hostKey, live, board, open, onOpen, covered, onExpand }: {
             <button key={k} type="button" aria-current={k === tab ? 'page' : undefined} onClick={() => set({ tab: k })}>{tabName(k)}</button>
           ))}
         </nav>
-        {tab === 'summary' && <Summary key={project.id} {...plan} onComplete={setCompleting} />}
+        {tab === 'summary' && <Summary key={project.id} {...plan} onComplete={setCompleting} onOpenItem={setWaitingOn}
+          onKind={(kind) => set({ tab: 'backlog', filter: { ...NO_FILTER, kind: [kind] } })}
+          onMeeting={(id) => set({ tab: 'meetings', meeting: id })} />}
         {tab === 'backlog' && <Backlog key={project.id} {...plan} filter={prefs.filter} onComplete={setCompleting}
           onEditSprint={(s) => setSprintEdit({ sprint: s })} />}
         {tab === 'sprints' && <Sprints key={project.id} {...plan} onComplete={setCompleting} onEditSprint={(s) => setSprintEdit({ sprint: s })} />}
@@ -194,6 +199,9 @@ function Drawn({ hostKey, live, board, open, onOpen, covered, onExpand }: {
       {!!open && (
         <BoardPeek key={open} hostKey={hostKey} id={open} board={board} live={live} why={item ? refusedWhy(item, live.unfiled) : undefined}
           covered={!!covered} onClose={() => onOpen(null)} onExpand={onExpand} />
+      )}
+      {!!waitingOn && !open && (
+        <BoardOpenPeek key={waitingOn} hostKey={hostKey} id={waitingOn} board={board} covered={!!covered} onClose={() => setWaitingOn(null)} />
       )}
       {!!creating && (
         <BoardCreate board={board} project={project.id} column={creating.in} kind={creating.kind}

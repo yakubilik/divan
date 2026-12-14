@@ -1007,6 +1007,12 @@ button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(-
 .dv-cb-lines .ref{font:500 11.5px/1 var(--font-mono);color:var(--ink-3)}
 .dv-cb-lines .num{font:600 12.5px/1 var(--font-sans);color:var(--ink);min-width:26px;text-align:right}
 .dv-cb-lines .dv-cb-progress{width:110px}
+.dv-cb-lines li>.go{flex:1;align-self:stretch}
+.dv-cb-lines li[data-item]{cursor:pointer}
+.dv-cb-panel .go{appearance:none;border:0;background:none;padding:0;margin:0;font:inherit;color:inherit;text-align:left;min-width:0;display:flex;align-items:center;gap:10px;cursor:pointer;border-radius:6px}
+.dv-cb-panel .go:hover .t,.dv-cb-panel .go:hover b{text-decoration:underline;text-underline-offset:3px}
+.dv-cb-panel .go:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.dv-cb-panel button.line{width:100%}
 .dv-cb-state{flex:none;height:22px;padding:0 9px;border-radius:var(--radius-pill);display:inline-grid;place-items:center;font-size:12px;font-weight:600;color:var(--ink-2);background:var(--hairline)}
 .dv-cb-state[data-state="blocked"]{color:var(--red);background:color-mix(in srgb,var(--red) 12%,transparent)}
 .dv-cb-state[data-state="waiting"]{color:var(--amber);background:var(--amber-wash)}

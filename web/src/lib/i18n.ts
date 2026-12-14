@@ -866,7 +866,7 @@ const en = {
   planCompleteSprint: 'Complete sprint', planStartSprint: 'Start sprint', planCreateSprint: 'Create sprint',
   planNewSprint: 'New sprint', planEditSprint: 'Edit sprint', planCompleteNamed: 'Complete {name}',
   planUnfinished: 'Unfinished items: {n}', planMoveTo: 'Move them to', planToDo: 'To do', planTodoState: 'to do',
-  planOpenItems: 'Open items', planBlocked: 'blocked', planWaiting: 'waiting',
+  planOpenItems: 'Open items', planOwner: 'Owner', planArea: 'Area', planBlocked: 'blocked', planWaiting: 'waiting',
   planRecentlyUpdated: 'Recently updated', planNextMeeting: 'Next meeting', planByType: 'By type',
   planDates: 'Dates', planGoal: 'Goal', planProgress: 'Progress',
   planCarriedOver: 'Carried over', planActive: 'active', planPlanned: 'planned',

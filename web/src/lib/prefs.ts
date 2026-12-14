@@ -2,7 +2,7 @@ import { modelEffort, modelRows } from './model-settings';
 import { create } from 'zustand';
 import type { BoardFilter, BoardOrder, BoardProperty } from './board';
 import type { BoardTab, Zoom } from './plan';
-import type { BoardPriority, CliAccount, Provider, ProviderCatalog } from './protocol';
+import type { BoardKind, BoardPriority, CliAccount, Provider, ProviderCatalog } from './protocol';
 import { t } from './i18n';
 
 /** What a new chat opens with, per tool. Null means "whatever that computer
@@ -89,7 +89,7 @@ export function boardPrefs(d: Partial<BoardPrefs> | undefined): BoardPrefs {
     layout: d?.layout === 'list' ? 'list' : 'kanban',
     filter: {
       state: words(f.state), assignee: words(f.assignee),
-      priority: words<BoardPriority>(f.priority), labels: words(f.labels),
+      priority: words<BoardPriority>(f.priority), labels: words(f.labels), kind: words<BoardKind>(f.kind),
     },
     order: d?.order === 'priority' || d?.order === 'updated' ? d.order : 'manual',
     hidden: words<BoardProperty>(d?.hidden),

@@ -64,6 +64,16 @@ const OPENED = {
   },
 };
 
+/** What a product is waiting on, as the computer keeps it (`divan.project.open`);
+ *  the board's snapshot carries the line, the state and whose it is. */
+export const OPEN = [
+  { id: 'o1', project_id: 'b-quire', title: 'Payment provider token', body: 'The live key has to be made in the provider console.',
+    state: 'blocked', owner: 'ada', area: 'payments', sort: 0, comments: [{ at: 1, who: 'you', text: 'Asked for access.' }],
+    created_at: 0, updated_at: 0, closed_at: null },
+  { id: 'o2', project_id: 'b-quire', title: 'Domain transfer', body: '', state: 'waiting', owner: 'the registrar', area: '',
+    sort: 1, comments: [], created_at: 0, updated_at: 0, closed_at: null },
+];
+
 const refuse = (code, message) => { throw Object.assign(new Error(message), { code }); };
 
 export function company({ you = 'ada', at = 0, extra = 0 } = {}) {
@@ -141,6 +151,7 @@ export function company({ you = 'ada', at = 0, extra = 0 } = {}) {
               { id: 'b-hush', key: 'HUS', name: 'Hush', slug: 'hush', hidden: false },
               { id: 'b-none', key: 'UNF', name: 'Unfiled', slug: 'unfiled', hidden: true }],
             items,
+            open_items: OPEN.map(({ id, project_id, title, state, owner }) => ({ id, project_id, title, state, owner })),
           });
         case 'board.item.create': {
           const who = data.assignee?.kind === 'agent' ? AGENT : [ADA, BORA].find((p) => p.key === data.assignee?.key) ?? null;
