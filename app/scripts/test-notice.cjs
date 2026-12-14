@@ -54,6 +54,9 @@ checks.push(['notice: #157 reads as done, its title, a report with the build lim
   n157?.state === 'done' && n157.ticket === 157 && n157.title === 'Match mobile chat grouping to the web'
   && /built before those merges/.test(n157.report) && /not installed because the phone was unreachable/.test(n157.report)
   && n157.facts.length === 2 && !INSTRUCTION.test(JSON.stringify(n157))]);
+checks.push(['notice: a red CI (stored or new) and a queue chat\'s question are notices, not the person\'s words',
+  N.ticketNotice(F.CI_171_STORED)?.state === 'ci' && N.ticketNotice(F.CI_171)?.state === 'ci'
+  && N.ticketNotice(F.QUEUE_176)?.state === 'blocked' && !INSTRUCTION.test(JSON.stringify(N.ticketNotice(F.QUEUE_176)))]);
 checks.push(['notice: #139 is blocked and #161 failed; a person\'s words, a quote and a mismatched ticket are not notices',
   N.ticketNotice(F.BLOCKED_139)?.state === 'blocked' && N.ticketNotice(F.FAILED)?.state === 'failed'
   && [F.CONTROL, F.QUOTED, SAMPLES.OTHER_TICKET, SAMPLES.NO_INSTRUCTION].every((s) => N.ticketNotice(s) === null)]);
@@ -165,6 +168,22 @@ const ready = (async () => {
   const both = details().map(words).join(' ');
   checks.push(['notice (phone): blocked opens its question and failed its error, like the web',
     details().length === 2 && both.includes('Should I merge it?') && both.includes('npm test exited 1') && !INSTRUCTION.test(both)]);
+  // Shown in another language, the queue's English report and facts are not
+  // drawn. The harness's useT does not follow the language: mount again.
+  const I = require(path.join(root, 'src/i18n.ts'));
+  const remount = async (pref) => {
+    I.setLangPref(pref);
+    await act(async () => { page.unmount(); });
+    await act(async () => { page = TR.create(screen()); });
+    await tap(139);
+    await tap(161);
+    return details().map(words).join(' ');
+  };
+  const other = await remount('tr');
+  const back = await remount('en');
+  checks.push(['notice (phone): in another language the open notices draw none of the queue\'s English report',
+    details().length === 2 && !other.includes('Should I merge it?') && !other.includes('npm test exited 1')
+    && back.includes('Should I merge it?')]);
 
   // A live arrival, drawn as history is; then the chat opened again.
   R.store.set({ events: { c1: [...HISTORY, ev(9, { text: F.DONE_157.replace(/157/g, '170'), attachments: [] })], c2: [] } });

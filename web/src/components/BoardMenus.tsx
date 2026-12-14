@@ -15,14 +15,15 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Liquid } from 'liquid-gooey';
 import {
-  AGENT, BOARD_STATES, COLUMN_ICON, FILTER_FIELDS, NOBODY, ORDERS, PRIORITIES, PROPERTIES, labelsOn, priorityName,
+  AGENT, BOARD_STATES, COLUMN_ICON, FILTER_FIELDS, NOBODY, NO_FILTER, ORDERS, PRIORITIES, PROPERTIES, labelsOn, priorityName,
   stateName, toggled, type BoardFilter, type BoardOrder, type BoardProperty, type FilterField,
 } from '../lib/board';
 import { t, type Key } from '../lib/i18n';
+import { KINDS, kindName } from '../lib/plan';
 import type { BoardItem, BoardPerson, BoardPriority } from '../lib/protocol';
 import type { BoardPrefs } from '../lib/prefs';
 import { T, outline } from '../lib/theme';
-import { LINE, Line, PriorityGlyph, StateGlyph, WhoMark } from './BoardMarks';
+import { KindGlyph, LINE, Line, PriorityGlyph, StateGlyph, WhoMark } from './BoardMarks';
 import { pours } from './PlusMenu';
 
 // ── whether it moves ────────────────────────────────────────────────────────
@@ -225,6 +226,7 @@ function Option({ kind, on, lead, label, onPick }: {
 // ── Filters ─────────────────────────────────────────────────────────────────
 
 const FIELD: Record<FilterField, { label: Key; lead: ReactNode }> = {
+  kind: { label: 'planType', lead: <KindGlyph kind="task" /> },
   state: { label: 'boardState', lead: <StateGlyph icon="backlog" /> },
   assignee: { label: 'boardAssignee', lead: <Line path={LINE.person} /> },
   priority: { label: 'boardPriority', lead: <PriorityGlyph priority="high" size={14} /> },
@@ -234,6 +236,7 @@ const FIELD: Record<FilterField, { label: Key; lead: ReactNode }> = {
 interface FilterChoice { value: string; label: string; lead?: ReactNode }
 
 function choicesOf(field: FilterField, people: BoardPerson[], labels: string[]): FilterChoice[] {
+  if (field === 'kind') return KINDS.map((k) => ({ value: k, label: kindName(k), lead: <KindGlyph kind={k} /> }));
   if (field === 'state') {
     return BOARD_STATES.map((s) => ({ value: s, label: stateName(s), lead: <StateGlyph icon={COLUMN_ICON[s]} /> }));
   }
@@ -295,7 +298,7 @@ function FilterPages({ filter, items, people, onChange }: React.ComponentProps<t
       })}
       {FILTER_FIELDS.some((f) => filter[f].length > 0) && (
         <button type="button" role="menuitem" className="dv-cb-option" data-clear=""
-          onClick={() => onChange({ state: [], assignee: [], priority: [], labels: [] })}>
+          onClick={() => onChange(NO_FILTER)}>
           <span className="lead"><Line path={LINE.cross} /></span><span className="name">{t('terminalClear')}</span>
         </button>
       )}

@@ -555,6 +555,54 @@ try {
     same(chosen, { ice_box: ['i63'], queued: ['i61'], in_progress: ['i66', 'i68'], done: ['i48'], labels: 0, set: true })
     && same(await shows(), chosen), say({ chosen, after: await shows() }));
 
+  console.log('── the summary');
+  const tabTo = async (name) => {
+    await b.evaluate(`[...document.querySelectorAll('.dv-cb-tabs button')].find((x) => x.textContent === ${say(name)}).click();`);
+    await wait(500);
+  };
+  const shown = () => b.evaluate(`return { tab: document.querySelector('.dv-cb-tabs [aria-current=page]')?.textContent,
+    rows: [...document.querySelectorAll('.dv-cb-plan-row')].map((r) => r.dataset.item).sort(),
+    dot: !!document.querySelector('[data-menu=filters] .dv-cb-set') };`);
+  for (const theme of ['light', 'dark']) {
+    await b.cold('/board', { theme });
+    await tabTo('Backlog');
+    const all = (await shown()).rows;
+    await tabTo('Summary');
+    await click('.dv-cb-summary [data-type-row=task]');
+    await wait(500);
+    const tasks = await shown();
+    await picture(`backlog-tasks-${theme}`);
+    await tabTo('Summary');
+    await click('.dv-cb-summary [data-type-row=epic]');
+    await wait(500);
+    const epics = await shown();
+    ok(`${theme}: a type on the summary opens the backlog with only that type`,
+      tasks.tab === 'Backlog' && tasks.dot && all.length > 0 && same(tasks.rows, all) && epics.tab === 'Backlog' && !epics.rows.length, say({ tasks, epics }));
+
+    await tabTo('Summary');
+    await click('.dv-cb-summary [data-open-item=o1]');
+    await wait(700);
+    const peek = () => b.evaluate(`const p = document.querySelector('[data-open-peek]');
+      return p && { id: p.dataset.openPeek, title: p.querySelector('h1')?.textContent, body: p.querySelector('.said')?.textContent,
+        said: [...p.querySelectorAll('.lines li .text')].map((x) => x.textContent), box: !!p.querySelector('textarea'),
+        state: p.querySelector('.state .t')?.textContent };`);
+    const o1 = await peek();
+    await picture(`open-item-${theme}`);
+    ok(`${theme}: an open item on the summary opens over the board, with its words, its thread and a box to say something`,
+      o1?.id === 'o1' && o1.title === 'Payment provider token' && /provider console/.test(o1.body ?? '')
+      && same(o1.said, ['Asked for access.']) && o1.box && o1.state === 'blocked', say(o1));
+    await key('Escape', 27);
+    await wait(300);
+    ok(`${theme}: Esc closes it`, !(await peek()));
+  }
+  await b.cold('/board', { fixture: 'member' });
+  await tabTo('Summary');
+  await click('.dv-cb-summary [data-open-item=o2]');
+  await wait(700);
+  const theirs = await b.evaluate(`const p = document.querySelector('[data-open-peek]');
+    return p && { title: p.querySelector('h1')?.textContent, box: !!p.querySelector('textarea'), chip: !!p.querySelector('.state button') };`);
+  ok('somebody who is not the admin reads an open item and has nothing to press', same(theirs, { title: 'Domain transfer', box: false, chip: false }), say(theirs));
+
   console.log('── the phone');
   await b.size(390, true);
   const narrow = [];

@@ -18,15 +18,19 @@
  *     its approvals and forms answer through `approval.respond` and anything
  *     typed is `chat.send`, as everywhere else in the panel.
  *
- *  **When it closes.** Only when the agent says the exchange is over, and never
- *  because something went quiet: an answer being sent, the question clearing
- *  off the card, the ticket going back to work or a turn ending are all part of
- *  the conversation, not the end of it. What a queue says for "I have what I
- *  need and I have finished" is a ticket the verifier passed — `verified` on
- *  the card — so that is the one thing that closes a ticket's window by itself.
- *  A chat has no such word in the protocol, so a chat's window is closed by the
- *  person and only by them. Putting a window away (–) or closing it (×) is
- *  always theirs; a closed question that is still unanswered stays on the
+ *  **When it closes.** Never merely because something went quiet: an answer
+ *  being sent, the question clearing off the card, the ticket going back to
+ *  work or a turn ending unread are all part of the conversation, not the end
+ *  of it. What a queue says for "I have what I need and I have finished" is a
+ *  ticket the verifier passed — `verified` on the card — so that is the one
+ *  thing that closes a ticket's window by itself. A chat's window closes by
+ *  itself when the chat is archived, when it is gone from the chat list of an
+ *  online computer that has answered with its list, or when it is quiet and its
+ *  last turn has been read (`done_at` set and `chatLight` null — not awaiting,
+ *  not running, no background task, `seen_at >= done_at`). An auto-closed
+ *  thread is not written to `closed`, so the same chat asking something new
+ *  later opens a window again. Putting a window away (–) or closing it (×) is
+ *  always the person's; a closed question that is still unanswered stays on the
  *  Dashboard under "Needs you", one press from coming back.
  *
  *  Nothing here draws. `scripts/test-asking.mjs` holds the rules without a
@@ -35,6 +39,7 @@
 import { create } from 'zustand';
 import type { Chat } from './protocol';
 import { cardAt, type DivanView, type MergedCard } from './divan';
+import { chatLight } from './light';
 import { idOf, sessions, type Session } from './sessions';
 import { t as tl } from './i18n';
 
@@ -170,10 +175,18 @@ function follow(t: Thread, p: Pending): Thread {
   };
 }
 
-/** Whether the agent has said the exchange is over: the ticket finished and
- *  the verifier passed it. Nothing else closes a window by itself. */
-export function complete(t: Thread, view: DivanView): boolean {
-  if (t.kind !== 'ticket') return false;
+export type ChatHosts = Record<string, { status?: string; chats?: Chat[] } | undefined>;
+
+/** Whether a thread has reached an end that closes its window by itself: for a
+ *  ticket, the verifier passed it; for a chat, it is archived, gone from an
+ *  online computer's loaded list, or quiet with its last turn read. */
+export function complete(t: Thread, view: DivanView, hosts: ChatHosts = {}): boolean {
+  if (t.kind === 'chat') {
+    const slot = hosts[t.host];
+    const chat = slot?.chats?.find((c) => c.id === t.chatId);
+    if (!chat) return slot?.status === 'online' && !!slot.chats?.length;
+    return !!chat.archived || (!!chat.done_at && chatLight(chat) === null);
+  }
   const card = cardAt(view, t.host, t.cardId);
   return card?.agent_status === 'verified';
 }
@@ -183,8 +196,9 @@ export function complete(t: Thread, view: DivanView): boolean {
  *  Run on every update and on every load, and the same input always gives the
  *  same state: that is what keeps a reload or a poll from drawing one question
  *  twice. */
-export function sync(state: AskState, asking: Pending[], view: DivanView, now: number): AskState {
-  let threads = state.threads.filter((t) => !complete(t, view));
+export function sync(state: AskState, asking: Pending[], view: DivanView,
+                     now: number, hosts: ChatHosts = {}): AskState {
+  let threads = state.threads.filter((t) => !complete(t, view, hosts));
   let closed = state.closed;
   let selected = state.selected;
   for (const p of asking) {
@@ -303,7 +317,7 @@ function write(s: AskState): void {
 }
 
 interface AskStore extends AskState {
-  sync: (asking: Pending[], view: DivanView, now?: number) => void;
+  sync: (asking: Pending[], view: DivanView, hosts?: ChatHosts, now?: number) => void;
   select: (id: string) => void;
   minimise: (id: string) => void;
   /** Close by hand. A question still waiting stays on the Dashboard. */
@@ -325,7 +339,7 @@ export const useAsking = create<AskStore>((set) => {
   });
   return {
     ...read(),
-    sync: (asking, view, now = Date.now() / 1000) => put((s) => sync(s, asking, view, now)),
+    sync: (asking, view, hosts = {}, now = Date.now() / 1000) => put((s) => sync(s, asking, view, now, hosts)),
     select: (id) => put((s) => ({ ...s, selected: id, minimised: s.minimised.filter((x) => x !== id) })),
     minimise: (id) => put((s) => {
       const minimised = s.minimised.includes(id) ? s.minimised : [...s.minimised, id];
