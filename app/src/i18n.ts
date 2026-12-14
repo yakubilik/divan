@@ -590,6 +590,8 @@ const en = {
   // Labels and names only: the board explains nothing. The activity's phrases
   // follow a name drawn before them ("Coder finished the build").
   boBacklog: 'Backlog', boInProgress: 'In progress',
+  // planning (app/board.tsx's Backlog, the item's Type, Sprint, Epic and Parent)
+  plBoard: 'Board', plType: 'Type', plSprint: 'Sprint', plEpic: 'Epic', plParent: 'Parent', plStory: 'Story', plTask: 'Task', plBug: 'Bug', plSubtask: 'Subtask',
   boState: 'State', boAssignee: 'Assignee', boPriority: 'Priority', boLabels: 'Labels',
   boUrgent: 'Urgent', boHigh: 'High', boMedium: 'Medium', boLow: 'Low',
   boFilters: 'Filters', boClear: 'Clear', boNewItem: 'New item', boNewLabel: 'New label',

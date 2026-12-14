@@ -82,6 +82,33 @@ assert.doesNotMatch(document.body.textContent, /curl|api\.elevenlabs\.io\/v1/);
 assert.deepEqual([...document.querySelectorAll('mark')].map((m) => m.textContent), ['spend money', '$3']);
 await click('Allow');
 assert.deepEqual(sent.at(-1), [`r${id}`, 'allow', undefined]);
+const cuaConfirmation = {
+  mode: 'form',
+  message: 'Allow Computer Use to use "Brave Browser"?',
+  serverName: 'cua_repl',
+  requestedSchema: { type: 'object', properties: {} },
+  kind: 'mcp_elicitation',
+};
+await show(cuaConfirmation);
+assert.equal(button('Submit answers'), undefined);
+assert.equal(button('Allow').disabled, false);
+assert.equal(document.querySelectorAll('input').length, 0);
+await click('Allow');
+assert.deepEqual(sent.at(-1), [`r${id}`, 'allow', { content: {} }]);
+const { setLangPref } = await import(pathToFileURL(join(out, 'src/lib/i18n.js')));
+const { resetPacks } = await import(pathToFileURL(join(out, 'src/lib/lang.js')));
+resetPacks({ tr: { 'web/i18n': { strings: { allow: 'ALLOW-PACK', approvalSubmitAnswers: 'SUBMIT-PACK' } } } });
+setLangPref('tr');
+await show({ ...cuaConfirmation });
+assert.equal(button('SUBMIT-PACK'), undefined);
+await click('ALLOW-PACK');
+assert.deepEqual(sent.at(-1), [`r${id}`, 'allow', { content: {} }]);
+await show({ kind: 'mcp_elicitation', mode: 'form', requestedSchema: { type: 'object', properties: { note: { type: 'string' } } } });
+assert.equal(button('ALLOW-PACK'), undefined);
+assert.equal(button('SUBMIT-PACK').disabled, false);
+setLangPref('system');
+resetPacks({});
+localStorage.clear();
 await act(async () => root.unmount());
 dom.window.close();
 console.log('Structured approval UI: all good');

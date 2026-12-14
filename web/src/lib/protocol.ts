@@ -901,6 +901,40 @@ export interface BoardItem {
   request_state: string | null;
   cancelled: boolean;
   created_at: number; updated_at: number; moved_at: number | null;
+  /** Planning; absent from a daemon from before it, which is a task in the
+   *  backlog. `sprint_id` '' is the backlog; `rank` null is not placed yet. */
+  kind?: BoardKind;
+  epic_id?: string; parent_id?: string; sprint_id?: string;
+  rank?: number | null; start_at?: number | null; due_at?: number | null;
+  /** An epic's cards, done and all. */
+  progress?: { done: number; total: number };
+}
+
+export type BoardKind = 'epic' | 'story' | 'task' | 'bug' | 'subtask';
+
+export interface BoardSprint {
+  id: string; project_id: string; seq: number;
+  name: string; goal: string;
+  state: 'planned' | 'active' | 'closed';
+  start_at: number | null; end_at: number | null;
+  /** Its cards: now while it runs, as it ended once closed. */
+  done: number; doing: number; total: number;
+  carried: number | null;
+  started_at: number | null; closed_at: number | null;
+}
+
+export interface BoardMeetingPoint { id: string; text: string; done: boolean; who: string }
+export interface BoardMeetingDecision { id: string; text: string; item_id: string }
+
+export interface BoardMeeting {
+  id: string; project_id: string; title: string; at: number | null; sprint_id: string;
+  attendees: string[]; points: BoardMeetingPoint[]; decisions: BoardMeetingDecision[];
+  created_by: string; created_at: number; updated_at: number;
+}
+
+/** What a product is still waiting on, as the Summary lists it. */
+export interface BoardOpenItem {
+  id: string; project_id: string; title: string; state: 'blocked' | 'waiting' | 'todo'; owner: string;
 }
 
 /** `board.snapshot`: the whole board. */
@@ -913,6 +947,10 @@ export interface BoardSnapshot {
   people: BoardPerson[];
   projects: BoardProject[];
   items: BoardItem[];
+  /** Absent from a daemon from before planning. */
+  sprints?: BoardSprint[];
+  meetings?: BoardMeeting[];
+  open_items?: BoardOpenItem[];
 }
 
 /** …or that nothing on it has changed since the `rev` it was asked with. */
@@ -952,6 +990,8 @@ export interface BoardChange {
   assignee?: { kind: 'agent' } | { kind: 'person'; key?: string };
   priority?: BoardPriority;
   labels?: string[];
+  kind?: BoardKind; epic_id?: string; parent_id?: string; sprint_id?: string;
+  start_at?: string | number | null; due_at?: string | number | null;
 }
 
 /** What `board.item.create` is sent. */
@@ -965,4 +1005,5 @@ export interface BoardDraft {
   priority?: BoardPriority;
   labels?: string[];
   column?: DivanColumn;
+  kind?: BoardKind; epic_id?: string; sprint_id?: string;
 }

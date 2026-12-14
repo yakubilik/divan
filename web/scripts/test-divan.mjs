@@ -1299,6 +1299,8 @@ group('every carried screen asks its computer for exactly what it did');
     // computer's card under Settings › Computers reads and sets how long a
     // quiet chat waits before it is archived (settings redesign, 8 Dec 2026).
     'src/screens/Preferences.tsx': ['account.list', 'account.share', 'account.unshare', 'chat.autoarchive'],
+    // A queued user bubble's Send now button asks the daemon to run or steer that message now.
+    'src/components/Timeline.tsx': ['chat.send_now'],
   };
   /** …and the requests dropped on purpose: the Agents page, the store and
    *  its install and remove left the panel on 2 Dec 2026. */
