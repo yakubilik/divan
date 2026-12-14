@@ -195,8 +195,9 @@ class Device:
     # itself (`access_device`): the one every later sign-in of that mail at
     # that hostname is given again.
     access_for: str | None = None
-    # Set by the phone app's `hello` (it names itself; the web panel does not):
-    # what tells the model the person writes from the phone (Session._surface_note).
+    # Set by the phone app's `hello` ("iPhone", or push / VoIP / reconnect
+    # metadata — never by a helper script naming itself): fallback for
+    # non-socket sends (`Session._surface_note`).
     app: bool = False
 
 
