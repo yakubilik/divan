@@ -28,7 +28,7 @@ import subprocess
 import sys
 import time
 
-from . import config, db
+from . import config, db, words
 
 # bin/divan_push.py exit codes that mean "this Mac has no such path", not "the send failed":
 # the daemon is not installed/importable (3) or no paired device has a push token (4).
@@ -40,25 +40,15 @@ ICONS = {"blocked": "⛔", "failed": "✖", "reminder": "⏰", "done": "✅",
          "delivered": "📦", "delivery_failed": "✖", "disk": "💾", "ci": "🔴",
          "leftover": "🧟", "leftover_cleared": "✅", "load": "🐢", "battery": "🔋"}
 
-# What a push may say about a ticket, beyond its id and title.
-PUSH_LINE = {
-    "blocked": "waiting for an answer",
-    "failed": "waiting for an answer",
-    "reminder": "still waiting for an answer",
-    "done": "done",
-    "limit": "queue paused",
-    "auth": "an account was signed out, /login needed",
-    "deadline": "deadline passed",
-    "deadman": "the supervisor went quiet",
-    "delivered": "app delivered",
-    "delivery_failed": "app build failed",
-    "disk": "disk almost full, queue waiting",
-    "ci": "CI red after the push",
-    "leftover": "a process was left behind, answer soon",
-    "leftover_cleared": "the left-behind processes are gone",
-    "load": "the machine is too loaded to finish a check",
-    "battery": "",                 # the title says it all: "Mac not charging (88%)"
-}
+# What a push may say about a ticket, beyond its id and title: the English table
+# (words.PUSH) with the owner's language laid over it (`push_line`).
+PUSH_LINE = words.PUSH
+
+
+def push_line(kind: str) -> str:
+    """The words a push ends with for `kind`, in the owner's language where his pack has them."""
+    said = words.pack("push", words.owner_language()).get(kind)
+    return said if isinstance(said, str) else PUSH_LINE.get(kind, kind)
 
 
 def _warn(msg: str) -> None:
@@ -131,9 +121,9 @@ def _rac_payload(ticket_id: int | None, title: str | None, kind: str) -> str:
     """
     head = f"ustabasi #{ticket_id}" if ticket_id else "ustabasi"
     first_line = ((title or "").strip().splitlines() or [""])[0].strip()
-    line = PUSH_LINE.get(kind, kind)
-    # `line` is the English words for `kind` the body ends with, so the push
-    # script can put a phone's own language in their place (divan_push.py).
+    line = push_line(kind)
+    # `line` is the words for `kind` the body ends with, so the push script can put a
+    # phone's own language in their place (divan_push.py).
     # A long title is shortened rather than the line cut off: the line is what
     # a phone in another language reads in its own words.
     return json.dumps({"title": f"{ICONS.get(kind, '•')} {head}", "body": push_body(first_line, line),
@@ -257,7 +247,7 @@ def resend(conn, row) -> bool:
     should count it as delivered once it is, and `retried_at` is what keeps it from being
     tried a third time whatever this attempt does."""
     t = db.get(conn, row["ticket_id"]) if row["ticket_id"] else None
-    text = f"⏳ delayed, first written {when(row['ts'])} (no network then):\n{row['text']}"
+    text = f"⏳ {words.say('notify.delayed', when=when(row['ts']))}\n{row['text']}"
     ok, paths, tried = _deliver(text, row["ticket_id"], t["title"] if t else None, row["kind"])
     ok = ok or not tried
     if not ok:
@@ -286,8 +276,9 @@ def when(ts: float, now: float | None = None) -> str:
 # ---------------------------------------------------------------- message shape
 
 # End of a sentence followed by more text. Turkish "ustabasi note 7" style commands and
-# version numbers are not sentences, so a period has to be followed by whitespace to count.
-_SENTENCE_END = re.compile(r"[.!?…](?=\s)")
+# version numbers are not sentences, so a period has to be followed by whitespace to count;
+# nor is a period after a digit, which in some languages makes an ordinal ("round 2" is "2. ...").
+_SENTENCE_END = re.compile(r"(?:(?<!\d)\.|[!?…])(?=\s)")
 
 
 def one_line(text: str, width: int = 160) -> str:
@@ -393,7 +384,7 @@ def _first_lines(body: str, keep: int = MAX_BODY_LINES) -> str:
         return "\n".join(lines)
     # the marker is one of the `keep`, not an extra: it is the budget that was asked for,
     # and a line saying what was cut is worth more than the line it replaces
-    return "\n".join(lines[: keep - 1] + [f"- (+{len(lines) - keep + 1} more)"])
+    return "\n".join(lines[: keep - 1] + [f"- {words.say('notify.more', n=len(lines) - keep + 1)}"])
 
 
 def _cut_at_sentence(text: str, room: int) -> str:
@@ -427,7 +418,7 @@ def _fit_body(body: str, room: int) -> str:
     while len("\n".join(out)) > room and any(not asks(ln) for ln in out):
         out.remove(next(ln for ln in out if not asks(ln)))
     if hit + 1 < len(lines):
-        out.append(f"- (+{len(lines) - hit - 1} more)")
+        out.append(f"- {words.say('notify.more', n=len(lines) - hit - 1)}")
     return "\n".join(out)
 
 
@@ -447,13 +438,25 @@ def escalation_message(tid: int, title: str, status: str, why: str, *, reminder:
     icon = ICONS.get(status, "⛔")
     head = f"#{tid} {icon} {title[:70]} — {status.upper()}"
     if reminder:
-        head += f" · reminder {reminder}/{reminder_max}" if reminder_max else f" · reminder {reminder}"
+        head += " · " + (words.say("notify.reminder", n=reminder, max=reminder_max) if reminder_max
+                         else words.say("notify.reminder_open", n=reminder))
     if waiting:
-        head += f" · {waiting} unanswered"
-    tail = f'\n\nAnswer: ustabasi note {tid} "..."\nDetail: ustabasi show {tid}'
-    body = _first_lines(_tidy(why)) or "(no detail)"
+        head += " · " + words.say("notify.unanswered", waiting=waiting)
+    tail = f"\n\n{answer_line(tid)}\n{detail_line(tid)}"
+    body = _first_lines(_tidy(why)) or words.say("notify.no_detail")
     body = _fit_body(body, max(limit - len(head) - len(tail) - 2, 40))
     return f"{head}\n{body}{tail}"
+
+
+def answer_line(tid: int) -> str:
+    """How to answer a ticket from a phone, with its number written out."""
+    return words.say("notify.answer", id=tid)
+
+
+def detail_line(tid: int) -> str:
+    """The pointer to the rest. The daemon drops this line from a chat's copy of a
+    notification (`ustabasi.followed`)."""
+    return words.say("notify.detail", id=tid)
 
 
 # ---------------------------------------------------------------- cli (deadman uses this)

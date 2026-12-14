@@ -22,7 +22,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from . import buildlock, config, db, net, notify, prompts, reap, redact, simlock, wrap
+from . import buildlock, config, db, net, notify, prompts, reap, redact, simlock, words, wrap
 
 LIMIT_RE = re.compile(
     r"(rate.?limit|usage.?limit|spend.?limit|session.?limit|limit (has been )?reached|out of (extra )?usage"
@@ -236,9 +236,9 @@ def _limit_hit(run_dir: Path, result: dict | None) -> bool:
 #: five-hour one is worth waiting out, the weekly one parks an account for days — so the time
 #: alone is not the news. The first word is for events and the log, the second for the
 #: message that reaches a phone.
-LIMIT_KINDS = {"five_hour": ("session limit", "five-hour limit"),
-               "seven_day": ("weekly limit", "weekly limit")}
-LIMIT_KIND_UNKNOWN = ("usage limit", "limit")
+LIMIT_KINDS = {"five_hour": ("session limit", "notify.limit_five_hour"),
+               "seven_day": ("weekly limit", "notify.limit_weekly")}
+LIMIT_KIND_UNKNOWN = ("usage limit", "notify.limit_unknown")
 
 
 def _limit_window(run_dir: Path) -> tuple[int | None, str | None]:
@@ -842,13 +842,13 @@ def leftover_message(t, rows: list) -> str:
     """The nag: every process with its pid, age, command and what was tried, and how to
     answer. `rows` are (pid, age seconds, held record)."""
     tid = t["id"]
-    head = f"#{tid} 🧟 {t['title'][:70]} — {len(rows)} process(es) left behind that I could not stop. Look soon:"
+    head = f"#{tid} 🧟 {t['title'][:70]} — {words.say('notify.leftover', n=len(rows))}"
     lines = [f"- #{tid} pid {pid} · {reap.fmt_age(age)} · {reap.short_command(rec['command'])} · {rec['tried']}"
              for pid, age, rec in sorted(rows, key=lambda r: r[0])]
     if len(lines) > 6:
-        lines = lines[:5] + [f"- (+{len(lines) - 5} more: ustabasi leftover {tid})"]
-    tail = (f"\n\nKill: kill -9 {' '.join(str(r[0]) for r in sorted(rows, key=lambda r: r[0]))}"
-            f"\nSilence: ustabasi leftover {tid} --ignore")
+        lines = lines[:5] + [words.say("notify.leftover_more", n=len(lines) - 5, id=tid)]
+    pids = " ".join(str(r[0]) for r in sorted(rows, key=lambda r: r[0]))
+    tail = f"\n\n{words.say('notify.leftover_kill', pids=pids)}\n{words.say('notify.leftover_silence', id=tid)}"
     return head + "\n" + "\n".join(lines) + tail
 
 
@@ -888,7 +888,7 @@ def _nag_leftovers(conn, cfg: dict) -> None:
             alive[pid] = (p, rec)
         if not alive:
             if state.get("nagged_at") and not db.meta_get(conn, _ignored_key(tid)):
-                notify.send(f"#{tid} ✅ {t['title'][:70]} — the left-behind processes are gone, no more messages about them.",
+                notify.send(f"#{tid} ✅ {t['title'][:70]} — {words.say('notify.leftover_cleared')}",
                             conn=conn, ticket_id=tid, kind="leftover_cleared", title=t["title"])
             db.event(conn, tid, "leftover", "every held leftover process is gone")
             conn.execute("DELETE FROM meta WHERE key=?", (row["key"],))
@@ -2503,7 +2503,7 @@ def start_stage(conn, t, cfg: dict) -> None:
         skipped = json.loads(t["coverage_gap"] or "[]") if t["coverage_round"] == t["round"] else None
         prompt = prompts.verifier_prompt(t, card, notes, report, diff, check_out, check_exit, previous,
                                          delivery=delivery_for(cfg, t["repo"], t["base_branch"]),
-                                         skipped=skipped)
+                                         skipped=skipped, owner_language=cfg["owner_language"])
         argv, env = _claude_argv(cfg, "verifier", prompts.VERIFIER_SCHEMA, card, account)
         _spawn(conn, t, "verifier", argv, wt, env, prompt=prompt)
     else:
@@ -2833,16 +2833,12 @@ def _ceiling_exhausted(conn, t, cfg: dict, max_rt: float) -> bool:
     hits = (t["ceiling_hits"] or 0) + 1 if t["ceiling_round"] == t["round"] else 1
     db.update(conn, t["id"], ceiling_round=t["round"], ceiling_hits=hits, grace_at=None)
     if hits <= cfg["max_ceiling_hits"]:
-        db.event(conn, t["id"], "ceiling", f"round {t['round']} ran out of clock {hits}x")
+        db.event(conn, t["id"], "ceiling", words.say("events.ceiling", round=t["round"], hits=hits))
         _requeue(conn, t, t["stage"], next_round=False, note=None, source="supervisor")
         return True
     hours = hits * max_rt / 3600
-    _escalate(conn, t, (
-        f"This ticket does not fit in one round: round {t['round']} ran out of the "
-        f"{int(max_rt // 60)}-minute ceiling {hits} times, about {hours:.0f} hours of worker "
-        f"time, and is still not finished.\n\n"
-        f"Answering this will not help — the card is too big. Split it into smaller tickets "
-        f"(a lane with depends_on) and cancel this one, or say which part of it to keep."))
+    _escalate(conn, t, words.say("notify.ceiling_hits", round=t["round"], minutes=int(max_rt // 60),
+                                 hits=hits, hours=f"{hours:.0f}"))
     return True
 
 
@@ -2930,7 +2926,7 @@ def _triageable(questions: list[str]) -> list[str]:
 def _questions_body(questions: list[str]) -> str:
     """What the owner reads: one line per question, nothing else. The worker's essay stays in
     the report column, where the next worker and the verifier still read it."""
-    return notify.bullets(questions) or "- (worker did not say what it needs)"
+    return notify.bullets(questions) or words.say("notify.no_questions")
 
 
 def _triage_note(resolved: list[dict], partial: bool = False, fixed: str | None = None,
@@ -2968,7 +2964,7 @@ def _triage_escalation(settled: list[dict], remaining: list[dict]) -> str:
     body = _questions_body([r.get("question") for r in remaining])
     if settled:
         done = "; ".join(notify.one_line(r.get("question"), 40) for r in settled)
-        body += "\nTriage solved: " + notify.one_line(done, 120)
+        body += "\n" + words.say("notify.triage_solved", what=notify.one_line(done, 120))
     return body
 
 
@@ -3048,7 +3044,7 @@ def _park(conn, t, out: dict) -> None:
     _mark_followup(conn, t, "park")
     why = notify.one_line(out.get("summary", ""), 120)
     db.event(conn, t["id"], "waiting",
-             f"worker is waiting {minutes}m (until {notify.when(wake_at)}): {why}")
+             words.say("events.waiting", minutes=minutes, until=notify.when(wake_at), why=why))
     log(f"#{t['id']} waiting {minutes}m")
 
 
@@ -3394,8 +3390,8 @@ def kept_line(t, cfg: dict) -> str | None:
     card = json.loads(t["card"])
     if "merge" in ticket_allowed(cfg, card):
         return None
-    why = "comparison run" if is_comparison(card) else "no merge allowed"
-    return f"not merged ({why}): branch {t['branch'] or '-'} kept, not merged and not pushed"
+    why = words.say("notify.kept_comparison" if is_comparison(card) else "notify.kept_no_merge")
+    return words.say("notify.kept", why=why, branch=t["branch"] or "-")
 
 
 def _operation_in_progress(repo: str) -> str | None:
@@ -4018,18 +4014,17 @@ def _record_local_ci_outcome(conn, repo: str, st: dict, run: dict, conclusion: s
     newest = db.get(conn, tids[-1])
     if newest is None:
         return
-    word = _CI_WORDS.get(conclusion, conclusion)
+    word = _ci_word(conclusion)
     covered = ""
     if len(tids) > 1 or commit_range:
         parts = [", ".join(f"#{i}" for i in tids)]
         if commit_range:
-            parts.append(f"commits {commit_range}")
-        covered = f" (covering {'; '.join(parts)})"
+            parts.append(words.say("notify.ci_commits", range=commit_range))
+        covered = words.say("notify.ci_covering", what="; ".join(parts))
     notify.send(
-        f"#{newest['id']} 🔴 {newest['title']}{covered} — pushed to {newest['base_branch']} "
-        f"but CI is red: local `{cmd}` ({word}; ran locally: {why}). "
-        f"The work counts as done; CI needs a look.\nlog: {out_log}\n\n"
-        f"Detail: ustabasi show {newest['id']}",
+        f"#{newest['id']} 🔴 {newest['title']}{covered} — "
+        + words.say("notify.ci_red_local", base=newest["base_branch"], cmd=cmd, word=word, why=why, log=out_log)
+        + f"\n\n{notify.detail_line(newest['id'])}",
         conn=conn, ticket_id=newest["id"], kind="ci", title=newest["title"],
     )
 
@@ -4303,17 +4298,20 @@ def _check_ci(conn, cfg: dict) -> None:
             red = [r for r in result if r["conclusion"] in CI_RED]
             log(f"#{t['id']} CI of {t['ci_sha'][:10]}: " + (", ".join(f"{r['workflow']} {r['conclusion']}" for r in result) or "no runs"))
             if red:
-                names = ", ".join(f"{r['workflow']} ({_CI_WORDS.get(r['conclusion'], r['conclusion'])})" for r in red)
-                notify.send(f"#{t['id']} 🔴 {t['title']} — pushed to {t['base_branch']} but CI is red: "
-                            f"{names}. The work counts as done; CI needs a look.\n\nDetail: ustabasi show {t['id']}",
+                names = ", ".join(f"{r['workflow']} ({_ci_word(r['conclusion'])})" for r in red)
+                notify.send(f"#{t['id']} 🔴 {t['title']} — "
+                            + words.say("notify.ci_red", base=t["base_branch"], names=names)
+                            + f"\n\n{notify.detail_line(t['id'])}",
                             conn=conn, ticket_id=t["id"], kind="ci", title=t["title"])
         except Exception as e:  # noqa: BLE001
             log(f"#{t['id']} error while watching CI: {e!r}")
 
 
-#: How a red conclusion reads in the message to the owner.
-_CI_WORDS = {"failure": "failed", "cancelled": "cancelled", "timed_out": "timed out",
-             "startup_failure": "could not start"}
+def _ci_word(conclusion: str) -> str:
+    """How a red conclusion reads in the message to the owner: the conclusion itself when
+    there is no word for it."""
+    key = f"notify.ci_{conclusion}"
+    return words.say(key) if words.has(key) else conclusion
 
 
 def _format_ci_entry(r: dict, sha: str) -> str:
@@ -4635,21 +4633,19 @@ def _held_message(repo: str, outcome: str, tickets: list, reminder: bool = False
     files = _held_files(outcome)
     if files:
         shown = ", ".join(files[:HELD_FILES_SHOWN])
-        more = f" (+{len(files) - HELD_FILES_SHOWN} more files)" if len(files) > HELD_FILES_SHOWN else ""
-        what = (f"the main checkout has uncommitted changes (not the tickets', in the main checkout): "
-                f"{shown}{more}")
+        more = (words.say("notify.held_more_files", n=len(files) - HELD_FILES_SHOWN)
+                if len(files) > HELD_FILES_SHOWN else "")
+        what = words.say("notify.held_files", files=shown, more=more)
     elif " is on '" in outcome:
-        what = "the main checkout is on another branch: " + outcome.split(" is on ", 1)[1]
+        what = words.say("notify.held_branch", rest=outcome.split(" is on ", 1)[1])
     elif "in the middle of" in outcome:
-        what = "the main checkout is in the middle of a " + outcome.split("in the middle of a ", 1)[-1]
+        what = words.say("notify.held_middle", rest=outcome.split("in the middle of a ", 1)[-1])
     else:
-        what = "the main checkout has uncommitted changes in files the merge would change (in the main checkout)"
+        what = words.say("notify.held_other")
     ids = ", ".join(f"#{t['id']}" for t in tickets)
-    head = "🔒 reminder — " if reminder else "🔒 "
-    return (f"{head}{folder}: {len(tickets)} finished ticket(s) waiting to merge ({ids}); {what}.\n"
-            f"Once they are committed or removed, the merge I try every minute goes through by itself; "
-            f"I do not touch the files.\n\n"
-            f"Detail: ustabasi show {tickets[0]['id']}")
+    head = words.say("notify.held_reminder") if reminder else "🔒 "
+    return (head + words.say("notify.held", folder=folder, n=len(tickets), ids=ids, what=what)
+            + f"\n\n{notify.detail_line(tickets[0]['id'])}")
 
 
 def _held_reminder_due(cfg: dict, state: dict, now: float) -> bool:
@@ -4685,14 +4681,14 @@ def _check_held_checkouts(conn, cfg: dict) -> None:
         ids = ", ".join(f"#{t['id']}" for t in waiting)
         if not state.get("pushed"):
             notify.send(_held_message(repo, outcome, waiting), conn=conn, kind="checkout_held",
-                        title=f"{Path(repo).name}: waiting to merge")
+                        title=words.say("notify.held_title", folder=Path(repo).name))
             state["pushed"] = now
             for t in waiting:
                 db.event(conn, t["id"], "notify", f"one push for {Path(repo).name} ({ids}): checkout busy")
             log(f"checkout of {repo} holds {ids}; told the owner once")
         elif _held_reminder_due(cfg, state, now):
             notify.send(_held_message(repo, outcome, waiting, reminder=True), conn=conn, kind="checkout_held",
-                        title=f"{Path(repo).name}: waiting to merge")
+                        title=words.say("notify.held_title", folder=Path(repo).name))
             state["reminded"] = time.strftime("%Y-%m-%d", time.localtime(now))
             for t in waiting:
                 db.event(conn, t["id"], "reminder", f"daily reminder for {Path(repo).name} ({ids}): checkout busy")
@@ -4743,7 +4739,7 @@ def _close_hand_merged(conn) -> None:
             mark_delivery_pending(conn, config.load(), t, sha)
             log(f"#{t['id']} {t['branch']} found in {t['base_branch']}: merged by hand ({sha}); done")
             _auto_clean(conn, t)
-            notify.send(f"#{t['id']} ✅ {t['title']} — merged by hand ({sha}), closed.",
+            notify.send(f"#{t['id']} ✅ {t['title']} — {words.say('notify.hand_merged', sha=sha)}",
                         conn=conn, ticket_id=t["id"], kind="done", title=t["title"])
         except Exception as e:  # noqa: BLE001
             log(f"#{t['id']} error while looking for a hand merge: {e!r}")
@@ -4954,17 +4950,16 @@ def _finish_done(conn, t, cfg: dict, verdict: dict) -> None:
         merge_line = "🔀 " + outcome + "\n"
         sha = re.search(r"\(([0-9a-f]{4,})\)", outcome)
         for name in mark_delivery_pending(conn, cfg, t, sha.group(1) if sha else None):
-            merge_line += f"📦 {name} delivery queued; one build once the other tickets are in.\n"
+            merge_line += words.say("notify.merge_delivery_queued", name=name) + "\n"
         if retrying:
             db.update(conn, t["id"], status="done", finished_at=db.now(), merge_wait_since=None,
                       checkout_held=None, escalation=None, ask=None)
-            merge_line += "⏳ the main checkout was busy; the merge went through once it was free.\n"
+            merge_line += "⏳ " + words.say("notify.merge_checkout_was_busy") + "\n"
         if held:
             db.event(conn, t["id"], "merge", f"checkout free again: merged by itself after being held "
                                              f"{_fmt_wait(db.now() - t['checkout_held'])}")
         if auto:
-            merge_line += (f"🤝 ustabasi resolved the conflict with {t['base_branch']} itself "
-                           f"(merge round {t['round']}), nobody waited.\n")
+            merge_line += "🤝 " + words.say("notify.merge_settled", base=t["base_branch"], round=t["round"]) + "\n"
     else:
         # said out loud: a done ticket whose work is not in the base is the owner's to merge
         # or drop (a comparison run: the better of the two branches)
@@ -4973,15 +4968,15 @@ def _finish_done(conn, t, cfg: dict, verdict: dict) -> None:
             db.event(conn, t["id"], "kept", kept)
         merge_line = f"🌿 {kept}\n"
     # the work is in the base now, so the checkout it was done in is only disk
-    where = f"worktree {t['worktree']}"
+    where = words.say("notify.done_worktree", path=t["worktree"])
     try:
         if _auto_clean(conn, t):
-            where = "worktree removed, branch kept"
+            where = words.say("notify.done_worktree_removed")
     except Exception as e:  # noqa: BLE001
         log(f"#{t['id']} error while removing its worktree: {e!r}")
     notify.send(
         f"#{t['id']} ✅ {t['title']} — done\n{verdict.get('summary','')}\n{merge_line}"
-        f"branch {t['branch']} · {n} commit · {where}\n\nustabasi show {t['id']}",
+        f"branch {t['branch']} · {words.say('notify.done_tail', commits=n, where=where)}\n\nustabasi show {t['id']}",
         conn=conn, ticket_id=t["id"], kind="done", title=t["title"],
     )
 
@@ -5014,21 +5009,20 @@ def _merge_ask(t, outcome: str, *, auto_tried: bool = False) -> str:
     the branch, the path and the command stay in the record behind it.
     """
     if "uncommitted" in outcome and outcome.startswith("merge skipped: worktree"):
-        why = "part of the work was left uncommitted"
+        why = "uncommitted"
     elif "uncommitted" in outcome:
-        why = "the main checkout has someone else's uncommitted changes, not this ticket's"
+        why = "dirty"
     elif "in the middle of" in outcome:
-        why = "the project was in the middle of combining other work"
+        why = "middle"
     elif " is on '" in outcome:
-        why = "the project was on another branch at the time"
+        why = "branch"
     elif "conflict" in outcome:
-        why = ("another piece of work changed the same places and the two conflict"
-               + (", and my own try at resolving it failed" if auto_tried else ""))
+        why = "conflict_tried" if auto_tried else "conflict"
     elif outcome.startswith("after merging "):
-        why = "the check failed after combining it with newer main changes"
+        why = "check"
     else:
-        why = "something went wrong while adding it"
-    return f"This work is done and checked but could not be added to the main code: {why}. Shall I add it?"
+        why = "other"
+    return words.say("notify.merge_ask", why=words.say(f"notify.merge_why_{why}"))
 
 
 def _account_signed_out(conn, t, cfg: dict, used: str, stage: str) -> None:
@@ -5060,7 +5054,7 @@ def _account_signed_out(conn, t, cfg: dict, used: str, stage: str) -> None:
     if first:
         db.meta_set(conn, f"auth_lost:{used}", db.now())
     db.update(conn, t["id"], status="queued", pid=None)
-    fix = "a new Google sign-in in Divan" if is_gemini(cfg, used) else "`claude /login`"
+    fix = words.say("notify.auth_fix_gemini" if is_gemini(cfg, used) else "notify.auth_fix_claude")
     card = json.loads(t["card"])
     nxt = pick_account(conn, cfg, card, gemini=stage != "triage", role=stage)
     if not nxt and gemini_role(cfg, card, stage):
@@ -5069,18 +5063,15 @@ def _account_signed_out(conn, t, cfg: dict, used: str, stage: str) -> None:
                                         f"{resolve_model(cfg, card, stage)}, so it waits for a Gemini account")
         log(f"#{t['id']} account {used} cannot sign in; {stage} waits for a Gemini account")
         if first:
-            notify.send(f"#{t['id']} 🔑 account {used} was signed out and no other Gemini account is free; "
-                        f"this ticket's {stage} runs on a Gemini model, so it waits (the other tickets carry on). "
-                        f"{used} needs {fix}.",
+            notify.send(f"#{t['id']} " + words.say("notify.auth_gemini_waits", used=used, stage=stage, fix=fix),
                         conn=conn, ticket_id=t["id"], kind="auth", title=t["title"])
         return
     if nxt:
         db.event(conn, t["id"], "auth", f"account {used} cannot sign in; switching to {nxt['name']}")
         log(f"#{t['id']} account {used} cannot sign in; next runs use {nxt['name']}")
         if first:
-            notify.send(f"#{t['id']} 🔑 account {used} was signed out (OAuth expired). The queue moved to "
-                        f"{nxt['name']} ({stage} carries on). {used} needs {fix}; "
-                        f"the queue tries it again every {cfg['auth_retry_minutes']} minutes.",
+            notify.send(f"#{t['id']} " + words.say("notify.auth_moved", used=used, next=nxt["name"], stage=stage,
+                                                   fix=fix, minutes=cfg["auth_retry_minutes"]),
                         conn=conn, ticket_id=t["id"], kind="auth", title=t["title"])
         return
     limits = [v for v in account_limits(conn, cfg).values() if v]
@@ -5091,8 +5082,7 @@ def _account_signed_out(conn, t, cfg: dict, used: str, stage: str) -> None:
                                     f"queue paused until {hhmm}")
     log(f"#{t['id']} account {used} cannot sign in, no account free; paused until {hhmm}")
     if first:
-        notify.send(f"#{t['id']} 🔑 account {used} was signed out (OAuth expired) and no other account is free. "
-                    f"The queue is paused until {hhmm}, then tries again; {used} needs {fix}.",
+        notify.send(f"#{t['id']} " + words.say("notify.auth_paused", used=used, until=hhmm, fix=fix),
                     conn=conn, ticket_id=t["id"], kind="auth", title=t["title"])
 
 
@@ -5190,7 +5180,8 @@ def handle_finished(conn, t, cfg: dict) -> None:
         until = (max(reset + 120 if reset else 0, db.now() + 5 * 60) if reset
                  else db.now() + (GEMINI_LIMIT_HOLD_S if is_gemini(cfg, used) else cfg["limit_pause_minutes"] * 60))
         hhmm = notify.when(until)
-        what, what_phone = LIMIT_KINDS.get(kind or "", LIMIT_KIND_UNKNOWN)
+        what, phone_key = LIMIT_KINDS.get(kind or "", LIMIT_KIND_UNKNOWN)
+        what_phone = words.say(phone_key)
         db.meta_set(conn, f"limit_until:{used}", until)
         db.update(conn, t["id"], status="queued", pid=None)
         # A limit read only off the run's words has no reset time and is waited out for
@@ -5209,10 +5200,10 @@ def handle_finished(conn, t, cfg: dict) -> None:
         # means moving the session across, and waiting costs nothing but the wait.
         if until - db.now() <= cfg["limit_wait_minutes"] * 60 and not again and not own_model:
             db.meta_set(conn, "paused_until", until)
-            db.event(conn, t["id"], "limit", f"account {used} {what} until {hhmm}; waiting it out")
+            db.event(conn, t["id"], "limit", words.say("events.limit_wait", used=used, what=what, until=hhmm))
             log(f"#{t['id']} {what} on {used} until {hhmm}; waiting rather than switching")
-            notify.send(f"#{t['id']} ⏸ {what_phone} on account {used} until {hhmm}; that is under half an hour, "
-                        f"so the queue waits instead of switching accounts ({stage} carries on in the same session).",
+            notify.send(f"#{t['id']} " + words.say("notify.limit_wait", what=what_phone, used=used, until=hhmm,
+                                                   stage=stage),
                         conn=conn, ticket_id=t["id"], kind="limit", title=t["title"])
             return
         nxt = pick_account(conn, cfg, card, gemini=stage != "triage", role=stage)
@@ -5231,36 +5222,34 @@ def handle_finished(conn, t, cfg: dict) -> None:
                         "then CONTINUE from that state. Do not redo finished parts, do not revert them.",
                         "supervisor")
         if nxt:
-            db.event(conn, t["id"], "limit", f"account {used} {what} until {hhmm}; switching to {nxt['name']}")
+            db.event(conn, t["id"], "limit", words.say("events.limit_switch", used=used, what=what, until=hhmm,
+                                                       next=nxt["name"]))
             log(f"#{t['id']} {what} on {used} until {hhmm}; next runs use {nxt['name']}")
-            moved = f"the queue moved to {nxt['name']} ({stage} carries on, no answer needed)."
+            moved = words.say("notify.limit_moved", next=nxt["name"], stage=stage)
             if nxt.get("provider") == "gemini" and not is_gemini(cfg, used):
-                moved = (f"no Claude account is free, so the queue moved to Gemini ({nxt['name']}): {stage} "
-                         f"carries on there{' from the Claude session' if stage == 'worker' else ''} and goes "
-                         "back to Claude when an account is free, no answer needed.")
-            notify.send(f"#{t['id']} ⏭ {what_phone} on account {used} (until {hhmm}); {moved}",
+                moved = words.say("notify.limit_moved_gemini", next=nxt["name"], stage=stage,
+                                  session=words.say("notify.limit_from_session") if stage == "worker" else "")
+            notify.send(f"#{t['id']} " + words.say("notify.limit_switched", what=what_phone, used=used,
+                                                   until=hhmm, moved=moved),
                         conn=conn, ticket_id=t["id"], kind="limit", title=t["title"])
             return
         if own_model:
             model = resolve_model(cfg, card, stage)
-            db.event(conn, t["id"], "limit", f"account {used} {what} until {hhmm}; {stage} runs on {model}, "
-                                             "so it waits for a Gemini account")
+            db.event(conn, t["id"], "limit", words.say("events.limit_own", used=used, what=what, until=hhmm,
+                                                       stage=stage, model=model))
             log(f"#{t['id']} {what} on {used} until {hhmm}; {stage} waits for a Gemini account")
-            notify.send(f"#{t['id']} ⏸ {what_phone} on Gemini account {used} (until {hhmm}). Its {stage} runs on "
-                        f"{model}, so this ticket waits for a Gemini account; the other tickets carry on "
-                        "(no answer needed).",
+            notify.send(f"#{t['id']} " + words.say("notify.limit_own_model", what=what_phone, used=used,
+                                                   until=hhmm, stage=stage, model=model),
                         conn=conn, ticket_id=t["id"], kind="limit", title=t["title"])
             return
         limits = [v for v in account_limits(conn, cfg).values() if v]
         until = min(limits) if limits else until
         hhmm = notify.when(until)
         db.meta_set(conn, "paused_until", until)
-        db.event(conn, t["id"], "limit",
-                 f"all accounts limited ({what} on {used}), queue paused until {hhmm}")
+        db.event(conn, t["id"], "limit", words.say("events.limit_all", used=used, what=what, until=hhmm))
         log(f"#{t['id']} all accounts limited; paused until {hhmm}")
-        notify.send(f"#{t['id']} ⏸ Every account is limited ({used}: {what_phone}). "
-                    f"The queue is paused until {hhmm} "
-                    f"({stage} will be tried again, no answer needed).",
+        notify.send(f"#{t['id']} " + words.say("notify.limit_all", used=used, what=what_phone, until=hhmm,
+                                               stage=stage),
                     conn=conn, ticket_id=t["id"], kind="limit", title=t["title"])
         return
 
@@ -5300,8 +5289,9 @@ def handle_finished(conn, t, cfg: dict) -> None:
         if not result or result.get("is_error") or not isinstance(out, dict):
             crashes = t["crashes"] + 1
             db.update(conn, t["id"], crashes=crashes)
-            why = f"worker exited {code} without a report: {(result or {}).get('result', _tail(run_dir / 'stderr.log', 500))[:400]}"
-            db.event(conn, t["id"], "crash", why)
+            what = (result or {}).get("result", _tail(run_dir / "stderr.log", 500))[:400]
+            why = f"worker exited {code} without a report: {what}"
+            db.event(conn, t["id"], "crash", words.say("events.crash_no_report", code=code, what=what))
             if crashes > cfg["max_crashes"]:
                 # one sentence, so trimming it for the phone still leaves the reason in
                 _gave_up(conn, t, f"worker crashed {crashes}x, last: {notify.one_line(why, 90)}")
@@ -5386,9 +5376,9 @@ def handle_finished(conn, t, cfg: dict) -> None:
         if not result or result.get("is_error") or not isinstance(out, dict):
             crashes = t["crashes"] + 1
             db.update(conn, t["id"], crashes=crashes)
-            db.event(conn, t["id"], "crash", f"verifier exited {code} without verdict")
+            db.event(conn, t["id"], "crash", words.say("events.crash_no_verdict", code=code))
             if crashes > cfg["max_crashes"]:
-                _escalate(conn, t, "verifier crashed repeatedly; needs a human look", status="failed")
+                _escalate(conn, t, words.say("notify.verifier_crashed"), status="failed")
             else:
                 _requeue(conn, t, "verifier", next_round=False, note=None, source="supervisor")
             return
@@ -5497,11 +5487,10 @@ def _escalate_coverage(conn, t, skipped: list[str]) -> None:
            "criteria, even after being told their names:\n" + "\n".join(f"- {c}" for c in skipped))
     # three lines, the phone's budget (notify.MAX_BODY_LINES), and the question first: a
     # cut always takes the end, and the full list is in the record behind `show`
-    lines = ["The verifier passed the work but twice never looked at the items below. "
-             "Shall I accept it like this, or have it checked once more?"]
+    lines = [words.say("notify.coverage_ask")]
     lines += [f"- {notify.one_line(c, 110)}" for c in skipped[:2]]
     if len(skipped) > 2:
-        lines[-1] += f" (+{len(skipped) - 2} more)"
+        lines[-1] += " " + words.say("notify.more", n=len(skipped) - 2)
     _escalate(conn, t, why, ask="\n".join(lines))
 
 
@@ -5530,11 +5519,11 @@ def _ceiling_ask(t, cfg: dict, found: list[str], question: str | None = None) ->
     if state:
         lines.append(state)
     context = _stuck_line(found)
-    stuck = f"{cfg['max_rounds']} rounds tried, the verifier still does not pass it"
+    stuck = words.say("notify.ceiling_stuck", rounds=cfg["max_rounds"])
     lines.append(f"{stuck}: {context}" if context else stuck + ".")
     # the lead's own question when it looked and found a decision only the owner can make;
     # otherwise the generic choice a ticket out of rounds always comes down to
-    lines.append(question or "Shall I accept it like this, run one more round, or cancel it?")
+    lines.append(question or words.say("notify.ceiling_choice"))
     return "\n".join(lines)
 
 
@@ -5781,9 +5770,9 @@ def _check_killed_on_load(conn, t, cfg: dict, run_dir: Path | None) -> bool:
     if (quiet_max > 0 and _clock_kills_on_load(conn, t["id"]) > quiet_max
             and not db.last_notification(conn, t["id"], ("load",))):
         n = _clock_kills_on_load(conn, t["id"])
-        notify.send(f"#{t['id']} 🐢 {t['title']} — the machine is too loaded to finish its check: it ran out "
-                    f"of time {n} times (last load {load:.0f}, {cores} cores) with no failing test. The code is "
-                    f"not at fault; it is tried again by itself once the load drops.\n\nustabasi show {t['id']}",
+        notify.send(f"#{t['id']} 🐢 {t['title']} — "
+                    + words.say("notify.load_busy", n=n, load=f"{load:.0f}", cores=cores)
+                    + f"\n\nustabasi show {t['id']}",
                     conn=conn, ticket_id=t["id"], kind="load", title=t["title"])
     return True
 
@@ -5814,7 +5803,7 @@ def _check_running(conn, t, cfg: dict) -> None:
             log(f"#{t['id']} {t['stage']} lost to a restart, resuming")
             _requeue(conn, t, t["stage"], next_round=False, note=None, source="supervisor")
             return
-        db.event(conn, t["id"], "crash", f"{t['stage']} process vanished without exit code")
+        db.event(conn, t["id"], "crash", words.say("events.crash_vanished", stage=t["stage"]))
         if t["stage"] == "triage":
             _triage_failed(conn, t, "triage process vanished without a result")
             return
@@ -5844,18 +5833,18 @@ def _check_running(conn, t, cfg: dict) -> None:
         if not grace_at:
             if _say(t, WRAP_UP_MESSAGE):
                 db.update(conn, t["id"], grace_at=now)
-                db.event(conn, t["id"], "grace", f"{t['stage']} hit {max_rt // 60} min; asked to wrap up")
+                db.event(conn, t["id"], "grace", words.say("events.grace", stage=t["stage"], minutes=max_rt // 60))
                 log(f"#{t['id']} {t['stage']} over {max_rt // 60} min; asked to wrap up")
                 return
         elif now - grace_at < cfg["grace_minutes"] * 60:
             return          # it was asked; it is finishing
     if over or stale:
-        why = ("no output for %d min and nothing running" % ((now - last_write) // 60) if stale
-               else "exceeded %d min (+%d min grace)" % (max_rt // 60, cfg["grace_minutes"]))
+        why = (words.say("events.stuck_silent", minutes=(now - last_write) // 60) if stale
+               else words.say("events.stuck_over", minutes=max_rt // 60, grace=cfg["grace_minutes"]))
         log(f"#{t['id']} {t['stage']} stuck ({why}), killing pid {t['pid']}")
         _kill_group(t["pid"])
         reap_run(conn, t, f"{t['stage']} run killed")
-        db.event(conn, t["id"], "stuck", f"{t['stage']} {why}; killed")
+        db.event(conn, t["id"], "stuck", words.say("events.stuck", stage=t["stage"], why=why))
         if t["stage"] == "triage":
             _triage_failed(conn, t, f"triage {why}")
             return
@@ -5990,12 +5979,13 @@ def _check_reminders(conn, cfg: dict) -> None:
             continue
         anchor = reminder_anchor(conn, t) or now
         msg = notify.escalation_message(
-            t["id"], t["title"], t["status"], t["escalation"] or "(no detail recorded)",
+            t["id"], t["title"], t["status"], t["escalation"] or words.say("notify.no_detail_recorded"),
             reminder=n, reminder_max=reminders_for(t, cfg), waiting=_fmt_wait(now - anchor))
         notify.send(msg, conn=conn, ticket_id=t["id"], kind="reminder", title=t["title"])
         total = reminders_for(t, cfg)
-        db.event(conn, t["id"], "reminder", f"{n}/{total}, unanswered for {_fmt_wait(now - anchor)}"
-                 + (" (needs a device: the only reminder)" if _needs_device(t) else ""))
+        db.event(conn, t["id"], "reminder", words.say("events.reminder", n=n, total=total,
+                                                      waiting=_fmt_wait(now - anchor))
+                 + (words.say("events.reminder_device") if _needs_device(t) else ""))
         log(f"#{t['id']} reminder {n}/{total} ({t['status']}, {_fmt_wait(now - anchor)} unanswered)")
 
 
@@ -6013,13 +6003,13 @@ def _reminders_are_over(conn, t, cfg: dict, now: float) -> str | None:
         # saying "I will stop asking" would be one more than the two he was promised
         return None
     if now - anchor > cfg["reminder_max_age_hours"] * 3600:
-        return f"unanswered for {cfg['reminder_max_age_hours']} hours"
+        return words.say("notify.last_call_age", hours=cfg["reminder_max_age_hours"])
     sent = db.notifications_since(conn, t["id"], "reminder", anchor)
     if len(sent) >= cfg["reminder_max"]:
         # not in the same breath as the last reminder: that one is still waiting for its own
         # answer, and "I will stop asking" arriving beside it answers nothing
         if now >= sent[-1]["ts"] + cfg["reminder_every_minutes"] * 60:
-            return f"{cfg['reminder_max']} reminders unanswered"
+            return words.say("notify.last_call_count", n=cfg["reminder_max"])
     return None
 
 
@@ -6038,11 +6028,11 @@ def _check_last_call(conn, cfg: dict) -> None:
         if not why or db.notifications_since(conn, t["id"], "last_call", anchor):
             continue
         notify.send(
-            f"#{t['id']} 🔕 {t['title']} — {why}, no more reminders.\n"
-            f"{notify.one_line(t['escalation'] or '(no detail)', 220)}\n\n"
-            f"When ready: ustabasi note {t['id']} \"...\"  ·  to drop it: ustabasi cancel {t['id']}",
+            f"#{t['id']} 🔕 {t['title']} — {words.say('notify.last_call', why=why)}\n"
+            f"{notify.one_line(t['escalation'] or words.say('notify.no_detail'), 220)}\n\n"
+            f"{words.say('notify.last_call_how', id=t['id'])}",
             conn=conn, ticket_id=t["id"], kind="last_call", title=t["title"])
-        db.event(conn, t["id"], "last_call", f"reminders over ({why}); said so and stopped")
+        db.event(conn, t["id"], "last_call", words.say("events.last_call", why=why))
         log(f"#{t['id']} reminders over ({why})")
 
 
@@ -6067,8 +6057,8 @@ def _check_red_digest(conn, cfg: dict) -> None:
         return
     db.meta_set(conn, "red_digest_day", today)
     who = " · ".join(f"#{t['id']} {notify.one_line(t['title'], 40)}" for t in red)
-    notify.send(f"⛔ {len(red)} ticket(s) waiting for an answer: {who}\n\nustabasi ls",
-                conn=conn, kind="digest", title="tickets waiting")
+    notify.send(words.say("notify.digest", n=len(red), who=who) + "\n\nustabasi ls",
+                conn=conn, kind="digest", title=words.say("notify.digest_title"))
     log(f"red digest: {len(red)} waiting")
 
 
@@ -6077,10 +6067,10 @@ def _check_deadlines(conn) -> None:
     for t in db.all_tickets(conn, ("queued", "running")):
         if t["deadline_at"] and now > t["deadline_at"] and not db.meta_get(conn, f"deadline_notified_{t['id']}"):
             db.meta_set(conn, f"deadline_notified_{t['id']}", "1")
-            db.event(conn, t["id"], "deadline", "deadline passed, still not done")
-            notify.send(f"#{t['id']} ⏰ {t['title']} — deadline passed, still {t['status']} "
-                        f"({t['stage']} r{t['round']}).\n\nAnswer: ustabasi note {t['id']} \"...\"\n"
-                        f"Detail: ustabasi show {t['id']}",
+            db.event(conn, t["id"], "deadline", words.say("events.deadline"))
+            notify.send(f"#{t['id']} ⏰ {t['title']} — "
+                        + words.say("notify.deadline", status=t["status"], stage=t["stage"], round=t["round"])
+                        + f"\n\n{notify.answer_line(t['id'])}\n{notify.detail_line(t['id'])}",
                         conn=conn, ticket_id=t["id"], kind="deadline", title=t["title"])
 
 
@@ -6325,18 +6315,21 @@ def _finish_delivery(conn, cfg: dict, d: dict, st: dict, code: int | None, why: 
                     db.event(conn, tid, "delivery", f"{d['name']} installed with a newer delivery "
                              f"(with {', '.join(f'#{i}' for i in tids) or 'asked by hand'})")
         tids = tids + earlier
-    names = ", ".join(f"#{i}" for i in tids) or "asked by hand"
+    names = ", ".join(f"#{i}" for i in tids) or words.say("notify.delivery_by_hand")
     if code == 0:
         msg = (f"{d['name']} delivered (with {names})" if not pending_install
                else f"{d['name']} built, not installed: {pending_install} (with {names})")
-        head = (f"📦 {d['name']} {d.get('done_text') or 'installed on the phone'}" if not pending_install
-                else f"📦 {d['name']} build ready, not installed on the phone: {pending_install}")
+        head = (words.say("notify.delivery_done", name=d["name"],
+                          done=d.get("done_text") or words.say("notify.delivery_done_text"))
+                if not pending_install
+                else words.say("notify.delivery_not_installed", name=d["name"], why=pending_install))
         if pending_install and installed and not_installed:
             # some devices got it and some did not: name both (night watch A40, 19 Oct 2026:
             # "not installed on the phone" although one iPhone had it and only the other did not)
-            head = (f"📦 {d['name']} build ready: "
-                    + ", ".join(f"installed on {n}" for n in installed) + ", "
-                    + "; ".join(f"not on {n}: {why}" for n, why in not_installed))
+            head = words.say("notify.delivery_mixed", name=d["name"],
+                             installed=", ".join(words.say("notify.delivery_on", device=n) for n in installed),
+                             not_installed="; ".join(words.say("notify.delivery_not_on", device=n, why=why)
+                                                     for n, why in not_installed))
             msg = (f"{d['name']} installed on {', '.join(installed)}, not on "
                    + "; ".join(f"{n}: {why}" for n, why in not_installed) + f" (with {names})")
         kind = "delivered"
@@ -6347,7 +6340,7 @@ def _finish_delivery(conn, cfg: dict, d: dict, st: dict, code: int | None, why: 
     else:
         why = why or f"exit {code}"
         msg = f"{d['name']} delivery failed ({why}); log {out_log}"
-        head = f"✖ {d['name']} build failed ({why}). The tickets stay done and merged.\nlog: {out_log}"
+        head = words.say("notify.delivery_failed", name=d["name"], why=why, log=out_log)
         kind = "delivery_failed"
         # nothing is reopened; the next delivery, whatever starts it, carries these along
         st["carried"] = [i for i in tids if i not in st["pending"]]
@@ -6402,10 +6395,9 @@ def _delivery_busy(conn, cfg: dict, d: dict, st: dict, why: str) -> None:
         busy["asked"] = True
         _save_delivery_state(conn, d, st)
         hours = (now - busy["since"]) / 3600
-        names = ", ".join(f"#{i}" for i in tids) or "asked by hand"
-        notify.send(f"⏳ {d['name']} delivery has been waiting {hours:.0f} h: {why}.\n"
-                    f"I keep waiting. To force it now:\n"
-                    f"ustabasi deliver \"{d['name']}\" --force\n{_ticket_list(conn, tids)}".rstrip(),
+        names = ", ".join(f"#{i}" for i in tids) or words.say("notify.delivery_by_hand")
+        notify.send(words.say("notify.delivery_busy", name=d["name"], hours=f"{hours:.0f}", why=why)
+                    + f"\nustabasi deliver \"{d['name']}\" --force\n{_ticket_list(conn, tids)}".rstrip(),
                     conn=conn, ticket_id=None, kind="delivery_busy", title=f"{d['name']}: {names}")
 
 
@@ -6475,8 +6467,9 @@ def _finish_install_retry(conn, d: dict, st: dict, code: int | None, why: str = 
         db.event(conn, tid, "delivery", f"{d['name']} installed on the phone (retry {ip['tries'] + 1} of the kept build;"
                  f" with {names})")
     log(f"{d['name']} installed on retry {ip['tries'] + 1} for {names or '-'}")
-    notify.send(f"📦 {d['name']} installed on the phone: {names or 'asked by hand'}\n{_ticket_list(conn, tids)}".rstrip(),
-                conn=conn, ticket_id=None, kind="delivered", title=f"{d['name']}: {names or 'asked by hand'}")
+    said = names or words.say("notify.delivery_by_hand")
+    notify.send(f"{words.say('notify.delivery_retried', name=d['name'], names=said)}\n{_ticket_list(conn, tids)}".rstrip(),
+                conn=conn, ticket_id=None, kind="delivered", title=f"{d['name']}: {said}")
 
 
 def _check_install_retry(conn, cfg: dict, d: dict, st: dict) -> bool:
@@ -6959,8 +6952,8 @@ def battery_gate(conn, cfg: dict, state: tuple[bool, int] | None = None) -> int 
             mins = int((now - float(since)) // 60)
             db.event(conn, None, "battery", f"back on power at {pct}% after {mins} min on battery")
             if told:
-                notify.send(f"🔌 Mac back on power ({pct}%) after {mins} min on battery.", conn=conn,
-                            kind="battery", title=f"Mac back on power ({pct}%)")
+                notify.send(words.say("notify.battery_back", pct=pct, mins=mins), conn=conn,
+                            kind="battery", title=words.say("notify.battery_back_title", pct=pct))
         return None
     if not since:
         since = now
@@ -6970,9 +6963,9 @@ def battery_gate(conn, cfg: dict, state: tuple[bool, int] | None = None) -> int 
     tell = float(cfg.get("battery_tell_minutes") or 0)
     if tell > 0 and now - float(since) >= tell * 60 and not db.meta_get(conn, "battery_told_at"):
         db.meta_set(conn, "battery_told_at", now)
-        notify.send(f"🔋 Mac not charging for {mins} min, battery {pct}%. Check the charger; "
-                    f"below {int(cfg.get('battery_min_percent') or 0)}% I start no new work.",
-                    conn=conn, kind="battery", title=f"Mac not charging ({pct}%)")
+        notify.send(words.say("notify.battery_not_charging", mins=mins, pct=pct,
+                              floor=int(cfg.get("battery_min_percent") or 0)),
+                    conn=conn, kind="battery", title=words.say("notify.battery_not_charging_title", pct=pct))
     floor = int(cfg.get("battery_min_percent") or 0)
     if floor <= 0 or pct > floor:
         return None
@@ -6980,9 +6973,8 @@ def battery_gate(conn, cfg: dict, state: tuple[bool, int] | None = None) -> int 
         db.meta_set(conn, "battery_low_at", now)
         running = len(db.all_tickets(conn, ("running",)))
         db.event(conn, None, "battery", f"battery {pct}%, at or under battery_min_percent {floor}; no new runs")
-        notify.send(f"🪫 Mac battery {pct}%, on battery for {mins} min. I start no new work; "
-                    f"{running} ticket(s) still running will stop halfway if it runs out.",
-                    conn=conn, kind="battery", title=f"Mac battery {pct}%")
+        notify.send(words.say("notify.battery_low", pct=pct, mins=mins, running=running),
+                    conn=conn, kind="battery", title=words.say("notify.battery_low_title", pct=pct))
     return pct
 
 
@@ -7185,21 +7177,19 @@ def disk_growth(conn, cfg: dict) -> tuple[list[tuple[int, str, int, dict[str, in
 
 
 def disk_critical_message(conn, cfg: dict, free: float, critical: float) -> str:
-    lines = [f"🚨 Disk critical: {free:.1f} GB free (critical line {critical:g} GB). "
-             "I start no new work and leave the running work alone."]
+    lines = [words.say("notify.disk_critical", free=f"{free:.1f}", critical=f"{critical:g}")]
     try:
         grown, tmp = disk_growth(conn, cfg)
     except Exception as e:  # noqa: BLE001
         log(f"error while measuring what grows: {e!r}")
         grown, tmp = [], []
     if grown:
-        lines.append("What grew most while the disk filled:")
+        lines.append(words.say("notify.disk_grew"))
         for tid, slug, g, kinds in grown:
             what = ", ".join(f"{k} +{_gb(v)}" for k, v in kinds.items())
             lines.append(f"• #{tid} {slug}: +{_gb(g)}" + (f" ({what})" if what else ""))
     else:
-        lines.append("None of the running tickets grew measurably (worktree, simulator, DerivedData, "
-                     "builds); the space goes to something else. The biggest:")
+        lines.append(words.say("notify.disk_none_grew"))
         try:
             report = disk_report(cfg, conn)[:DISK_GROWTH_TOP]
         except Exception as e:  # noqa: BLE001
@@ -7208,10 +7198,10 @@ def disk_critical_message(conn, cfg: dict, free: float, critical: float) -> str:
         for label, size, _hint in report:
             lines.append(f"• {label}: {_gb(size)}")
     if tmp:
-        lines.append("What the tickets wrote to /tmp:")
+        lines.append(words.say("notify.disk_tmp"))
         for folder, tids, size in tmp:
             lines.append(f"• {folder} (" + ", ".join(f"#{i}" for i in tids) + f"): {_gb(size)}")
-    lines.append("Once there is room, the queue carries on by itself.")
+    lines.append(words.say("notify.disk_room"))
     return "\n".join(lines)
 
 
@@ -7501,15 +7491,14 @@ def disk_report(cfg: dict, conn=None) -> list[tuple[str, int, str]]:
 
 def disk_message(conn, cfg: dict, free: float, limit: float, held: float) -> str:
     hours = held / 3600
-    lines = [f"💾 Disk full for {hours:.0f} h: {free:.1f} GB free (line {limit:g} GB). "
-             "I start no new work; the running work carries on."]
+    lines = [words.say("notify.disk", hours=f"{hours:.0f}", free=f"{free:.1f}", limit=f"{limit:g}")]
     freed = db.meta_get(conn, "disk_freed")
     if freed is not None:
-        lines.append(f"I deleted my own leftovers ({_gb(int(float(freed)))}); not enough.")
-    lines.append("The biggest:")
+        lines.append(words.say("notify.disk_freed", size=_gb(int(float(freed)))))
+    lines.append(words.say("notify.disk_biggest"))
     for label, size, hint in disk_report(cfg, conn):
         lines.append(f"• {label}: {_gb(size)}" + (f" — {hint}" if hint else ""))
-    lines.append("Once there is room, the queue carries on by itself.")
+    lines.append(words.say("notify.disk_room"))
     return "\n".join(lines)
 
 

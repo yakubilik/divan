@@ -10,7 +10,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import buildlock, config, db, notify, simlock, supervisor
+from . import buildlock, config, db, notify, simlock, supervisor, words
 
 RED = ("blocked", "failed")     # the statuses that wait for an answer from the owner
 
@@ -594,15 +594,15 @@ def cmd_escalate(a) -> None:
         if t["status"] != "blocked":
             sys.exit(f"#{a.id} is {t['status']} — escalate only hands over a blocked ticket's question")
         msg = notify.escalation_message(t["id"], t["title"], "blocked",
-                                        t["ask"] or t["escalation"] or "(no detail recorded)")
+                                        t["ask"] or t["escalation"] or words.say("notify.no_detail_recorded"))
         why = notify.one_line(a.text or "")
         if why:
             head, _, rest = msg.partition("\n")
             msg = f"{head}\n💬 {why}\n{rest}"
         ok = notify.send(msg, conn=conn, ticket_id=t["id"], kind="blocked", title=t["title"],
                          phone=True)
-        db.event(conn, t["id"], "escalated", f"handed to the owner{': ' + why if why else ''}"
-                 + ("" if ok else " (no path took it)"))
+        db.event(conn, t["id"], "escalated", words.say("events.escalated") + (f": {why}" if why else "")
+                 + ("" if ok else words.say("events.escalated_unsent")))
     print(f"#{a.id} escalated" + ("" if ok else " — no path took it, see supervisor.log"))
 
 
@@ -615,7 +615,7 @@ def cmd_cancel(a) -> None:
             supervisor._kill_group(t["pid"])
             supervisor.reap_run(conn, t, "ticket cancelled")
         db.update(conn, a.id, status="cancelled", pid=None, finished_at=db.now())
-        db.event(conn, a.id, "cancelled", "by user")
+        db.event(conn, a.id, "cancelled", words.say("events.cancelled"))
     print(f"#{a.id} cancelled")
 
 
@@ -639,7 +639,7 @@ def cmd_restart(a) -> None:
             sys.exit(f"#{a.id} is running — `note --now` restarts the run it is in")
         db.update(conn, a.id, status="queued", stage="worker", escalation=None, ask=None,
                   pid=None, crashes=0, finished_at=None, checkout_held=None)
-        db.event(conn, a.id, "restarted", "by user")
+        db.event(conn, a.id, "restarted", words.say("events.restarted"))
     print(f"#{a.id} back in the queue")
 
 

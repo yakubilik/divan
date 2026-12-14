@@ -128,7 +128,7 @@ the same path for both the queue and the daemon.
    | `claude_accounts` | `[]` (`~/.claude`) | accounts in priority order, `{name, dir}` |
    | `gemini_accounts` | `[]` | Gemini (agy) Google sign-ins used while every Claude account is spent, or for a ticket's own Gemini model, `{name, dir}` |
    | `gemini_models` | empty | the agy model a fallback run on Gemini gets, `{"worker": …, "verifier": …}` |
-   | `owner_language` | `en` | the language agents write their questions to you in |
+   | `owner_language` | `en` | the language the queue writes to you in: the agents' questions and summaries, and its own notifications, pushes and board notes (from a language pack, `docs/LANGUAGE.md`) |
    | `owner_only_words` | `[]` | your language's words for keys and money (they skip triage) |
    | `notify_cmd` | `[]` | a command that gets each message on stdin |
    | `worktree_links`, `default_verify_cmd`, `local_ci`, `local_ci_only`, `deliveries` | empty | per-repo set-up (`local_ci` runs a pushed commit's full CI in a throwaway worktree when GitHub Actions cannot run it, or always when listed in `local_ci_only`) |
