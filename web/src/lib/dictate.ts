@@ -507,14 +507,18 @@ interface Capture {
 }
 
 /** The microphone, open and handing over samples at 16 kHz until it is closed. */
-interface Mic { close: () => void }
+export interface Mic { close: () => void }
 
-async function openMic(onBlock: (block: Float32Array) => void): Promise<Mic> {
+/** `room` is a meeting's microphone (`lib/meeting.ts`): the whole room, not one
+ *  voice close to it. Echo cancelling and noise suppression are tuned for the
+ *  near voice and take the far ones down with the noise, and a call played on
+ *  this computer's speakers is half of the meeting, not an echo of it. */
+export async function openMic(onBlock: (block: Float32Array) => void, room = false): Promise<Mic> {
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: {
       channelCount: 1,
       // The three a dictating voice wants and a recording of music would not.
-      echoCancellation: true, noiseSuppression: true, autoGainControl: true,
+      echoCancellation: !room, noiseSuppression: !room, autoGainControl: true,
     },
   });
   // The resampling is the `AudioContext`'s where it will do it, asked for by

@@ -208,6 +208,8 @@ def cmd_serve(args: argparse.Namespace) -> None:
         # A loop that wakes seconds late is a phone that gives up on its ping.
         watch = asyncio.create_task(LoopWatch().run())
         learner = asyncio.create_task(srv.learn_transcription())
+        # Meetings a restart cut off carry on from the piece they were on.
+        meetings = asyncio.create_task(srv.meetings.recover())
         srv.install_starters()
 
         async def stopper() -> None:
@@ -247,6 +249,8 @@ def cmd_serve(args: argparse.Namespace) -> None:
             warmer.cancel()
             watch.cancel()
             learner.cancel()
+            meetings.cancel()
+            await srv.meetings.close()
             stop.cancel()
             if relayer is not None:
                 relayer.cancel()

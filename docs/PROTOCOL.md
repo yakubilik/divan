@@ -1206,6 +1206,30 @@ there so a changed pack is a new address for every cache on the way. Served as
 `image/png`, `Cache-Control: private, max-age=86400`. `/peer/<id>/agent-art`
 is a peer's, relayed.
 
+## HTTP: meetings
+
+A meeting recorded in the panel and written down on this computer
+(`daemon/divan/meeting.py`, `web/src/lib/meeting.ts`). Every route takes
+`Authorization: Bearer <token>`, answers 503 where the computer has no
+transcriber, 404 for a meeting it does not have and 400 for one it will not
+take; `/peer/<id>/meeting/...` is a peer's, relayed. Each may be sent again: the
+panel keeps what it recorded until the computer has said yes to it.
+
+| Route | Body | What it does |
+|---|---|---|
+| `POST /meeting/start?id=` | `{title?, started_at?}` | Opens the meeting (`id`: 8-64 letters, digits and dashes, made by the panel), or renames it. |
+| `POST /meeting/chunk?id=&seq=` | 16 kHz mono s16le PCM, at most five minutes | Piece `seq` (from 0). Pieces are written down in order, each once; a piece sent again is the same piece. An empty one stands for a piece the panel lost. |
+| `POST /meeting/end?id=&pieces=` | `{ended_at?}` | Over at `pieces` pieces (absent: the ones here); the summary follows the last. Sent again, it retries a summary that failed. |
+| `POST /meeting/speaker?id=` | `{speaker, name}` | Names a voice; a person's name is never written over by a guess. |
+| `GET /meeting/list` | | `{meetings: [meeting]}`, the latest first. |
+| `GET /meeting/get?id=` | | The meeting, with `lines` (`{speaker, start, end, text}`, seconds from its start) and `notes`. |
+
+A meeting is `{id, title, started_at, ended_at, status: recording | writing |
+done, pieces, received, written, seconds, speakers: {"<n>": {name, by: guess |
+person}}, summary, failed, chat_id}`. Once it is over and written down, the
+summary is posted in a chat of its own (`chat_id`), as a routine's report is,
+and that chat's agent is told where the whole transcript is.
+
 ## Codex mapping
 
 | perm_mode | approvalPolicy | sandbox |
