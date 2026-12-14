@@ -190,6 +190,10 @@ export const decideBoardRequest = (key: string, itemId: string, decision: 'appro
   call<{ item: BoardItem }>(key, 'board.request.decide',
     { item_id: itemId, decision, ...(note ? { note } : {}) }, 130_000);
 
+/** A planning write to the company board: the backlog's drag, the sprints and
+ *  the meetings (docs/PROTOCOL.md, *The company board*). */
+export const askBoard = <V = any>(key: string, type: string, data: Record<string, unknown>) => call<V>(key, type, data);
+
 /** Move an item on the company board. `position` as on `moveCard`. `error` is
  *  why the queue was not asked to start it: the move stands all the same. */
 export const moveBoardItem = (key: string, itemId: string, column: DivanColumn, position?: number) =>
