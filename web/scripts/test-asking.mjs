@@ -119,10 +119,20 @@ const board = async () => { await act(async () => { useDivanStore.setState({ sna
 
 const asked = [];
 /** The chat that holds a structured question and an approval. */
-const qchat = fakeChat({ id: 'q1', title: 'Pick a pricing model', status: 'awaiting_approval', updated_at: NOW - 120 });
+let qchat = fakeChat({ id: 'q1', title: 'Pick a pricing model', status: 'awaiting_approval', updated_at: NOW - 120 });
 const studioHost = () => {
   const h = fixtureHost();
-  return { ...h, chats: [...h.chats.map((c) => ({ ...c, status: c.status === 'awaiting_approval' ? 'idle' : c.status })), qchat] };
+  return {
+    ...h,
+    chats: [
+      ...h.chats.map((c) => ({ ...c, status: c.status === 'awaiting_approval' ? 'idle' : c.status })),
+      ...(qchat ? [qchat] : []),
+    ],
+  };
+};
+const chats = async () => {
+  await act(async () => { useFleet.setState((s) => ({ hosts: { ...s.hosts, studio: studioHost() } })); });
+  await settle();
 };
 useFleet.setState({
   hosts: { studio: studioHost(), mini: { ...fixtureHost(), chats: [] } },
@@ -347,6 +357,50 @@ group('it closes by itself only when the agent says the exchange is over');
     !tab('studio:k2') && winId() !== 'studio:k2' && !row('studio:k2'), `${winId()} ${!!tab('studio:k2')}`);
 }
 
+group('a chat window stays while its finished turn is unread, closes once read, and opens again on a new request');
+{
+  await click(btn('Close', win()));
+  ok('(the chat window chat:studio:q1 is open)',
+    winId() === 'chat:studio:q1' && !!tab('chat:studio:q1'), `${winId()} ${!!tab('chat:studio:q1')}`);
+  qchat = { ...qchat, status: 'idle', done_at: NOW - 10, seen_at: NOW - 60 };
+  await chats();
+  ok('turning idle with done_at newer than seen_at leaves both its tab and its window',
+    winId() === 'chat:studio:q1' && !!tab('chat:studio:q1') && tab('chat:studio:q1')?.getAttribute('data-phase') === 'quiet',
+    `${winId()} ${tab('chat:studio:q1')?.getAttribute('data-phase')}`);
+  qchat = { ...qchat, seen_at: NOW - 10 };
+  await chats();
+  ok('once the chat list reports seen_at >= done_at, both window and tab close with no click',
+    !win() && !tab('chat:studio:q1') && useAsking.getState().closed['chat:studio:q1'] === undefined,
+    `${winId()} ${!!tab('chat:studio:q1')} ${JSON.stringify(useAsking.getState().closed)}`);
+  qchat = { ...qchat, status: 'awaiting_approval' };
+  await chats();
+  ok('going awaiting_approval again after an auto-close opens its window again',
+    winId() === 'chat:studio:q1' && !!tab('chat:studio:q1'), `${winId()} ${!!tab('chat:studio:q1')}`);
+
+  await act(async () => {
+    w.innerWidth = 1440;
+    w.dispatchEvent(new w.Event('resize'));
+    w.history.pushState(null, '', '/chats');
+    w.dispatchEvent(new w.PopStateEvent('popstate', { state: null }));
+  });
+  await settle();
+  const room = () => parseInt(doc.querySelector('[data-chat-column]')?.style.paddingRight || '0', 10);
+  ok('on the Chat place, useAskingRoom holds right-side room while the chat window is open',
+    winId() === 'chat:studio:q1' && room() > 0, `${winId()} paddingRight=${room()}`);
+  qchat = { ...qchat, status: 'idle', archived: 1 };
+  await chats();
+  ok('archiving the chat removes its open window and tab and releases useAskingRoom padding',
+    !win() && !tab('chat:studio:q1') && room() === 0, `${winId()} ${!!tab('chat:studio:q1')} paddingRight=${room()}`);
+  qchat = { ...qchat, status: 'awaiting_approval', archived: 0 };
+  await chats();
+  ok('(the chat window reopens when unarchived and awaiting_approval)',
+    winId() === 'chat:studio:q1' && room() > 0, `${winId()} paddingRight=${room()}`);
+  qchat = null;
+  await chats();
+  ok('removing the chat from an online host’s loaded list removes its open window and tab and releases padding',
+    !win() && !tab('chat:studio:q1') && room() === 0, `${winId()} ${!!tab('chat:studio:q1')} paddingRight=${room()}`);
+}
+
 // ── the rules, without a document ───────────────────────────────────────────
 
 group('the rules');
@@ -359,6 +413,37 @@ group('the rules');
   const list = pending(view, {});
   const once = sync(NO_ASK, list, view, NOW);
   ok('sync is idempotent: the same input twice is the same state', sync(once, list, view, NOW) === once);
+
+  const other = fakeChat({ id: 'c1', status: 'idle' });
+  const ask = fakeChat({ id: 'q9', title: 'Deploy check', status: 'awaiting_approval', updated_at: NOW - 60 });
+  const hostsFor = (cs, status = 'online') => ({ studio: { status, chats: cs } });
+  const syncChats = (state, h) => sync(state, pending(view, h), view, NOW, h);
+  const hasQ9 = (s) => s.threads.some((t) => t.id === 'chat:studio:q9');
+  const openState = syncChats(NO_ASK, hostsFor([other, ask]));
+  ok('sync: an asking chat opens a chat thread', hasQ9(openState));
+  const unread = syncChats(openState, hostsFor([other, { ...ask, status: 'idle', done_at: NOW - 10, seen_at: NOW - 30 }]));
+  ok('sync: an idle chat with done_at newer than seen_at stays', hasQ9(unread));
+  const readEq = syncChats(openState, hostsFor([other, { ...ask, status: 'idle', done_at: NOW - 10, seen_at: NOW - 10 }]));
+  const readAfter = syncChats(openState, hostsFor([other, { ...ask, status: 'idle', done_at: NOW - 10, seen_at: NOW - 5 }]));
+  ok('sync: the same chat with seen_at >= done_at is dropped without recording closed',
+    !hasQ9(readEq) && !hasQ9(readAfter) && readEq.closed['chat:studio:q9'] === undefined);
+  const archived = syncChats(openState, hostsFor([other, { ...ask, status: 'idle', archived: 1, done_at: NOW - 10, seen_at: NOW - 30 }]));
+  ok('sync: an archived chat is dropped', !hasQ9(archived));
+  const goneOnline = syncChats(openState, hostsFor([other], 'online'));
+  ok('sync: a chat missing from an online computer’s loaded list is dropped', !hasQ9(goneOnline));
+  const goneOffline = syncChats(openState, hostsFor([other], 'offline'));
+  const notLoaded = syncChats(openState, hostsFor([], 'online'));
+  ok('sync: a chat missing while its computer is offline (or before its list has loaded) stays',
+    hasQ9(goneOffline) && hasQ9(notLoaded));
+  const awaitingSeen = syncChats(openState, hostsFor([other, { ...ask, status: 'awaiting_approval', done_at: NOW - 20, seen_at: NOW - 10 }]));
+  const runningSeen = syncChats(openState, hostsFor([other, { ...ask, status: 'running', done_at: NOW - 20, seen_at: NOW - 10 }]));
+  const bgSeen = syncChats(openState, hostsFor([other, {
+    ...ask, status: 'idle', done_at: NOW - 20, seen_at: NOW - 10,
+    bg: [{ id: 'b1', kind: 'local_bash', label: 'npm test', since: NOW - 15 }],
+  }]));
+  const noDoneAt = syncChats(openState, hostsFor([other, { ...ask, status: 'idle', done_at: null, seen_at: NOW }]));
+  ok('sync: a chat that is awaiting_approval, running, has a background task, or has no done_at stays even when seen',
+    hasQ9(awaitingSeen) && hasQ9(runningSeen) && hasQ9(bgSeen) && hasQ9(noDoneAt));
 }
 
 console.log(failures ? `\n${failures} failed` : '\nall good');
