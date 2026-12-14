@@ -76,6 +76,8 @@ class ProviderConfig:
     # Last raw cumulative cost recorded for this chat, used when attaching to a
     # surviving CLI whose holder has no baseline of its own.
     cost_baseline_usd: float = 0.0
+    # The session that total was recorded in; None when it is not known.
+    cost_baseline_session: str | None = None
 
 
 @dataclass

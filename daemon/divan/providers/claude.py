@@ -177,6 +177,7 @@ class ClaudeProvider(Provider):
         self._attached_turn = False
         self._attaching = False
         self._cost_baseline: float = 0.0
+        self._cost_session: str | None = None
 
     # The list as of Claude Code 2.1, for when the CLI's catalog cannot be read.
     # Opus first: the first row is the default a new chat opens on.
@@ -680,12 +681,12 @@ class ClaudeProvider(Provider):
     def _initial_cost_baseline(self, attaching: bool) -> float:
         """Running total already accounted for on the CLI process just connected.
 
-        A fresh CLI that resumes a session restores that session's running
-        total (seen on every chat that came back after its idle CLI was
-        closed), so a new process does not start from zero: the last total
-        this chat recorded is the baseline. A held CLI taken back after a
-        restart knows its own. A total lower than the baseline later means
-        a session that did not carry one, and `_turn_cost` counts it whole.
+        A CLI that resumes a session restores that session's running total
+        (seen on every chat that came back after its idle CLI was closed), so
+        the baseline is the last total recorded in the session being resumed.
+        A held CLI taken back after a restart knows its own. A new session
+        starts from zero, and a total lower than the baseline later means one
+        that did not carry it; `_turn_cost` counts that whole.
         """
         if attaching and self.cfg.chat_id and held.enabled():
             st = held.read_state(self.cfg.chat_id)
@@ -694,7 +695,14 @@ class ClaudeProvider(Provider):
                     raw = st.get(k)
                     if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw > 0:
                         return float(raw)
-        return self._cost_baseline or float(self.cfg.cost_baseline_usd or 0.0)
+        sid = self._session_id
+        if not sid:
+            return 0.0
+        if self._cost_session == sid:
+            return self._cost_baseline
+        if self.cfg.cost_baseline_session in (None, sid):
+            return float(self.cfg.cost_baseline_usd or 0.0)
+        return 0.0
 
     def _turn_cost(self, raw_total: float | None) -> tuple[float | None, float | None]:
         """Convert the CLI process's cumulative `total_cost_usd` into `(increment, total)`."""
@@ -702,7 +710,7 @@ class ClaudeProvider(Provider):
             return None, None
         total = float(raw_total)
         inc = total - self._cost_baseline if total >= self._cost_baseline else total
-        self._cost_baseline = total
+        self._cost_baseline, self._cost_session = total, self._session_id
         return inc, total
 
     async def attach(self, in_turn: bool, turn_id: str | None = None) -> None:

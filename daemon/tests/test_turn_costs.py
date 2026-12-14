@@ -104,12 +104,16 @@ def test_fresh_cli_after_idle_close_continues_from_stored_total(fake_cli, tmp_pa
         await turn("FAST turn 2 COST=3.0", "f-2")
         db.append_event(cid, "account.switched", {"from": "a1", "to": "a2", "reason": "limit"})
         await turn("FAST turn 3 COST=0.5", "f-3")
+        # A chat sent to a new session (a manual account change, a sign-in
+        # again) has nothing to resume: its CLI starts from zero too.
+        db.update_chat(cid, provider_session_id=None)
+        await turn("FAST turn 4 COST=0.9", "f-4")
 
     try:
         asyncio.run(go())
         dones = _turn_dones(db, cid)
-        assert [d["cost_usd"] for d in dones] == pytest.approx([2.25, 0.75, 0.5])
-        assert db.get_chat(cid)["total_cost_usd"] == pytest.approx(3.5)
+        assert [d["cost_usd"] for d in dones] == pytest.approx([2.25, 0.75, 0.5, 0.9])
+        assert db.get_chat(cid)["total_cost_usd"] == pytest.approx(4.4)
     finally:
         db._c.close()
 

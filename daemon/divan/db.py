@@ -1220,13 +1220,13 @@ class DB:
         r = self._one("SELECT MAX(seq) FROM events WHERE chat_id=?", (chat_id,))
         return int(r[0] or 0) if r else 0
 
-    def last_cost_total_usd(self, chat_id: str) -> float:
-        """The CLI running total the chat's next process starts from.
+    def last_cost_total(self, chat_id: str) -> tuple[float, str | None]:
+        """The CLI running total the chat last recorded, and the session it was in.
 
-        A CLI resuming the session restores the total it had, so it is the
-        latest priced `turn.done` or `turn.error`; after an account switch
-        the new account's CLI starts from zero (every switch in this Mac's
-        history dropped it), so a switch since then makes it 0.
+        A CLI resuming that session restores the total, so it is where the next
+        process starts from. After an account switch the new account's CLI
+        starts from zero (every switch in this Mac's history dropped it):
+        `(0.0, None)`. Events written before the session was recorded give None.
         """
         for r in self._all(
             "SELECT type, payload FROM events WHERE chat_id=? "
@@ -1234,12 +1234,13 @@ class DB:
             (chat_id,),
         ):
             if r["type"] == "account.switched":
-                return 0.0
+                return 0.0, None
             data = json.loads(r["payload"])
             raw = data.get("cost_total_usd")
             if isinstance(raw, (int, float)) and not isinstance(raw, bool):
-                return float(raw)
-        return 0.0
+                sid = data.get("session_id")
+                return float(raw), sid if isinstance(sid, str) and sid else None
+        return 0.0, None
 
     # ── plan limits ────────────────────────────────────────────────────────
     # The tool reports what is left of the plan only while a turn is running.

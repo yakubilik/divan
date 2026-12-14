@@ -46,8 +46,10 @@ def ev(event: dict) -> None:
 
 
 def cost_for(text: str) -> float:
-    m = re.search(r"COST=([0-9]+(?:\.[0-9]+)?)", text)
-    return float(m.group(1)) if m else 0.0
+    # The last one: a chat starting a new session hands the CLI a recap of the
+    # earlier messages first, and the message itself comes at the end.
+    m = re.findall(r"COST=([0-9]+(?:\.[0-9]+)?)", text)
+    return float(m[-1]) if m else 0.0
 
 
 def long_turn(cost: float = 0.0) -> None:
