@@ -316,6 +316,13 @@ def test_the_message_tells_hermes_to_lead_with_what_yakup_must_do(world):
                                             "body": "", "ask": ""}, "tr")
 
 
+def test_a_red_ci_is_for_the_chat_to_fix_not_to_report():
+    f = {"ticket": 1, "kind": "ci", "title": "t", "body": "", "ask": ""}
+    assert u.CI_RED in u.notice_message(f, "tr") and u.CI_RED in u.follow_message(f)
+    done = dict(f, kind="done")
+    assert u.CI_RED not in u.notice_message(done, "tr") + u.follow_message(done)
+
+
 def hidden_chat(srv, calls, conn) -> str:
     start = u.newest_notification()
     notify(conn, 1, "blocked", "#1 ⛔ Fix the login\nWhich provider?")
