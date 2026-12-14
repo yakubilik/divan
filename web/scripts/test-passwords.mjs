@@ -488,7 +488,9 @@ ok('…which opens /machine/on/<the picked computer>/passwords', w.location.path
   w.location.pathname);
 ok('…and asks that computer for its vault', of('vault.list').length === listed + 1 && of('vault.list').at(-1).key === 'mac');
 ok('…and draws it in the Machine place', !!page()?.querySelector('[data-passwords="ok"]') && !!rowOf('Bank'));
-const studioPick = [...doc.querySelectorAll('[role="group"] button')].find((b) => b.textContent.trim() === 'studio');
+const pickerTrigger = doc.querySelector('[data-machine-picker]');
+if (pickerTrigger) await click(pickerTrigger);
+const studioPick = doc.querySelector('[data-machine-picker-menu] [data-machine="studio"] .dv-mpick-pick');
 if (studioPick) await click(studioPick);
 ok('another computer picked is that computer’s vault, at its address',
   of('vault.list').at(-1).key === 'studio' && w.location.pathname === '/machine/on/studio/passwords', w.location.pathname);

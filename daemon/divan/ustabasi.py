@@ -1413,14 +1413,24 @@ def followed(after: int) -> tuple[list[dict], int]:
             continue
         lines = [ln for ln in secrets.mask(r["text"] or "").splitlines() if ln.strip()]
         said = _first_line_news(lines[0] if lines else "", r["title"] or "")
-        body = "\n".join([said] * bool(said) + [
-            ln for ln in lines[1:]
-            if not ln.strip().removeprefix("Detail:").strip().startswith("ustabasi ")])
+        body = "\n".join([said] * bool(said) + [ln for ln in lines[1:] if not _points_at_queue(ln)])
         out.append({"id": r["id"], "chat": chat, "ticket": r["ticket_id"], "kind": r["kind"],
                     "title": r["title"] or (lines[0] if lines else ""), "body": body.strip(),
                     "repo": r["repo"] or "",
                     "ask": secrets.mask(r["ask"] or "") if r["kind"] == "blocked" else ""})
     return out, max(last, after)
+
+
+#: `Detail: ustabasi show 7`, the pointer a notification ends on, behind a label in whatever
+#: language the queue words it in (`ustabasi/words.py`): a letter-only label, a colon, the command.
+_SHOW_POINTER = re.compile(r"^[^\W\d_]+:\s*ustabasi show \d+$")
+
+
+def _points_at_queue(line: str) -> bool:
+    """Whether a line of a notification only tells where to read more: a bare
+    `ustabasi ...` command, or `ustabasi show N` behind a label."""
+    s = line.strip()
+    return s.startswith("ustabasi ") or bool(_SHOW_POINTER.match(s))
 
 
 def _first_line_news(first: str, title: str) -> str:
@@ -1457,6 +1467,18 @@ LEAD_WITH = ("Open your reply with what Yakup has to do now, in one line — or,
              "nothing is needed from him, say \"nothing, FYI\" (in his language) — "
              "and only then what happened.")
 
+#: What a chat is told when a merge left CI red. On 13 Dec 2026 the chat found
+#: that the red was not the ticket's, told Yakup "nothing, FYI" and stopped, and
+#: main stayed red for 18 hours under a dozen more merges. Whose fault it is
+#: does not matter; main being red does.
+CI_RED = ("CI is red, and making it green is your job, whether or not this ticket caused it. "
+          "Find the first real error (`gh run view --log-failed`). If a fix is already on "
+          "its way (an open pull request, a queued ticket, a newer green run on the base "
+          "branch), say so and stop. Otherwise fix it yourself in a worktree of your own, "
+          "run the repo's own check and merge it; if it is too large for that, file it "
+          "with `ustabasi add`. Never by weakening or skipping a test. Bring Yakup only "
+          "what needs him: money, a key, a sign-in or a product choice. ")
+
 
 def follow_message(f: dict) -> str:
     """What the filing chat is told. It reads as a note from the queue, and it
@@ -1464,7 +1486,7 @@ def follow_message(f: dict) -> str:
     head = _head(f)
     said = f["ask"] or f["body"]
     tail = ("You filed this ticket from this chat and the person is waiting here for it. "
-            "Tell them what came of it in a few plain lines, in their language"
+            + (CI_RED if f["kind"] == "ci" else "") + "Tell them what came of it in a few plain lines, in their language"
             + ("; put its question to them simply" if f["kind"] == "blocked" else "")
             + f". {LEAD_WITH} `ustabasi show {f['ticket']}` has the details.")
     return f"{head}\n\n{said}\n\n{tail}" if said else f"{head}\n\n{tail}"
@@ -1517,7 +1539,7 @@ def notice_message(f: dict, lang: str = "", hidden: bool = False) -> str:
               "weakening the ticket's check. When you settled it, nothing is needed from him. "
               if asks and tid else "")
     tail = ("The ticket queue (ustabasi) sent this to Yakup; this chat is where he reads "
-            "it and answers it. " + settle
+            "it and answers it. " + settle + (CI_RED if f["kind"] == "ci" else "")
             + (HIDDEN_RULE + "Open that reply with what Yakup has to do now, in one line, "
                "and only then what happened." if hidden else LEAD_WITH)
             + f" Then say what happened in a few plain lines, in {language}"

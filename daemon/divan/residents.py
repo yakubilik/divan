@@ -63,8 +63,11 @@ import asyncio
 import calendar
 import json
 import logging
+import os
 import re
+import signal
 import sqlite3
+import subprocess
 import threading
 import time
 import unicodedata
@@ -94,6 +97,8 @@ CREATE TABLE IF NOT EXISTS routines (
   kind TEXT NOT NULL DEFAULT 'check',
   model TEXT,
   cwd TEXT,
+  gate TEXT,
+  gate_last TEXT,
   enabled INTEGER DEFAULT 1,
   next_run_at REAL,
   last_run_at REAL,
@@ -151,6 +156,9 @@ SETTLE_NEW_S = 3600.0
 MAX_PARALLEL = 3
 #: How long one run may take before it is stopped and counted as failed.
 RUN_TIMEOUT_S = 45 * 60
+#: A routine's pre-run gate command: how long it may take, and how much stdout is kept.
+GATE_TIMEOUT_S = 60.0
+GATE_BYTES = 8192
 #: Reports remembered for the home chat's next turn, and how much of each.
 NOTES_KEEP = 8
 NOTE_CHARS = 1500
@@ -467,7 +475,7 @@ _BAR = {
 
 
 def run_prompt(routine: dict, proactivity: str, now: float | None = None,
-               told: list[str] | None = None) -> str:
+               told: list[str] | None = None, gate_note: str | None = None) -> str:
     """The message a run starts with: the contract, then the routine's own words.
 
     After Hermes Agent's `_CRON_HINT`: the run's last message *is* the
@@ -509,6 +517,8 @@ def run_prompt(routine: dict, proactivity: str, now: float | None = None,
         "",
         routine["prompt"].strip(),
     ]
+    if gate_note:
+        lines += ["", gate_note]
     return "\n".join(lines)
 
 
@@ -557,6 +567,8 @@ def settle_prompt(label: str, about: str, cwd: str, quiet: str | None, mine: lis
         "most are daily or on weekdays, none more often than every hour, and none "
         + (f"inside your quiet hours ({quiet}), when checks do not run" if quiet
            else "between 23:00 and 07:00 unless that is the point of it") + ". "
+        "For a polling routine, give `--gate` a command whose output changes only when there is something "
+        "to look at. "
         "Each run is a fresh session that remembers nothing: write down what to look at, where exactly, "
         "over what stretch of time (\"since yesterday 08:00\", never \"since last time\"), and what "
         "would be worth the owner's attention.",
@@ -605,12 +617,14 @@ def skill_line(python: str) -> str:
         "You can work on a schedule. When the person asks for something recurring or later "
         "(\"every morning\", \"keep an eye on\", \"remind me Friday\"), create a routine instead "
         f"of promising to remember: `{cmd} add --title T --schedule 'daily 08:00' [--kind task] "
-        "'instructions'`. Schedules: `every 30m`, `daily 08:00`, `weekdays 09:00`, `mon,thu 09:30`, "
-        "`at 2026-12-01 09:00`, or a cron line. A `check` (the default) may stay silent when "
-        "nothing clears the bar; a `task` always reports. Write the instructions so a fresh "
-        "session can do the job alone: what to look at, where, and what is worth reporting; "
+        "[--gate 'cmd'] 'instructions'`. Schedules: `every 30m`, `daily 08:00`, `weekdays 09:00`, "
+        "`mon,thu 09:30`, `at 2026-12-01 09:00`, or a cron line. A `check` (the default) may stay "
+        "silent when nothing clears the bar; a `task` always reports. Write the instructions so a "
+        "fresh session can do the job alone: what to look at, where, and what is worth reporting; "
         "each run is told by itself how to stay silent, so the instructions need not say it. "
-        f"Also `{cmd} list`, `pause ID`, `resume ID`, `rm ID`, `run ID` (now), and "
+        "For a polling routine, give `--gate` a command whose output changes only when there is "
+        "something to look at. "
+        f"Also `{cmd} list`, `edit ID`, `pause ID`, `resume ID`, `rm ID`, `run ID` (now), and "
         f"`{python} -m divan resident set --proactivity off|low|normal|high --quiet 22:00-08:00 "
         "[--model M] [--effort E]` (the model and effort your routines run on; \"\" clears). "
         "A routine should look, not change things, unless the person asked for a change. To run one now, "
@@ -626,8 +640,9 @@ def skill_line(python: str) -> str:
 def migrate(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
     have = {r[1] for r in conn.execute("PRAGMA table_info(routines)")}
-    if "cwd" not in have:
-        conn.execute("ALTER TABLE routines ADD COLUMN cwd TEXT")
+    for col in ("cwd", "gate", "gate_last"):
+        if col not in have:
+            conn.execute(f"ALTER TABLE routines ADD COLUMN {col} TEXT")
     have = {r[1] for r in conn.execute("PRAGMA table_info(residents)")}
     # How an agent this app did not write looks on the roster (Hermes from the
     # store): its own file is not this app's to change, its look is.
@@ -958,15 +973,86 @@ def start_of_day(t: float) -> float:
     return time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
 
 
+async def _read_up_to(stream: asyncio.StreamReader | None, limit: int) -> bytes:
+    if stream is None:
+        return b""
+    buf = bytearray()
+    while chunk := await stream.read(65536):
+        if len(buf) < limit:
+            buf.extend(chunk[:limit - len(buf)])
+    return bytes(buf)
+
+
+async def _kill_gate(proc: asyncio.subprocess.Process) -> None:
+    if os.name != "nt":
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    elif proc.returncode is None:
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
+    try:
+        await asyncio.wait_for(proc.wait(), 2.0)
+    except asyncio.TimeoutError:
+        pass
+    finally:
+        transport = getattr(proc, "_transport", None)
+        if transport is not None:
+            transport.close()
+
+
+async def run_gate(cmd: str, cwd: str | None = None,
+                   timeout: float = GATE_TIMEOUT_S) -> tuple[str | None, str | None]:
+    """Run a routine's gate command. `(stdout, None)` on exit 0, `(None, error)` otherwise."""
+    where = os.path.expanduser(cwd) if cwd else None
+    group = ({"start_new_session": True} if os.name != "nt"
+             else {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP})
+    try:
+        proc = await asyncio.create_subprocess_shell(
+            cmd, cwd=where, stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, **group)
+    except OSError as exc:
+        return None, f"Gate command could not start: {exc}"
+    try:
+        out_b, err_b, _ = await asyncio.wait_for(
+            asyncio.gather(_read_up_to(proc.stdout, GATE_BYTES),
+                           _read_up_to(proc.stderr, GATE_BYTES),
+                           proc.wait()),
+            timeout)
+    except asyncio.TimeoutError:
+        await _kill_gate(proc)
+        return None, f"Gate command timed out after {timeout:g}s."
+    except BaseException:
+        await _kill_gate(proc)
+        raise
+    finally:
+        if os.name != "nt":
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                # macOS answers EPERM for a group left with only zombies.
+                pass
+    out = out_b.decode("utf-8", "replace")
+    if proc.returncode != 0:
+        detail = err_b.decode("utf-8", "replace").strip() or out.strip()
+        msg = f"Gate command failed (exit {proc.returncode})"
+        return None, f"{msg}:\n{detail}" if detail else f"{msg}."
+    return (out.rstrip("\r\n") if out.strip() else ""), None
+
+
 class Scheduler:
     TICK_S = 20.0
 
     def __init__(self, store: Store, host: Host, clock: Callable[[], float] = time.time,
-                 settles: bool = True):
+                 settles: bool = True, gate_timeout: float | None = None):
         self.settles = settles
         self.store = store
         self.host = host
         self.clock = clock
+        self.gate_timeout = gate_timeout
         self.tasks: dict[int, asyncio.Task] = {}
         self._rechecking: asyncio.Task | None = None
         self._delivering: set[int] = set()
@@ -975,8 +1061,9 @@ class Scheduler:
     # routines, as the protocol and the CLI write them
     def add(self, agent_id: str, title: str, prompt: str, schedule: str,
             kind: str = "check", model: str | None = None, created_by: str = "person",
-            cwd: str | None = None) -> dict:
+            cwd: str | None = None, gate: str | None = None) -> dict:
         title, prompt = str(title or "").strip(), str(prompt or "").strip()
+        gate = str(gate or "").strip() or None
         if not title or not prompt:
             raise ResidentError("bad_routine", "a routine needs a title and instructions")
         if kind not in KINDS:
@@ -990,7 +1077,7 @@ class Scheduler:
                                 f"an agent can hold {MAX_ENABLED} enabled routines; pause or remove one")
         r = self.store.add_routine(agent_id=agent_id, title=title[:120], prompt=prompt[:8000],
                                    schedule=sched.text, kind=kind, model=model or None, cwd=cwd or None,
-                                   next_run_at=sched.next_after(now), created_by=created_by)
+                                   gate=gate, next_run_at=sched.next_after(now), created_by=created_by)
         self.host.changed(agent_id)
         return r
 
@@ -1003,6 +1090,11 @@ class Scheduler:
         for k in ("title", "prompt", "model"):
             if k in d and d[k] is not None:
                 fields[k] = str(d[k]).strip() or (None if k == "model" else r[k])
+        if "gate" in d:
+            new_gate = str(d["gate"] or "").strip() or None
+            fields["gate"] = new_gate
+            if new_gate != r.get("gate"):
+                fields["gate_last"] = None
         if "kind" in d and d["kind"] is not None:
             if d["kind"] not in KINDS:
                 raise ResidentError("bad_routine", f"kind is one of {', '.join(KINDS)}")
@@ -1072,7 +1164,7 @@ class Scheduler:
         run_id = self.store.claim(r, self.clock())
         if run_id is None:
             raise ResidentError("routine_running", "that routine is running already")
-        self._spawn(run_id, r)
+        self._spawn(run_id, r, manual=True)
         return run_id
 
     async def loop(self) -> None:
@@ -1190,8 +1282,9 @@ class Scheduler:
                              [r for r in every if r["agent_id"] == routine["agent_id"]],
                              [r["title"] for r in every if r["agent_id"] != routine["agent_id"]], self.clock())
 
-    def _spawn(self, run_id: int, routine: dict, chat_id: str | None = None) -> None:
-        task = asyncio.create_task(self._execute(run_id, routine, chat_id))
+    def _spawn(self, run_id: int, routine: dict, chat_id: str | None = None,
+               manual: bool = False) -> None:
+        task = asyncio.create_task(self._execute(run_id, routine, chat_id, manual))
         self.tasks[run_id] = task
         task.add_done_callback(lambda _t, i=run_id: self.tasks.pop(i, None))
 
@@ -1235,10 +1328,34 @@ class Scheduler:
                 continue
             self._spawn(run["id"], r, run["chat_id"])
 
-    async def _execute(self, run_id: int, routine: dict, chat_id: str | None = None) -> None:
+    async def _gate(self, run_id: int, routine: dict,
+                    res: dict) -> tuple[Outcome | None, str | None, str | None]:
+        """`(outcome, note, seen)`: a quiet outcome when nothing changed, else the
+        note for the prompt and the output to remember once the run has looked."""
+        fresh = self.store.routine(routine["id"]) or routine
+        gate = fresh.get("gate")
+        if not gate:
+            return None, None, None
+        timeout = GATE_TIMEOUT_S if self.gate_timeout is None else self.gate_timeout
+        out, err = await run_gate(gate, fresh.get("cwd") or res.get("cwd"), timeout)
+        if err is not None:
+            return None, err, None
+        prev = fresh.get("gate_last")
+        if not out or out == prev:
+            if out != prev:
+                self.store.set_routine(routine["id"], gate_last=out)
+            self.store.set_run(run_id, note="gated")
+            return Outcome(text=SILENT_MARKER), None, None
+        # Remembered only after a run that did not fail: a change the model
+        # never got to look at is shown again next time.
+        return None, f"What the gate command printed:\n{out}", out
+
+    async def _execute(self, run_id: int, routine: dict, chat_id: str | None = None,
+                       manual: bool = False) -> None:
         agent_id = routine["agent_id"]
         res = self.store.resident(agent_id) or {"agent_id": agent_id}
         outcome: Outcome | None = None
+        seen: str | None = None
         try:
             if chat_id is None and routine["created_by"] == "digest":
                 prompt, until = await self.host.digest(routine, self.store.digest_since(), self.clock())
@@ -1247,9 +1364,13 @@ class Scheduler:
                     # Nothing said since the last one: nothing to run.
                     outcome = Outcome(text=SILENT_MARKER)
             elif chat_id is None:
-                prompt = (self._settle_prompt(res, routine) if routine["created_by"] == "settle"
-                          else run_prompt(routine, res.get("proactivity") or "normal", self.clock(),
-                                          self._told(routine)))
+                extra = None
+                if not manual and routine.get("gate") and routine["created_by"] != "settle":
+                    outcome, extra, seen = await self._gate(run_id, routine, res)
+                if outcome is None:
+                    prompt = (self._settle_prompt(res, routine) if routine["created_by"] == "settle"
+                              else run_prompt(routine, res.get("proactivity") or "normal", self.clock(),
+                                              self._told(routine), extra))
             if outcome is None:
                 if chat_id is None:
                     chat_id = await self.host.start(res, routine, prompt,
@@ -1262,14 +1383,16 @@ class Scheduler:
         except Exception as exc:
             log.exception("routine %s run %s could not run", routine["id"], run_id)
             outcome = Outcome(error=str(exc) or exc.__class__.__name__)
-        await self._finish(run_id, routine, outcome)
+        await self._finish(run_id, routine, outcome, seen)
 
     def _told(self, routine: dict) -> list[str]:
         sent = [r["result"] for r in self.store.runs(routine["id"], limit=10)
                 if r["status"] == "reported" and r.get("delivered") and r.get("result")]
         return sent[:TOLD_KEEP][::-1]
 
-    async def _finish(self, run_id: int, routine: dict, outcome: Outcome) -> None:
+    async def _finish(self, run_id: int, routine: dict, outcome: Outcome,
+                      seen: str | None = None) -> None:
+        """`seen`: what the gate printed for this run, remembered only if it did not fail."""
         now = self.clock()
         agent_id = routine["agent_id"]
         res = self.store.resident(agent_id)
@@ -1287,6 +1410,8 @@ class Scheduler:
             return
         if failed is None and empty and fresh["kind"] != "check":
             failed = "the run ended without a message"
+        if seen is not None and failed is None:
+            self.store.set_routine(routine["id"], gate_last=seen)
         if failed is not None:
             streak = int(fresh.get("fail_streak") or 0) + 1
             fields: dict[str, Any] = {"fail_streak": streak, "last_status": "failed", "last_run_at": now}
@@ -1506,7 +1631,7 @@ def public(res: dict) -> dict:
 
 def routine_public(r: dict) -> dict:
     return {k: r.get(k) for k in ("id", "agent_id", "title", "prompt", "schedule", "kind", "model", "cwd",
-                                  "next_run_at", "last_run_at", "last_status", "fail_streak",
+                                  "gate", "next_run_at", "last_run_at", "last_status", "fail_streak",
                                   "created_by", "created_at")} | {"enabled": bool(r.get("enabled"))}
 
 

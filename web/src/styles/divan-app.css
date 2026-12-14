@@ -377,7 +377,55 @@
   .dv-composer-acts{margin-left:auto}
 }
 
-/* §4.9 Machine: the row of pages under a tab, and the machine cards. */
+/* §4.9 Machine: title computer picker, pairing toggle, underline tabs, and machine cards. */
+.dv-mhead{flex:none;padding:16px 32px 0}
+.dv-mhead-in{max-width:1080px;margin:0 auto;display:flex;flex-direction:column;gap:10px}
+.dv-mhead-top{display:flex;align-items:center;gap:12px;flex-wrap:wrap;min-width:0}
+.dv-mhead-add.dv-btn{height:32px;padding:0 13px;font-size:13px;gap:6px;white-space:nowrap;flex:none}
+.dv-mhead-add.dv-btn svg{width:14px;height:14px;stroke-width:2}
+.dv-mhead-add.dv-btn[aria-expanded="true"],
+.dv-mhead-add.dv-btn[aria-expanded="true"]:hover{background:var(--ink);color:var(--on-ink);border-color:transparent}
+.dv-mhead-pair{margin-top:4px}
+.dv-mpage{flex:1;min-height:0;overflow-y:auto;padding:20px 32px 80px}
+.dv-mpage-in{display:flex;flex-direction:column;gap:18px;min-width:0;max-width:1080px;margin:0 auto}
+.dv-mpick{position:relative;flex:0 1 auto;min-width:0;max-width:100%}
+.dv-mpick-btn{appearance:none;border:0;background:transparent;color:var(--ink);font-family:inherit;cursor:pointer;display:inline-flex;align-items:center;gap:10px;max-width:calc(100% + 20px);margin:0 -10px;padding:4px 10px;border-radius:var(--radius-sm);text-align:left;transition:background .15s ease}
+.dv-mpick-btn:hover,.dv-mpick-btn[aria-expanded="true"]{background:var(--glass-1)}
+.dv-mpick-btn>.dv-dot{flex:none}
+.dv-mpick-btn>.dv-dot:first-child{width:8px;height:8px}
+.dv-mpick-title{font-size:28px;line-height:34px;font-weight:600;letter-spacing:-0.025em;color:var(--ink);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dv-mpick-chev{flex:none;display:inline-flex;align-items:center;justify-content:center;transition:transform .18s ease}
+.dv-mpick-btn[aria-expanded="true"] .dv-mpick-chev{transform:rotate(180deg)}
+.dv-mpick-pop{position:absolute;left:0;top:calc(100% + 8px);z-index:40;width:min(380px,calc(100vw - 32px));max-height:min(70vh,460px);overflow-y:auto;padding:6px;background:var(--glass-1);border:1px solid var(--glass-edge);border-radius:var(--radius-md);box-shadow:var(--shadow-float);display:flex;flex-direction:column;gap:2px}
+.dv-mpick-row{border-radius:var(--radius-sm);display:flex;flex-direction:column}
+.dv-mpick-row[data-current="true"]{background:var(--glass-2)}
+.dv-mpick-pick{appearance:none;border:0;background:transparent;color:var(--ink);font:inherit;width:100%;display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:var(--radius-sm);text-align:left;cursor:pointer}
+.dv-mpick-pick:hover{background:var(--glass-2)}
+.dv-mpick-dot{flex:none;display:inline-flex;align-items:center;justify-content:center;width:10px}
+.dv-mpick-info{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.dv-mpick-name{font-size:14px;line-height:20px;font-weight:600;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dv-mpick-sub{font-family:var(--font-mono);font-size:11.5px;line-height:16px;color:var(--ink-3);display:flex;flex-wrap:wrap;align-items:center;gap:0 5px}
+.dv-mpick-row[data-current="true"] .dv-mpick-sub,.dv-mpick-pick:hover .dv-mpick-sub{color:var(--ink-2)}
+.dv-mpick-acts{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:2px 12px 10px 32px}
+.dv-mpick-row[data-current="true"] .dv-mpick-acts .dv-btn{background:var(--glass-1)}
+.dv-mpick-row[data-current="true"] .dv-mpick-acts .dv-btn:hover{background:var(--hairline)}
+.dv-mpick-confirm{flex-basis:100%;margin:4px 0 0;font-size:12px;line-height:17px;color:var(--ink-2)}
+.dv-mtabs{flex:none;display:flex;gap:22px;box-shadow:inset 0 -1px 0 var(--hairline);overflow-x:auto;scrollbar-width:none}
+.dv-mtabs::-webkit-scrollbar{display:none}
+.dv-mtabs button{appearance:none;flex:none;display:inline-flex;align-items:center;justify-content:center;gap:6px;height:36px;padding:0 1px;border:0;border-bottom:2px solid transparent;background:transparent;font:inherit;font-size:13.5px;font-weight:500;color:var(--ink-3);cursor:pointer;white-space:nowrap}
+.dv-mtabs button:hover{color:var(--ink)}
+.dv-mtabs button[aria-pressed="true"]{color:var(--ink);border-bottom-color:var(--ink)}
+.dv-mtabs button:focus-visible{outline-offset:-2px}
+@media (prefers-reduced-motion:reduce){.dv-mpick-btn,.dv-mpick-chev{transition:none}}
+@media (max-width:720px){
+  .dv-mhead{padding:12px 16px 0}
+  .dv-mpage{padding:16px 16px 64px}
+  .dv-mpick-btn{min-height:44px;max-width:calc(100% + 16px);margin:0 -8px;padding:4px 8px}
+  .dv-mpick-title{font-size:24px;line-height:30px}
+  .dv-mhead-add.dv-btn{height:44px}
+  .dv-mtabs{gap:16px}
+  .dv-mtabs button{height:44px;min-width:44px}
+}
 .dv-machine{border-radius:var(--radius-lg);padding:18px;display:flex;flex-direction:column;gap:12px}
 .dv-machine-name{font:600 17px/22px var(--font-mono);letter-spacing:-0.01em}
 .dv-machine p{margin:0;font-size:13px;line-height:19px;color:var(--ink-2)}

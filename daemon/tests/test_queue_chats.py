@@ -229,6 +229,15 @@ def test_a_red_ci_reaches_the_origin_as_a_notice_and_housekeeping_does_not(world
     assert u._first_line_news(f"#7 x {long[:70]} \u2014 FAILED", long) == ""
     assert u._first_line_news("\U0001F512 reminder \u2014 divan: 2 finished", "") == ""
 
+def test_the_pointer_to_the_queue_is_dropped_whatever_language_labels_it():
+    # the queue words its lines in the owner's language (ustabasi/words.py): `Detail:` may be another word
+    assert u._points_at_queue("ustabasi ls")
+    assert u._points_at_queue("Detail: ustabasi show 2")
+    assert u._points_at_queue("Detalle: ustabasi show 2")
+    assert not u._points_at_queue('Answer: ustabasi note 2 "..."')
+    assert not u._points_at_queue("Detalle: the branch is kept")
+
+
 def test_a_question_opens_the_tickets_own_chat_not_the_origin(world):
     srv, conn, calls = spy(world["srv"], world["calls"]), world["conn"], world["calls"]
     origin = origin_of_2(srv, conn, world["root"])
@@ -314,6 +323,13 @@ def test_the_message_tells_hermes_to_lead_with_what_yakup_must_do(world):
     # A chat already in his list keeps the old wording.
     assert u.LEAD_WITH in u.notice_message({"ticket": 1, "kind": "done", "title": "t",
                                             "body": "", "ask": ""}, "tr")
+
+
+def test_a_red_ci_is_for_the_chat_to_fix_not_to_report():
+    f = {"ticket": 1, "kind": "ci", "title": "t", "body": "", "ask": ""}
+    assert u.CI_RED in u.notice_message(f, "tr") and u.CI_RED in u.follow_message(f)
+    done = dict(f, kind="done")
+    assert u.CI_RED not in u.notice_message(done, "tr") + u.follow_message(done)
 
 
 def hidden_chat(srv, calls, conn) -> str:

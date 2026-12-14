@@ -296,45 +296,29 @@ export function searchWithProject(search: string, key: string | null): string {
   return out ? `?${out}` : '';
 }
 
-// ── the four tabs (HANDOVER §4.9) ───────────────────────────────────────────
+// ── the three tabs (HANDOVER §4.9) ──────────────────────────────────────────
 
 /** One tab of the Machine place, and every page that sits under it. The first
  *  page is the tab's own and the one it opens on; the rest have no link of
- *  their own (the row of sub-page links went on 6 Dec 2026: "only the computer
- *  picker stays"). They are opened from the tab's page, or by address, and
- *  keep their tab lit and its marks. */
+ *  their own in the strip. They are opened from the tab's page, or by address,
+ *  and keep their tab lit and its marks. */
 export interface MachineTab {
-  key: 'machines' | 'accounts' | 'terminal' | 'settings';
+  key: 'accounts' | 'terminal' | 'settings';
   label: string;
   pages: View[];
 }
 
-/** Computers · Accounts · Terminal · Settings — the phone's four tabs, the four
- *  things a person comes here for (Yakup, 7 Nov 2026: "I can't find anything").
- *  Everything about a computer is under Computers: its screen, its folders,
- *  what it is running. The sign-ins and the plan they spend are
- *  Accounts — managed right there: add, sign in, rename, sign out. Settings
- *  is what a new chat opens with and how this browser looks (General), the
- *  tools, which folders an agent may open, what the computer is, and its
- *  update.
- *
- *  Admin left the tabs: every row of it was a link to one of these pages. Its
- *  address still opens it.
- *
- *  Tools and Security left the row under Settings on 26 Nov 2026 ("too
- *  complicated, I cannot find the thing I came for"), and the whole row went
- *  on 6 Dec 2026. Computers opens its other pages from its own buttons: a
- *  row's Screen and Folders, the quota's Change and Plan limits, the
- *  executors' All. Settings is
- *  one page: General, This computer with its tools and security, and the
- *  update. The old addresses still open their page. At its foot, under
- *  `more`, are the pages that are not part of it, as on the phone: the
- *  passwords first. */
+/** Accounts · Terminal · Settings — the three tabs under the focused computer
+ *  title picker. Accounts holds the fleet quota and executors summary over the
+ *  focused computer's sign-ins (with Quota, Plan limits and Executors opened
+ *  from it). Terminal holds the wall and shell. Settings holds the focused
+ *  computer's own card (with Screen and Folders), any waiting update, General
+ *  defaults, and More (Passwords and Update). Old addresses still open their
+ *  pages and light up the tab they belong to. */
 export const MACHINE_TABS: MachineTab[] = [
-  { key: 'machines', get label() { return tl('shellComputers'); }, pages: ['machines', 'screen', 'projects', 'fleet', 'quota', 'executors'] },
-  { key: 'accounts', get label() { return tl('accounts'); }, pages: ['accounts'] },
+  { key: 'accounts', get label() { return tl('accounts'); }, pages: ['accounts', 'quota', 'fleet', 'executors'] },
   { key: 'terminal', get label() { return tl('shellTerminal'); }, pages: ['terminal'] },
-  { key: 'settings', get label() { return tl('settings'); }, pages: ['settings', 'about', 'tools', 'security', 'update', 'passwords'] },
+  { key: 'settings', get label() { return tl('settings'); }, pages: ['settings', 'screen', 'projects', 'preferences', 'about', 'tools', 'security', 'update', 'passwords'] },
 ];
 
 /** Which tab a page is under. A view no tab names is the first tab's, which is

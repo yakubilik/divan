@@ -27,7 +27,7 @@ import { Modal, ModalHead } from '../components/Modal';
 import { HandoverView } from '../components/Handover';
 import { ProviderMark } from '../components/Sidebar';
 import { Pool } from './Pool';
-import { hostAddr, onAnyEvent, useFleet, type HostSlot } from '../lib/fleet';
+import { hostAddr, hostName, onAnyEvent, useFleet, type HostSlot } from '../lib/fleet';
 import { defaultAgent, hostDefaults, newChatCwd, providerDefaults, resolveDefaults, usePrefs } from '../lib/prefs';
 import { installTool, listAgents, pairComputer, parsePairing, setDefaultCwd, toolStatus } from '../lib/actions';
 import { modelEfforts, modelRows } from '../lib/model-settings';
@@ -57,7 +57,7 @@ function accountName(a: { is_default: boolean; label: string }): string {
   return a.is_default ? t('useDefaultAccount') : a.label;
 }
 
-export type SectionId = 'general' | 'computers' | 'accounts';
+export type SectionId = 'general' | 'computers' | 'accounts' | 'computer';
 
 const SECTIONS: { id: SectionId; label: string }[] = [
   { id: 'general', get label() { return t('prefsGeneral'); } },
@@ -1051,6 +1051,71 @@ function ComputerDetail({ hostKey, slot, tools, npm, onTools }: {
   );
 }
 
+/** One computer's own settings card, for the focused computer under Machine ›
+ *  Settings: its Screen and Folders links over `ComputerDetail`, with no
+ *  multi-computer list and no pairing box. */
+function ComputerSection({ hostKey, slot, tools, npm, onTools, onScreen, onFolders }: {
+  hostKey: string;
+  slot: HostSlot;
+  tools: ToolStatus[];
+  npm: boolean | null;
+  onTools: () => void;
+  onScreen?: (hostKey: string) => void;
+  onFolders?: (hostKey: string) => void;
+}) {
+  const removeHost = useFleet((s) => s.removeHost);
+  const [confirming, setConfirming] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  const [removal, setRemoval] = useState<string | null>(null);
+  const name = hostName(slot);
+  const online = slot.status === 'online';
+  useEffect(() => { setConfirming(false); setRemoving(false); setRemoval(null); }, [hostKey]);
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
+      <Mark>{t('shellThisComputer')}</Mark>
+      {removal && <div role="status" style={{ fontSize: 13, color: T.ink2 }}>{removal}</div>}
+      <Card inset={false} style={{ flex: 'none' }}>
+        <div data-computer={hostKey} className="dv-setting" style={{ padding: '16px 20px' }}>
+          <span className="dv-setting-what" style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <StatusDot state={online ? 'running' : slot.status === 'connecting' ? 'asking' : 'stuck'}
+              hollow={!online} />
+            <span style={{ minWidth: 0 }}>
+              <span title={addrText(slot.cfg)} style={{ display: 'block', fontSize: 15, fontWeight: 600 }}>{name}</span>
+            </span>
+          </span>
+          <span style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <Quiet label={t('remove')} disabled={removing} onClick={() => setConfirming(true)} />
+            {!!onScreen && (
+              <Button small face="outline" icon={P.monitor} label={t('shellScreen')} onClick={() => onScreen(hostKey)} />
+            )}
+            {!!onFolders && (
+              <Button small face="outline" icon={P.folder} label={t('shellFolders')} onClick={() => onFolders(hostKey)} />
+            )}
+          </span>
+        </div>
+        <ComputerDetail key={hostKey} hostKey={hostKey} slot={slot} tools={tools} npm={npm} onTools={onTools} />
+      </Card>
+      {confirming && (
+        <Confirm
+          title={`${t('removeHost')}: ${name}?`}
+          body={t(slot.cfg.via ? 'removeHostDirectory'
+            : online ? 'removeHostOnline' : 'removeHostOffline')}
+          action={t('remove')}
+          onConfirm={() => {
+            setRemoving(true);
+            setRemoval(t('removingHost'));
+            void removeHost(hostKey).then(
+              (result) => setRemoval(t(result === 'revoked' ? 'removeHostRevoked' : result === 'local' ? 'removeHostLocal' : 'removeHostDirectoryDone')),
+              () => setRemoval(t('removeHostFailed')),
+            ).finally(() => setRemoving(false));
+          }}
+          onClose={() => setConfirming(false)}
+        />
+      )}
+    </div>
+  );
+}
+
 function ComputersSection({ tools, npm, onTools, onScreen }: {
   tools: ToolStatus[]; npm: boolean | null; onTools: () => void;
   /** Open that computer's screen. */
@@ -1517,7 +1582,7 @@ function AccountsSection({ hostKey, slot, tools, now = Date.now() / 1000 }: {
 
 /** `section` is which of the three this page opens on; an old section's id
  *  opens the one that holds it now (`sectionOf`). */
-export function Preferences({ section: opening, onSection, only, now, onScreen }: {
+export function Preferences({ section: opening, onSection, only, now, onScreen, onFolders }: {
   /** The moment the page is drawn at, in seconds: when a sign-in ends is
    *  measured from it. */
   now?: number;
@@ -1530,38 +1595,53 @@ export function Preferences({ section: opening, onSection, only, now, onScreen }
   onSection?: (section: SectionId) => void;
   /** Open a computer's screen (its card's Screen). */
   onScreen?: (hostKey: string) => void;
+  /** Open a computer's folders (its card's Folders). */
+  onFolders?: (hostKey: string) => void;
 }) {
-  const { hosts, focus } = useFleet();
+  const { hosts, order, focus } = useFleet();
   const [own, setOwn] = useState<SectionId>(sectionOf(opening));
   const section = onSection ? sectionOf(opening) : own;
   const setSection = onSection ?? setOwn;
-  const slot = focus ? hosts[focus] ?? null : null;
+  const held = (focus && hosts[focus]) ? focus : order[0] ?? null;
+  const slot = held ? hosts[held] ?? null : null;
   const online = slot?.status === 'online';
+  const needsTools = only ? only.some((x) => x !== 'general') : section !== 'general';
 
   const [tools, setTools] = useState<ToolStatus[]>([]);
   const [npm, setNpm] = useState<boolean | null>(null);
+  const heldRef = useRef(held);
+  heldRef.current = held;
 
   // tool.status re-probes the CLIs, so it is asked for once per computer and
-  // again after one has been installed from here.
+  // again after one has been installed from here — never for General alone.
   const loadTools = useCallback(async () => {
-    if (!focus || !online) return;
+    if (!held || !online) return;
+    const target = held;
     try {
-      const r: any = await toolStatus(focus);
+      const r: any = await toolStatus(target);
+      if (heldRef.current !== target) return;
       setTools(r?.tools ?? []);
       setNpm(typeof r?.npm === 'boolean' ? r.npm : null);
     } catch { /* the versions in host.info stand in */ }
-  }, [focus, online]);
+  }, [held, online]);
 
-  useEffect(() => { setTools([]); setNpm(null); }, [focus]);
-  useEffect(() => { if (online) loadTools(); }, [loadTools]);
+  useEffect(() => { setTools([]); setNpm(null); }, [held]);
+  useEffect(() => { if (online && needsTools) loadTools(); }, [loadTools, online, needsTools]);
 
   const draw = (x: SectionId) => {
-    if (x === 'general') return <GeneralSection key={x} hostKey={focus} slot={slot} />;
+    if (x === 'general') return <GeneralSection key={x} hostKey={held} slot={slot} />;
     if (x === 'computers') {
       return <ComputersSection key={x} tools={tools} npm={npm} onTools={loadTools} onScreen={onScreen} />;
     }
-    if (!slot || !focus) return <Aside key={x}>{t('preferenNoComputerPairedYet')}</Aside>;
-    return <AccountsSection key={x} hostKey={focus} slot={slot} tools={tools} now={now} />;
+    if (x === 'computer') {
+      if (!slot || !held) return <Aside key={x}>{t('preferenNoComputerPairedYet')}</Aside>;
+      return (
+        <ComputerSection key={`${x}:${held}`} hostKey={held} slot={slot} tools={tools} npm={npm} onTools={loadTools}
+          onScreen={onScreen} onFolders={onFolders} />
+      );
+    }
+    if (!slot || !held) return <Aside key={x}>{t('preferenNoComputerPairedYet')}</Aside>;
+    return <AccountsSection key={`${x}:${held}`} hostKey={held} slot={slot} tools={tools} now={now} />;
   };
 
   if (only) return <>{only.map(draw)}</>;

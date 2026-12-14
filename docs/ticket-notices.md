@@ -43,7 +43,9 @@ ticket's chip, below):
 - **Motion:** rows fade up as they arrive (filed together, 80ms apart), a running ring turns, a badge pops in, and the dropdown opens and folds in 300ms on `cubic-bezier(0.23, 1, 0.32, 1)`. Under `prefers-reduced-motion` none of it moves and the dropdown is simply open or shut.
 - The agent instruction is never drawn in either state.
 
-The queue writes the report and the fact lines in English. Where the screen is
+The queue writes the report and the fact lines in its owner's language
+(`owner_language`, worded from a language pack, English where there is none);
+only the fact-line prefixes above, the head and its status word are fixed. Where the screen is
 shown in another language, neither is drawn: the opened row holds one line
 saying the reply below tells what came of it (`noticeToldBelow`, the phone's
 `tnToldBelow`), since the agent answers the notice in the person's language,
