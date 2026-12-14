@@ -1965,6 +1965,411 @@ def _say(t, text: str) -> bool:
         os.close(fd)
 
 
+# ---------------------------------------------------------------- per-command watchdog
+
+WATCHDOG_FILE = "watchdog.json"
+_COMMAND_KEYS = ("CommandLine", "command", "cmd")
+_LONG_RUN_SCRIPTS = ("test", "build", "check", "ci", "typecheck", "lint", "verify", "e2e")
+_DIRECT_LONG_RUNNERS = frozenset({
+    "pytest", "py.test", "tox", "nox", "jest", "vitest", "mocha", "ava",
+    "playwright", "xcodebuild", "gradle", "gradlew", "tsc", "ctest",
+})
+
+
+def _cmd_from_dict(*candidates) -> str | None:
+    for d in candidates:
+        if not isinstance(d, dict):
+            continue
+        for k in _COMMAND_KEYS:
+            v = d.get(k)
+            if isinstance(v, str) and v.strip():
+                return v.strip()
+            if isinstance(v, list) and v:
+                joined = " ".join(str(x) for x in v if str(x).strip()).strip()
+                if joined:
+                    return joined
+    return None
+
+
+def active_tool_command(stdout_log: Path | None) -> tuple[str, str] | None:
+    """(step key, command) of the currently running tool command in `stdout_log`, or None.
+
+    For Gemini (`agy --output-format stream-json`): the last `step_update` with `step_type`
+    `tool` / `run_command` in state `ACTIVE` and no matching `DONE`. For Claude Code
+    (`claude -p --output-format stream-json`): the last open `Bash` `tool_use` block with no
+    matching `tool_result`. A turn's terminal `result` event closes everything before it.
+    """
+    if not stdout_log or not stdout_log.exists():
+        return None
+    open_cmds: dict[str, str] = {}
+
+    def close_last(prefix: str) -> None:
+        for k in reversed(list(open_cmds)):
+            if k.startswith(prefix):
+                open_cmds.pop(k, None)
+                return
+
+    def claude_block(b: dict) -> None:
+        bt = b.get("type")
+        if bt == "tool_use" and str(b.get("name") or "").strip().lower() == "bash":
+            inp = b.get("input") if isinstance(b.get("input"), dict) else {}
+            cmd = _cmd_from_dict(inp, b) or "Bash"
+            tid = b.get("id")
+            key = f"claude:{tid}" if tid is not None else "claude:Bash"
+            open_cmds.pop(key, None)
+            open_cmds[key] = cmd
+        elif bt == "tool_result":
+            rid = b.get("tool_use_id") if b.get("tool_use_id") is not None else b.get("id")
+            if rid is not None:
+                open_cmds.pop(f"claude:{rid}", None)
+            else:
+                close_last("claude:")
+
+    try:
+        fh = open(stdout_log, errors="replace")
+    except OSError:
+        return None
+    with fh:
+        for line in fh:
+            if not any(w in line for w in ('"step_update"', '"tool_use"', '"tool_result"', '"result"')):
+                continue
+            s = line.strip()
+            if not s.startswith("{"):
+                continue
+            try:
+                ev = json.loads(s)
+            except ValueError:
+                continue
+            if not isinstance(ev, dict):
+                continue
+            if ev.get("type") == "result" or ev.get("event") == "result":
+                open_cmds.clear()
+                continue
+            if ev.get("event") == "step_update" or isinstance(ev.get("step_update"), dict):
+                su = ev["step_update"] if isinstance(ev.get("step_update"), dict) else ev
+                state = str(su.get("state") or su.get("status") or "").strip().upper()
+                stype = str(su.get("step_type") or "").strip()
+                tinfo = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}
+                tname = str(su.get("tool_name") or tinfo.get("name") or "").strip()
+                cmd = _cmd_from_dict(tinfo.get("parameters"), tinfo.get("args"), tinfo.get("input"),
+                                     su.get("parameters"), su.get("args"), su.get("input"), su.get("data"),
+                                     tinfo, su)
+                is_cmd = (stype == "run_command"
+                          or (stype == "tool" and (tname.lower() in ("run_command", "bash")
+                                                   or (not tname and bool(cmd)))))
+                raw_id = (su.get("step_index") if su.get("step_index") is not None
+                          else su.get("step_id") if su.get("step_id") is not None
+                          else su.get("id"))
+                key = f"agy:{raw_id}" if raw_id is not None else f"agy:{tname or stype}"
+                if state == "ACTIVE":
+                    if is_cmd:
+                        prev = open_cmds.pop(key, None)
+                        open_cmds[key] = cmd or prev or tname or stype
+                elif state:
+                    if raw_id is not None or key in open_cmds:
+                        open_cmds.pop(key, None)
+                    elif is_cmd or not stype:
+                        close_last("agy:")
+                continue
+            kind = ev.get("type")
+            if kind in ("assistant", "user"):
+                blocks = (ev.get("message") or {}).get("content")
+                if isinstance(blocks, list):
+                    for b in blocks:
+                        if isinstance(b, dict):
+                            claude_block(b)
+            elif kind in ("tool_use", "tool_result"):
+                claude_block(ev)
+    return next(reversed(open_cmds.items())) if open_cmds else None
+
+
+def _verify_patterns(verify_cmd: str | None) -> list[str]:
+    whole = " ".join(str(verify_cmd or "").split())
+    if not whole:
+        return []
+    out = [whole]
+    for part in re.split(r"&&|\|\||;|\||\n", whole):
+        s = part.strip()
+        if not s or s.startswith(("cd ", "export ")) or len(s) < 4:
+            continue
+        if s not in out:
+            out.append(s)
+        if s.startswith("./") and len(s) >= 6 and s[2:] not in out:
+            out.append(s[2:])
+    return out
+
+
+def _shell_segments(command: str) -> list[list[str]]:
+    try:
+        lex = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        words_list = list(lex)
+    except ValueError:
+        return [seg.split() for seg in re.split(r"&&|\|\||;|\||\n", command) if seg.strip()]
+    segs: list[list[str]] = []
+    cur: list[str] = []
+    for w in words_list:
+        if w and set(w) <= set("&|;()"):
+            if cur:
+                segs.append(cur)
+                cur = []
+        else:
+            cur.append(w)
+    if cur:
+        segs.append(cur)
+    return segs
+
+
+def _matches_script_prefix(name: str) -> bool:
+    return any(name == p or name.startswith((p + ":", p + "-", p + "_")) for p in _LONG_RUN_SCRIPTS)
+
+
+def _segment_is_long_runner(tokens: list[str], depth: int = 0) -> bool:
+    if depth > 4 or not tokens:
+        return False
+    toks = list(tokens)
+    while toks:
+        if re.match(r"^[A-Za-z_]\w*=", toks[0]):
+            toks.pop(0)
+            continue
+        exe = os.path.basename(toks[0])
+        if exe in ("env", "time", "nohup", "command"):
+            toks.pop(0)
+            continue
+        if exe == "nice":
+            toks.pop(0)
+            if toks[:1] == ["-n"] and len(toks) >= 2:
+                del toks[:2]
+            elif toks and toks[0].startswith("-n"):
+                toks.pop(0)
+            continue
+        if exe in ("timeout", "gtimeout"):
+            toks.pop(0)
+            while toks and toks[0].startswith("-"):
+                opt = toks.pop(0)
+                if opt in ("-k", "-s", "--kill-after", "--signal") and toks:
+                    toks.pop(0)
+            if toks:
+                toks.pop(0)
+            continue
+        if exe in ("sh", "bash", "zsh"):
+            toks.pop(0)
+            while toks and toks[0].startswith("-"):
+                opt = toks.pop(0)
+                if "c" in opt[1:]:
+                    return _is_known_runner(toks[0], depth + 1) if toks else False
+            continue
+        if exe == "ustabasi":
+            if len(toks) >= 2 and toks[1] == "build-lock":
+                return True
+            if len(toks) >= 2 and toks[1] == "sim":
+                del toks[:2]
+                while toks and toks[0].startswith("-") and toks[0] != "--":
+                    toks.pop(0)
+                if toks[:1] == ["--"]:
+                    toks.pop(0)
+                continue
+        if exe in ("npx", "bunx"):
+            toks.pop(0)
+            while toks and toks[0].startswith("-"):
+                opt = toks.pop(0)
+                if opt in ("-p", "--package") and toks:
+                    toks.pop(0)
+            continue
+        if exe in ("uv", "poetry", "pipenv", "pdm") and len(toks) >= 2 and toks[1] == "run":
+            del toks[:2]
+            while toks and toks[0].startswith("-"):
+                opt = toks.pop(0)
+                if opt in ("--project", "--directory", "-C", "--python", "-p", "--group", "--extra") and toks:
+                    toks.pop(0)
+            continue
+        if exe == "bundle" and len(toks) >= 2 and toks[1] == "exec":
+            del toks[:2]
+            continue
+        if exe in ("pnpm", "yarn") and len(toks) >= 2 and toks[1] in ("dlx", "exec"):
+            del toks[:2]
+            continue
+        break
+    if not toks:
+        return False
+    tok0, rest = toks[0], toks[1:]
+    exe = os.path.basename(tok0)
+    exe_name = exe.split("@", 1)[0] if not exe.startswith("@") else exe
+    if exe in ("check.sh", "test.sh") or tok0.endswith(("scripts/check", "scripts/test")):
+        return True
+    if exe_name in _DIRECT_LONG_RUNNERS:
+        return True
+    if re.match(r"^python[\d.]*$", exe_name):
+        i = 0
+        while i < len(rest) and rest[i].startswith("-"):
+            opt = rest[i]
+            if opt == "-m" and i + 1 < len(rest):
+                mod = rest[i + 1]
+                return mod in ("pytest", "unittest", "tox", "nox", "mypy", "ruff") or mod.startswith("pytest")
+            if opt == "-c":
+                return False
+            i += 2 if opt in ("-W", "-X") else 1
+        return False
+    if exe_name in ("npm", "pnpm", "yarn", "bun"):
+        i = 0
+        while i < len(rest) and rest[i].startswith("-"):
+            opt = rest[i]
+            i += 2 if opt in ("-C", "--prefix", "--cwd", "--workspace", "-w", "--filter", "-F") else 1
+        sub_toks = rest[i:]
+        if not sub_toks:
+            return False
+        sub = sub_toks[0]
+        if sub in ("test", "t", "tst", "build", "check", "typecheck", "lint", "ci-test"):
+            return True
+        if sub in ("run", "run-script") and len(sub_toks) >= 2 and _matches_script_prefix(sub_toks[1]):
+            return True
+        if exe_name in ("yarn", "pnpm") and _matches_script_prefix(sub):
+            return True
+        return False
+    if exe_name in ("vite", "next", "astro", "nuxt", "webpack", "rollup", "esbuild", "parcel"):
+        return "build" in rest[:2]
+    if exe_name == "cypress":
+        return "run" in rest[:2]
+    if exe_name == "turbo":
+        return any(x in ("test", "build", "check", "lint", "typecheck", "ci") for x in rest[:3])
+    if exe_name == "eas":
+        return "build" in rest[:2]
+    if exe_name == "expo":
+        return bool(rest) and (rest[0] in ("export", "prebuild") or rest[0].startswith("run:"))
+    if exe_name == "pod":
+        return rest[:1] == ["install"]
+    if exe_name == "maestro":
+        return rest[:1] == ["test"]
+    if exe_name in ("cargo", "go", "swift", "dotnet"):
+        return bool(rest) and rest[0] in ("test", "build", "check")
+    if exe_name in ("mvn", "mvnw"):
+        return any(x in ("test", "package", "verify", "install", "compile") for x in rest)
+    if exe_name == "cmake":
+        return "--build" in rest
+    if exe_name in ("make", "gmake"):
+        targets = [x for x in rest if not x.startswith("-") and "=" not in x]
+        return any(x in ("test", "tests", "check", "ci", "build", "all", "verify") for x in targets)
+    return False
+
+
+def _is_known_runner(command: str, depth: int = 0) -> bool:
+    return any(_segment_is_long_runner(seg, depth) for seg in _shell_segments(command))
+
+
+def is_long_command(command: str | None, verify_cmd: str | None = None) -> bool:
+    """Does `command` get `long_command_timeout_minutes` instead of `command_timeout_minutes`?
+
+    True when it matches the ticket's `verify_cmd` (or a non-`cd` command chained in it) or a
+    known test/build runner (`scripts/check.sh`, `pytest`, `npm test`, `xcodebuild`,
+    `playwright`, `ustabasi build-lock`, etc.)."""
+    folded = " ".join(str(command or "").split())
+    if not folded:
+        return False
+    if any(re.search(r"(?<![\w./-])" + re.escape(p) + r"(?![\w./-])", folded)
+           for p in _verify_patterns(verify_cmd)):
+        return True
+    return _is_known_runner(folded)
+
+
+def _command_timeout_message(command: str, minutes: int) -> str:
+    return (f"[SUPERVISOR] Your command `{command}` was killed after hanging for {minutes} min. "
+            "Do not re-run it the same way: use an explicit timeout or take a different approach.")
+
+
+def _recorded_agent_pid(run_dir: Path | None) -> int | None:
+    if not run_dir:
+        return None
+    try:
+        return int((run_dir / "agent.pid").read_text().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def command_processes(t, started_after: float, procs: list | None = None) -> list[reap.Proc]:
+    """The live processes started for the ticket's current open tool command (never the
+    wrapper or the agent session itself)."""
+    if not t["pid"]:
+        return []
+    run_dir = Path(t["run_dir"]) if t["run_dir"] else None
+    procs = reap.snapshot() if procs is None else procs
+    return reap.command_tree(procs, int(t["pid"]), agent_pid=_recorded_agent_pid(run_dir),
+                             recorded=recorded_browsers(t), paths=ticket_paths(t),
+                             started_after=started_after, run_started=float(t["started_at"] or 0))
+
+
+def _read_watchdog(run_dir: Path) -> dict:
+    try:
+        data = json.loads((run_dir / WATCHDOG_FILE).read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_watchdog(run_dir: Path, data: dict) -> None:
+    try:
+        (run_dir / WATCHDOG_FILE).write_text(json.dumps(data))
+    except OSError:
+        pass
+
+
+def _check_command_watchdog(conn, t, cfg: dict, card: dict, run_dir: Path | None,
+                            now: float, last_write: float) -> tuple[str, float]:
+    """Check a worker/verifier run for one hung tool command.
+
+    Returns `("killed", now)` when a hung command's process tree was just killed (the worker
+    stays alive and this pass is done with it), `("running", last_active)` while an open
+    command has live child processes and is still inside its per-command timeout, or
+    `("none", last_active)` otherwise (`last_active` carries any earlier command kill time so
+    the whole-run stale check gives the session `stale_minutes` after a command kill).
+    """
+    if not run_dir:
+        return "none", last_write
+    st = _read_watchdog(run_dir)
+    last_killed = float(st["killed_at"]) if isinstance(st.get("killed_at"), (int, float)) else 0.0
+    last_active = max(last_write, last_killed)
+    active = active_tool_command(run_dir / "stdout.log")
+    if active is None:
+        if st.get("key") is not None:
+            _write_watchdog(run_dir, {"killed_at": last_killed} if last_killed else {})
+        return "none", last_active
+    step_key, command = active
+    if st.get("key") == step_key and isinstance(st.get("since"), (int, float)):
+        since = float(st["since"])
+        already_killed = bool(st.get("killed"))
+    else:
+        since = min(now, last_write)
+        already_killed = False
+        _write_watchdog(run_dir, {"key": step_key, "since": since, "killed": False,
+                                  **({"killed_at": last_killed} if last_killed else {})})
+    if already_killed:
+        return "none", last_active
+    limit_key = "long_command_timeout_minutes" if is_long_command(command, card.get("verify_cmd")) \
+        else "command_timeout_minutes"
+    raw_limit = cfg.get(limit_key, config.DEFAULTS[limit_key])
+    if raw_limit is None or raw_limit is False or float(raw_limit) < 0:
+        return "none", last_active
+    cmd_elapsed = max(0.0, now - since)
+    targets = command_processes(t, since)
+    if cmd_elapsed <= float(raw_limit) * 60:
+        return ("running" if targets else "none"), last_active
+    if not targets:
+        return "none", last_active
+    stopped = reap.stop(targets)
+    stopped_pids = {p.pid for p in stopped}
+    more = [p for p in command_processes(t, since) if p.pid not in stopped_pids]
+    if more:
+        stopped += reap.stop(more, grace=1.0)
+    _write_watchdog(run_dir, {"key": step_key, "since": since, "killed": True, "killed_at": now})
+    minutes = int(cmd_elapsed // 60)
+    head = notify.one_line(redact.scrub_text(command), 120) or "command"
+    msg = words.say("events.command_killed", minutes=minutes, command=head)
+    pids = ", ".join(str(p.pid) for p in (stopped or targets))
+    log(f"#{t['id']} {t['stage']} {msg} (pids {pids})")
+    db.event(conn, t["id"], "watchdog", msg)
+    _say(t, _command_timeout_message(head, minutes))
+    return "killed", now
+
+
 def _transcript(account: dict, session_id: str) -> Path | None:
     """The file a session lives in, inside that account's config dir, or None.
 
@@ -5816,17 +6221,25 @@ def _check_running(conn, t, cfg: dict) -> None:
         return
     now = db.now()
     elapsed = now - (t["started_at"] or now)
-    max_rt = _max_runtime(cfg, json.loads(t["card"]), t["stage"])
+    card = json.loads(t["card"])
+    max_rt = _max_runtime(cfg, card, t["stage"])
     stdout = run_dir / "stdout.log" if run_dir else None
     last_write = stdout.stat().st_mtime if stdout and stdout.exists() else (t["started_at"] or now)
-    silent = (now - last_write) > cfg["stale_minutes"] * 60 and t["stage"] != "check"
-    # silence is only evidence of a hang when nothing is actually running: a worker waiting
-    # on a 40-minute test suite prints nothing for 40 minutes and is perfectly healthy.
-    stale = silent and not _group_busy(t["pid"], cfg)
-    if silent and not stale:
-        log(f"#{t['id']} {t['stage']} quiet for {int((now - last_write) // 60)} min but its group is busy; leaving it")
     over = elapsed > max_rt
     grace_at = t["grace_at"]
+    hard_over = over and bool(grace_at) and (now - grace_at) >= cfg["grace_minutes"] * 60
+    cmd_state, last_active = ("none", last_write)
+    if not hard_over and t["stage"] in ("worker", "verifier"):
+        cmd_state, last_active = _check_command_watchdog(conn, t, cfg, card, run_dir, now, last_write)
+        if cmd_state == "killed":
+            return
+    silent = (now - last_active) > cfg["stale_minutes"] * 60 and t["stage"] != "check"
+    # silence is only evidence of a hang when nothing is actually running: a worker waiting
+    # on a 40-minute test suite prints nothing for 40 minutes and is perfectly healthy.
+    stale = silent and cmd_state != "running" and not _group_busy(t["pid"], cfg)
+    if silent and not stale:
+        why_busy = "a command is within its timeout" if cmd_state == "running" else "its group is busy"
+        log(f"#{t['id']} {t['stage']} quiet for {int((now - last_active) // 60)} min but {why_busy}; leaving it")
     if over and not stale:
         # the ceiling asks for a wrap-up before it kills: a worker that is told to stop can
         # commit what it has and report it, and the next run resumes from something.
@@ -5839,7 +6252,7 @@ def _check_running(conn, t, cfg: dict) -> None:
         elif now - grace_at < cfg["grace_minutes"] * 60:
             return          # it was asked; it is finishing
     if over or stale:
-        why = (words.say("events.stuck_silent", minutes=(now - last_write) // 60) if stale
+        why = (words.say("events.stuck_silent", minutes=(now - last_active) // 60) if stale
                else words.say("events.stuck_over", minutes=max_rt // 60, grace=cfg["grace_minutes"]))
         log(f"#{t['id']} {t['stage']} stuck ({why}), killing pid {t['pid']}")
         _kill_group(t["pid"])

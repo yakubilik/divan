@@ -75,7 +75,7 @@ twenty-one hours that way on 2026-09-28: three worker runs were killed the momen
 crossed the three-hour ceiling, one of them while a 40-minute test suite it had already
 finished the work for was still running, and every replacement started from nothing.
 
-So three things hold:
+So four things hold:
 
 - **One session per ticket, kept.** A worker runs with `--session-id`, and the transcript
   stays on disk. A run that is killed, cut off by a usage limit or crashes is restarted
@@ -87,10 +87,23 @@ So three things hold:
   run a message — commit what is finished, report where you are — and gives it
   `grace_minutes` to do it. Only a run that does not answer is killed. A ticket whose work
   does not fit the default can say so with `card.max_runtime_minutes`.
-- **Quiet is not stuck.** A worker waiting on one long command prints nothing for as long
-  as the command takes. Before a silent run is killed, the supervisor looks at whether its
-  process group is burning CPU (`idle_cpu_percent`); if it is, the run is working and is
-  left alone.
+- **A hung command is killed on its own, not the run.** When a worker or verifier run has
+  an open tool command in `stdout.log` — an `ACTIVE` `run_command` `step_update` with no
+  `DONE` under `agy`, or an open `Bash` `tool_use` with no `tool_result` under Claude Code —
+  longer than `command_timeout_minutes` (default 10; negative or null turns it off), the
+  supervisor kills only that command's process tree (its descendants, re-parented helpers
+  and browsers started for that step, never the wrapper or the agent process), writes a
+  `watchdog` event (`events.command_killed` in `words.py`) and a `supervisor.log` line
+  naming the command, and drops a note through `_say` telling the model to use an explicit
+  timeout or a different approach so the tool call returns an error and the run carries on
+  (#182, 14 Dec 2026: a headless Chrome screenshot script hung in `ACTIVE` for 20 minutes).
+  Commands matching the ticket's `verify_cmd` or known test/build runners (`scripts/check.sh`,
+  `scripts/test.sh`, `pytest`, `npm test`, `xcodebuild`, `playwright`, `ustabasi build-lock`,
+  etc.) get `long_command_timeout_minutes` (default 45) instead.
+- **Quiet is not stuck; whole-run stale kill is the last resort.** A run with no active
+  command inside its timeout whose `stdout.log` has not changed for `stale_minutes` (default
+  15) is checked against its process group's CPU (`idle_cpu_percent`); only when it is both
+  silent and idle is the whole run killed and restarted.
 
 A round that runs out of clock twice is not a run to retry: the card does not fit in a
 round, and more rounds will not change that. The second hit in the same round (the budget is
