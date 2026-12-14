@@ -281,6 +281,18 @@ def test_the_message_tells_hermes_to_lead_with_what_yakup_must_do(world):
     assert u.LEAD_WITH in text
     assert "what Yakup has to do" in text and "nothing, FYI" in text
     assert "Turkish" in text and "ustabasi note 1" in text
+    assert "settle the question" not in text
+
+
+def test_a_question_is_settled_in_the_chat_before_it_is_put_to_yakup(world):
+    srv, conn, calls = spy(world["srv"], world["calls"]), world["conn"], world["calls"]
+    start = u.newest_notification()
+    notify(conn, 1, "blocked", "#1 ⛔ Fix the login\nFix the broken test on main, or skip it?")
+    asyncio.run(srv._follow_pass(start))
+    text = named(calls, "chat.send")[0]["text"]
+    assert "settle the question yourself" in text and "no answer without him" in text
+    # its answer is not his: a plain note outranks the verifier
+    assert 'ustabasi note 1 "…" --from hermes' in text
 
 
 def test_accounts_skip_one_the_queue_knows_is_limited(world):
