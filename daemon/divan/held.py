@@ -348,6 +348,9 @@ class Holder:
         self.turn_id: str | None = None
         self.delivery_ids: list[str] = []
         self.completed_delivery_ids: list[str] = []
+        self._result_costs: dict[int, float] = {}
+        self.delivered_cost_usd: float = 0.0
+        self.attached_cost_usd: float = 0.0
         self.init_resp = None
         self.init_req_id = None
         self.thread_resp = None
@@ -393,6 +396,7 @@ class Holder:
               "dialect": self.dialect, "fp": self.fp, "in_turn": self.in_turn,
               "turn_id": self.turn_id, "attaches": self.attaches,
               "delivery_ids": self.delivery_ids, "completed_delivery_ids": self.completed_delivery_ids,
+              "cost_usd": self.delivered_cost_usd, "cost_baseline_usd": self.attached_cost_usd,
               "exit": self.exit_code, "at": time.time()}
         # A state file not written is logged, never raised: on 4 Dec 2026 a
         # full disk killed the CLI's reader here and its holder hung for a day.
@@ -428,6 +432,9 @@ class Holder:
             elif t == "control_cancel_request":
                 self.open_req.pop(o.get("request_id"), None)
             elif t == "result":
+                raw_cost = o.get("total_cost_usd")
+                if isinstance(raw_cost, (int, float)) and not isinstance(raw_cost, bool):
+                    self._result_costs[off] = float(raw_cost)
                 self._complete_delivery()
             elif t == "stream_event" and not o.get("parent_tool_use_id"):
                 et = (o.get("event") or {}).get("type")
@@ -495,6 +502,10 @@ class Holder:
             line = self._line(self.delivered)
             if line is not None and not await self._send({"l": line}):
                 return
+            cost = self._result_costs.pop(self.delivered, None)
+            if cost is not None:
+                self.delivered_cost_usd = cost
+                self._save()
             self.delivered += 1
         self._trim()
 
@@ -691,6 +702,7 @@ class Holder:
         self.client_ids = set()
         self.handshook = False
         self.gated = True
+        self.attached_cost_usd = self.delivered_cost_usd
         self._save()
         await self._send({"ok": 1, "attached": self.attaches > 1, "in_turn": self.in_turn,
                           "turn_id": self.turn_id})

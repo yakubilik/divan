@@ -175,6 +175,9 @@ class ClaudeProvider(Provider):
         # of background work is that it is still going after the turn ends.
         self._tasks: dict[str, dict] = {}
         self._attached_turn = False
+        self._attaching = False
+        self._cost_baseline: float = 0.0
+        self._cost_session: str | None = None
 
     # The list as of Claude Code 2.1, for when the CLI's catalog cannot be read.
     # Opus first: the first row is the default a new chat opens on.
@@ -612,6 +615,7 @@ class ClaudeProvider(Provider):
             # rather than write into a stream nobody reads.
             await self.close()
         if self._client is None:
+            attaching = self._attaching
             try:
                 # Taking back a CLI the restart left (no retry) collects its tail
                 # even if it has exited; anything else wants a CLI that runs.
@@ -622,8 +626,10 @@ class ClaudeProvider(Provider):
                 # The held CLI would not answer (`_connect` has stopped it): a
                 # fresh one resumes the session from its transcript.
                 log.warning("held CLI of %s did not answer; starting a fresh one", self.cfg.chat_id)
+                attaching = False
                 client = await self._connect()
             self._client = client
+            self._cost_baseline = self._initial_cost_baseline(attaching)
             self._inbox = asyncio.Queue(maxsize=256)
             self._reader_error = None
             self._idle_notified = False
@@ -672,6 +678,41 @@ class ClaudeProvider(Provider):
     def survives_restart(self) -> bool:
         return bool(self.cfg.chat_id) and held.enabled()
 
+    def _initial_cost_baseline(self, attaching: bool) -> float:
+        """Running total already accounted for on the CLI process just connected.
+
+        A CLI that resumes a session restores that session's running total
+        (seen on every chat that came back after its idle CLI was closed), so
+        the baseline is the last total recorded in the session being resumed.
+        A held CLI taken back after a restart knows its own. A new session
+        starts from zero, and a total lower than the baseline later means one
+        that did not carry it; `_turn_cost` counts that whole.
+        """
+        if attaching and self.cfg.chat_id and held.enabled():
+            st = held.read_state(self.cfg.chat_id)
+            if isinstance(st, dict):
+                for k in ("cost_baseline_usd", "cost_usd"):
+                    raw = st.get(k)
+                    if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw > 0:
+                        return float(raw)
+        sid = self._session_id
+        if not sid:
+            return 0.0
+        if self._cost_session == sid:
+            return self._cost_baseline
+        if self.cfg.cost_baseline_session in (None, sid):
+            return float(self.cfg.cost_baseline_usd or 0.0)
+        return 0.0
+
+    def _turn_cost(self, raw_total: float | None) -> tuple[float | None, float | None]:
+        """Convert the CLI process's cumulative `total_cost_usd` into `(increment, total)`."""
+        if raw_total is None or isinstance(raw_total, bool) or not isinstance(raw_total, (int, float)):
+            return None, None
+        total = float(raw_total)
+        inc = total - self._cost_baseline if total >= self._cost_baseline else total
+        self._cost_baseline, self._cost_session = total, self._session_id
+        return inc, total
+
     async def attach(self, in_turn: bool, turn_id: str | None = None) -> None:
         """Connect to a CLI a holder kept through a daemon restart.
 
@@ -682,6 +723,7 @@ class ClaudeProvider(Provider):
         if in_turn:
             self._turn_active = True
             self._attached_turn = True
+        self._attaching = True
         try:
             # No second try here: a fresh CLI is not in the turn being taken
             # back. The server resumes the chat from its transcript instead.
@@ -690,6 +732,8 @@ class ClaudeProvider(Provider):
             self._turn_active = False
             self._attached_turn = False
             raise
+        finally:
+            self._attaching = False
 
     async def close(self) -> None:
         key, self._held_key = self._held_key, None
@@ -1255,17 +1299,20 @@ class ClaudeProvider(Provider):
         if result.session_id:
             self._session_id = result.session_id
         err = None
+        cost_usd, cost_total_usd = self._turn_cost(result.total_cost_usd)
         if result.is_error and self._interrupted:
             # An interrupted turn is not a failure; report it as a normal stop.
             usage = result.usage if result.usage and any(result.usage.values()) else None
-            return TurnResult(self._session_id, None, usage, result.duration_ms,
-                              result.num_turns, False, None, "interrupted")
+            return TurnResult(self._session_id, cost_usd, usage, result.duration_ms,
+                              result.num_turns, False, None, "interrupted",
+                              cost_total_usd=cost_total_usd)
         if result.is_error:
             err = result.result or (result.errors[0] if result.errors else "unknown error")
             auth_failed = auth_failed or is_auth_failure(err)
         return TurnResult(
             session_id=self._session_id,
-            cost_usd=result.total_cost_usd,
+            cost_usd=cost_usd,
+            cost_total_usd=cost_total_usd,
             usage=_with_context(result.usage, ctx_tokens,
                                 getattr(result, "model_usage", None)),
             duration_ms=result.duration_ms,

@@ -270,6 +270,7 @@ class DB:
         self._expire_orphan_approvals()
         self._drop_orphan_handovers()
         self._migrate_deliveries(interrupted_at_start)
+        self._migrate_turn_costs()
         # What the last process was doing when it stopped, and whether this one
         # can carry on with it. Decided here, before anything else runs: the
         # answer needs the attempt count on disk, and writing that down before
@@ -517,6 +518,42 @@ class DB:
             self._c.execute("DELETE FROM meta WHERE key='held_sends'")
             self._c.execute("INSERT OR REPLACE INTO meta(key,value,at) VALUES(?,?,?)",
                             ("deliveries_migrated", "true", time.time()))
+
+    def _migrate_turn_costs(self) -> None:
+        """Rewrite historical `turn.done` running totals into per-turn increments once."""
+        if self.meta_get("turn_costs_migrated"):
+            return
+        with self._lock, self._c:
+            cids = {r["id"] for r in self._c.execute("SELECT id FROM chats").fetchall()}
+            cids.update(r["chat_id"] for r in self._c.execute(
+                "SELECT DISTINCT chat_id FROM events WHERE type='turn.done'").fetchall())
+            for cid in cids:
+                prev: float | None = None
+                total = 0.0
+                rows = self._c.execute(
+                    "SELECT seq, payload FROM events WHERE chat_id=? AND type='turn.done' ORDER BY seq",
+                    (cid,),
+                ).fetchall()
+                for r in rows:
+                    data = json.loads(r["payload"])
+                    val = data.get("cost_usd")
+                    if val is None or isinstance(val, bool) or not isinstance(val, (int, float)):
+                        continue
+                    raw = float(val)
+                    inc = raw - prev if (prev is not None and raw >= prev) else raw
+                    prev = raw
+                    total += inc
+                    data["cost_usd"] = inc
+                    data["cost_total_usd"] = raw
+                    self._c.execute(
+                        "UPDATE events SET payload=? WHERE seq=?",
+                        (json.dumps(data, ensure_ascii=False), r["seq"]),
+                    )
+                self._c.execute("UPDATE chats SET total_cost_usd=? WHERE id=?", (total, cid))
+            self._c.execute(
+                "INSERT OR REPLACE INTO meta(key,value,at) VALUES(?,?,?)",
+                ("turn_costs_migrated", "true", time.time()),
+            )
 
     def close_interrupted_turn(self, chat_id: str, again: bool = False) -> None:
         """Say in the timeline that a turn ended with the process running it."""
@@ -1182,6 +1219,28 @@ class DB:
     def last_seq(self, chat_id: str) -> int:
         r = self._one("SELECT MAX(seq) FROM events WHERE chat_id=?", (chat_id,))
         return int(r[0] or 0) if r else 0
+
+    def last_cost_total(self, chat_id: str) -> tuple[float, str | None]:
+        """The CLI running total the chat last recorded, and the session it was in.
+
+        A CLI resuming that session restores the total, so it is where the next
+        process starts from. After an account switch the new account's CLI
+        starts from zero (every switch in this Mac's history dropped it):
+        `(0.0, None)`. Events written before the session was recorded give None.
+        """
+        for r in self._all(
+            "SELECT type, payload FROM events WHERE chat_id=? "
+            "AND type IN ('turn.done', 'turn.error', 'account.switched') ORDER BY seq DESC LIMIT 50",
+            (chat_id,),
+        ):
+            if r["type"] == "account.switched":
+                return 0.0, None
+            data = json.loads(r["payload"])
+            raw = data.get("cost_total_usd")
+            if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+                sid = data.get("session_id")
+                return float(raw), sid if isinstance(sid, str) and sid else None
+        return 0.0, None
 
     # ── plan limits ────────────────────────────────────────────────────────
     # The tool reports what is left of the plan only while a turn is running.
