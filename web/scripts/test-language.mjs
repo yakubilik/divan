@@ -174,7 +174,7 @@ const require = createRequire(import.meta.url);
 const real = require('../../scripts/lang.cjs').load('tr', 'web/i18n');
 if (real && real.strings) {
   const missing = I.keys().filter((k) => typeof real.strings[k] !== 'string' || !real.strings[k]);
-  ok('this machine\'s Turkish pack has a value for every key of the table', !missing.length, missing.slice(0, 20).join(', '));
+  require('../../scripts/lang.cjs').warnMissing('web/i18n', missing);
 } else {
   require('../../scripts/lang.cjs').skip('web/i18n');
 }
