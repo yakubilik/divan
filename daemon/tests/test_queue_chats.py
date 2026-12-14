@@ -18,7 +18,11 @@ What is guarded here:
   * the message tells Hermes to lead with what Yakup has to do;
   * the queue's push asks the daemon for the chat and carries its id, and the
     banner says nothing more than it did;
-  * the inbox hands each notification out with the chat it went to.
+  * the inbox hands each notification out with the chat it went to;
+  * a queue chat opens out of sight, and its agent's reply puts it in the list
+    with a push unless it is `[SILENT]` (the owner, 14 Dec 2026: no chat he can
+    see unless he is needed); the queue's own banner for a hidden chat is held
+    back.
 
 The queue's database belongs to another program, so its tables are built here
 by hand from its shape.
@@ -220,7 +224,7 @@ def test_a_question_opens_the_tickets_own_chat_not_the_origin(world):
     assert "Which shade?" in told[1]["text"]
     # The banner for that question opens the same chat.
     assert asyncio.run(srv.h_ustabasi_notice_chat(None, {"ticket": 2, "kind": "blocked"})) == {
-        "chat_id": told[0]["chat_id"]}
+        "chat_id": told[0]["chat_id"], "hidden": True}
 
 
 def test_a_question_on_a_repo_that_is_no_product_gets_its_own_chat(world):
@@ -277,11 +281,123 @@ def test_the_message_tells_hermes_to_lead_with_what_yakup_must_do(world):
     start = u.newest_notification()
     notify(conn, 1, "done", "#1 ✅ Fix the login — done")
     asyncio.run(srv._follow_pass(start))
-    text = named(calls, "chat.send")[0]["text"]
-    assert u.LEAD_WITH in text
-    assert "what Yakup has to do" in text and "nothing, FYI" in text
+    sent = named(calls, "chat.send")[0]
+    text = sent["text"]
+    assert u.HIDDEN_RULE in text and sent["quiet"] is True
+    assert "what Yakup has to do" in text and "nothing, FYI" not in text
     assert "Turkish" in text and "ustabasi note 1" in text
     assert "settle the question" not in text
+    # A chat already in his list keeps the old wording.
+    assert u.LEAD_WITH in u.notice_message({"ticket": 1, "kind": "done", "title": "t",
+                                            "body": "", "ask": ""}, "tr")
+
+
+def hidden_chat(srv, calls, conn) -> str:
+    start = u.newest_notification()
+    notify(conn, 1, "blocked", "#1 ⛔ Fix the login\nWhich provider?")
+    asyncio.run(srv._follow_pass(start))
+    return named(calls, "chat.send")[0]["chat_id"]
+
+
+def finish(srv, cid, *replies: str, failed: bool = False) -> None:
+    """One turn: the agent's messages, then how it ended."""
+    for reply in replies:
+        srv.db.append_event(cid, "message.assistant", {"text": reply})
+    srv.db.append_event(cid, "turn.error" if failed else "turn.done", {})
+
+
+def test_a_queue_chat_stays_hidden_when_its_agent_says_silent(world):
+    srv, conn, calls = spy(world["srv"], world["calls"]), world["conn"], world["calls"]
+    pushed = []
+
+    async def notify_(kind, chat):
+        pushed.append(kind)
+    srv.notify = notify_
+    cid = hidden_chat(srv, calls, conn)
+    chat = srv.db.get_chat(cid)
+    assert chat["archived"] == 1 and chat["background"] == 1
+    finish(srv, cid, "Checking the ticket.", "[SILENT]")
+    asyncio.run(srv._surface_notices())
+    assert srv.db.get_chat(cid)["archived"] == 1 and pushed == []
+    # The next reply needs him: the chat is his now, with a push.
+    finish(srv, cid, "Needs a decision: A or B?")
+    asyncio.run(srv._surface_notices())
+    chat = srv.db.get_chat(cid)
+    assert chat["archived"] == 0 and chat["background"] == 0 and pushed == ["queue"]
+    asyncio.run(srv._surface_notices())
+    assert pushed == ["queue"]
+
+    # Put away again, the next notice goes out of sight, and what it said
+    # while in the list does not bring it back.
+    srv.db.update_chat(cid, archived=1)
+    start = u.newest_notification()
+    notify(conn, 1, "done", "#1 ✅ Fix the login — done")
+    asyncio.run(srv._follow_pass(start))
+    assert named(calls, "chat.send")[-1]["quiet"] is True
+    assert srv.db.get_chat(cid)["background"] == 1 and pushed == ["queue"]
+    finish(srv, cid, "[SILENT]")
+    asyncio.run(srv._surface_notices())
+    assert srv.db.get_chat(cid)["archived"] == 1 and pushed == ["queue"]
+
+
+def test_a_question_followed_by_a_silent_turn_is_still_shown(world):
+    srv, conn, calls = spy(world["srv"], world["calls"]), world["conn"], world["calls"]
+    srv.notify = lambda kind, chat: asyncio.sleep(0)
+    cid = hidden_chat(srv, calls, conn)
+    finish(srv, cid, "Which provider, Yakup?")
+    finish(srv, cid, "[SILENT]")
+    asyncio.run(srv._surface_notices())
+    assert srv.db.get_chat(cid)["archived"] == 0
+
+
+def test_a_reply_that_only_ends_in_silent_is_shown(world):
+    srv, conn, calls = spy(world["srv"], world["calls"]), world["conn"], world["calls"]
+    srv.notify = lambda kind, chat: asyncio.sleep(0)
+    cid = hidden_chat(srv, calls, conn)
+    finish(srv, cid, "Which provider, Yakup?\n[SILENT]")
+    asyncio.run(srv._surface_notices())
+    assert srv.db.get_chat(cid)["archived"] == 0
+
+
+def test_a_failed_turn_in_a_hidden_queue_chat_is_shown(world):
+    srv, conn, calls = spy(world["srv"], world["calls"]), world["conn"], world["calls"]
+    srv.notify = lambda kind, chat: asyncio.sleep(0)
+    cid = hidden_chat(srv, calls, conn)
+    finish(srv, cid, failed=True)
+    asyncio.run(srv._surface_notices())
+    assert srv.db.get_chat(cid)["archived"] == 0
+
+
+def test_the_banner_for_a_hidden_chat_is_held_back(world, monkeypatch):
+    srv, conn, calls = spy(world["srv"], world["calls"]), world["conn"], world["calls"]
+    got = asyncio.run(srv.h_ustabasi_notice_chat(None, {"ticket": 1, "kind": "blocked"}))
+    assert got["chat_id"] and got["hidden"] is True
+
+    async def protocol(cfg, typ, data):
+        return got
+    posted = []
+
+    class Client:
+        def __init__(self, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, json):
+            posted.extend(json)
+    import divan.__main__ as mainmod
+    monkeypatch.setattr(mainmod, "_protocol", protocol)
+    monkeypatch.setattr(pushmod.httpx, "AsyncClient", Client)
+    asyncio.run(pushmod.send_push(["ExponentPushToken[x]"], "t", "b",
+                                  {"source": "ustabasi", "ticket": 1, "kind": "blocked"}))
+    assert posted == []
+    # A reminder never reaches the chat, so its banner still goes.
+    assert asyncio.run(srv.h_ustabasi_notice_chat(None, {"ticket": 1, "kind": "reminder"}))[
+        "hidden"] is False
 
 
 def test_a_question_is_settled_in_the_chat_before_it_is_put_to_yakup(world):
@@ -307,7 +423,7 @@ def test_notice_chat_call_and_inbox_carry_the_chat(world):
     got = asyncio.run(srv.h_ustabasi_notice_chat(None, {"ticket": 1, "kind": "blocked"}))
     cid = got["chat_id"]
     assert cid and srv.db.get_chat(cid)
-    assert asyncio.run(srv.h_ustabasi_notice_chat(None, {"ticket": 1, "kind": "reminder"})) == {"chat_id": cid}
+    assert asyncio.run(srv.h_ustabasi_notice_chat(None, {"ticket": 1, "kind": "reminder"}))["chat_id"] == cid
     assert asyncio.run(srv.h_ustabasi_notice_chat(None, {"ticket": 2, "kind": "done"}))["chat_id"] != cid
     # …then the follower posts into that same chat.
     start = u.newest_notification()
@@ -366,3 +482,14 @@ def test_the_queue_push_carries_the_chat_id_and_nothing_more(monkeypatch):
     posted.clear()
     asyncio.run(pushmod.send_push(["ExponentPushToken[x]"], "t", "b", dict(data)))
     assert posted[0]["data"] == data
+
+
+def test_a_notice_left_unanswered_is_shown(world):
+    # Every account out: the turn ends with neither turn.done nor turn.error.
+    srv, conn, calls = spy(world["srv"], world["calls"]), world["conn"], world["calls"]
+    srv.notify = lambda kind, chat: asyncio.sleep(0)
+    cid = hidden_chat(srv, calls, conn)
+    srv.db.append_event(cid, "message.user", {"text": "notice", "quiet": True})
+    srv.db.append_event(cid, "pool.exhausted", {})
+    asyncio.run(srv._surface_notices())
+    assert srv.db.get_chat(cid)["archived"] == 0

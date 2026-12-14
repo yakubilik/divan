@@ -811,6 +811,7 @@ const en = {
   timelineTheAgentStoppedWaiting: 'the agent stopped waiting',
   timelineTimedOutNotRun: 'timed out, not run',
   timelineDangerousCommand: 'Dangerous command',
+  approvalMoneyTitle: 'Heads up! This agent will **spend money**!',
   timelinePermissionNeeded: 'Permission needed',
   timelineAlwaysAllowThisSession: 'Always allow this session',
   timelineTicket: 'Ticket #{id}',

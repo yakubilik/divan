@@ -349,7 +349,10 @@ class ChatSession:
             # Something happened here, so an archived chat — archived by hand
             # or for going quiet — is back in the list, and told so before the
             # event itself so the list has the chat the event belongs to.
-            if type_ == "message.user":
+            # A note a job leaves in its own chat out of sight (`quiet`, the
+            # ticket queue's hidden chats) is not somebody writing in it.
+            quiet = type_ == "message.user" and self._job and bool(payload.get("quiet"))
+            if type_ == "message.user" and not quiet:
                 self._job = False
                 if payload.get("phone"):
                     self._asked_at = time.time()
@@ -359,7 +362,7 @@ class ChatSession:
                     # push at its end. Queued behind the person's turn, the
                     # push the person is owed still comes when the chat idles.
                     self._asked_at = None
-            if type_ in WAKES_ARCHIVED or not (self._archived_mid_turn or self._job):
+            if (type_ in WAKES_ARCHIVED and not quiet) or not (self._archived_mid_turn or self._job):
                 self._archived_mid_turn = False
                 chat = self.db.unarchive(self.chat_id)
                 if chat is not None:
@@ -960,6 +963,11 @@ class ChatSession:
         that turn has left to send keep it archived; the next turn, a message
         typed into it or a question for the person brings it back."""
         self._archived_mid_turn = self.is_busy()
+
+    def out_of_sight(self, hidden: bool) -> None:
+        """The ticket queue hid this chat (True) or handed it to the person
+        (False); see server.py, `_surface_notices`."""
+        self._job = hidden
 
     # ── turn ───────────────────────────────────────────────────────────────
     def is_busy(self) -> bool:
