@@ -32,7 +32,7 @@ const LONG_EPIC = 'Pilot ilk s\u00fcr\u00fcm (14 Ara toplant\u0131s\u0131) ve \u
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 execFileSync(join(web, 'node_modules', '.bin', 'tsc'), [
-  'src/components/BoardCreate.tsx', 'src/components/BoardMenus.tsx', 'src/screens/Machine.tsx', 'src/vite-env.d.ts',
+  'src/components/BoardCreate.tsx', 'src/components/BoardMenus.tsx', 'src/vite-env.d.ts',
   '--outDir', '.test-build/board-menus', '--rootDir', '.',
   '--target', 'ES2022', '--module', 'ESNext', '--moduleResolution', 'bundler',
   '--jsx', 'react-jsx', '--strict', '--skipLibCheck',
@@ -45,10 +45,6 @@ for (const f of readdirSync(out, { recursive: true, withFileTypes: true })) {
     .replace(/(from\s+['"])(\.[^'"]*?)(['"])/g, (m, a, spec, z) => (
       spec.endsWith('.js') ? m : `${a}${spec}.js${z}`
     )));
-}
-mkdirSync(join(out, 'src', 'assets'), { recursive: true });
-for (const f of readdirSync(join(web, 'src', 'assets'))) {
-  if (f.endsWith('.png')) writeFileSync(join(out, 'src', 'assets', `${f}.js`), `export default ${JSON.stringify(`/assets/${f}`)};\n`);
 }
 
 // ── document ────────────────────────────────────────────────────────────────
@@ -82,7 +78,7 @@ let pillBodyHeight = 216;
 
 const origRect = w.HTMLElement.prototype.getBoundingClientRect;
 w.HTMLElement.prototype.getBoundingClientRect = function () {
-  if (this.classList?.contains('dv-cb-chipslot') || this.classList?.contains('dv-whose-slot')) return anchorRect;
+  if (this.classList?.contains('dv-cb-chipslot')) return anchorRect;
   if (this.classList?.contains('dv-menu')) return { left: 0, top: 0, right: menuWidth, bottom: 160, width: menuWidth, height: 160 };
   if (this.classList?.contains('dv-cb-slot')) return pillRect;
   if (this.classList?.contains('dv-cb-ghost')) return { left: pillRect.left, top: pillRect.top, right: pillRect.right, bottom: pillRect.bottom, width: pillRect.width, height: pillRect.height };
@@ -96,8 +92,6 @@ Object.defineProperty(w.HTMLElement.prototype, 'offsetHeight', {
 const load = (p) => import(pathToFileURL(join(out, p)).href);
 const { Chip } = await load('src/components/BoardCreate.js');
 const { FiltersMenu, DisplayMenu } = await load('src/components/BoardMenus.js');
-const { ComputerPicker } = await load('src/screens/Machine.js');
-const { useFleet } = await load('src/lib/fleet.js');
 const { NO_FILTER } = await load('src/lib/board.js');
 
 const React = await import('react');
@@ -222,49 +216,6 @@ for (const [vw, vh, px, py, pw, ph] of [
     await act(async () => { host.querySelector(`[data-menu=${which}] .dv-cb-box .dv-cb-pill`).click(); });
   }
 }
-
-// ── ComputerPicker (2 computers vs 4+ computers with long names) ────────────
-
-console.log('\u2500\u2500 ComputerPicker switches to compact dropdown for 3+ computers and keeps names ellipsized');
-
-const hostSlot = (name, status = 'online') => ({ cfg: { name }, info: { name }, status, chats: [], groups: [] });
-useFleet.setState({
-  hosts: { studio: hostSlot('Studio-MacBook-Pro'), mini: hostSlot('Mini-Server', 'offline') },
-  order: ['studio', 'mini'],
-  focus: 'studio',
-  ready: true,
-});
-await act(async () => { root.render(h(ComputerPicker)); });
-ok('2 computers render as a 2-segment control with ellipsized .dv-seg-name spans',
-  !!host.querySelector('.dv-seg') && host.querySelectorAll('.dv-seg .dv-seg-name').length === 2);
-
-useFleet.setState({
-  hosts: {
-    mb: hostSlot('MacBook'),
-    win: hostSlot('Windows'),
-    navi: hostSlot('Navi-MacBook-Pro'),
-    yakup: hostSlot('Yakup-MacBook-Pro'),
-  },
-  order: ['mb', 'win', 'navi', 'yakup'],
-  focus: 'navi',
-  ready: true,
-});
-setViewport(1440, 900);
-anchorRect = { left: 16, top: 92, right: 208, bottom: 128, width: 192, height: 36 };
-menuWidth = 220;
-await act(async () => { root.render(h(ComputerPicker)); });
-const whoseBtn = host.querySelector('button.dv-whose-pick');
-ok('4 computers render as a compact single-button dropdown picker instead of wrapping segments',
-  !host.querySelector('.dv-seg') && !!whoseBtn && whoseBtn.textContent.trim() === 'Navi-MacBook-Pro');
-await act(async () => { whoseBtn.click(); });
-const whoseMenu = host.querySelector('.dv-whose-slot .dv-menu');
-const choices = [...whoseMenu.querySelectorAll('[role=menuitemradio]')];
-ok('opening 4-computer picker lists all 4 computers inside viewport and selects another computer',
-  choices.length === 4 && parseFloat(whoseMenu.style.left) >= 12
-  && choices.map((c) => c.title).join(',') === 'MacBook,Windows,Navi-MacBook-Pro,Yakup-MacBook-Pro');
-await act(async () => { choices[3].click(); });
-ok('picking a computer updates fleet focus and closes the menu',
-  useFleet.getState().focus === 'yakup' && !host.querySelector('.dv-whose-slot .dv-menu'));
 
 await act(async () => { root.unmount(); });
 rmSync(out, { recursive: true, force: true });

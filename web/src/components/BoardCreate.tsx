@@ -26,7 +26,7 @@ import { Modal } from './Modal';
 /** The daemon's own limits (divan.py): more is refused or cut. */
 const MAX = { title: 160, summary: 600, labels: 5, label: 24 };
 
-interface Choice { value: string; label: string; lead?: ReactNode }
+interface Choice { value: string; label: string; lead?: ReactNode; title?: string }
 
 const EDGE = 12;
 const MENU_MAX_W = 320;
@@ -140,9 +140,14 @@ export function Chip({ name, text, lead, quiet, choices, value, onPick, first, c
           {first}
           {choices.map((c) => (
             <button key={c.value || '-'} type="button" role={many ? 'menuitemcheckbox' : 'menuitemradio'}
-              aria-checked={many ? value.includes(c.value) : c.value === value} title={c.label}
-              onClick={() => { onPick(c.value); if (!many) close(); }}>
-              <span className="dv-cb-choice">{c.lead}<span className="t" title={c.label}>{c.label}</span></span>
+              title={c.title ?? c.label}
+              aria-checked={many ? value.includes(c.value) : c.value === value}
+              onClick={() => {
+                onPick(c.value);
+                // A pick puts the list away and gives the button its focus back, as Esc does.
+                if (!many) { close(); slot.current?.querySelector('button')?.focus(); }
+              }}>
+              <span className="dv-cb-choice">{c.lead}<span className="t" title={c.title ?? c.label}>{c.label}</span></span>
             </button>
           ))}
         </div>

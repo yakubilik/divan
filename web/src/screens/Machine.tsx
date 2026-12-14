@@ -10,7 +10,6 @@
  *  scroll.
  */
 import { useEffect, useRef, useState } from 'react';
-import { useDrop } from '../components/BoardCreate';
 import { MACHINE_TABS, machineTab, updateWaiting, type View } from '../lib/shell';
 import { useFleet } from '../lib/fleet';
 import { signIns, signInsWanting, quotaVerdict, useThresholds } from '../lib/machine';
@@ -316,68 +315,29 @@ export function Machine(props: MachineProps) {
   );
 }
 
-/** Which computer a page is about (kept for Board and Office in App.tsx).
+/** Which computer a page is about (kept for Office and Meetings in App.tsx).
  *  It is the fleet's focus, so every page scoped to one computer follows it. */
 export function ComputerPicker() {
   const { hosts, order, focus, setFocus } = useFleet();
-  const { slot, at, toggle, close } = useDrop(192);
   const held = (focus && hosts[focus]) ? focus : order[0] ?? null;
   if (!order.length) return null;
   const name = (k: string) => hosts[k]?.info?.name?.replace(/\.local$/, '') || hosts[k]?.cfg.name || k;
-  const compact = order.length > 2;
-  const current = held ?? order[0];
-  const currentName = name(current);
-  const currentOff = hosts[current]?.status !== 'online';
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', minWidth: 0, maxWidth: '100%' }}>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
       <span className="dv-meta">{tl('machineComputer')}</span>
-      {compact ? (
-        <span ref={slot} className="dv-whose-slot">
-          <button type="button" className="dv-whose-pick dv-hit" aria-haspopup="menu" aria-expanded={!!at}
-            aria-label={`${tl('computer')}: ${currentName}`}
-            title={currentOff ? tl('machineIsNotAnswering', { name: currentName }) : currentName}
-            onClick={toggle}>
-            <i className={`dv-dot${currentOff ? '' : ' dv-dot--run'}`} aria-hidden="true" />
-            <span className="dv-seg-name">{currentName}</span>
-            <svg className="dv-whose-chev" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M4.5 6.5L8 10l3.5-3.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          </button>
-          {!!at && (
-            <div className="dv-menu" role="menu" aria-label={tl('computer')} style={at}>
-              {order.map((k) => {
-                const off = hosts[k]?.status !== 'online';
-                const label = name(k);
-                return (
-                  <button key={k} type="button" role="menuitemradio" aria-checked={k === held}
-                    title={off ? tl('machineIsNotAnswering', { name: label }) : label}
-                    onClick={() => { if (k !== held) setFocus(k); close(); }}>
-                    <span className="dv-cb-choice">
-                      <i className={`dv-dot${off ? '' : ' dv-dot--run'}`} aria-hidden="true" />
-                      <span className="t" title={label}>{label}</span>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </span>
-      ) : (
-        <div className="dv-seg" role="group" aria-label={tl('computer')}>
-          {order.map((k) => {
-            const off = hosts[k]?.status !== 'online';
-            const label = name(k);
-            return (
-              <button key={k} type="button" className="dv-hit" aria-pressed={k === held}
-                title={off ? tl('machineIsNotAnswering', { name: label }) : label}
-                onClick={() => { if (k !== held) setFocus(k); }}>
-                <i className={`dv-dot${off ? '' : ' dv-dot--run'}`} aria-hidden="true" />
-                <span className="dv-seg-name">{label}</span>
-              </button>
-            );
-          })}
-        </div>
-      )}
+      <div className="dv-seg" role="group" aria-label={tl('computer')}>
+        {order.map((k) => {
+          const off = hosts[k]?.status !== 'online';
+          return (
+            <button key={k} type="button" className="dv-hit" aria-pressed={k === held}
+              title={off ? tl('machineIsNotAnswering', { name: name(k) }) : undefined}
+              onClick={() => { if (k !== held) setFocus(k); }}>
+              <i className={`dv-dot${off ? '' : ' dv-dot--run'}`} aria-hidden="true" />
+              <span>{name(k)}</span>
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }

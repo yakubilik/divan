@@ -200,7 +200,7 @@ try {
     await esc();
 
     // New item dialog chips (including Epic with long title)
-    await click('.dv-cb-tools .dv-cb-add');
+    await click('.dv-cb-top .dv-cb-add');
     await wait(200);
     for (const chip of ['Project', 'Assignee', 'State', 'Type', 'Priority', 'Labels']) {
       const has = await b.evaluate(`return !!document.querySelector('.dv-cb-new [data-chip=${say(chip)}] button.dv-cb-chip');`);
@@ -238,7 +238,7 @@ try {
     // Roadmap New Epic dialog with long title / dates
     await click('.dv-cb-tabs button', 'Roadmap');
     await wait(200);
-    await click('.dv-cb-tools .dv-cb-add');
+    await click('.dv-cb-top .dv-cb-add');
     await wait(200);
     await record('Roadmap Epic dialog', '[role=dialog]');
     await esc();
@@ -312,6 +312,25 @@ try {
   }
   ok('walk-audit contrast, 44px phone hit targets, labels, blur and emoji checks pass on /board',
     !auditFaults.length, auditFaults.join('\n    '));
+
+  console.log('\u2500\u2500 5. Summary tab with 4 computers never exceeds viewport width at 1863x720, 1440x900 and 1280x800');
+  for (const [w, h] of [[1863, 720], [1440, 900], [1280, 800]]) {
+    await viewport(w, h, false);
+    await b.cold('/board', { fixture: 'planned' });
+    await click('.dv-cb-tabs button', 'Summary');
+    const fit = await b.evaluate(`
+      const add = document.querySelector('.dv-cb-top .dv-cb-add').getBoundingClientRect();
+      const panels = [...document.querySelectorAll('.dv-cb-summary .dv-cb-panel')].map((p) => p.getBoundingClientRect());
+      return {
+        scrollW: document.documentElement.scrollWidth,
+        vw: innerWidth,
+        addInside: add.right <= innerWidth + 0.5,
+        panelsInside: panels.every((r) => r.right <= innerWidth + 0.5),
+      };
+    `);
+    ok(`Summary at ${w}x${h} keeps scrollWidth <= innerWidth and + New / panels inside viewport`,
+      fit.scrollW <= fit.vw && fit.addInside && fit.panelsInside, say(fit));
+  }
 
   const problems = b.drain();
   ok('no console errors on the way', !problems.length, problems.join('\n    '));

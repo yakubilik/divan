@@ -318,7 +318,7 @@ class Conn:
     and how long since its last `ping` was answered — a socket the phone gave up
     on mid-heartbeat looks nothing like one iOS took away in the background.
     """
-    __slots__ = ("opened", "transport", "peer", "last_ping", "dropped", "parts", "stuck")
+    __slots__ = ("opened", "transport", "peer", "last_ping", "dropped", "parts", "stuck", "surface")
 
     def __init__(self, via: str | None, peer: str, parts: bool = False) -> None:
         self.opened = time.monotonic()
@@ -332,6 +332,11 @@ class Conn:
         # For a slow_send drop: the message whose send did not finish, its
         # size, and what had been sent before it (see Server._writer).
         self.stuck: str | None = None
+        # Where this socket's person writes from, learned at `hello`: "phone",
+        # "web", "" (a script naming itself something else), or None before
+        # `hello`. Per-socket so scripts sharing a peer gateway credential
+        # cannot mark browsers on that credential as a phone.
+        self.surface: str | None = None
 
     def describe(self, code, reason: str) -> str:
         since = (f"{time.monotonic() - self.last_ping:.1f}s" if self.last_ping is not None
@@ -4269,7 +4274,7 @@ class Server:
             self._learning = asyncio.ensure_future(asyncio.to_thread(transcribe_available))
         return await self._learning
 
-    async def h_hello(self, dev: Device, d: dict) -> dict:
+    async def h_hello(self, dev: Device, d: dict, ws: WebSocket | None = None) -> dict:
         # Why the phone dialled again, in its own words: the other half of the
         # line written when the last socket closed (see Conn).
         again = d.get("reconnect")
@@ -4297,9 +4302,25 @@ class Server:
         # stored one: ringing a dead token is a call that never arrives.
         if "voip_token" in d:
             dev.voip_token = d["voip_token"] or None
-        if d.get("device_name"):
-            dev.name = d["device_name"]
+        name = d.get("device_name")
+        if name:
+            dev.name = name
+        # Only the phone app names itself "iPhone" or carries push / VoIP /
+        # reconnect metadata; helper scripts also pass `device_name` (such as
+        # "cli" or a peer tool reusing a gateway credential) and must never
+        # mark a shared device as a phone. The web panel sends no `device_name`.
+        is_phone = (bool(d.get("push_token")) or bool(d.get("voip_token"))
+                    or isinstance(d.get("reconnect"), dict) or name == "iPhone")
+        surface = "phone" if is_phone else ("web" if not name else "")
+        if is_phone:
             dev.app = True
+        elif dev.app and not dev.push_token and not dev.voip_token:
+            # Self-heal a browser or peer-gateway device marked `app = True` by
+            # an earlier daemon when a helper script greeted with `device_name`.
+            dev.app = False
+        conn = getattr(self, "conns", {}).get(ws) if ws is not None else None
+        if conn is not None:
+            conn.surface = surface
         if d.get("lang") in DEVICE_LANGS:
             dev.lang = d["lang"]
         self.cfg.save()
@@ -4512,7 +4533,7 @@ class Server:
         cwd = d.get("cwd") or self.new_chat_cwd()
         if err := self.policy.cwd_error(cwd):
             raise Err(err, "that folder cannot be opened")
-        cat = self.catalog()[provider]
+        cat = await self._catalog_knowing(provider, d.get("model"))
         agent_id = d.get("agent_id") or None
         model = d.get("model") or cat["models"][0]["id"]
         effort = model_effort(cat, model, d.get("effort"), strict=True)
@@ -4673,7 +4694,7 @@ class Server:
         selection_changed = switching_provider or any(
             key in fields and fields[key] != prev.get(key) for key in ("model", "effort"))
         if selection_changed:
-            cat = self.catalog()[provider]
+            cat = await self._catalog_knowing(provider, fields.get("model"))
             model = fields.get("model", cat["models"][0]["id"] if switching_provider else prev["model"])
             fields["model"] = model
             effort = (fields["effort"] if "effort" in fields else
@@ -4796,7 +4817,7 @@ class Server:
     # within seconds or minutes; anything older is found in the delivery ledger.
     SENT_KEEP = 2000
 
-    async def h_chat_send(self, dev: Device, d: dict) -> dict:
+    async def h_chat_send(self, dev: Device, d: dict, ws: WebSocket | None = None) -> dict:
         text = str(d.get("text") or "").strip()
         if not text:
             raise Err("empty_message", "empty message")
@@ -4825,10 +4846,20 @@ class Server:
                 # turn is not pushed, whichever device carried it.
                 phone = dev is not None and bool(dev.push_token) and sender is None
                 # Where the person typed it, for the model (Session._surface_note).
-                # A one-off `cli` device is a script, not a person.
-                via = (None if dev is None or sender is not None or getattr(dev, "name", "") == "cli"
-                       else "phone" if getattr(dev, "app", False) or getattr(dev, "push_token", None)
-                       else "web")
+                # Prefer this socket's own `hello` surface so a helper script
+                # sharing a peer gateway credential cannot mislabel browsers on
+                # that credential.
+                conn = getattr(self, "conns", {}).get(ws) if ws is not None else None
+                if dev is None or sender is not None:
+                    via = None
+                elif conn is not None and conn.surface is not None:
+                    via = conn.surface or None
+                elif getattr(dev, "name", "") == "cli":
+                    via = None
+                elif getattr(dev, "app", False) or getattr(dev, "push_token", None):
+                    via = "phone"
+                else:
+                    via = "web"
                 existing = self.db.delivery(chat_id, client_id) if client_id else None
                 if existing:
                     if existing["state"] == "failed":
@@ -6572,7 +6603,7 @@ class Server:
         await self.warm_models()
         return self.catalog()
 
-    async def warm_models(self) -> None:
+    async def warm_models(self, only: str | None = None, wait: float = 3) -> None:
         """Both live model lists, fetched side by side. Called at startup as well
         as from hello, so a chat that nobody opened a picker for still resolves
         its model the way the picker would have shown it."""
@@ -6580,11 +6611,27 @@ class Server:
             return          # no CLI to ask, and none in the catalog
         # agy lists models only for a signed-in account.
         signed = next((a for a in self.accounts.values() if a.provider == "gemini" and a.logged_in), None)
-        await asyncio.gather(self._warm_models("codex", codex_live_models),
-                             self._warm_models("claude", claude_live_models),
-                             self._warm_models("gemini", lambda: geminimod.live_models(signed)))
+        fetches = {"codex": codex_live_models, "claude": claude_live_models,
+                   "gemini": lambda: geminimod.live_models(signed)}
+        await asyncio.gather(*(self._warm_models(name, fetch, wait) for name, fetch in fetches.items()
+                               if only in (None, name)))
 
-    async def _warm_models(self, name: str, fetch) -> None:
+    async def _catalog_knowing(self, provider: str, model: str | None) -> dict:
+        """The tool's catalog for a model about to be checked against it.
+
+        Right after a restart a tool's live list may not have arrived yet, and the
+        fallback names only the default: on 14 Dec 2026 four tries to open a chat
+        on gemini-4-neon-xhigh were refused as "not in this tool's catalog" in the
+        half minute after an update. A model the catalog does not name waits for
+        that list once before it is refused."""
+        cat = self.catalog()[provider]
+        rows = cat["models"] + cat.get("older_models", [])
+        if model and not any(model in (m["id"], m.get("model_id")) for m in rows):
+            await self.warm_models(provider, wait=30)
+            cat = self.catalog()[provider]
+        return cat
+
+    async def _warm_models(self, name: str, fetch, wait: float = 3) -> None:
         """One provider's model fetch: at most one in flight, waited on only
         briefly, and forgotten when it comes back empty so the next call retries.
 
@@ -6600,7 +6647,7 @@ class Server:
             task = self._model_tasks[name] = asyncio.create_task(fetch())
         if not task.done():
             try:
-                await asyncio.wait_for(asyncio.shield(task), timeout=3)
+                await asyncio.wait_for(asyncio.shield(task), timeout=wait)
             except Exception:
                 pass
         if not task.done():

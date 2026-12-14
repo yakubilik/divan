@@ -213,6 +213,7 @@ PUSH = {
 #: program picks apart: a step's note on the board, the line under a ticket's title.
 EVENTS = {
     "grace": "{stage} hit {minutes} min; asked to wrap up",
+    "command_killed": "hung command killed after {minutes} min: {command}",
     "stuck": "{stage} {why}; killed",
     "stuck_silent": "no output for {minutes} min and nothing running",
     "stuck_over": "exceeded {minutes} min (+{grace} min grace)",
