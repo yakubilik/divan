@@ -1327,28 +1327,34 @@ class Scheduler:
                 continue
             self._spawn(run["id"], r, run["chat_id"])
 
-    async def _gate(self, run_id: int, routine: dict, res: dict) -> tuple[Outcome | None, str | None]:
+    async def _gate(self, run_id: int, routine: dict,
+                    res: dict) -> tuple[Outcome | None, str | None, str | None]:
+        """`(outcome, note, seen)`: a quiet outcome when nothing changed, else the
+        note for the prompt and the output to remember once the run has looked."""
         fresh = self.store.routine(routine["id"]) or routine
         gate = fresh.get("gate")
         if not gate:
-            return None, None
+            return None, None, None
         timeout = GATE_TIMEOUT_S if self.gate_timeout is None else self.gate_timeout
         out, err = await run_gate(gate, fresh.get("cwd") or res.get("cwd"), timeout)
         if err is not None:
-            return None, err
+            return None, err, None
         prev = fresh.get("gate_last")
-        if out != prev:
-            self.store.set_routine(routine["id"], gate_last=out)
         if not out or out == prev:
+            if out != prev:
+                self.store.set_routine(routine["id"], gate_last=out)
             self.store.set_run(run_id, note="gated")
-            return Outcome(text=SILENT_MARKER), None
-        return None, f"What the gate command printed:\n{out}"
+            return Outcome(text=SILENT_MARKER), None, None
+        # Remembered only after a run that did not fail: a change the model
+        # never got to look at is shown again next time.
+        return None, f"What the gate command printed:\n{out}", out
 
     async def _execute(self, run_id: int, routine: dict, chat_id: str | None = None,
                        manual: bool = False) -> None:
         agent_id = routine["agent_id"]
         res = self.store.resident(agent_id) or {"agent_id": agent_id}
         outcome: Outcome | None = None
+        seen: str | None = None
         try:
             if chat_id is None and routine["created_by"] == "digest":
                 prompt, until = await self.host.digest(routine, self.store.digest_since(), self.clock())
@@ -1359,7 +1365,7 @@ class Scheduler:
             elif chat_id is None:
                 extra = None
                 if not manual and routine.get("gate") and routine["created_by"] != "settle":
-                    outcome, extra = await self._gate(run_id, routine, res)
+                    outcome, extra, seen = await self._gate(run_id, routine, res)
                 if outcome is None:
                     prompt = (self._settle_prompt(res, routine) if routine["created_by"] == "settle"
                               else run_prompt(routine, res.get("proactivity") or "normal", self.clock(),
@@ -1371,6 +1377,8 @@ class Scheduler:
                     self.store.set_run(run_id, chat_id=chat_id)
                 self.host.changed(agent_id)
                 outcome = await self.host.wait(chat_id, RUN_TIMEOUT_S)
+                if seen is not None and not outcome.error:
+                    self.store.set_routine(routine["id"], gate_last=seen)
         except asyncio.CancelledError:
             raise
         except Exception as exc:

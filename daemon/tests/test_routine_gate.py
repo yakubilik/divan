@@ -51,6 +51,21 @@ async def _fire_next(db: DB, sched: residents.Scheduler, rid: str, now: list[flo
     return db.residents.run(started[0])
 
 
+def test_change_is_shown_again_after_a_failed_model_run(tmp_path):
+    db, host, sched, now = _world(tmp_path)
+    r = sched.add("user:ops", "Queue", "Inspect the queue.", "every 10m", gate="printf 'stuck=1\\n'")
+    ok = host.wait
+    async def failed(chat_id, timeout):
+        return residents.Outcome(error="limit")
+    host.wait = failed
+    asyncio.run(_fire_next(db, sched, r["id"], now))
+    assert db.residents.routine(r["id"])["gate_last"] is None
+    host.wait = ok
+    asyncio.run(_fire_next(db, sched, r["id"], now))
+    assert len(host.started) == 2
+    assert db.residents.routine(r["id"])["gate_last"] == "stuck=1"
+
+
 def test_same_gate_output_starts_first_run_and_silences_second(tmp_path):
     db, host, sched, now = _world(tmp_path)
     r = sched.add("user:ops", "Queue", "Inspect the queue.", "every 10m", gate="printf 'stuck=1\\n'")
