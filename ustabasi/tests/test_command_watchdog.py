@@ -251,6 +251,50 @@ class ClaudeCommandWatchdogTest(WatchdogCase):
     def test_cpu_burning_hung_bash_command_is_killed_and_claude_worker_continues(self):
         self._run_claude_case("busy", command="node spin-render.mjs")
 
+    def test_hung_command_in_verifier_stage_is_killed_and_verifier_continues(self):
+        child_pf = self.tmp / "ver-child.pids"
+        agent_pf = self.tmp / "ver-agent.pid"
+        hold = self.tmp / "ver-hold"
+        hold.write_text("hold\n")
+
+        command = "cd . && find . -name '*.txt'"
+        env = {
+            **self.env,
+            "FAKE_VERIFIER_MODE": "hung_command",
+            "FAKE_HUNG_COMMAND": command,
+            "FAKE_HUNG_PIDFILE": str(child_pf),
+            "FAKE_HUNG_AGENT_PIDFILE": str(agent_pf),
+            "FAKE_HUNG_HOLD": str(hold),
+        }
+        # Worker (tick 1) and check (tick 2) finish normally; tick 3 reaps check and starts verifier.
+        tid = self.ticket()
+        self.tick_and_settle(tid, env=env)
+        self.tick_and_settle(tid, env=env)
+        self.cli("tick", env=env)
+        self.assertEqual(self.ticket_row(tid)["stage"], "verifier")
+        agent_pid = self.wait_pids(agent_pf)[0]
+        child_pid = self.wait_pids(child_pf)[0]
+
+        time.sleep(1.5)
+        self.cli("tick", env=env)
+        self.assertTrue(gone_soon(child_pid, timeout=5), "hung verifier command survived watchdog")
+        self.assertTrue(alive(agent_pid), "verifier process must stay alive")
+        self.assertEqual(self.ticket_row(tid)["status"], "running")
+
+        wd_events = [msg for _, msg in self.ticket_events(tid, "watchdog")]
+        self.assertEqual(len(wd_events), 1, wd_events)
+        self.assertIn(command, wd_events[0])
+        sup_log = (self.state / "supervisor.log").read_text()
+        self.assertIn(f"#{tid} verifier hung command killed after", sup_log)
+        self.assertIn(command, sup_log)
+
+        hold.unlink()
+        self.wait_for_run_to_end(tid, "verifier")
+        self.cli("tick", env=env)
+        verdict = json.loads(self.ticket_row(tid)["verdict"])
+        self.assertIn(command, verdict["summary"])
+        self.assertIn("[SUPERVISOR]", verdict["summary"])
+
 
 class LongCommandAllowanceTest(WatchdogCase):
     """Done criterion 3: verify_cmd and known test/build runners get long_command_timeout_minutes."""
@@ -298,7 +342,9 @@ class LongCommandAllowanceTest(WatchdogCase):
                 self.cli("tick", env=env)
                 self.assertTrue(gone_soon(child_pid, timeout=5), f"{label}: long command survived past its ceiling")
                 self.assertTrue(alive(agent_pid), f"{label}: worker died when long command timed out")
-                self.assertEqual(len(self.ticket_events(tid, "watchdog")), 1)
+                wd = [msg for _, msg in self.ticket_events(tid, "watchdog")]
+                self.assertEqual(len(wd), 1, wd)
+                self.assertIn(command, wd[0], f"{label}: command head was truncated before its real command")
                 hold.unlink()
                 self.cli("cancel", str(tid))
 
@@ -424,6 +470,22 @@ class ParserAndDocsTest(unittest.TestCase):
         readme = (ROOT / "README.md").read_text()
         for key in ("command_timeout_minutes", "long_command_timeout_minutes", "stale_minutes"):
             self.assertIn(key, readme)
+
+    def test_command_head_preserves_dots_bangs_and_queries(self):
+        for cmd in (
+            "cd . && python3 ./custom-verify-gate.py",
+            "find . -name '*.mjs' -maxdepth 2",
+            "pytest .",
+            ". .venv/bin/activate && node shot-before.mjs",
+            "[ ! -f .ready ] && curl 'http://127.0.0.1:4173/?tab=1' && node shot.mjs",
+        ):
+            self.assertEqual(supervisor._command_head(cmd), cmd)
+        self.assertEqual(supervisor._command_head("cd .\n  node shot.mjs\n"), "cd . node shot.mjs")
+        long_cmd = "cd . && " + "a" * 200
+        cut = supervisor._command_head(long_cmd, width=40)
+        self.assertEqual(len(cut), 40)
+        self.assertTrue(cut.startswith("cd . && aaaa"))
+        self.assertTrue(cut.endswith("…"))
 
     def test_active_tool_command_parses_agy_and_claude_streams(self):
         with tempfile.TemporaryDirectory() as d:

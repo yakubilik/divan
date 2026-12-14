@@ -2271,6 +2271,16 @@ def is_long_command(command: str | None, verify_cmd: str | None = None) -> bool:
     return _is_known_runner(folded)
 
 
+def _command_head(command: str, width: int = 120) -> str:
+    """One-line command preview, collapsed on whitespace and cut only by width: shell commands
+    carry `.`, `!` and `?` (`cd . && ...`, `. .venv/bin/activate`, `[ ! -f x ]`), which
+    `notify.one_line`'s prose sentence splitter would chop at the first token."""
+    s = " ".join(redact.scrub_text(str(command or "")).split())
+    if not s:
+        return "command"
+    return s if len(s) <= width else s[: width - 1].rstrip() + "…"
+
+
 def _command_timeout_message(command: str, minutes: int) -> str:
     return (f"[SUPERVISOR] Your command `{command}` was killed after hanging for {minutes} min. "
             "Do not re-run it the same way: use an explicit timeout or take a different approach.")
@@ -2361,7 +2371,7 @@ def _check_command_watchdog(conn, t, cfg: dict, card: dict, run_dir: Path | None
         stopped += reap.stop(more, grace=1.0)
     _write_watchdog(run_dir, {"key": step_key, "since": since, "killed": True, "killed_at": now})
     minutes = int(cmd_elapsed // 60)
-    head = notify.one_line(redact.scrub_text(command), 120) or "command"
+    head = _command_head(command)
     msg = words.say("events.command_killed", minutes=minutes, command=head)
     pids = ", ".join(str(p.pid) for p in (stopped or targets))
     log(f"#{t['id']} {t['stage']} {msg} (pids {pids})")
