@@ -376,7 +376,7 @@ check("aaaaa1" not in r and "bbbbb1" not in r and "aaaaa8" in r, "and list --new
 # --- 4. events, not timers: setup, divan-person tell, requests watch -----------------------
 print("setup, tell, watch")
 r = send_tool("setup")
-check(r.returncode == 0 and "routine" not in r.stdout + r.stderr, "setup adds no routine", r.stdout + r.stderr)
+check(r.returncode == 0 and "routine" not in (r.stdout + r.stderr).replace(str(TMP), ""), "setup adds no routine", r.stdout + r.stderr)
 # Git's own switch makes it treat every repo as somebody else's, as the
 # admin's mirrors are for a person: what safe.directory is about.
 OTHER = {"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}
