@@ -527,6 +527,7 @@ class ChatSession:
             agent_installed=bool(self.agent_installed(chat)) if self.agent_installed else False,
             cwd=chat["cwd"], session_id=chat.get("provider_session_id"),
             max_turns=chat.get("max_turns"), max_budget_usd=chat.get("max_budget_usd"),
+            cost_baseline_usd=self.db.last_cost_total_usd(self.chat_id),
             chat_id=self.chat_id, bypass_asks=self.cfg.bypass_asks,
             ask_for=self.cfg.ask_for, approval_timeout_s=self.cfg.approval_timeout_s,
             extra_env=askpass.configure(self.cfg),
@@ -1715,7 +1716,8 @@ class ChatSession:
             fields["last_preview"] = f"Error: {res.error}"[:200]
         else:
             await self.emit("turn.done", {
-                "cost_usd": res.cost_usd, "usage": res.usage,
+                "cost_usd": res.cost_usd, "cost_total_usd": res.cost_total_usd,
+                "usage": res.usage,
                 "duration_ms": res.duration_ms, "num_turns": res.num_turns,
                 "stop_reason": res.stop_reason,
             }, True)

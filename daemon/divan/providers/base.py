@@ -73,6 +73,9 @@ class ProviderConfig:
     # Config.language: the language every line to the person is written in,
     # empty when it follows the person's own messages.
     language: str = ""
+    # Last raw cumulative cost recorded for this chat, used when attaching to a
+    # surviving CLI whose holder has no baseline of its own.
+    cost_baseline_usd: float = 0.0
 
 
 @dataclass
@@ -93,6 +96,9 @@ class TurnResult:
     # its single-use refresh token — a fresh process reads the renewed one —
     # and sometimes a sign-in that is really gone. The session decides which.
     auth_failed: bool = False
+    # Raw cumulative cost of the CLI process at the end of this turn; `cost_usd`
+    # is the increment this turn added.
+    cost_total_usd: float | None = None
 
 
 AUTH_FAILED_MARKERS = ("failed to authenticate", "oauth session expired",

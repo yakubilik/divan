@@ -12,6 +12,7 @@ about eight seconds, which is room to stop a daemon in the middle of it.
 """
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -44,7 +45,12 @@ def ev(event: dict) -> None:
     say({"type": "stream_event", "uuid": str(uuid.uuid4()), "session_id": SID, "event": event})
 
 
-def long_turn() -> None:
+def cost_for(text: str) -> float:
+    m = re.search(r"COST=([0-9]+(?:\.[0-9]+)?)", text)
+    return float(m.group(1)) if m else 0.0
+
+
+def long_turn(cost: float = 0.0) -> None:
     """A block that streams hundreds of deltas and is still open seconds later —
     a big Write being typed out — so a reattach has to replay well over the
     SDK's 100-message buffer."""
@@ -60,13 +66,14 @@ def long_turn() -> None:
                      "usage": {"output_tokens": 400}, "stop_reason": "end_turn"}})
     ev({"type": "message_stop"})
     say({"type": "result", "subtype": "success", "duration_ms": 10, "duration_api_ms": 5,
-         "is_error": False, "num_turns": 1, "session_id": SID, "total_cost_usd": 0.0,
+         "is_error": False, "num_turns": 1, "session_id": SID, "total_cost_usd": cost,
          "usage": {"input_tokens": 1, "output_tokens": 1}, "result": "x" * 400})
 
 
 def turn(text: str) -> None:
+    cost = cost_for(text)
     if "LONG" in text:
-        return long_turn()
+        return long_turn(cost)
     slow = "SLOW" in text
     words = [f"w{i} " for i in range(16 if slow else 4)]
     ev({"type": "message_start", "message": {"id": "m1", "type": "message", "role": "assistant",
@@ -74,7 +81,8 @@ def turn(text: str) -> None:
     ev({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}})
     for w in words:
         ev({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": w}})
-        time.sleep(0.5)
+        if slow or "FAST" not in text:
+            time.sleep(0.5)
     ev({"type": "content_block_stop", "index": 0})
     full = "".join(words)
     say({"type": "assistant", "session_id": SID, "parent_tool_use_id": None,
@@ -96,7 +104,7 @@ def turn(text: str) -> None:
                          "content": [{"type": "text", "text": f"permission {verdict}"}],
                          "usage": {"output_tokens": 2}, "stop_reason": "end_turn"}})
     say({"type": "result", "subtype": "success", "duration_ms": 10, "duration_api_ms": 5,
-         "is_error": False, "num_turns": 1, "session_id": SID, "total_cost_usd": 0.0,
+         "is_error": False, "num_turns": 1, "session_id": SID, "total_cost_usd": cost,
          "usage": {"input_tokens": 1, "output_tokens": 1}, "result": full + verdict})
 
 
