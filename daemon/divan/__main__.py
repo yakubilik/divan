@@ -208,6 +208,8 @@ def cmd_serve(args: argparse.Namespace) -> None:
         # A loop that wakes seconds late is a phone that gives up on its ping.
         watch = asyncio.create_task(LoopWatch().run())
         learner = asyncio.create_task(srv.learn_transcription())
+        # Meetings a restart cut off carry on from the piece they were on.
+        meetings = asyncio.create_task(srv.meetings.recover())
         srv.install_starters()
 
         async def stopper() -> None:
@@ -247,6 +249,8 @@ def cmd_serve(args: argparse.Namespace) -> None:
             warmer.cancel()
             watch.cancel()
             learner.cancel()
+            meetings.cancel()
+            await srv.meetings.close()
             stop.cancel()
             if relayer is not None:
                 relayer.cancel()
@@ -297,13 +301,14 @@ def _when(t: float | None) -> str:
 
 def _routine_line(r: dict) -> str:
     state = "on" if r.get("enabled") else "off"
+    gated = ", gated" if r.get("gate") else ""
     last = f", last {r['last_status']} {_when(r.get('last_run_at'))}" if r.get("last_status") else ""
-    return (f"{r['id']}  [{state}] {r['title']} ({r['kind']}, {r['schedule']}) "
+    return (f"{r['id']}  [{state}] {r['title']} ({r['kind']}, {r['schedule']}{gated}) "
             f"next {_when(r.get('next_run_at'))}{last}")
 
 
 def cmd_routine(args: argparse.Namespace) -> None:
-    """`divan routine add|list|pause|resume|rm|run|runs`: an agent's own schedule,
+    """`divan routine add|edit|list|pause|resume|rm|run`: an agent's own schedule,
     from the chat it lives in. See docs/RESIDENTS.md."""
     cfg = Config.load()
     what = args.what
@@ -316,7 +321,8 @@ def cmd_routine(args: argparse.Namespace) -> None:
         if prompt == "-" or not prompt:
             prompt = sys.stdin.read().strip()
         r = call("routine.add", {**_here(args), "title": args.title, "prompt": prompt,
-                                 "schedule": args.schedule, "kind": args.kind, "model": args.model})
+                                 "schedule": args.schedule, "kind": args.kind, "model": args.model,
+                                 **({"gate": args.gate} if args.gate is not None else {})})
         print("added  " + _routine_line(r))
     elif what == "list":
         r = call("routine.list", _here(args))
@@ -342,6 +348,8 @@ def cmd_routine(args: argparse.Namespace) -> None:
         for k in ("title", "schedule", "kind", "model"):
             if getattr(args, k, None):
                 data[k] = getattr(args, k)
+        if args.gate is not None:
+            data["gate"] = args.gate
         if args.prompt:
             prompt = " ".join(args.prompt).strip()
             data["prompt"] = sys.stdin.read().strip() if prompt == "-" else prompt
@@ -1324,7 +1332,7 @@ def main() -> None:
     s = sub.add_parser("unlock", help="lift a tunnel lock on an address, without a restart")
     s.add_argument("addr"); s.set_defaults(fn=cmd_unlock)
     s = sub.add_parser("status"); s.set_defaults(fn=cmd_status)
-    s = sub.add_parser("routine", help="an agent's own schedule: add, list, pause, resume, rm, run")
+    s = sub.add_parser("routine", help="an agent's own schedule: add, edit, list, pause, resume, rm, run")
     rt = s.add_subparsers(dest="what", required=True)
     for name in ("add", "list", "pause", "resume", "rm", "run", "edit"):
         q = rt.add_parser(name)
@@ -1338,6 +1346,7 @@ def main() -> None:
                            help="every 30m | daily 08:00 | weekdays 09:00 | mon,thu 09:30 | at 2026-12-01 09:00 | cron")
             q.add_argument("--kind", choices=["check", "task"], default="check" if name == "add" else None)
             q.add_argument("--model")
+            q.add_argument("--gate", help="shell command run before the model; empty or unchanged stdout skips the run (\"\" clears)")
             q.add_argument("prompt", nargs="*", help="the instructions; '-' or nothing reads stdin")
         if name == "list":
             q.add_argument("--runs", action="store_true", help="the newest runs too")

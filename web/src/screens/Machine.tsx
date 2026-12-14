@@ -1,21 +1,22 @@
 /** The Machine place: everything that is about a computer rather than about
  *  work (HANDOVER §4.9).
  *
- *  Four tabs — Computers, Accounts, Terminal, Settings — and under them only
- *  the computer picker (`MACHINE_TABS`). Each tab is one page; the other pages
- *  the old drawer reached are opened from it (a computer's screen and folders,
- *  the quota and plan limits from Computers; This computer and the update are
- *  sections of Settings) or by their address. The wall of terminals and the
- *  remote screen take the whole width and bring their own scroll.
+ *  The focused computer sits at the top as the page title picker beside an Add
+ *  button for pairing, over three light underline tabs — Accounts, Terminal,
+ *  Settings (`MACHINE_TABS`). Each tab is one page; the other pages are opened
+ *  from it (quota, plan limits and executors from Accounts; Screen, Folders,
+ *  Passwords and Update from Settings) or by their address. The wall of
+ *  terminals and the remote screen take the whole width and bring their own
+ *  scroll.
  */
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { MACHINE_TABS, machineTab, updateWaiting, type View } from '../lib/shell';
 import { useFleet } from '../lib/fleet';
 import { signIns, signInsWanting, quotaVerdict, useThresholds } from '../lib/machine';
-import type { DivanView } from '../lib/divan';
+import { useDivanStore, type DivanView } from '../lib/divan';
 import { sources } from '../lib/account-display';
-import { Pool } from './Pool';
-import { Machines } from './Machines';
+import { T } from '../lib/theme';
+import { FleetSummary, PairCard, PickerRow, seenWords, type PickerMachine } from './Machines';
 import { Executors } from './Executors';
 import { Quota } from './Quota';
 import { Admin } from './Admin';
@@ -24,10 +25,10 @@ import { Terminal, type TerminalView } from './Terminal';
 import { Projects } from './Projects';
 import { Screen } from './Screen';
 import { Update } from './Update';
-import { Preferences, type SectionId } from './Preferences';
+import { Preferences } from './Preferences';
 import { Passwords } from './Passwords';
 import { Card, Row, SectionHeader } from '../ui/divan';
-import { P } from '../ui/kit';
+import { Icon, P } from '../ui/kit';
 import { t as tl } from '../lib/i18n';
 
 export interface MachineProps {
@@ -66,24 +67,33 @@ export function machineNote(fleet: DivanView): string {
 /** The pages that stand in this place's own page column, which carries their
  *  scroll and their padding. Everything else here takes the whole width and
  *  brings its own: the wall of terminals, the picture of a remote screen, and
- *  the seven sections of one computer's own settings. */
+ *  the standalone preferences screen. */
 const DRAWN_HERE = new Set<View>([
   'machines', 'executors', 'accounts', 'quota', 'admin', 'settings',
   'fleet', 'projects', 'update', 'tools', 'security', 'about', 'passwords',
 ]);
 
-/** HANDOVER §4.9: four tabs — Computers · Accounts · Terminal · Settings — each
- *  at its own path (`/machine/<tab>`). Nothing the drawer reached is gone; the
- *  marks it carried (an approval on the wall, a sign-in expiring, a thin plan,
- *  an update in hand) are on the tab they are about.
+/** HANDOVER §4.9: focused computer title picker + Add pairing toggle over three
+ *  quiet underline tabs — Accounts · Terminal · Settings — each at its own
+ *  path (`/machine/<tab>`). Unreachable computers are marked on the title and
+ *  in the picker; other marks (an approval on the wall, a sign-in expiring, a
+ *  thin plan, an update in hand) sit on the tab they are about.
  */
 export function Machine(props: MachineProps) {
   const { view, onView, fleet } = props;
-  const { hosts, order } = useFleet();
+  const { hosts, order, focus, setFocus, removeHost } = useFleet();
   const refreshAccounts = useFleet((s) => s.refreshAccounts);
   const { thresholds } = useThresholds();
   /** Which computers have been asked which sign-ins they have. */
   const put = useRef(new Set<string>());
+
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [confirming, setConfirming] = useState<string | null>(null);
+  const [removing, setRemoving] = useState<string | null>(null);
+  const [removal, setRemoval] = useState<string | null>(null);
+  const pickerBox = useRef<HTMLDivElement>(null);
+  const pickerBtn = useRef<HTMLButtonElement>(null);
 
   // Entering the place asks every computer which sign-ins it has — once, and
   // once means once even when the answer never comes: an empty list is what a
@@ -99,7 +109,51 @@ export function Machine(props: MachineProps) {
       refreshAccounts(key).catch(() => {});
     }
   }, [online, refreshAccounts]);
-  const unreachable = fleet.hosts.filter((h) => !h.reachable).length;
+
+  // Outside click and Escape close the title computer picker.
+  useEffect(() => {
+    if (!pickerOpen) return;
+    const close = () => { setPickerOpen(false); setConfirming(null); };
+    const away = (e: MouseEvent) => {
+      if (pickerBox.current && !pickerBox.current.contains(e.target as Node)) close();
+    };
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { close(); pickerBtn.current?.focus(); }
+    };
+    document.addEventListener('mousedown', away);
+    document.addEventListener('click', away);
+    window.addEventListener('keydown', esc);
+    return () => {
+      document.removeEventListener('mousedown', away);
+      document.removeEventListener('click', away);
+      window.removeEventListener('keydown', esc);
+    };
+  }, [pickerOpen]);
+
+  const paired = order.length > 0 || fleet.hosts.length > 0;
+  const keys = [...order];
+  for (const h of fleet.hosts) {
+    if (!keys.includes(h.key)) keys.push(h.key);
+  }
+  const items: PickerMachine[] = keys.map((key) => {
+    const slot = hosts[key];
+    const h = fleet.hosts.find((x) => x.key === key) ?? null;
+    const reported = !!h && (!h.missing || h.error != null || !slot);
+    const name = (h && !h.missing ? h.machine?.replace(/\.local$/, '') : null)
+      || slot?.info?.name?.replace(/\.local$/, '')
+      || slot?.cfg.name
+      || h?.machine?.replace(/\.local$/, '')
+      || h?.name
+      || key;
+    const reachable = reported ? (h!.reachable && (!slot || slot.status === 'online')) : slot?.status === 'online';
+    const never = reported ? (h!.missing && h!.age == null) : (!reachable && slot?.lastOnline == null);
+    const age = reported ? h!.age : (slot?.lastOnline != null ? Math.max(0, fleet.now - slot.lastOnline / 1000) : null);
+    return { key, name, reachable, never, seen: seenWords({ age, reachable }) };
+  });
+  const held = (focus && items.some((m) => m.key === focus)) ? focus : items[0]?.key ?? null;
+  const focused = items.find((m) => m.key === held) ?? null;
+  const otherUnreachable = !!focused && items.some((m) => m.key !== focused.key && !m.reachable);
+
   const approvals = order.reduce(
     (n, k) => n + (hosts[k]?.chats.filter((c) => c.status === 'awaiting_approval').length ?? 0), 0);
   const update = order.some((k) => updateWaiting(hosts[k]?.info?.update));
@@ -108,25 +162,122 @@ export function Machine(props: MachineProps) {
   const quota = quotaVerdict(fleet.quota, thresholds);
   const thin = quota.state === 'warn' || quota.state === 'stop' || quota.state === 'spent';
 
-  /** What wants a person on one page, as the mark beside its name. */
+  /** What wants a person on one page, as the amber mark beside its tab. */
   const mark = (v: View): { count?: number; dot?: boolean; red?: boolean } => (
-    v === 'machines' && unreachable > 0 ? { dot: true, red: true }
-      : v === 'terminal' && approvals > 0 ? { count: approvals }
-        : v === 'accounts' && expiring > 0 ? { dot: true }
-          : v === 'quota' && thin ? { dot: true }
-            : (v === 'admin' || v === 'update') && update ? { dot: true }
-              : {});
+    v === 'terminal' && approvals > 0 ? { count: approvals }
+      : v === 'accounts' && expiring > 0 ? { dot: true }
+        : v === 'quota' && thin ? { dot: true }
+          : (v === 'admin' || v === 'update') && update ? { dot: true }
+            : {});
   const tab = machineTab(view);
+
+  const pick = (key: string) => {
+    setFocus(key);
+    setPickerOpen(false);
+    setConfirming(null);
+  };
+
+  const forget = async (key: string) => {
+    if (confirming !== key) { setConfirming(key); return; }
+    if (removing) return;
+    setConfirming(null);
+    setRemoving(key);
+    setRemoval(tl('removingHost'));
+    try {
+      const result = await removeHost(key);
+      setRemoval(tl(result === 'revoked' ? 'removeHostRevoked' : result === 'local' ? 'removeHostLocal' : 'removeHostDirectoryDone'));
+    } catch {
+      setRemoval(tl('removeHostFailed'));
+    } finally {
+      setRemoving(null);
+    }
+  };
+
+  if (!paired) {
+    return (
+      <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+        <div data-machine-page className="dv-mpage">
+          <div className="dv-mpage-in">
+            {removal && <div role="status" style={{ fontSize: 13, color: T.ink2 }}>{removal}</div>}
+            <PairCard
+              prominent
+              title={tl('machinesNoComputerIsPaired')}
+              intro={tl('machinesDivanIsTheComputers')}
+            />
+            {view === 'quota' && <Quota view={fleet} />}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-      {/* The tabs, and under them only which computer the page is about. The
-          row of sub-page links that sat here is gone (6 Dec 2026): each tab is
-          one page, and what those links opened is on it. */}
-      <div style={{ flex: 'none', padding: '8px 32px 0' }}>
-        <div style={{ maxWidth: 1080, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <div style={{ display: 'flex' }}>
-          <div className="dv-seg" role="group" aria-label={tl('shellMachine')}>
+      <div className="dv-mhead">
+        <div className="dv-mhead-in">
+          <div className="dv-mhead-top">
+            {focused && (
+              <div ref={pickerBox} className="dv-mpick">
+                <button
+                  ref={pickerBtn}
+                  type="button"
+                  className="dv-mpick-btn"
+                  data-machine-picker=""
+                  aria-expanded={pickerOpen}
+                  aria-haspopup="dialog"
+                  title={focused.reachable ? undefined : tl('machineIsNotAnswering', { name: focused.name })}
+                  onClick={() => {
+                    setPickerOpen((o) => {
+                      if (o) setConfirming(null);
+                      return !o;
+                    });
+                  }}
+                >
+                  <i className={`dv-dot ${focused.reachable ? 'dv-dot--run' : 'dv-dot--stuck'}`} aria-hidden="true" />
+                  {!focused.reachable && <span className="dv-hidden">{tl('machinesUnreachable')}</span>}
+                  <span className="dv-mpick-title">{focused.name}</span>
+                  {focused.reachable && otherUnreachable && <Mark red />}
+                  <span className="dv-mpick-chev" aria-hidden="true">
+                    <Icon path={P.chevronDown} size={18} color={T.ink3} />
+                  </span>
+                </button>
+
+                {pickerOpen && (
+                  <div className="dv-mpick-pop" role="dialog" aria-label={tl('computer')} data-machine-picker-menu="">
+                    {items.map((m) => (
+                      <PickerRow
+                        key={m.key}
+                        machine={m}
+                        selected={m.key === held}
+                        confirming={confirming === m.key}
+                        removing={removing !== null}
+                        confirmNote={tl(hosts[m.key]?.cfg.via ? 'removeHostDirectory'
+                          : hosts[m.key]?.status === 'online' ? 'removeHostOnline' : 'removeHostOffline')}
+                        onPick={() => pick(m.key)}
+                        onRetry={() => {
+                          setConfirming(null);
+                          void useDivanStore.getState().load(m.key);
+                        }}
+                        onRemove={() => { void forget(m.key); }}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <button
+              type="button"
+              className="dv-btn dv-hit dv-mhead-add"
+              aria-expanded={adding}
+              onClick={() => { setPickerOpen(false); setConfirming(null); setAdding((a) => !a); }}
+            >
+              <Icon path={P.plus} size={14} color={adding ? T.onInk : T.ink} />
+              {tl('preferenAdd')}
+            </button>
+          </div>
+
+          <div className="dv-mtabs" role="group" aria-label={tl('shellMachine')}>
             {MACHINE_TABS.map((t) => {
               const wants = t.pages.map(mark).find((m) => m.count || m.dot);
               return (
@@ -138,36 +289,34 @@ export function Machine(props: MachineProps) {
               );
             })}
           </div>
-          </div>
-          {/* Which computer the page is about, under the tabs rather than at
-              the far end of their line: it is the next thing to decide after
-              the tab, and at the end of the line it read as a setting of the
-              window (26 Nov 2026). */}
-          {tab.key !== 'machines' && <ComputerPicker />}
+
+          {adding && (
+            <div className="dv-mhead-pair">
+              <PairCard autoFocus onPaired={() => setAdding(false)} onClose={() => setAdding(false)} />
+            </div>
+          )}
+
+          {removal && <div role="status" style={{ fontSize: 13, color: T.ink2 }}>{removal}</div>}
         </div>
       </div>
+
       {DRAWN_HERE.has(view) ? (
-        <div data-machine-page style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '20px 32px 80px' }}>
-          <div style={{
-            display: 'flex', flexDirection: 'column', gap: 18, minWidth: 0, maxWidth: 1080, margin: '0 auto',
-          }}>
-            <Page {...props} />
+        <div data-machine-page className="dv-mpage">
+          <div className="dv-mpage-in">
+            <Page {...props} only={held} />
           </div>
         </div>
       ) : (
         <div data-machine-page style={{ flex: 1, minHeight: 0, display: 'flex', overflow: 'hidden', paddingTop: 12 }}>
-          <Page {...props} />
+          <Page {...props} only={held} />
         </div>
       )}
     </div>
   );
 }
 
-/** Which computer the tab is about, on every tab but Computers (Yakup, 7 Nov
- *  2026: "pick any computer and see only its accounts, or add one there").
- *  It is the fleet's focus, so the address, the Terminal, Settings and This
- *  computer all follow it. With one computer there is nothing to pick, and
- *  its name is said instead. */
+/** Which computer a page is about (kept for Office and Meetings in App.tsx).
+ *  It is the fleet's focus, so every page scoped to one computer follows it. */
 export function ComputerPicker() {
   const { hosts, order, focus, setFocus } = useFleet();
   const held = (focus && hosts[focus]) ? focus : order[0] ?? null;
@@ -184,7 +333,7 @@ export function ComputerPicker() {
               title={off ? tl('machineIsNotAnswering', { name: name(k) }) : undefined}
               onClick={() => { if (k !== held) setFocus(k); }}>
               <i className={`dv-dot${off ? '' : ' dv-dot--run'}`} aria-hidden="true" />
-              {name(k)}
+              <span>{name(k)}</span>
             </button>
           );
         })}
@@ -193,7 +342,7 @@ export function ComputerPicker() {
   );
 }
 
-/** The dot beside a tab or a page: amber where something wants a person, red
+/** The dot beside a tab or the title: amber where something wants a person, red
  *  where a machine cannot be reached — and the word for it, for a reader who
  *  cannot see the colour. */
 function Mark({ red }: { red?: boolean }) {
@@ -214,18 +363,21 @@ function More({ onView }: { onView: MachineProps['onView'] }) {
       <Card inset={false}>
         <Row first icon={P.key} title={tl('shellPasswords')} note={tl('vaultNote')} chevron
           onClick={() => onView('passwords')} />
+        <Row icon={P.download} title={tl('shellUpdate')} note={tl('machineTheDaemonOnThis')} chevron
+          onClick={() => onView('update')} />
       </Card>
     </>
   );
 }
 
-function Page(props: MachineProps) {
-  const { view, onView, fleet, onOpenChat, onNewChat, onNewChatIn, onPeek } = props;
-  const setFocus = useFleet.getState().setFocus;
-  // The computer the picker over the page holds.
-  const fs = useFleet.getState();
-  const only = (fs.focus && fs.hosts[fs.focus]) ? fs.focus : fs.order[0] ?? null;
-  // Under Computers, where no picker is drawn, so it is every computer's.
+function Page(props: MachineProps & { only: string | null }) {
+  const { view, onView, fleet, only, onOpenChat, onNewChat, onNewChatIn, onPeek } = props;
+  const hosts = useFleet((s) => s.hosts);
+  const setFocus = useFleet((s) => s.setFocus);
+
+  const screen = (key: string) => { setFocus(key); onView('screen'); };
+  const folders = (key: string) => { setFocus(key); onView('projects'); };
+
   if (view === 'executors') return <Executors view={fleet} onView={onView} />;
   if (view === 'terminal') {
     return (
@@ -236,33 +388,14 @@ function Page(props: MachineProps) {
     );
   }
   if (view === 'screen') return <Screen />;
-  // The sign-ins of the computer the picker holds, managed where they are
-  // listed: add, sign in, rename, sign out, delete — and what happens when one
-  // runs out. The table across every computer is gone from here; a person
-  // wanted one computer's accounts and a way to add one (7 Nov 2026).
-  if (view === 'accounts') {
-    const fl = useFleet.getState();
-    return (
-      <>
-        <Preferences only={['accounts']} now={fleet.now} />
-        {!!only && <Pool hosts={fl.hosts} order={[only]} />}
-      </>
-    );
-  }
-  // What the computer is, the tools on it and the folders an agent may open:
-  // one page of facts. Tools and Security were pages of their own; their
-  // addresses still open this one.
   if (view === 'quota') return <Quota view={fleet} />;
   if (view === 'admin') return <Admin now={fleet.now} onView={onView} />;
-  // General: what a new chat on this computer opens with, and how this
-  // browser looks. One page; the side menu it used to lead into is gone.
-  // Everything one computer is follows on the same page: This computer, its
-  // tools, its security, and the update. They were sub-pages until 6 Dec 2026.
   if (view === 'settings' || view === 'about' || view === 'tools' || view === 'security') {
     return (
       <>
-        <Preferences only={['defaults', 'appearance', 'about', 'tools', 'security']} />
-        <Update only={fs.order.filter((k) => k === only || updateWaiting(fs.hosts[k]?.info?.update))} />
+        <Preferences only={['computer']} onScreen={screen} onFolders={folders} />
+        {only && updateWaiting(hosts[only]?.info?.update) && <Update only={[only]} />}
+        <Preferences only={['general']} />
         <More onView={onView} />
       </>
     );
@@ -275,12 +408,23 @@ function Page(props: MachineProps) {
   if (view === 'update') return <Update />;
   if (view === 'preferences') {
     return props.onSub
-      ? <Preferences section={(props.sub ?? 'accounts') as SectionId}
-          onSection={(s) => props.onSub!(s === 'accounts' ? null : s)} />
-      : <Preferences />;
+      ? <Preferences section={props.sub} onScreen={screen}
+          onSection={(s) => props.onSub!(s === 'general' ? null : s)} />
+      : <Preferences onScreen={screen} />;
   }
-  // Every other view in this place is the machines themselves: it is the first
-  // row and the page this place opens on, so it is also the answer to a view
-  // that has drifted.
-  return <Machines view={fleet} onView={onView} onFocus={setFocus} />;
+  if (view === 'accounts' || view === 'machines') {
+    return (
+      <>
+        <FleetSummary view={fleet} onView={onView} />
+        <Preferences only={['accounts']} now={fleet.now} />
+      </>
+    );
+  }
+  // Fallback for any view that has drifted: the first tab's page.
+  return (
+    <>
+      <FleetSummary view={fleet} onView={onView} />
+      <Preferences only={['accounts']} now={fleet.now} />
+    </>
+  );
 }

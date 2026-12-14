@@ -25,6 +25,16 @@ export function capPoints(pts: CapPoint[], w: number, h: number, slop = 8): any 
   return { type: 'drag', points: kept.map(([x, y, t]) => [clamp(x), clamp(y), t - t0]) };
 }
 
+/** A finger swiped over a sign-in or a code page is a scroll there, the
+ *  page moving with the finger as in a phone's own browser (`w`, `h`: the
+ *  frame's region in CSS pixels). Anything but a drag is left as it is. */
+export function swipeToScroll(out: any, w: number, h: number): any {
+  if (out?.type !== 'drag') return out;
+  const [x0, y0] = out.points[0];
+  const [x1, y1] = out.points[out.points.length - 1];
+  return { type: 'scroll', x: x0, y: y0, dx: Math.round((x0 - x1) * w), dy: Math.round((y0 - y1) * h) };
+}
+
 /** The most the daemon types in one `text` action. */
 const TEXT_MAX = 1024;
 

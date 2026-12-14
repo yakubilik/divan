@@ -8,7 +8,8 @@ account's folder, whose sign-in is .gemini/antigravity-cli/antigravity-oauth-tok
 hooks (.gemini/config/hooks.json) are logged with the prompt; the stream ends in
 {"event": "result", "result": {conversation_id, status, response, error, finished_reason}};
 `--conversation <id>` resumes a conversation the account has; `usage --json` answers
-command.data.groups of buckets.
+command.data.groups of buckets; `models` lists one `<id>\t<label>` line a model, Gemini's
+with their thinking level and the Claude models agy also has.
 
 Role comes from USTABASI_ROLE. Knobs:
   FAKE_GEMINI_MODE    = ok | quota (the plan is spent: an error result, exit 1)   (default ok)
@@ -16,6 +17,8 @@ Role comes from USTABASI_ROLE. Knobs:
   FAKE_GEMINI_SPENT   = the account whose Gemini models' 5-hour bucket `usage` reports spent
   FAKE_GEMINI_USAGE_SIGNED_OUT = the account (its folder's name) whose sign-in `usage` refuses
   FAKE_GEMINI_PROMPTS = append {"role", "argv", "prompt", "hooks"} as one JSON line to this file
+  FAKE_GEMINI_MODELS  = the Gemini model ids `models` lists, comma separated (default: the
+                        Neon, Carbon and Hydrogen ids agy listed on the owner's Mac, Dec 2026)
 Worker: writes feature.txt, and test_feature.txt too when the prompt carries verifier
 findings; commits; reports done. Verifier: pass iff test_feature.txt exists.
 """
@@ -46,6 +49,16 @@ if argv[:1] == ["usage"]:
         {"name": "Gemini Models", "buckets": [
             {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0 if spent else 1, "reset_time": reset},
             {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.5, "reset_time": reset}]}]}}})
+    sys.exit(0)
+
+if argv[:1] == ["models"]:
+    listed = os.environ.get("FAKE_GEMINI_MODELS")
+    ids = [m for m in listed.split(",") if m] if listed is not None else (
+        [f"gemini-4-neon-{t}" for t in ("low", "medium", "high", "xhigh")]
+        + [f"gemini-4-carbon-{t}" for t in ("low", "medium", "high")]
+        + [f"gemini-4-hydrogen-{t}" for t in ("low", "medium", "high", "xhigh")])
+    for m in ids + ["claude-opus-5-5-thinking"]:
+        sys.stdout.write(f"{m}\t{m.replace('-', ' ').title()}\n")
     sys.exit(0)
 
 role = os.environ.get("USTABASI_ROLE", "worker")
@@ -88,6 +101,63 @@ def criteria():
     m = re.search(r"Definition of done[^\n]*\n((?:  \d+\. [^\n]*\n?)+)", prompt)
     return re.findall(r"^  \d+\. (.*)$", m.group(1), re.M) if m else []
 
+
+if role == "worker" and os.environ.get("FAKE_GEMINI_MODE") == "hung_command":
+    cmd_text = os.environ.get("FAKE_HUNG_COMMAND", "node shot-before.mjs")
+    if os.environ.get("FAKE_HUNG_AGENT_PIDFILE"):
+        with open(os.environ["FAKE_HUNG_AGENT_PIDFILE"], "w") as f:
+            f.write(f"{os.getpid()}\n")
+    emit({"event": "init", "conversation_id": cid, "init": {"cwd": os.getcwd(), "tools": ["run_command"]}})
+    emit({"event": "step_update", "step_update": {
+        "conversation_id": cid, "step_index": 1, "state": "ACTIVE",
+        "step_type": "tool", "tool_name": "run_command",
+        "tool_info": {"name": "run_command", "parameters": {"CommandLine": cmd_text}},
+    }})
+    child_code = (
+        "import os, subprocess, time\n"
+        "lines = [str(os.getpid())]\n"
+        "b = os.environ.get('FAKE_HUNG_BROWSER_BIN')\n"
+        "if b:\n"
+        "    bp = subprocess.Popen([b, '300'])\n"
+        "    lines.append(str(bp.pid))\n"
+        "pf = os.environ.get('FAKE_HUNG_PIDFILE')\n"
+        "if pf:\n"
+        "    tmp = pf + '.tmp'\n"
+        "    open(tmp, 'w').write('\\n'.join(lines) + '\\n')\n"
+        "    os.replace(tmp, pf)\n"
+        "if os.environ.get('FAKE_HUNG_KIND') == 'busy':\n"
+        "    end = time.time() + 300\n"
+        "    while time.time() < end:\n"
+        "        sum(i * i for i in range(50000))\n"
+        "else:\n"
+        "    time.sleep(300)\n"
+    )
+    child = subprocess.Popen([sys.executable, "-c", child_code], start_new_session=True)
+    rc = child.wait()
+    if os.environ.get("FAKE_HUNG_WEDGED") == "1":
+        time.sleep(600)
+        sys.exit(0)
+    hold = os.environ.get("FAKE_HUNG_HOLD")
+    deadline = time.time() + 30
+    while hold and os.path.exists(hold) and time.time() < deadline:
+        time.sleep(0.05)
+    emit({"event": "step_update", "step_update": {
+        "conversation_id": cid, "step_index": 1, "state": "DONE",
+        "step_type": "tool", "tool_name": "run_command",
+        "tool_info": {"name": "run_command", "parameters": {"CommandLine": cmd_text},
+                      "error": {"type": "killed", "message": f"exit {rc}"}},
+    }})
+    for name in ("feature.txt", "test_feature.txt"):
+        with open(name, "w") as f:
+            f.write("ok\n")
+    subprocess.run(["git", "add", "-A"], check=True)
+    subprocess.run(["git", "-c", "user.email=fake@x", "-c", "user.name=fake", "commit", "-qm",
+                    "feat: recovered after hung command"], check=False)
+    report = {"status": "done", "summary": f"Recovered after command exit {rc}.", "assumptions": [],
+              "tests_run": ["none"], "blocked_on": [], "commits": ["feat: recovered after hung command"],
+              "criteria": [{"criterion": c, "status": "met", "evidence": "looked"} for c in criteria()]}
+    result("SUCCESS", response=json.dumps(report), conversation=cid)
+    sys.exit(0)
 
 if role == "worker":
     with open("feature.txt", "w") as f:

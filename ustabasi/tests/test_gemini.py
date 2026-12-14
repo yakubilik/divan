@@ -73,7 +73,10 @@ class MoveTest(LoopCase):
         self.assertIn("--dangerously-skip-permissions", runs[0]["argv"])
         self.assertNotIn("--dangerously-skip-permissions", runs[1]["argv"], "the verifier must not write")
         verifier = runs[1]["argv"]
-        self.assertEqual(json.loads(verifier[verifier.index("--settings") + 1]), supervisor.GEMINI_READ_ONLY)
+        settings = json.loads(verifier[verifier.index("--settings") + 1])
+        self.assertEqual(settings, supervisor.GEMINI_READ_ONLY)
+        # "strict" asks for reads as well, and a refused read ends the run with no verdict
+        self.assertEqual(settings["toolPermission"], "request-review")
         # the computer's guards judge the worker's calls (agy_guard.py), from the account's own hooks
         self.assertIn(supervisor.GEMINI_GUARD, runs[0]["hooks"])
         texts = " ".join(n["text"] for n in self.notifications(tid, ("limit",)))

@@ -16,7 +16,7 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'nod
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { JSDOM } from 'jsdom';
-import { DONE_157, BLOCKED_139, FAILED, STEERED_152, CONTROL, QUOTED } from './notice-fixture.js';
+import { DONE_157, BLOCKED_139, FAILED, STEERED_152, CI_171_STORED, CI_171, QUEUE_176, CONTROL, QUOTED } from './notice-fixture.js';
 
 const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const out = join(web, '.test-build', 'notice');
@@ -69,6 +69,11 @@ const click = (el) => act(async () => el.click());
   assert.equal(ticketNotice(BLOCKED_139).state, 'blocked');
   assert.equal(ticketNotice(FAILED).state, 'failed');
   assert.equal(ticketNotice(STEERED_152).after, 'how is this related to you');
+  // A red CI, stored or new, and a queue chat's question are notices too, never the person's words.
+  assert.deepEqual([CI_171_STORED, CI_171].map((s) => ticketNotice(s)?.state), ['ci', 'ci']);
+  assert.match(ticketNotice(CI_171).report, /^pushed to origin\/main but CI is red/);
+  assert.deepEqual([ticketNotice(QUEUE_176)?.state, ticketNotice(QUEUE_176)?.report], ['blocked', 'Should the button also show on the phone?']);
+  assert.equal(ticketNotice(DONE_157.replace(' is done: ', ' leftover: ')).state, 'note');
   for (const text of [CONTROL, QUOTED, DONE_157.replace('ustabasi show 157', 'ustabasi show 158'), DONE_157.replace('🔔 ', '')]) {
     assert.equal(ticketNotice(text), null, text.slice(0, 60));
   }
@@ -140,6 +145,18 @@ await show(fold([user(BLOCKED_139), user(FAILED)]));
   assert.match(toggle(n).textContent, /Done\s*#152.*queued/);
   assert.ok(!document.body.textContent.includes(INSTRUCTION));
   assert.ok(document.body.textContent.includes('how is this related to you'), 'what the person added is still theirs to see');
+}
+
+// ── a panel in another language shows none of the queue's English, only where the answer is ──
+{
+  const { setLangPref } = await import(pathToFileURL(join(out, 'src/lib/i18n.js')));
+  setLangPref('tr');
+  await show(fold([user(DONE_157)]));
+  const [n] = notices();
+  await click(toggle(n));
+  assert.ok(!n.textContent.includes('the phone was unreachable') && !n.textContent.includes('merged into main'));
+  assert.ok(n.querySelector('.dv-task-text.is-quiet'), 'the row points to the reply under it');
+  setLangPref('en');
 }
 
 await act(async () => root.unmount());

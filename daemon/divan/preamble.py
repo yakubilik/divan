@@ -29,6 +29,7 @@ import sys
 from pathlib import Path
 
 from . import askpass, keychain, residents
+from .config import language_name
 
 log = logging.getLogger("rac.preamble")
 
@@ -122,6 +123,27 @@ WIDGETS_LINE = (
     "gist (what the card is and its headline, e.g. the recipe's name), saying the card is above."
 )
 
+# Codex misreads the house style's brevity rule as a limit on the turn itself
+# and stops after one lookup or an explanation instead of finishing the job.
+CODEX_FINISH_LINE = (
+    "Short applies to the reply, not to the work: finish the task the person asked "
+    "for before replying, and do not end a turn on an explanation when a fix was asked."
+)
+
+
+def language_line(cfg) -> str:
+    """What the daemon's `language` asks of a session; empty when none is set."""
+    name = language_name(getattr(cfg, "language", ""))
+    if not name:
+        return ""
+    return (f"Language: this Divan speaks {name}. Write every line meant for a person in {name}: "
+            "replies, the short notes between tool calls, and a turn that a background result or "
+            "a notification started, even though that text reaches you in English. The same goes "
+            "for every Divan board card or queue ticket you open or edit (its title, description "
+            "and comments) and every message you send to another chat (`divan chat send`) or to "
+            "another Divan. Code, commits, files in a repository, and pull requests and issues on "
+            "a code host keep that repository's own language rule.")
+
 
 def build(cfg, pc, tool: str = "claude") -> str:
     """The preamble for one session: where it is, then how to talk.
@@ -138,8 +160,10 @@ def build(cfg, pc, tool: str = "claude") -> str:
     lines = [
         "<session-context>",
         f"You are running inside Divan, a daemon on {cfg.host_name}.",
-        "The person you are talking to is on their phone, in the Divan app;",
-        "their messages reach you over a WebSocket on the local network or tailnet.",
+        "The person you are talking to uses the Divan app on their phone or Divan's",
+        "web panel in a browser; their messages reach you over a WebSocket. A",
+        "message may open with a note saying which of the two it came from; that",
+        "holds until another such note says otherwise.",
         "",
         "This is not a terminal session, and not any other bridge or bot your",
         "instructions may describe. Where they describe one, they are not describing",
@@ -149,7 +173,7 @@ def build(cfg, pc, tool: str = "claude") -> str:
         f"Working directory: {pc.cwd}",
         f"Reachable roots: {roots}",
         "",
-        "What follows from being on a phone:",
+        "What follows from that (the phone-only points hold while they are on the phone):",
         "- Messages are short, and some are dictated and machine-transcribed. Odd word",
         "  choices, run-together words and missing punctuation are usually artifacts of",
         "  that, not the person's meaning. Read through them; ask only if it changes",
@@ -161,11 +185,16 @@ def build(cfg, pc, tool: str = "claude") -> str:
         "  uses tools, first send one short line in the person's language saying what",
         "  you are starting (\"OK, generating it with FLUX.\"), then work. One line, no",
         "  plan.",
-        "- Long tables and deep-nested bullets do not survive the screen. Prose and a",
-        "  short list do.",
+        "- On the phone, long tables and deep-nested bullets do not survive the screen.",
+        "  Prose and a short list do.",
         "- A permission request sends a push notification and may sit unanswered while",
         f"  the phone is in a pocket; it expires after {cfg.approval_timeout_s}s.",
         "  Ask for the approvals you need together rather than one at a time.",
+        *([
+            "- A command that spends money is put to the person as its description alone,",
+            "  never the command: write that description in the person's language, saying",
+            "  what it buys and the estimated cost (\"a voice test on ElevenLabs, about $3\").",
+        ] if tool == "claude" else []),
         f"- An idle chat is closed after {cfg.idle_disconnect_s}s.",
         *([
             "- In a conversation the person never waits on a helper. Start every subagent",
@@ -173,6 +202,7 @@ def build(cfg, pc, tool: str = "claude") -> str:
             "  one line what it is checking, and end your turn; its result wakes you and",
             "  you answer then. A scheduled run that says to finish in its turn wins.",
         ] if tool == "claude" else []),
+        *([f"- {CODEX_FINISH_LINE}"] if tool == "codex" else []),
         "- To show the person a file, name it in Markdown with its absolute path:",
         "  `![caption](/abs/path.png)` for a picture, `[name](/abs/path.pdf)` for",
         "  anything else. The app shows pictures inline and other files as an",
@@ -186,6 +216,7 @@ def build(cfg, pc, tool: str = "claude") -> str:
         f"- {secret_line()}",
         *([f"- {askpass.guidance(cfg)}"] if askpass.guidance(cfg) else []),
         f"- {captcha_line()}",
+        *([f"- {language_line(cfg)}"] if language_line(cfg) else []),
         f"- {agent_note_line()}",
         f"- {residents.skill_line(sys.executable)}",
         "",

@@ -7,7 +7,7 @@ import { Bubble, Prose } from './Bubble';
 import {
   answerable, conversation, hasDetails, noteHint, voiceOf, type Ticket,
 } from '../lib/ustabasi';
-import { current as currentStep, flow, STEP_MARK, stepNote, type Round, type Step } from '../lib/flow';
+import { current as currentStep, flow, STEP_MARK, stepNote, stepOn, type Round, type Step } from '../lib/flow';
 import { useRun } from '../lib/run';
 import { RunLog } from './RunLog';
 import { MicButton, MicNote, useMic } from './Mic';
@@ -241,6 +241,7 @@ function StepRow({ step, ago, children }: {
   const took = step.endedAt && step.at ? ago(step.endedAt - step.at)
     : step.at ? ago(Date.now() / 1000 - step.at) : '';
   const note = stepNote(step);
+  const on = stepOn(step);
   return (
     <div style={{ display: 'flex', gap: 10, minWidth: 0 }}>
       <span style={{ ...mono, flex: 'none', width: step.state === 'running' ? 20 : 14, fontSize: 13, color: colour, lineHeight: '22px' }}>
@@ -253,6 +254,8 @@ function StepRow({ step, ago, children }: {
             color: step.state === 'waiting' ? C.mute : C.text,
           }}>{step.stage}</span>
           {!!note && <span style={{ ...mono, fontSize: 11, color: colour }}>{note}</span>}
+          {!!on && <span data-step-on="" style={{ ...mono, fontSize: 11, color: C.faint, minWidth: 0,
+            overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{on}</span>}
           <span style={{ ...mono, flex: 1, textAlign: 'right', fontSize: 11, color: C.faint }}>
             {took}
           </span>

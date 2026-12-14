@@ -537,7 +537,10 @@ function Usage({ usage, now, loading }: {
                 <tbody>
                   {face.lines.map((l) => (
                     <tr key={l.id} data-run={l.id}>
-                      <th scope="row">{l.what}{l.live ? t('ticketNow') : ''}</th>
+                      <th scope="row">
+                        {l.what}{l.live ? t('ticketNow') : ''}
+                        {!!l.on && <span className="dv-meta" data-run-on="" style={{ display: 'block' }}>{l.on}</span>}
+                      </th>
                       <td>{l.time}</td><td>{l.tokens}</td><td>{l.cost}</td>
                     </tr>
                   ))}

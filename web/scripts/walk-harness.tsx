@@ -11,8 +11,9 @@
  *  answered here and recorded on `window.__asked`.
  *
  *  The company board (`board-fixture.js`) is the admin's, with `'member'`
- *  somebody else's, with `'long'` one longer than the window, and with
- *  `'old-board'` a daemon that has never heard of one; `window.__board` is the
+ *  somebody else's, with `'long'` one longer than the window, with `'planned'`
+ *  one with a sprint running and an epic, and with `'old-board'` a daemon that
+ *  has never heard of one; `window.__board` is the
  *  computer's side of it.
  */
 import { StrictMode } from 'react';
@@ -25,7 +26,7 @@ import { Fallback } from '../src/components/Fallback';
 import { answered, silent, useDivanStore } from '../src/lib/divan';
 import { useFleet } from '../src/lib/fleet';
 import { useLogs } from '../src/lib/timeline';
-import { company } from './board-fixture.js';
+import { OPEN, company } from './board-fixture.js';
 import { empty, mini, studio } from './divan-fixture.js';
 import { chat, host, items } from './panel-fixture.js';
 import { ticket, wall } from './ticket-fixture.js';
@@ -79,12 +80,16 @@ const residents = PRESENCE.map((state, i) => ({
 }));
 if (fixture === 'states') (studioSlot as any).residents = residents;
 const miniSlot = { ...host(), cfg: { ...base.cfg, port: 8766, name: 'mini' }, status: 'offline', chats: [], info: null };
+// Four computers, two of them with the long names real ones have (`'fleet'` only).
+const fleet = fixture === 'fleet' ? ['Navi-MacBook-Pro', 'Windows-Render-PC'] : [];
+const fleetSlots = Object.fromEntries(fleet.map((name, i) =>
+  [name, { ...host(), cfg: { ...base.cfg, port: 8767 + i, name }, status: 'offline', chats: [], info: null }]));
 const snapshot: any = bare ? empty() : studio();
 // A running figure with no agent row behind it, which the project page says
 // without naming an agent.
 if (fixture === 'states') snapshot.agents = [];
 
-const board = company({ you: fixture === 'member' ? 'bora' : 'ada', at, extra: fixture === 'long' ? 24 : 0 });
+const board = company({ you: fixture === 'member' ? 'bora' : 'ada', at, extra: fixture === 'long' ? 24 : 0, planning: fixture === 'planned' });
 (window as any).__board = board;
 
 const answer = async (key: string, type: string, data: any = {}) => {
@@ -141,7 +146,13 @@ const answer = async (key: string, type: string, data: any = {}) => {
         notes: [], note_count: 0, verdict: null, last_event: null, created_at: at - 86400, updated_at: at - 60,
         started_at: at - 7200, round_started_at: at - 125 }) };
     }
-    case 'divan.project.open': return { items: [] };
+    case 'divan.project.open': {
+      // What a product is waiting on: a state or a line under one, then the list.
+      const o = OPEN.find((x) => x.id === data.item_id);
+      if (o && data.set) Object.assign(o, data.set);
+      if (o && data.comment) o.comments.push({ at: Date.now() / 1000, who: data.who ?? 'you', text: data.comment });
+      return { items: [], project_id: data.project_id, open_items: structuredClone(OPEN.filter((x) => x.project_id === data.project_id)) };
+    }
     case 'host.git': return { repos: [] };
     default: return {};
   }
@@ -173,8 +184,8 @@ class FakeSocket {
 };
 
 useFleet.setState({
-  hosts: { studio: studioSlot as any, mini: miniSlot as any },
-  order: ['studio', 'mini'], focus: 'studio', ready: true, call: answer as any,
+  hosts: { studio: studioSlot as any, mini: miniSlot as any, ...fleetSlots as any },
+  order: ['studio', 'mini', ...fleet], focus: 'studio', ready: true, call: answer as any,
 });
 useDivanStore.setState({
   snaps: {

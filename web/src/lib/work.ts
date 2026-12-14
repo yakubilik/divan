@@ -21,7 +21,7 @@
  *  last event are the wall's own (`lib/ustabasi.ts`).
  */
 import {
-  answerable, cardLine, projectName, question, roundAge, stageLine, totalAge, type Ticket,
+  answerable, cardLine, mergeNote, projectName, question, roundAge, stageLine, totalAge, workerOn, type Ticket,
 } from './ustabasi';
 import { answers } from './sessions';
 import { locale as uiLocale, t as tl } from './i18n';
@@ -138,7 +138,9 @@ export function startBlock(t: Ticket, snap: QueueSnap, now: number): string | nu
   if (t.status !== 'queued') return null;
   const x = t as Ticket & Extra;
   const ev = t.last_event;
-  const until = (msg: string | undefined) => /until (\d{1,2}:\d{2})/.exec(msg || '')?.[1];
+  // The first clock time the queue wrote, with its date when it is not today's. Read without the
+  // word before it, since the queue words these lines in the owner's language (ustabasi/words.py).
+  const until = (msg: string | undefined) => /(?:^|[^\d.:])((?:\d{2}\.\d{2} )?\d{1,2}:\d{2})(?!\d)/.exec(msg || '')?.[1];
   if (x.wake_at && x.wake_at > now) return tl('workTheWorkerAskedTo', { hm: hm(x.wake_at) });
   if (ev?.kind === 'waiting') {
     const u = until(ev.msg);
@@ -258,7 +260,7 @@ export function finished(host: string, snap: QueueSnap | null | undefined, now: 
       host, key: `${host}:${t.id}`, ticket: t, project, phase: 'finished' as Phase, ended,
       word: endingWord(ended), tone: ended === 'done' ? 'done' : ended === 'failed' ? 'stuck' : 'idle',
       at, when, merged,
-      meta: [project, tl('endedWhen', { ended: endingWord(ended), when }), merged ? tl('wordMerged') : '', stageLine(t)].filter(Boolean).join(' · '),
+      meta: [project, tl('endedWhen', { ended: endingWord(ended), when }), merged ? tl('wordMerged') : '', mergeNote(t), stageLine(t)].filter(Boolean).join(' · '),
       line: cardLine(t) || tl('workNothingHappened'),
       startBlock: null,
     };
@@ -327,8 +329,11 @@ export function tintOf(f: Flight): Tint {
  *  ended, and its age. `worker r2 · open 3h`, `done today 16:19 · merged`.
  *  The project is not in it: it is the card's heading, over the title. */
 export function cardMeta(f: Flight, now: number): string {
-  if (f.ended) return [tl('endedWhen', { ended: endingWord(f.ended), when: f.when }), f.merged ? tl('wordMerged') : ''].filter(Boolean).join(' · ');
-  return [stageLine(f.ticket), totalAge(f.ticket, now)].join(' · ');
+  // A comparison run, or one running on Gemini, says what it runs on and that
+  // it is not merged: two cards of one ticket side by side are told apart so.
+  const runs = [workerOn(f.ticket), mergeNote(f.ticket)];
+  if (f.ended) return [tl('endedWhen', { ended: endingWord(f.ended), when: f.when }), f.merged ? tl('wordMerged') : '', ...runs].filter(Boolean).join(' · ');
+  return [stageLine(f.ticket), totalAge(f.ticket, now), ...runs].filter(Boolean).join(' · ');
 }
 
 /** What a card's chat window says: who is on the other end (a queue's ticket

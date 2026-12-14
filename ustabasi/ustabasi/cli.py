@@ -4,32 +4,15 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import sys
 import time
 from pathlib import Path
 
-from . import buildlock, config, db, notify, simlock, supervisor
+from . import buildlock, config, db, notify, simlock, supervisor, words
 
 RED = ("blocked", "failed")     # the statuses that wait for an answer from the owner
-
-#: letters only Turkish uses among the languages a title is likely to be typed in; a
-#: title goes into the branch name and the merge commit, so with artifact_language=en
-#: one of these is Turkish about to land in git history
-# written as escapes so this file carries none of them (scripts/audit.py reads it)
-TURKISH_LETTERS = set("\u00e7\u011f\u0131\u00f6\u015f\u00fc\u00c7\u011e\u0130\u00d6\u015e\u00dc")
-
-
-def check_title(title: str, cfg: dict) -> str | None:
-    """Why this title cannot be queued under the configured artifact language, or None."""
-    if config.language_name(cfg.get("artifact_language", "en")) != "English":
-        return None
-    found = sorted({c for c in title if c in TURKISH_LETTERS})
-    if found:
-        return (f"title must be in English (artifact_language=en): it contains {' '.join(found)}."
-                " The title becomes the branch name and the merge commit; write it in English.")
-    return None
-
 
 def _fmt_age(ts: float | None) -> str:
     if not ts:
@@ -190,6 +173,33 @@ def default_base(repo: str) -> str:
     return up if r.returncode == 0 and up else "main"
 
 
+def check_models(cfg: dict, card: dict) -> str | None:
+    """Why the models the card names cannot run, or None. A Gemini model needs a configured
+    Gemini account whose `agy models` offers it (supervisor.gemini_models_offered), and only
+    the worker and the verifier take one: triage runs as a Claude agent."""
+    named = {role: supervisor.resolve_model(cfg, card, role) for role in (card.get("models") or {})
+             if role in ("worker", "verifier", "triage")}
+    gemini = {role: m for role, m in named.items() if supervisor.model_engine(m) == "gemini"}
+    if not gemini:
+        return None
+    if "triage" in gemini:
+        return (f"triage model {gemini['triage']}: triage runs on Claude (it is a Claude agent); "
+                "a Gemini model can be given to the worker and the verifier only")
+    which = " and ".join(f"{role} model {m}" for role, m in gemini.items())
+    if not cfg.get("gemini_accounts"):
+        return (f"{which}: no Gemini account is configured (config gemini_accounts), so nothing "
+                "could run a Gemini model. Add one in Divan and to the config, or pick a Claude model.")
+    offered, problems = supervisor.gemini_models_offered(cfg)
+    if not offered:
+        return (f"{which}: could not learn which models the configured Gemini accounts offer ("
+                + "; ".join(problems) + "). Sign the account in again in Divan, or pick a Claude model.")
+    unknown = [m for m in gemini.values() if m not in offered]
+    if unknown:
+        return (f"{', '.join(unknown)}: no configured Gemini account offers "
+                f"{'this model' if len(unknown) == 1 else 'these models'}. They offer: {', '.join(sorted(offered))}")
+    return None
+
+
 def cmd_add(a) -> None:
     if a.json:
         spec = json.loads(Path(a.json).read_text() if a.json != "-" else sys.stdin.read())
@@ -215,9 +225,6 @@ def cmd_add(a) -> None:
     gone = supervisor.missing_programs(card.get("verify_cmd"))
     if gone:
         sys.exit(f"card.verify_cmd runs {', '.join(gone)}, which is not on PATH here; every check would exit 127")
-    problem = check_title(spec.get("title") or "", config.load())
-    if problem:
-        sys.exit(problem)
     # per-ticket model choice: --model / --verifier-model, or "models" at the top level of the JSON spec
     models = dict(spec.get("models") or card.get("models") or {})
     if getattr(a, "model", None):
@@ -226,6 +233,12 @@ def cmd_add(a) -> None:
         models["verifier"] = a.verifier_model
     if models:
         card["models"] = models
+    problem = check_models(config.load(), card)
+    if problem:
+        sys.exit(problem)
+    if getattr(a, "no_merge", False) or spec.get("merge") is False:
+        # a comparison run: done with its branch kept, never merged or pushed (supervisor.is_comparison)
+        card["merge"] = False
     lane = getattr(a, "lane", None)
     if lane is None:
         lane = spec.get("lane")
@@ -272,9 +285,17 @@ def cmd_add(a) -> None:
                             deadline_hours=spec.get("deadline_hours"), lane=lane, depends_on=depends_on,
                             idempotency_key=spec.get("idempotency_key"))
     cfg = config.load()
-    w = supervisor.resolve_model(cfg, card, "worker"); v = supervisor.resolve_model(cfg, card, "verifier")
-    queue = "".join([f", lane {lane}" if lane else "", f", after #{depends_on}" if depends_on else ""])
+    w, v = (_model_line(cfg, card, role) for role in ("worker", "verifier"))
+    queue = "".join([f", lane {lane}" if lane else "", f", after #{depends_on}" if depends_on else "",
+                     ", comparison run: not merged" if supervisor.is_comparison(card) else ""])
     print(f"#{tid} queued: {spec['title']}  (worker {w}, verifier {v}{queue})")
+
+
+def _model_line(cfg: dict, card: dict, role: str) -> str:
+    """`gemini-4-neon-xhigh on Gemini` for a role the card runs on a Gemini model, else the
+    Claude model as `add` always printed it."""
+    m = supervisor.resolve_model(cfg, card, role)
+    return f"{m} on Gemini" if supervisor.gemini_role(cfg, card, role) else m
 
 
 def cmd_ls(a) -> None:
@@ -301,6 +322,7 @@ def cmd_ls(a) -> None:
         names = [a["name"] for a in supervisor.accounts(cfg) + supervisor.gemini_accounts(cfg)]
         signed_out = {n for n in names if db.meta_get(conn, f"auth_lost:{n}")}
         net_down = db.meta_get(conn, "net_down_since")
+        local_ci_lines = supervisor.local_ci_status_lines(conn, cfg)
 
     def _account(n: str) -> str:
         if n in signed_out:
@@ -315,6 +337,8 @@ def cmd_ls(a) -> None:
         print(f"WAITING FOR DISK: {low:.1f} GB free, under min_free_gb {cfg['min_free_gb']:g}; no new runs start")
     if net_down:
         print(f"WAITING FOR NETWORK since {notify.when(float(net_down))}; no new runs start")
+    for line in local_ci_lines:
+        print(line)
     print(f"last tick: {_fmt_age(float(last_tick)) if last_tick else 'never'} ago")
     if not rows:
         print("queue empty")
@@ -356,6 +380,9 @@ def cmd_show(a) -> None:
         red_notifs = db.notification_count(conn, a.id, db.RED_KINDS)
         verdict = _told(conn, a.id) if t["status"] in RED or red_notifs else None
         dep = db.get(conn, t["depends_on"]) if t["depends_on"] else None
+        # every run, not only the last --events: which engine and model each one used
+        starts = conn.execute("SELECT ts, msg FROM events WHERE ticket_id=? AND kind='start' ORDER BY id",
+                              (a.id,)).fetchall()
     card = json.loads(t["card"])
     print(f"#{t['id']} {t['title']}  [{t['status']} · {t['stage']} r{t['round']}]")
     print(f"repo {t['repo']}  base {t['base_branch']}")
@@ -375,8 +402,25 @@ def cmd_show(a) -> None:
     dollars, sessions = db.spend_total(t)
     print(f"spend: ${dollars:.2f} over {sessions} session{'' if sessions == 1 else 's'}" if sessions
           else "spend: none recorded yet")
-    print(f"models: worker {supervisor.resolve_model(cfg, card, 'worker')} · triage {supervisor.resolve_model(cfg, card, 'triage')}"
-          f" · verifier {supervisor.resolve_model(cfg, card, 'verifier')}")
+    print("models: " + " · ".join(f"{role} {supervisor.resolve_model(cfg, card, role)} "
+                                  f"({'Gemini' if supervisor.gemini_role(cfg, card, role) else 'Claude'})"
+                                  for role in ("worker", "triage", "verifier")))
+    fallback = {r: supervisor.gemini_model(cfg, card, r) for r in supervisor.GEMINI_ROLES
+                if not supervisor.gemini_role(cfg, card, r)}
+    if cfg.get("gemini_accounts") and fallback:
+        print("on Gemini while every Claude account is limited: "
+              + " · ".join(f"{r} {m or 'agy default'}" for r, m in fallback.items()))
+    kept = supervisor.kept_line(t, cfg)
+    if kept and t["status"] == "done":
+        print(f"merge: {kept}")
+    elif kept:
+        print("merge: " + ("no, a comparison run: it ends done with its branch kept, not merged and not pushed"
+                           if supervisor.is_comparison(card) else "no (no-merge): its branch is kept for you"))
+    runs = _runs(cfg, starts)
+    if runs:
+        print("\nRuns:")
+        for line in runs:
+            print(f"  {line}")
     notes = json.loads(t["notes"])
     if notes:
         print("\nNotes:")
@@ -427,6 +471,36 @@ def cmd_show(a) -> None:
         # the ticket's end summary is printed whole: it is the one line that says what went
         msg = e["msg"] if e["kind"] == "cleanup" else e["msg"][:160]
         print(f"  {time.strftime('%m-%d %H:%M', time.localtime(e['ts']))} {e['kind']:<9} {msg}")
+
+
+#: The queue's own line for a run it started (supervisor._spawn): `worker round 1 pid 123
+#: model claude-opus-5-5 account main engine claude`. A queue before engines wrote no engine.
+START_LINE = re.compile(r"^\s*(\w+)\s+round\s+(\d+)(?:.*?\bmodel\s+(\S+))?(?:.*?\baccount\s+(\S+))?"
+                        r"(?:.*?\bengine\s+(\S+))?")
+
+
+def _runs(cfg: dict, starts) -> list[str]:
+    """One line a run: round, stage, engine, model and account. `r1 worker  Gemini
+    gemini-4-neon-xhigh  (ultra)`; a check is the card's command, no model."""
+    out = []
+    for row in starts:
+        m = START_LINE.match(row["msg"] or "")
+        if not m:
+            continue
+        stage, rnd, model, account, engine = m.groups()
+        model = None if model in (None, "-") else model
+        account = None if account in (None, "-") else account
+        if stage == "check" or (engine == "-" and not account):
+            what = "shell, no model"
+        else:
+            # a queue before engines: the account says which tool it was
+            engine = engine if engine not in (None, "-") else (
+                "gemini" if supervisor.is_gemini(cfg, account) else "claude")
+            what = (f"{engine.capitalize():<6} {model or ('agy default' if engine == 'gemini' else '-')}"
+                    + (f"  ({account})" if account else ""))
+        when = time.strftime('%m-%d %H:%M', time.localtime(row["ts"]))
+        out.append(f"{when} r{rnd} {stage:<8} {what}")
+    return out
 
 
 def cmd_note(a) -> None:
@@ -520,15 +594,15 @@ def cmd_escalate(a) -> None:
         if t["status"] != "blocked":
             sys.exit(f"#{a.id} is {t['status']} — escalate only hands over a blocked ticket's question")
         msg = notify.escalation_message(t["id"], t["title"], "blocked",
-                                        t["ask"] or t["escalation"] or "(no detail recorded)")
+                                        t["ask"] or t["escalation"] or words.say("notify.no_detail_recorded"))
         why = notify.one_line(a.text or "")
         if why:
             head, _, rest = msg.partition("\n")
             msg = f"{head}\n💬 {why}\n{rest}"
         ok = notify.send(msg, conn=conn, ticket_id=t["id"], kind="blocked", title=t["title"],
                          phone=True)
-        db.event(conn, t["id"], "escalated", f"handed to the owner{': ' + why if why else ''}"
-                 + ("" if ok else " (no path took it)"))
+        db.event(conn, t["id"], "escalated", words.say("events.escalated") + (f": {why}" if why else "")
+                 + ("" if ok else words.say("events.escalated_unsent")))
     print(f"#{a.id} escalated" + ("" if ok else " — no path took it, see supervisor.log"))
 
 
@@ -541,7 +615,7 @@ def cmd_cancel(a) -> None:
             supervisor._kill_group(t["pid"])
             supervisor.reap_run(conn, t, "ticket cancelled")
         db.update(conn, a.id, status="cancelled", pid=None, finished_at=db.now())
-        db.event(conn, a.id, "cancelled", "by user")
+        db.event(conn, a.id, "cancelled", words.say("events.cancelled"))
     print(f"#{a.id} cancelled")
 
 
@@ -565,7 +639,7 @@ def cmd_restart(a) -> None:
             sys.exit(f"#{a.id} is running — `note --now` restarts the run it is in")
         db.update(conn, a.id, status="queued", stage="worker", escalation=None, ask=None,
                   pid=None, crashes=0, finished_at=None, checkout_held=None)
-        db.event(conn, a.id, "restarted", "by user")
+        db.event(conn, a.id, "restarted", words.say("events.restarted"))
     print(f"#{a.id} back in the queue")
 
 
@@ -671,9 +745,6 @@ def cmd_edit(a) -> None:
             db.event(conn, a.id, "lane", f"{lane} (repo default)")
             print(f"lane {lane}: this repo's default lane, the ticket had none")
         if a.title:
-            problem = check_title(a.title, config.load())
-            if problem:
-                sys.exit(problem)
             fields["title"] = a.title
         db.update(conn, a.id, **fields)
         only_verify = a.verify is not None and not (a.title or a.goal is not None or a.criteria)
@@ -978,8 +1049,14 @@ def main(argv=None) -> None:
     p.add_argument("--done", action="append", help="done criterion (repeatable)")
     p.add_argument("--verify", help="shell command that must exit 0 (tests)")
     p.add_argument("--constraint", action="append"); p.add_argument("--allow", action="append")
-    p.add_argument("--model", help="worker model: opus | sonnet | haiku | full id (default from config)")
-    p.add_argument("--verifier-model", help="verifier model (default from config)")
+    p.add_argument("--model", help="worker model: opus | sonnet | haiku | full id (default from config);"
+                                   " a Gemini model id (gemini-4-neon-xhigh) runs the worker through agy"
+                                   " on a Gemini account")
+    p.add_argument("--verifier-model", help="verifier model (default from config); a Gemini model id"
+                                            " (gemini-4-neon-high) runs that role through agy on a Gemini account")
+    p.add_argument("--no-merge", action="store_true",
+                   help="a comparison run: worker, check and verifier as usual, then done with its branch"
+                        " kept, not merged and not pushed")
     p.add_argument("--base", default=None, help="branch to land on (default: what main follows, e.g. origin/main, else main)"); p.add_argument("--priority", type=int, default=5)
     p.add_argument("--lane", help="run at most one ticket of this lane at a time")
     p.add_argument("--depends", type=int, metavar="N", help="do not start before ticket N is done")

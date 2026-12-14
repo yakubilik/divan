@@ -47,8 +47,8 @@ import { executorKey, type Ago, type Said } from './dashboard';
 import { executorFace } from './waiting';
 import { BOARD_ROUTE } from './shell';
 import type { Key } from './i18n';
-import type { BoardAssignee, BoardColumn, BoardEvent, BoardItem, BoardItemDetail, BoardPriority,
-              BoardProject, BoardSame, BoardSnapshot, BoardYou, DivanColumn } from './protocol';
+import type { BoardAssignee, BoardColumn, BoardEvent, BoardItem, BoardItemDetail, BoardKind, BoardPriority,
+              BoardProject, BoardSame, BoardSnapshot, BoardSprint, BoardYou, DivanColumn } from './protocol';
 import { STATE_MARK, type Tone } from './tokens';
 
 const DAY = 24 * 3600;
@@ -592,7 +592,11 @@ export function chipInView(offset: number, width: number, chip: { x: number; wid
 
 /** One product's board with one column open. */
 export function columnView(snap: BoardSnapshot, project: string, filter: BoardFilter, wanted: DivanColumn): BoardColumnView {
-  const mine = snap.items.filter((i) => i.project_id === project && passes(i, filter));
+  // The board is the active sprint's, where the product has one, and never an
+  // epic's: those are planned on the panel's roadmap.
+  const sprint = activeSprint(snap, project);
+  const mine = snap.items.filter((i) => i.project_id === project && passes(i, filter) && kindOf(i) !== 'epic'
+    && (!sprint || i.sprint_id === sprint.id));
   const shown = BOARD_COLUMNS.filter((c) => !filter.state.length || filter.state.includes(c));
   const on = shown.includes(wanted) ? wanted : shown[0];
   const of = (c: DivanColumn) => mine.filter((i) => !i.cancelled && shownIn(i) === c);
@@ -694,20 +698,6 @@ export function labelled(had: readonly string[], label: string): string[] {
   return had.length < MAX_LABELS ? [...had, l] : [...had];
 }
 
-// ── an English title, for the queue ─────────────────────────────────────────
-
-/** Whether the queue would refuse this as a ticket's title (`check_title` in
- *  the daemon's ustabasi.py): the letters only Turkish has. A card's own title
- *  may be written with them; the ticket filed from it may not. */
-const TURKISH_ONLY = new RegExp(`[${String.fromCharCode(
-  0xe7, 0x11f, 0x131, 0xf6, 0x15f, 0xfc, 0xc7, 0x11e, 0x130, 0xd6, 0x15e, 0xdc)}]`);
-export const notEnglish = (title: string): boolean => TURKISH_ONLY.test(title);
-
-/** Whether the details ask for one: the agent has it, the queue does not yet,
- *  and its own title would be refused there. */
-export const owesEnglish = (item: BoardItem): boolean => (
-  item.assignee?.kind === 'agent' && item.ticket == null && !item.cancelled && notEnglish(item.title));
-
 // ── a new one ───────────────────────────────────────────────────────────────
 
 /** What quick create holds while it is being written. */
@@ -717,15 +707,13 @@ export interface NewItem {
   agent: boolean;
   /** The person, `NOBODY` where it is nobody's yet. */
   person: string;
-  /** The English title, for an agent's item whose own is not. */
-  english: string;
   priority: BoardPriority; labels: string[];
   /** Where it lands; null is the place its kind goes to. */
   column: DivanColumn | null;
 }
 
 export const newItem = (snap: BoardSnapshot, project: string): NewItem => ({
-  project, title: '', summary: '', agent: false, person: snap.you.key, english: '',
+  project, title: '', summary: '', agent: false, person: snap.you.key,
   priority: 'medium', labels: [], column: null,
 });
 
@@ -742,23 +730,14 @@ export const landing = (snap: Pick<BoardSnapshot, 'you'>, d: NewItem): DivanColu
   return d.column && may.includes(d.column) ? d.column : may[0];
 };
 
-/** Whether the one extra field is asked for. */
-export const asksEnglish = (d: Pick<NewItem, 'agent' | 'title'>): boolean => d.agent && notEnglish(d.title);
-
-/** `board.item.create`, or null while there is nothing to send. The English
- *  title may wait: an item is filed with the queue when it is started, and the
- *  daemon asks for it then (`needs_english_title`). */
+/** `board.item.create`, or null while there is nothing to send. */
 export function createOf(snap: Pick<BoardSnapshot, 'you'>, d: NewItem): Record<string, unknown> | null {
   const title = d.title.trim().replace(/\s+/g, ' ');
-  const english = d.english.trim();
   if (!title || !d.project) return null;
-  const asks = asksEnglish(d);
-  if (asks && notEnglish(english)) return null;
   return {
     project_id: d.project, title, summary: d.summary.trim(), priority: d.priority, labels: d.labels,
     column: landing(snap, d),
     assignee: d.agent ? { kind: 'agent' } : { kind: 'person', ...(d.person ? { key: d.person } : {}) },
-    ...(asks && english ? { ticket_title: english } : {}),
   };
 }
 
@@ -890,4 +869,38 @@ export function toNewest(had: string | null, rows: readonly ActivityRow[], sent:
   const last = rows[rows.length - 1];
   if (!last) return false;
   return had == null || (sent && last.id !== had && last.kind === 'comment' && last.mine);
+}
+
+// ── planning ────────────────────────────────────────────────────────────────
+
+export const KINDS: readonly BoardKind[] = ['epic', 'story', 'task', 'bug', 'subtask'];
+export const KIND_LABEL: Record<BoardKind, Key> = {
+  epic: 'plEpic', story: 'plStory', task: 'plTask', bug: 'plBug', subtask: 'plSubtask',
+};
+export const kindOf = (item: BoardItem): BoardKind => item.kind ?? 'task';
+
+export const sprintsOf = (snap: BoardSnapshot, project: string): BoardSprint[] => (
+  (snap.sprints ?? []).filter((s) => s.project_id === project));
+export const activeSprint = (snap: BoardSnapshot, project: string): BoardSprint | null => (
+  sprintsOf(snap, project).find((s) => s.state === 'active') ?? null);
+
+/** The daemon's order in a sprint or the backlog (`divan.plan_order`): the
+ *  unplaced first, newest on top, then the placed by rank. */
+export function planOrder(a: BoardItem, b: BoardItem): number {
+  const ra = a.rank ?? null;
+  const rb = b.rank ?? null;
+  if (ra == null || rb == null) return ra == null && rb == null ? b.created_at - a.created_at : ra == null ? -1 : 1;
+  return ra - rb;
+}
+
+/** The backlog, top to bottom: the active sprint, the planned ones from the
+ *  soonest, then what is in none and not done. */
+export function backlogSections(snap: BoardSnapshot, project: string): { sprint: BoardSprint | null; items: BoardItem[] }[] {
+  const open = sprintsOf(snap, project).filter((s) => s.state !== 'closed')
+    .sort((a, b) => (a.state === 'active' ? -1 : b.state === 'active' ? 1 : a.seq - b.seq));
+  const cards = snap.items.filter((i) => i.project_id === project && kindOf(i) !== 'epic' && !i.cancelled);
+  return [
+    ...open.map((sprint) => ({ sprint, items: cards.filter((i) => i.sprint_id === sprint.id).sort(planOrder) })),
+    { sprint: null, items: cards.filter((i) => !i.sprint_id && shownIn(i) !== 'done').sort(planOrder) },
+  ];
 }

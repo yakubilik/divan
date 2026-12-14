@@ -239,6 +239,35 @@ group('the board: a column per status, Queued in the queue\'s own order');
     && talk(43).says === 'done' && !talk(43).answers.length, `${JSON.stringify(talk(41))} · ${JSON.stringify(talk(43))}`);
 }
 
+group('a comparison run and a run on Gemini say so on their card');
+{
+  // The same ticket filed twice to compare two engines: `ustabasi add --model
+  // gemini-4-neon-xhigh --no-merge` beside the usual one on Claude.
+  const worker = (engine, model) => [{ stage: 'worker', round: 1, at: NOW - 600, engine, model, account: 'g' }];
+  const rows = everything([
+    t(501, 'quire', 'running', { stage: 'worker', comparison: true, merges: false,
+      steps: worker('gemini', 'gemini-4-neon-xhigh') }),
+    t(502, 'quire', 'done', { comparison: true, merges: false, steps: worker('gemini', 'gemini-4-neon-xhigh') }),
+    t(503, 'quire', 'done', { merged: 'merged into main (abc1234)', steps: worker('claude', 'claude-opus-5-5') }),
+    t(504, 'quire', 'running', { steps: worker('gemini', null) }),
+    t(505, 'quire', 'done', { merges: false, steps: [] }),
+  ]);
+  const meta = (id) => W.cardMeta(rows.find((f) => f.ticket.id === id), NOW);
+  ok('a running comparison run names its engine and model, and that it is one',
+    meta(501).endsWith(' · Gemini · gemini-4-neon-xhigh · comparison run'), meta(501));
+  ok('…and once done, that its branch is kept and not merged',
+    meta(502) === 'done today 11:59 · Gemini · gemini-4-neon-xhigh · comparison run · branch kept, not merged', meta(502));
+  ok('a ticket merged as usual on Claude reads as it always has',
+    meta(503) === 'done today 11:59 · merged', meta(503));
+  ok('a worker on Gemini with no model chosen is on agy\'s default',
+    meta(504).endsWith(' · Gemini · agy default'), meta(504));
+  ok('a no-merge card says its branch is kept',
+    meta(505) === 'done today 11:59 · branch kept, not merged', meta(505));
+  ok('…and the finished list says the same',
+    W.finished('studio', { available: true, tickets: [rows.find((f) => f.ticket.id === 502).ticket] }, NOW)[0]
+      .meta.includes('comparison run · branch kept, not merged'));
+}
+
 const today = W.dayKey(NOW);
 const daysAgo = (n) => W.dayKey(NOW - n * D);
 group('the date picker: finished by finished_at, in flight by last activity');
@@ -337,6 +366,12 @@ group('started: first in line, or exactly what holds it');
   ok('…or until the pause the queue is in ends', block(44, queue(), { paused_until: NOW + 3600 })
     === `usage limit until ${new Date((NOW + 3600) * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`);
   ok('a worker that asked to wait', block(204) === 'the worker asked to wait until 18:00', block(204));
+  // the queue words its lines in the owner's language (ustabasi/words.py): the clock is read without the word before it
+  const said = (msg) => queue().map((x) => (x.id === 201 ? { ...x, last_event: { ts: NOW - 20, kind: 'limit', msg } } : x));
+  ok('the time of a limit is read from a line in another language, with its date when it has one',
+    block(201, said('zorvek main blimta vesh 17:05; quorr')) === 'usage limit until 17:05'
+    && block(201, said('zorvek main blimta vesh 02.10 17:05')) === 'usage limit until 02.10 17:05'
+    && block(201, said('zorvek main blimta')) === 'usage limit');
   const lanes = queue().map((x) => (x.id === 44 || x.id === 41 ? { ...x, lane: 'web' } : x));
   ok('a lane another ticket is running in', block(44, lanes) === 'waits for #41 (lane web)', block(44, lanes));
   ok('the disk gate', block(44, queue(), { disk_low_since: NOW - 60 }) === 'the disk is nearly full, so the queue starts nothing');

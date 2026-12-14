@@ -103,9 +103,9 @@ const ready = (async () => {
   const asked = calls.filter((c) => c.type === 'chat.autoarchive');
   checks.push([`settings: opening it asks the computer for the threshold — ${JSON.stringify(asked)}`,
     asked.length >= 1 && !('hours' in (asked[0].data ?? {}))]);
-  checks.push(['settings: the row shows it ("Archive quiet chats", "1 day")',
-    words().includes('Archive quiet chats') && words().includes('1 day')]);
-  const row = () => tree.root.findAll((n) => n.props.title === 'Archive quiet chats' && typeof n.props.onPress === 'function')[0];
+  checks.push(['settings: the row shows it ("Archive idle chats", "1 day")',
+    words().includes('Archive idle chats') && words().includes('1 day')]);
+  const row = () => tree.root.findAll((n) => n.props.title === 'Archive idle chats' && typeof n.props.onPress === 'function')[0];
   await act(async () => { row()?.props.onPress(); });
   await settle();
   const menu = R.menus.last();

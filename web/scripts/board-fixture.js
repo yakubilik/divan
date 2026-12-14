@@ -10,8 +10,8 @@ const AGENT = { kind: 'agent' };
 const ADA = { kind: 'person', key: 'ada', name: 'Ada' };
 const BORA = { kind: 'person', key: 'bora', name: 'Bora' };
 
-/** A title nobody wrote in English, which the queue will not file. */
-// audit: language-data — a card title in the language a person writes in, for the English title rule
+/** A title in the language a person writes in, filed as it is. */
+// audit: language-data — a card title in the language a person writes in
 export const TURKISH = '\u00d6deme ekran\u0131n\u0131 sadele\u015ftir';
 // audit: end-language-data
 
@@ -64,10 +64,34 @@ const OPENED = {
   },
 };
 
-const refuse = (code, message) => { throw Object.assign(new Error(message), { code }); };
-const english = (s) => !/[\u00e7\u011f\u0131\u00f6\u015f\u00fc\u00c7\u011e\u0130\u00d6\u015e\u00dc]/.test(s);
+/** What a product is waiting on, as the computer keeps it (`divan.project.open`);
+ *  the board's snapshot carries the line, the state and whose it is. */
+export const OPEN = [
+  { id: 'o1', project_id: 'b-quire', title: 'Payment provider token', body: 'The live key has to be made in the provider console.',
+    state: 'blocked', owner: 'ada', area: 'payments', sort: 0, comments: [{ at: 1, who: 'you', text: 'Asked for access.' }],
+    created_at: 0, updated_at: 0, closed_at: null },
+  { id: 'o2', project_id: 'b-quire', title: 'Domain transfer', body: '', state: 'waiting', owner: 'the registrar', area: '',
+    sort: 1, comments: [], created_at: 0, updated_at: 0, closed_at: null },
+];
 
-export function company({ you = 'ada', at = 0, extra = 0 } = {}) {
+const refuse = (code, message) => { throw Object.assign(new Error(message), { code }); };
+
+/** What a planned product has: a sprint that runs now, an epic with its days
+ *  across today, and the Quire cards the sprint holds. */
+const planned = (at, items) => {
+  const day = 86400;
+  const sprint = { id: 's1', project_id: 'b-quire', seq: 1, name: 'Sprint 1', goal: 'Plan a project inside the board', state: 'active',
+    start_at: at - 3 * day, end_at: at + 11 * day, done: 2, doing: 3, total: 9, carried: null, started_at: at - 3 * day, closed_at: null };
+  const epic = { id: 'e1', ref: 'QUI-80', seq: 80, project_id: 'b-quire', title: 'Multi-user Quire', column: 'ice_box', position: 99, priority: 'none',
+    labels: [], assignee: null, created_by: 'ada', status: null, ticket: null, asking: false, waiting_approval: false, request_state: null,
+    cancelled: false, created_at: at - 9000, updated_at: at - 90, moved_at: null, kind: 'epic', epic_id: '', sprint_id: '', rank: null,
+    // Its bar ends a day before today, so that its count is where the line for today passes.
+    start_at: at - 20 * day, due_at: at - day, progress: { done: 4, total: 5 } };
+  return { sprints: [sprint], items: [...items.map((i) => (['i66', 'i68', 'i58', 'i62', 'i61', 'i49', 'i48', 'i60', 'i59'].includes(i.id)
+    ? { ...i, sprint_id: 's1', kind: 'task' } : i)), epic] };
+};
+
+export function company({ you = 'ada', at = 0, extra = 0, planning = false } = {}) {
   const admin = you === 'ada';
   let rev = 1;
   let seq = 70;
@@ -82,6 +106,8 @@ export function company({ you = 'ada', at = 0, extra = 0 } = {}) {
   let items = [...ROWS, ...Array.from({ length: extra }, (_, i) => (
     ['ice_box', i + 1, `An older thought ${i + 1}`, ['later'], 'low', ADA]))].map(item);
   items.push({ ...item(['ice_box', 7, 'A quieter alarm', ['sound'], 'low', BORA]), id: 'h7', ref: 'HUS-7', project_id: 'b-hush', position: 0 });
+  const plan = planning ? planned(at, items) : null;
+  if (plan) items = plan.items;
   const titles = {};
   let events = 0;
   const event = (kind, who, data, when = at) => (kind === 'step'
@@ -141,7 +167,8 @@ export function company({ you = 'ada', at = 0, extra = 0 } = {}) {
             projects: [{ id: 'b-quire', key: 'QUI', name: 'Quire', slug: 'quire', hidden: false },
               { id: 'b-hush', key: 'HUS', name: 'Hush', slug: 'hush', hidden: false },
               { id: 'b-none', key: 'UNF', name: 'Unfiled', slug: 'unfiled', hidden: true }],
-            items,
+            items, ...(plan ? { sprints: plan.sprints } : null),
+            open_items: OPEN.map(({ id, project_id, title, state, owner }) => ({ id, project_id, title, state, owner })),
           });
         case 'board.item.create': {
           const who = data.assignee?.kind === 'agent' ? AGENT : [ADA, BORA].find((p) => p.key === data.assignee?.key) ?? null;
@@ -203,7 +230,6 @@ export function company({ you = 'ada', at = 0, extra = 0 } = {}) {
           const i = find(data.item_id);
           if (this.refusing || !may(i)) refuse('not_allowed', 'that is not yours to move');
           const starts = data.column === 'in_progress' && i.assignee?.kind === 'agent' && !i.ticket;
-          if (starts && !english(titles[i.id] ?? i.title)) refuse('needs_english_title', 'the title is not English');
           place(i, data.column, data.position);
           if (data.column !== i.column) note(i.id, 'moved', you, { from: i.column, to: data.column });
           if (starts) items = items.map((x) => (x.id === i.id ? { ...x, status: 'queued', ticket: i.seq } : x));

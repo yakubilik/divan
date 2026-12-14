@@ -43,6 +43,7 @@ from ..security import asked, destructive_reason, prints_secret, redact
 from .. import accounts as acct, legacy, tools, widgets
 from ..config import machine_home
 from .base import Provider, ProviderConfig, TurnResult
+from .strength import version
 
 log = logging.getLogger("rac.gemini")
 
@@ -66,6 +67,16 @@ INSTRUCTIONS_MAX = 40_000
 # chose. Each id carries its thinking level (gemini-4-neon-high).
 FALLBACK_MODELS = [{"id": "gemini-4-neon-high", "label": "Gemini 4 Neon (High)", "hint": "default"}]
 _live_models: list[dict] | None = None
+# Gemini's families, strongest first, for the pickers (`strength.py`): `agy
+# models` gives names only. agy 1.5.25's changelog runs its `pro` subagent on
+# Argon and hands an Orchestrator's plan to Hydrogen to carry out; between them
+# the names follow their elements, heavier stronger. An id is
+# `gemini-<version>-<family>-<thinking level>`, and within a version the
+# deeper level is the stronger. Orchestrator rows are a pairing of two models,
+# not one, and stay unranked.
+FAMILIES = ("argon", "neon", "carbon", "hydrogen")
+LEVELS = ("low", "medium", "high", "xhigh")
+_ID = re.compile(r"gemini-(\d+(?:\.\d+)*)-([a-z]+)(?:-([a-z]+))?")
 
 # A refusal for quota is held as the sign-in's 5-hour window being spent for an
 # hour; `agy usage` (usage.py) puts the real figures and reset times over it
@@ -437,6 +448,13 @@ class GeminiProvider(Provider):
         # each model id carries its thinking level.
         return {"models": list(_live_models or FALLBACK_MODELS), "efforts": [],
                 "perm_modes": list(PERM_MODES.keys()), "default_perm_mode": "bypass"}
+
+    @staticmethod
+    def strength(model: dict) -> tuple | None:
+        hit = _ID.fullmatch(str(model.get("id")))
+        if not hit or hit[2] not in FAMILIES or (hit[3] and hit[3] not in LEVELS):
+            return None
+        return FAMILIES.index(hit[2]), (version(hit[1]), LEVELS.index(hit[3]) if hit[3] else -1)
 
     # ── process / rpc ──────────────────────────────────────────────────────
     def _env(self) -> dict[str, str]:

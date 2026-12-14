@@ -190,6 +190,10 @@ export const decideBoardRequest = (key: string, itemId: string, decision: 'appro
   call<{ item: BoardItem }>(key, 'board.request.decide',
     { item_id: itemId, decision, ...(note ? { note } : {}) }, 130_000);
 
+/** A planning write to the company board: the backlog's drag, the sprints and
+ *  the meetings (docs/PROTOCOL.md, *The company board*). */
+export const askBoard = <V = any>(key: string, type: string, data: Record<string, unknown>) => call<V>(key, type, data);
+
 /** Move an item on the company board. `position` as on `moveCard`. `error` is
  *  why the queue was not asked to start it: the move stands all the same. */
 export const moveBoardItem = (key: string, itemId: string, column: DivanColumn, position?: number) =>
@@ -386,6 +390,43 @@ export async function dictate(key: string, pcm: Int16Array, prompt: string, lang
     }
     return String((await r.json()).text ?? '');
   }
+}
+
+/** One request to a computer's meetings (daemon meeting.py, `lib/meeting.ts`).
+ *  The answer's JSON, or an Error carrying the HTTP status (0: no answer at
+ *  all), which is how the uploader tells "try again" from "never". */
+export async function meetingRequest<T = any>(key: string, path: string, query: Record<string, string | number>,
+                                              body?: ArrayBuffer | object): Promise<T> {
+  const { cfg } = slot(key);
+  stillWelcome(cfg);
+  const q = new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)]));
+  const binary = body instanceof ArrayBuffer;
+  // A connection that went half-dead holds a request open for minutes, and
+  // the uploader behind it: given up on, it is simply sent again.
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), binary ? 120_000 : 20_000);
+  let r: Response;
+  try {
+    r = await fetch(`${base(cfg)}/meeting/${path}?${q}`, {
+      signal: abort.signal,
+      method: body === undefined ? 'GET' : 'POST',
+      headers: {
+        Authorization: `Bearer ${cfg.token}`,
+        ...(body === undefined ? {} : { 'Content-Type': binary ? 'application/octet-stream' : 'application/json' }),
+      },
+      ...(body === undefined ? {} : { body: binary ? body : JSON.stringify(body) }),
+    });
+  } catch (e) {
+    throw Object.assign(new Error(t('meetingNoAnswer')), { status: 0 });
+  } finally {
+    clearTimeout(timer);
+  }
+  if (!r.ok) {
+    if (r.status === 401) throw Object.assign(new Error(refusalText(await noteRefusal(cfg.token, r)).long), { status: 401 });
+    if (r.status === 503) throw Object.assign(new Error(t('errNoTranscriber')), { status: 503 });
+    throw Object.assign(new Error(t('meetingRefused', { status: r.status })), { status: r.status });
+  }
+  return r.json();
 }
 
 /** Where a computer is dictated to live (`lib/talk.ts`): the voice call's

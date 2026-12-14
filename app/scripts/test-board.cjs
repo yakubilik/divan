@@ -316,11 +316,9 @@ for (const scheme of ['dark', 'light']) {
       && B.createOf(admin, d(admin, { agent: true })).column === 'queued'
       && B.createOf(sam, d(sam, { agent: true, column: 'queued' })).column === 'ice_box'
       && eq(B.landings(sam, false), ['ice_box']) && B.createOf(sam, d(sam, { title: ' ' })) === null],
-    ['the English title is asked for only when the agent\u2019s item is not in English, and sent as it was written',
-      !B.asksEnglish(d(admin, { title: turkish })) && !B.asksEnglish(d(admin, { agent: true }))
-      && B.asksEnglish(d(admin, { agent: true, title: turkish }))
-      && B.createOf(admin, d(admin, { agent: true, title: turkish, english: 'Mail' })).ticket_title === 'Mail'
-      && B.createOf(admin, d(admin, { agent: true, title: turkish, english: turkish })) === null],
+    ['the agent\u2019s item with a title in the owner\u2019s language is sent as it was written, with no second title',
+      B.createOf(admin, d(admin, { agent: true, title: turkish })).title === turkish
+      && !('ticket_title' in B.createOf(admin, d(admin, { agent: true, title: turkish })))],
   );
 }
 

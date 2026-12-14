@@ -14,6 +14,7 @@
 import type { DivanView, MergedProject } from './divan';
 import { PROVIDERS, type CliAccount, type LimitWindow, type Provider, type ProviderCatalog } from './protocol';
 import { accountName } from './fields';
+import { modelRows } from './model-settings';
 import { t } from './i18n';
 
 // ── @project ────────────────────────────────────────────────────────────────
@@ -139,7 +140,7 @@ export function modelOptions(catalog: Partial<Record<Provider, ProviderCatalog>>
   { value: string; label: string; note: string }[] {
   const out: { value: string; label: string; note: string }[] = [];
   for (const provider of PROVIDERS) {
-    for (const m of catalog?.[provider]?.models ?? []) {
+    for (const m of modelRows(catalog?.[provider])) {
       out.push({ value: modelValue(provider, m.id), label: m.label || m.id, note: provider });
     }
   }

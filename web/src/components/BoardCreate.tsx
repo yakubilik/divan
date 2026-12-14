@@ -13,19 +13,20 @@
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-  AGENT, BOARD_STATES, COLUMN_ICON, NOBODY, PRIORITIES, isEnglish, labelsOn, landsIn, priorityName, stateName,
+  AGENT, BOARD_STATES, COLUMN_ICON, NOBODY, PRIORITIES, labelsOn, landsIn, priorityName, stateName,
   type BoardMove, type BoardState,
 } from '../lib/board';
 import { t } from '../lib/i18n';
-import type { BoardDraft, BoardPriority, BoardSnapshot } from '../lib/protocol';
+import type { BoardDraft, BoardKind, BoardPriority, BoardSnapshot } from '../lib/protocol';
+import { KINDS, kindName } from '../lib/plan';
 import { Monogram } from '../ui/divan';
-import { LINE, Line, PriorityGlyph, StateGlyph, WhoMark } from './BoardMarks';
+import { KindGlyph, LINE, Line, PriorityGlyph, StateGlyph, WhoMark } from './BoardMarks';
 import { Modal } from './Modal';
 
 /** The daemon's own limits (divan.py): more is refused or cut. */
 const MAX = { title: 160, summary: 600, labels: 5, label: 24 };
 
-interface Choice { value: string; label: string; lead?: ReactNode }
+interface Choice { value: string; label: string; lead?: ReactNode; title?: string }
 
 /** What a press on `slot`'s button opens, and where: laid over the window
  *  rather than in the dialog, which would cut it off at its own edge. */
@@ -86,9 +87,13 @@ export function Chip({ name, text, lead, choices, value, onPick, first, children
         <div className="dv-menu" role="menu" aria-label={name} style={at}>
           {first}
           {choices.map((c) => (
-            <button key={c.value || '-'} type="button" role={many ? 'menuitemcheckbox' : 'menuitemradio'}
+            <button key={c.value || '-'} type="button" role={many ? 'menuitemcheckbox' : 'menuitemradio'} title={c.title}
               aria-checked={many ? value.includes(c.value) : c.value === value}
-              onClick={() => { onPick(c.value); if (!many) close(); }}>
+              onClick={() => {
+                onPick(c.value);
+                // A pick puts the list away and gives the button its focus back, as Esc does.
+                if (!many) { close(); slot.current?.querySelector('button')?.focus(); }
+              }}>
               <span className="dv-cb-choice">{c.lead}<span className="t">{c.label}</span></span>
             </button>
           ))}
@@ -98,12 +103,15 @@ export function Chip({ name, text, lead, choices, value, onPick, first, children
   );
 }
 
-export function BoardCreate({ board, project, column, onCreate, onClose }: {
+export function BoardCreate({ board, project, column, kind: kind0 = 'task', sprint = '', onCreate, onClose }: {
   board: BoardSnapshot;
   /** The product being read. */
   project: string;
   /** The column whose + was pressed; null is New item. */
   column: BoardState | null;
+  /** What it is to be, and the sprint it goes into ('' is the backlog). */
+  kind?: BoardKind;
+  sprint?: string;
   onCreate: (draft: BoardDraft, then?: Omit<BoardMove, 'id'>) => Promise<void>;
   onClose: () => void;
 }) {
@@ -112,13 +120,13 @@ export function BoardCreate({ board, project, column, onCreate, onClose }: {
   const products = projects.filter((p) => !p.hidden);
   const [title, setTitle] = useState('');
   const [summary, setSummary] = useState('');
-  const [english, setEnglish] = useState('');
   const [where, setWhere] = useState((products.find((p) => p.id === project) ?? products[0])?.id ?? '');
   const [agent, setAgent] = useState(false);
   const [person, setPerson] = useState(you.key);
   const [chosen, setChosen] = useState<BoardState | null>(column);
   const [priority, setPriority] = useState<BoardPriority>('medium');
   const [labels, setLabels] = useState<string[]>([]);
+  const [kind, setKind] = useState<BoardKind>(kind0);
   const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState('');
 
@@ -126,8 +134,7 @@ export function BoardCreate({ board, project, column, onCreate, onClose }: {
   // Left alone, a person's item is a thought and the agent's is next in line.
   const state = landsIn(you, chosen ?? (agent ? 'queued' : 'ice_box'));
   const names = new Map(people.map((p) => [p.key, p.name]));
-  const asksEnglish = agent && !isEnglish(title);
-  const ready = !!title.trim() && !!product && !(asksEnglish && !isEnglish(english)) && !busy;
+  const ready = !!title.trim() && !!product && !busy;
 
   const create = async () => {
     if (!ready || !product) return;
@@ -140,9 +147,9 @@ export function BoardCreate({ board, project, column, onCreate, onClose }: {
       await onCreate({
         project_id: product.id, title: title.trim(),
         ...(summary.trim() ? { summary: summary.trim() } : {}),
-        ...(asksEnglish && english.trim() ? { ticket_title: english.trim() } : {}),
         assignee: agent ? { kind: 'agent' } : { kind: 'person', ...(person ? { key: person } : {}) },
-        priority, labels, column: starts ? 'queued' : state,
+        priority, labels, column: starts ? 'queued' : state, kind,
+        ...(kind !== 'epic' && sprint && where === project ? { sprint_id: sprint } : {}),
       }, starts ? { column: 'in_progress', position: 0 } : undefined);
       onClose();
     } catch (e: any) {
@@ -161,7 +168,6 @@ export function BoardCreate({ board, project, column, onCreate, onClose }: {
             aria-label={t('boardTitle')} placeholder={t('boardTitle')} onChange={(e) => setTitle(e.target.value)} />
           <textarea name="summary" rows={3} maxLength={MAX.summary} value={summary}
             aria-label={t('boardAddDescription')} placeholder={t('boardAddDescription')} onChange={(e) => setSummary(e.target.value)} />
-          {asksEnglish && <EnglishTitle value={english} onChange={setEnglish} />}
         </div>
         <div className="chips">
           <Chip name={t('workProject')} text={product?.name ?? ''} value={where} onPick={setWhere}
@@ -186,12 +192,15 @@ export function BoardCreate({ board, project, column, onCreate, onClose }: {
           {you.admin ? (
             <Chip name={t('boardState')} text={stateName(state)} value={state} onPick={(v) => setChosen(v as BoardState)}
               lead={<StateGlyph icon={COLUMN_ICON[state]} />}
-              choices={BOARD_STATES.map((s) => ({ value: s, label: stateName(s), lead: <StateGlyph icon={COLUMN_ICON[s]} /> }))} />
+              choices={BOARD_STATES.filter((s) => s !== 'review').map((s) => ({ value: s, label: stateName(s), lead: <StateGlyph icon={COLUMN_ICON[s]} /> }))} />
           ) : (
             <span className="dv-cb-chip" data-chip={t('boardState')}>
               <StateGlyph icon={COLUMN_ICON[state]} /><span className="t">{stateName(state)}</span>
             </span>
           )}
+          <Chip name={t('planType')} text={kindName(kind)} value={kind} onPick={(v) => setKind(v as BoardKind)}
+            lead={<KindGlyph kind={kind} />}
+            choices={KINDS.filter((k) => k !== 'subtask').map((k) => ({ value: k, label: kindName(k), lead: <KindGlyph kind={k} /> }))} />
           <Chip name={t('boardPriority')} text={priorityName(priority)} value={priority} onPick={(v) => setPriority(v as BoardPriority)}
             lead={<PriorityGlyph priority={priority} />}
             choices={PRIORITIES.map((p) => ({ value: p, label: priorityName(p), lead: <PriorityGlyph priority={p} /> }))} />
@@ -248,15 +257,7 @@ function NewLabel({ onAdd }: { onAdd: (label: string) => void }) {
   );
 }
 
-function EnglishTitle({ value, onChange, autoFocus }: { value: string; onChange: (v: string) => void; autoFocus?: boolean }) {
-  return (
-    <input name="ticket_title" autoFocus={autoFocus} autoComplete="off" maxLength={MAX.title} value={value} className="english"
-      aria-label={t('boardEnglishTitle')} placeholder={t('boardEnglishTitle')} aria-invalid={!isEnglish(value) || undefined}
-      onChange={(e) => onChange(e.target.value)} />
-  );
-}
-
-function Foot({ refused, disabled, go, onCancel }: { refused: string; disabled: boolean; go: string; onCancel: () => void }) {
+export function Foot({ refused, disabled, go, onCancel }: { refused: string; disabled: boolean; go: string; onCancel: () => void }) {
   return (
     <div className="foot">
       {/* Why it was not taken, in the computer's words, in room the line has. */}
@@ -264,31 +265,5 @@ function Foot({ refused, disabled, go, onCancel }: { refused: string; disabled: 
       <button type="button" className="dv-btn dv-btn--ghost" onClick={onCancel}>{t('cancel')}</button>
       <button type="submit" className="dv-btn dv-btn--primary" disabled={disabled}>{go}</button>
     </div>
-  );
-}
-
-/** An item handed to the agent by a drag, whose title the queue will not take:
- *  the same field, on its own. Once it is written the same move is made. */
-export function AskEnglish({ title, onGive }: { title: string; onGive: (english: string | null) => Promise<void> }) {
-  const [english, setEnglish] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [refused, setRefused] = useState('');
-  const ready = !!english.trim() && isEnglish(english) && !busy;
-  const give = async () => {
-    if (!ready) return;
-    setBusy(true);
-    try { await onGive(english.trim()); } catch (e: any) { setRefused(e?.message || t('error')); setBusy(false); }
-  };
-  return (
-    <Modal onClose={() => { void onGive(null); }} width={640} align="top" raised pinned={busy}>
-      <form role="dialog" aria-modal="true" aria-label={t('boardEnglishTitle')} className="dv-cb-new"
-        onSubmit={(e) => { e.preventDefault(); void give(); }}>
-        <div className="words" style={{ paddingBottom: 16 }}>
-          <p className="said">{title}</p>
-          <EnglishTitle value={english} onChange={setEnglish} autoFocus />
-        </div>
-        <Foot refused={refused} disabled={!ready} go={t('save')} onCancel={() => { void onGive(null); }} />
-      </form>
-    </Modal>
   );
 }

@@ -224,6 +224,7 @@ export function Radio({ on }: { on: boolean }) {
 const PROVIDER_ICONS: Record<string, any> = {
   claude: require('../../assets/provider-claude.png'),
   codex: require('../../assets/provider-codex.png'),
+  gemini: require('../../assets/provider-gemini.png'),
 };
 
 /** The mark a chat, an account or a tool is drawn with: the tool's own icon,
@@ -407,7 +408,7 @@ export function Skeleton({ width, height = 11, radius = 4, color, style }: {
 }
 
 /** Placeholder rows in a card, the shape of the chat list's rows. */
-export function SkeletonCard({ rows = 5, chips = true, style }: { rows?: number; chips?: boolean; style?: StyleProp<ViewStyle> }) {
+export function SkeletonCard({ rows = 5, style }: { rows?: number; style?: StyleProp<ViewStyle> }) {
   const c = useColors();
   return (
     <Card style={style}>
@@ -418,12 +419,6 @@ export function SkeletonCard({ rows = 5, chips = true, style }: { rows?: number;
           <View style={{ flex: 1, gap: 7, paddingTop: 2 }}>
             <Skeleton width="60%" height={11} />
             <Skeleton width="85%" height={10} color={c.fill} />
-            {chips && (
-              <View style={{ flexDirection: 'row', gap: 4 }}>
-                <Skeleton width={48} height={14} radius={999} color={c.fill} />
-                <Skeleton width={36} height={14} radius={999} color={c.fill} />
-              </View>
-            )}
           </View>
         </View>
       ))}

@@ -13,6 +13,7 @@
  *  Every number on it is counted off the merged view. A quota nothing has
  *  measured is not drawn at all.
  */
+import { useEffect, useId, useRef, useState } from 'react';
 import { setThemeChoice, useTheme } from '../lib/theme';
 import { placeOf, type Chip, type Place, type View } from '../lib/shell';
 import type { DivanView } from '../lib/divan';
@@ -40,11 +41,14 @@ const WORK = 'M22 12h-4l-3 9L9 3l-3 9H2';
 // Two people at a desk: the office of agents (screens/Office.tsx).
 const OFFICE = 'M8 9a3 3 0 1 1 0-6 3 3 0 0 1 0 6zM16 9a3 3 0 1 1 0-6 3 3 0 0 1 0 6zM2 21v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3M14 14h4a4 4 0 0 1 4 4v3';
 const BOARD = 'M3 3h7v9H3zM14 3h7v5h-7zM14 12h7v9h-7zM3 16h7v5H3z';
+// Lucide's `mic`: meetings recorded here (screens/Meetings.tsx).
+const MEETINGS = 'M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3zM19 10v2a7 7 0 0 1-14 0v-2M12 19v3';
 const CHAT = 'M21 12a8 8 0 0 1-11.8 7L4 20l1.1-4.6A8 8 0 1 1 21 12z';
 const PANES = 'M4 4h16v16H4zM12 4v16M12 12h8';
 const MOON = 'M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z';
 const SUN = 'M12 4V2M12 22v-2M4.9 4.9 3.5 3.5M20.5 20.5l-1.4-1.4M4 12H2M22 12h-2M4.9 19.1l-1.4 1.4M20.5 3.5l-1.4 1.4M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0z';
 const BACK = 'M15 5 8 12l7 7';
+const MENU = 'M4 6h16M4 12h16M4 18h16';
 
 /** The switch, at the end of the line. Labelled with the theme it will give
  *  you; the third answer (follow this computer) is in Machine › Settings. */
@@ -60,10 +64,11 @@ export function ThemeSwitch() {
 }
 
 /** The right-hand half: `● 2/2 machines · ◔ quota 64% · Chats · Settings`. */
-function Sys({ fleet, view, here, dots, onView, inbox, work, board, office }: {
+function Sys({ fleet, view, here, dots, onView, inbox, work, board, office, meetings }: {
   fleet?: DivanView | null;
   board?: { on: boolean; onOpen: () => void } | null;
   office?: { on: boolean; onOpen: () => void } | null;
+  meetings?: { on: boolean; onOpen: () => void; live?: State } | null;
   work?: { on: boolean; onOpen: () => void } | null;
   view: View;
   here: Place;
@@ -90,8 +95,36 @@ function Sys({ fleet, view, here, dots, onView, inbox, work, board, office }: {
   // nothing when they come. Drawn before, the count said `0/2` while both were
   // still being dialled and the week pushed it aside when it arrived.
   const heard = useAnswered(['board', 'info']);
+  // On a phone the board page keeps the machines and the bell on the line and
+  // puts the rest behind this (the stylesheet); elsewhere the button is not drawn.
+  const [menu, setMenu] = useState(false);
+  const navId = useId();
+  const toggle = useRef<HTMLButtonElement>(null);
+  const nav = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!menu) return undefined;
+    // Opened, it takes focus into its first button; Esc puts it away and gives
+    // focus back to the button that opened it, and a press elsewhere closes it.
+    nav.current?.querySelector<HTMLElement>('button')?.focus();
+    const away = (e: MouseEvent) => { if (!(e.target as Element).closest('.sys')) setMenu(false); };
+    const esc = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      setMenu(false);
+      toggle.current?.focus();
+    };
+    window.addEventListener('mousedown', away);
+    window.addEventListener('keydown', esc, true);
+    return () => { window.removeEventListener('mousedown', away); window.removeEventListener('keydown', esc, true); };
+  }, [menu]);
   return (
-    <div className="sys">
+    <div className="sys" data-menu={menu || undefined} onClick={() => { if (menu) setMenu(false); }}
+      // Tabbing on past the menu is leaving it.
+      onBlur={(e) => {
+        const next = e.relatedTarget as Node | null;
+        if (menu && next && !toggle.current?.contains(next) && !nav.current?.contains(next)) setMenu(false);
+      }}>
       {heard && !!fleet && !!t && t.machines > 0 && (
         <MachinesMenu fleet={fleet} here={inMachine} needsYou={!!dots?.machine}
           onAll={() => { if (view !== 'machines') onView('machines'); }} />
@@ -108,17 +141,23 @@ function Sys({ fleet, view, here, dots, onView, inbox, work, board, office }: {
         </>
       )}
       <span className="sep" />
-      {!!board && <PlaceButton label={tl('shellBoard')} icon={BOARD} on={board.on} onClick={board.onOpen} />}
-      {!!office && <PlaceButton label={tl('shellOffice')} icon={OFFICE} on={office.on} onClick={office.onOpen} />}
-      {!!work && <PlaceButton label={tl('shellWork')} icon={WORK} on={work.on} onClick={work.onOpen} />}
-      <PlaceButton label={tl('chats')} icon={CHAT} on={view === 'chats'} dot={dots?.chat}
-        onClick={() => onView('chats')} />
-      <PlaceButton label={tl('shellPanes')} icon={PANES} on={view === 'panes'}
-        onClick={() => onView('panes')} />
-      <PlaceButton label={tl('settings')} icon={GEAR} on={settings}
-        onClick={() => onView('settings')} />
+      <button ref={toggle} type="button" className="dv-menu-btn dv-hit" aria-expanded={menu} aria-controls={navId}
+        aria-label={tl('shellMenu')} onClick={() => setMenu(!menu)}>{SVG(MENU)}</button>
+      <div ref={nav} id={navId} className="nav">
+        {!!board && <PlaceButton label={tl('shellBoard')} icon={BOARD} on={board.on} onClick={board.onOpen} />}
+        {!!office && <PlaceButton label={tl('shellOffice')} icon={OFFICE} on={office.on} onClick={office.onOpen} />}
+        {!!meetings && <PlaceButton label={tl('shellMeetings')} icon={MEETINGS} on={meetings.on} dot={meetings.live}
+          onClick={meetings.onOpen} />}
+        {!!work && <PlaceButton label={tl('shellWork')} icon={WORK} on={work.on} onClick={work.onOpen} />}
+        <PlaceButton label={tl('chats')} icon={CHAT} on={view === 'chats'} dot={dots?.chat}
+          onClick={() => onView('chats')} />
+        <PlaceButton label={tl('shellPanes')} icon={PANES} on={view === 'panes'}
+          onClick={() => onView('panes')} />
+        <PlaceButton label={tl('settings')} icon={GEAR} on={settings}
+          onClick={() => onView('settings')} />
+        <ThemeSwitch />
+      </div>
       {inbox}
-      <ThemeSwitch />
     </div>
   );
 }
@@ -143,7 +182,7 @@ function PlaceButton({ label, icon, on, dot, onClick }: {
 
 /** A page: the line, and the page's own content under it. `back` is where the
  *  left end leads; absent, it is the word, on the Dashboard. */
-export function Shell({ view, onView, fleet, dots, back, onHome, inbox, lead, work, board, office, children }: {
+export function Shell({ view, onView, fleet, dots, back, onHome, inbox, lead, work, board, office, meetings, children }: {
   view: View;
   onView: (view: View) => void;
   /** The merged view the system line counts off. */
@@ -168,6 +207,8 @@ export function Shell({ view, onView, fleet, dots, back, onHome, inbox, lead, wo
   board?: { on: boolean; onOpen: () => void } | null;
   /** The office — the agents as a pixel office (screens/Office.tsx). */
   office?: { on: boolean; onOpen: () => void } | null;
+  /** Meetings (screens/Meetings.tsx); `live` lights it while one is recorded. */
+  meetings?: { on: boolean; onOpen: () => void; live?: State } | null;
   children?: React.ReactNode;
 }) {
   useBrand();
@@ -184,7 +225,7 @@ export function Shell({ view, onView, fleet, dots, back, onHome, inbox, lead, wo
               {back && (
                 <button type="button" className="dv-back dv-hit" onClick={back.onBack}
                   aria-label={tl('shellBackTo', { label: back.label })}>
-                  {SVG(BACK)}{back.label}
+                  {SVG(BACK)}<span className="dv-back-label">{back.label}</span>
                 </button>
               )}
               {lead.node}
@@ -192,7 +233,7 @@ export function Shell({ view, onView, fleet, dots, back, onHome, inbox, lead, wo
           ) : back ? (
             <button type="button" className="dv-back dv-hit" onClick={back.onBack}
               aria-label={tl('shellBackTo', { label: back.label })}>
-              {SVG(BACK)}{back.label}
+              {SVG(BACK)}<span className="dv-back-label">{back.label}</span>
             </button>
           ) : (
             <a className="dv-word" href="/" aria-current={home ? 'page' : undefined}
@@ -201,7 +242,8 @@ export function Shell({ view, onView, fleet, dots, back, onHome, inbox, lead, wo
               {hasBrand() ? brandShortName() : 'divan'}
             </a>
           )}
-          <Sys fleet={fleet} view={view} here={here} dots={dots} onView={onView} inbox={inbox} work={work} board={board} office={office} />
+          <Sys fleet={fleet} view={view} here={here} dots={dots} onView={onView} inbox={inbox} work={work} board={board} office={office}
+            meetings={meetings} />
         </div>
       </header>
       <div style={{ flex: 1, minHeight: 0, display: 'flex', overflow: 'hidden' }}>

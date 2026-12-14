@@ -65,12 +65,13 @@ try {
   await b.cold('/machine/projects');
   ok('Folders asks the computer for host.git on its repositories', await sent('host.git'));
 
-  console.log('── Machine › Settings › This computer › Accounts and Tools');
+  console.log('── Machine › Settings › Accounts');
   await b.cold('/machine/preferences');
   await press('Accounts', 'nav button');
   const tools = await sent('tool.status');
-  const typed = await type('e.g. Work, Second subscription', 'Second');
-  const created = typed && await press('Add') && await sent('account.create', (d) => d.label === 'Second');
+  // Each tool's group ends on its own Add row, which asks for the name.
+  const typed = await press('Add Claude account') && await type('e.g. Work, Second subscription', 'Second');
+  const created = typed && await press('Add', '[data-machine-page] button') && await sent('account.create', (d) => d.label === 'Second');
   ok('the accounts page reads tool.status, and Add sends account.create with the name typed',
     tools && created, JSON.stringify({ tools, typed, created }));
   // Adding an account is the first half of signing one in: the sign-in starts
@@ -156,7 +157,8 @@ try {
   ok('Sessions and plan limits stops a running turn (chat.interrupt)', stopped);
   await b.cold('/machine/machines');
   b.drain();
-  const paired = await type('divan://pair?host=…', 'divan://pair?host=127.0.0.1&port=9&token=t0k3n&name=laptop')
+  const paired = await press('Add')
+    && await type('divan://pair?host=…', 'divan://pair?host=127.0.0.1&port=9&token=t0k3n&name=laptop')
     && await press('Pair')
     && await b.evaluate(`return JSON.parse(localStorage.getItem('rac.hosts') || '[]').some((h) => h.name === 'laptop' && h.port === 9);`);
   ok('a pairing link pasted on Machines adds that computer to the panel', paired);

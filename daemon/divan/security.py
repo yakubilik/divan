@@ -369,8 +369,12 @@ def _flags(args: list[str]) -> tuple[set[str], set[str], list[str]]:
     return short, long, rest
 
 
-def _resolve(target: str, here: Path | None) -> Path | None:
-    """Where a path argument points, or None when that cannot be known."""
+def _resolve(target: str, here: Path | None, git_bash: bool = False) -> Path | None:
+    """Where a path argument points, or None when that cannot be known.
+
+    `git_bash`: the command runs in Git Bash on Windows, where `/c/x` is
+    `C:/x`; read natively it is `\\c\\x` on the current drive.
+    """
     home = os.path.expanduser("~")
     t = re.sub(r"\$\{?HOME\}?(?![A-Za-z0-9_])", lambda _: home, target)
     if here is not None:
@@ -379,12 +383,19 @@ def _resolve(target: str, here: Path | None) -> Path | None:
         t = home + t[1:]
     if t.startswith(("$", "~")):
         return None
+    if git_bash:
+        t = _drive(t)
     if not os.path.isabs(t):
         if here is None:
             return None
         t = os.path.join(here, t)
     # normpath first: `..` is taken at face value, then links are followed.
     return Path(os.path.realpath(os.path.normpath(t)))
+
+
+def _drive(t: str) -> str:
+    """A Git Bash drive prefix as the Windows drive it stands for: `/c/x` is `C:/x`."""
+    return re.sub(r"^/([A-Za-z])(?:/|$)", lambda m: m[1].upper() + ":/", t)
 
 
 def _inside(p: Path, root: Path) -> bool:
@@ -445,7 +456,7 @@ def _cache(p: Path) -> bool:
     return False
 
 
-def _rm_reason(args: list[str], root: Path, here: Path | None) -> str | None:
+def _rm_reason(args: list[str], root: Path, here: Path | None, git_bash: bool = False) -> str | None:
     """Destruction: `rm -r` of anything outside the chat's folder and /tmp.
 
     Home, ~/projects, another project, `/`: each is outside, and each is the
@@ -463,7 +474,7 @@ def _rm_reason(args: list[str], root: Path, here: Path | None) -> str | None:
             head, sep, _ = t[:m.start()].rpartition("/")
             whole = t[len(head + sep):].split("/", 1)[0] in _EVERYTHING
             t = head + sep or "."
-        p = _resolve(t, here)
+        p = _resolve(t, here, git_bash)
         if p is None:
             return f"{DESTRUCTION}: rm -r of a path that cannot be resolved: {t}"
         if not (_inside(p, root) or (p == root and not whole) or _scratch(p) or _cache(p)):
@@ -489,7 +500,7 @@ def _git_reason(args: list[str]) -> str | None:
     return None
 
 
-def _find_reason(args: list[str], root: Path, here: Path | None) -> str | None:
+def _find_reason(args: list[str], root: Path, here: Path | None, git_bash: bool = False) -> str | None:
     """Destruction: `find … -delete` (or `-exec rm`) outside the chat's folder."""
     deletes = "-delete" in args or any(
         a in ("-exec", "-execdir", "-ok") and os.path.basename(args[n + 1]) == "rm"
@@ -504,7 +515,7 @@ def _find_reason(args: list[str], root: Path, here: Path | None) -> str | None:
         paths.append(args[i])
         i += 1
     for t in paths or ["."]:
-        p = _resolve(t, here)
+        p = _resolve(t, here, git_bash)
         if p is None or not (p == root or _inside(p, root) or _scratch(p) or _cache(p)):
             return f"{DESTRUCTION}: find … -delete outside the chat's folder: {t}"
     return None
@@ -649,8 +660,8 @@ def _daemon_homes() -> list[str]:
     return [os.path.realpath(os.path.expanduser(extra))] if extra else []
 
 
-def _daemon_write(target: str, here: Path | None) -> bool:
-    p = _resolve(target, here)
+def _daemon_write(target: str, here: Path | None, git_bash: bool = False) -> bool:
+    p = _resolve(target, here, git_bash)
     s = str(p) if p is not None else target
     if _DAEMON_HOME.search(s):
         return True
@@ -672,7 +683,8 @@ def _reads_only_sql(args: list[str]) -> bool:
     return len(words) > 1 and not any(_SQL_WRITES.search(a) for a in words)
 
 
-def _daemon_write_reason(name: str, args: list[str], here: Path | None) -> str | None:
+def _daemon_write_reason(name: str, args: list[str], here: Path | None,
+                        git_bash: bool = False) -> str | None:
     """Destruction: writing the daemon's own config or database.
 
     Reading them, or only naming them, is how the daemon gets debugged and how
@@ -696,7 +708,7 @@ def _daemon_write_reason(name: str, args: list[str], here: Path | None) -> str |
     elif name == "sqlite3":
         if not _reads_only_sql(args):
             targets = rest[:1]
-    hit = next((t for t in targets if _daemon_write(t, here)), None)
+    hit = next((t for t in targets if _daemon_write(t, here, git_bash)), None)
     return f"{DESTRUCTION}: changes the daemon's own files: {hit or repr(hit)}" if hit is not None else None
 
 
@@ -780,7 +792,7 @@ def _expand(arg: str, known: dict[str, str]) -> str | None:
 
 
 def _parsed_reason(cmd: str, root: Path, here: Path | None, depth: int = 0,
-                   tmpdir: str | None = None) -> str | None:
+                   tmpdir: str | None = None, git_bash: bool = False) -> str | None:
     if depth > 4:
         return None
     cmd = _inline_heredocs(cmd)
@@ -789,7 +801,7 @@ def _parsed_reason(cmd: str, root: Path, here: Path | None, depth: int = 0,
         if rule.pattern.search(code):
             return rule.reason()
     for inner in _SUBSTITUTION.findall(code):
-        reason = _parsed_reason(inner[0] or inner[1], root, here, depth + 1, tmpdir)
+        reason = _parsed_reason(inner[0] or inner[1], root, here, depth + 1, tmpdir, git_bash)
         if reason:
             return reason
     downloading = fed_secret = False
@@ -804,7 +816,7 @@ def _parsed_reason(cmd: str, root: Path, here: Path | None, depth: int = 0,
                 if _CREDENTIALS.pattern.search(target):
                     return _CREDENTIALS.reason()
             elif not (target.isdigit() or target == "-" or target.startswith("/dev/")) \
-                    and _daemon_write(target, here):
+                    and _daemon_write(target, here, git_bash):
                 return f"{DESTRUCTION}: writes the daemon's own files: {target}"
             continue
         piped = op in ("|", "|&")
@@ -821,16 +833,16 @@ def _parsed_reason(cmd: str, root: Path, here: Path | None, depth: int = 0,
             # Where the commands after this one run. A `cd` that cannot be
             # followed leaves every relative path after it unknown.
             dest = next((a for a in args if a != "--"), "~")
-            here = _resolve(dest, here)
+            here = _resolve(dest, here, git_bash)
         elif name == "rm":
             # Root can delete what the system needs, recursive or not.
             if not sudo and known:
                 args = [(_expand(a, known) or a) for a in args]
-            reason = f"{DESTRUCTION}: sudo rm" if sudo else _rm_reason(args, root, here)
+            reason = f"{DESTRUCTION}: sudo rm" if sudo else _rm_reason(args, root, here, git_bash)
         elif name == "git":
             reason = _git_reason(args)
         elif name == "find":
-            reason = _find_reason(args, root, here)
+            reason = _find_reason(args, root, here, git_bash)
         elif name == "chmod":
             reason = _chmod_reason(args)
         elif name in ("kill", "killall", "pkill"):
@@ -849,6 +861,8 @@ def _parsed_reason(cmd: str, root: Path, here: Path | None, depth: int = 0,
                     if a.startswith("-") and not a.startswith("--") and a.endswith("c"):
                         script = args[n + 1]
                         break
+            # Which shell an explicit `bash -c` starts is not known (on
+            # Windows it may be WSL's, where /c is no drive): read natively.
             if script:
                 reason = _parsed_reason(script, root, here, depth + 1, tmpdir)
         elif _INTERPRETERS.match(name):
@@ -858,7 +872,7 @@ def _parsed_reason(cmd: str, root: Path, here: Path | None, depth: int = 0,
                 reason = _script_reason(script)
         reason = (reason or _money_reason(name, args)
                   or _send_secret_reason(name, args, fed_secret and piped)
-                  or _daemon_write_reason(name, args, here))
+                  or _daemon_write_reason(name, args, here, git_bash))
         if not reason and any(" " not in a and _CREDENTIALS.pattern.search(a) for a in args):
             reason = _CREDENTIALS.reason()
         if reason:
@@ -934,7 +948,7 @@ def prints_secret(cmd: str) -> str | None:
 
 
 def destructive_reason(cmd: str, cwd: str | None = None, at: str | None = None,
-                       tmpdir: str | None = None) -> str | None:
+                       tmpdir: str | None = None, shell: str | None = None) -> str | None:
     """Why this shell command must be put to the phone, or None if it need not be.
 
     It must when it spends money, exposes the machine or a secret, or can
@@ -945,7 +959,11 @@ def destructive_reason(cmd: str, cwd: str | None = None, at: str | None = None,
     outside it is not. `at` is where the shell stands when it differs — a
     session that ran `cd` earlier resolves its relative paths from there.
     `tmpdir` is the TMPDIR the chat's shell has (its scratch folder): what
-    `$TMPDIR` and a bare `mktemp` stand for.
+    `$TMPDIR` and a bare `mktemp` stand for. `shell` is the shell the
+    provider's tool is known to run the command in: "bash" for Claude Code's
+    Bash tool, which on Windows is Git Bash, so there `/c/x` is read as `C:/x`.
+    Unknown (None) reads paths the platform's native way, which on Windows
+    puts `/c/x` on the current drive, outside the chat's folder, and asks.
 
     The command is parsed, one command of a pipeline or chain at a time, so a
     word in a commit message is not a command and `rm -r -f /` is the same
@@ -954,10 +972,13 @@ def destructive_reason(cmd: str, cwd: str | None = None, at: str | None = None,
     """
     if not cmd:
         return None
+    git_bash = shell == "bash" and os.name == "nt"
     root = Path(os.path.realpath(os.path.expanduser(cwd or os.getcwd())))
+    if at and git_bash:
+        at = _drive(at)
     here = Path(os.path.realpath(os.path.expanduser(at))) if at else root
     try:
-        return _parsed_reason(cmd, root, here, tmpdir=tmpdir)
+        return _parsed_reason(cmd, root, here, tmpdir=tmpdir, git_bash=git_bash)
     except Exception:
         # A classifier that falls over must not be the reason nobody was asked.
         log.exception("could not parse a command; asking")

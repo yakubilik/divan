@@ -23,6 +23,8 @@ import { usePanes } from './lib/panes';
 import { Overview, type ProjectTab } from './screens/Overview';
 import { Board } from './screens/Board';
 import { OfficeFrame } from './screens/Office';
+import { MeetingsScreen } from './screens/Meetings';
+import { bootMeetings, useMeetings } from './lib/meeting';
 import type { WorkLayout } from './screens/Work';
 import { Composer } from './components/Composer';
 import { Onboarding } from './screens/Onboarding';
@@ -56,6 +58,25 @@ interface Selection { hostKey: string; chatId: string }
 /** A handover open in a chat, on one computer (App's `hands`). */
 interface Hand { hostKey: string; id: string; chatId: string; reason: string; place: string }
 
+/** Handovers already seen in their chat or dismissed from the sheet, kept as
+ *  `${hostKey}/${id}` so a closed or visited one does not pop up over another
+ *  page or after a reload. */
+const HANDOVER_SEEN_KEY = 'rac.handover.seen';
+const HANDOVER_SEEN_MAX = 50;
+const handKey = (hostKey: string, id: string) => `${hostKey}/${id}`;
+
+function loadSeenHands(): Set<string> {
+  try {
+    const raw = localStorage.getItem(HANDOVER_SEEN_KEY);
+    const list = raw ? JSON.parse(raw) : null;
+    return new Set(Array.isArray(list) ? list.filter((k): k is string => typeof k === 'string').slice(-HANDOVER_SEEN_MAX) : []);
+  } catch { return new Set(); }
+}
+
+function saveSeenHands(seen: Set<string>): void {
+  try { localStorage.setItem(HANDOVER_SEEN_KEY, JSON.stringify([...seen].slice(-HANDOVER_SEEN_MAX))); } catch { /* private mode */ }
+}
+
 export function App() {
   // A language pack arriving for the first time re-renders the panel in it.
   useLang();
@@ -69,6 +90,10 @@ export function App() {
   })));
   /** The computer the Board and the Office are about: the one picked. */
   const picked = pickedKey(fleet);
+  // A meeting recorded here goes to its computer whatever page is open, and
+  // what an earlier visit could not send goes once the computers are known.
+  const recording = useMeetings((s) => !!s.rec);
+  useEffect(() => { if (fleet.ready) bootMeetings(); }, [fleet.ready]);
   // Read for one reason: the palette has to offer the theme that is not on
   // screen. Nothing else in the panel re-renders on a theme change — the
   // colours are custom properties and the switch is one attribute on <html>.
@@ -722,33 +747,93 @@ export function App() {
   // notification. A computer that comes online is asked what is open, so a
   // panel opened late still sees one.
   const [hands, setHands] = useState<Hand[]>([]);
-  const handsAway = useRef(new Set<string>());
+  const [seenHands, setSeenHands] = useState(loadSeenHands);
+  const seenHandsRef = useRef(seenHands);
+  seenHandsRef.current = seenHands;
+  const readingRef = useRef(reading);
+  readingRef.current = reading;
   const openRef = useRef(open);
   openRef.current = open;
+  const updateSeenHands = useCallback((fn: (cur: Set<string>) => Set<string>) => {
+    setSeenHands((cur) => {
+      const next = fn(cur);
+      if (next === cur) return cur;
+      seenHandsRef.current = next;
+      saveSeenHands(next);
+      return next;
+    });
+  }, []);
+  const seeHands = useCallback((keys: string[]) => {
+    if (!keys.length) return;
+    updateSeenHands((cur) => {
+      let next: Set<string> | null = null;
+      for (const k of keys) {
+        if (!cur.has(k)) {
+          next ??= new Set(cur);
+          next.add(k);
+        }
+      }
+      return next ?? cur;
+    });
+  }, [updateSeenHands]);
   useEffect(() => {
+    if (!reading) return;
+    seeHands(hands
+      .filter((h) => h.hostKey === reading.hostKey && h.chatId === reading.chatId)
+      .map((h) => handKey(h.hostKey, h.id)));
+  }, [hands, reading?.hostKey, reading?.chatId, seeHands]);
+  useEffect(() => {
+    let alive = true;
     const hand = (hostKey: string, d: any): Hand => ({
       hostKey, id: String(d.id), chatId: String(d.chat_id), reason: d.reason ?? 'captcha', place: pageAt(d.url, d.title),
     });
+    const ask = (key: string) => {
+      const before = new Set([...seenHandsRef.current].filter((k) => k.slice(0, k.lastIndexOf('/')) === key));
+      useFleet.getState().call<{ handovers?: any[] }>(key, 'handover.list', {}).then((r) => {
+        if (!alive || !Array.isArray(r?.handovers)) return;
+        const open = r.handovers.filter((h) => h?.id && h.chat_id && h.state === 'open');
+        const openKeys = new Set(open.map((h) => handKey(key, String(h.id))));
+        const onScreen = open
+          .filter((h) => readingRef.current?.hostKey === key && readingRef.current?.chatId === String(h.chat_id))
+          .map((h) => handKey(key, String(h.id)));
+        updateSeenHands((cur) => {
+          let changed = false;
+          const next = new Set<string>();
+          for (const k of cur) {
+            if (before.has(k) && !openKeys.has(k)) { changed = true; continue; }
+            next.add(k);
+          }
+          for (const k of onScreen) {
+            if (!next.has(k)) { next.add(k); changed = true; }
+          }
+          return changed ? next : cur;
+        });
+        setHands((q) => [...q.filter((h) => h.hostKey !== key), ...open.map((h) => hand(key, h))]);
+      }).catch(() => { /* a computer from before handovers */ });
+    };
     const offEvents = onAnyEvent((key, ev) => {
       const d: any = ev.data;
       if (ev.event !== 'captcha' || !d?.id || !d.chat_id) return;
-      if (d.what !== 'open') { setHands((q) => q.filter((h) => h.id !== d.id)); return; }
-      setHands((q) => (q.some((h) => h.id === d.id) ? q : [...q, hand(key, d)]));
+      const id = String(d.id), chatId = String(d.chat_id);
+      if (d.what !== 'open') { setHands((q) => q.filter((h) => !(h.hostKey === key && h.id === id))); return; }
+      if (readingRef.current?.hostKey === key && readingRef.current?.chatId === chatId) {
+        seeHands([handKey(key, id)]);
+      }
+      setHands((q) => (q.some((h) => h.hostKey === key && h.id === id) ? q : [...q, hand(key, d)]));
       if (document.hidden && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-        const shown = new Notification(t(HO_TITLE[reasonOf(d.reason)]), { body: pageAt(d.url, d.title), tag: `handover-${d.id}` });
-        shown.onclick = () => { window.focus(); openRef.current(key, d.chat_id); shown.close(); };
+        const shown = new Notification(t(HO_TITLE[reasonOf(d.reason)]), { body: pageAt(d.url, d.title), tag: `handover-${id}` });
+        shown.onclick = () => { window.focus(); openRef.current(key, chatId); shown.close(); };
       }
     });
+    for (const key of useFleet.getState().order) {
+      if (useFleet.getState().hosts[key]?.status === 'online') ask(key);
+    }
     const offStatus = onAnyStatus((key, status) => {
-      if (status !== 'online') return;
-      useFleet.getState().call<{ handovers?: any[] }>(key, 'handover.list', {}).then((r) => {
-        const open = (r?.handovers ?? []).filter((h) => h?.id && h.chat_id && h.state === 'open');
-        setHands((q) => [...q.filter((h) => h.hostKey !== key), ...open.map((h) => hand(key, h))]);
-      }).catch(() => { /* a computer from before handovers */ });
+      if (status === 'online') ask(key);
     });
-    return () => { offEvents(); offStatus(); };
-  }, []);
-  const handing = blocking ? null : hands.find((h) => !handsAway.current.has(h.id)
+    return () => { alive = false; offEvents(); offStatus(); };
+  }, [seeHands, updateSeenHands]);
+  const handing = blocking ? null : hands.find((h) => !seenHands.has(handKey(h.hostKey, h.id))
     && !(reading && reading.hostKey === h.hostKey && reading.chatId === h.chatId)) ?? null;
 
   // Escape closes the chat held over terminal mode — but only when it is the
@@ -1009,7 +1094,8 @@ export function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  /** Whose board, whose office: said on the page, and changed there. Neither
+  /** Whose office and whose meetings: said on the page, and changed there. (The
+   *  board says it in its own breadcrumb, `components/BoardCrumbs.tsx`.) Neither
    *  has a computer in its address, and a frame says nothing about where it
    *  came from, so with several computers the page read as the wrong one's.
    *  While the computer picked last time is still on its way (`pending`) the
@@ -1043,6 +1129,8 @@ export function App() {
         back={back}
         board={{ on: view === 'board', onOpen: () => go({ ...HOME, view: 'board' }) }}
         office={{ on: view === 'office', onOpen: () => go({ ...HOME, view: 'office' }) }}
+        meetings={{ on: view === 'meetings', onOpen: () => go({ ...HOME, view: 'meetings' }),
+          live: recording ? 'running' : undefined }}
         work={{
           on: view === 'overview' && !project && tab === 'work',
           onOpen: () => go({ ...HOME, tab: 'work' }),
@@ -1057,7 +1145,6 @@ export function App() {
             page under the line (screens/Board.tsx). */}
         {view === 'board' && (
           <div data-board-screen="" style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-            {whose}
             {!fleet.pending && !!picked && (
               <Board key={picked} hostKey={picked} open={item} onOpen={setItem} covered={palette || !!field || !!blocking}
                 onExpand={(it, slug) => openItemPage(picked, it, slug)} />
@@ -1072,7 +1159,14 @@ export function App() {
             {!fleet.pending && <OfficeFrame onOpen={open} />}
           </div>
         )}
-        {place === 'dashboard' && view !== 'board' && view !== 'office' && (
+        {/* Meetings: recorded here, written down on the picked computer. */}
+        {view === 'meetings' && (
+          <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+            {whose}
+            {!fleet.pending && !!picked && <MeetingsScreen key={picked} hostKey={picked} onOpenChat={open} />}
+          </div>
+        )}
+        {place === 'dashboard' && view !== 'board' && view !== 'office' && view !== 'meetings' && (
           <Overview
             view={divan} project={projectIn(divan, project)} onProject={chooseProject}
             composer={(
@@ -1292,14 +1386,14 @@ export function App() {
       )}
 
       {handing && (
-        <HandoverSheet key={handing.id} hostKey={handing.hostKey} id={handing.id} reason={handing.reason}
+        <HandoverSheet key={handKey(handing.hostKey, handing.id)} hostKey={handing.hostKey} id={handing.id} reason={handing.reason}
           subtitle={[fleet.hosts[handing.hostKey]?.chats.find((c) => c.id === handing.chatId)?.title, handing.place,
                      fleet.hosts[handing.hostKey]?.info?.name].filter(Boolean).join(' · ')}
-          onOpenChat={() => open(handing.hostKey, handing.chatId)}
-          onClose={() => {
-            handsAway.current.add(handing.id);
-            setHands((q) => q.filter((h) => h.id !== handing.id));
-          }} />
+          onOpenChat={() => {
+            seeHands([handKey(handing.hostKey, handing.id)]);
+            open(handing.hostKey, handing.chatId);
+          }}
+          onClose={() => seeHands([handKey(handing.hostKey, handing.id)])} />
       )}
 
       {field && chat && sel && (

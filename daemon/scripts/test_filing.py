@@ -50,7 +50,9 @@ check("running another repo's interpreter or node binary is no vote for it",
       [found(call(command=f"{ROOT}/queue/.venv/bin/python /tmp/mail.py")),
        found(call(command="~/projects/queue/.venv312/bin/python -m x")),
        found(call(command=f"{ROOT}/queue/venv/bin/pip list")),
-       found(call(command=f"{ROOT}/queue/node_modules/.bin/tsc -p /tmp/y"))], [set()] * 4)
+       found(call(command=f"{ROOT}/queue/node_modules/.bin/tsc -p /tmp/y")),
+       found(call(command=f"{ROOT}/queue/daemon/.venv/bin/python -m queue routine list")),
+       found(call(command=f"{ROOT}/queue/web/node_modules/.bin/vite build /tmp/z"))], [set()] * 6)
 check("…while a real path inside the repo, or the repo itself, still is",
       [found(call(file_path=f"{ROOT}/queue/src/a.py")), found(call(command=f"cd {ROOT}/queue && ls")),
        found(call(command=f"{ROOT}/queue/.venv/bin/python {ROOT}/queue/docs/x.py"))],

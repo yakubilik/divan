@@ -447,13 +447,19 @@ const onComputers = (label) => () => click([...doc.querySelectorAll('[data-machi
 await way('Computers › Plan limits', '/machine/machines', '/machine/fleet', onComputers('Plan limits'));
 await way('Computers › the quota\'s Change', '/machine/machines', '/machine/quota', onComputers('Change'));
 await way('Computers › the executors\' All', '/machine/machines', '/machine/executors', onComputers('All'));
-// The sections of one computer's settings, at the old address with its side
-// menu: Settings › General is New chats itself since 7 Nov 2026, with no row
-// leading into it, and the side menu is still how a kept link moves.
-await way('This computer › Tools', '/machine/preferences', '/machine/preferences/tools',
-  () => click(startsBtn('Tools', doc.querySelector('[data-machine-page]'))));
-await way('This computer › Appearance → Accounts', '/machine/preferences/appearance', '/machine/preferences',
-  () => click(startsBtn('Accounts', doc.querySelector('[data-machine-page]'))));
+// The three sections of Settings at the address with its side menu (8 Dec
+// 2026): each press is one entry, Back is the section before it, and a reload
+// of each lands on it. General is the page's own address.
+const side = (label) => () => click(startsBtn(label, doc.querySelector('[data-machine-page]')));
+await way('Settings › Computers', '/machine/preferences', '/machine/preferences/computers', side('Computers'));
+await way('Settings › Accounts', '/machine/preferences/computers', '/machine/preferences/accounts', side('Accounts'));
+await way('Settings › General', '/machine/preferences/accounts', '/machine/preferences', side('General'));
+// A kept link to one of the seven old sections opens the one that holds it.
+for (const [old, section] of [['defaults', 'General'], ['appearance', 'General'], ['hosts', 'Computers'],
+  ['tools', 'Computers'], ['security', 'Computers'], ['about', 'Computers']]) {
+  await reload(`/machine/preferences/${old}`);
+  ok(`an old link to ${old} opens ${section}`, JSON.parse(screen()).section === section, screen());
+}
 // The Terminal's walls, and a ticket on the queue's.
 const wallBtn = (label) => [...doc.querySelectorAll('[aria-label="What the page shows"] button')]
   .find((b) => (b.textContent ?? '').trim() === label);
@@ -511,7 +517,7 @@ group('the computer a page is about, where there are two');
   await reload('/machine/on/cinema/preferences/tools');
   ok('an address naming one opens on that one, at that section',
     useFleet.getState().focus === '10.0.0.9:8790' && where() === '/machine/on/cinema/preferences/tools'
-    && JSON.parse(screen()).section === 'Tools', `${useFleet.getState().focus} · ${where()} · ${screen()}`);
+    && JSON.parse(screen()).section === 'Computers', `${useFleet.getState().focus} · ${where()} · ${screen()}`);
   await reload('/chats/c1');
   ok('a page not about one computer does not name one', where() === '/chats/c1', where());
   // The chat list's computer is a filter of the list, not a page.

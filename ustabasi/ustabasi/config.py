@@ -19,14 +19,18 @@ CONFIG_FILE = Path(os.environ.get("USTABASI_CONFIG", REPO_DIR / "config.json"))
 _DIVAN_PY = REPO_DIR.parent / "daemon" / ".venv312" / "bin" / "python"
 
 DEFAULTS = {
-    # the language of everything that lands in git or on a ticket: commit messages, branch
-    # names, merge messages, code comments, notes written into a repo, ticket titles.
-    # Turkish titles once put Turkish into the public Divan history through the merge
-    # commit (`Merge ustabasi #N: <title>`) and the branch slug.
+    # the language of everything that lands in git: commit messages, merge messages, code
+    # comments, notes written into a repo. A ticket's title is the owner's and stays out of
+    # git: the branch slug is folded to ASCII (db.slugify) and the merge commit names the
+    # worker's first commit (supervisor.merge_message). Turkish titles once put Turkish into
+    # the public Divan history through `Merge ustabasi #N: <title>`.
     "artifact_language": "en",
-    # the language of what reaches the owner's phone: pushes, escalations, the questions
-    # a triage or lead session asks. The questions agents write follow it; the queue's own
-    # notification texts are English.
+    # the language of what the owner reads: pushes, notifications, escalations, the questions
+    # a triage or lead session asks, the worker's and the verifier's summaries, ticket titles.
+    # What the agents write follows it by their prompts; the queue's own lines are English
+    # templates (words.py) worded from the language pack `<lang dir>/<code>/ustabasi/*.json`.
+    # Unset here, Divan's own `language` (config.toml at `divan_config`) is used, and English
+    # without that.
     "owner_language": "en",
     # extra words (regular expressions) that make a blocked question the owner's alone, beside
     # the English keys/money/billing list in supervisor.OWNER_ONLY_WORDS: the same words in the
@@ -47,14 +51,26 @@ DEFAULTS = {
     # "merge": after the independent verifier passes, the supervisor merges the ticket branch into
     #          base_branch in the main checkout (plain git, no LLM); "push": then pushes base_branch.
     "default_allowed": ["merge"],
-    # a worker/verifier whose output log has not changed for this long is considered stuck.
-    # Checked against real liveness first: a run whose process group is burning CPU is
-    # waiting on one long command (a test suite, a build) and is not stuck at all.
-    "stale_minutes": 20,
+    # per-command watchdog for worker/verifier runs: when one open tool command (an ACTIVE
+    # agy run_command step, or an open Claude Bash tool_use with no tool_result) runs longer
+    # than this, only that command's process tree (browsers included) is killed so the tool
+    # call returns an error and the session carries on (#182, 14 Dec 2026: a headless Chrome
+    # screenshot script hung in ACTIVE for 20 min; a spinning one would have burned CPU until
+    # the 180-minute ceiling). Negative or null turns it off.
+    "command_timeout_minutes": 10,
+    # the longer per-command allowance for a command matching the card's verify_cmd or a
+    # known test/build runner (scripts/check.sh, scripts/test.sh, pytest, npm test,
+    # xcodebuild, playwright, ustabasi build-lock, and their equivalents)
+    "long_command_timeout_minutes": 45,
+    # last-resort whole-run kill: a worker/verifier/triage run whose output log has not
+    # changed for this long AND whose process group is under idle_cpu_percent (with no active
+    # command still within its allowance) is killed and restarted
+    "stale_minutes": 15,
     # a run is only silent-killed when its process group is this idle, in summed %CPU
     "idle_cpu_percent": 8.0,
     # soft ceiling per stage run, minutes: the run is asked to wrap up, not killed
-    "max_runtime_minutes": {"worker": 180, "check": 45, "verifier": 30, "triage": 30, "delivery": 120},
+    "max_runtime_minutes": {"worker": 180, "check": 45, "verifier": 30, "triage": 30,
+                            "delivery": 120, "local_ci": 120},
     # how long a run gets to commit and report after being asked to wrap up, before the
     # hard kill. Killing a worker mid-work throws the work away, so it is the last resort.
     "grace_minutes": 25,
@@ -146,6 +162,11 @@ DEFAULTS = {
     # account is back; the tick clears the flag (night watch A89, 6 Nov 2026: `ls` said "main
     # needs /login" for 35 h while chats ran on it, because no ticket ran to prove it). "" = off.
     "divan_db": str(DIVAN_HOME / "db.sqlite"),
+    # Pre-flight Claude usage threshold read from `divan_db` `limits` (0..1; 0 disables).
+    # Any Claude account whose active five-hour or seven-day window is rejected or at/above
+    # this utilization is skipped before starting a run so tickets pick a subscription with
+    # headroom instead of stopping mid-way.
+    "claude_limit_threshold": 0.90,
     # a finished ticket whose merge finds the main checkout busy (uncommitted changes, another
     # branch checked out) retries on every tick for this long before anybody is told: the
     # checkout is usually somebody's chat mid-commit, and #105 sat red 18 minutes for that
@@ -181,8 +202,25 @@ DEFAULTS = {
     # still running. Night watch A10 (10 Oct 2026): a push that broke CI went unnoticed,
     # because nothing ever looked at the run after the ticket said done.
     "ci_watch_minutes": 45,
+    # repos whose pushed merges are not watched on GitHub, by their main checkout: a repo whose
+    # whole merge gate runs here before the merge, when GitHub's runs are not wanted (8 Dec
+    # 2026: Actions stopped for billing and every merge of navi rang red with nothing wrong)
+    "ci_watch_skip": [],
     # the GitHub CLI the CI watch asks; when it is not installed the watch is skipped
     "gh_bin": "gh",
+    # per-repo full CI command run on this machine when GitHub Actions cannot run a pushed
+    # commit's CI (no run appears in `ci_watch_minutes`, a run ends `startup_failure`, or
+    # GitHub refuses to start jobs for billing/spending limit), keyed by the repo's main
+    # checkout like `default_verify_cmd`. A value is a shell command string (`"make ci"`), an
+    # argv list, or `{"cmd": "make ci", "only": true}` (`only` skips GitHub and always runs
+    # locally; `local_ci_only` below says the same). Runs in a throwaway worktree detached at
+    # the pushed commit, never in the live checkout, coalesced to one run per repo at a time on
+    # the newest pushed commit, gated by disk/battery/load/slots after ticket starts and under
+    # `nice`, with one quiet-machine retry when Docker/stack infra fails before any test runs.
+    "local_ci": {},
+    # repos (by main checkout) whose pushed merges always run `local_ci` here without asking
+    # GitHub Actions first; equivalent to `"only": true` on the repo's `local_ci` entry
+    "local_ci_only": [],
     # what simulators are listed and deleted with when a worktree goes (#268, 14 Oct 2026: the
     # simulators iOS tickets left behind took the disk from 6 to 17 GB in a day). Missing or
     # failing, it is logged once and the cleanup carries on without it.
@@ -315,7 +353,15 @@ DEFAULTS = {
     # bucket is spent (`agy usage`) waits for it like a limited Claude account. Triage stays on
     # Claude: it runs as a Claude agent. An account Divan added has its folder in
     # ~/.divan/accounts/gemini-<hex>, which is agy's HOME for the run.
+    # A ticket may also name a Gemini model for its worker or verifier itself (card.models,
+    # `ustabasi add --model gemini-4-neon-xhigh`): that role then runs only here, with that
+    # model, and the ticket waits while no Gemini account is free (supervisor.gemini_role).
     "gemini_accounts": [],
+    # the model (`agy --model`) a fallback run on a Gemini account gets, by role, when the
+    # ticket names none of its own; empty leaves agy on its own default. The ids are agy's
+    # (`agy models`), each with its thinking level, e.g.
+    # {"worker": "gemini-4-neon-xhigh", "verifier": "gemini-4-neon-high"}.
+    "gemini_models": {"worker": "", "verifier": ""},
     "gemini_bin": "agy",
     "divan_accounts_py": "",
     "divan_config": str(DIVAN_HOME / "config.toml"),
@@ -376,14 +422,26 @@ DEFAULTS = {
 
 def load() -> dict:
     cfg = json.loads(json.dumps(DEFAULTS))
-    if CONFIG_FILE.exists():
-        user = json.loads(CONFIG_FILE.read_text())
-        for k, v in user.items():
-            if isinstance(v, dict) and isinstance(cfg.get(k), dict):
-                cfg[k].update(v)
-            else:
-                cfg[k] = v
+    user = json.loads(CONFIG_FILE.read_text()) if CONFIG_FILE.exists() else {}
+    for k, v in user.items():
+        if isinstance(v, dict) and isinstance(cfg.get(k), dict):
+            cfg[k].update(v)
+        else:
+            cfg[k] = v
+    if not user.get("owner_language"):
+        cfg["owner_language"] = divan_language(cfg.get("divan_config")) or cfg["owner_language"]
     return cfg
+
+
+def divan_language(path) -> str:
+    """Divan's own `language` (config.toml), the language its owner is spoken to in; ""
+    when it sets none or the file cannot be read."""
+    try:
+        import tomllib
+        value = tomllib.loads(Path(path).expanduser().read_text()).get("language")
+    except (ImportError, OSError, TypeError, ValueError):
+        return ""
+    return value.strip() if isinstance(value, str) else ""
 
 
 #: language codes the prompts can name; anything else is passed through as written
@@ -414,7 +472,7 @@ def setup_artifact_language(inp=None, out=None) -> str:
     inp = inp or sys.stdin
     out = out or sys.stderr
     default = DEFAULTS["artifact_language"]
-    out.write("Which language should commits, branches, code comments and ticket titles be written in?\n"
+    out.write("Which language should commits, branches and code comments be written in?\n"
               f"Language code or name [{default}]: ")
     out.flush()
     answer = (inp.readline() or "").strip() or default

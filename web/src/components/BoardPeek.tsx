@@ -8,12 +8,15 @@
  *  Every block of text says what it is, the way Jira's item page does: the
  *  words under Description (or a quiet line saying there are none), the
  *  properties as label and value rows in a box headed Details, and what
- *  happened under Activity.
+ *  happened under Activity. The state is not one of those rows: it is a button
+ *  with a chevron at the top of the side column, over the Details box, which
+ *  opens the list of states (Jira's status button).
  *
- *  Three things are kept still. The comment box is pinned to the foot. The
- *  activity has the height that is left and scrolls inside itself, however many
- *  lines it has (REVISION-3, 4). And what a poll brings goes under the last
- *  line without moving the ones being read.
+ *  Two things are kept still. The comment box is pinned to the foot, and the
+ *  page over it is one scroll: the words, the question, the activity and the
+ *  properties move together, and nothing inside them has a scroll of its own.
+ *  What a poll brings goes under the last line without moving the ones being
+ *  read.
  *
  *  What this caller may press is `controls` in `lib/board.ts`; the daemon
  *  decides, and a button that is not here is no guard. A person's request and
@@ -21,8 +24,8 @@
  */
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
 import {
-  AGENT, BOARD_STATES, COLUMN_ICON, MAX_COMMENT, NOBODY, PRIORITIES, activity, asked, askedNow, assignTo, assigneeOf,
-  controls, isEnglish, labelsOn, linked, priorityName, stateIcon, stateName, stateOf, toNewest, when,
+  AGENT, BOARD_STATES, COLUMN_ICON, MAX_COMMENT, NOBODY, PRIORITIES, activity, agentRole, asked, askedNow, assignTo, assigneeOf,
+  controls, labelsOn, linked, priorityName, stateIcon, stateName, stateOf, toNewest, when,
   type ActivityRow, type BoardControls, type BoardState,
 } from '../lib/board';
 import { BOARD_POLL_MS, type BoardLive } from '../lib/board-live';
@@ -30,12 +33,13 @@ import { copyText } from '../lib/clipboard';
 import { appendSpeech } from '../lib/dictate';
 import { activeLang, errText, locale, t } from '../lib/i18n';
 import { HOME, pathOf } from '../lib/nav';
-import type { BoardChange, BoardItem, BoardItemDetail, BoardPriority, BoardRequest, BoardSnapshot } from '../lib/protocol';
-import { T } from '../lib/theme';
+import { KINDS, dayValue, fromValue, kindName, kindOf, sprintsOf } from '../lib/plan';
+import type { BoardChange, BoardItem, BoardItemDetail, BoardKind, BoardPriority, BoardRequest, BoardSnapshot } from '../lib/protocol';
+import { STATE_MARK, T } from '../lib/theme';
 import { EmptyState, Monogram, Pill } from '../ui/divan';
 import { Spinner } from '../ui/kit';
-import { AskEnglish, Chip, LabelsChip, useDrop } from './BoardCreate';
-import { LINE, Letter, Line, Needs, PriorityGlyph, StateGlyph, WhoMark } from './BoardMarks';
+import { Chip, LabelsChip, useDrop } from './BoardCreate';
+import { AgentMark, KindGlyph, LINE, Letter, Line, PriorityGlyph, StateGlyph, WhoMark } from './BoardMarks';
 import { DictatingComposer, MicButton, MicNote, useMic } from './Mic';
 
 /** Where an item is, for the address and for a link to it. */
@@ -56,6 +60,20 @@ function useDraft(key: string): [string, (next: string | ((was: string) => strin
   }];
 }
 
+/** Focus is on the panel when it opens, and on its one scroll once it has
+ *  something to scroll, so that the arrow keys, space and Page Down read it. */
+export function usePeekFocus(loaded: boolean) {
+  const panel = useRef<HTMLElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const here = panel.current;
+    // Somebody already in a box of it is left there.
+    if (here?.contains(document.activeElement) && document.activeElement !== here) return;
+    (loaded ? body.current : here)?.focus({ preventScroll: true });
+  }, [loaded]);
+  return { panel, body };
+}
+
 export function BoardPeek({ hostKey, id, board, live, why, covered, onClose, onExpand }: {
   hostKey: string;
   id: string;
@@ -74,16 +92,20 @@ export function BoardPeek({ hostKey, id, board, live, why, covered, onClose, onE
   const item = board.items.find((i) => i.id === id) ?? detail?.item ?? null;
   const project = item && board.projects.find((p) => p.id === item.project_id);
   const may = item && controls(board, item);
-  const [naming, setNaming] = useState(false);
-  const panel = useRef<HTMLElement>(null);
+  const { panel, body } = usePeekFocus(!!item && !!may && !live.opened?.refused);
+  /** Something was said from here: the activity goes to it when it arrives. */
+  const sent = useRef(false);
+  const say = async (send: () => Promise<void>) => {
+    sent.current = true;
+    try { await send(); } catch (e) { sent.current = false; throw e; }
+  };
 
-  useEffect(() => { panel.current?.focus({ preventScroll: true }); }, []);
   useEffect(() => {
-    if (covered || naming) return undefined;
+    if (covered) return undefined;
     const esc = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing) onClose(); };
     window.addEventListener('keydown', esc);
     return () => window.removeEventListener('keydown', esc);
-  }, [covered, naming, onClose]);
+  }, [covered, onClose]);
 
   return (<>
     <div className="dv-cb-over" style={{ background: T.scrim }} onMouseDown={(e) => {
@@ -95,6 +117,7 @@ export function BoardPeek({ hostKey, id, board, live, why, covered, onClose, onE
         className="dv-cb-peek" data-peek={id}>
         <header>
           {!!project && <><span className="in">{project.name}</span><i aria-hidden="true">/</i></>}
+          {!!item && <KindGlyph kind={kindOf(item)} />}
           <span className="ref">{item?.ref}</span>
           <span className="tools">
             {!!item && <CopyLink path={pathTo(id)} />}
@@ -105,30 +128,25 @@ export function BoardPeek({ hostKey, id, board, live, why, covered, onClose, onE
             <Tool name={t('divanClose')} path={LINE.cross} onClick={onClose} />
           </span>
         </header>
-        {!!item && !!may && !live.opened?.refused ? (
-          <div className="body">
-            <Main hostKey={hostKey} item={item} detail={detail} board={board} live={live} may={may} />
-            <Properties item={item} detail={detail} board={board} live={live} may={may} why={why} onNaming={() => setNaming(true)} />
+        {!!item && !!may && !live.opened?.refused ? (<>
+          <div ref={body} className="body" tabIndex={-1}>
+            <Main hostKey={hostKey} item={item} detail={detail} board={board} live={live} may={may} sent={sent} say={say} />
+            <Properties item={item} detail={detail} board={board} live={live} may={may} why={why} />
           </div>
-        ) : !!live.opened?.refused && <EmptyState title={live.opened.refused} />}
+          <CommentBox hostKey={hostKey} id={id} me={board.you.name} onSend={(text) => say(() => live.comment(id, text))} />
+        </>) : !!live.opened?.refused && <EmptyState title={live.opened.refused} />}
       </aside>
     </div>
-    {naming && !!item && (
-      <AskEnglish title={item.title} onGive={async (title) => {
-        if (title != null) await live.update(id, { assignee: { kind: 'agent' }, ticket_title: title });
-        setNaming(false);
-      }} />
-    )}
   </>);
 }
 
 // ── the head ────────────────────────────────────────────────────────────────
 
-function Tool({ name, path, width, ...rest }: {
+export function Tool({ name, path, width, ...rest }: {
   name: string; path: string; width?: number;
 } & Pick<React.ButtonHTMLAttributes<HTMLButtonElement>, 'onClick' | 'aria-haspopup' | 'aria-expanded'>) {
   return (
-    <button type="button" className="tool" aria-label={name} title={name} {...rest}><Line path={path} size={16} width={width} /></button>
+    <button type="button" className="tool" aria-label={name} title={name} {...rest}><Line path={path} size={18} width={width} /></button>
   );
 }
 
@@ -166,16 +184,11 @@ function More({ item }: { item: BoardItem }) {
 
 // ── the words, what is asked, what happened ─────────────────────────────────
 
-function Main({ hostKey, item, detail, board, live, may }: {
+function Main({ hostKey, item, detail, board, live, may, sent, say }: {
   hostKey: string; item: BoardItem; detail: BoardItemDetail | null; board: BoardSnapshot; live: BoardLive; may: BoardControls;
+  sent: MutableRefObject<boolean>; say: (send: () => Promise<void>) => Promise<void>;
 }) {
   const { id } = item;
-  /** Something was said from here: the activity goes to it when it arrives. */
-  const sent = useRef(false);
-  const say = async (send: () => Promise<void>) => {
-    sent.current = true;
-    try { await send(); } catch (e) { sent.current = false; throw e; }
-  };
   const request = detail?.request ?? null;
   const words = (request?.what_and_why || detail?.summary || '').trim();
   const agent = detail?.agent;
@@ -218,7 +231,6 @@ function Main({ hostKey, item, detail, board, live, may }: {
         <h2>{t('boardActivity')}</h2>
         {rows ? <Activity rows={rows} sent={sent} /> : <div className="log" />}
       </section>
-      <CommentBox hostKey={hostKey} id={id} me={board.you.name} onSend={(text) => say(() => live.comment(id, text))} />
     </div>
   );
 }
@@ -279,7 +291,7 @@ function Question({ hostKey, id, now, may, onAnswer }: {
             </fieldset>
           )}
           <DictatingComposer hostKey={hostKey} placeholder={t('askingReplyTo', { who: t('overviewCoder') })} value={reply}
-            onChange={setReply} onSend={() => void answer(reply)} style={{ margin: 0 }} />
+            onChange={setReply} onSend={() => void answer(reply)} style={{ margin: 0 }} pill />
         </>
       )}
       {!!refused && <p role="alert" className="refused">{refused}</p>}
@@ -312,7 +324,7 @@ function Decide({ hostKey, id, busy, onDecide }: {
         <Pill label={wait('approve', t('boardApprove'), T.onAmber)} face="amber" style={ANSWER} onClick={() => void decide('approve')} />
         <Pill label={wait('reject', t('boardReject'), T.ink)} face="outline" style={ANSWER} onClick={() => void decide('reject')} />
       </fieldset>
-      <DictatingComposer hostKey={hostKey} placeholder={t('boardReason')} value={note} onChange={setNote} style={{ margin: 0 }} />
+      <DictatingComposer hostKey={hostKey} placeholder={t('boardReason')} value={note} onChange={setNote} style={{ margin: 0 }} pill />
       {!!refused && <p role="alert" className="refused">{refused}</p>}
     </section>
   );
@@ -322,72 +334,34 @@ function Decide({ hostKey, id, busy, onDecide }: {
 
 const STILL = '(prefers-reduced-motion: reduce)';
 
-/** The lines, in a box of their own height. `at` is the line at the top of what
- *  is being read and where it stands: whatever is added, and whatever the box
- *  gives up or gets back when a question comes or goes over it, that line is
- *  put back where it was. */
-function Activity({ rows, sent }: { rows: ActivityRow[]; sent: MutableRefObject<boolean> }) {
-  const box = useRef<HTMLDivElement>(null);
+/** The lines, one under another in the page's own scroll. What a poll brings
+ *  from anybody else goes under the last line and moves nothing; what this
+ *  person has just said is brought into view. */
+export function Activity({ rows, sent }: { rows: ActivityRow[]; sent: MutableRefObject<boolean> }) {
   const lines = useRef<HTMLOListElement>(null);
-  const at = useRef({ newest: null as string | null, line: null as Element | null, top: 0, end: true });
-  /** Somebody else's line came in under what is being read. */
-  const [below, setBelow] = useState(false);
-
-  const look = () => {
-    const el = box.current!;
-    const line = [...lines.current!.children].find((c) => c.getBoundingClientRect().bottom > el.getBoundingClientRect().top) ?? null;
-    const end = el.scrollHeight - el.clientHeight - el.scrollTop < 2;
-    Object.assign(at.current, { line, end, top: line ? line.getBoundingClientRect().top : 0 });
-    if (end) setBelow(false);
-  };
-  /** The line being read, back where it was. */
-  const back = () => {
-    const { line, top } = at.current;
-    const off = line?.isConnected ? line.getBoundingClientRect().top - top : 0;
-    if (Math.abs(off) > 0.5) box.current!.scrollTop += off;
-  };
-  const toEnd = (slide: boolean) => {
-    box.current!.scrollTo({ top: box.current!.scrollHeight, behavior: slide && !window.matchMedia(STILL).matches ? 'smooth' : 'instant' });
-  };
+  const newest = useRef<string | null>(null);
 
   useLayoutEffect(() => {
-    const was = at.current;
-    const newest = rows.at(-1)?.id ?? null;
-    if (toNewest(was.newest, rows, sent.current)) {
-      toEnd(was.newest != null);
+    const last = rows.at(-1)?.id ?? null;
+    if (newest.current != null && toNewest(newest.current, rows, sent.current)) {
+      lines.current?.lastElementChild?.scrollIntoView({ block: 'nearest', behavior: window.matchMedia(STILL).matches ? 'instant' : 'smooth' });
       sent.current = false;
-    } else {
-      // Lines added above, or the oldest of a hundred dropped.
-      back();
-      if (newest !== was.newest) setBelow(true);
     }
-    was.newest = newest;
-    look();
+    newest.current = last;
   }, [rows]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  useEffect(() => {
-    const el = box.current!;
-    let first = true;
-    const ro = new ResizeObserver(() => {
-      if (first) { first = false; return; }
-      if (at.current.end) toEnd(false); else back();
-      look();
-    });
-    ro.observe(el);
-    ro.observe(lines.current!);
-    return () => ro.disconnect();
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const now = Date.now() / 1000;
   return (
     <div className="log">
-      <div ref={box} className="lines" role="log" tabIndex={0} aria-label={t('boardActivity')} onScroll={look}>
-        <ol ref={lines}>{rows.map((r) => <Entry key={r.id} row={r} now={now} />)}</ol>
-      </div>
-      {below && <Tool name={t('boardNewest')} path={LINE.down} onClick={() => toEnd(true)} />}
+      <ol ref={lines} className="lines" role="log" aria-label={t('boardActivity')}>
+        {rows.map((r) => <Entry key={r.id} row={r} now={now} />)}
+      </ol>
     </div>
   );
 }
+
+/** The state each of the line's marks stands for, which the stylesheet draws. */
+const MARK_STATE = Object.fromEntries(Object.entries(STATE_MARK).map(([state, glyph]) => [glyph, state]));
 
 function Entry({ row, now }: { row: ActivityRow; now: number }) {
   const stamp = new Date(row.at * 1000);
@@ -397,14 +371,14 @@ function Entry({ row, now }: { row: ActivityRow; now: number }) {
   if (row.kind === 'said') {
     return (
       <li className="comment" data-row={row.id} data-mine={row.mine || undefined}>
-        <Letter name={row.who} size={26} />
+        <Letter name={row.who} size={28} />
         <div><p className="by"><b>{row.who}</b>{time}</p><p className="text">{row.text}</p></div>
       </li>
     );
   }
   return (
     <li className="event" data-row={row.id}>
-      <i aria-hidden="true" style={{ color: T[row.tone] }}>{row.mark}</i>
+      <i aria-hidden="true" data-mark={MARK_STATE[row.mark]} style={{ color: T[row.tone] }}>{row.mark}</i>
       <p><b>{row.who}</b> {row.what}{time}{!!row.note && <span className="note">{row.note}</span>}</p>
     </li>
   );
@@ -412,7 +386,7 @@ function Entry({ row, now }: { row: ActivityRow; now: number }) {
 
 // ── saying something ────────────────────────────────────────────────────────
 
-function CommentBox({ hostKey, id, me, onSend }: {
+export function CommentBox({ hostKey, id, me, onSend }: {
   hostKey: string; id: string; me: string; onSend: (text: string) => Promise<void>;
 }) {
   const [text, setText] = useDraft(`${hostKey} ${id} comment`);
@@ -432,20 +406,22 @@ function CommentBox({ hostKey, id, me, onSend }: {
   };
   return (
     <form className="say" onSubmit={(e) => { e.preventDefault(); void send(); }}>
-      <Letter name={me} size={26} />
-      <div>
-        <textarea name="comment" rows={2} maxLength={MAX_COMMENT} value={mic.interim ? appendSpeech(text, mic.interim) : text}
-          readOnly={mic.locked}
-          aria-label={t('boardLeaveComment')} placeholder={mic.state === 'listening' ? t('micListening') : t('boardLeaveComment')}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void send(); } }} />
-        <div className="foot">
-          {/* Why it was not taken, in room the line has. */}
-          <span className="refused" role="alert">{refused || <MicNote mic={mic} />}</span>
-          <MicButton mic={mic} size={30} />
-          <button type="submit" className="dv-btn dv-btn--primary" disabled={busy || (!text.trim() && mic.state === 'idle')}
-            aria-busy={busy || undefined}>{t('waitingComment')}</button>
+      <Letter name={me} size={28} />
+      <div className="field">
+        <div className="box">
+          <textarea name="comment" rows={1} maxLength={MAX_COMMENT} value={mic.interim ? appendSpeech(text, mic.interim) : text}
+            readOnly={mic.locked}
+            aria-label={t('boardLeaveComment')} placeholder={mic.state === 'listening' ? t('micListening') : t('boardLeaveComment')}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void send(); } }} />
+          <MicButton mic={mic} size={32} bare />
+          <button type="submit" className="send" aria-label={t('waitingComment')} title={t('waitingComment')}
+            disabled={busy || (!text.trim() && mic.state === 'idle')} aria-busy={busy || undefined}>
+            <Line path="M8 12.5v-9M4.4 7.1 8 3.5l3.6 3.6" size={16} width={1.8} />
+          </button>
         </div>
+        {/* Why it was not taken, in room the line has. */}
+        <span className="refused" role="alert">{refused || <MicNote mic={mic} />}</span>
       </div>
     </form>
   );
@@ -453,20 +429,77 @@ function CommentBox({ hostKey, id, me, onSend }: {
 
 // ── the properties ──────────────────────────────────────────────────────────
 
-function Property({ label, children }: { label: string; children: ReactNode }) {
+/** What it is and where it is planned: its kind, its sprint, its epic and the
+ *  card a subtask belongs to; an epic has its days instead. A parent picked
+ *  makes it a subtask, and none makes a subtask a task again. */
+function Planning({ item, board, may, onChange }: {
+  item: BoardItem; board: BoardSnapshot; may: boolean; onChange: (fields: BoardChange) => void;
+}) {
+  const kind = kindOf(item);
+  const mine = board.items.filter((i) => i.project_id === item.project_id && i.id !== item.id);
+  const sprints = sprintsOf(board, item.project_id).filter((s) => s.state !== 'closed' || s.id === item.sprint_id);
+  const sprint = sprints.find((s) => s.id === item.sprint_id);
+  const epics = mine.filter((i) => kindOf(i) === 'epic');
+  const epic = epics.find((e) => e.id === item.epic_id);
+  const parents = mine.filter((i) => ['story', 'task', 'bug'].includes(kindOf(i)));
+  const parent = parents.find((p) => p.id === item.parent_id);
+  const glyph = <KindGlyph kind={kind} />;
+  const date = (key: 'start_at' | 'due_at', label: string) => (
+    <Property label={label}>
+      {may ? <input type="date" className="dv-cb-date" value={dayValue(item[key])} aria-label={label}
+        onChange={(e) => onChange({ [key]: fromValue(e.target.value) })} />
+        : <Said text={dayValue(item[key]) || t('none')} quiet={item[key] == null} />}
+    </Property>
+  );
+  return (<>
+    <Property label={t('planType')}>
+      {may ? (
+        <Chip name={t('planType')} text={kindName(kind)} lead={glyph} value={kind}
+          onPick={(v) => { if (v !== kind) onChange({ kind: v as BoardKind, ...(kind === 'subtask' ? { parent_id: '' } : {}) }); }}
+          choices={KINDS.filter((k) => k !== 'subtask' || kind === 'subtask').map((k) => ({ value: k, label: kindName(k), lead: <KindGlyph kind={k} /> }))} />
+      ) : <Said lead={glyph} text={kindName(kind)} />}
+    </Property>
+    {kind === 'epic' ? <>{date('start_at', t('planStart'))}{date('due_at', t('planEnd'))}</> : <>
+      <Property label={t('planSprint')}>
+        {may ? (
+          <Chip name={t('planSprint')} text={sprint?.name ?? t('boardBacklog')} value={item.sprint_id ?? ''} lead={<Line path={LINE.calendar} />}
+            onPick={(v) => { if (v !== (item.sprint_id ?? '')) onChange({ sprint_id: v }); }}
+            choices={[{ value: '', label: t('boardBacklog') }, ...sprints.map((s) => ({ value: s.id, label: s.name }))]} />
+        ) : <Said text={sprint?.name ?? t('boardBacklog')} />}
+      </Property>
+      <Property label={t('planEpic')}>
+        {may ? (
+          <Chip name={t('planEpic')} text={epic?.title ?? t('none')} value={item.epic_id ?? ''} lead={epic && <KindGlyph kind="epic" />}
+            onPick={(v) => { if (v !== (item.epic_id ?? '')) onChange({ epic_id: v }); }}
+            choices={[{ value: '', label: t('none') }, ...epics.map((e) => ({ value: e.id, label: e.title, lead: <KindGlyph kind="epic" /> }))]} />
+        ) : <Said text={epic?.title ?? t('none')} quiet={!epic} />}
+      </Property>
+      <Property label={t('planParent')}>
+        {may ? (
+          <Chip name={t('planParent')} text={parent ? `${parent.ref} ${parent.title}` : t('none')} value={item.parent_id ?? ''}
+            onPick={(v) => {
+              if (v === (item.parent_id ?? '')) return;
+              onChange(v ? { kind: 'subtask', parent_id: v } : { kind: 'task', parent_id: '' });
+            }}
+            choices={[{ value: '', label: t('none') }, ...parents.map((p) => ({ value: p.id, label: `${p.ref} ${p.title}`, lead: <KindGlyph kind={kindOf(p)} /> }))]} />
+        ) : <Said text={parent ? `${parent.ref} ${parent.title}` : t('none')} quiet={!parent} />}
+      </Property>
+    </>}
+  </>);
+}
+
+export function Property({ label, children }: { label: string; children: ReactNode }) {
   return <div className="property" data-property={label}><dt>{label}</dt><dd>{children}</dd></div>;
 }
 
 /** A property nobody here may change: its mark and its word. */
-const Said = ({ lead, text, quiet, code }: { lead?: ReactNode; text: string; quiet?: boolean; code?: boolean }) => (
+export const Said = ({ lead, text, quiet, code }: { lead?: ReactNode; text: string; quiet?: boolean; code?: boolean }) => (
   <span className="value" data-quiet={quiet || undefined} data-code={code || undefined}>{lead}<span className="t" title={text}>{text}</span></span>
 );
 
-function Properties({ item, detail, board, live, may, why, onNaming }: {
+function Properties({ item, detail, board, live, may, why }: {
   item: BoardItem; detail: BoardItemDetail | null; board: BoardSnapshot; live: BoardLive; may: BoardControls;
   why?: string;
-  /** It goes to the agent, and its title is not one the queue takes. */
-  onNaming: () => void;
 }) {
   const [refused, setRefused] = useState('');
   const change = async (fields: BoardChange) => {
@@ -486,40 +519,40 @@ function Properties({ item, detail, board, live, may, why, onNaming }: {
   const state = item.cancelled ? t('boardCancelled') : stateName(stateOf(item));
   const glyph = <StateGlyph icon={why ? 'stuck' : stateIcon(item)} />;
   const who = assigneeOf(item);
-  const name = !item.assignee ? t('overviewNobody') : item.assignee.kind === 'agent' ? t('overviewCoder') : item.assignee.name;
-  const mark = <WhoMark value={who} name={name} size={20} />;
+  const role = agentRole(item);
+  const name = !item.assignee ? t('overviewNobody')
+    : item.assignee.kind === 'agent' ? t(role === 'verifier' ? 'ustabasiVerifier' : 'overviewCoder') : item.assignee.name;
+  const mark = item.assignee?.kind === 'agent' ? <AgentMark role={role} size={22} /> : <WhoMark value={who} name={name} size={22} />;
   const bars = <PriorityGlyph priority={item.priority} />;
   const labels = picked ?? item.labels;
   const tags = labels.map((l) => <span key={l} className="label" title={l}>{l}</span>);
   const heading = useId();
   return (
     <div className="side">
+      <div className="state" data-property={t('boardState')}>
+        {may.move ? (
+          <Chip name={t('boardState')} text={state} value={stateOf(item)}
+            onPick={(v) => { if (v !== stateOf(item)) void live.move({ id: item.id, column: v as BoardState }); }}
+            choices={BOARD_STATES.map((s) => ({ value: s, label: stateName(s), lead: <StateGlyph icon={COLUMN_ICON[s]} /> }))}>
+            {glyph}<span className="t">{state}</span><Line path={LINE.down} size={14} width={1.6} />
+          </Chip>
+        ) : <Said lead={glyph} text={state} />}
+      </div>
       <section className="details" aria-labelledby={heading}>
         <h2 id={heading}>{t('boardDetails')}</h2>
         <dl>
-          <Property label={t('boardState')}>
-            {may.move ? (
-              <Chip name={t('boardState')} text={state} lead={glyph} value={stateOf(item)}
-                onPick={(v) => { if (v !== stateOf(item)) void live.move({ id: item.id, column: v as BoardState }); }}
-                choices={BOARD_STATES.map((s) => ({ value: s, label: stateName(s), lead: <StateGlyph icon={COLUMN_ICON[s]} /> }))} />
-            ) : <Said lead={glyph} text={state} />}
-            <Needs item={item} admin={board.admin.name} />
-          </Property>
           <Property label={t('boardAssignee')}>
             {may.assign ? (
               <Chip name={t('boardAssignee')} text={name} lead={mark} value={who}
                 onPick={(v) => {
-                  if (v === who) return;
-                  // The queue files a ticket under an English title, and once it
-                  // is the agent's only the admin could still write one.
-                  if (v === AGENT && !isEnglish(item.title) && !detail?.ticket_title) onNaming();
-                  else void change({ assignee: assignTo(v) });
+                  if (v !== who) void change({ assignee: assignTo(v) });
                 }}
                 choices={[...board.people.map((p) => ({ value: p.key, label: p.name })), { value: AGENT, label: t('overviewCoder') },
                   { value: NOBODY, label: t('overviewNobody') }]
-                  .map((c) => ({ ...c, lead: <WhoMark value={c.value} name={c.label} size={20} /> }))} />
+                  .map((c) => ({ ...c, lead: <WhoMark value={c.value} name={c.label} size={22} /> }))} />
             ) : <Said lead={item.assignee && mark} text={name} quiet={!item.assignee} />}
           </Property>
+          <Planning item={item} board={board} may={may.edit} onChange={(fields) => void change(fields)} />
           <Property label={t('boardPriority')}>
             {may.edit ? (
               <Chip name={t('boardPriority')} text={priorityName(item.priority)} lead={bars} value={item.priority}
@@ -534,7 +567,7 @@ function Properties({ item, detail, board, live, may, why, onNaming }: {
             ) : labels.length ? <span className="tags">{tags}</span> : <Said text={t('none')} quiet />}
           </Property>
           <Property label={t('workProject')}>
-            <Said lead={!!project && <Monogram name={project.name} size={20} style={{ fontSize: 11 }} />} text={project?.name ?? ''} />
+            <Said lead={!!project && <Monogram name={project.name} size={22} style={{ fontSize: 12 }} />} text={project?.name ?? ''} />
           </Property>
           {!!request?.repo && <Property label={t('ticketRepository')}><Said text={request.repo} code /></Property>}
           {!!request?.branch && <Property label={t('overviewBranch')}><Said text={request.branch} code /></Property>}

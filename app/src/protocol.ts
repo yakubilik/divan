@@ -129,6 +129,13 @@ export interface ProviderCatalog {
   efforts: string[];
   perm_modes: string[];
   default_perm_mode?: string;
+  /** What a picker shows first, ranked by the daemon (docs/PROTOCOL.md):
+   *  every model it could place, strongest first, and the newest of each of the
+   *  four strongest families. Absent from a daemon older than this app. */
+  ranked?: string[];
+  top?: string[];
+  /** Older versions, offered only under a picker's More; Claude's dated ids. */
+  older_models?: ProviderCatalog['models'];
 }
 export type Catalog = Record<Provider, ProviderCatalog>;
 
@@ -760,6 +767,17 @@ export interface BoardItem {
   request_state: 'new' | 'approved' | 'rejected' | 'queued' | 'done' | null;
   cancelled: boolean;
   created_at: number; updated_at: number; moved_at: number | null;
+  /** Planning; absent from a daemon from before it: a task in the backlog. */
+  kind?: BoardKind; epic_id?: string; parent_id?: string; sprint_id?: string; rank?: number | null;
+}
+
+export type BoardKind = 'epic' | 'story' | 'task' | 'bug' | 'subtask';
+
+/** A product's sprint, as `board.snapshot` lists it. */
+export interface BoardSprint {
+  id: string; project_id: string; seq: number; name: string; goal: string;
+  state: 'planned' | 'active' | 'closed';
+  start_at: number | null; end_at: number | null; done: number; total: number;
 }
 
 export interface BoardProject { id: string; key: string; name: string; slug: string; hidden: boolean }
@@ -771,6 +789,8 @@ export interface BoardSnapshot {
   home: string;
   you: BoardYou; admin: BoardPerson; people: BoardPerson[];
   projects: BoardProject[]; items: BoardItem[];
+  /** Absent from a daemon from before planning. */
+  sprints?: BoardSprint[];
 }
 
 /** The answer to a poll that changed nothing. */
@@ -789,7 +809,8 @@ export interface BoardRequest {
 export interface BoardItemDetail {
   item: BoardItem;
   summary: string;
-  /** The English title its ticket is filed with; empty where nobody wrote one. */
+  /** Legacy: an English title older builds wrote for its ticket. Nothing files with
+   *  it; a ticket takes the item's own title. */
   ticket_title: string;
   agent: { goal: string; done_criteria: string[] } | null;
   question: { text: string; since: number | null } | null;
@@ -818,6 +839,9 @@ export interface Resident {
   home_chat_id: string | null;
   provider: string | null;
   account_id: string | null;
+  /** What its routine runs start on, unless a routine names its own. */
+  model?: string | null;
+  effort?: string | null;
   proactivity: 'off' | 'low' | 'normal' | 'high';
   /** `"22:00-08:00"`, or null. */
   quiet_hours: string | null;

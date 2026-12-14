@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -260,6 +261,10 @@ def now() -> float:
 # ---------- tickets ----------
 
 def slugify(text: str) -> str:
+    """A branch- and folder-safe name: ASCII only, letters folded (\u00f6 -> o,
+    \u0131 -> i), since a title may be in the owner's language and the slug lands
+    in git through the branch name."""
+    text = unicodedata.normalize("NFKD", text.replace("\u0131", "i")).encode("ascii", "ignore").decode()
     out = "".join(c.lower() if c.isalnum() else "-" for c in text)
     while "--" in out:
         out = out.replace("--", "-")

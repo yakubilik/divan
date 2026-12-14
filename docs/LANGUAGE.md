@@ -29,6 +29,25 @@ in `app/src/i18n.ts` and `web/src/lib/i18n.ts`).
 With English chosen, or with no pack on the computer, both clients show exactly
 the English of their string tables.
 
+## The language the agents speak
+
+`language = "tr"` (or any other code) at the top of `config.toml` is the
+language this computer's agents speak, which is not the screens' language
+(`default_lang`). Every session's preamble then says that every line to the
+person, a turn a background result woke included, every ticket or card an agent
+opens or edits and every message it sends to another chat or another Divan is
+in that language; code, commits and repository files keep the repository's own
+rule. Claude chats are reminded of it again before each turn's first word and
+after each tool call (`ClaudeProvider._language_line`). The queue takes it as
+its `owner_language` when its own `config.json` names none: it tells the worker and
+the verifier to write their summaries for the owner in it (never what goes to git), and
+words its own notifications, pushes and board notes from `<lang>/ustabasi/*.json`, English
+where a pack lacks a line. The queue's lines on a Plane item are worded from
+`<lang>/daemon/plane.json`. Without it,
+an agent follows the language of the person's own messages. A running daemon
+takes a change at its next start; a chat already open keeps the line it started
+with until its session is started again.
+
 ## What reads a pack
 
 | Words | English (in the repository) | Pack |
@@ -37,7 +56,10 @@ the English of their string tables.
 | The panel's screens | `web/src/lib/i18n.ts` | `<lang>/web/i18n.json` |
 | Daemon error codes | `ERR_KEYS` / `ERR_GENERAL` in both tables | the same two packs (`err…` keys) |
 | Push notifications | `PUSH_TEXT`, `LINK_PUSH_TEXT`, `TUNNEL_PUSH_TEXT`, `CAPTCHA_PUSH_TEXT`, `HANDOVER_PUSH_TEXT` in `daemon/divan/server.py` | `<lang>/daemon/server.json`: `push_text`, `link_push`, `tunnel_push`, `captcha_push`, `handover_push` |
-| The queue's pushes | `PUSH_LINE` in `ustabasi/ustabasi/notify.py` | `<lang>/daemon/server.json`: `ustabasi_push` |
+| The queue's pushes | `PUSH_LINE` (`words.PUSH`) in `ustabasi/ustabasi/words.py` | `<lang>/ustabasi/push.json` in the queue's `owner_language`; then, for a phone in another language, `<lang>/daemon/server.json`: `ustabasi_push` |
+| The queue's notifications and the questions it asks | `NOTIFY` in `ustabasi/ustabasi/words.py` | `<lang>/ustabasi/notify.json` |
+| The queue's notes on a ticket and a board card (a step's note, the line under a ticket) | `EVENTS` in `ustabasi/ustabasi/words.py` | `<lang>/ustabasi/events.json` |
+| The queue's comments on a Plane item | `SAID` in `daemon/divan/plane_sync.py` | `<lang>/daemon/plane.json`, in the daemon's `language` |
 
 A queue push is the ticket's title and the words for what happened (`PUSH_LINE`);
 a title too long for the banner is shortened, never those words, so a phone
@@ -69,7 +91,7 @@ nobody but the owner able to write them:
 
 ```sh
 cd ~/.divan/lang/tr
-for f in app/i18n.json web/i18n.json daemon/server.json; do
+for f in app/i18n.json web/i18n.json daemon/server.json ustabasi/notify.json ustabasi/push.json ustabasi/events.json; do
   install -m 0644 "$f" "/Users/Shared/divan/lang/tr/$f"
 done
 ```

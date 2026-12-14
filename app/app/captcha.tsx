@@ -22,8 +22,9 @@ import { useHandover } from '../src/use-handover';
  *  as they are pressed.
  *
  *  With the keyboard up the screen is what is left above it: the picture
- *  shrinks to fit, and the keys under it, Keyboard among them to put it away,
- *  stay in reach.
+ *  shrinks to fit, and Paste under it stays in reach. On a sign-in or a code
+ *  page the keyboard comes and goes with the page's field, as in a phone's
+ *  own browser; a captcha has Keyboard for it.
  *
  *  The screen closes itself when the daemon says it is over; Done and Give up
  *  are for when the page does not say so on its own. */
@@ -53,7 +54,6 @@ export default function CaptchaScreen() {
   const page = reason === 'login' || reason === 'code';
   const secret = reason === 'login' && !!frame?.focus?.secret;
   const title: Key = reason === 'login' ? 'hoLoginTitle' : reason === 'code' ? 'hoCodeTitle' : 'capTitle';
-  const hint: Key = reason === 'login' ? 'hoLoginHint' : reason === 'code' ? 'hoCodeHint' : 'capHint';
 
   // The picture as large as the room between the bar and the keys allows, at
   // the region's own shape; the room is less while the keyboard is up.
@@ -125,10 +125,8 @@ export default function CaptchaScreen() {
       {!ended && (
         <View style={{ paddingHorizontal: 12, paddingBottom: 8 + insets.bottom, gap: 8 }}>
           {!!v.error && <Text style={{ color: '#f88', fontSize: 12 }}>{v.error}</Text>}
-          <Text style={{ color: '#999', fontSize: 12, textAlign: 'center' }}>{t(hint)}</Text>
           <View style={{ flexDirection: 'row', gap: 8, justifyContent: 'center' }}>
-            {page && keyChip(t('hoTab'), () => v.send([{ type: 'key', key: 'Tab' }]))}
-            {keyChip(t('hoKeyboard'), v.type)}
+            {!page && keyChip(t('hoKeyboard'), v.type)}
             {keyChip(t('hoPaste'), v.paste)}
           </View>
         </View>

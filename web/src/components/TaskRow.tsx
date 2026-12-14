@@ -13,7 +13,7 @@
  *  row: the badge, the title, the number, the pill. */
 import { useId, useState, type HTMLAttributes, type ReactNode } from 'react';
 import { C, ON_COLOUR, SHADOW } from '../lib/theme';
-import { t } from '../lib/i18n';
+import { t, type Key } from '../lib/i18n';
 import { PILL, reducedMotion, type RowState } from '../lib/task-row';
 
 type Data = HTMLAttributes<HTMLElement> & Record<`data-${string}`, string | number | undefined>;
@@ -77,14 +77,14 @@ function Slot({ state, round }: { state: RowState; round: number | null }) {
   );
 }
 
-function Pill({ state }: { state: RowState }) {
-  const key = PILL[state];
+function Pill({ state, word }: { state: RowState; word?: Key }) {
+  const key = word ?? PILL[state];
   if (!key) return null;
   const { color, tint } = colours(state);
   return (
     <span className="dv-task-pill" data-pill={state} aria-hidden="true" style={{ color, background: tint }}>
       {t(key)}
-      {state === 'failed' && <Glyph d={GLYPH.retry} size={12} color={color} width={3} />}
+      {state === 'failed' && !word && <Glyph d={GLYPH.retry} size={12} color={color} width={3} />}
     </span>
   );
 }
@@ -99,12 +99,14 @@ export function DetailLine({ label, meta }: { label: ReactNode; meta?: ReactNode
   );
 }
 
-export function TaskRow({ state, round = null, title, meta, word, index = 0, after, details, region, rootProps, buttonProps, titleProps, label }: {
+export function TaskRow({ state, round = null, title, meta, word, pill, index = 0, after, details, region, rootProps, buttonProps, titleProps, label }: {
   state: RowState; round?: number | null; title: string;
   /** `#n`, in mono beside the title. */
   meta: string;
   /** The state in words, said first: the badge's text. */
   word: string;
+  /** The pill's word, where it is not the state's own (`NOTICE_PILL`). */
+  pill?: Key;
   /** Its place among the rows that arrived together: the stagger. */
   index?: number;
   /** A small word after the title (a notice still queued for the agent). */
@@ -147,7 +149,7 @@ export function TaskRow({ state, round = null, title, meta, word, index = 0, aft
         <span {...titleProps} className="dv-task-title"
           style={{ minWidth: 0, flex: 1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{title}</span>
         {after && <span className="dv-task-after">{after}</span>}
-        <Pill state={state} />
+        <Pill state={state} word={pill} />
         <span className="dv-task-chev" aria-hidden="true">
           <Glyph d={GLYPH.chevron} size={15} color={C.mute} width={2.2} />
         </span>

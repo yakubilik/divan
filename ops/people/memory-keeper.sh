@@ -93,13 +93,25 @@ Touch nothing except files under $BRAIN/memory/, and not memory/index.md. When d
 per project saying what you added."
 
 say "working ${#NOTES[@]} note(s)"
-if ! "$CLAUDE" -p "$PROMPT" --model "$MODEL" --add-dir "$WORK" \
-      --permission-mode acceptEdits --allowedTools "Read Edit Write Glob Grep" \
-      --disallowedTools "Bash WebFetch WebSearch Agent Task" >> "$LOG" 2>&1; then
-  say "the model run failed; notes left in the inbox"
+# The computer's own Claude sign-in first, then each one added to the admin's
+# Divan (the same accounts its pool moves between): a sign-in at its limit is
+# no reason to leave a night's notes waiting.
+SIGNINS=("")
+for home in "${DIVAN_ACCOUNTS:-$ADMIN_HOME/.divan/accounts}"/claude-*; do
+  [ -d "$home" ] && [ ! -L "$home" ] && SIGNINS+=("$home")
+done
+worked=0
+for home in "${SIGNINS[@]}"; do
+  if [ -n "$home" ]; then export CLAUDE_CONFIG_DIR="$home"; else unset CLAUDE_CONFIG_DIR; fi
+  if "$CLAUDE" -p "$PROMPT" --model "$MODEL" --add-dir "$WORK" \
+       --permission-mode acceptEdits --allowedTools "Read Edit Write Glob Grep" \
+       --disallowedTools "Bash WebFetch WebSearch Agent Task" >> "$LOG" 2>&1; then
+    worked=1; break
+  fi
   git checkout -q -- . ; git clean -qfd
-  exit 1
-fi
+  if [ -n "$home" ]; then say "the model run failed on sign-in ${home##*/}"; else say "the model run failed on this computer's own sign-in"; fi
+done
+if [ "$worked" != 1 ]; then say "no sign-in could do it; notes left in the inbox"; exit 1; fi
 
 # Anything outside memory/*.md is not the keeper's to change.
 BAD=$(git status --porcelain -uall | awk '{print $2}' | grep -v -E '^memory/[A-Za-z0-9_-]+\.md$' || true)

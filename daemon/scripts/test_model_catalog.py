@@ -82,6 +82,26 @@ def shaping() -> None:
     check("no effort setting" in rows[1]["hint"],
           "and says so when the control is missing", rows[1]["hint"])
 
+    print("\nolder versions, for a picker's More")
+    cat = {
+        "aliases": {"opus": {"default": "claude-opus-5-5"}, "haiku": {"default": "claude-haiku-5-5"}},
+        "models": [
+            {"id": "claude-opus-4-1", "family": "opus", "display_name": "Opus 4.1"},
+            {"id": "claude-opus-4-8", "family": "opus", "display_name": "Opus 4.8", "advisor_rank": 5},
+            {"id": "claude-opus-5-5", "family": "opus", "display_name": "Opus 5.5", "advisor_rank": 7},
+            {"id": "claude-haiku-5-5", "family": "haiku", "display_name": "Haiku 5.5", "advisor_rank": 4},
+            {"id": "claude-mythos-5", "family": "mythos", "display_name": "Mythos 5", "advisor_rank": 9},
+        ],
+    }
+    shaped, older = cm._shape(cat), cm._older(cat)
+    check([r["id"] for r in shaped] == ["opus", "haiku"],
+          "the list every client reads holds the aliases alone, as before", repr(shaped))
+    check([(r["id"], r["model_id"]) for r in older] == [("claude-opus-4-8", "claude-opus-4-8")],
+          "a ranked older version of an aliased family is offered apart, by its dated id; "
+          "an unranked one and a family no alias names are not offered", repr(older))
+    check(cm._families(cat) == ("opus", "haiku"),
+          "families are ordered by the rank of the model each alias points at", repr(cm._families(cat)))
+
 
 def _stub_catalog(label: str) -> bytes:
     """A file shaped like the binary: the catalog somewhere in the middle of it."""
@@ -109,6 +129,53 @@ def refresh() -> None:
         again = cm.models()
         check(again and again[0]["label"] == "After 2",
               "and read again once the binary is replaced — no restart", repr(again))
+    finally:
+        cm.cli_path = real
+        Path(stub).unlink(missing_ok=True)
+        cm._cache = None
+
+
+# What Claude Code 2.1.346 answers `initialize` with, cut to what is read.
+_INIT_ANSWER = (
+    '{"type":"control_response","response":{"subtype":"success","request_id":"models",'
+    '"response":{"models":['
+    '{"value":"default","resolvedModel":"claude-opus-5-5","displayName":"Default (recommended)",'
+    '"description":"Use the default model (currently Opus 5.5)","supportsEffort":true,'
+    '"supportedEffortLevels":["low","medium","high","xhigh","max"]},'
+    '{"value":"fable","resolvedModel":"claude-fable-5-2","displayName":"Fable",'
+    '"description":"Fable 5.2 \u00b7 For your toughest challenges","supportsEffort":true,'
+    '"supportedEffortLevels":["max","low","high"]},'
+    '{"value":"opus","resolvedModel":"claude-opus-5-5","displayName":"Opus",'
+    '"description":"Opus 5.5 \u00b7 For complex work \u00b7 $4/$20 per Mtok","supportsEffort":true,'
+    '"supportedEffortLevels":["low","medium","high"]},'
+    '{"value":"haiku","resolvedModel":"claude-haiku-5-5","displayName":"Haiku",'
+    '"description":"Haiku 5.5","supportsEffort":false}]}}}'
+)
+
+
+def asked() -> None:
+    print("\na binary that does not carry the catalog as text is asked for its models")
+    if sys.platform == "win32":
+        print("  skip no shell stub on Windows")
+        return
+    import os
+    import tempfile
+
+    cm._cache = None
+    with tempfile.NamedTemporaryFile("w", suffix="-claude", delete=False) as fh:
+        fh.write(f"#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{_INIT_ANSWER}'\n")
+        stub = fh.name
+    os.chmod(stub, 0o755)
+    real, cm.cli_path = cm.cli_path, lambda: stub
+    try:
+        rows = cm.models()
+        check([(r["id"], r["model_id"], r["label"]) for r in rows or []]
+              == [("opus", "claude-opus-5-5", "Opus 5.5"), ("fable", "claude-fable-5-2", "Fable 5.2"),
+                  ("haiku", "claude-haiku-5-5", "Haiku 5.5")],
+              "one row per alias, default left out and opus first, named by version", repr(rows))
+        check([r["efforts"] for r in rows or []] == [["low", "medium", "high"], ["low", "high", "max"], []],
+              "efforts in picker order, none where the model takes none", repr(rows))
+        check(cm.resolved("fable") == "claude-fable-5-2", "and the answer is cached like the catalog")
     finally:
         cm.cli_path = real
         Path(stub).unlink(missing_ok=True)
@@ -159,6 +226,7 @@ def main() -> None:
     shaping()
     unreadable()
     refresh()
+    asked()
     installed()
     print("\nall checks passed" if not failures else f"\n{failures} FAILED")
     sys.exit(1 if failures else 0)

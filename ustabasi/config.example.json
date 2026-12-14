@@ -5,6 +5,8 @@
  "claude_accounts": [
   {"name": "main", "dir": "~/.claude"}
  ],
+ "gemini_accounts": [],
+ "gemini_models": {"worker": "gemini-4-neon-xhigh", "verifier": "gemini-4-neon-high"},
  "notify_cmd": [],
  "worktree_links": {
   "/path/to/divan": ["daemon/.venv312", "app/node_modules", "web/node_modules"]
@@ -12,6 +14,10 @@
  "default_verify_cmd": {
   "/path/to/divan": "sh ustabasi/scripts/test.sh"
  },
+ "local_ci": {
+  "/path/to/divan": "sh scripts/check.sh"
+ },
+ "local_ci_only": [],
  "deliveries": [
   {"name": "Divan app", "repo": "/path/to/divan", "branch": "main",
    "paths": ["app/"], "cmd": ["/bin/sh", "/path/to/divan/ustabasi/bin/deliver-divan.sh"],

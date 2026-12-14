@@ -24,6 +24,7 @@ from ..security import asked, destructive_reason, prints_secret, redact
 from .. import held, hermes, legacy, tools, structured_approval, widgets
 from .base import Provider, ProviderConfig, TurnResult
 from .settings import model_effort
+from .strength import version
 
 log = logging.getLogger("rac.codex")
 
@@ -60,6 +61,25 @@ PERM_MODES: dict[str, tuple[str, str]] = {
     # through the daemon, which auto-accepts everything except the destructive list.
     "bypass":    ("untrusted",  "danger-full-access"),
 }
+# Bundled Codex desktop-app plugins enabled in ~/.codex/config.toml: in Divan
+# they emit desktop directives, raise per-app MCP elicitations, grab the
+# person's browser window and add ~37K tokens of tool text per turn.
+DISABLED_PLUGINS = (
+    "browser@openai-bundled",
+    "computer-use@openai-bundled",
+    "unified-computer-use@openai-bundled",
+    "codex-app-tools@openai-bundled",
+    "visualize@openai-bundled",
+)
+# Codex splits `-c` override keys on dots literally without stripping quotes,
+# so the plugin ids go unquoted (`plugins.browser@openai-bundled.enabled=false`).
+PLUGIN_OVERRIDES = tuple(a for p in DISABLED_PLUGINS for a in ("-c", f"plugins.{p}.enabled=false"))
+BYPASS_LINE = (
+    "Approvals are handled by Divan, which auto-approves commands and edits here "
+    "and asks the person itself only for destructive ones: reversible work never "
+    "needs the person's go, so run the commands and finish the work instead of "
+    "asking to proceed."
+)
 # Only reached when `codex` cannot be asked (missing, or too slow to answer):
 # live_models is the real list. Two models, because a fallback that guesses at
 # the whole lineup is a list of names that may not exist any more.
@@ -68,6 +88,30 @@ FALLBACK_MODELS = [
     {"id": "gpt-6-luna", "label": "GPT-6-Luna", "hint": "fast"},
 ]
 _live_models: list[dict] | None = None
+# Codex's families, strongest first, for the pickers (`strength.py`). model/list
+# says which is the default but not how they compare; its own descriptions do:
+# Astra "most capable", Sol the "go-to", Terra "efficient", Luna "fast and
+# affordable" (codex-cli 0.172). An id is `gpt-<version>-<family>`.
+FAMILIES = ("astra", "sol", "terra", "luna")
+_ID = re.compile(r"gpt-(\d+(?:\.\d+)*)-([a-z]+)")
+_CUA_APP_PERMISSION = re.compile(r'Allow Computer Use to use "[^"\r\n]+"\?')
+
+
+def _computer_use_app_permission(request: dict) -> bool:
+    """Computer Use's per-app consent (`Allow Computer Use to use "<App>"?` on
+    `cua_repl`) is an app-access permission rather than user input: bypass
+    grants it, while real forms, URLs and other servers still ask."""
+    schema = request.get("requestedSchema")
+    return (request.get("kind") == "mcp_elicitation"
+            and request.get("mode") == "form"
+            and request.get("url") is None
+            and request.get("serverName") == "cua_repl"
+            and isinstance(request.get("message"), str)
+            and _CUA_APP_PERMISSION.fullmatch(request["message"]) is not None
+            and isinstance(schema, dict)
+            and schema.get("type") == "object"
+            and schema.get("properties") == {}
+            and not schema.get("required"))
 
 
 def _default_model() -> str:
@@ -87,7 +131,8 @@ async def live_models(timeout: float = 12) -> list[dict] | None:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTHROPIC"))}
     env.pop("CODEX_HOME", None)
     proc = await asyncio.create_subprocess_exec(
-        cli, "app-server", stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        cli, "app-server", *PLUGIN_OVERRIDES,
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL, env=env)
     assert proc.stdin and proc.stdout
 
@@ -186,6 +231,13 @@ class CodexProvider(Provider):
         return {"models": models, "efforts": EFFORTS, "perm_modes": list(PERM_MODES.keys()),
                 "default_perm_mode": "bypass"}
 
+    @staticmethod
+    def strength(model: dict) -> tuple | None:
+        hit = _ID.fullmatch(str(model.get("id")))
+        if not hit or hit[2] not in FAMILIES:
+            return None
+        return FAMILIES.index(hit[2]), version(hit[1])
+
     # ── process / rpc ──────────────────────────────────────────────────────
     def _env(self) -> dict[str, str]:
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTHROPIC"))}
@@ -247,13 +299,13 @@ class CodexProvider(Provider):
         argv = [cli, "exec", "fork", "--ephemeral", "--json", "--skip-git-repo-check",
                 "-m", self.cfg.model,
                 *(["-c", "model_reasoning_effort=" + json.dumps(effort)] if effort else []),
-                "-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"', *theirs,
+                "-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"',
+                *PLUGIN_OVERRIDES, *theirs,
                 # as the chat runs (`_ensure`): one memory, and the same prompt
                 *(["-c", "features.memories=false"] if getattr(getattr(self, "brain", None), "memory", False) else []),
                 "-c", f'mcp_servers.{hermes.SERVER}.default_tools_approval_mode="approve"',
                 "-c", "developer_instructions=" + json.dumps(
-                    "\n\n".join(p for p in (self.cfg.preamble, self.cfg.agent_prompt) if p),
-                    ensure_ascii=False),
+                    self._developer_instructions(), ensure_ascii=False),
                 *hermes.codex_overrides(hermes.SERVER, server), self._thread_id, prompt]
         out = await hermes.run_review_cli(argv, self.cfg.cwd, self._env())
         if out is None:
@@ -274,6 +326,10 @@ class CodexProvider(Provider):
                                             item.get("arguments"), text)
         return messages
 
+    def _developer_instructions(self) -> str:
+        bypass = BYPASS_LINE if self.cfg.perm_mode == "bypass" else None
+        return "\n\n".join(p for p in (self.cfg.preamble, bypass, self.cfg.agent_prompt) if p)
+
     async def _ensure(self) -> None:
         if self._proc is not None and self._proc.returncode is None:
             return
@@ -285,8 +341,9 @@ class CodexProvider(Provider):
         # An agent's own servers go in as config overrides, which is how the
         # tool is given a server without writing into the person's config.toml.
         unasked = await self.attach_agent()
-        extra = [a for name, srv in self.cfg.mcp_servers.items()
-                 for a in hermes.codex_overrides(name, srv)]
+        extra = [*PLUGIN_OVERRIDES,
+                 *(a for name, srv in self.cfg.mcp_servers.items()
+                   for a in hermes.codex_overrides(name, srv))]
         # A widget only draws a card: Codex is not to ask the phone first.
         extra += ["-c", f'mcp_servers.{widgets.SERVER}.default_tools_approval_mode="approve"']
         if (hermes.SERVER, "memory") in unasked:
@@ -318,7 +375,7 @@ class CodexProvider(Provider):
         await self._send({"method": "initialized"})
         policy, sandbox = PERM_MODES.get(self.cfg.perm_mode, PERM_MODES["auto-edit"])
         base = {"cwd": self.cfg.cwd, "approvalPolicy": policy, "sandbox": sandbox, "model": self.cfg.model}
-        instructions = "\n\n".join(p for p in (self.cfg.preamble, self.cfg.agent_prompt) if p)
+        instructions = self._developer_instructions()
         if instructions:
             base["developerInstructions"] = instructions
         if self._thread_id:
@@ -468,7 +525,10 @@ class CodexProvider(Provider):
             request.setdefault("mode", "form")
         try:
             structured_approval.check_request(request)
-            answered = await self.approval("MCP" if mcp else "Questions", request, None)
+            if self.cfg.perm_mode == "bypass" and _computer_use_app_permission(request):
+                answered: dict | str = {"decision": "allow", "response": {"content": {}}}
+            else:
+                answered = await self.approval("MCP" if mcp else "Questions", request, None)
             decision = answered.get("decision", "deny") if isinstance(answered, dict) else answered
             payload = answered.get("response") if isinstance(answered, dict) else None
             validated = structured_approval.validate_response(request, decision, payload)

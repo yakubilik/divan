@@ -9,6 +9,12 @@ takes, and the alias (`opus`, `sonnet`, …) each family resolves to — as a
 minified JS object literal. This finds that object in the file and shapes it
 into the catalog the phone renders.
 
+From Claude Code 2.1.346 the object is no longer in the binary as text, so a
+binary without it is asked instead: the `initialize` answer of the stream-json
+protocol the SDK speaks lists the models the CLI offers, with no sign-in and no
+network. That answer has no context windows, older versions or ranks, so the
+binary is still read first wherever it can be.
+
 The binary read is deliberately the one the SDK will spawn: claude_agent_sdk
 prefers the `claude` it bundles over anything on PATH, so a newer CLI in
 ~/.local/bin is *not* what a chat runs, and listing its models would offer the
@@ -27,8 +33,12 @@ import mmap
 import os
 import re
 import shutil
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
+
+from .strength import version
 
 log = logging.getLogger("rac.claude.models")
 
@@ -51,9 +61,15 @@ _IDENT = re.compile(r"[A-Za-z_$][A-Za-z_$0-9]*")
 # `e6` looking like an identifier.
 _NUM = re.compile(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
 
-# (path, size, mtime) → shaped models. Keyed on the file so a CLI updated under
-# a running daemon is picked up without a restart.
-_cache: tuple[tuple, list[dict]] | None = None
+# (path, size, mtime) → shaped models, the older versions and the families'
+# order. Keyed on the file so a CLI updated under a running daemon is picked up
+# without a restart.
+_cache: tuple[tuple, list[dict], list[dict], tuple[str, ...]] | None = None
+
+# The families' order when the binary's catalog cannot be read, strongest
+# first, for the hand-written list in claude.py.
+FAMILIES = ("fable", "opus", "sonnet", "haiku")
+_ID = re.compile(r"claude-([a-z]+)-(\d+(?:-\d+)*)")
 
 # The alias a chat opens on when nobody picks; it heads the list.
 DEFAULT = "opus"
@@ -197,43 +213,133 @@ def _hint(row: dict, tiers: dict, is_best: bool, has_efforts: bool) -> str:
     return " · ".join(bits)
 
 
+def _row(choice: str, row: dict, tiers: dict, is_best: bool) -> dict:
+    """One picker row: `choice` is what a chat stores, an alias or a dated id."""
+    caps = row.get("capabilities") or []
+    efforts: list[str] = []
+    if "effort" in caps:
+        efforts = [e for e in _EFFORT_ORDER
+                   if e in _BASE_EFFORTS or _EFFORT_CAPS[e] in caps]
+    model = {
+        "id": choice,
+        "label": row.get("display_name") or row["id"],
+        "model_id": row["id"],
+        "hint": _hint(row, tiers, is_best, bool(efforts)),
+        "efforts": efforts,
+    }
+    if row.get("default_effort") in efforts:
+        model["default_effort"] = row["default_effort"]
+    return model
+
+
 def _shape(cat: dict) -> list[dict] | None:
     """Catalog → the picker rows, one per alias the CLI resolves.
 
     The aliases are the choice worth offering: they are the families this CLI
     still points somewhere, and each one follows its family forward on its own
-    as the CLI updates. Dated ids in the catalog's long tail are not offered.
+    as the CLI updates. Dated ids in the catalog's long tail are not offered
+    here (`_older` is where the recent ones go).
     """
     tiers = cat.get("pricing_tiers") or {}
     rows = {m["id"]: m for m in cat.get("models") or [] if m.get("id")}
     best = cat.get("best")
-    out: list[dict] = []
+    out: list[tuple] = []
     for alias, spec in (cat.get("aliases") or {}).items():
-        model_id = (spec or {}).get("default")
-        row = rows.get(model_id)
+        row = rows.get((spec or {}).get("default"))
         if not row:
             continue
-        caps = row.get("capabilities") or []
-        efforts: list[str] = []
-        if "effort" in caps:
-            efforts = [e for e in _EFFORT_ORDER
-                       if e in _BASE_EFFORTS or _EFFORT_CAPS[e] in caps]
-        model = {
-            "id": alias,
-            "label": row.get("display_name") or model_id,
-            "model_id": model_id,
-            "hint": _hint(row, tiers, alias == best, bool(efforts)),
-            "efforts": efforts,
-        }
-        if row.get("default_effort") in efforts:
-            model["default_effort"] = row["default_effort"]
         # advisor_rank runs weakest-first in the catalog, which is the reverse of
         # how a picker reads; the fallback keeps an unranked model last.
-        out.append((row.get("advisor_rank") or 0, model))
+        out.append((row.get("advisor_rank") or 0, _row(alias, row, tiers, alias == best)))
     # The first row is what a chat opens on when nobody picks, on the daemon and
     # on every client: the latest Opus (owner, 2 Dec 2026).
     out.sort(key=lambda pair: (pair[1]["id"] != DEFAULT, -pair[0]))
     return [m for _, m in out] or None
+
+
+def _older(cat: dict) -> list[dict]:
+    """The older versions of the families the aliases follow, by their dated
+    ids, for a picker's More, where a chat can be pinned to the version before.
+    Only the ones the CLI still ranks (`advisor_rank`): nothing says it still
+    runs the rest of the catalog's long tail. They are sent apart from the
+    aliases (`older_models`) because a client older than the More row draws
+    every model it is given in one list."""
+    tiers = cat.get("pricing_tiers") or {}
+    rows = {m["id"]: m for m in cat.get("models") or [] if m.get("id")}
+    aliased = {(spec or {}).get("default") for spec in (cat.get("aliases") or {}).values()}
+    families = {rows[m]["family"] for m in aliased if m in rows and rows[m].get("family")}
+    older = [r for r in rows.values() if r["id"] not in aliased
+             and r.get("family") in families and r.get("advisor_rank")]
+    older.sort(key=lambda r: -r["advisor_rank"])
+    return [_row(r["id"], r, tiers, False) for r in older]
+
+
+def _families(cat: dict) -> tuple[str, ...]:
+    """The families the aliases name, strongest first: by the CLI's own
+    advisor_rank of the model each alias points at. The rank is per model and
+    families overlap in it (Haiku 5.5 and Sonnet 5 share one), so a family is
+    placed by its newest model only."""
+    rows = {m["id"]: m for m in cat.get("models") or [] if m.get("id")}
+    ranks: dict[str, int] = {}
+    for spec in (cat.get("aliases") or {}).values():
+        row = rows.get((spec or {}).get("default"))
+        if row and row.get("family"):
+            ranks[row["family"]] = row.get("advisor_rank") or 0
+    return tuple(sorted(ranks, key=lambda f: -ranks[f]))
+
+
+# The request the SDK sends when it connects; its answer carries `models`.
+_INIT = b'{"type":"control_request","request_id":"models","request":{"subtype":"initialize"}}\n'
+
+
+def _from_init(listed: list) -> list[dict] | None:
+    """The `models` of an `initialize` answer → the picker rows: one per alias,
+    `default` left out (it is `opus` under another name), the default first."""
+    out: list[dict] = []
+    for m in listed:
+        alias, model_id = m.get("value"), m.get("resolvedModel")
+        if not alias or not model_id or alias == "default":
+            continue
+        # "Opus 5.5 · For complex work and everyday tasks · $4/$20 per Mtok"
+        name, _, rest = str(m.get("description") or "").partition(" · ")
+        shown = str(m.get("displayName") or "")
+        levels = (m.get("supportedEffortLevels") or []) if m.get("supportsEffort") else []
+        out.append({
+            "id": alias,
+            "label": name if name and name.startswith(shown) else shown or model_id,
+            "model_id": model_id,
+            "hint": rest,
+            "efforts": [e for e in _EFFORT_ORDER if e in levels],
+        })
+    out.sort(key=lambda row: row["id"] != DEFAULT)
+    return out or None
+
+
+def _asked(path: str) -> list[dict] | None:
+    """The model list the CLI gives when asked, in an empty home: none of this
+    machine's settings, plugins or sign-ins, so the list is the CLI's own, as
+    the catalog in the binary was."""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as home:
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("ANTHROPIC_", "CLAUDE_"))}
+        env.update(HOME=home, USERPROFILE=home, CLAUDE_CONFIG_DIR=home)
+        try:
+            done = subprocess.run(
+                [path, "--output-format", "stream-json", "--input-format", "stream-json", "--verbose"],
+                input=_INIT, capture_output=True, cwd=home, env=env, timeout=10)
+        except (OSError, subprocess.SubprocessError) as exc:
+            log.warning("could not ask %s for its models: %s", path, exc)
+            return None
+    for line in done.stdout.splitlines():
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(msg, dict) or msg.get("type") != "control_response":
+            continue
+        answer = msg.get("response")
+        if isinstance(answer, dict) and answer.get("request_id") == "models":
+            return _from_init((answer.get("response") or {}).get("models") or [])
+    return None
 
 
 def models() -> list[dict] | None:
@@ -249,17 +355,24 @@ def models() -> list[dict] | None:
     key = (path, st.st_size, st.st_mtime_ns)
     if _cache and _cache[0] == key:
         return _cache[1]
+    shaped = None
     try:
         src = _object_source(path)
-        if not src:
-            log.warning("no model catalog found in %s", path)
-            return None
-        shaped = _shape(json.loads(_to_json(src)))
+        if src:
+            cat = json.loads(_to_json(src))
+            shaped, older, families = _shape(cat), _older(cat), _families(cat)
     except Exception as exc:
         log.warning("model catalog in %s unreadable: %s", path, exc)
-        return None
-    if shaped:
-        _cache = (key, shaped)
+    if not shaped:
+        try:
+            shaped, older, families = _asked(path), [], ()
+        except Exception as exc:
+            log.warning("model list from %s unreadable: %s", path, exc)
+            return None
+        if not shaped:
+            log.warning("no model catalog found in %s", path)
+            return None
+    _cache = (key, shaped, older, families)
     return shaped
 
 
@@ -267,6 +380,21 @@ def cached() -> list[dict] | None:
     """What models() last read, without going near the disk. For the callers on
     a turn's path, which must not stop to scan a 200 MB binary."""
     return _cache[1] if _cache else None
+
+
+def older() -> list[dict]:
+    """The older versions that read found (`_older`), from the cache only."""
+    return _cache[2] if _cache else []
+
+
+def strength(model: dict) -> tuple | None:
+    """Where a picker row stands (`strength.py`): its family by the order the
+    CLI ranks them in, and its version out of the id it runs, `claude-opus-4-8`."""
+    hit = _ID.fullmatch(str(model.get("model_id") or model.get("id")))
+    families = (_cache[3] if _cache else None) or FAMILIES
+    if not hit or hit[1] not in families:
+        return None
+    return families.index(hit[1]), version(hit[2])
 
 
 def resolved(alias: str) -> str | None:

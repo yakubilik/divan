@@ -1103,15 +1103,18 @@ export function Quoted({ children, style }: {
 
 /** The box at the bottom of a panel: `height:40px; border-radius:20px` on the
  *  page's colour under a hairline ring, `400 13.5px`, its placeholder in the
- *  meta grey. A real field — what a session is for is answering it — and the
- *  return key sends, because a send button inside a 40 pt box is the frame's
- *  own arrangement for the command bar and not for this one.
+ *  meta grey. A real field — what a session is for is answering it. Given
+ *  `onSend`, the return key sends and so does a round send disc at the end of
+ *  the row, the chat composer's own (`TicketChat.tsx`): the ink disc while
+ *  there is something to send, the quiet fill and a disabled button while
+ *  there is not. The frame drew the key alone, and on a phone there is no key
+ *  to see (6 Dec 2026: a reply nobody could find how to send).
  *
  *  Nothing about it is ever faded or shut: an answer in flight is a moment, and
  *  a box that greyed itself for it would be a screen saying "you cannot type"
  *  about the one thing it is for. Whether a press lands while the last one is
  *  still out is the screen's business, and it says so in words. */
-export function Composer({ placeholder, value, onChange, onSend, readOnly, style, after }: {
+export function Composer({ placeholder, value, onChange, onSend, readOnly, style, after, pill }: {
   placeholder: string;
   value: string;
   onChange: (text: string) => void;
@@ -1122,8 +1125,12 @@ export function Composer({ placeholder, value, onChange, onSend, readOnly, style
   /** Drawn on the right of the box, inside its margin: the microphone
    *  (`components/Mic.tsx`). A box with nothing beside it is the bare field. */
   after?: React.ReactNode;
+  /** The microphone and the button inside one round box, which is the field. */
+  pill?: boolean;
 }) {
   const margin = '0 12px 12px';
+  const row = !!(after || onSend);
+  const ready = !!value.trim();
   const field = (
     <input
       type="text" value={value} readOnly={readOnly} placeholder={placeholder} aria-label={placeholder}
@@ -1134,20 +1141,38 @@ export function Composer({ placeholder, value, onChange, onSend, readOnly, style
         onSend();
       }}
       style={{
-        flex: after ? 1 : 'none', minWidth: 0, margin: after ? 0 : margin,
-        height: SIZE.field, boxSizing: 'border-box',
-        borderRadius: RADIUS.field, background: T.bg, border: 'none',
-        boxShadow: `0 0 0 1px ${T.line}`, padding: '0 14px',
-        fontFamily: 'inherit', fontSize: 13.5, color: T.ink, outline: 'none',
-        ...(after ? null : style),
+        flex: row ? 1 : 'none', minWidth: 0, margin: row ? 0 : margin,
+        height: pill ? 38 : SIZE.field, boxSizing: 'border-box',
+        borderRadius: pill ? 0 : RADIUS.field, background: pill ? 'transparent' : T.bg, border: 'none',
+        boxShadow: pill ? 'none' : `0 0 0 1px ${T.line}`, padding: pill ? 0 : '0 14px',
+        fontFamily: 'inherit', fontSize: pill ? 14 : 13.5, color: T.ink, outline: 'none',
+        ...(row ? null : style),
       }}
     />
   );
-  if (!after) return field;
+  if (!row) return field;
   return (
-    <div style={{ flex: 'none', margin, display: 'flex', alignItems: 'center', gap: 8, ...style }}>
+    <div style={{
+      flex: 'none', margin, display: 'flex', alignItems: 'center', gap: pill ? 4 : 8,
+      ...(pill ? { boxSizing: 'border-box', height: 40, padding: '0 4px 0 16px', borderRadius: 20, boxShadow: `inset 0 0 0 1px ${T.line2}` } : null),
+      ...style,
+    }}>
       {field}
       {after}
+      {onSend && (
+        <button
+          type="button" onClick={onSend} disabled={!ready}
+          title={tl('divanSend')} aria-label={tl('divanSend')} data-send={ready ? 'armed' : 'rest'}
+          style={{
+            width: pill ? 32 : SIZE.field, height: pill ? 32 : SIZE.field, borderRadius: (pill ? 32 : SIZE.field) / 2, flexShrink: 0,
+            cursor: ready ? 'pointer' : 'default', border: 'none', padding: 0,
+            background: ready ? T.ink : pill ? T.line2 : T.s2,
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+          }}
+        >
+          <Icon path={P.send} size={16} color={ready ? T.onInk : T.ink3} width={2.4} />
+        </button>
+      )}
     </div>
   );
 }

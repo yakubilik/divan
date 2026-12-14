@@ -73,7 +73,9 @@ export function useMic({ hostKey, folder, onCommit, scopeKey }: {
 
 /** The round button beside a box. Draws nothing when this browser has no way
  *  to listen, rather than a button that cannot work. */
-export function MicButton({ mic, size = 36 }: { mic: Dictation; size?: number }) {
+/** `bare` leaves the button without a ground or a ring until it listens: for one
+ *  that sits inside a box of its own. */
+export function MicButton({ mic, size = 36, bare }: { mic: Dictation; size?: number; bare?: boolean }) {
   if (!mic.listens) return null;
   const listening = mic.state === 'listening';
   const waiting = mic.state === 'thinking' || mic.state === 'installing';
@@ -89,8 +91,8 @@ export function MicButton({ mic, size = 36 }: { mic: Dictation; size?: number })
       style={{
         width: size, height: size, borderRadius: size / 2, flexShrink: 0,
         cursor: waiting ? 'default' : 'pointer',
-        background: listening ? C.accent : C.surface2,
-        border: `1px solid ${listening ? C.accent : C.border}`,
+        background: listening ? C.accent : bare ? 'transparent' : C.surface2,
+        border: `1px solid ${listening ? C.accent : bare ? 'transparent' : C.border}`,
         display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 0,
       }}
     >
@@ -145,7 +147,7 @@ export function DictatingComposer({ hostKey, value, onChange, placeholder, ...re
         readOnly={mic.locked}
         placeholder={listening ? t('micListening') : placeholder}
         onSend={rest.onSend && (() => { if (mic.state !== 'idle') { mic.stop(); return; } rest.onSend!(); })}
-        after={<MicButton mic={mic} size={40} />}
+        after={<MicButton mic={mic} size={rest.pill ? 32 : 40} bare={rest.pill} />}
       />
       {(mic.error || mic.state === 'installing') && (
         <div style={{ margin: '-6px 12px 12px', ...rest.style }}><MicNote mic={mic} /></div>

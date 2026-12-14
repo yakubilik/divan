@@ -104,6 +104,18 @@ DEFAULT_PORT = 8790
 BOARD_GROUP = "divanpeople"
 
 
+#: The language codes `Config.language` is usually written as, by the name a
+#: prompt calls them; anything else is used as written ("Swedish").
+LANGUAGES = {"en": "English", "tr": "Turkish", "de": "German", "fr": "French", "es": "Spanish",
+             "it": "Italian", "nl": "Dutch", "pt": "Portuguese", "ru": "Russian", "ar": "Arabic",
+             "ja": "Japanese", "zh": "Chinese", "ko": "Korean"}
+
+
+def language_name(code: str | None) -> str:
+    """"tr" -> "Turkish"; empty for no language set."""
+    code = (code or "").strip()
+    return LANGUAGES.get(code.lower(), code)
+
 def _mtime(path: Path) -> float | None:
     try:
         return path.stat().st_mtime_ns
@@ -183,6 +195,10 @@ class Device:
     # itself (`access_device`): the one every later sign-in of that mail at
     # that hostname is given again.
     access_for: str | None = None
+    # Set by the phone app's `hello` ("iPhone", or push / VoIP / reconnect
+    # metadata — never by a helper script naming itself): fallback for
+    # non-socket sends (`Session._surface_note`).
+    app: bool = False
 
 
 # How many addresses a tunnel device is remembered at. A browser that has been
@@ -361,6 +377,7 @@ class Config:
     # re-read like the tunnel's settings.
     board_door: str = ""
     board_group: str = BOARD_GROUP
+    board_admins: list[str] = field(default_factory=list)
     board_home: str = ""
     # Shared project memory on a shared Mac (docs/MULTIUSER.md): the inbox
     # folder (the site pack's `paths.memory_inbox`) the admin's memory keeper
@@ -377,6 +394,14 @@ class Config:
     # The language the panel and the app open in for a person who has not
     # picked one (`en`, `tr`); empty, they follow the device. Set by hand.
     default_lang: str = ""
+    # The language this daemon's agents speak (`tr`, `en`): every line to the
+    # person, the cards and tickets they file and the messages they send to
+    # other chats and other Divans (preamble.build, the Claude reminder hooks),
+    # and the queue's own lines on a card. Code, commits and repository files
+    # keep their repository's rule. Empty, an agent follows the language of
+    # the person's own messages. Not the panel's language (`default_lang`).
+    # Set by hand.
+    language: str = ""
     # Follow origin/main by itself. Safe to leave on even where the code is
     # written: a checkout with uncommitted work is never touched (see updater).
     auto_update: bool = True
@@ -451,6 +476,8 @@ class Config:
             cfg.owner_name = ""
         if not isinstance(cfg.default_lang, str):
             cfg.default_lang = ""
+        if not isinstance(cfg.language, str):
+            cfg.language = ""
         if not isinstance(cfg.preview_host, str):
             cfg.preview_host = ""
         if not isinstance(cfg.sudo_secret, str):
@@ -540,10 +567,12 @@ class Config:
             # Only where the computer is shared and somebody wrote them.
             **({"board_door": self.board_door} if self.board_door else {}),
             **({"board_group": self.board_group} if self.board_group != BOARD_GROUP else {}),
+            **({"board_admins": self.board_admins} if self.board_admins else {}),
             **({"board_home": self.board_home} if self.board_home else {}),
             **({"memory_inbox": self.memory_inbox} if self.memory_inbox else {}),
             "owner_name": self.owner_name,
             "default_lang": self.default_lang,
+            **({"language": self.language} if self.language else {}),
             # Left out once, and `bypass_asks = false` set by hand was gone
             # after the next pairing — the exact trap the comment above names.
             "bypass_asks": self.bypass_asks,
@@ -559,7 +588,7 @@ class Config:
             # line somebody will one day flip to see what happens.
             "devices": {
                 d.id: {k: v for k, v in d.__dict__.items()
-                       if k != "id" and v is not None and v != [] and (k != "tunnel" or v)}
+                       if k != "id" and v is not None and v != [] and (k not in ("tunnel", "app") or v)}
                 for d in self.devices.values()
             },
             "revoked_tokens": self.revoked_tokens,
@@ -728,13 +757,15 @@ class Config:
                       self._talk_on(raw) if key == "talk" else raw[key])
                 if key in seen and on != seen[key]:
                     setattr(self, key, on)
-        # The name, the default language and the call transcript are only ever set by hand, so the
+        # The name, the languages and the call transcript are only ever set by hand, so the
         # file wins outright: a line
         # deleted to clear it is a cleared name, not one to write back.
         name = raw.get("owner_name")
         self.owner_name = name if isinstance(name, str) else ""
         lang = raw.get("default_lang")
         self.default_lang = lang if isinstance(lang, str) else ""
+        lang = raw.get("language")
+        self.language = lang if isinstance(lang, str) else ""
         self.talk_transcript = raw.get("talk_transcript") is True
 
     def _keep_link(self) -> None:
@@ -844,11 +875,16 @@ class Config:
         return True
 
     def _read_board(self, raw: dict) -> None:
-        """The shared Mac's settings as the file has them now: the three
-        `board_*`, and `memory_inbox`, which is an absolute path or nothing."""
+        """The shared Mac's settings as the file has them now: the `board_*`
+        keys, and `memory_inbox`, which is an absolute path or nothing."""
         for key, default in (("board_door", ""), ("board_group", BOARD_GROUP), ("board_home", "")):
             value = raw.get(key)
             setattr(self, key, value.strip() if isinstance(value, str) and value.strip() else default)
+        admins = raw.get("board_admins")
+        self.board_admins = sorted({
+            a.strip().lower() for a in admins
+            if isinstance(a, str) and a.strip()
+        }) if isinstance(admins, list) else []
         inbox = raw.get("memory_inbox")
         inbox = inbox.strip() if isinstance(inbox, str) else ""
         self.memory_inbox = inbox if os.path.isabs(inbox) else ""

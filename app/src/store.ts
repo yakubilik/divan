@@ -425,7 +425,10 @@ interface State {
   markSeen: (id: string) => Promise<void>;
   respond: (id: string, requestId: string, decision: 'allow' | 'allow_session' | 'deny', response?: Record<string, unknown>) => Promise<void>;
   uploadAttachment: (chatId: string, uri: string, name: string) => Promise<Attachment>;
-  loadAccounts: () => Promise<void>;
+  /** The computer's sign-ins. A call while one is in the air shares it; a
+   *  picker asking as it opens passes `recent`, and an answer from the last
+   *  few seconds (`ACCOUNTS_RECENT_MS`) stands rather than asking again. */
+  loadAccounts: (opts?: { recent?: boolean }) => Promise<void>;
   createAccount: (provider: Provider, label: string) => Promise<CliAccount>;
   importSignIn: (accountId: string, credentials: Record<string, unknown>) =>
     Promise<CliAccount & { verified: boolean; verify_error: string | null }>;
@@ -512,6 +515,13 @@ function historyLife(id: string): object {
 }
 /** chat id -> the chat.get already in the air for it. */
 const inFlightOpen = new Map<string, Promise<void>>();
+/** host id -> the `account.list` already in the air for it, and when one last
+ *  came back. Every picker asks again as it opens, and overlapping asks each
+ *  ran every tool's CLI once more (8 Dec 2026). */
+const accountsInFlight = new Map<string, Promise<void>>();
+const accountsReadAt = new Map<string, number>();
+/** How long a picker opening takes the last answer as it is. */
+export const ACCOUNTS_RECENT_MS = 5000;
 /** Chats on screen from this phone's own copy that the computer has not yet
  *  been asked about: how far behind the copy is, is not known. */
 const fromCopy = new Set<string>();
@@ -651,6 +661,7 @@ export const useStore = create<State>((set, get) => {
     // Answering again is the end of the restart, whatever the last event said.
     // The daemon that announced it is not the one on the other end now.
     if (conn === 'online') { set({ restarting: null, linkGen: get().linkGen + 1 }); void afterConnect(); return; }
+    clearRosterRetry();
     // The new computer answered with a refusal or is unreachable: keeping the
     // previous one's chats on screen would be a lie, so end the switch empty.
     if (get().switching && (conn === 'offline' || conn === 'unauthorized')) settleSwitch({ chats: {}, groups: [], people: NOBODY });
@@ -823,6 +834,11 @@ export const useStore = create<State>((set, get) => {
       case 'agent.presence': {
         const d = ev.data;
         set({ residents: s.residents.map((r) => (r.agent_id === d?.agent_id ? { ...r, presence: d } : r)) });
+        const aid = d?.agent_id;
+        const onRoster = typeof aid === 'string' && !!aid && aid !== 'default' && !aid.startsWith('chat:') && !aid.startsWith('divan:');
+        if (rosterStale || (rosterFrom === s.activeHostId && onRoster && !s.residents.some((r) => r.agent_id === aid))) {
+          void get().loadResidents();
+        }
         return;
       }
       // A routine added, run or finished, or an agent made or taken off.
@@ -987,6 +1003,15 @@ export const useStore = create<State>((set, get) => {
   /** The computer whose roster has answered: its answer, even an empty one,
    *  is never replaced by the phone's older copy. */
   let rosterFrom: string | null = null;
+  let rosterStale = false;
+  let rosterRetryStep = 0;
+  let rosterTimer: ReturnType<typeof setTimeout> | null = null;
+  let rosterInFlight: Promise<void> | null = null;
+  let rosterQueued = false;
+  const ROSTER_RETRY_MS = [1500, 4000, 10000, 15000];
+  function clearRosterRetry() {
+    if (rosterTimer) { clearTimeout(rosterTimer); rosterTimer = null; }
+  }
 
   /** Draw a computer's chat list from this phone's copy of it, until the
    *  computer answers with the real one: the chats are on screen the moment
@@ -1151,6 +1176,10 @@ export const useStore = create<State>((set, get) => {
   function connectTo(h: StoredHost | null, keepList = false) {
     historyEpoch++;
     rosterFrom = null;
+    rosterStale = false;
+    rosterRetryStep = 0;
+    rosterQueued = false;
+    clearRosterRetry();
     inFlightOpen.clear();
     client.disconnect();
     set({ loginPrompt: null, loginDone: null, loginBusy: false, loginSubmitting: false });
@@ -1320,13 +1349,18 @@ export const useStore = create<State>((set, get) => {
         set({ authAvailable, ...(authAvailable ? {} : { locked: false }) });
       }).catch(() => {});
       const h = get().host;
-      if (!h?.link) { client.poke(); return; }
+      if (!h?.link) {
+        client.poke();
+        if (get().conn === 'online' && rosterStale) void get().loadResidents();
+        return;
+      }
       // `connect` leaves a live socket to the same port alone, and moves one
       // that knows a port iOS has since taken away.
       void reach(h).then((at) => {
         if (get().host?.id !== h.id) return;
         if (!client.aims(at.host, at.port)) client.connect(at.host, at.port, h.token, null);
         client.poke();
+        if (get().conn === 'online' && rosterStale) void get().loadResidents();
       }).catch(() => { if (get().host?.id === h.id) dial(h); });
     },
 
@@ -1498,6 +1532,7 @@ export const useStore = create<State>((set, get) => {
     refresh: async () => {
       const owner = get().host;
       if (owner?.historyDenied) return;
+      if (rosterStale) void get().loadResidents();
       // Every chat in the list, but only the newest page of the archive: sent
       // whole it was 1.4 MB at 1001 archived chats (29 Nov 2026), and the
       // phone stopped reading it part way. The rest comes as it is scrolled.
@@ -1861,23 +1896,55 @@ export const useStore = create<State>((set, get) => {
     },
 
     loadResidents: async () => {
-      const host = get().activeHostId;
-      // A daemon from before resident agents, or before looks, says no to
-      // that one request; the roster or its pictures stay empty, nothing else.
-      const [list, looks] = await Promise.allSettled([
-        client.call<{ residents: Resident[] }>('resident.list', {}),
-        client.call<AgentLooks>('agent.looks', {}),
-      ]);
-      if (get().activeHostId !== host) return;
-      if (list.status === 'fulfilled') rosterFrom = host;
-      set({
-        ...(list.status === 'fulfilled' ? { residents: list.value?.residents ?? [] } : {}),
-        // The same version is the same pictures: keep the object, so nothing
-        // that draws them is asked to again.
-        looks: looks.status === 'fulfilled'
-          ? (get().looks?.version === looks.value?.version ? get().looks : looks.value ?? null) : null,
+      if (rosterInFlight) { rosterQueued = true; return rosterInFlight; }
+      clearRosterRetry();
+      const run = (async () => {
+        const host = get().activeHostId;
+        // A daemon from before resident agents, or before looks, says no to
+        // that one request; the roster or its pictures stay empty, nothing else.
+        const [list, looks] = await Promise.allSettled([
+          client.call<{ residents: Resident[] }>('resident.list', {}),
+          client.call<AgentLooks>('agent.looks', {}),
+        ]);
+        if (get().activeHostId !== host) return;
+        if (list.status === 'fulfilled') {
+          rosterFrom = host;
+          rosterStale = false;
+          rosterRetryStep = 0;
+          clearRosterRetry();
+        } else if (oldHost(list.reason)) {
+          rosterStale = false;
+          rosterRetryStep = 0;
+          clearRosterRetry();
+        } else {
+          rosterStale = true;
+          if (get().conn === 'online' && !rosterTimer) {
+            const delay = ROSTER_RETRY_MS[Math.min(rosterRetryStep++, ROSTER_RETRY_MS.length - 1)];
+            rosterTimer = setTimeout(() => {
+              rosterTimer = null;
+              if (get().activeHostId === host && get().conn === 'online') void get().loadResidents();
+            }, delay);
+            (rosterTimer as any).unref?.();
+          }
+        }
+        set({
+          ...(list.status === 'fulfilled' ? { residents: list.value?.residents ?? [] } : {}),
+          // The same version is the same pictures: keep the object, so nothing
+          // that draws them is asked to again.
+          looks: looks.status === 'fulfilled'
+            ? (get().looks?.version === looks.value?.version ? get().looks : looks.value ?? null)
+            : (oldHost(looks.reason) ? null : get().looks),
+        });
+        saveListSoon();
+      })().finally(() => {
+        rosterInFlight = null;
+        if (rosterQueued) {
+          rosterQueued = false;
+          if (get().conn === 'online') void get().loadResidents();
+        }
       });
-      saveListSoon();
+      rosterInFlight = run;
+      return run;
     },
 
     residentHome: async (agentId) => {
@@ -2112,9 +2179,23 @@ export const useStore = create<State>((set, get) => {
       return r?.message || '';
     },
 
-    loadAccounts: async () => {
-      const r = await client.call('account.list', {});
-      set({ accounts: r.accounts, accountSharing: r.sharing ?? null, accountsLoaded: true });
+    loadAccounts: (opts) => {
+      const host = get().activeHostId ?? '';
+      if (opts?.recent && get().accountsLoaded
+          && Date.now() - (accountsReadAt.get(host) ?? 0) < ACCOUNTS_RECENT_MS) return Promise.resolve();
+      const going = accountsInFlight.get(host);
+      if (going) return going;
+      const run = (async () => {
+        try {
+          const r = await client.call('account.list', {});
+          accountsReadAt.set(host, Date.now());
+          set({ accounts: r.accounts, accountSharing: r.sharing ?? null, accountsLoaded: true });
+        } finally {
+          accountsInFlight.delete(host);
+        }
+      })();
+      accountsInFlight.set(host, run);
+      return run;
     },
 
     importSignIn: async (accountId, credentials) => {
@@ -2266,7 +2347,7 @@ export function buildTimeline(events: RacEvent[]): TimelineItem[] {
     if (event === 'pool.exhausted' || event === 'message.user' && data?.delivery_state == null && !data?.queued) {
       for (const item of items) if (item.legacy && (event === 'pool.exhausted' || item.legacy !== 'active')) {
         item.legacy = 'done';
-        item.data = { ...item.data, queued: false };
+        item.data = { ...item.data, queued: false, held: false };
       }
     }
     const active = items.some((item) => item.legacy === 'active');
@@ -2289,7 +2370,7 @@ export function buildTimeline(events: RacEvent[]): TimelineItem[] {
           !active && !consumed && item.legacy === 'pending') {
         consumed = true;
         item.legacy = terminal ? 'done' : 'active';
-        item.data = { ...item.data, queued: false };
+        item.data = { ...item.data, queued: false, held: false };
       }
     }
   }
@@ -2300,18 +2381,23 @@ export function buildTimeline(events: RacEvent[]): TimelineItem[] {
         if (i == null) continue;
         const item = items[i];
         items[i] = { ...item, legacy: undefined, data: { ...item.data, delivery_state: row.state,
-          queued: row.state === 'pending' || row.state === 'held' } };
+          queued: row.state === 'pending' || row.state === 'held', held: row.state === 'held' } };
       }
     }
     legacyBoundary(ev.event, ev.data);
     switch (ev.event) {
-      case 'message.user':
+      case 'message.user': {
         if (ev.seq != null) userIdx.set(ev.seq, items.length);
+        const queued = ev.data?.delivery_state == null ? !!ev.data?.queued :
+          ev.data?.queued !== false && (ev.data?.delivery_state === 'pending' || ev.data?.delivery_state === 'held');
+        const held = ev.data?.delivery_state == null ? Boolean(ev.data?.held && queued) :
+          queued && ev.data?.delivery_state === 'held';
         items.push({ key: `u${ev.seq}`, kind: 'user',
           legacy: ev.data?.delivery_state == null ? (!ev.data?.queued ? 'active' : ev.data?.held ||
             items.some((item) => item.legacy && item.legacy !== 'done') ? 'pending' : 'blocked') : undefined,
-          data: { ...ev.data, queued: ev.data?.delivery_state == null ? !!ev.data?.queued :
-            ev.data?.queued !== false && (ev.data?.delivery_state === 'pending' || ev.data?.delivery_state === 'held') } }); break;
+          data: { ...ev.data, queued, held } });
+        break;
+      }
       case 'message.assistant': items.push({ key: `a${ev.seq}`, kind: 'assistant', data: ev.data, ts: ev.ts }); break;
       case 'tool.use': toolIdx.set(ev.data.id, items.length); items.push({ key: `t${ev.seq}`, kind: 'tool', data: ev.data }); break;
       case 'tool.result': { const i = toolIdx.get(ev.data.id); if (i != null) items[i] = { ...items[i], result: ev.data }; break; }

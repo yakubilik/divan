@@ -17,15 +17,17 @@ EXPO_URL = "https://exp.host/--/api/v2/push/send"
 QUEUE_CHAT_TIMEOUT_S = 8.0
 
 
-async def queue_chat(data: dict) -> str | None:
+async def queue_chat(data: dict) -> dict:
     """The chat a ticket queue notification is put in, asked of the daemon.
 
     The queue (ustabasi) sends its pushes from its own process through this
     module (its own push script), before the daemon has read the notification.
     So the daemon is asked here, the way any local client asks it, to name —
     and if need be open — the chat; the banner then carries that chat's id and
-    a tap opens the conversation instead of the wall. None when the daemon is
-    not there, does not answer in time, or the kind opens no chat.
+    a tap opens the conversation instead of the wall. `{"chat_id": None}` when
+    the daemon is not there, does not answer in time, or the kind opens no
+    chat; `hidden` when the chat is out of sight until its agent needs the
+    person, who then hears it from the daemon instead.
     """
     async def ask() -> dict:
         from .__main__ import _protocol
@@ -42,10 +44,10 @@ async def queue_chat(data: dict) -> str | None:
 
     try:
         got = await asyncio.wait_for(ask(), QUEUE_CHAT_TIMEOUT_S)
-        return str(got.get("chat_id") or "") or None
+        return {"chat_id": str(got.get("chat_id") or "") or None, "hidden": bool(got.get("hidden"))}
     except Exception as exc:
         log.info("no chat for the queue's push: %s", exc)
-        return None
+        return {"chat_id": None}
 
 
 async def send_push(tokens: list[str], title: str, body: str, data: dict | None = None) -> None:
@@ -58,8 +60,12 @@ async def send_push(tokens: list[str], title: str, body: str, data: dict | None 
     # Only the id is added: the banner still says nothing but the ticket's
     # number, title and what happened (the queue's own rule, notify._rac_payload).
     if data.get("source") == "ustabasi" and not data.get("chat_id"):
-        if cid := await queue_chat(data):
-            data["chat_id"] = cid
+        chat = await queue_chat(data)
+        if chat.get("hidden"):
+            log.info("queue push for #%s held back: its chat is hidden", data.get("ticket"))
+            return
+        if chat["chat_id"]:
+            data["chat_id"] = chat["chat_id"]
     msgs = [{"to": t, "title": title, "body": body, "data": data, "sound": "default"}
             for t in tokens]
     try:

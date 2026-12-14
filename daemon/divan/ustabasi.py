@@ -235,6 +235,12 @@ def _ticket(row: sqlite3.Row, last_event: dict | None,
         # out of the events. Nothing else answers "what is it doing now" —
         # `stage` and `round` say where it is, not how it got there.
         "steps": steps,
+        # Whether the queue merges it once the verifier passes it. Not one it
+        # ends done with its branch kept, for a person to merge or drop: a
+        # comparison run (`"merge": false`, `ustabasi add --no-merge`), the
+        # same ticket on another engine beside it, or a card saying `no-merge`.
+        "merges": not (card.get("merge") is False or "no-merge" in (card.get("allowed") or [])),
+        "comparison": card.get("merge") is False,
     }
 
 
@@ -408,35 +414,6 @@ async def _cli(*args: str, stdin: str | None = None) -> str:
         return msg
 
 
-#: Letters only Turkish uses among the languages a title is likely to be typed
-#: in, as the queue's own `cli.check_title` lists them. Escapes, so this file
-#: carries none of them.
-TURKISH_LETTERS = frozenset("\u00e7\u011f\u0131\u00f6\u015f\u00fc"
-                            "\u00c7\u011e\u0130\u00d6\u015e\u00dc")
-
-
-def check_title(title: str) -> str | None:
-    """Why the queue would refuse this title, or None: its `cli.check_title`,
-    asked before anything is filed.
-
-    A ticket's title becomes its branch name and its merge commit, so a queue
-    whose `artifact_language` is English (the default) takes no title with a
-    Turkish letter in it. Said again here rather than imported because the
-    queue is another program and may not be in this checkout at all;
-    `tests/test_board_language.py` holds the two to the same answers.
-    """
-    # The config the CLI itself will read: it inherits this daemon's environment.
-    cfg = _queue_config(os.environ.get("USTABASI_CONFIG"))
-    language = str(cfg.get("artifact_language") or "").strip()
-    if language.lower() != "en" and language not in ("", "English"):
-        return None
-    found = sorted(set(title) & TURKISH_LETTERS)
-    if not found:
-        return None
-    return ("a ticket's title is in English, because it becomes the branch name and the"
-            f" merge commit: this one contains {' '.join(found)}")
-
-
 # What `add` prints when it has queued something: `#41 queued: the title …`.
 QUEUED = re.compile(r"#(\d+)\s+queued\b")
 
@@ -532,15 +509,32 @@ async def prioritise(ticket_id: int, priority: int = 1) -> dict:
 # events are a checklist — which steps are behind it, which one it is on, and
 # which of the ones behind it were turned down.
 
-# `worker round 1 pid 26328 model claude-opus-5 account main`, which is the
-# queue writing to its own log. Every field after the round is optional: an
-# older queue wrote fewer of them, and a step with no pid is still a step.
+# `worker round 1 pid 26328 model claude-opus-5 account main engine claude`,
+# which is the queue writing to its own log. Every field after the round is
+# optional: an older queue wrote fewer of them, and a step with no pid is still
+# a step. The engine is the tool the run went through: `claude`, or `gemini`
+# for a run through Antigravity on a Gemini account.
 START_LINE = re.compile(
     r"^\s*(\w+)\s+round\s+(\d+)"
     r"(?:.*?\bpid\s+(\d+))?"
     r"(?:.*?\bmodel\s+(\S+))?"
     r"(?:.*?\baccount\s+(\S+))?"
+    r"(?:.*?\bengine\s+(\S+))?"
 )
+
+
+def _engine(said: str | None, model: str | None) -> str | None:
+    """The engine a run went through: the queue's word for it, or, from a queue
+    that wrote none, what its model id says (`claude-…`, `gemini-…`). None
+    where neither says (a check, a model id of neither family, or a Gemini run
+    on agy's default model from before engines were written): a step carries
+    no key it has nothing to say with."""
+    if said and said != "-":
+        return said
+    for engine in ("claude", "gemini"):
+        if (model or "").startswith(f"{engine}-"):
+            return engine
+    return None
 
 # What ended the step that was running, in the word the checklist marks it with.
 # `ok` is a step that did what it was for; `rejected` is a verifier sending the
@@ -550,7 +544,7 @@ ENDED_BY = {
     "report": "ok", "done": "ok", "check": "ok",
     "requeue": "rejected",
     "blocked": "blocked", "failed": "failed", "cancelled": "cancelled",
-    "stuck": "stopped", "crash": "stopped", "limit": "stopped",
+    "stuck": "stopped", "crash": "stopped", "limit": "limited",
 }
 
 # One line of why a step ended, next to the mark. A report is thousands of
@@ -595,12 +589,14 @@ def _steps(events: list[sqlite3.Row], status: str) -> list[dict]:
             if not m:
                 continue
             close(ev["ts"], "stopped")
+            model = None if m.group(4) == "-" else m.group(4)
             out.append(step(
                 stage=m.group(1), round=int(m.group(2)), at=ev["ts"],
                 pid=int(m.group(3)) if m.group(3) else None,
-                # The queue writes a dash for the two a check has none of.
-                model=None if m.group(4) == "-" else m.group(4),
+                # The queue writes a dash for the ones a check has none of.
+                model=model,
                 account=None if m.group(5) == "-" else m.group(5),
+                engine=_engine(m.group(6), model),
             ))
         elif kind == "check":
             # The check's own words on how it went. It is usually a step that
@@ -1088,6 +1084,22 @@ def _ticket_runs(row: sqlite3.Row) -> list[tuple[Path, int, str, float]]:
     return sorted(out, key=lambda r: (r[3], r[0].name))
 
 
+def _run_engine(path: Path) -> tuple[str | None, str | None]:
+    """(engine, model) a run went through, off the command the queue started it
+    with (`cmd.json`): `gemini` for a run through Antigravity on a Gemini
+    account, `claude` for any other, and the `--model` it was given — none for
+    a Gemini run left on agy's own default. (None, None) where it cannot be read."""
+    try:
+        spec = json.loads((path / "cmd.json").read_text())
+    except (OSError, ValueError):
+        return None, None
+    argv = [str(a) for a in spec.get("argv") or []] if isinstance(spec, dict) else []
+    env = (spec.get("env") if isinstance(spec, dict) else None) or {}
+    engine = "gemini" if env.get("USTABASI_PROVIDER") == "gemini" else "claude"
+    model = argv[argv.index("--model") + 1] if "--model" in argv[:-1] else None
+    return engine, model
+
+
 def telemetry(ticket_id: int) -> dict | None:
     """How long this ticket's runs took and what they used, run by run and
     added up. None where there is no queue, no such ticket, or no run of it
@@ -1145,10 +1157,14 @@ def telemetry(ticket_id: int) -> dict | None:
                 for k, v in r["turn"].items():
                     tokens[k] += v
 
+        # Which engine and model it ran on: the same ticket is run on Claude and
+        # on Gemini side by side to compare them, and this says which was which.
+        engine, model_name = (None, None) if shell else _run_engine(path)
         runs.append({
             "run": path.name, "stage": stage, "round": round_no,
             "started_at": started, "ended_at": ended, "live": live,
             "model": not shell, "session": log["session"],
+            "engine": engine, "model_name": model_name,
             "tokens": {k: int(v) for k, v in tokens.items()} if tokens is not None else None,
             "cost_usd": round(cost, 6) if cost is not None else None,
         })
@@ -1275,9 +1291,10 @@ def report(ticket_id: int) -> dict:
 
 # ── following a ticket from the chat that filed it ─────────────────────────
 #
-# Every notification that needs the owner is delivered into a chat. A ticket
-# filed from a chat (`card.origin_chat`) wakes that chat, as it always did; any
-# other — filed by the CLI, the night watch, triage, another agent, or no
+# Every notification that needs the owner is delivered into a chat. How a
+# ticket filed from a chat (`card.origin_chat`) ended wakes that chat
+# (`FOLLOW_KINDS`). Anything else — the queue's housekeeping about that ticket,
+# or a ticket filed by the CLI, the night watch, triage, another agent, or no
 # ticket at all — goes to a Hermes chat the daemon opens for it (server.py,
 # `follow_tickets`), so the person answers in a conversation instead of working
 # out what a banner wanted.
@@ -1289,7 +1306,15 @@ def report(ticket_id: int) -> dict:
 #: written, which is why this is the list of exceptions and not the rule.
 QUIET_KINDS = ("limit", "reminder", "last_call", "digest", "delivered")
 
-_KIND_WORD = {"done": "is done", "blocked": "is asking something", "failed": "failed"}
+_KIND_WORD = {"done": "is done", "blocked": "is asking something", "failed": "failed",
+              "ci": "CI is red"}
+
+#: What the chat a ticket was filed from is told: how the ticket ended. The
+#: screens draw each as a ticket notice (docs/ticket-notices.md) and know no
+#: other kind, so the queue's housekeeping about a ticket (a process it left
+#: behind, a checkout it held) goes to a queue chat instead, never into that
+#: chat as words the person seems to have written.
+FOLLOW_KINDS = frozenset(_KIND_WORD)
 
 #: The owner's accounts a queue chat runs on, in the queue's own priority order
 #: (names from `claude_accounts` in the queue's config.json).
@@ -1387,12 +1412,41 @@ def followed(after: int) -> tuple[list[dict], int]:
         if not wants_chat(r["kind"]):
             continue
         lines = [ln for ln in secrets.mask(r["text"] or "").splitlines() if ln.strip()]
-        body = "\n".join(ln for ln in lines[1:] if not ln.strip().startswith("ustabasi "))
+        said = _first_line_news(lines[0] if lines else "", r["title"] or "")
+        body = "\n".join([said] * bool(said) + [ln for ln in lines[1:] if not _points_at_queue(ln)])
         out.append({"id": r["id"], "chat": chat, "ticket": r["ticket_id"], "kind": r["kind"],
                     "title": r["title"] or (lines[0] if lines else ""), "body": body.strip(),
                     "repo": r["repo"] or "",
                     "ask": secrets.mask(r["ask"] or "") if r["kind"] == "blocked" else ""})
     return out, max(last, after)
+
+
+#: `Detail: ustabasi show 7`, the pointer a notification ends on, behind a label in whatever
+#: language the queue words it in (`ustabasi/words.py`): a letter-only label, a colon, the command.
+_SHOW_POINTER = re.compile(r"^[^\W\d_]+:\s*ustabasi show \d+$")
+
+
+def _points_at_queue(line: str) -> bool:
+    """Whether a line of a notification only tells where to read more: a bare
+    `ustabasi ...` command, or `ustabasi show N` behind a label."""
+    s = line.strip()
+    return s.startswith("ustabasi ") or bool(_SHOW_POINTER.match(s))
+
+
+def _first_line_news(first: str, title: str) -> str:
+    """What the queue's first line says after the ticket's title
+    (`#7 🔴 <title> — pushed to main but CI is red: …`): for some kinds that is
+    all the news there is. Empty when it is only the status word, or when there
+    is no title to read past (a line with no ticket is the head already). The
+    queue cuts a long title at 70 characters on some lines."""
+    if not title:
+        return ""
+    cut = next((t for t in (title, title[:70]) if t in first), None)
+    if cut is None:
+        return ""
+    rest = first.split(cut, 1)[1]
+    said = rest.split(" — ", 1)[1].strip() if " — " in rest else ""
+    return "" if said.lower() in ("done", "blocked", "failed") else said
 
 
 def newest_notification() -> int:
@@ -1413,6 +1467,18 @@ LEAD_WITH = ("Open your reply with what Yakup has to do now, in one line — or,
              "nothing is needed from him, say \"nothing, FYI\" (in his language) — "
              "and only then what happened.")
 
+#: What a chat is told when a merge left CI red. On 13 Dec 2026 the chat found
+#: that the red was not the ticket's, told Yakup "nothing, FYI" and stopped, and
+#: main stayed red for 18 hours under a dozen more merges. Whose fault it is
+#: does not matter; main being red does.
+CI_RED = ("CI is red, and making it green is your job, whether or not this ticket caused it. "
+          "Find the first real error (`gh run view --log-failed`). If a fix is already on "
+          "its way (an open pull request, a queued ticket, a newer green run on the base "
+          "branch), say so and stop. Otherwise fix it yourself in a worktree of your own, "
+          "run the repo's own check and merge it; if it is too large for that, file it "
+          "with `ustabasi add`. Never by weakening or skipping a test. Bring Yakup only "
+          "what needs him: money, a key, a sign-in or a product choice. ")
+
 
 def follow_message(f: dict) -> str:
     """What the filing chat is told. It reads as a note from the queue, and it
@@ -1420,22 +1486,38 @@ def follow_message(f: dict) -> str:
     head = _head(f)
     said = f["ask"] or f["body"]
     tail = ("You filed this ticket from this chat and the person is waiting here for it. "
-            "Tell them what came of it in a few plain lines, in their language"
+            + (CI_RED if f["kind"] == "ci" else "") + "Tell them what came of it in a few plain lines, in their language"
             + ("; put its question to them simply" if f["kind"] == "blocked" else "")
             + f". {LEAD_WITH} `ustabasi show {f['ticket']}` has the details.")
     return f"{head}\n\n{said}\n\n{tail}" if said else f"{head}\n\n{tail}"
 
 
-def notice_message(f: dict, lang: str = "") -> str:
+#: What a hidden queue chat's reply ends with when nothing is left for Yakup
+#: (server.py, `_surface_notices`). Checked by the tests word for word.
+HIDDEN_RULE = ("This chat is hidden from Yakup and stays hidden unless he is needed: settle "
+               "what you can yourself through the queue. If nothing is needed from him, your "
+               "whole final reply is exactly [SILENT] and he sees nothing. Only when he must "
+               "decide, answer or do something, reply normally: the chat then appears in his "
+               "list with a notification. ")
+
+
+def notice_message(f: dict, lang: str = "", hidden: bool = False) -> str:
     """What a queue chat is told: the notification, and how to put it to Yakup.
 
     Nobody filed the ticket from here; the queue sent this, and the chat is
     where he reads it and answers it instead of chasing a banner. So the reply
     leads with what he must do, and his answer is acted on through the queue's
-    own CLI."""
+    own CLI.
+
+    A question is settled here first when it has a sensible answer: the
+    queue's own triage needs a free Claude account, and on 13 Dec 2026, with
+    the only one it may use limited for days, nine questions in two hours
+    (which fix to take, whether to skip an untouched part of the check) went
+    straight to him."""
     head = _head(f)
     said = f["ask"] or f["body"]
     tid = f.get("ticket")
+    asks = f["kind"] == "blocked"
     language = {"tr": "Turkish", "en": "English"}.get(lang, lang) or "his language"
     act = (f"When he answers, act on it through the queue: `ustabasi note {tid} \"…\"` "
            f"answers or adds to the ticket, `ustabasi say {tid} \"…\"` talks to the worker "
@@ -1443,9 +1525,24 @@ def notice_message(f: dict, lang: str = "") -> str:
            f"as he asks; `ustabasi show {tid}` has the details." if tid else
            "When he answers, act on it through the queue's CLI (`ustabasi ls`, "
            "`ustabasi --help`).")
+    # --from hermes: a note without it is the owner's own word, which outranks the
+    # verifier and may rewrite the card's done criteria
+    settle = (f"Before it reaches him, settle the question yourself, the way the queue's own "
+              f"triage would have (it could not run, or left this for him: `ustabasi show {tid}` "
+              f"says which). Read the ticket, the repo and main, pick the sensible answer and give "
+              f"it with `ustabasi note {tid} \"…\" --from hermes`; whatever has to change in a repo, "
+              "change it in a worktree of your own. He wants a question only when there is no "
+              "answer without him: a key, money or which account pays, a sign-in or a device only "
+              "he has, deleting something outside the ticket's own worktree, or a product choice "
+              "(what the user sees, names, copy, scope). Which of two fixes to take, a test broken "
+              "on main and not by the ticket, a build to retry: those are yours, but never by "
+              "weakening the ticket's check. When you settled it, nothing is needed from him. "
+              if asks and tid else "")
     tail = ("The ticket queue (ustabasi) sent this to Yakup; this chat is where he reads "
-            "it and answers it. " + LEAD_WITH + " Then say what happened in a few plain lines, "
-            f"in {language}"
-            + ("; put its question to him simply" if f["kind"] == "blocked" else "")
+            "it and answers it. " + settle + (CI_RED if f["kind"] == "ci" else "")
+            + (HIDDEN_RULE + "Open that reply with what Yakup has to do now, in one line, "
+               "and only then what happened." if hidden else LEAD_WITH)
+            + f" Then say what happened in a few plain lines, in {language}"
+            + ("; a question you leave for him, put simply" if asks else "")
             + ". " + act)
     return f"{head}\n\n{said}\n\n{tail}" if said else f"{head}\n\n{tail}"
