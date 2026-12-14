@@ -7,12 +7,17 @@
  *  computer there is nothing to pick and it is not drawn. The menus are the
  *  panel's own (`Chip`): Esc puts one away and gives the button its focus back.
  */
+import { useEffect, useRef } from 'react';
 import { hostName, useFleet } from '../lib/fleet';
 import { t } from '../lib/i18n';
 import type { BoardProject } from '../lib/protocol';
 import { Monogram } from '../ui/divan';
 import { Chip } from './BoardCreate';
 import { LINE, Line } from './BoardMarks';
+
+/** The board of a computer is drawn afresh when it is picked, and the breadcrumb with it: its button
+ *  gets the focus once it is there. */
+let regain = false;
 
 const Dot = ({ on }: { on: boolean }) => <i className={`dv-dot${on ? ' dv-dot--run' : ''}`} aria-hidden="true" />;
 const Chevron = () => <Line path={LINE.down} size={14} width={1.6} />;
@@ -31,11 +36,17 @@ export function Crumbs({ hostKey, projects, project, onProject }: {
   const name = (k: string) => (hosts[k] ? hostName(hosts[k]) : k);
   const on = (k: string) => hosts[k]?.status === 'online';
   const several = order.length > 1;
+  const nav = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!regain) return;
+    regain = false;
+    nav.current?.querySelector('button')?.focus({ preventScroll: true });
+  }, []);
   if (!several && !project) return null;
   return (
-    <nav className="dv-cb-crumbs" aria-label={t('wordBoard')}>
+    <nav ref={nav} className="dv-cb-crumbs" aria-label={t('wordBoard')}>
       {several && (
-        <Chip name={t('computer')} text={name(hostKey)} value={hostKey} onPick={(k) => { if (k !== hostKey) setFocus(k); }}
+        <Chip name={t('computer')} text={name(hostKey)} value={hostKey} onPick={(k) => { if (k !== hostKey) { regain = true; setFocus(k); } }}
           choices={order.map((k) => ({
             value: k, label: name(k), lead: <Dot on={on(k)} />, title: on(k) ? undefined : t('machineIsNotAnswering', { name: name(k) }),
           }))}>

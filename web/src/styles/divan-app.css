@@ -756,12 +756,14 @@ a.dv-wg-row:hover{background:var(--dv-s2)}
 .dv-cb-top{flex:none;position:relative;z-index:2;height:40px;display:flex;align-items:center;gap:12px;min-width:0}
 .dv-cb-top>span{display:flex;flex:none}
 .dv-cb-top h1{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:24px;line-height:32px;font-weight:600;letter-spacing:-.02em}
-.dv-cb-add.dv-btn{height:36px;margin-left:auto;padding:0 16px 0 12px;font-size:14px;line-height:20px;gap:6px;white-space:nowrap}
+.dv-cb-add.dv-btn{height:36px;padding:0 16px 0 12px;font-size:14px;line-height:20px;gap:6px;white-space:nowrap}
 .dv-cb-add.dv-btn svg{width:16px;height:16px;stroke-width:1.8}
 .dv-cb-tabs{flex:none;margin-top:8px;height:44px;display:flex;gap:24px;border-bottom:1px solid var(--glass-edge);overflow-x:auto;scrollbar-width:none}
 .dv-cb-tabs button{flex:none;height:44px;box-sizing:border-box;margin-bottom:-1px;padding:0;border:0;border-bottom:2px solid transparent;background:transparent;font-size:14px;line-height:20px;font-weight:500;color:var(--ink-2)}
 .dv-cb-tabs button:hover{color:var(--ink)}
 .dv-cb-tabs button[aria-current]{color:var(--ink);border-bottom-color:var(--ink)}
+/* …at the far end of the title row; in an empty tab's box it is the box's own. */
+.dv-cb-top .dv-cb-add.dv-btn{margin-left:auto}
 /* Over the page, so a menu that grows out of a pill lies on the cards. */
 .dv-cb-tools{flex:none;position:relative;z-index:2;margin-top:8px;min-height:36px;display:flex;align-items:center;gap:12px}
 .dv-cb-tools .start,.dv-cb-tools .end{display:flex;align-items:center;gap:8px;min-width:0}
@@ -1250,6 +1252,8 @@ button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(-
   .dv-cb-meetings{grid-template-rows:auto minmax(0,1fr)}
   .dv-cb-meetings nav{flex-direction:row;max-height:none;overflow:auto hidden}
   .dv-cb-search{width:auto;flex:1}
+  /* Filters first, so that its menu has the room to open in. */
+  .dv-cb-bar .dv-cb-slot{order:-1}
   .dv-cb-plan-row .label{display:none}
   .dv-cb-sprint>header{flex-wrap:wrap;height:auto;min-height:44px}
   /* The active sprint's head: its days and its button go under its name, not off the edge. */
@@ -1313,8 +1317,6 @@ button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(-
   .dv-cb-bar{height:60px;margin:0 -12px;padding:0 12px}
   .dv-cb-bar .dv-cb-search{height:44px}
   .dv-cb-bar .dv-cb-chipslot{display:none}
-  /* Filters first, so that its menu has the room to open in. */
-  .dv-cb-bar .dv-cb-slot{order:-1}
   /* A backlog row has two lines: the title over the ref and what it waits for,
      the state before them and the priority and the person after. */
   .dv-cb-sprint .dv-cb-plan-row{display:grid;grid-template-columns:16px auto minmax(0,1fr) auto auto;grid-template-rows:auto auto;column-gap:12px;row-gap:2px;align-items:center;min-height:60px;padding:8px 14px}

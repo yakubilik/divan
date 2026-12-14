@@ -89,7 +89,11 @@ export function Chip({ name, text, lead, choices, value, onPick, first, children
           {choices.map((c) => (
             <button key={c.value || '-'} type="button" role={many ? 'menuitemcheckbox' : 'menuitemradio'} title={c.title}
               aria-checked={many ? value.includes(c.value) : c.value === value}
-              onClick={() => { onPick(c.value); if (!many) close(); }}>
+              onClick={() => {
+                onPick(c.value);
+                // A pick puts the list away and gives the button its focus back, as Esc does.
+                if (!many) { close(); slot.current?.querySelector('button')?.focus(); }
+              }}>
               <span className="dv-cb-choice">{c.lead}<span className="t">{c.label}</span></span>
             </button>
           ))}

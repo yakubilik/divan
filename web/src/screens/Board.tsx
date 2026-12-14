@@ -80,7 +80,7 @@ export function Board({ hostKey, ...opening }: { hostKey: string } & Opening) {
   if (!live.board) {
     return away || live.none
       ? bare(<EmptyState title={t('planeNoAnswerFrom', { v1: name })} body={t('planeItsBoardShowsHere')} />)
-      : <div style={{ flex: 1 }} data-board="loading" />;
+      : bare(<div style={{ flex: 1 }} data-board="loading" />);
   }
   if (!live.board.projects.length) return bare(<EmptyState title={t('overviewNoProductsYet')} />);
   return <Drawn hostKey={hostKey} live={live} board={live.board} {...opening} />;

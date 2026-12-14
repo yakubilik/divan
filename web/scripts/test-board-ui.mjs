@@ -196,16 +196,19 @@ try {
     && [four.long.many, four.long.few].every((x) => x.two && x.apart && x.inLine && x.cut && x.inside), say(four));
   await b.size(1440, false);
 
+  /** Pick `name` from the breadcrumb's list; whether the button of that list has the focus afterwards. */
   const pick = (chip, name) => b.evaluate(`document.querySelector('.dv-cb-crumbs [data-chip=${chip}] button').click(); await new Promise((r) => setTimeout(r, 100));
-    [...document.querySelectorAll('.dv-menu button')].find((x) => x.querySelector('.t').textContent.trim() === ${say(name)}).click(); await new Promise((r) => setTimeout(r, 700));`);
+    [...document.querySelectorAll('.dv-menu button')].find((x) => x.querySelector('.t').textContent.trim() === ${say(name)}).click(); await new Promise((r) => setTimeout(r, 700));
+    return document.activeElement === document.querySelector('.dv-cb-crumbs [data-chip=${chip}] button');`);
   await b.cold('/board', { fixture: 'fleet' });
-  await pick('Computer', 'Windows-Render-PC');
+  const computerFocus = await pick('Computer', 'Windows-Render-PC');
   const computer = await b.evaluate(`return { focus: window.__fleet.getState().focus, chip: document.querySelector('.dv-cb-crumbs [data-chip=Computer] button').textContent.trim(),
     says: document.body.innerText.includes('No answer from Windows-Render-PC') };`);
+  computer.kept = computerFocus;
   await b.cold('/board');
   const was = await b.evaluate(`return document.querySelector('.dv-cb-top h1').textContent;`);
-  await pick('Project', 'Hush');
-  const project = { was, now: await b.evaluate(`return document.querySelector('.dv-cb-top h1').textContent;`),
+  const projectFocus = await pick('Project', 'Hush');
+  const project = { was, focus: projectFocus, now: await b.evaluate(`return document.querySelector('.dv-cb-top h1').textContent;`),
     kept: await b.evaluate(`return JSON.parse(localStorage.getItem('rac.board')).studio.project;`) };
   await b.reload();
   project.after = await b.evaluate(`return document.querySelector('.dv-cb-top h1').textContent;`);
@@ -218,10 +221,22 @@ try {
   await wait(150);
   const keys = { opened, shut: await b.evaluate(`return !document.querySelector('.dv-menu');`),
     back: await b.evaluate(`return document.activeElement === document.querySelector('.dv-cb-crumbs [data-chip=Project] button');`) };
-  ok('both selectors switch: the computer from its list, the product from its list and remembered after a reload; either opens from the keyboard and Esc puts it away with the focus back on its button',
-    same(computer, { focus: 'Windows-Render-PC', chip: 'Windows-Render-PC', says: true }) && same(project, { was: 'Quire', now: 'Hush', kept: 'b-hush', after: 'Hush' })
+  ok('both selectors switch, and the focus stays on their button: the computer from its list, the product from its list and remembered after a reload; either opens from the keyboard and Esc puts it away with the focus back on its button',
+    same(computer, { focus: 'Windows-Render-PC', chip: 'Windows-Render-PC', says: true, kept: true }) && same(project, { was: 'Quire', focus: true, now: 'Hush', kept: 'b-hush', after: 'Hush' })
     && same(keys, { opened: true, shut: true, back: true }), say({ computer, project, keys }));
 
+
+  // A computer that stays "connecting" has no board to draw and nothing to say, and the breadcrumb is still the way back.
+  await b.cold('/board', { fixture: 'fleet' });
+  await b.evaluate(`const f = window.__fleet, s = f.getState();
+    f.setState({ hosts: { ...s.hosts, 'Windows-Render-PC': { ...s.hosts['Windows-Render-PC'], status: 'connecting' } } }); await new Promise((r) => setTimeout(r, 100));`);
+  await pick('Computer', 'Windows-Render-PC');
+  const stuck = await b.evaluate(`return { loading: !!document.querySelector('[data-board=loading]'), crumbs: !!document.querySelector('.dv-cb-crumbs'),
+    chip: document.querySelector('.dv-cb-crumbs [data-chip=Computer] button')?.textContent.trim() };`);
+  await pick('Computer', 'studio');
+  stuck.back = await b.evaluate(`return !document.querySelector('[data-board=loading]') && document.querySelector('.dv-cb-top h1')?.textContent === 'Quire';`);
+  ok('a computer that stays connecting leaves a blank page with the breadcrumb on it, and studio can be picked again from it',
+    same(stuck, { loading: true, crumbs: true, chip: 'Windows-Render-PC', back: true }), say(stuck));
 
   console.log('── the drawing');
   const drawn = [];
