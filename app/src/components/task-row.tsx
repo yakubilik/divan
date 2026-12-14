@@ -15,6 +15,7 @@ import { Text } from './ui';
 import { tone } from './ticket';
 import { useReducedMotion } from '../reduced-motion';
 import { EASE, MOTION, motion, PILL, RADIUS, ROW_HEIGHT, SLOT, type RowState } from '../task-row';
+import type { Key } from '../i18n';
 
 const ease = Easing.bezier(...EASE);
 
@@ -111,17 +112,17 @@ function Slot({ state, round, still }: { state: RowState; round: number | null; 
   );
 }
 
-function Pill({ state }: { state: RowState }) {
+function Pill({ state, word }: { state: RowState; word?: Key }) {
   const c = useColors();
   const T = useT();
-  const key = PILL[state];
+  const key = word ?? PILL[state];
   if (!key) return null;
   const { color, tint } = state === 'cancelled' ? { color: c.muted, tint: c.fill } : colours(c, state);
   return (
     <View testID={`task-pill-${state}`} style={{ flexDirection: 'row', alignItems: 'center', gap: 5, height: 22, borderRadius: 11,
                                                  paddingHorizontal: 8, backgroundColor: tint, flexShrink: 0 }}>
       <Text numberOfLines={1} style={{ fontSize: 11.5, fontWeight: '500', color }}>{T(key)}</Text>
-      {state === 'failed' && <Glyph d={GLYPH.retry} size={12} color={color} width={3} />}
+      {state === 'failed' && !word && <Glyph d={GLYPH.retry} size={12} color={color} width={3} />}
     </View>
   );
 }
@@ -159,13 +160,15 @@ export function DetailLine({ label, meta }: { label: string; meta?: string }) {
  *  is what a screen reader says. */
 const HIDDEN = { position: 'absolute', width: 1, height: 1, opacity: 0, overflow: 'hidden' } as const;
 
-export function TaskRow({ state, round = null, title, meta, word, label, regionLabel, index = 0, after, details }: {
+export function TaskRow({ state, round = null, title, meta, word, pill, label, regionLabel, index = 0, after, details }: {
   state: RowState; round?: number | null; title: string;
   /** `#n`, in mono beside the title. */
   meta: string;
   /** The state in words (a finished notice's `Done`), carried by the badge
    *  without being drawn, as the web's row does; the pill says `Completed`. */
   word?: string;
+  /** The pill's word, where it is not the state's own (`NOTICE_PILL`). */
+  pill?: Key;
   /** What a screen reader says for the closed row. */
   label: string;
   /** …and for the opened dropdown. */
@@ -230,7 +233,7 @@ export function TaskRow({ state, round = null, title, meta, word, label, regionL
         <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: 14, fontWeight: '500', color: c.ink }}>{title}</Text>
         {after}
         <Text mono style={{ fontSize: 12.5, color: c.text2, flexShrink: 0 }}>{meta}</Text>
-        <Pill state={state} />
+        <Pill state={state} word={pill} />
         <View style={{ width: 28, height: 28, marginLeft: -6, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
           <Animated.View testID="task-chevron" style={{ transform: [{ rotate: chevron }] }}>
             <Glyph d={GLYPH.chevron} size={15} color={c.muted} width={2.2} />

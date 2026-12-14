@@ -12,6 +12,7 @@ What is guarded here:
     there (chat.send) — one create, two sends for two notifications;
   * a ticket with an origin chat still goes to that chat, and only there —
     except a question (`blocked`), which opens a '#N <title>' chat of its own,
+    and the queue's housekeeping (`leftover`), which goes to a queue chat,
     for a ticket of any repo, and every later question for it goes there too;
   * the same notification read again after a restart opens no second chat and
     is not posted twice;
@@ -204,6 +205,29 @@ def test_ticket_with_origin_chat_goes_to_that_chat_only(world):
     assert [t["chat_id"] for t in told] == [origin, origin]
     assert "Blue it is." in told[0]["text"]
 
+
+
+def test_a_red_ci_reaches_the_origin_as_a_notice_and_housekeeping_does_not(world):
+    srv, conn, calls = spy(world["srv"], world["calls"]), world["conn"], world["calls"]
+    origin = origin_of_2(srv, conn, world["root"])
+    start = u.newest_notification()
+    notify(conn, 2, "ci", "#2 \U0001F534 Pick a colour \u2014 pushed to main but CI is red: CI (failed).\n\n"
+                          "Detail: ustabasi show 2")
+    notify(conn, 2, "leftover", "#2 \U0001F9DF Pick a colour \u2014 1 process left behind. Look soon:")
+    asyncio.run(srv._follow_pass(start))
+    told = named(calls, "chat.send")
+    assert [t["chat_id"] == origin for t in told] == [True, False]
+    # The head the screens draw as a notice, and the news the first line carried.
+    assert told[0]["text"].startswith("\U0001F514 ustabasi #2 CI is red: Pick a colour\n\n"
+                                      "pushed to main but CI is red: CI (failed).\n\nYou filed")
+    assert "Detail:" not in told[0]["text"]
+    # The banner for the housekeeping opens the chat it went to, held back with it.
+    assert asyncio.run(srv.h_ustabasi_notice_chat(None, {"ticket": 2, "kind": "leftover"})) == {
+        "chat_id": told[1]["chat_id"], "hidden": True}
+    # A title the queue cut at 70 characters is still read past.
+    long = "Panel \u2014 make the notice card read the same on the phone and on the web panel"
+    assert u._first_line_news(f"#7 x {long[:70]} \u2014 FAILED", long) == ""
+    assert u._first_line_news("\U0001F512 reminder \u2014 divan: 2 finished", "") == ""
 
 def test_a_question_opens_the_tickets_own_chat_not_the_origin(world):
     srv, conn, calls = spy(world["srv"], world["calls"]), world["conn"], world["calls"]

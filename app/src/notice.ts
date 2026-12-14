@@ -11,7 +11,9 @@
  *  are both there and name the same ticket. The stored text is never changed —
  *  this only decides how it is drawn. */
 
-export type NoticeState = 'done' | 'blocked' | 'failed';
+/** `note` is anything else the queue says about a ticket (a process it left
+ *  behind, a checkout it held): drawn as a notice too, with no verdict claimed. */
+export type NoticeState = 'done' | 'blocked' | 'failed' | 'ci' | 'note';
 
 export interface TicketNotice {
   ticket: number;
@@ -26,13 +28,15 @@ export interface TicketNotice {
 }
 
 const STATES: Record<string, NoticeState> = {
-  'is done': 'done', 'is asking something': 'blocked', failed: 'failed',
+  'is done': 'done', 'is asking something': 'blocked', failed: 'failed', 'CI is red': 'ci', ci: 'ci',
 };
 
-const HEAD = /^🔔 ustabasi #(\d+) (is done|is asking something|failed): ([^\n]+)(?:\n\n|$)/;
+/** The state words run to the first colon; ones this reader does not know are a `note`. */
+const HEAD = /^🔔 ustabasi #(\d+) ([^:\n]+): ([^\n]+)(?:\n\n|$)/;
 /** The agent's instruction. Older notices said "Yakup is waiting … Tell him";
- *  the sentence it opens and closes with has not changed. */
-const TAIL = /(?:^|\n\n)You filed this ticket from this chat and [^\n]*?`ustabasi show (\d+)` has the details\.[ \t]*(?:\n|$)/;
+ *  the sentence it opens and closes with has not changed. A queue chat's own
+ *  notice (`notice_message`) opens with "The ticket queue (ustabasi) sent this to". */
+const TAIL = /(?:^|\n\n)(?:You filed this ticket from this chat and |The ticket queue \(ustabasi\) sent this to )[^\n]*?`ustabasi show (\d+)` has the details\.[ \t]*(?:\n|$)/;
 /** A status line the queue appends to a report: merge, wait, conflict, branch. */
 const FACT = /^(?:🔀 |⏳ |🤝 |branch \S+ · )/u;
 
@@ -50,7 +54,7 @@ export function ticketNotice(text: string | null | undefined): TicketNotice | nu
   while (lines.length && FACT.test(lines[lines.length - 1].trim())) facts.unshift(lines.pop()!.trim());
   return {
     ticket: Number(head[1]),
-    state: STATES[head[2]],
+    state: STATES[head[2]] ?? 'note',
     title: head[3].trim(),
     report: lines.join('\n').trim(),
     facts,

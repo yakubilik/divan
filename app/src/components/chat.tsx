@@ -32,7 +32,7 @@ import { fenceLang, fenceView, markClosedFences } from '../mermaid';
 import { isPhoto } from '../media-size';
 import type { Attachment } from '../store';
 import { ticketNotice, type TicketNotice } from '../notice';
-import { NOTICE_ROW, STACK_GAP, type RowStatus } from '../task-row';
+import { NOTICE_PILL, NOTICE_ROW, STACK_GAP, type RowStatus } from '../task-row';
 import { DetailLine, TaskRow } from './task-row';
 import type { OutState } from '../outbox';
 
@@ -149,6 +149,8 @@ const NOTICE_TONE = {
   done: { icon: 'check', color: 'ok', word: 'tnDone' },
   blocked: { icon: 'info', color: 'warn', word: 'tnBlocked' },
   failed: { icon: 'warning', color: 'danger', word: 'tnFailed' },
+  ci: { icon: 'warning', color: 'danger', word: 'tnCiRed' },
+  note: { icon: 'info', color: 'muted', word: 'tnFromQueue' },
 } as const;
 
 /** A ticket that ended, told to the chat that filed it (`src/notice.ts`).
@@ -165,6 +167,7 @@ export function TicketNoticeRow({ notice, queued, onTicket, index = 0 }: {
   const word = T(NOTICE_TONE[notice.state].word);
   return (
     <TaskRow state={NOTICE_ROW[notice.state]} title={notice.title} meta={`#${notice.ticket}`} word={word} index={index}
+      pill={NOTICE_PILL[notice.state]}
       label={`${word} #${notice.ticket}: ${notice.title}`} regionLabel={T('tnReport', { n: notice.ticket })}
       after={queued ? <Text mono style={{ fontSize: 11, color: c.faint, flexShrink: 0 }}>{T('tnQueued')}</Text> : undefined}
       details={[

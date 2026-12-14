@@ -44,11 +44,18 @@ export function filedStatus(
 }
 
 /** A notice is a ticket that ended: its state is the notice's own. */
-export const NOTICE_ROW: Record<NoticeState, RowState> = { done: 'done', blocked: 'blocked', failed: 'failed' };
+export const NOTICE_ROW: Record<NoticeState, RowState> = {
+  done: 'done', blocked: 'blocked', failed: 'failed', ci: 'failed', note: 'unknown',
+};
 
 /** The notice's own word for each way a ticket ends, as the row says it: the
  *  keys `NOTICE_WORD` (lib/notice.ts) reads. */
-export const NOTICE_KEY: Record<NoticeState, Key> = { done: 'loginDone', blocked: 'noticeNeedsAnAnswer', failed: 'noticeFailed' };
+export const NOTICE_KEY: Record<NoticeState, Key> = {
+  done: 'loginDone', blocked: 'noticeNeedsAnAnswer', failed: 'noticeFailed', ci: 'noticeCiRed', note: 'noticeFromQueue',
+};
+
+/** A notice whose pill is not its row's: a red CI is not a failed ticket. */
+export const NOTICE_PILL: Partial<Record<NoticeState, Key>> = { ci: 'noticeCiRed' };
 
 /** The pill: `Completed` for a finished ticket, the notice's word for the
  *  others. A queued or running one has none. */

@@ -18,7 +18,7 @@ import { optionAnswers } from '../lib/widgets';
 import { bubbleSize, isPhoto, isVideo, viewerSources } from '../lib/media-size';
 import { filedBy, type Filed } from '../lib/filed';
 import { ticketNotice, type TicketNotice } from '../lib/notice';
-import { filedStatus, NOTICE_KEY, NOTICE_ROW, type RowStatus } from '../lib/task-row';
+import { filedStatus, NOTICE_KEY, NOTICE_PILL, NOTICE_ROW, type RowStatus } from '../lib/task-row';
 import { DetailLine, TaskRow, TaskStack } from './TaskRow';
 import { blocks, counted, doingNow, langOf, tell, workOf, type Lang, type Step, type Work } from '../lib/steps';
 import { changedFiles, lineDiff, stepFace } from '../lib/step-face';
@@ -386,7 +386,7 @@ function Notice({ notice, queued, onTicket }: {
   const word = tl(NOTICE_KEY[notice.state]);
   return (
     <TaskRow state={NOTICE_ROW[notice.state]} title={notice.title} meta={`#${notice.ticket}`} word={word}
-      label={`#${notice.ticket} ${word}: ${notice.title}`}
+      pill={NOTICE_PILL[notice.state]} label={`#${notice.ticket} ${word}: ${notice.title}`}
       rootProps={{ 'data-notice': notice.ticket }} titleProps={{ 'data-notice-title': '' }}
       region={{ label: tl('timelineTicketReport', { ticket: notice.ticket }), id: `ticket-notice-${notice.ticket}-${useId()}` }}
       after={queued ? (
