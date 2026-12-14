@@ -175,9 +175,25 @@ try {
         inside: at.left >= 0 && at.right <= innerWidth && at.bottom <= innerHeight, online: menu.querySelectorAll('.dv-dot--run').length };`);
   };
   const four = { many: await fleet(1440), few: await fleet(390) };
+  // …and a hostname as long as the real ones: cut short with an ellipsis on the button and in its row, never over the product beside it.
+  const long = async (width) => {
+    await b.size(width, width < 600);
+    await b.cold('/board', { fixture: 'fleet' });
+    return b.evaluate(`
+      const f = window.__fleet, s = f.getState(), slot = s.hosts.studio;
+      f.setState({ hosts: { ...s.hosts, studio: { ...slot, info: { ...slot.info, name: 'Second-Build-Server-Office-Workstation-Pro-Two.local' } } } });
+      await new Promise((r) => setTimeout(r, 200));
+      const chips = [...document.querySelectorAll('.dv-cb-crumbs > * > button')].map((el) => el.getBoundingClientRect()), line = document.querySelector('.dv-cb-crumbs').getBoundingClientRect();
+      document.querySelector('.dv-cb-crumbs [data-chip=Computer] button').click(); await new Promise((r) => setTimeout(r, 150));
+      const row = document.querySelector('.dv-menu button .t'), menu = document.querySelector('.dv-menu').getBoundingClientRect();
+      return { two: chips.length === 2, apart: chips[0].right <= chips[1].left + 1, inLine: chips[1].right <= line.right + 1,
+        cut: row.scrollWidth > row.clientWidth, inside: menu.right <= innerWidth && menu.left >= 0 };`);
+  };
+  four.long = { many: await long(1440), few: await long(390) };
   const names = ['studio', 'mini', 'Navi-MacBook-Pro', 'Windows-Render-PC'];
   ok('four computers with long names are a menu on the breadcrumb, one to a line, the line itself staying one line over the title',
-    [four.many, four.few].every((x) => same(x.names, names) && x.tallest <= 44 && x.oneLine && x.inside && x.online === 1), say(four));
+    [four.many, four.few].every((x) => same(x.names, names) && x.tallest <= 44 && x.oneLine && x.inside && x.online === 1)
+    && [four.long.many, four.long.few].every((x) => x.two && x.apart && x.inLine && x.cut && x.inside), say(four));
   await b.size(1440, false);
 
   const pick = (chip, name) => b.evaluate(`document.querySelector('.dv-cb-crumbs [data-chip=${chip}] button').click(); await new Promise((r) => setTimeout(r, 100));
@@ -205,6 +221,7 @@ try {
   ok('both selectors switch: the computer from its list, the product from its list and remembered after a reload; either opens from the keyboard and Esc puts it away with the focus back on its button',
     same(computer, { focus: 'Windows-Render-PC', chip: 'Windows-Render-PC', says: true }) && same(project, { was: 'Quire', now: 'Hush', kept: 'b-hush', after: 'Hush' })
     && same(keys, { opened: true, shut: true, back: true }), say({ computer, project, keys }));
+
 
   console.log('── the drawing');
   const drawn = [];
