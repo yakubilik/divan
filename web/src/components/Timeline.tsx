@@ -371,7 +371,7 @@ function PersonBubble({ item, hostKey, onTicket, onSendNow }: {
                 border: `1px solid ${C.borderStrong}`, background: C.surface,
                 color: sending ? C.faint : C.text2, cursor: sending ? 'default' : 'pointer',
               }}
-            >{`${tl('divanSend')} ${tl('now')}`}</button>
+            >{tl('timelineSendNow')}</button>
           )}
         </div>
       )}

@@ -96,12 +96,12 @@ export function UserBubble({ text, attachments, queued, held, onSendNow, onTicke
           <Text mono style={{ fontSize: 11, color: c.faint }}>{T('tnQueued')}</Text>
           {onSendNow && (
             <Pressable testID="send-now" onPress={onSendNow} hitSlop={8} accessibilityRole="button"
-              accessibilityLabel={`${T('send')} ${T('now')}`}
+              accessibilityLabel={T('tnSendNow')}
               style={({ pressed }) => [{
                 paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999,
                 borderWidth: 1, borderColor: c.lineStrong, backgroundColor: c.card,
               }, pressed ? { opacity: 0.6 } : null]}>
-              <Text style={{ fontSize: 11, fontWeight: '600', color: c.text2 }}>{`${T('send')} ${T('now')}`}</Text>
+              <Text style={{ fontSize: 11, fontWeight: '600', color: c.text2 }}>{T('tnSendNow')}</Text>
             </Pressable>
           )}
         </View>

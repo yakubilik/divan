@@ -755,7 +755,7 @@ const en = {
   chTalk: 'Talk to Hermes', chNoneYet: 'No conversation yet.',
   chGoDetails: 'Go details', chGoDetailsOf: 'Go to ticket #{n} details', chCardOpen: 'Ticket #{n}',
   // A ticket filed from this chat ended (docs/ticket-notices.md); the words match the web.
-  tnDone: 'Done', tnBlocked: 'Needs an answer', tnFailed: 'Failed', tnCiRed: 'CI red', tnFromQueue: 'From the queue', tnToldBelow: 'What came of it is in the reply below.', tnQueued: 'queued',
+  tnDone: 'Done', tnBlocked: 'Needs an answer', tnFailed: 'Failed', tnCiRed: 'CI red', tnFromQueue: 'From the queue', tnToldBelow: 'What came of it is in the reply below.', tnQueued: 'queued', tnSendNow: 'Send now',
   tnHeld: 'Your message is on hold during brief maintenance. It will start automatically in about 1-2 minutes.',
   tnNoReport: 'No report came with it.', tnReport: 'Ticket #{n} report',
   // The pill on a finished ticket's row in a chat (src/task-row.ts); the others are the

@@ -855,6 +855,7 @@ const en = {
   timelinePhoto: 'photo {name}',
   timelineVideo: 'video {name}',
   timelineQueued: 'queued',
+  timelineSendNow: 'Send now',
   timelineHeld: 'Your message is on hold during brief maintenance. It will start automatically in about 1-2 minutes.',
   timelineTicketReport: 'Ticket #{ticket} report',
   timelineNoReportCameWith: 'No report came with it.',
