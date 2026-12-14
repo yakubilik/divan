@@ -1069,7 +1069,7 @@ function ComputerSection({ hostKey, slot, tools, npm, onTools, onScreen, onFolde
   const [removal, setRemoval] = useState<string | null>(null);
   const name = hostName(slot);
   const online = slot.status === 'online';
-  useEffect(() => { setConfirming(false); setRemoval(null); }, [hostKey]);
+  useEffect(() => { setConfirming(false); setRemoving(false); setRemoval(null); }, [hostKey]);
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
       <Mark>{t('shellThisComputer')}</Mark>
@@ -1093,7 +1093,7 @@ function ComputerSection({ hostKey, slot, tools, npm, onTools, onScreen, onFolde
             )}
           </span>
         </div>
-        <ComputerDetail hostKey={hostKey} slot={slot} tools={tools} npm={npm} onTools={onTools} />
+        <ComputerDetail key={hostKey} hostKey={hostKey} slot={slot} tools={tools} npm={npm} onTools={onTools} />
       </Card>
       {confirming && (
         <Confirm
@@ -1609,13 +1609,17 @@ export function Preferences({ section: opening, onSection, only, now, onScreen, 
 
   const [tools, setTools] = useState<ToolStatus[]>([]);
   const [npm, setNpm] = useState<boolean | null>(null);
+  const heldRef = useRef(held);
+  heldRef.current = held;
 
   // tool.status re-probes the CLIs, so it is asked for once per computer and
   // again after one has been installed from here — never for General alone.
   const loadTools = useCallback(async () => {
     if (!held || !online) return;
+    const target = held;
     try {
-      const r: any = await toolStatus(held);
+      const r: any = await toolStatus(target);
+      if (heldRef.current !== target) return;
       setTools(r?.tools ?? []);
       setNpm(typeof r?.npm === 'boolean' ? r.npm : null);
     } catch { /* the versions in host.info stand in */ }
@@ -1632,12 +1636,12 @@ export function Preferences({ section: opening, onSection, only, now, onScreen, 
     if (x === 'computer') {
       if (!slot || !held) return <Aside key={x}>{t('preferenNoComputerPairedYet')}</Aside>;
       return (
-        <ComputerSection key={x} hostKey={held} slot={slot} tools={tools} npm={npm} onTools={loadTools}
+        <ComputerSection key={`${x}:${held}`} hostKey={held} slot={slot} tools={tools} npm={npm} onTools={loadTools}
           onScreen={onScreen} onFolders={onFolders} />
       );
     }
     if (!slot || !held) return <Aside key={x}>{t('preferenNoComputerPairedYet')}</Aside>;
-    return <AccountsSection key={x} hostKey={held} slot={slot} tools={tools} now={now} />;
+    return <AccountsSection key={`${x}:${held}`} hostKey={held} slot={slot} tools={tools} now={now} />;
   };
 
   if (only) return <>{only.map(draw)}</>;

@@ -2639,8 +2639,13 @@ group('Chat and Machine (HANDOVER §4.8, §4.9), and where a branch link leads')
   await act(async () => {
     useFleet.setState({ call: async (key, type, data) => {
       if (type === 'divan.snapshot') {
+        asked.push({ key, type, data });
         if (key === 'studio') return studioSnap;
         throw new Error('That computer did not answer');
+      }
+      if (type === 'chat.autoarchive' && key === 'studio') {
+        asked.push({ key, type, data });
+        return { hours: data?.hours ?? 24 };
       }
       if (type === 'ustabasi.list') {
         return { available: true, queue: { last_tick: Date.now() / 1000 }, tickets: [
@@ -2983,32 +2988,62 @@ group('Chat and Machine (HANDOVER §4.8, §4.9), and where a branch link leads')
   const quotaText = doc.querySelector('[data-quota]')?.textContent ?? '';
   const okRing = ring?.style.getPropertyValue('--p') === '64%' && !ring.classList.contains('dv-ring--low')
     && quotaText.includes('64%') && /Resets/.test(quotaText) && !quotaText.includes('low');
+  const calmAccounts = (accts) => accts
+    .filter((a) => a.logged_in)
+    .map((a) => (a.expires_at ? { ...a, expires_at: now + 90 * 86_400 } : a));
+  const origStudioAccounts = useFleet.getState().hosts.studio.accounts;
+  await act(async () => {
+    const cur = useFleet.getState().hosts;
+    useFleet.setState({ hosts: {
+      ...cur,
+      studio: { ...cur.studio, accounts: calmAccounts(cur.studio.accounts) },
+      mini: { ...cur.mini, accounts: calmAccounts(cur.mini.accounts) },
+    } });
+  });
+  const noThinMark = !machineTab('Accounts')?.querySelector('.dv-dot--ask');
   await act(async () => { useThresholds.setState({ thresholds: { warn: 0.7, stop: 0.05 } }); });
   const lowRing = doc.querySelector('[data-quota] .dv-ring')?.classList.contains('dv-ring--low')
     && doc.querySelector('[data-quota] [data-low]')?.textContent === 'low';
-  await act(async () => { useThresholds.setState({ thresholds: DEFAULT_THRESHOLDS }); });
+  const thinMark = noThinMark && !!machineTab('Accounts')?.querySelector('.dv-dot--ask')
+    && (machineTab('Accounts')?.textContent ?? '').includes('needs you');
+  await act(async () => {
+    useThresholds.setState({ thresholds: DEFAULT_THRESHOLDS });
+    const cur = useFleet.getState().hosts;
+    useFleet.setState({ hosts: { ...cur, studio: { ...cur.studio, accounts: origStudioAccounts } } });
+  });
 
   await reload('/machine/settings');
+  const studioArchive = doc.querySelector('[data-machine-page] select[aria-label="Archive idle chats"]')?.value;
   await click(doc.querySelector('[data-machine-picker]'));
   const menu = doc.querySelector('[data-machine-picker-menu]');
   const studioRow = menu?.querySelector('[data-machine="studio"]')?.textContent ?? '';
   const miniRowEl = menu?.querySelector('[data-machine="mini"]');
   const miniRow = miniRowEl?.textContent ?? '';
-  const hasRetryRemove = !!miniRowEl && [...miniRowEl.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Try again')
-    && [...miniRowEl.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Remove');
+  const retryBtn = [...(miniRowEl?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === 'Try again');
+  const hasRetryRemove = !!retryBtn
+    && [...(miniRowEl?.querySelectorAll('button') ?? [])].some((b) => b.textContent.trim() === 'Remove');
+  asked.length = 0;
+  await click(retryBtn);
+  await settle();
+  const retriedMini = asked.some((a) => a.key === 'mini' && a.type === 'divan.snapshot')
+    && useFleet.getState().focus === 'studio' && !!doc.querySelector('[data-machine-picker-menu]');
   await click(miniRowEl?.querySelector('.dv-mpick-pick'));
   await settle();
+  const miniDetailReset = studioArchive === '24'
+    && !doc.querySelector('[data-machine-page] select[aria-label="Archive idle chats"]')
+    && doc.querySelector('[data-machine-page] select[aria-label="Default folder"]')?.value === '/Users/x/work';
   const switchedFocus = useFleet.getState().focus === 'mini'
     && w.location.pathname === '/machine/on/mini/settings'
     && (doc.querySelector('[data-machine-picker] .dv-mpick-title')?.textContent ?? '') === 'mini'
-    && !!doc.querySelector('[data-computer="mini"]');
+    && !!doc.querySelector('[data-computer="mini"]')
+    && miniDetailReset;
   await act(async () => { useFleet.getState().setFocus('studio'); });
   await settle();
-  ok('opening the title lists every computer with online or unreachable and last seen (plus Try again and Remove on the unreachable row); choosing another changes fleet focus and the page follows it; the quota ring on Accounts shows share, reset and low state',
+  ok('opening the title lists every computer with online or unreachable and last seen (plus working Try again and Remove on the unreachable row); choosing another changes fleet focus and resets ComputerDetail to that computer; the quota ring and Accounts tab amber dot reflect thin quota',
     studioRow.includes('studio') && studioRow.includes('online') && studioRow.includes('seen just now')
     && miniRow.includes('mini') && miniRow.includes('unreachable') && miniRow.includes('last seen 3h')
-    && hasRetryRemove && switchedFocus && okRing && lowRing,
-    JSON.stringify({ studioRow, miniRow, hasRetryRemove, switchedFocus, path: w.location.pathname, okRing, lowRing }));
+    && hasRetryRemove && retriedMini && switchedFocus && okRing && lowRing && thinMark,
+    JSON.stringify({ studioRow, miniRow, hasRetryRemove, retriedMini, studioArchive, miniDetailReset, switchedFocus, path: w.location.pathname, okRing, lowRing, thinMark }));
 
   // 6 · Machine › Settings sets what the next new chat opens with
   await reload('/machine/settings');
