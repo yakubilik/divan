@@ -334,6 +334,50 @@ async function asking() {
     && state().boards.h1.snap.items.find((i) => i.id === 'i67').column === 'queued']);
 }
 
+// ── 7 · long epic title in Details and right-edge MenuHost clamping ─────────
+async function longTitles() {
+  // audit: language-data — long epic title from ticket #182
+  const LONG_EPIC = 'Pilot ilk s\u00fcr\u00fcm (14 Ara toplant\u0131s\u0131) ve \u00e7ok daha uzun bir ba\u015fl\u0131k';
+  // audit: end-language-data
+  const epic = {
+    ...F.ITEMS[0], id: 'e99', ref: 'QUI-99', seq: 99, title: LONG_EPIC, kind: 'epic', epic_id: '', sprint_id: '',
+  };
+  const card = { ...F.MINE.item, epic_id: 'e99' };
+  const snap = F.snapshot('yakup', { items: [...F.ITEMS.map((i) => (i.id === card.id ? card : i)), epic] });
+  const s = await open(Item, { who: 'yakup', snap, detail: { ...F.MINE, item: card } }, ITEM({ ...F.MINE, item: card }));
+  await s.press('Details');
+  const epicText = s.tree.root.findAll((n) => n.props?.['data-rn'] === 'Text' && n.children?.includes(LONG_EPIC))[0];
+  const textStyle = epicText ? JSON.parse(epicText.props['data-style']) : {};
+  let rowBody = epicText?.parent;
+  while (rowBody && !(rowBody.props?.['data-rn'] === 'View' && JSON.parse(rowBody.props['data-style']).minHeight === 52)) rowBody = rowBody.parent;
+  const bodyStyle = rowBody ? JSON.parse(rowBody.props['data-style']) : {};
+  let slotView = rowBody?.parent;
+  while (slotView && !(slotView.props?.['data-rn'] === 'View' && JSON.parse(slotView.props['data-style']).flex === 1)) slotView = slotView.parent;
+  const slotStyle = slotView ? JSON.parse(slotView.props['data-style']) : {};
+  checks.push(['a long epic title in Details stays on one ellipsized line inside a non-wrapping minWidth:0 DetailRow',
+    !!epicText && epicText.props['data-lines'] === '1' && textStyle.flexShrink === 1
+    && bodyStyle.flexWrap === 'nowrap' && bodyStyle.minWidth === 0 && slotStyle.minWidth === 0]);
+  s.close();
+
+  const { MenuHost, openMenu, closeMenu } = require(path.join(root, 'src/components/overlay.tsx'));
+  let hostTree;
+  await act(async () => { hostTree = TR.create(h(R.theme.ForceScheme, { scheme: 'dark' }, h(MenuHost))); });
+  await act(async () => {
+    openMenu({
+      anchor: { x: 340, y: 300, width: 40, height: 36 },
+      width: 420,
+      items: [{ label: LONG_EPIC, checked: true, onPress: () => {} }],
+    });
+  });
+  const menuBox = hostTree.root.findAll((n) => typeof n.props?.onLayout === 'function' && n.props?.style?.position === 'absolute')[0];
+  const ms = menuBox ? R.flatten(menuBox.props.style) : {};
+  const winW = RN.useWindowDimensions().width;
+  checks.push(['MenuHost clamps wide menus near the right edge strictly inside the phone screen',
+    !!menuBox && ms.left >= 12 && ms.width <= winW - 24 && ms.left + ms.width <= winW - 12]);
+  await act(async () => { closeMenu(); });
+  await act(async () => { hostTree.unmount(); });
+}
+
 (async () => {
   R.words.real();
   await head();
@@ -342,6 +386,7 @@ async function asking() {
   await moving();
   await sheets();
   await asking();
+  await longTitles();
   let bad = 0;
   for (const [name, ok] of checks) {
     console.log((ok ? '  ok    ' : '  FAIL  ') + name);
