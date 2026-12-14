@@ -245,6 +245,10 @@ const en = {
   call: 'Call',
   // lock
   locked: 'Locked', unlockBtn: 'Unlock', unlockReason: 'Unlock Divan',
+  // the page an out-of-date app is held at (components/update-wall)
+  updateTitle: 'Update Divan',
+  updateBody: 'A newer version is on the App Store. This one can no longer be used; update to carry on.',
+  updateBtn: 'Open the App Store',
   // errors from the computer, keyed by the daemon's error code
   errUnknownModel: 'That model is not in this tool’s catalog.',
   errUnknownEffort: 'That model does not support this effort level.',
