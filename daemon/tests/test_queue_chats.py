@@ -286,6 +286,7 @@ def test_the_message_tells_hermes_to_lead_with_what_yakup_must_do(world):
     assert u.HIDDEN_RULE in text and sent["quiet"] is True
     assert "what Yakup has to do" in text and "nothing, FYI" not in text
     assert "Turkish" in text and "ustabasi note 1" in text
+    assert "settle the question" not in text
     # A chat already in his list keeps the old wording.
     assert u.LEAD_WITH in u.notice_message({"ticket": 1, "kind": "done", "title": "t",
                                             "body": "", "ask": ""}, "tr")
@@ -397,6 +398,17 @@ def test_the_banner_for_a_hidden_chat_is_held_back(world, monkeypatch):
     # A reminder never reaches the chat, so its banner still goes.
     assert asyncio.run(srv.h_ustabasi_notice_chat(None, {"ticket": 1, "kind": "reminder"}))[
         "hidden"] is False
+
+
+def test_a_question_is_settled_in_the_chat_before_it_is_put_to_yakup(world):
+    srv, conn, calls = spy(world["srv"], world["calls"]), world["conn"], world["calls"]
+    start = u.newest_notification()
+    notify(conn, 1, "blocked", "#1 ⛔ Fix the login\nFix the broken test on main, or skip it?")
+    asyncio.run(srv._follow_pass(start))
+    text = named(calls, "chat.send")[0]["text"]
+    assert "settle the question yourself" in text and "no answer without him" in text
+    # its answer is not his: a plain note outranks the verifier
+    assert 'ustabasi note 1 "…" --from hermes' in text
 
 
 def test_accounts_skip_one_the_queue_knows_is_limited(world):

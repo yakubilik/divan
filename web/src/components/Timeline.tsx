@@ -12,6 +12,7 @@ import { Bubble, Prose, withSecrets } from './Bubble';
 import { Lightbox, type Shot } from './Lightbox';
 import { ShareContext } from './ShareChip';
 import { fileUrl } from '../lib/actions';
+import { useFleet } from '../lib/fleet';
 import { CardBoundary, Widget } from './Widget';
 import { optionAnswers } from '../lib/widgets';
 import { bubbleSize, isPhoto, isVideo, viewerSources } from '../lib/media-size';
@@ -265,11 +266,18 @@ function Attachments({ list, hostKey }: { list: any[]; hostKey: string }) {
   );
 }
 
-function UserBubble({ item, hostKey, onTicket }: {
+function seqOf(id: string): number | null {
+  if (!id.startsWith('s')) return null;
+  const n = Number(id.slice(1));
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+function UserBubble({ item, hostKey, onTicket, onSendNow }: {
   item: Extract<Item, { kind: 'user' }>; hostKey: string; onTicket?: ((id: number) => void) | null;
+  onSendNow?: ((seq: number) => unknown) | null;
 }) {
   if (item.from) return <AgentNote item={item} hostKey={hostKey} />;
-  return <PersonBubble item={item} hostKey={hostKey} onTicket={onTicket} />;
+  return <PersonBubble item={item} hostKey={hostKey} onTicket={onTicket} onSendNow={onSendNow} />;
 }
 
 /** A message another agent sent into this chat (`divan chat send`): not the
@@ -317,9 +325,11 @@ function AgentNote({ item, hostKey }: { item: Extract<Item, { kind: 'user' }>; h
   );
 }
 
-function PersonBubble({ item, hostKey, onTicket }: {
+function PersonBubble({ item, hostKey, onTicket, onSendNow }: {
   item: Extract<Item, { kind: 'user' }>; hostKey: string; onTicket?: ((id: number) => void) | null;
+  onSendNow?: ((seq: number) => unknown) | null;
 }) {
+  const [sending, setSending] = useState(false);
   const notice = useMemo(
     () => (item.attachments?.length ? null : ticketNotice(item.text)), [item.text, item.attachments]);
   if (notice) {
@@ -330,11 +340,30 @@ function PersonBubble({ item, hostKey, onTicket }: {
       </>
     );
   }
+  const seq = item.queued ? seqOf(item.id) : null;
+  const pressSendNow = () => {
+    if (!onSendNow || seq == null || sending) return;
+    setSending(true);
+    Promise.resolve(onSendNow(seq)).catch(() => {}).finally(() => setSending(false));
+  };
   return (
     <Bubble>
       {item.queued && (
         <div style={{ ...mono, fontSize: 11, color: C.mute, marginBottom: 4, display: 'flex', alignItems: 'center', gap: 6 }}>
           <AgentOrb state={ORB_QUEUED} label={tl('timelineQueued')} /><span>{tl('timelineQueued')}</span>
+          {onSendNow && seq != null && (
+            <button
+              type="button" data-send-now={seq} disabled={sending}
+              onClick={pressSendNow}
+              style={{
+                fontFamily: 'var(--dv-sans, system-ui, -apple-system, sans-serif)',
+                fontSize: 11, fontWeight: 600, lineHeight: '16px',
+                padding: '1px 8px', borderRadius: R.badge, whiteSpace: 'nowrap',
+                border: `1px solid ${C.borderStrong}`, background: C.surface,
+                color: sending ? C.faint : C.text2, cursor: sending ? 'default' : 'pointer',
+              }}
+            >{`${tl('divanSend')} ${tl('now')}`}</button>
+          )}
         </div>
       )}
       <Attachments list={item.attachments} hostKey={hostKey} />
@@ -407,7 +436,7 @@ function Assistant({ item, hostKey, chatId }: { item: Extract<Item, { kind: 'ass
           {item.origin.title ? `${item.origin.title} · ` : ''}{item.origin.status === 'failed' ? tl('timelineDidNotRun') : tl('timelineOnItsOwn')}
         </div>
       )}
-      <ShareContext.Provider value={where}><Prose text={stripLocalRefs(item.text, atts)} /></ShareContext.Provider>
+      <ShareContext.Provider value={where}><Prose text={stripLocalRefs(item.text, atts)} streaming={!item.done} fallback={!atts.length} /></ShareContext.Provider>
       {atts.length > 0 && <div style={{ marginTop: 8 }}><Attachments list={atts} hostKey={hostKey} /></div>}
       {!item.done && (
         <span style={{
@@ -674,15 +703,16 @@ function CardLink({ filed, link, index }: { filed: Filed; link: TicketLink; inde
   );
 }
 
-const Row = memo(function Row({ item, prevTs, hostKey, chatId, onRespond, onTicket }: {
+const Row = memo(function Row({ item, prevTs, hostKey, chatId, onRespond, onSendNow, onTicket }: {
   item: Exclude<Item, Step>; prevTs: number | null; hostKey: string; chatId?: string; onRespond: Respond;
+  onSendNow?: ((seq: number) => unknown) | null;
   onTicket?: ((id: number) => void) | null;
 }) {
   const gap = prevTs == null || item.ts - prevTs > 1800;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       {gap && <Divider ts={item.ts} />}
-      {item.kind === 'user' && <UserBubble item={item} hostKey={hostKey} onTicket={onTicket} />}
+      {item.kind === 'user' && <UserBubble item={item} hostKey={hostKey} onTicket={onTicket} onSendNow={onSendNow} />}
       {item.kind === 'assistant' && <Assistant item={item} hostKey={hostKey} chatId={chatId} />}
       {item.kind === 'approval' && (
         <Approval item={item} onRespond={(d, response) => onRespond(item.requestId, d, response)} />
@@ -802,7 +832,7 @@ function Waiting({ lang, since, writing = null }: {
   );
 }
 
-export function Timeline({ items, hostKey, chatId, onRespond, onSend, tickets, busy = false }: {
+export function Timeline({ items, hostKey, chatId, onRespond, onSend, onSendNow, tickets, busy = false }: {
   items: Item[];
   hostKey: string;
   /** The chat these items are from: a key an agent shared in it can be copied.
@@ -812,6 +842,8 @@ export function Timeline({ items, hostKey, chatId, onRespond, onSend, tickets, b
   /** Says something in this chat as the person, through the screen's own send:
    *  an options card's click. Rejects when the send was not accepted. */
   onSend?: (text: string) => Promise<unknown>;
+  /** Delivers one queued message now (`chat.send_now`); defaults to the fleet call when `chatId` is given. */
+  onSendNow?: (seq: number) => unknown;
   /** Where a card this conversation filed is opened. Absent, no link is drawn. */
   tickets?: TicketLink | null;
   /** A turn is running: the last run of steps is still going, even in the
@@ -840,6 +872,15 @@ export function Timeline({ items, hostKey, chatId, onRespond, onSend, tickets, b
   const latest = useRef(onRespond);
   latest.current = onRespond;
   const respond = useCallback<Respond>((rid, d, response) => latest.current(rid, d, response), []);
+  const latestSendNow = useRef(onSendNow);
+  latestSendNow.current = onSendNow;
+  const sendNow = useMemo<((seq: number) => unknown) | null>(() => (
+    chatId || onSendNow ? (seq: number) => (
+      latestSendNow.current
+        ? latestSendNow.current(seq)
+        : useFleet.getState().call(hostKey, 'chat.send_now', { chat_id: chatId, seq })
+    ) : null
+  ), [hostKey, chatId, !!onSendNow]);
 
   const [mounted] = useState(() => Date.now() / 1000);
   const rows = useMemo(() => blocks(items), [items]);
@@ -900,7 +941,7 @@ export function Timeline({ items, hostKey, chatId, onRespond, onSend, tickets, b
           );
         }
         return <Row key={b.item.id} item={b.item} hostKey={hostKey} chatId={chatId} onRespond={respond} prevTs={before}
-                    onTicket={openTicket} />;
+                    onSendNow={sendNow} onTicket={openTicket} />;
       })}
       {waiting && <Waiting lang={lang} since={prevTs ?? mounted} />}
       {writing && <Waiting lang={lang} since={writing.ts} writing={writing} />}

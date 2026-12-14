@@ -30,10 +30,10 @@ import { measure, openMenu, prompt, type MenuItem } from './overlay';
 import { Sheet } from './sheet';
 import { useT } from '../store';
 import { RADIUS, toneColours, useTokens, type Tone } from '../theme';
-import { assigneeKey, BOARD_LABEL, chipInView, initial, labelled, labelsFor, MAX_LABELS, needsSomebody, PRIORITIES, PRIORITY_BARS,
+import { assigneeKey, BOARD_LABEL, chipInView, initial, KIND_LABEL, kindOf, labelled, labelsFor, MAX_LABELS, needsSomebody, PRIORITIES, PRIORITY_BARS,
          PRIORITY_LABEL, stateIcon, stateWord, type ActivityRow, type BoardColumnView, type StateIcon,
          type StatusKind } from '../board';
-import type { BoardAssignee, BoardItem, BoardPriority, DivanColumn } from '../protocol';
+import type { BoardAssignee, BoardItem, BoardKind, BoardPriority, DivanColumn } from '../protocol';
 
 // ── 1 · the line above the cards ────────────────────────────────────────────
 
@@ -272,7 +272,10 @@ export const BoardCard = memo(function BoardCard({ item, admin, onOpen }: {
   return (
     <Card ring={asks ? 'amber' : 'line'} inset={false} onPress={() => onOpen(item.id)} style={{ padding: 15 }}>
       <View style={{ height: 18, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-        <Text mono style={{ fontSize: 12, fontWeight: '500', color: t.ink3 }}>{item.ref}</Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          <KindGlyph kind={kindOf(item)} size={14} />
+          <Text mono style={{ fontSize: 12, fontWeight: '500', color: t.ink3 }}>{item.ref}</Text>
+        </View>
         {asks && <View accessibilityLabel={T('boWaitingFor', { name: admin })}><StatusDot state={t.amber} size={8} /></View>}
       </View>
       <Text style={{ marginTop: 6, fontSize: 15.5, lineHeight: 15.5 * 1.4, fontWeight: '500', color: over ? t.ink2 : t.ink }}>
@@ -290,6 +293,30 @@ export const BoardCard = memo(function BoardCard({ item, admin, onOpen }: {
     </Card>
   );
 });
+
+/** What kind of card an item is, in the panel's strokes (`BoardMarks.tsx`):
+ *  a bolt, a bookmark, a ticked box, a bug and a corner arrow. A bug is the one
+ *  in colour. */
+const KIND_PATH: Record<BoardKind, string> = {
+  epic: 'M9 1.8 3.2 9h4.3l-.6 5.2L12.8 7H8.5z',
+  story: 'M4.5 2.5h7v11L8 11l-3.5 2.5z',
+  task: 'M4 2.5h8A1.5 1.5 0 0 1 13.5 4v8a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 12V4A1.5 1.5 0 0 1 4 2.5zM5.6 8.1l1.7 1.7 3.2-3.4',
+  bug: 'M5.5 6h5v4a2.5 2.5 0 0 1-5 0zM6.2 6a1.8 1.8 0 0 1 3.6 0M8 7.5V12M2.8 8.5h2.7M10.5 8.5h2.7M3.5 12.2l2-1M12.5 12.2l-2-1M4 4.2l1.6 1.4M12 4.2l-1.6 1.4',
+  subtask: 'M3.5 3v5a2 2 0 0 0 2 2h7M10 7.5l2.5 2.5-2.5 2.5',
+};
+
+export function KindGlyph({ kind, size = 15 }: { kind: BoardKind; size?: number }) {
+  const t = useTokens();
+  const T = useT();
+  return (
+    <View accessibilityLabel={T(KIND_LABEL[kind])}>
+      <Svg width={size} height={size} viewBox="0 0 16 16">
+        <Path d={KIND_PATH[kind]} fill="none" stroke={kind === 'bug' ? t.red : t.ink2} strokeWidth={1.4}
+          strokeLinecap="round" strokeLinejoin="round" />
+      </Svg>
+    </View>
+  );
+}
 
 /** What Done keeps folded away under its cards. */
 export function CancelledFold({ count, open, onPress }: { count: number; open: boolean; onPress: () => void }) {

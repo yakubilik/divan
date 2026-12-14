@@ -155,8 +155,30 @@ function watchList(key: string): { events: RacEvent[]; stop: () => void } {
 
 /** The `account.list` each computer is answering right now, by key. */
 const accountsInFlight = new Map<string, Promise<void>>();
-/** The `resident.list` each computer is answering right now, by key. */
+/** `resident.list` in flight, and retries owed after a transient failure. */
 const residentsInFlight = new Map<string, Promise<void>>();
+const rosterQueued = new Set<string>();
+const rosterStale = new Set<string>();
+const rosterRetryStep = new Map<string, number>();
+const rosterTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const ROSTER_RETRY_MS = [1500, 4000, 10000, 15000];
+
+function clearRosterRetry(key: string) {
+  const timer = rosterTimers.get(key);
+  if (timer) { clearTimeout(timer); rosterTimers.delete(key); }
+}
+
+function oldResidentHost(e: any): boolean {
+  return !!e && e.code !== 'offline' && /unknown (type|request)|no such type/i.test(String(e?.message ?? ''));
+}
+
+function rosterAgent(id: unknown): id is string {
+  return typeof id === 'string' && !!id && id !== 'default' && !id.startsWith('chat:') && !id.startsWith('divan:');
+}
+
+function sameResidents(a: Resident[], b: Resident[]): boolean {
+  return a.length === b.length && JSON.stringify(a) === JSON.stringify(b);
+}
 
 let activitySeq = 0;
 
@@ -439,7 +461,7 @@ export const useFleet = create<FleetState>((set, get) => ({
         patch(set, key, (slot) => ({ ...slot, info }));
         await adoptLocalCwd(key, info);
       }),
-      loadResidents(key, c, set),
+      loadResidents(key, c, set, true),
       c.call('limits.get', {}).then((lim) => {
         if (current()) patch(set, key, (slot) => ({ ...slot, limits: lim?.accounts ?? {} }));
       }).finally(() => heard(key, 'limits')),
@@ -522,7 +544,7 @@ export const useFleet = create<FleetState>((set, get) => ({
       ? { call: <T = any>(type: string, data?: Record<string, any>) => get().call<T>(key, type, data) }
       : null);
     if (!caller) return;
-    await loadResidents(key, caller, set);
+    await loadResidents(key, caller, set, true);
   },
 
   /** Every sign-in's plan, asked of the service rather than remembered: what
@@ -634,6 +656,7 @@ function attach(cfg: HostConfig, set: Setter, get: () => FleetState) {
       ...(status === 'offline' || status === 'unauthorized' ? { unheard: {} } : null),
     }));
     for (const tap of statusTaps) tap(key, status);
+    if (status === 'offline' || status === 'unauthorized') clearRosterRetry(key);
     // The directory's own computer cannot be reached: nothing is coming from it.
     if ((status === 'offline' || status === 'unauthorized') && get().pending && directoryKey(get()) === key) {
       set(() => ({ pending: null }));
@@ -690,14 +713,15 @@ function attach(cfg: HostConfig, set: Setter, get: () => FleetState) {
     for (const tap of taps) tap(key, ev);
     if (ev.event === 'fleet.changed') void loadDirectory(key, set, get);
     // A routine added, run or finished, or an agent made: read the roster again.
-    // Presence alone is folded in by `reduce`, without asking — unless the
-    // roster failed to load or has not met this agent yet.
-    if (ev.event === 'routines.changed') void loadResidents(key, c, set);
+    // Presence alone is folded in by `reduce`, without asking — unless the last
+    // `resident.list` failed or an agent this slot does not hold yet spoke up.
+    if (ev.event === 'routines.changed') void loadResidents(key, c, set, true);
     if (ev.event === 'agent.presence') {
       const slot = get().hosts[key];
       const aid = ev.data?.agent_id;
-      if (slot && (slot.residentsError || (aid && !(slot.residents ?? []).some((r) => r.agent_id === aid)))) {
-        void loadResidents(key, c, set);
+      const stale = rosterStale.has(key) || !!slot?.residentsError;
+      if (slot && (stale || (rosterAgent(aid) && !(slot.residents ?? []).some((r) => r.agent_id === aid)))) {
+        void loadResidents(key, c, set, !stale);
       }
     }
     const line = activityText(ev);
@@ -797,8 +821,12 @@ async function loadDirectory(key: string, set: Setter, get: () => FleetState): P
 }
 
 function detach(key: string) {
-  refreshes.delete(key);
+  clearRosterRetry(key);
+  rosterRetryStep.delete(key);
+  rosterStale.delete(key);
+  rosterQueued.delete(key);
   residentsInFlight.delete(key);
+  refreshes.delete(key);
   listEvents.delete(key);
   for (const off of unsubs.get(key) ?? []) off();
   unsubs.delete(key);
@@ -806,47 +834,80 @@ function detach(key: string) {
   clients.delete(key);
 }
 
-function oldResidentHost(e: any): boolean {
-  return !!e && e.code !== 'offline' && /unknown (type|request)|no such type/i.test(String(e?.message ?? ''));
-}
-
-function sameResidents(a: Resident[], b: Resident[]): boolean {
-  return a.length === b.length && JSON.stringify(a) === JSON.stringify(b);
-}
-
 /** The roster, asked again, and the looks it is drawn in: a pack changed on
  *  that computer is a new version, and the pictures are fetched again by it.
  *  A daemon from before either says no, and that part stays empty. */
-async function loadResidents(key: string, c: Pick<RacClient, 'call'>, set: Setter): Promise<void> {
-  const going = residentsInFlight.get(key);
-  if (going) return going;
+async function loadResidents(key: string, c: RacClient | Pick<RacClient, 'call'>, set: Setter, fresh = false): Promise<void> {
+  const isClient = c instanceof RacClient;
+  const active = () => (isClient ? clients.get(key) === c : !clients.has(key) && !!useFleet.getState().hosts[key]);
+  if (!active()) return;
+  const inflight = residentsInFlight.get(key);
+  if (inflight) {
+    if (fresh) rosterQueued.add(key);
+    return inflight;
+  }
+  if (fresh) rosterRetryStep.delete(key);
+  clearRosterRetry(key);
   let run: Promise<void> | null = null;
   run = (async () => {
     try {
-      await Promise.allSettled([
-        c.call('resident.list', {}).then(
-          (r) => {
-            const next: Resident[] = r?.residents ?? [];
-            patch(set, key, (slot) => (!slot.residentsError && !slot.residentsFailedAt && sameResidents(slot.residents, next)
-              ? slot
-              : { ...slot, residents: next, residentsError: null, residentsFailedAt: null }));
-          },
-          (e) => {
-            const why = oldResidentHost(e) ? null : (e?.message || String(e) || 'resident.list failed');
-            patch(set, key, (slot) => ({
-              ...slot,
-              residentsError: why,
-              residentsFailedAt: why ? Date.now() : null,
-            }));
-          },
-        ),
-        c.call('agent.looks', {}).then(
-          (looks) => patch(set, key, (slot) => (slot.looks?.version === looks?.version ? slot : { ...slot, looks })),
-          () => patch(set, key, (slot) => (slot.looks === undefined ? { ...slot, looks: null } : slot))),
+      const [list, looks] = await Promise.allSettled([
+        c.call('resident.list', {}),
+        c.call('agent.looks', {}),
       ]);
+      if (!active()) return;
+      if (looks.status === 'fulfilled') {
+        const next = looks.value;
+        patch(set, key, (slot) => (slot.looks?.version === next?.version ? slot : { ...slot, looks: next }));
+      } else if (oldResidentHost(looks.reason)) {
+        patch(set, key, (slot) => ({ ...slot, looks: null }));
+      } else {
+        patch(set, key, (slot) => (slot.looks === undefined ? { ...slot, looks: null } : slot));
+      }
+      if (list.status === 'fulfilled') {
+        const next: Resident[] = list.value?.residents ?? [];
+        rosterStale.delete(key);
+        rosterRetryStep.delete(key);
+        clearRosterRetry(key);
+        patch(set, key, (slot) => (slot.residentsError === null && slot.residentsFailedAt === null && sameResidents(slot.residents, next)
+          ? slot
+          : { ...slot, residents: next, residentsError: null, residentsFailedAt: null }));
+      } else if (oldResidentHost(list.reason)) {
+        rosterStale.delete(key);
+        rosterRetryStep.delete(key);
+        clearRosterRetry(key);
+        patch(set, key, (slot) => (slot.residentsError === null && slot.residentsFailedAt === null
+          ? slot
+          : { ...slot, residentsError: null, residentsFailedAt: null }));
+      } else {
+        const err = list.reason;
+        const message = err?.message || String(err) || 'resident.list failed';
+        rosterStale.add(key);
+        patch(set, key, (slot) => {
+          const why = slot.residents.length ? null : message;
+          const failedAt = why ? (slot.residentsFailedAt ?? Date.now()) : null;
+          return slot.residentsError === why && slot.residentsFailedAt === failedAt
+            ? slot
+            : { ...slot, residentsError: why, residentsFailedAt: failedAt };
+        });
+        if (isClient && c.status === 'online' && !rosterTimers.has(key)) {
+          const step = rosterRetryStep.get(key) ?? 0;
+          const delay = ROSTER_RETRY_MS[Math.min(step, ROSTER_RETRY_MS.length - 1)];
+          rosterRetryStep.set(key, step + 1);
+          const timer = setTimeout(() => {
+            rosterTimers.delete(key);
+            if (clients.get(key) === c && c.status === 'online') void loadResidents(key, c, set);
+          }, delay);
+          (timer as any).unref?.();
+          rosterTimers.set(key, timer);
+        }
+      }
+      heard(key, 'residents');
     } finally {
       if (residentsInFlight.get(key) === run) residentsInFlight.delete(key);
-      heard(key, 'residents');
+      if (rosterQueued.delete(key) && isClient && clients.get(key) === c && c.status === 'online') {
+        void loadResidents(key, c, set, true);
+      }
     }
   })();
   residentsInFlight.set(key, run);
@@ -908,8 +969,8 @@ export function pokeAll(): void {
   for (const [key, c] of clients) {
     c.poke();
     const slot = useFleet.getState().hosts[key];
-    if (slot?.status === 'online' && slot.residentsError) {
-      void useFleet.getState().refreshResidents(key);
+    if ((c.status === 'online' || slot?.status === 'online') && (rosterStale.has(key) || slot?.residentsError)) {
+      void loadResidents(key, c, useFleet.setState);
     }
   }
 }

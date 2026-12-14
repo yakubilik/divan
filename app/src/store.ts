@@ -661,6 +661,7 @@ export const useStore = create<State>((set, get) => {
     // Answering again is the end of the restart, whatever the last event said.
     // The daemon that announced it is not the one on the other end now.
     if (conn === 'online') { set({ restarting: null, linkGen: get().linkGen + 1 }); void afterConnect(); return; }
+    clearRosterRetry();
     // The new computer answered with a refusal or is unreachable: keeping the
     // previous one's chats on screen would be a lie, so end the switch empty.
     if (get().switching && (conn === 'offline' || conn === 'unauthorized')) settleSwitch({ chats: {}, groups: [], people: NOBODY });
@@ -833,6 +834,11 @@ export const useStore = create<State>((set, get) => {
       case 'agent.presence': {
         const d = ev.data;
         set({ residents: s.residents.map((r) => (r.agent_id === d?.agent_id ? { ...r, presence: d } : r)) });
+        const aid = d?.agent_id;
+        const onRoster = typeof aid === 'string' && !!aid && aid !== 'default' && !aid.startsWith('chat:') && !aid.startsWith('divan:');
+        if (rosterStale || (rosterFrom === s.activeHostId && onRoster && !s.residents.some((r) => r.agent_id === aid))) {
+          void get().loadResidents();
+        }
         return;
       }
       // A routine added, run or finished, or an agent made or taken off.
@@ -997,6 +1003,15 @@ export const useStore = create<State>((set, get) => {
   /** The computer whose roster has answered: its answer, even an empty one,
    *  is never replaced by the phone's older copy. */
   let rosterFrom: string | null = null;
+  let rosterStale = false;
+  let rosterRetryStep = 0;
+  let rosterTimer: ReturnType<typeof setTimeout> | null = null;
+  let rosterInFlight: Promise<void> | null = null;
+  let rosterQueued = false;
+  const ROSTER_RETRY_MS = [1500, 4000, 10000, 15000];
+  function clearRosterRetry() {
+    if (rosterTimer) { clearTimeout(rosterTimer); rosterTimer = null; }
+  }
 
   /** Draw a computer's chat list from this phone's copy of it, until the
    *  computer answers with the real one: the chats are on screen the moment
@@ -1161,6 +1176,10 @@ export const useStore = create<State>((set, get) => {
   function connectTo(h: StoredHost | null, keepList = false) {
     historyEpoch++;
     rosterFrom = null;
+    rosterStale = false;
+    rosterRetryStep = 0;
+    rosterQueued = false;
+    clearRosterRetry();
     inFlightOpen.clear();
     client.disconnect();
     set({ loginPrompt: null, loginDone: null, loginBusy: false, loginSubmitting: false });
@@ -1330,13 +1349,18 @@ export const useStore = create<State>((set, get) => {
         set({ authAvailable, ...(authAvailable ? {} : { locked: false }) });
       }).catch(() => {});
       const h = get().host;
-      if (!h?.link) { client.poke(); return; }
+      if (!h?.link) {
+        client.poke();
+        if (get().conn === 'online' && rosterStale) void get().loadResidents();
+        return;
+      }
       // `connect` leaves a live socket to the same port alone, and moves one
       // that knows a port iOS has since taken away.
       void reach(h).then((at) => {
         if (get().host?.id !== h.id) return;
         if (!client.aims(at.host, at.port)) client.connect(at.host, at.port, h.token, null);
         client.poke();
+        if (get().conn === 'online' && rosterStale) void get().loadResidents();
       }).catch(() => { if (get().host?.id === h.id) dial(h); });
     },
 
@@ -1508,6 +1532,7 @@ export const useStore = create<State>((set, get) => {
     refresh: async () => {
       const owner = get().host;
       if (owner?.historyDenied) return;
+      if (rosterStale) void get().loadResidents();
       // Every chat in the list, but only the newest page of the archive: sent
       // whole it was 1.4 MB at 1001 archived chats (29 Nov 2026), and the
       // phone stopped reading it part way. The rest comes as it is scrolled.
@@ -1871,23 +1896,55 @@ export const useStore = create<State>((set, get) => {
     },
 
     loadResidents: async () => {
-      const host = get().activeHostId;
-      // A daemon from before resident agents, or before looks, says no to
-      // that one request; the roster or its pictures stay empty, nothing else.
-      const [list, looks] = await Promise.allSettled([
-        client.call<{ residents: Resident[] }>('resident.list', {}),
-        client.call<AgentLooks>('agent.looks', {}),
-      ]);
-      if (get().activeHostId !== host) return;
-      if (list.status === 'fulfilled') rosterFrom = host;
-      set({
-        ...(list.status === 'fulfilled' ? { residents: list.value?.residents ?? [] } : {}),
-        // The same version is the same pictures: keep the object, so nothing
-        // that draws them is asked to again.
-        looks: looks.status === 'fulfilled'
-          ? (get().looks?.version === looks.value?.version ? get().looks : looks.value ?? null) : null,
+      if (rosterInFlight) { rosterQueued = true; return rosterInFlight; }
+      clearRosterRetry();
+      const run = (async () => {
+        const host = get().activeHostId;
+        // A daemon from before resident agents, or before looks, says no to
+        // that one request; the roster or its pictures stay empty, nothing else.
+        const [list, looks] = await Promise.allSettled([
+          client.call<{ residents: Resident[] }>('resident.list', {}),
+          client.call<AgentLooks>('agent.looks', {}),
+        ]);
+        if (get().activeHostId !== host) return;
+        if (list.status === 'fulfilled') {
+          rosterFrom = host;
+          rosterStale = false;
+          rosterRetryStep = 0;
+          clearRosterRetry();
+        } else if (oldHost(list.reason)) {
+          rosterStale = false;
+          rosterRetryStep = 0;
+          clearRosterRetry();
+        } else {
+          rosterStale = true;
+          if (get().conn === 'online' && !rosterTimer) {
+            const delay = ROSTER_RETRY_MS[Math.min(rosterRetryStep++, ROSTER_RETRY_MS.length - 1)];
+            rosterTimer = setTimeout(() => {
+              rosterTimer = null;
+              if (get().activeHostId === host && get().conn === 'online') void get().loadResidents();
+            }, delay);
+            (rosterTimer as any).unref?.();
+          }
+        }
+        set({
+          ...(list.status === 'fulfilled' ? { residents: list.value?.residents ?? [] } : {}),
+          // The same version is the same pictures: keep the object, so nothing
+          // that draws them is asked to again.
+          looks: looks.status === 'fulfilled'
+            ? (get().looks?.version === looks.value?.version ? get().looks : looks.value ?? null)
+            : (oldHost(looks.reason) ? null : get().looks),
+        });
+        saveListSoon();
+      })().finally(() => {
+        rosterInFlight = null;
+        if (rosterQueued) {
+          rosterQueued = false;
+          if (get().conn === 'online') void get().loadResidents();
+        }
       });
-      saveListSoon();
+      rosterInFlight = run;
+      return run;
     },
 
     residentHome: async (agentId) => {

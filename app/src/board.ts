@@ -47,8 +47,8 @@ import { executorKey, type Ago, type Said } from './dashboard';
 import { executorFace } from './waiting';
 import { BOARD_ROUTE } from './shell';
 import type { Key } from './i18n';
-import type { BoardAssignee, BoardColumn, BoardEvent, BoardItem, BoardItemDetail, BoardPriority,
-              BoardProject, BoardSame, BoardSnapshot, BoardYou, DivanColumn } from './protocol';
+import type { BoardAssignee, BoardColumn, BoardEvent, BoardItem, BoardItemDetail, BoardKind, BoardPriority,
+              BoardProject, BoardSame, BoardSnapshot, BoardSprint, BoardYou, DivanColumn } from './protocol';
 import { STATE_MARK, type Tone } from './tokens';
 
 const DAY = 24 * 3600;
@@ -592,7 +592,11 @@ export function chipInView(offset: number, width: number, chip: { x: number; wid
 
 /** One product's board with one column open. */
 export function columnView(snap: BoardSnapshot, project: string, filter: BoardFilter, wanted: DivanColumn): BoardColumnView {
-  const mine = snap.items.filter((i) => i.project_id === project && passes(i, filter));
+  // The board is the active sprint's, where the product has one, and never an
+  // epic's: those are planned on the panel's roadmap.
+  const sprint = activeSprint(snap, project);
+  const mine = snap.items.filter((i) => i.project_id === project && passes(i, filter) && kindOf(i) !== 'epic'
+    && (!sprint || i.sprint_id === sprint.id));
   const shown = BOARD_COLUMNS.filter((c) => !filter.state.length || filter.state.includes(c));
   const on = shown.includes(wanted) ? wanted : shown[0];
   const of = (c: DivanColumn) => mine.filter((i) => !i.cancelled && shownIn(i) === c);
@@ -865,4 +869,38 @@ export function toNewest(had: string | null, rows: readonly ActivityRow[], sent:
   const last = rows[rows.length - 1];
   if (!last) return false;
   return had == null || (sent && last.id !== had && last.kind === 'comment' && last.mine);
+}
+
+// ── planning ────────────────────────────────────────────────────────────────
+
+export const KINDS: readonly BoardKind[] = ['epic', 'story', 'task', 'bug', 'subtask'];
+export const KIND_LABEL: Record<BoardKind, Key> = {
+  epic: 'plEpic', story: 'plStory', task: 'plTask', bug: 'plBug', subtask: 'plSubtask',
+};
+export const kindOf = (item: BoardItem): BoardKind => item.kind ?? 'task';
+
+export const sprintsOf = (snap: BoardSnapshot, project: string): BoardSprint[] => (
+  (snap.sprints ?? []).filter((s) => s.project_id === project));
+export const activeSprint = (snap: BoardSnapshot, project: string): BoardSprint | null => (
+  sprintsOf(snap, project).find((s) => s.state === 'active') ?? null);
+
+/** The daemon's order in a sprint or the backlog (`divan.plan_order`): the
+ *  unplaced first, newest on top, then the placed by rank. */
+export function planOrder(a: BoardItem, b: BoardItem): number {
+  const ra = a.rank ?? null;
+  const rb = b.rank ?? null;
+  if (ra == null || rb == null) return ra == null && rb == null ? b.created_at - a.created_at : ra == null ? -1 : 1;
+  return ra - rb;
+}
+
+/** The backlog, top to bottom: the active sprint, the planned ones from the
+ *  soonest, then what is in none and not done. */
+export function backlogSections(snap: BoardSnapshot, project: string): { sprint: BoardSprint | null; items: BoardItem[] }[] {
+  const open = sprintsOf(snap, project).filter((s) => s.state !== 'closed')
+    .sort((a, b) => (a.state === 'active' ? -1 : b.state === 'active' ? 1 : a.seq - b.seq));
+  const cards = snap.items.filter((i) => i.project_id === project && kindOf(i) !== 'epic' && !i.cancelled);
+  return [
+    ...open.map((sprint) => ({ sprint, items: cards.filter((i) => i.sprint_id === sprint.id).sort(planOrder) })),
+    { sprint: null, items: cards.filter((i) => !i.sprint_id && shownIn(i) !== 'done').sort(planOrder) },
+  ];
 }

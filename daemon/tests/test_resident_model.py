@@ -114,3 +114,57 @@ def test_cli_resident_set_and_show(monkeypatch, capsys):
     assert calls[2] == ("resident.set", {"agent_id": AGENT, "model": ""})
     out = capsys.readouterr().out
     assert "model opus, effort max" in out
+
+
+def test_resident_list_concurrent_with_loop_reads(srv):
+    """Many worker threads running resident.list while the event loop thread
+    reads chats on the same DB must never interleave on the sqlite connection."""
+    chat_ids = []
+    seeded = [
+        ("user:hermes", "Hermes", "engineer"),
+        ("user:saglik-kocu", "Health Coach", "doctor"),
+        ("project:reviewer", "Reviewer", "look-rev"),
+        *((f"user:helper-{i}", f"Helper {i}", f"look-{i}") for i in range(6)),
+    ]
+    for i, (aid, label, look) in enumerate(seeded):
+        ch = srv.db.create_chat(title=label, agent_id=aid, status="running" if i % 2 == 0 else "idle")
+        chat_ids.append(ch["id"])
+        srv.db.append_event(ch["id"], "tool.use", {"id": f"t{i}", "tool": "Read", "input": {"file_path": "/a.py"}})
+        srv.db.residents.put_resident(aid, home_chat_id=ch["id"], label=label, character=look)
+        srv.db.residents.add_routine(agent_id=aid, title="Check", prompt="Look", schedule="every 1h", kind="check")
+    # Agentless routine residents and daemon-own residents stay filtered out of resident.list.
+    plain = srv.db.create_chat(title="Plain chat")
+    srv.db.residents.put_resident(f"chat:{plain['id']}", home_chat_id=plain["id"])
+    srv.db.residents.put_resident("default", home_chat_id=plain["id"])
+    srv.db.residents.put_resident("divan:memory-digest")
+    expected = [aid for aid, _, _ in seeded]
+
+    async def go():
+        done = False
+
+        async def worker(idx: int):
+            for n in range(40):
+                res = await srv.h_resident_list(None, {})
+                ids = [r["agent_id"] for r in res["residents"]]
+                assert ids == expected
+                if (idx + n) % 4 == 0:
+                    await asyncio.to_thread(srv.db.divan.snapshot, "test-mac")
+
+        async def loop_reader():
+            while not done:
+                chats = srv.db.list_chats(include_archived=True)
+                assert len(chats) == len(seeded) + 1
+                for cid in chat_ids:
+                    assert srv.db.get_chat(cid)["id"] == cid
+                    srv.db.recent_events(cid, limit=20)
+                await asyncio.sleep(0)
+
+        reader = asyncio.create_task(loop_reader())
+        try:
+            await asyncio.gather(*(worker(i) for i in range(12)))
+        finally:
+            done = True
+            await reader
+
+    asyncio.run(go())
+
