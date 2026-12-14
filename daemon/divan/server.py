@@ -1675,7 +1675,7 @@ class Server:
         log.info("queue chat %s: needs the owner, shown", cid)
 
     def _notices(self) -> dict:
-        if self._notice_state is None:
+        if getattr(self, "_notice_state", None) is None:
             try:
                 raw = json.loads(self.NOTICE_STATE.read_text())
             except Exception:
