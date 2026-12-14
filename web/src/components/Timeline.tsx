@@ -22,6 +22,8 @@ import { DetailLine, TaskRow, TaskStack } from './TaskRow';
 import { blocks, counted, doingNow, langOf, tell, workOf, type Lang, type Step, type Work } from '../lib/steps';
 import { changedFiles, lineDiff, stepFace } from '../lib/step-face';
 import { sendError, locale as uiLocale, t as tl } from '../lib/i18n';
+import { Marked } from './Marked';
+import { isMoney, moneyWhy } from '../lib/money';
 
 const OK_BG = C.okBg;
 const BAD_BG = C.dangerBg;
@@ -529,6 +531,7 @@ function Approval({ item, onRespond }: {
     try { await onRespond(d); setError(''); } catch (e: any) { setError(sendError(e)); }
   }
   const settled = item.decision != null;
+  const money = isMoney(item.reason);
   const word = item.decision === 'allow' ? tl('wordAllowed')
     : item.decision === 'allow_session' ? tl('timelineAlwaysAllowedThisSession')
     : item.decision === 'deny' ? tl('wordDenied')
@@ -553,17 +556,22 @@ function Approval({ item, onRespond }: {
           fontSize: 13, fontWeight: 600,
           color: settled ? C.mute : item.danger ? C.danger : C.warn,
         }}>
-          {item.danger ? tl('timelineDangerousCommand') : tl('timelinePermissionNeeded')}
+          {money ? <Marked text={tl('approvalMoneyTitle')} />
+            : item.danger ? tl('timelineDangerousCommand') : tl('timelinePermissionNeeded')}
         </span>
-        <span style={{ ...mono, fontSize: 12, color: C.mute }}>{item.tool}</span>
+        {!money && <span style={{ ...mono, fontSize: 12, color: C.mute }}>{item.tool}</span>}
         {settled && <span style={{ marginLeft: 'auto', fontSize: 12, color: C.mute }}>{word}</span>}
       </div>
-      <div style={{
+      {money ? (
+        <div style={{ fontSize: 14, lineHeight: '21px', color: settled ? C.mute : C.text }}>
+          <Marked text={moneyWhy(item.input, item.reason)} />
+        </div>
+      ) : <div style={{
         ...mono, fontSize: 12, lineHeight: '18px', background: C.bg, borderRadius: R.btn,
         border: `1px solid ${C.border}`, padding: '8px 10px', color: C.text2,
         whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: 120, overflowY: 'auto',
-      }}>{item.preview || toolSummary(item.tool, item.input)}</div>
-      {item.reason && (
+      }}>{item.preview || toolSummary(item.tool, item.input)}</div>}
+      {item.reason && !money && (
         <div style={{ fontSize: 12, color: C.mute, marginTop: 6 }}>{item.reason}</div>
       )}
       {error && <div role="alert">{error}</div>}

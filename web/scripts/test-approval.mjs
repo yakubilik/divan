@@ -72,6 +72,16 @@ assert.deepEqual(sent.at(-1), ['r4', 'deny', undefined]);
 await show({ kind: 'mcp_elicitation', mode: 'form', requestedSchema: { type: 'object', properties: { nested: { type: 'object' } } } });
 assert.equal(button('Submit answers').disabled, true);
 assert.equal(button('Always allow'), undefined);
+// A money approval is the agent's own sentence with the amount marked; the
+// command it would run is not shown.
+id++;
+await act(async () => root.render(h(Timeline, { hostKey: 'test', items: [{ id: String(id), kind: 'approval', ts: 1, requestId: `r${id}`, tool: 'Bash', input: { command: 'curl -X POST https://api.elevenlabs.io/v1/x', description: 'A voice test on ElevenLabs, about $3' }, preview: 'curl -X POST https://api.elevenlabs.io/v1/x', danger: true, reason: 'spends money: a paid API call to api.elevenlabs.io', decision: null }], onRespond: async (...args) => { sent.push(args); } })));
+assert.match(document.body.textContent, /This agent will spend money!/);
+assert.match(document.body.textContent, /A voice test on ElevenLabs, about \$3/);
+assert.doesNotMatch(document.body.textContent, /curl|api\.elevenlabs\.io\/v1/);
+assert.deepEqual([...document.querySelectorAll('mark')].map((m) => m.textContent), ['spend money', '$3']);
+await click('Allow');
+assert.deepEqual(sent.at(-1), [`r${id}`, 'allow', undefined]);
 await act(async () => root.unmount());
 dom.window.close();
 console.log('Structured approval UI: all good');
