@@ -445,6 +445,10 @@ class Config:
     # (vault.py). `url`, `email`, and `password_item`, the keychain item that
     # holds the account's master password. Written by hand.
     vault: dict = field(default_factory=dict)
+    # Where a ticket filed here may be handed instead (`divan ticket forward`):
+    # `peer`, a paired computer's name, and `keep_local`, repo folders that
+    # never leave. Written by hand; kept here so a save does not drop it.
+    executor: dict = field(default_factory=dict)
 
     # ── persistence ────────────────────────────────────────────────────────
     @classmethod
@@ -599,6 +603,10 @@ class Config:
             "plane": self.plane,
             "vault": self.vault,
         }
+        # Written only when there is one: an empty `[executor]` in the file
+        # would make the one a person appends by hand a duplicate table.
+        if self.executor:
+            data["executor"] = self.executor
         # A temporary file of this write's own, made 0600: one fixed name
         # shared by every process was a file another writer could replace or
         # remove under this one.
@@ -767,6 +775,8 @@ class Config:
         lang = raw.get("language")
         self.language = lang if isinstance(lang, str) else ""
         self.talk_transcript = raw.get("talk_transcript") is True
+        executor = raw.get("executor")
+        self.executor = executor if isinstance(executor, dict) else {}
 
     def _keep_link(self) -> None:
         """`link`, `link_port`, `link_relay` and `link_tunnel` are only ever set by hand, and

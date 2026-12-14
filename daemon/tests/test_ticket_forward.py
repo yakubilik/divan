@@ -271,3 +271,16 @@ def test_peer_unreachable(home, capsys):
     home.peer.reachable = False
     refused(home, capsys, "unreachable")
     assert home.peer.sent == []
+
+
+def test_a_save_keeps_the_executor_table(monkeypatch, tmp_path):
+    from divan import config
+    from divan.config import Config
+    monkeypatch.setattr(config, "CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(config, "CONFIG_PATH", tmp_path / "config.toml")
+    monkeypatch.setattr(config, "LOG_DIR", tmp_path / "logs")
+    cfg = Config.load()                             # a daemon running from before the edit
+    config.CONFIG_PATH.write_text(config.CONFIG_PATH.read_text()
+                                  + f'\n[executor]\npeer = "{PEER}"\nkeep_local = ["divan"]\n')
+    cfg.save()
+    assert Config.load().executor == {"peer": PEER, "keep_local": ["divan"]}
