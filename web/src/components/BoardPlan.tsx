@@ -16,7 +16,7 @@ import {
   roadmapRange, sections, span, sprintsOf, tally, weeks, type PlanSection, type Zoom,
 } from '../lib/plan';
 import type {
-  BoardItem, BoardMeeting, BoardPerson, BoardSnapshot, BoardSprint,
+  BoardItem, BoardKind, BoardMeeting, BoardPerson, BoardSnapshot, BoardSprint,
 } from '../lib/protocol';
 import { EmptyState } from '../ui/divan';
 import { Chip, Foot } from './BoardCreate';
@@ -67,6 +67,10 @@ const opener = (onOpen: (id: string) => void) => (e: React.MouseEvent) => {
   onOpen(el.dataset.item!);
 };
 
+/** Blocked, waiting or to do: the word for what a product is waiting on. */
+export const openStateName = (state: string): string => (
+  t(state === 'blocked' ? 'planBlocked' : state === 'waiting' ? 'planWaiting' : state === 'done' ? 'boardDone' : 'planTodoState'));
+
 const epicNames = (items: readonly BoardItem[]): Map<string, string> => (
   new Map(items.filter((i) => kindOf(i) === 'epic').map((i) => [i.id, i.title])));
 
@@ -102,7 +106,14 @@ function More({ name, actions }: { name: string; actions: { label: string; run: 
 
 // ── Summary ─────────────────────────────────────────────────────────────────
 
-export function Summary({ board, live, project, onOpen, onComplete }: PlanProps & { onComplete: (s: BoardSprint) => void }) {
+export function Summary({ board, live, project, onOpen, onComplete, onKind, onOpenItem, onMeeting }: PlanProps & {
+  onComplete: (s: BoardSprint) => void;
+  /** The backlog, showing only that kind. */
+  onKind: (kind: BoardKind) => void;
+  /** One of what the product is waiting on, open over the page. */
+  onOpenItem: (id: string) => void;
+  onMeeting: (id: string) => void;
+}) {
   const items = board.items.filter((i) => i.project_id === project);
   const sprints = sprintsOf(board, project);
   const active = sprints.find((s) => s.state === 'active') ?? null;
@@ -147,12 +158,12 @@ export function Summary({ board, live, project, onOpen, onComplete }: PlanProps 
             <header><h2>{t('planOpenItems')}</h2><span className="n">{open.length}</span></header>
             <ul className="dv-cb-lines">
               {open.map((o) => (
-                <li key={o.id}>
+                <li key={o.id}><button type="button" className="go" data-open-item={o.id} onClick={() => onOpenItem(o.id)}>
                   <Line path={o.state === 'blocked' ? LINE.blocked : LINE.flag} />
                   <span className="t">{o.title}</span>
-                  <span className="dv-cb-state" data-state={o.state}>{t(o.state === 'blocked' ? 'planBlocked' : o.state === 'waiting' ? 'planWaiting' : 'planTodoState')}</span>
+                  <span className="dv-cb-state" data-state={o.state}>{openStateName(o.state)}</span>
                   {!!o.owner && <WhoMark value={o.owner} name={people.get(o.owner) ?? o.owner} size={22} />}
-                </li>
+                </button></li>
               ))}
             </ul>
           </section>
@@ -168,16 +179,18 @@ export function Summary({ board, live, project, onOpen, onComplete }: PlanProps 
         {!!meeting && (
           <section className="dv-cb-panel">
             <header><h2>{t('planNextMeeting')}</h2></header>
-            <p className="line"><b>{meeting.title}</b><span className="meta">{moment(meeting.at)}</span>
-              <People keys={meeting.attendees} people={board.people} /></p>
+            <button type="button" className="line go" data-meeting={meeting.id} onClick={() => onMeeting(meeting.id)}>
+              <b>{meeting.title}</b><span className="meta">{moment(meeting.at)}</span>
+              <People keys={meeting.attendees} people={board.people} /></button>
           </section>
         )}
         <section className="dv-cb-panel">
           <header><h2>{t('planByType')}</h2></header>
           <ul className="dv-cb-lines">
             {KINDS.map((k) => (
-              <li key={k}><KindGlyph kind={k} /><span className="t">{kindName(k)}</span>
-                <span className="num">{items.filter((i) => kindOf(i) === k).length}</span></li>
+              <li key={k}><button type="button" className="go" data-type-row={k} onClick={() => onKind(k)}>
+                <KindGlyph kind={k} /><span className="t">{kindName(k)}</span>
+                <span className="num">{items.filter((i) => kindOf(i) === k).length}</span></button></li>
             ))}
           </ul>
         </section>

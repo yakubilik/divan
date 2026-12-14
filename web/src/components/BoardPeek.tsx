@@ -121,7 +121,7 @@ export function BoardPeek({ hostKey, id, board, live, why, covered, onClose, onE
 
 // ── the head ────────────────────────────────────────────────────────────────
 
-function Tool({ name, path, width, ...rest }: {
+export function Tool({ name, path, width, ...rest }: {
   name: string; path: string; width?: number;
 } & Pick<React.ButtonHTMLAttributes<HTMLButtonElement>, 'onClick' | 'aria-haspopup' | 'aria-expanded'>) {
   return (
@@ -323,7 +323,7 @@ const STILL = '(prefers-reduced-motion: reduce)';
  *  is being read and where it stands: whatever is added, and whatever the box
  *  gives up or gets back when a question comes or goes over it, that line is
  *  put back where it was. */
-function Activity({ rows, sent }: { rows: ActivityRow[]; sent: MutableRefObject<boolean> }) {
+export function Activity({ rows, sent }: { rows: ActivityRow[]; sent: MutableRefObject<boolean> }) {
   const box = useRef<HTMLDivElement>(null);
   const lines = useRef<HTMLOListElement>(null);
   const at = useRef({ newest: null as string | null, line: null as Element | null, top: 0, end: true });
@@ -409,7 +409,7 @@ function Entry({ row, now }: { row: ActivityRow; now: number }) {
 
 // ── saying something ────────────────────────────────────────────────────────
 
-function CommentBox({ hostKey, id, me, onSend }: {
+export function CommentBox({ hostKey, id, me, onSend }: {
   hostKey: string; id: string; me: string; onSend: (text: string) => Promise<void>;
 }) {
   const [text, setText] = useDraft(`${hostKey} ${id} comment`);
@@ -509,12 +509,12 @@ function Planning({ item, board, may, onChange }: {
   </>);
 }
 
-function Property({ label, children }: { label: string; children: ReactNode }) {
+export function Property({ label, children }: { label: string; children: ReactNode }) {
   return <div className="property" data-property={label}><dt>{label}</dt><dd>{children}</dd></div>;
 }
 
 /** A property nobody here may change: its mark and its word. */
-const Said = ({ lead, text, quiet, code }: { lead?: ReactNode; text: string; quiet?: boolean; code?: boolean }) => (
+export const Said = ({ lead, text, quiet, code }: { lead?: ReactNode; text: string; quiet?: boolean; code?: boolean }) => (
   <span className="value" data-quiet={quiet || undefined} data-code={code || undefined}>{lead}<span className="t" title={text}>{text}</span></span>
 );
 
