@@ -77,7 +77,7 @@ export function ApprovalModal({ pending, chat, queued, onRespond, onOpenChat, on
           </div>
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ fontSize: 17, fontWeight: 600 }}>
-              {money ? <Marked text={t('approvalMoneyTitle')} />
+              {money ? <Marked text={t('approvalMoneyTitle')} stars />
                 : pending.danger ? t('timelineDangerousCommand') : t('timelinePermissionNeeded')}
             </div>
             <div style={{ fontSize: 13, color: C.mute, lineHeight: '19px', marginTop: 4 }}>
@@ -149,7 +149,7 @@ export function ApprovalModal({ pending, chat, queued, onRespond, onOpenChat, on
           {structuredInput(pending.input) ? <ApprovalForm key={pending.requestId} input={pending.input} onDecide={onRespond} /> : <>
           <Btn kind="danger" onClick={() => void decide('deny')}>{t('deny')}</Btn>
           <Btn kind="primary" onClick={() => void decide('allow')}>{t('allow')}</Btn>
-          <Btn onClick={() => void decide('allow_session')}>{t('timelineAlwaysAllowThisSession')}</Btn>
+          {!money && <Btn onClick={() => void decide('allow_session')}>{t('timelineAlwaysAllowThisSession')}</Btn>}
           </>}
           <span style={{ flex: 1 }} />
           <Btn kind="quiet" onClick={onOpenChat}>{t('approvalGoToTheChat')}</Btn>

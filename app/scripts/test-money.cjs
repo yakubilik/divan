@@ -20,7 +20,10 @@ for (const file of ['src/money.ts', '../web/src/lib/money.ts']) {
   const hot = (s) => marked(s).filter((p) => p.hot).map((p) => p.text);
   assert.deepEqual(hot('Voice test, about $3 and ~2.50 USD'), ['$3', '~2.50 USD']);
   assert.deepEqual(hot('100 TL or €5, not 3 files'), ['100 TL', '€5']);
-  assert.deepEqual(hot('Heads up! This agent will **spend money**!'), ['spend money']);
+  assert.deepEqual(hot('100 lira or ₺50, v12345'), ['100 lira', '₺50']);
+  assert.deepEqual(marked('Heads up! This agent will **spend money**!', true).filter((p) => p.hot).map((p) => p.text), ['spend money']);
+  // Only the string table's own stars mark; the agent's text cannot.
+  assert.deepEqual(hot('copy **/*.mp3, **free**'), []);
   assert.equal(marked('a $3 b').map((p) => p.text).join(''), 'a $3 b');
 }
 console.log('Money approval text: all good');

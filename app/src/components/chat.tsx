@@ -580,10 +580,10 @@ export function ToolCard({ id, tool, input, result }: { id?: string; tool: strin
   );
 }
 
-/** Text with its amounts of money (and any `**` run) picked out in amber. */
-function Marked({ text }: { text: string }) {
+/** Text with its amounts of money (and, with `stars`, any `**` run) picked out in amber. */
+function Marked({ text, stars }: { text: string; stars?: boolean }) {
   const c = useColors();
-  return <>{marked(text).map((p, i) => p.hot
+  return <>{marked(text, stars).map((p, i) => p.hot
     ? <Text key={i} style={{ backgroundColor: c.warnBg, color: c.warn, fontWeight: '600' }}>{p.text}</Text>
     : <Text key={i}>{p.text}</Text>)}</>;
 }
@@ -652,7 +652,7 @@ export function ApprovalCard({ tool, input, preview, danger, decision, why, onDe
                    padding: 12, gap: 10, boxShadow: c.shadow.raised }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
         <Icon name="warning" size={16} color={c.warn} />
-        <Text style={{ fontSize: 15, fontWeight: '600', flexShrink: 1 }}><Marked text={T('moneyTitle')} /></Text>
+        <Text style={{ fontSize: 15, fontWeight: '600', flexShrink: 1 }}><Marked text={T('moneyTitle')} stars /></Text>
       </View>
       <Text selectable style={{ fontSize: 15, lineHeight: 22, color: c.ink }}><Marked text={moneyWhy(input, reason)} /></Text>
       {buttons}

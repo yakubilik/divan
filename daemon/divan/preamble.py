@@ -183,9 +183,11 @@ def build(cfg, pc, tool: str = "claude") -> str:
         "- A permission request sends a push notification and may sit unanswered while",
         f"  the phone is in a pocket; it expires after {cfg.approval_timeout_s}s.",
         "  Ask for the approvals you need together rather than one at a time.",
-        "- A command that spends money is put to the person as its description alone,",
-        "  never the command: write that description in the person's language, saying",
-        "  what it buys and the estimated cost (\"a voice test on ElevenLabs, about $3\").",
+        *([
+            "- A command that spends money is put to the person as its description alone,",
+            "  never the command: write that description in the person's language, saying",
+            "  what it buys and the estimated cost (\"a voice test on ElevenLabs, about $3\").",
+        ] if tool == "claude" else []),
         f"- An idle chat is closed after {cfg.idle_disconnect_s}s.",
         *([
             "- In a conversation the person never waits on a helper. Start every subagent",

@@ -14,18 +14,19 @@ export function moneyWhy(input: any, reason?: string | null): string {
   return said || (reason ?? '').slice(MONEY.length).replace(/^:\s*/, '');
 }
 
-const NUM = String.raw`\d+(?:[.,]\d+)*`;
-// "$3", "~3 dolar", "2.50 USD", "€5", "100 TL".
+const NUM = String.raw`(?<![\d.,])\d+(?:[.,]\d+)*`;
+// "$3", "~3 dolar", "2.50 USD", "€5", "100 TL", "₺100".
 const AMOUNT = new RegExp(
-  String.raw`~?[$€£]\s?${NUM}|~?${NUM}\s?(?:[$€£]|(?:usd|eur|tl|dolar|dollars?|euros?|avro)(?!\p{L}))`, 'giu');
+  String.raw`~?[$€£₺]\s?${NUM}|~?${NUM}\s?(?:[$€£₺]|(?:usd|eur|tl|lira|dolar|dollars?|euros?|avro)(?!\p{L}))`, 'giu');
 
 export interface Part { text: string; hot: boolean }
 
-/** `text` cut into plain runs and marked ones: amounts of money, and anything
- *  a string table wrapped in `**`. */
-export function marked(text: string): Part[] {
+/** `text` cut into plain runs and marked ones: amounts of money, and with
+ *  `stars` (a string table's own text, never the agent's) anything wrapped in
+ *  `**`. */
+export function marked(text: string, stars = false): Part[] {
   const out: Part[] = [];
-  text.split('**').forEach((run, i) => {
+  (stars ? text.split('**') : [text]).forEach((run, i) => {
     if (i % 2) { if (run) out.push({ text: run, hot: true }); return; }
     let at = 0;
     for (const m of run.matchAll(AMOUNT)) {
