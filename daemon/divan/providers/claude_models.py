@@ -9,6 +9,12 @@ takes, and the alias (`opus`, `sonnet`, …) each family resolves to — as a
 minified JS object literal. This finds that object in the file and shapes it
 into the catalog the phone renders.
 
+From Claude Code 2.1.346 the object is no longer in the binary as text, so a
+binary without it is asked instead: the `initialize` answer of the stream-json
+protocol the SDK speaks lists the models the CLI offers, with no sign-in and no
+network. That answer has no context windows, older versions or ranks, so the
+binary is still read first wherever it can be.
+
 The binary read is deliberately the one the SDK will spawn: claude_agent_sdk
 prefers the `claude` it bundles over anything on PATH, so a newer CLI in
 ~/.local/bin is *not* what a chat runs, and listing its models would offer the
@@ -27,7 +33,9 @@ import mmap
 import os
 import re
 import shutil
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from .strength import version
@@ -280,6 +288,60 @@ def _families(cat: dict) -> tuple[str, ...]:
     return tuple(sorted(ranks, key=lambda f: -ranks[f]))
 
 
+# The request the SDK sends when it connects; its answer carries `models`.
+_INIT = b'{"type":"control_request","request_id":"models","request":{"subtype":"initialize"}}\n'
+
+
+def _from_init(listed: list) -> list[dict] | None:
+    """The `models` of an `initialize` answer → the picker rows: one per alias,
+    `default` left out (it is `opus` under another name), the default first."""
+    out: list[dict] = []
+    for m in listed:
+        alias, model_id = m.get("value"), m.get("resolvedModel")
+        if not alias or not model_id or alias == "default":
+            continue
+        # "Opus 5.5 · For complex work and everyday tasks · $4/$20 per Mtok"
+        name, _, rest = str(m.get("description") or "").partition(" · ")
+        shown = str(m.get("displayName") or "")
+        levels = (m.get("supportedEffortLevels") or []) if m.get("supportsEffort") else []
+        out.append({
+            "id": alias,
+            "label": name if name and name.startswith(shown) else shown or model_id,
+            "model_id": model_id,
+            "hint": rest,
+            "efforts": [e for e in _EFFORT_ORDER if e in levels],
+        })
+    out.sort(key=lambda row: row["id"] != DEFAULT)
+    return out or None
+
+
+def _asked(path: str) -> list[dict] | None:
+    """The model list the CLI gives when asked, in an empty home: none of this
+    machine's settings, plugins or sign-ins, so the list is the CLI's own, as
+    the catalog in the binary was."""
+    with tempfile.TemporaryDirectory() as home:
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("ANTHROPIC_", "CLAUDE_"))}
+        env.update(HOME=home, USERPROFILE=home, CLAUDE_CONFIG_DIR=home)
+        try:
+            done = subprocess.run(
+                [path, "--output-format", "stream-json", "--input-format", "stream-json", "--verbose"],
+                input=_INIT, capture_output=True, cwd=home, env=env, timeout=30)
+        except (OSError, subprocess.SubprocessError) as exc:
+            log.warning("could not ask %s for its models: %s", path, exc)
+            return None
+    for line in done.stdout.splitlines():
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(msg, dict):
+            continue
+        answer = msg.get("response") or {}
+        if msg.get("type") == "control_response" and answer.get("request_id") == "models":
+            return _from_init((answer.get("response") or {}).get("models") or [])
+    return None
+
+
 def models() -> list[dict] | None:
     """The live model list, or None if the catalog could not be read."""
     global _cache
@@ -295,13 +357,14 @@ def models() -> list[dict] | None:
         return _cache[1]
     try:
         src = _object_source(path)
-        if not src:
-            log.warning("no model catalog found in %s", path)
-            return None
-        cat = json.loads(_to_json(src))
-        shaped = _shape(cat)
-        older = _older(cat)
-        families = _families(cat)
+        if src:
+            cat = json.loads(_to_json(src))
+            shaped, older, families = _shape(cat), _older(cat), _families(cat)
+        else:
+            shaped, older, families = _asked(path), [], ()
+            if not shaped:
+                log.warning("no model catalog found in %s", path)
+                return None
     except Exception as exc:
         log.warning("model catalog in %s unreadable: %s", path, exc)
         return None
