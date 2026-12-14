@@ -4,7 +4,8 @@
  *  `lib/theme.ts`'s and nothing else's. */
 import { AGENT, NOBODY, bars, iconName, initial, needsSomebody, priorityName, type StateIcon } from '../lib/board';
 import { t } from '../lib/i18n';
-import type { BoardItem, BoardPriority } from '../lib/protocol';
+import { kindName } from '../lib/plan';
+import type { BoardItem, BoardKind, BoardPriority } from '../lib/protocol';
 import { T, outline } from '../lib/theme';
 import { ExecutorBadge } from '../ui/divan';
 
@@ -25,7 +26,37 @@ export const LINE = {
   expand: 'M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5 9 7M2.5 13.5 7 9',
   more: 'M3.5 8h.01M8 8h.01M12.5 8h.01',
   tag: 'M8.4 2.5H3a.5.5 0 0 0-.5.5v5.4l5.1 5.1a1 1 0 0 0 1.4 0l4.5-4.5a1 1 0 0 0 0-1.4zM5.4 5.4v.01',
+  calendar: 'M4 3.5h8A1.5 1.5 0 0 1 13.5 5v7a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 12V5A1.5 1.5 0 0 1 4 3.5zM2.5 7h11M5.5 2v3M10.5 2v3',
+  search: 'M7 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM13.5 13.5l-3-3',
+  grip: 'M6 4h.01M10 4h.01M6 8h.01M10 8h.01M6 12h.01M10 12h.01',
+  blocked: 'M8 2.5 14 13H2zM8 6.5v3M8 11.3v.01',
+  flag: 'M3.5 14V2.5M3.5 3h8l-1.5 3 1.5 3h-8',
 } as const;
+
+/** What kind of card an item is, in Lucide's strokes: a bolt, a bookmark, a
+ *  ticked box, a bug and a corner arrow. A bug is the one in colour. */
+export const KIND_LINE: Record<BoardKind, string> = {
+  epic: 'M9 1.8 3.2 9h4.3l-.6 5.2L12.8 7H8.5z',
+  story: 'M4.5 2.5h7v11L8 11l-3.5 2.5z',
+  task: 'M4 2.5h8A1.5 1.5 0 0 1 13.5 4v8a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 12V4A1.5 1.5 0 0 1 4 2.5zM5.6 8.1l1.7 1.7 3.2-3.4',
+  bug: 'M5.5 6h5v4a2.5 2.5 0 0 1-5 0zM6.2 6a1.8 1.8 0 0 1 3.6 0M8 7.5V12M2.8 8.5h2.7M10.5 8.5h2.7M3.5 12.2l2-1M12.5 12.2l-2-1M4 4.2l1.6 1.4M12 4.2l-1.6 1.4',
+  subtask: 'M3.5 3v5a2 2 0 0 0 2 2h7M10 7.5l2.5 2.5-2.5 2.5',
+};
+
+export function KindGlyph({ kind, size = 14 }: { kind: BoardKind; size?: number }) {
+  return (
+    <span aria-hidden="true" style={{ display: 'flex', flex: 'none', color: kind === 'bug' ? T.red : T.ink2 }}>
+      <Line path={KIND_LINE[kind]} size={size} width={1.4} />
+    </span>
+  );
+}
+
+/** …with its name under the pointer, as a card's foot and a row have it. */
+export const KindMark = ({ kind, size }: { kind: BoardKind; size?: number }) => (
+  <span role="img" aria-label={kindName(kind)} title={kindName(kind)} className="dv-cb-mark" data-kind={kind}>
+    <KindGlyph kind={kind} size={size} />
+  </span>
+);
 
 export function Line({ path, size = 14, width = 1.5 }: { path: string; size?: number; width?: number }) {
   return (

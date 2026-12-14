@@ -54,7 +54,11 @@ from .security import safe_socket
 log = logging.getLogger("divan.boarddoor")
 
 READS = frozenset({"board.snapshot", "board.item.get"})
-WRITES = frozenset({"board.item.create", "board.item.update", "board.item.move", "board.comment"})
+WRITES = frozenset({"board.item.create", "board.item.update", "board.item.move", "board.comment",
+                    "board.item.plan", "board.sprint.create", "board.sprint.update",
+                    "board.sprint.start", "board.sprint.complete", "board.sprint.delete",
+                    "board.meeting.create", "board.meeting.update", "board.meeting.entry",
+                    "board.meeting.card", "board.meeting.delete"})
 #: Extra board requests answered only for people listed in `board_admins`.
 ADMIN_WRITES = frozenset({"board.answer", "board.request.decide"})
 #: All a non-admin person's socket answers. The admin's own (`board.answer`,
@@ -441,6 +445,7 @@ class BoardDoor:
                 self._say(name, f"no board socket for {name}: that is the admin's own key on the board")
             else:
                 names.append(name)
+        self.srv.door_people = names
         await self.close([n for n, o in self.opened.items()
                           if n not in names or o.task.done() or not o.in_place()])
         for name in names:

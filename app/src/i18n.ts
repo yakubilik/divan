@@ -95,7 +95,7 @@ const en = {
   message: 'Message', noConnection: 'No connection',
   notSent: "Couldn't send", noPermission: 'No permission', photosDenied: 'Photo access was not granted.', uploadFailed: 'Upload failed',
   lookAtFile: 'Look at the attached file.', allow: 'Allow', deny: 'Deny', allowSession: 'Always allow {tool} this session',
-  pending: 'PENDING', danger: 'DANGEROUS', allowed: 'Allowed', allowedSession: 'Allowed for this session', denied: 'Denied', expired: 'Expired',
+  pending: 'PENDING', danger: 'DANGEROUS', moneyTitle: 'Heads up! This agent will **spend money**!', allowed: 'Allowed', allowedSession: 'Allowed for this session', denied: 'Denied', expired: 'Expired',
   approvalExpired: 'Permission timed out, so it was not run', approvalDropped: 'Dropped when the daemon restarted, so it was not run',
   errorPrefix: 'Error: ', empty: '(empty)', stopped: 'stopped',
   dropHere: 'Drop to attach',
@@ -590,6 +590,8 @@ const en = {
   // Labels and names only: the board explains nothing. The activity's phrases
   // follow a name drawn before them ("Coder finished the build").
   boBacklog: 'Backlog', boInProgress: 'In progress',
+  // planning (app/board.tsx's Backlog, the item's Type, Sprint, Epic and Parent)
+  plBoard: 'Board', plType: 'Type', plSprint: 'Sprint', plEpic: 'Epic', plParent: 'Parent', plStory: 'Story', plTask: 'Task', plBug: 'Bug', plSubtask: 'Subtask',
   boState: 'State', boAssignee: 'Assignee', boPriority: 'Priority', boLabels: 'Labels',
   boUrgent: 'Urgent', boHigh: 'High', boMedium: 'Medium', boLow: 'Low',
   boFilters: 'Filters', boClear: 'Clear', boNewItem: 'New item', boNewLabel: 'New label',

@@ -153,6 +153,12 @@ if isinstance(_TR.get("link_push"), str):
 DEVICE_LANGS = ("en", "tr")
 
 
+def _silent_reply(text: str | None) -> bool:
+    """A hidden queue chat's turn that left nothing for the owner: its last
+    reply is `[SILENT]` and nothing else (server.py, `_surface_notices`)."""
+    return (text or "").strip().strip("`").strip().upper() == "[SILENT]"
+
+
 def _bare_url(url: str) -> str:
     """An address without its query and fragment: a sign-in page's address can
     carry a one-time token, and the chat's log and a push have no use for it."""
@@ -600,6 +606,10 @@ class Server:
         self._board_said: str | None = None
         # person's key -> when each of their recent writes arrived, same clock.
         self._board_writes: dict[str, list[float]] = {}
+        # The people who reach this board through a socket of their own
+        # (`boarddoor.BoardDoor.sync` keeps it), by their key: they can be
+        # handed an item as much as config.people can.
+        self.door_people: list[str] = []
         self.golive = golivemod.GoLive(self.db.divan)
         # A person's daemon: the company board's revision and products as its
         # socket last said them (`sync_company`), and the last refusal logged.
@@ -1574,23 +1584,109 @@ class Server:
             try:
                 cid = await self._queue_chat(f["ticket"], f["title"], f["repo"], own=asks)
                 lang = await asyncio.to_thread(ustabasimod.owner_language) or self.cfg.language
-                await self.h_chat_send(None, {"chat_id": cid,
-                                              "text": ustabasimod.notice_message(f, lang)})
+                # Out of the list (new, or put away since) stays out of it
+                # until its agent needs the owner (`_surface_notices`); a
+                # chat he has in front of him gets the notice in the open.
+                chat = self.db.get_chat(cid) or {}
+                hidden = bool(chat.get("archived"))
+                if hidden and not chat.get("background"):
+                    # Hidden again: what it said while in the list is old news.
+                    last = self.db.tail_events(cid, ("message.assistant", "turn.done", "turn.error"), 1)
+                    self._notices()["checked"][cid] = last[0]["seq"] if last else 0
+                    self.db.update_chat(cid, background=1)
+                    if s := self.sessions.peek(cid):
+                        s.out_of_sight(True)
+                try:
+                    await self.h_chat_send(None, {"chat_id": cid, "quiet": hidden,
+                                                  "text": ustabasimod.notice_message(f, lang, hidden)})
+                except Exception:
+                    # A notice that could not start is not one to lose out of sight.
+                    if hidden:
+                        await self._show_notice_chat(cid)
+                    raise
                 self._notice_sent(f["id"], cid)
                 log.info("notification %s (#%s %s): told queue chat %s",
                          f["id"], f["ticket"], f["kind"], cid)
             except Exception:
                 log.exception("could not put notification %s in a chat", f["id"])
+        await self._surface_notices()
         return last
 
+    async def _surface_notices(self) -> None:
+        """Bring a hidden queue chat to the person once its agent needs them.
+
+        The owner, 14 Dec 2026: a queue chat he can see opens only when
+        something is needed from him. So a queue chat works out of sight
+        (`_queue_chat`, `_follow_pass`); its agent handles each notification
+        through the queue and ends the turn with exactly `[SILENT]` when
+        nothing is left for him. Any turn since the last look that ended
+        otherwise — another reply, no reply, an error — puts the chat in his
+        list with a push. Read from the chat's own events every pass, so
+        neither a restart nor two turns in a row lose one.
+        """
+        state = self._notices()
+        checked = state["checked"]
+        for cid in set(state["chats"].values()):
+            chat = self.db.get_chat(cid)
+            if not chat or not chat.get("background"):
+                continue
+            s = self.sessions.peek(cid)
+            if not chat.get("archived"):
+                # Back already: he wrote in it, or it asked him for approval.
+                self.db.update_chat(cid, background=0)
+                if s:
+                    s.out_of_sight(False)
+                continue
+            if chat.get("status") != "idle" or (s and s.is_busy()):
+                continue
+            since = int(checked.get(cid) or 0)
+            events = sorted((e for e in self.db.tail_events(
+                cid, ("message.user", "message.assistant", "turn.done", "turn.error", "pool.exhausted"),
+                limit=200) if e["seq"] > since), key=lambda e: e["seq"])
+            reply, needed, upto, asked = None, False, since, None
+            for e in events:
+                if e["event"] == "message.user":
+                    asked = e["seq"]
+                    continue
+                if e["event"] == "message.assistant":
+                    reply = str((e["data"] or {}).get("text") or "")
+                    continue
+                needed = needed or e["event"] != "turn.done" or not _silent_reply(reply)
+                reply, upto, asked = None, e["seq"], None
+            if asked is not None:
+                # Idle with a notice nothing answered: a turn that stopped at a
+                # usage limit or with every account out ends without either event.
+                needed, upto = True, asked
+            if upto == since:
+                continue
+            if needed:
+                await self._show_notice_chat(cid)
+            else:
+                log.info("queue chat %s: handled, nothing for the owner", cid)
+            checked[cid] = upto
+            self._notices_save()
+
+    async def _show_notice_chat(self, cid: str) -> None:
+        """Put a hidden queue chat in the owner's list, with a push."""
+        chat = self.db.update_chat(cid, archived=0)
+        if chat is None:
+            return
+        if s := self.sessions.peek(cid):
+            s.out_of_sight(False)
+        await self.broadcast({"seq": None, "chat_id": cid, "event": "chat.updated",
+                              "data": chat, "ts": time.time()})
+        await self.notify("queue", chat)
+        log.info("queue chat %s: needs the owner, shown", cid)
+
     def _notices(self) -> dict:
-        if self._notice_state is None:
+        if getattr(self, "_notice_state", None) is None:
             try:
                 raw = json.loads(self.NOTICE_STATE.read_text())
             except Exception:
                 raw = {}
             self._notice_state = {"chats": dict(raw.get("chats") or {}),
-                                  "sent": dict(raw.get("sent") or {})}
+                                  "sent": dict(raw.get("sent") or {}),
+                                  "checked": dict(raw.get("checked") or {})}
         return self._notice_state
 
     def _notices_save(self) -> None:
@@ -1649,7 +1745,8 @@ class Server:
             chat = await self._open_hermes_chat(cwd, name)
             # Filed by hand, so the computer never refiles it by the repos its
             # agent happens to read; the general chat is Unfiled on purpose.
-            await self.h_chat_update(None, {"chat_id": chat["id"],
+            # Out of sight until its agent needs the owner (`_surface_notices`).
+            await self.h_chat_update(None, {"chat_id": chat["id"], "archived": True,
                                             "project_id": project["id"] if project else ""})
             state["chats"][key] = chat["id"]
             self._notices_save()
@@ -1661,7 +1758,8 @@ class Server:
         none of them able to run Hermes, the default account without it rather
         than no chat at all."""
         order = await asyncio.to_thread(ustabasimod.notice_accounts)
-        spec = {"cwd": cwd, "model": "opus", "effort": "high", "perm_mode": "bypass", "title": title}
+        spec = {"cwd": cwd, "model": "opus", "effort": "high", "perm_mode": "bypass", "title": title,
+                "background": True}
         for account in [a for a in order if a in self.accounts]:
             try:
                 return await self.h_chat_create(None, {**spec, "agent_id": self.NOTICE_AGENT,
@@ -1682,23 +1780,32 @@ class Server:
         by the panel for a notification it holds no chat for. `{ticket, kind}`
         or `{id}` (a notification already recorded). `chat_id` is null for a
         kind that opens no chat."""
+        found = await self._notice_chat_id(d)
+        # A queue chat out of the list takes the notice out of sight
+        # (`_follow_pass`), and its banner is held back with it; a reminder or
+        # a pause never reaches the chat, so its banner still goes.
+        hidden = bool(found and found in self._notices()["chats"].values()
+                      and ustabasimod.wants_chat(str(d.get("kind") or ""))
+                      and (self.db.get_chat(found) or {}).get("archived"))
+        return {"chat_id": found, "hidden": hidden}
+
+    async def _notice_chat_id(self, d: dict) -> str | None:
         nid = d.get("id")
         if nid is not None and (cid := self.notice_chat_of(nid=int(nid))):
-            return {"chat_id": cid}
+            return cid
         kind = str(d.get("kind") or "")
         try:
             ticket = int(d["ticket"]) if d.get("ticket") not in (None, "") else None
         except (TypeError, ValueError):
             raise Err("bad_ticket", "no such ticket")
         if not ustabasimod.wants_chat(kind):
-            return {"chat_id": self.notice_chat_of(ticket=ticket) if ticket else None}
+            return self.notice_chat_of(ticket=ticket) if ticket else None
         brief = await asyncio.to_thread(ustabasimod.ticket_brief, ticket) if ticket else None
         asks = kind == "blocked" and bool(ticket)
         if brief and brief["origin"] and not asks and self.db.get_chat(brief["origin"]):
-            return {"chat_id": brief["origin"]}
-        cid = await self._queue_chat(ticket, (brief or {}).get("title") or "",
-                                     (brief or {}).get("repo") or "", own=asks)
-        return {"chat_id": cid}
+            return brief["origin"]
+        return await self._queue_chat(ticket, (brief or {}).get("title") or "",
+                                      (brief or {}).get("repo") or "", own=asks)
 
     async def resume_interrupted(self, chat_id: str | None = None) -> None:
         """Handoff precedes fresh sends in that chat, without blocking other chats."""
@@ -2183,7 +2290,9 @@ class Server:
                 # Something an agent did on its own: a routine's result in
                 # its home chat. The banner carries no conversation content.
                 body = push_words(PUSH_TEXT, "push_text", d.lang)["report"]
-            elif kind == "done" and d.push_done:
+            elif kind == "queue" or (kind == "done" and d.push_done):
+                # `queue`: a hidden queue chat that needs him, pushed like the
+                # queue's own banner it stands in for, whatever push_done says.
                 # Sent to connected phones too. A phone that is looking at this
                 # very chat silences it itself — the computer cannot know what
                 # is on screen, and staying silent for every open app meant the
@@ -2199,7 +2308,7 @@ class Server:
             await send_push([d.push_token], title, body, {
                 # A report opens its chat the way a finished turn does; a
                 # phone from before reports knows `done` and nothing else.
-                "chat_id": chat.get("id"), "kind": "done" if kind == "report" else kind,
+                "chat_id": chat.get("id"), "kind": "done" if kind in ("report", "queue") else kind,
                 "device_id": d.id, "host_name": self.cfg.host_name,
             })
 
@@ -4579,6 +4688,9 @@ class Server:
             raise Err("empty_message", "empty message")
         chat_id = d["chat_id"]
         sender = self._sender(chat_id, d.get("from_chat"))
+        if dev is None and d.get("quiet"):
+            # The daemon's own note into a job's hidden chat (`_follow_pass`).
+            sender = {**(sender or {}), "quiet": True}
         client_id = str(d.get("client_id") or "")[:100] or None
         key = (chat_id, client_id)
         answer = None
@@ -5756,7 +5868,16 @@ class Server:
         something under it, who sent a request)."""
         admin = self._board_admin()
         out, seen = [admin], {admin["key"]}
-        for key in [*self.cfg.person_names(), *sorted(self.db.divan.people_keys())]:
+        for key in self.cfg.person_names():
+            if key not in seen:
+                seen.add(key)
+                out.append({"key": key, "name": key})
+        # Called as their socket calls them (`boarddoor.Caller`).
+        for key in self.door_people:
+            if key not in seen:
+                seen.add(key)
+                out.append({"key": key, "name": key.capitalize()})
+        for key in sorted(self.db.divan.people_keys()):
             if key not in seen:
                 seen.add(key)
                 out.append({"key": key, "name": key})
@@ -5800,7 +5921,8 @@ class Server:
         the admin, exactly as written there. Not `_board_people`, which also
         lists whoever a card already names: a key nobody has is how an item
         comes to say it is the admin's."""
-        if key and key not in (self._board_admin()["key"], *self.cfg.person_names()):
+        if key and key not in (self._board_admin()["key"], *self.cfg.person_names(),
+                               *self.door_people):
             raise Err("no_person", "nobody by that name is on this board")
 
     def _board_item(self, card: dict) -> dict:
@@ -5829,16 +5951,28 @@ class Server:
             return {"rev": rev, "same": True}
         names = {p["key"]: p["name"] for p in people}
 
-        def build() -> tuple[list[dict], list[dict]]:
+        def build() -> dict:
             projects, cards = board.company(self.golive.projects)
             states = board.request_states()
-            return projects, [divanmod.item_view(c, names, states.get(c["id"]))
-                              for c in cards if divanmod.may(actor, "read", c)]
+            progress = board.epic_progress()
+            items = []
+            for c in cards:
+                if divanmod.may(actor, "read", c):
+                    item = divanmod.item_view(c, names, states.get(c["id"]))
+                    if item["kind"] == "epic":
+                        item["progress"] = progress.get(c["id"], {"done": 0, "total": 0})
+                    items.append(item)
+            ids = {p["id"] for p in projects}
+            return {"projects": projects, "items": items,
+                    "sprints": [s for s in board.sprints() if s["project_id"] in ids],
+                    "meetings": [m for m in board.meetings() if m["project_id"] in ids],
+                    "open_items": [{k: o[k] for k in ("id", "project_id", "title", "state", "owner")}
+                                   for p in projects if not p["hidden"]
+                                   for o in board.open_items(p["id"], include_done=False)]}
 
-        projects, items = await asyncio.to_thread(build)
+        built = await asyncio.to_thread(build)
         return {"rev": rev, "home": self.cfg.host_name, "you": actor,
-                "admin": self._board_admin(), "people": people,
-                "projects": projects, "items": items}
+                "admin": self._board_admin(), "people": people, **built}
 
     async def h_board_item_get(self, dev: Device, d: dict) -> dict:
         """One item: its description, the agent's face, the question it is
@@ -5892,7 +6026,8 @@ class Server:
                 summary=str(d.get("summary") or ""), column=column, executor=executor,
                 machine=self.cfg.host_name, assignee=assignee,
                 priority=d.get("priority"), labels=d.get("labels"),
-                created_by=actor["key"], ticket_title=d.get("ticket_title"))
+                created_by=actor["key"], ticket_title=d.get("ticket_title"),
+                plan={k: d[k] for k in divanmod.PLAN_FIELDS if k in d})
         except Err:                     # a code of its own, not `bad_card`
             raise
         except ValueError as exc:
@@ -5908,7 +6043,7 @@ class Server:
         card = self._board_card(d, actor, "edit")
         self._board_write(actor)
         fields = {k: d[k] for k in ("title", "summary", "ticket_title", "assignee",
-                                    "priority", "labels") if k in d}
+                                    "priority", "labels", *divanmod.PLAN_FIELDS) if k in d}
         try:
             if "assignee" in fields:
                 _, key = divanmod.item_assignee(fields["assignee"], card["executor"])
@@ -5951,6 +6086,178 @@ class Server:
         self._board_write(actor)
         event = self.db.divan.add_event(card["id"], "comment", actor["key"], {"text": text})
         return {"event": event}
+
+    async def h_board_item_plan(self, dev: Device, d: dict) -> dict:
+        """Put an item in a sprint or in the backlog (`sprint_id` ''), in front
+        of `before` there or last: the backlog's drag. Moving it, by right."""
+        actor = self._board_actor(dev)
+        card = self._board_card(d, actor, "move")
+        self._board_write(actor)
+        before = d.get("before")
+        try:
+            card = self.db.divan.plan(card["id"], str(d.get("sprint_id") or ""),
+                                      str(before) if before else None, who=actor["key"])
+        except ValueError as exc:
+            raise Err("bad_card", str(exc))
+        return {"item": self._board_item(card)}
+
+    def _board_project(self, d: dict) -> dict:
+        project = self.db.divan.get_project(str(d.get("project_id") or ""))
+        if project is None or project["hidden"] or project["archived"]:
+            raise Err("no_such_project", "no such project")
+        return project
+
+    def _board_sprint(self, d: dict, actor: dict) -> dict:
+        """The sprint a request names, once the caller may plan."""
+        if not divanmod.may(actor, "plan", None):
+            raise Err("not_allowed", "only the admin plans sprints")
+        sprint = self.db.divan.get_sprint(str(d.get("sprint_id") or ""))
+        if sprint is None:
+            raise Err("no_such_sprint", "no such sprint")
+        return sprint
+
+    async def h_board_sprint_create(self, dev: Device, d: dict) -> dict:
+        """A planned sprint on a product. The admin's."""
+        actor = self._board_actor(dev)
+        project = self._board_project(d)
+        if not divanmod.may(actor, "plan", None):
+            raise Err("not_allowed", "only the admin plans sprints")
+        self._board_write(actor)
+        try:
+            sprint = self.db.divan.create_sprint(project["id"], d.get("name"), d.get("goal"),
+                                                 d.get("start_at"), d.get("end_at"))
+        except ValueError as exc:
+            raise Err("bad_sprint", str(exc))
+        return {"sprint": sprint}
+
+    async def h_board_sprint_update(self, dev: Device, d: dict) -> dict:
+        """A sprint's name, goal and days: only what is sent. The admin's."""
+        actor = self._board_actor(dev)
+        sprint = self._board_sprint(d, actor)
+        self._board_write(actor)
+        try:
+            sprint = self.db.divan.update_sprint(
+                sprint["id"], **{k: d[k] for k in ("name", "goal", "start_at", "end_at") if k in d})
+        except ValueError as exc:
+            raise Err("bad_sprint", str(exc))
+        return {"sprint": sprint}
+
+    async def h_board_sprint_start(self, dev: Device, d: dict) -> dict:
+        actor = self._board_actor(dev)
+        sprint = self._board_sprint(d, actor)
+        self._board_write(actor)
+        try:
+            return {"sprint": self.db.divan.start_sprint(sprint["id"])}
+        except ValueError as exc:
+            raise Err("bad_sprint", str(exc))
+
+    async def h_board_sprint_complete(self, dev: Device, d: dict) -> dict:
+        """Close the active sprint; what is not done goes to `to`, a planned
+        sprint, or to the backlog."""
+        actor = self._board_actor(dev)
+        sprint = self._board_sprint(d, actor)
+        self._board_write(actor)
+        try:
+            return {"sprint": self.db.divan.complete_sprint(sprint["id"], str(d.get("to") or ""),
+                                                            who=actor["key"])}
+        except ValueError as exc:
+            raise Err("bad_sprint", str(exc))
+
+    async def h_board_sprint_delete(self, dev: Device, d: dict) -> dict:
+        actor = self._board_actor(dev)
+        sprint = self._board_sprint(d, actor)
+        self._board_write(actor)
+        try:
+            self.db.divan.delete_sprint(sprint["id"], who=actor["key"])
+        except ValueError as exc:
+            raise Err("bad_sprint", str(exc))
+        return {}
+
+    def _board_meeting(self, d: dict, actor: dict) -> dict:
+        meeting = self.db.divan.get_meeting(str(d.get("meeting_id") or ""))
+        if meeting is None:
+            raise Err("no_such_meeting", "no such meeting")
+        if not divanmod.may(actor, "meeting", meeting):
+            raise Err("not_allowed", "you may not change this meeting")
+        return meeting
+
+    def _meeting_people(self, d: dict) -> None:
+        for key in d.get("attendees") or []:
+            self._board_known(str(key))
+        if d.get("who"):
+            self._board_known(str(d["who"]))
+
+    async def h_board_meeting_create(self, dev: Device, d: dict) -> dict:
+        """A meeting on a product: anyone may write one down."""
+        actor = self._board_actor(dev)
+        project = self._board_project(d)
+        self._board_write(actor)
+        self._meeting_people(d)
+        try:
+            meeting = self.db.divan.create_meeting(
+                project["id"], actor["key"],
+                **{k: d[k] for k in ("title", "at", "sprint_id", "attendees") if k in d})
+        except ValueError as exc:
+            raise Err("bad_meeting", str(exc))
+        return {"meeting": meeting}
+
+    async def h_board_meeting_update(self, dev: Device, d: dict) -> dict:
+        actor = self._board_actor(dev)
+        meeting = self._board_meeting(d, actor)
+        self._board_write(actor)
+        self._meeting_people(d)
+        try:
+            meeting = self.db.divan.update_meeting(
+                meeting["id"], **{k: d[k] for k in ("title", "at", "sprint_id", "attendees") if k in d})
+        except ValueError as exc:
+            raise Err("bad_meeting", str(exc))
+        return {"meeting": meeting}
+
+    async def h_board_meeting_entry(self, dev: Device, d: dict) -> dict:
+        """Add, change or remove one talking point or decision of a meeting."""
+        actor = self._board_actor(dev)
+        meeting = self._board_meeting(d, actor)
+        self._board_write(actor)
+        self._meeting_people(d)
+        try:
+            meeting = self.db.divan.meeting_entry(
+                meeting["id"], str(d.get("list") or ""), str(d.get("op") or ""),
+                str(d.get("entry_id") or ""), **{k: d[k] for k in ("text", "done", "who") if k in d})
+        except ValueError as exc:
+            raise Err("bad_meeting", str(exc))
+        return {"meeting": meeting}
+
+    async def h_board_meeting_card(self, dev: Device, d: dict) -> dict:
+        """A decision of a meeting, made a card on its product: written down as
+        `board.item.create` writes one (in `ice_box`), and the decision says
+        which card it became."""
+        actor = self._board_actor(dev)
+        meeting = self._board_meeting(d, actor)
+        entry = next((e for e in meeting["decisions"] if e.get("id") == d.get("entry_id")), None)
+        if entry is None:
+            raise Err("bad_meeting", "no such decision")
+        if entry.get("item_id") and self.db.divan.get_card(entry["item_id"]):
+            raise Err("bad_meeting", "this decision is a card already")
+        self._board_write(actor)
+        try:
+            card = self.db.divan.create_card(
+                meeting["project_id"], title=entry["text"], summary=entry["text"],
+                column="ice_box", executor="human", machine=self.cfg.host_name,
+                created_by=actor["key"], ticket_title=d.get("ticket_title"))
+        except Err:
+            raise
+        except ValueError as exc:
+            raise Err("bad_card", str(exc))
+        meeting = self.db.divan.meeting_entry(meeting["id"], "decisions", "update", entry["id"],
+                                              item_id=card["id"])
+        return {"meeting": meeting, "item": self._board_item(card)}
+
+    async def h_board_meeting_delete(self, dev: Device, d: dict) -> dict:
+        actor = self._board_actor(dev)
+        meeting = self._board_meeting(d, actor)
+        self._board_write(actor)
+        self.db.divan.delete_meeting(meeting["id"])
+        return {}
 
     async def h_board_answer(self, dev: Device, d: dict) -> dict:
         """Answer the agent on an item whose ticket is asking: the queue's

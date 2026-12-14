@@ -736,7 +736,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
         </View>
       );
       case 'approval': return (
-        <ApprovalCard tool={item.data.tool} input={item.data.input} preview={item.data.preview} danger={item.data.danger} decision={item.decision ?? null} why={item.why ?? null} cwd={chat?.cwd}
+        <ApprovalCard tool={item.data.tool} input={item.data.input} preview={item.data.preview} danger={item.data.danger} decision={item.decision ?? null} why={item.why ?? null} cwd={chat?.cwd} reason={item.data.reason}
           onDecide={(d, response) => respond(id!, item.data.request_id, d, response).catch((e) => {
             if (item.data.input?.kind === 'mcp_elicitation' || item.data.input?.kind === 'user_input') throw e;
             alert(T('error'), errText(e?.code, e?.message));

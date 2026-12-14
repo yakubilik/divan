@@ -352,7 +352,7 @@ export function labelsFor(labels: readonly string[], room: number): { shown: str
 /** What a card draws of an item. Two items that say the same here are the same
  *  card: a poll that only renumbers a column redraws nothing in it. */
 export const face = (item: BoardItem): string => JSON.stringify([
-  item.ref, item.title, stateIcon(item), item.priority, item.labels, item.assignee, needsSomebody(item)]);
+  item.ref, item.title, stateIcon(item), item.priority, item.labels, item.assignee, needsSomebody(item), item.kind ?? 'task']);
 
 // ── who may ─────────────────────────────────────────────────────────────────
 
@@ -448,6 +448,9 @@ export type ActivityRow = { id: string; at: number; who: string } & (
   | { kind: 'said'; mine: boolean; text: string });
 
 type Phrase = [key: Key, mark: string, tone: Tone];
+const KIND_KEY: Record<string, Key> = {
+  epic: 'planEpic', story: 'planStory', task: 'planTask', bug: 'planBug', subtask: 'planSubtask',
+};
 const PLAIN = STATE_MARK.quiet;
 
 const REQUEST_PHRASE: Record<string, Phrase> = {
@@ -496,9 +499,14 @@ function stepPhrase(d: Record<string, any>): { who: Key; phrase: Phrase; note: s
 /** What happened to an item, oldest first, as lines that are only ever added
  *  to: a step is said once it has ended and at the time it ended, so nothing
  *  that has been read changes its place. */
-export function activity(board: Pick<BoardSnapshot, 'you' | 'admin' | 'people'>,
+export function activity(board: Pick<BoardSnapshot, 'you' | 'admin' | 'people'> & Partial<Pick<BoardSnapshot, 'items' | 'sprints'>>,
                          detail: Pick<BoardItemDetail, 'activity' | 'request'>): ActivityRow[] {
   const nameOf = (key: string) => [board.you, board.admin, ...board.people].find((p) => p.key === key)?.name || key;
+  const sprintOf = (id: string) => (id ? board.sprints?.find((s) => s.id === id)?.name ?? '' : '');
+  const cardOf = (id: string) => {
+    const c = id ? board.items?.find((i) => i.id === id) : undefined;
+    return c ? `${c.ref} ${c.title}` : '';
+  };
   const holder = (a: { kind: string; key?: string } | null) => (a?.kind === 'agent' ? tl('overviewCoder') : a?.key ? nameOf(a.key) : '');
   const line = (e: BoardEvent): Omit<Extract<ActivityRow, { kind: 'event' }>, 'id' | 'at' | 'kind'> | null => {
     const d = e.data ?? {};
@@ -519,6 +527,19 @@ export function activity(board: Pick<BoardSnapshot, 'you' | 'admin' | 'people'>,
       }
       case 'priority': return { ...plain, what: tl('boardDidPriority', { priority: tl(PRIORITY_NAME[d.to as BoardPriority] ?? 'none') }) };
       case 'labels': return { ...plain, what: d.to?.length ? tl('boardDidLabel', { labels: d.to.join(', ') }) : tl('boardDidUnlabel') };
+      case 'kind': return { ...plain, what: tl('planDidKind', { kind: tl(KIND_KEY[d.to as string] ?? 'planTask') }) };
+      case 'sprint': {
+        const name = sprintOf(String(d.to ?? ''));
+        return { ...plain, what: d.to ? (name ? tl('planDidSprint', { name }) : tl('planDidSprintAny')) : tl('planDidBacklog') };
+      }
+      case 'epic': {
+        const name = cardOf(String(d.to ?? ''));
+        return { ...plain, what: d.to ? (name ? tl('planDidEpic', { name }) : tl('planDidEpicAny')) : tl('planDidUnepic') };
+      }
+      case 'parent': {
+        const name = cardOf(String(d.to ?? ''));
+        return d.to ? { ...plain, what: name ? tl('planDidParent', { name }) : tl('planDidParentAny') } : null;
+      }
       case 'request': {
         const phrase = REQUEST_PHRASE[d.state];
         if (!phrase) return null;

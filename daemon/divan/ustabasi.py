@@ -1442,16 +1442,32 @@ def follow_message(f: dict) -> str:
     return f"{head}\n\n{said}\n\n{tail}" if said else f"{head}\n\n{tail}"
 
 
-def notice_message(f: dict, lang: str = "") -> str:
+#: What a hidden queue chat's reply ends with when nothing is left for Yakup
+#: (server.py, `_surface_notices`). Checked by the tests word for word.
+HIDDEN_RULE = ("This chat is hidden from Yakup and stays hidden unless he is needed: settle "
+               "what you can yourself through the queue. If nothing is needed from him, your "
+               "whole final reply is exactly [SILENT] and he sees nothing. Only when he must "
+               "decide, answer or do something, reply normally: the chat then appears in his "
+               "list with a notification. ")
+
+
+def notice_message(f: dict, lang: str = "", hidden: bool = False) -> str:
     """What a queue chat is told: the notification, and how to put it to Yakup.
 
     Nobody filed the ticket from here; the queue sent this, and the chat is
     where he reads it and answers it instead of chasing a banner. So the reply
     leads with what he must do, and his answer is acted on through the queue's
-    own CLI."""
+    own CLI.
+
+    A question is settled here first when it has a sensible answer: the
+    queue's own triage needs a free Claude account, and on 13 Dec 2026, with
+    the only one it may use limited for days, nine questions in two hours
+    (which fix to take, whether to skip an untouched part of the check) went
+    straight to him."""
     head = _head(f)
     said = f["ask"] or f["body"]
     tid = f.get("ticket")
+    asks = f["kind"] == "blocked"
     language = {"tr": "Turkish", "en": "English"}.get(lang, lang) or "his language"
     act = (f"When he answers, act on it through the queue: `ustabasi note {tid} \"…\"` "
            f"answers or adds to the ticket, `ustabasi say {tid} \"…\"` talks to the worker "
@@ -1459,9 +1475,24 @@ def notice_message(f: dict, lang: str = "") -> str:
            f"as he asks; `ustabasi show {tid}` has the details." if tid else
            "When he answers, act on it through the queue's CLI (`ustabasi ls`, "
            "`ustabasi --help`).")
+    # --from hermes: a note without it is the owner's own word, which outranks the
+    # verifier and may rewrite the card's done criteria
+    settle = (f"Before it reaches him, settle the question yourself, the way the queue's own "
+              f"triage would have (it could not run, or left this for him: `ustabasi show {tid}` "
+              f"says which). Read the ticket, the repo and main, pick the sensible answer and give "
+              f"it with `ustabasi note {tid} \"…\" --from hermes`; whatever has to change in a repo, "
+              "change it in a worktree of your own. He wants a question only when there is no "
+              "answer without him: a key, money or which account pays, a sign-in or a device only "
+              "he has, deleting something outside the ticket's own worktree, or a product choice "
+              "(what the user sees, names, copy, scope). Which of two fixes to take, a test broken "
+              "on main and not by the ticket, a build to retry: those are yours, but never by "
+              "weakening the ticket's check. When you settled it, nothing is needed from him. "
+              if asks and tid else "")
     tail = ("The ticket queue (ustabasi) sent this to Yakup; this chat is where he reads "
-            "it and answers it. " + LEAD_WITH + " Then say what happened in a few plain lines, "
-            f"in {language}"
-            + ("; put its question to him simply" if f["kind"] == "blocked" else "")
+            "it and answers it. " + settle
+            + (HIDDEN_RULE + "Open that reply with what Yakup has to do now, in one line, "
+               "and only then what happened." if hidden else LEAD_WITH)
+            + f" Then say what happened in a few plain lines, in {language}"
+            + ("; a question you leave for him, put simply" if asks else "")
             + ". " + act)
     return f"{head}\n\n{said}\n\n{tail}" if said else f"{head}\n\n{tail}"
