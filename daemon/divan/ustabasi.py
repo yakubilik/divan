@@ -1442,7 +1442,16 @@ def follow_message(f: dict) -> str:
     return f"{head}\n\n{said}\n\n{tail}" if said else f"{head}\n\n{tail}"
 
 
-def notice_message(f: dict, lang: str = "") -> str:
+#: What a hidden queue chat's reply ends with when nothing is left for Yakup
+#: (server.py, `_surface_notices`). Checked by the tests word for word.
+HIDDEN_RULE = ("This chat is hidden from Yakup and stays hidden unless he is needed: settle "
+               "what you can yourself through the queue. If nothing is needed from him, your "
+               "whole final reply is exactly [SILENT] and he sees nothing. Only when he must "
+               "decide, answer or do something, reply normally: the chat then appears in his "
+               "list with a notification. ")
+
+
+def notice_message(f: dict, lang: str = "", hidden: bool = False) -> str:
     """What a queue chat is told: the notification, and how to put it to Yakup.
 
     Nobody filed the ticket from here; the queue sent this, and the chat is
@@ -1460,7 +1469,9 @@ def notice_message(f: dict, lang: str = "") -> str:
            "When he answers, act on it through the queue's CLI (`ustabasi ls`, "
            "`ustabasi --help`).")
     tail = ("The ticket queue (ustabasi) sent this to Yakup; this chat is where he reads "
-            "it and answers it. " + LEAD_WITH + " Then say what happened in a few plain lines, "
+            "it and answers it. "
+            + (HIDDEN_RULE + "Open that reply with what Yakup has to do now, in one line, "
+               "and only then what happened." if hidden else LEAD_WITH) + " Then say what happened in a few plain lines, "
             f"in {language}"
             + ("; put its question to him simply" if f["kind"] == "blocked" else "")
             + ". " + act)
