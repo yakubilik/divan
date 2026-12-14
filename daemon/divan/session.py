@@ -519,6 +519,7 @@ class ChatSession:
         # before the switch was turned on: it has no CLI to run anything else.
         cls = DemoProvider if self.cfg.demo else PROVIDERS.get(chat["provider"], ClaudeProvider)
         home, env = self.resolve_account(chat) if self.resolve_account else (None, {})
+        cost_total, cost_session = self.db.last_cost_total(self.chat_id)
         pc = ProviderConfig(
             account_home=home, account_id=chat.get("account_id"), account_env=env,
             model=chat["model"], effort=chat.get("effort"), perm_mode=chat["perm_mode"],
@@ -527,6 +528,7 @@ class ChatSession:
             agent_installed=bool(self.agent_installed(chat)) if self.agent_installed else False,
             cwd=chat["cwd"], session_id=chat.get("provider_session_id"),
             max_turns=chat.get("max_turns"), max_budget_usd=chat.get("max_budget_usd"),
+            cost_baseline_usd=cost_total, cost_baseline_session=cost_session,
             chat_id=self.chat_id, bypass_asks=self.cfg.bypass_asks,
             ask_for=self.cfg.ask_for, approval_timeout_s=self.cfg.approval_timeout_s,
             extra_env=askpass.configure(self.cfg),
@@ -1711,11 +1713,17 @@ class ChatSession:
         if res.cost_usd:
             fields["total_cost_usd"] = float(chat.get("total_cost_usd") or 0) + res.cost_usd
         if res.is_error:
-            await self.emit("turn.error", {"message": res.error or "error"}, True)
+            # A failed turn can still have spent: its running total is the next
+            # process's baseline as much as a finished turn's is.
+            cost = ({"cost_usd": res.cost_usd, "cost_total_usd": res.cost_total_usd,
+                     "session_id": res.session_id}
+                    if res.cost_total_usd is not None else {})
+            await self.emit("turn.error", {"message": res.error or "error", **cost}, True)
             fields["last_preview"] = f"Error: {res.error}"[:200]
         else:
             await self.emit("turn.done", {
-                "cost_usd": res.cost_usd, "usage": res.usage,
+                "cost_usd": res.cost_usd, "cost_total_usd": res.cost_total_usd,
+                "session_id": res.session_id, "usage": res.usage,
                 "duration_ms": res.duration_ms, "num_turns": res.num_turns,
                 "stop_reason": res.stop_reason,
             }, True)

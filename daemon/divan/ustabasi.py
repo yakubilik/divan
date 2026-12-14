@@ -1457,6 +1457,18 @@ LEAD_WITH = ("Open your reply with what Yakup has to do now, in one line — or,
              "nothing is needed from him, say \"nothing, FYI\" (in his language) — "
              "and only then what happened.")
 
+#: What a chat is told when a merge left CI red. On 13 Dec 2026 the chat found
+#: that the red was not the ticket's, told Yakup "nothing, FYI" and stopped, and
+#: main stayed red for 18 hours under a dozen more merges. Whose fault it is
+#: does not matter; main being red does.
+CI_RED = ("CI is red, and making it green is your job, whether or not this ticket caused it. "
+          "Find the first real error (`gh run view --log-failed`). If a fix is already on "
+          "its way (an open pull request, a queued ticket, a newer green run on the base "
+          "branch), say so and stop. Otherwise fix it yourself in a worktree of your own, "
+          "run the repo's own check and merge it; if it is too large for that, file it "
+          "with `ustabasi add`. Never by weakening or skipping a test. Bring Yakup only "
+          "what needs him: money, a key, a sign-in or a product choice. ")
+
 
 def follow_message(f: dict) -> str:
     """What the filing chat is told. It reads as a note from the queue, and it
@@ -1464,7 +1476,7 @@ def follow_message(f: dict) -> str:
     head = _head(f)
     said = f["ask"] or f["body"]
     tail = ("You filed this ticket from this chat and the person is waiting here for it. "
-            "Tell them what came of it in a few plain lines, in their language"
+            + (CI_RED if f["kind"] == "ci" else "") + "Tell them what came of it in a few plain lines, in their language"
             + ("; put its question to them simply" if f["kind"] == "blocked" else "")
             + f". {LEAD_WITH} `ustabasi show {f['ticket']}` has the details.")
     return f"{head}\n\n{said}\n\n{tail}" if said else f"{head}\n\n{tail}"
@@ -1517,7 +1529,7 @@ def notice_message(f: dict, lang: str = "", hidden: bool = False) -> str:
               "weakening the ticket's check. When you settled it, nothing is needed from him. "
               if asks and tid else "")
     tail = ("The ticket queue (ustabasi) sent this to Yakup; this chat is where he reads "
-            "it and answers it. " + settle
+            "it and answers it. " + settle + (CI_RED if f["kind"] == "ci" else "")
             + (HIDDEN_RULE + "Open that reply with what Yakup has to do now, in one line, "
                "and only then what happened." if hidden else LEAD_WITH)
             + f" Then say what happened in a few plain lines, in {language}"
