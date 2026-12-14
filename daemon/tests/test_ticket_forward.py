@@ -28,8 +28,8 @@ AC = """Now drawing from 'AC Power'
 BATTERY = """Now drawing from 'Battery Power'
  -InternalBattery-0 (id=36307043)\t42%; discharging; 3:10 remaining present: true
 """
-TOKEN = "s3cr3t-peer-token-never-printed"
-PEER = "Yakup-MacBook-Pro.local"
+TOKEN = "peer-credential-" + "x" * 8
+PEER = "Worker Mac"
 
 
 # ── host.status.power ─────────────────────────────────────────────────────
@@ -165,8 +165,8 @@ def home(tmp_path, monkeypatch):
         yield "127.0.0.1", 9
 
     monkeypatch.setattr(link_peer, "reach", reach)
-    peer = FakePeer(projects=[{"name": "banshee", "path": "/Users/pro/projects/banshee", "is_git": True},
-                              {"name": "other", "path": "/Users/pro/projects/other", "is_git": True}])
+    peer = FakePeer(projects=[{"name": "banshee", "path": "/srv/projects/banshee", "is_git": True},
+                              {"name": "other", "path": "/srv/projects/other", "is_git": True}])
     monkeypatch.setattr(fleet, "dial", peer.dial)
 
     class Home:
@@ -206,7 +206,7 @@ def test_forwards_when_every_condition_holds(home, capsys):
     assert (code, out) == (0, f"forwarded {PEER} #77")
     assert home.peer.types == ["host.projects", "ustabasi.list", "ustabasi.add"]
     sent = home.peer.sent[-1]["data"]
-    assert sent["repo"] == "/Users/pro/projects/banshee"
+    assert sent["repo"] == "/srv/projects/banshee"
     assert sent["base_branch"] == "origin/main"
     assert sent["card"]["done_criteria"] == ["it is done"] and sent["title"] == "Harmless smoke"
     assert home.peer.closed
