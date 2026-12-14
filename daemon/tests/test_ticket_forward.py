@@ -284,3 +284,11 @@ def test_a_save_keeps_the_executor_table(monkeypatch, tmp_path):
                                   + f'\n[executor]\npeer = "{PEER}"\nkeep_local = ["divan"]\n')
     cfg.save()
     assert Config.load().executor == {"peer": PEER, "keep_local": ["divan"]}
+
+
+def test_home_check_without_netcat(home, capsys, monkeypatch):
+    """Where there is no Apple netcat (Linux, Windows) the connect is the
+    interpreter's own, with the same answer."""
+    monkeypatch.setattr(cli, "NC", "/nonexistent/nc")
+    assert forward(home, capsys) == (0, f"forwarded {PEER} #77")
+    assert run(cli._home([home.dead])) is False

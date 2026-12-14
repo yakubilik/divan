@@ -758,20 +758,39 @@ def _git(repo: str, *args: str, timeout: float = 10) -> str:
     return r.stdout.strip()
 
 
+#: Apple's own netcat. macOS's Local Network privacy refuses a LAN connection
+#: from an interpreter it has not been allowed for ("No route to host", 14 Dec
+#: 2026, from a ticket worker's shell), and does not hold its own tools to that.
+NC = "/usr/bin/nc"
+
+
+async def _connects(host: str, port: int) -> bool:
+    if sys.platform == "darwin" and os.path.exists(NC):
+        proc = await asyncio.create_subprocess_exec(
+            NC, "-z", "-G", str(int(HOME_TIMEOUT_S)), host, str(port),
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+        try:
+            return await asyncio.wait_for(proc.wait(), HOME_TIMEOUT_S + 1) == 0
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            return False
+    try:
+        _, w = await asyncio.wait_for(asyncio.open_connection(host, port), HOME_TIMEOUT_S)
+    except (OSError, asyncio.TimeoutError):
+        return False
+    w.close()
+    return True
+
+
 async def _home(addrs: list[str]) -> bool:
     """Whether one of a linked peer's addresses on its home network takes a
     TCP connection: the peer is on the same network as this computer."""
     from . import link_peer
     for a in addrs:
         at = link_peer._endpoint(a)
-        if not at:
-            continue
-        try:
-            _, w = await asyncio.wait_for(asyncio.open_connection(*at), HOME_TIMEOUT_S)
-        except (OSError, asyncio.TimeoutError):
-            continue
-        w.close()
-        return True
+        if at and await _connects(*at):
+            return True
     return False
 
 
