@@ -1252,6 +1252,10 @@ button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(-
   .dv-cb-search{width:auto;flex:1}
   .dv-cb-plan-row .label{display:none}
   .dv-cb-sprint>header{flex-wrap:wrap;height:auto;min-height:44px}
+  /* The active sprint's head: its days and its button go under its name, not off the edge. */
+  .dv-cb-panel.sprint>header{flex-wrap:wrap;row-gap:8px}
+  .dv-cb-panel.sprint>header h2{white-space:nowrap}
+  .dv-cb-panel.sprint>header .right{flex:1 0 100%;margin-left:0}
 }
 /* A phone: the same order, compact. One line on top with the buttons behind a
    menu; the breadcrumb on one line; the title with its button; the tabs scroll
