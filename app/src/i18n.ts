@@ -756,6 +756,7 @@ const en = {
   chGoDetails: 'Go details', chGoDetailsOf: 'Go to ticket #{n} details', chCardOpen: 'Ticket #{n}',
   // A ticket filed from this chat ended (docs/ticket-notices.md); the words match the web.
   tnDone: 'Done', tnBlocked: 'Needs an answer', tnFailed: 'Failed', tnCiRed: 'CI red', tnFromQueue: 'From the queue', tnToldBelow: 'What came of it is in the reply below.', tnQueued: 'queued',
+  tnHeld: 'Your message is on hold during brief maintenance. It will start automatically in about 1-2 minutes.',
   tnNoReport: 'No report came with it.', tnReport: 'Ticket #{n} report',
   // The pill on a finished ticket's row in a chat (src/task-row.ts); the others are the
   // notice's two words above and the board's bdCancelled.
@@ -1189,7 +1190,7 @@ const ERR_KEYS: Record<string, Key> = {
   empty_message: 'errEmptyMessage', no_pending_approval: 'errNoPendingApproval',
   approval_expired: 'errApprovalExpired', approval_dropped: 'errApprovalDropped', approval_answered: 'errApprovalAnswered',
   terminal_disabled: 'errTerminalDisabled',
-  restarting: 'errRestarting', no_supervisor: 'errNoSupervisor', not_restarting: 'errNotRestarting',
+  restarting: 'errRestarting', held: 'tnHeld', no_supervisor: 'errNoSupervisor', not_restarting: 'errNotRestarting',
   bad_ticket: 'errBadTicket',
   vault_not_set_up: 'errVaultNotSetUp', vault_unreachable: 'errVaultUnreachable', vault_auth: 'errVaultAuth',
   vault_no_password: 'errVaultNoPassword', vault_kdf: 'errVaultKdf', vault_missing: 'errVaultMissing',

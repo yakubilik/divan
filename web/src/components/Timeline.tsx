@@ -342,7 +342,8 @@ function PersonBubble({ item, hostKey, onTicket, onSendNow }: {
       </>
     );
   }
-  const seq = item.queued ? seqOf(item.id) : null;
+  const held = !!item.held;
+  const seq = item.queued && !held ? seqOf(item.id) : null;
   const pressSendNow = () => {
     if (!onSendNow || seq == null || sending) return;
     setSending(true);
@@ -350,7 +351,13 @@ function PersonBubble({ item, hostKey, onTicket, onSendNow }: {
   };
   return (
     <Bubble>
-      {item.queued && (
+      {item.queued && held && (
+        <div style={{ fontSize: 12, lineHeight: '17px', color: C.mute, marginBottom: 6, display: 'flex', alignItems: 'flex-start', gap: 6 }}>
+          <span style={{ display: 'inline-flex', marginTop: 2, flexShrink: 0 }}><AgentOrb state={ORB_QUEUED} label={tl('timelineHeld')} /></span>
+          <span>{tl('timelineHeld')}</span>
+        </div>
+      )}
+      {item.queued && !held && (
         <div style={{ ...mono, fontSize: 11, color: C.mute, marginBottom: 4, display: 'flex', alignItems: 'center', gap: 6 }}>
           <AgentOrb state={ORB_QUEUED} label={tl('timelineQueued')} /><span>{tl('timelineQueued')}</span>
           {onSendNow && seq != null && (

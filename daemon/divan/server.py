@@ -4998,6 +4998,8 @@ class Server:
             raise Err("not_queued", "that message is not in the queue") from None
         if seq <= 0:
             raise Err("not_queued", "that message is not in the queue")
+        if any(m["seq"] == seq for m in self.db.deliveries(chat_id, ("held",))):
+            raise Err("held", "Your message is on hold during brief maintenance. It will start automatically in about 1-2 minutes.")
         s = self.sessions.peek(chat_id)
         if s is None:
             raise Err("not_queued", "that message is not in the queue")

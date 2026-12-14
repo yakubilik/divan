@@ -61,7 +61,21 @@ try {
   feed(event(8, 'turn.done', {})); await badges([false, false, false]);
   items = cold; feed(event(6, 'message.assistant', { text: 'Second answer' })); await badges([false, false, true]);
   feed(event(7, 'turn.done', {})); feed(event(8, 'turn.done', {})); await badges([false, false, false]);
-  items = []; feed(event(1, 'message.user', { text: 'Held dummy', queued: true, held: true })); feed(event(null, 'turn.started', {})); await badges([false]);
+  items = []; feed(event(1, 'message.user', { text: 'Held dummy', queued: true, held: true }));
+  await act(async () => root.render(h(Timeline, { items, hostKey: 'dummy', chatId: 'dummy', onRespond() {} })));
+  assert(document.body.textContent.includes('on hold during brief maintenance'), 'legacy held bubble renders maintenance notice');
+  assert.equal(document.querySelectorAll('button[data-send-now]').length, 0, 'legacy held bubble hides Send now');
+  feed(event(null, 'turn.started', {})); await badges([false]);
+  // Modern held message shows maintenance notice with no Send now; releasing into a busy queue switches to queued + Send now.
+  items = []; feed(event(1, 'message.user', { text: 'Held during restart', queued: true, held: true, delivery_state: 'held' }));
+  await act(async () => root.render(h(Timeline, { items, hostKey: 'dummy', chatId: 'dummy', onRespond() {} })));
+  assert(document.body.textContent.includes('on hold during brief maintenance'), 'held bubble renders maintenance notice');
+  assert.equal(document.querySelectorAll('button[data-send-now]').length, 0, 'held bubble hides Send now');
+  feed(change(2, 1, 'pending'));
+  await act(async () => root.render(h(Timeline, { items, hostKey: 'dummy', chatId: 'dummy', onRespond() {} })));
+  assert(!document.body.textContent.includes('on hold during brief maintenance'), 'released pending bubble leaves maintenance notice');
+  assert.equal(document.querySelectorAll('button[data-send-now]').length, 1, 'released pending bubble shows Send now');
+  feed(change(3, 1, 'running')); await badges([false]);
   items = []; feed(user(1, 'Cancelled dummy')); feed(event(2, 'turn.done', { stop_reason: 'interrupted' })); await badges([false]);
   items = []; [user(1, 'Completed dummy', 'done'), user(2, notice, 'done')].forEach(feed); await badges([false, false]);
   const cutoff = [user(20, 'First waiter'), user(21, 'Second waiter')];

@@ -2347,7 +2347,7 @@ export function buildTimeline(events: RacEvent[]): TimelineItem[] {
     if (event === 'pool.exhausted' || event === 'message.user' && data?.delivery_state == null && !data?.queued) {
       for (const item of items) if (item.legacy && (event === 'pool.exhausted' || item.legacy !== 'active')) {
         item.legacy = 'done';
-        item.data = { ...item.data, queued: false };
+        item.data = { ...item.data, queued: false, held: false };
       }
     }
     const active = items.some((item) => item.legacy === 'active');
@@ -2370,7 +2370,7 @@ export function buildTimeline(events: RacEvent[]): TimelineItem[] {
           !active && !consumed && item.legacy === 'pending') {
         consumed = true;
         item.legacy = terminal ? 'done' : 'active';
-        item.data = { ...item.data, queued: false };
+        item.data = { ...item.data, queued: false, held: false };
       }
     }
   }
@@ -2381,18 +2381,23 @@ export function buildTimeline(events: RacEvent[]): TimelineItem[] {
         if (i == null) continue;
         const item = items[i];
         items[i] = { ...item, legacy: undefined, data: { ...item.data, delivery_state: row.state,
-          queued: row.state === 'pending' || row.state === 'held' } };
+          queued: row.state === 'pending' || row.state === 'held', held: row.state === 'held' } };
       }
     }
     legacyBoundary(ev.event, ev.data);
     switch (ev.event) {
-      case 'message.user':
+      case 'message.user': {
         if (ev.seq != null) userIdx.set(ev.seq, items.length);
+        const queued = ev.data?.delivery_state == null ? !!ev.data?.queued :
+          ev.data?.queued !== false && (ev.data?.delivery_state === 'pending' || ev.data?.delivery_state === 'held');
+        const held = ev.data?.delivery_state == null ? Boolean(ev.data?.held && queued) :
+          queued && ev.data?.delivery_state === 'held';
         items.push({ key: `u${ev.seq}`, kind: 'user',
           legacy: ev.data?.delivery_state == null ? (!ev.data?.queued ? 'active' : ev.data?.held ||
             items.some((item) => item.legacy && item.legacy !== 'done') ? 'pending' : 'blocked') : undefined,
-          data: { ...ev.data, queued: ev.data?.delivery_state == null ? !!ev.data?.queued :
-            ev.data?.queued !== false && (ev.data?.delivery_state === 'pending' || ev.data?.delivery_state === 'held') } }); break;
+          data: { ...ev.data, queued, held } });
+        break;
+      }
       case 'message.assistant': items.push({ key: `a${ev.seq}`, kind: 'assistant', data: ev.data, ts: ev.ts }); break;
       case 'tool.use': toolIdx.set(ev.data.id, items.length); items.push({ key: `t${ev.seq}`, kind: 'tool', data: ev.data }); break;
       case 'tool.result': { const i = toolIdx.get(ev.data.id); if (i != null) items[i] = { ...items[i], result: ev.data }; break; }
