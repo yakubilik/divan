@@ -318,7 +318,7 @@ class Conn:
     and how long since its last `ping` was answered — a socket the phone gave up
     on mid-heartbeat looks nothing like one iOS took away in the background.
     """
-    __slots__ = ("opened", "transport", "peer", "last_ping", "dropped", "parts", "stuck")
+    __slots__ = ("opened", "transport", "peer", "last_ping", "dropped", "parts", "stuck", "surface")
 
     def __init__(self, via: str | None, peer: str, parts: bool = False) -> None:
         self.opened = time.monotonic()
@@ -332,6 +332,11 @@ class Conn:
         # For a slow_send drop: the message whose send did not finish, its
         # size, and what had been sent before it (see Server._writer).
         self.stuck: str | None = None
+        # Where this socket's person writes from, learned at `hello`: "phone",
+        # "web", "" (a script naming itself something else), or None before
+        # `hello`. Per-socket so scripts sharing a peer gateway credential
+        # cannot mark browsers on that credential as a phone.
+        self.surface: str | None = None
 
     def describe(self, code, reason: str) -> str:
         since = (f"{time.monotonic() - self.last_ping:.1f}s" if self.last_ping is not None
@@ -4269,7 +4274,7 @@ class Server:
             self._learning = asyncio.ensure_future(asyncio.to_thread(transcribe_available))
         return await self._learning
 
-    async def h_hello(self, dev: Device, d: dict) -> dict:
+    async def h_hello(self, dev: Device, d: dict, ws: WebSocket | None = None) -> dict:
         # Why the phone dialled again, in its own words: the other half of the
         # line written when the last socket closed (see Conn).
         again = d.get("reconnect")
@@ -4297,9 +4302,25 @@ class Server:
         # stored one: ringing a dead token is a call that never arrives.
         if "voip_token" in d:
             dev.voip_token = d["voip_token"] or None
-        if d.get("device_name"):
-            dev.name = d["device_name"]
+        name = d.get("device_name")
+        if name:
+            dev.name = name
+        # Only the phone app names itself "iPhone" or carries push / VoIP /
+        # reconnect metadata; helper scripts also pass `device_name` (such as
+        # "cli" or a peer tool reusing a gateway credential) and must never
+        # mark a shared device as a phone. The web panel sends no `device_name`.
+        is_phone = (bool(d.get("push_token")) or bool(d.get("voip_token"))
+                    or isinstance(d.get("reconnect"), dict) or name == "iPhone")
+        surface = "phone" if is_phone else ("web" if not name else "")
+        if is_phone:
             dev.app = True
+        elif dev.app and not dev.push_token and not dev.voip_token:
+            # Self-heal a browser or peer-gateway device marked `app = True` by
+            # an earlier daemon when a helper script greeted with `device_name`.
+            dev.app = False
+        conn = getattr(self, "conns", {}).get(ws) if ws is not None else None
+        if conn is not None:
+            conn.surface = surface
         if d.get("lang") in DEVICE_LANGS:
             dev.lang = d["lang"]
         self.cfg.save()
@@ -4796,7 +4817,7 @@ class Server:
     # within seconds or minutes; anything older is found in the delivery ledger.
     SENT_KEEP = 2000
 
-    async def h_chat_send(self, dev: Device, d: dict) -> dict:
+    async def h_chat_send(self, dev: Device, d: dict, ws: WebSocket | None = None) -> dict:
         text = str(d.get("text") or "").strip()
         if not text:
             raise Err("empty_message", "empty message")
@@ -4825,10 +4846,20 @@ class Server:
                 # turn is not pushed, whichever device carried it.
                 phone = dev is not None and bool(dev.push_token) and sender is None
                 # Where the person typed it, for the model (Session._surface_note).
-                # A one-off `cli` device is a script, not a person.
-                via = (None if dev is None or sender is not None or getattr(dev, "name", "") == "cli"
-                       else "phone" if getattr(dev, "app", False) or getattr(dev, "push_token", None)
-                       else "web")
+                # Prefer this socket's own `hello` surface so a helper script
+                # sharing a peer gateway credential cannot mislabel browsers on
+                # that credential.
+                conn = getattr(self, "conns", {}).get(ws) if ws is not None else None
+                if dev is None or sender is not None:
+                    via = None
+                elif conn is not None and conn.surface is not None:
+                    via = conn.surface or None
+                elif getattr(dev, "name", "") == "cli":
+                    via = None
+                elif getattr(dev, "app", False) or getattr(dev, "push_token", None):
+                    via = "phone"
+                else:
+                    via = "web"
                 existing = self.db.delivery(chat_id, client_id) if client_id else None
                 if existing:
                     if existing["state"] == "failed":
