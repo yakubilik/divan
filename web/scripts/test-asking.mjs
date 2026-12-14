@@ -122,7 +122,13 @@ const asked = [];
 let qchat = fakeChat({ id: 'q1', title: 'Pick a pricing model', status: 'awaiting_approval', updated_at: NOW - 120 });
 const studioHost = () => {
   const h = fixtureHost();
-  return { ...h, chats: [...h.chats.map((c) => ({ ...c, status: c.status === 'awaiting_approval' ? 'idle' : c.status })), qchat] };
+  return {
+    ...h,
+    chats: [
+      ...h.chats.map((c) => ({ ...c, status: c.status === 'awaiting_approval' ? 'idle' : c.status })),
+      ...(qchat ? [qchat] : []),
+    ],
+  };
 };
 const chats = async () => {
   await act(async () => { useFleet.setState((s) => ({ hosts: { ...s.hosts, studio: studioHost() } })); });
@@ -370,6 +376,29 @@ group('a chat window stays while its finished turn is unread, closes once read, 
   await chats();
   ok('going awaiting_approval again after an auto-close opens its window again',
     winId() === 'chat:studio:q1' && !!tab('chat:studio:q1'), `${winId()} ${!!tab('chat:studio:q1')}`);
+
+  await act(async () => {
+    w.innerWidth = 1440;
+    w.dispatchEvent(new w.Event('resize'));
+    w.history.pushState(null, '', '/chats');
+    w.dispatchEvent(new w.PopStateEvent('popstate', { state: null }));
+  });
+  await settle();
+  const room = () => parseInt(doc.querySelector('[data-chat-column]')?.style.paddingRight || '0', 10);
+  ok('on the Chat place, useAskingRoom holds right-side room while the chat window is open',
+    winId() === 'chat:studio:q1' && room() > 0, `${winId()} paddingRight=${room()}`);
+  qchat = { ...qchat, status: 'idle', archived: 1 };
+  await chats();
+  ok('archiving the chat removes its open window and tab and releases useAskingRoom padding',
+    !win() && !tab('chat:studio:q1') && room() === 0, `${winId()} ${!!tab('chat:studio:q1')} paddingRight=${room()}`);
+  qchat = { ...qchat, status: 'awaiting_approval', archived: 0 };
+  await chats();
+  ok('(the chat window reopens when unarchived and awaiting_approval)',
+    winId() === 'chat:studio:q1' && room() > 0, `${winId()} paddingRight=${room()}`);
+  qchat = null;
+  await chats();
+  ok('removing the chat from an online host’s loaded list removes its open window and tab and releases padding',
+    !win() && !tab('chat:studio:q1') && room() === 0, `${winId()} ${!!tab('chat:studio:q1')} paddingRight=${room()}`);
 }
 
 // ── the rules, without a document ───────────────────────────────────────────
