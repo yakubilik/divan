@@ -53,4 +53,12 @@ function skip(what) {
   console.log(`  SKIP  ${what}: no language pack`);
 }
 
-module.exports = { langDir, load, area, skip };
+/** A pack that lacks keys is a report, not a failure: the pack lives outside
+ *  the repo, so a string added on main must not turn every check red. */
+function warnMissing(what, missing) {
+  if (!missing.length) return;
+  console.log(`  WARN  ${what}: this machine's pack lacks ${missing.length} key(s): ${missing.slice(0, 20).join(', ')}${missing.length > 20 ? ', ...' : ''}`
+    + '\n        list them all: node scripts/lang-missing.cjs tr');
+}
+
+module.exports = { langDir, load, area, skip, warnMissing };
