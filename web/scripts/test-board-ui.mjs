@@ -129,6 +129,30 @@ try {
   ok('a computer whose daemon has no board says so, under the computer picker',
     await b.evaluate(`return document.body.innerText.includes('No board on studio') && !!document.querySelector('[data-whose] button');`));
 
+  await b.cold('/board');
+  const fleet = await b.evaluate(`
+    const f = window.__fleet, s = f.getState(), mini = s.hosts.mini;
+    const more = { 'Second-Build-Server-Two': 8767, 'Office-Workstation-Pro': 8768 };
+    const hosts = { ...s.hosts };
+    for (const [name, port] of Object.entries(more)) hosts[name] = { ...mini, cfg: { ...mini.cfg, port, name } };
+    f.setState({ hosts, order: [...s.order, ...Object.keys(more)] });
+    await new Promise((r) => setTimeout(r, 200));
+    const bad = [];
+    const side = document.querySelector('.dv-cb-projects').getBoundingClientRect();
+    const title = document.querySelector('.dv-cb-top').getBoundingClientRect();
+    const buttons = [...document.querySelectorAll('[data-whose] button')];
+    if (buttons.length !== 4) bad.push(buttons.length + ' buttons');
+    for (const el of buttons) {
+      const r = el.getBoundingClientRect();
+      if (r.right > side.right + 1 || r.left < side.left - 1) bad.push(el.textContent + ' leaves the side column');
+      if (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1) bad.push(el.textContent + ' spills out of its button');
+      if (r.right > title.left && r.bottom > title.top && r.top < title.bottom) bad.push(el.textContent + ' sits on the title');
+    }
+    if (buttons.at(-1).getBoundingClientRect().bottom > side.top) bad.push('the picker runs into the projects');
+    return bad;`);
+  ok('four computers with long names stay in the side column, each in its own button', !fleet.length, fleet.join('\n    '));
+  await picture('board-four-computers');
+
   console.log('── the drawing');
   const drawn = [];
   for (const theme of ['light', 'dark']) {
