@@ -57,7 +57,7 @@ export async function launch(name, { harness = 'scripts/walk-harness.tsx', boot 
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
   const origin = `http://127.0.0.1:${server.address().port}`;
 
-  const browser = spawn(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+  const browser = spawn(chrome, ['--headless=new', '--use-mock-keychain', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
     '--remote-debugging-port=0', `--user-data-dir=${join(build, 'profile')}`, '--window-size=1440,900', 'about:blank'],
   { stdio: ['ignore', 'ignore', 'pipe'] });
   const endpoint = await new Promise((done, fail) => {

@@ -41,6 +41,7 @@ export function MachinesMenu({ fleet, here, needsYou, onAll }: {
   const focus = useFleet((s) => s.focus);
   const allHosts = useFleet((s) => s.allHosts);
   const [open, setOpen] = useState(false);
+  const [, setTick] = useState(0);
   const box = useRef<HTMLDivElement>(null);
   const t = fleet.totals;
   const all = t.machines > 0 && t.reachable === t.machines;
@@ -49,10 +50,29 @@ export function MachinesMenu({ fleet, here, needsYou, onAll }: {
     if (!open) return;
     const away = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) setOpen(false); };
     const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    const fit = () => setTick((n) => n + 1);
     window.addEventListener('mousedown', away);
     window.addEventListener('keydown', esc);
-    return () => { window.removeEventListener('mousedown', away); window.removeEventListener('keydown', esc); };
+    window.addEventListener('resize', fit);
+    return () => {
+      window.removeEventListener('mousedown', away);
+      window.removeEventListener('keydown', esc);
+      window.removeEventListener('resize', fit);
+    };
   }, [open]);
+
+  const panelPos = (): React.CSSProperties => {
+    const r = box.current?.getBoundingClientRect();
+    if (!r || !r.width || typeof window === 'undefined' || !window.innerWidth) {
+      return { position: 'absolute', right: 0, top: 'calc(100% + 8px)', width: 420, maxWidth: 'calc(100vw - 24px)', maxHeight: '70vh' };
+    }
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const width = Math.min(420, Math.max(0, vw - 24));
+    const left = Math.max(12, Math.min(r.right - width, vw - width - 12));
+    const top = Math.max(12, Math.min(r.bottom + 8, vh - 12));
+    return { position: 'fixed', left, top, width, maxHeight: Math.max(0, Math.min(Math.round(vh * 0.7), vh - top - 12)) };
+  };
 
   // The sidebar's computer card does exactly this when a computer is picked.
   const switchTo = (key: string) => {
@@ -74,9 +94,9 @@ export function MachinesMenu({ fleet, here, needsYou, onAll }: {
       </button>
       {open && (
         <div role="dialog" aria-label={tl('shellMachines')} style={{
-          position: 'absolute', right: 0, top: 'calc(100% + 8px)', zIndex: 40, width: 420,
-          maxHeight: '70vh', overflowY: 'auto', borderRadius: 14, background: T.s1,
-          boxShadow: SHADOW.drawer, padding: 6,
+          ...panelPos(), zIndex: 40,
+          overflowY: 'auto', borderRadius: 14, background: T.s1,
+          boxShadow: SHADOW.drawer, padding: 6, boxSizing: 'border-box',
         }}>
           {fleet.hosts.map((h, i) => {
             const current = !allHosts && focus === h.key;

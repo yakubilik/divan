@@ -337,7 +337,7 @@ function Details({ host, snap, item, detail, onClose }: {
         <PriorityGlyph priority={item.priority} />
         {value(T(PRIORITY_LABEL[item.priority]), item.priority === 'none')}
       </DetailRow>
-      <DetailRow label={T('boLabels')} value={item.labels.join(', ') || T('none')}
+      <DetailRow wrap label={T('boLabels')} value={item.labels.join(', ') || T('none')}
         items={may.change ? () => labelMenu(T, labelsOn(snap.items.filter((i) => i.project_id === item.project_id), item.labels),
                                             item.labels, (labels) => change({ labels })) : null}>
         {item.labels.length ? item.labels.map((l) => <LabelChip key={l} label={l} />) : value(T('none'), true)}
