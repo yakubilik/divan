@@ -23,6 +23,8 @@ import { usePanes } from './lib/panes';
 import { Overview, type ProjectTab } from './screens/Overview';
 import { Board } from './screens/Board';
 import { OfficeFrame } from './screens/Office';
+import { MeetingsScreen } from './screens/Meetings';
+import { bootMeetings, useMeetings } from './lib/meeting';
 import type { WorkLayout } from './screens/Work';
 import { Composer } from './components/Composer';
 import { Onboarding } from './screens/Onboarding';
@@ -88,6 +90,10 @@ export function App() {
   })));
   /** The computer the Board and the Office are about: the one picked. */
   const picked = pickedKey(fleet);
+  // A meeting recorded here goes to its computer whatever page is open, and
+  // what an earlier visit could not send goes once the computers are known.
+  const recording = useMeetings((s) => !!s.rec);
+  useEffect(() => { if (fleet.ready) bootMeetings(); }, [fleet.ready]);
   // Read for one reason: the palette has to offer the theme that is not on
   // screen. Nothing else in the panel re-renders on a theme change — the
   // colours are custom properties and the switch is one attribute on <html>.
@@ -1122,6 +1128,8 @@ export function App() {
         back={back}
         board={{ on: view === 'board', onOpen: () => go({ ...HOME, view: 'board' }) }}
         office={{ on: view === 'office', onOpen: () => go({ ...HOME, view: 'office' }) }}
+        meetings={{ on: view === 'meetings', onOpen: () => go({ ...HOME, view: 'meetings' }),
+          live: recording ? 'running' : undefined }}
         work={{
           on: view === 'overview' && !project && tab === 'work',
           onOpen: () => go({ ...HOME, tab: 'work' }),
@@ -1151,7 +1159,14 @@ export function App() {
             {!fleet.pending && <OfficeFrame onOpen={open} />}
           </div>
         )}
-        {place === 'dashboard' && view !== 'board' && view !== 'office' && (
+        {/* Meetings: recorded here, written down on the picked computer. */}
+        {view === 'meetings' && (
+          <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+            {whose}
+            {!fleet.pending && !!picked && <MeetingsScreen key={picked} hostKey={picked} onOpenChat={open} />}
+          </div>
+        )}
+        {place === 'dashboard' && view !== 'board' && view !== 'office' && view !== 'meetings' && (
           <Overview
             view={divan} project={projectIn(divan, project)} onProject={chooseProject}
             composer={(
