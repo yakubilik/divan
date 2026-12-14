@@ -4,6 +4,8 @@ import { structuredInput, type ApprovalResponse } from '../lib/approval-input';
 import { C, R } from '../lib/theme';
 import { Btn, Dot, Icon, P, mono } from '../ui/kit';
 import { Modal } from './Modal';
+import { Marked } from './Marked';
+import { isMoney, moneyWhy } from '../lib/money';
 import { tilde, toolSummary } from '../lib/format';
 import type { Chat } from '../lib/protocol';
 import { copyText } from '../lib/clipboard';
@@ -61,6 +63,7 @@ export function ApprovalModal({ pending, chat, queued, onRespond, onOpenChat, on
     try { await onRespond(d); setError(''); } catch (e: any) { setError(sendError(e)); }
   }
   const command = pending.preview || toolSummary(pending.tool, pending.input);
+  const money = isMoney(pending.reason);
   return (
     <Modal onClose={onClose} width={560}>
       <div style={{ padding: 20 }}>
@@ -74,10 +77,12 @@ export function ApprovalModal({ pending, chat, queued, onRespond, onOpenChat, on
           </div>
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ fontSize: 17, fontWeight: 600 }}>
-              {pending.danger ? t('timelineDangerousCommand') : t('timelinePermissionNeeded')}
+              {money ? <Marked text={t('approvalMoneyTitle')} stars />
+                : pending.danger ? t('timelineDangerousCommand') : t('timelinePermissionNeeded')}
             </div>
             <div style={{ fontSize: 13, color: C.mute, lineHeight: '19px', marginTop: 4 }}>
-              {pending.reason ?? t('approvalThisMayNotBe')}
+              {money ? `${chat?.title || t('chatMenu')} · ${pending.hostName}`
+                : pending.reason ?? t('approvalThisMayNotBe')}
             </div>
           </div>
           {queued > 1 && (
@@ -89,6 +94,11 @@ export function ApprovalModal({ pending, chat, queued, onRespond, onOpenChat, on
           )}
         </div>
 
+        {money ? (
+          <div style={{ fontSize: 15, lineHeight: '23px', marginBottom: 18 }}>
+            <Marked text={moneyWhy(pending.input, pending.reason)} />
+          </div>
+        ) : <>
         <div style={{
           display: 'flex', alignItems: 'flex-start', gap: 10, background: C.bg,
           border: `1px solid ${C.border}`, borderRadius: R.btn, padding: '10px 12px',
@@ -132,13 +142,14 @@ export function ApprovalModal({ pending, chat, queued, onRespond, onOpenChat, on
             )}
           </div>
         </div>
+        </>}
 
         {error && <div role="alert">{error}</div>}
         <div style={{ display: 'flex', gap: 8 }}>
           {structuredInput(pending.input) ? <ApprovalForm key={pending.requestId} input={pending.input} onDecide={onRespond} /> : <>
           <Btn kind="danger" onClick={() => void decide('deny')}>{t('deny')}</Btn>
           <Btn kind="primary" onClick={() => void decide('allow')}>{t('allow')}</Btn>
-          <Btn onClick={() => void decide('allow_session')}>{t('timelineAlwaysAllowThisSession')}</Btn>
+          {!money && <Btn onClick={() => void decide('allow_session')}>{t('timelineAlwaysAllowThisSession')}</Btn>}
           </>}
           <span style={{ flex: 1 }} />
           <Btn kind="quiet" onClick={onOpenChat}>{t('approvalGoToTheChat')}</Btn>

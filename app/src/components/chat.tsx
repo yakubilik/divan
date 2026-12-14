@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { structuredInput, type ApprovalResponse } from '../approval-input';
 import { ApprovalForm } from './approval-form';
+import { isMoney, marked, moneyWhy } from '../money';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { AstRenderer, MarkdownIt, renderRules, stringToTokens, tokensToAST } from 'react-native-markdown-display';
 // @ts-ignore - exported at runtime, absent from the package's typings
@@ -793,14 +794,23 @@ export function ToolCard({ id, tool, input, result }: { id?: string; tool: strin
   );
 }
 
-export function ApprovalCard({ tool, input, preview, danger, decision, why, onDecide, cwd }: {
-  tool: string; input?: any; preview: string; danger: boolean; decision: string | null; why?: string | null; cwd?: string;
+/** Text with its amounts of money (and, with `stars`, any `**` run) picked out in amber. */
+function Marked({ text, stars }: { text: string; stars?: boolean }) {
+  const c = useColors();
+  return <>{marked(text, stars).map((p, i) => p.hot
+    ? <Text key={i} style={{ backgroundColor: c.warnBg, color: c.warn, fontWeight: '600' }}>{p.text}</Text>
+    : <Text key={i}>{p.text}</Text>)}</>;
+}
+
+export function ApprovalCard({ tool, input, preview, danger, decision, why, onDecide, cwd, reason }: {
+  tool: string; input?: any; preview: string; danger: boolean; decision: string | null; why?: string | null; cwd?: string; reason?: string | null;
   onDecide: (d: 'allow' | 'allow_session' | 'deny', response?: ApprovalResponse) => void | Promise<void>;
 }) {
   const T = useT();
   const c = useColors();
   const resolved = !!decision;
   const edit = tool === 'Edit' || tool === 'Write' || tool === 'MultiEdit';
+  const money = isMoney(reason);
   const path = edit ? relPath(String(input?.file_path ?? input?.path ?? preview.replace(/^\S+\s/, '') ?? ''), cwd) : '';
   const decide = (d: 'allow' | 'allow_session' | 'deny') => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
@@ -821,7 +831,9 @@ export function ApprovalCard({ tool, input, preview, danger, decision, why, onDe
           <View style={{ flex: 1 }} />
           <Text mono numberOfLines={1} style={{ fontSize: 11, color: c.muted, flexShrink: 1 }}>{edit ? path : tool}</Text>
         </View>
-        {edit ? (
+        {money ? (
+          <Text numberOfLines={3} style={{ fontSize: 13, lineHeight: 19, color: c.muted }}>{moneyWhy(input, reason)}</Text>
+        ) : edit ? (
           <View style={{ borderRadius: 6, overflow: 'hidden', opacity: 0.7 }}><DiffLines input={input} pad={8} max={6} /></View>
         ) : (
           <Text mono numberOfLines={3} style={{ fontSize: 12, color: c.muted }}>{tildeAll(preview)}</Text>
@@ -838,6 +850,29 @@ export function ApprovalCard({ tool, input, preview, danger, decision, why, onDe
     <Text>{tool}</Text><ApprovalForm input={input} onDecide={onDecide} />
   </View>;
 
+  const buttons = (
+    <View style={{ flexDirection: 'row', gap: 8 }}>
+      <Pressable onPress={() => decide('deny')} style={({ pressed }) => [{ flex: 1, alignItems: 'center', padding: 10, borderRadius: 10, borderWidth: 1, borderColor: c.lineStrong }, pressed && { backgroundColor: c.fill }]}>
+        <Text style={{ fontSize: 14, fontWeight: '600' }}>{T('deny')}</Text>
+      </Pressable>
+      <Pressable onPress={() => decide('allow')} style={({ pressed }) => [{ flex: 1, alignItems: 'center', padding: 10, borderRadius: 10, backgroundColor: c.accent }, pressed && { opacity: 0.8 }]}>
+        <Text style={{ fontSize: 14, fontWeight: '600', color: '#FFFFFF' }}>{T('allow')}</Text>
+      </Pressable>
+    </View>
+  );
+
+  if (money) return (
+    <View style={{ backgroundColor: c.card, borderWidth: 1.5, borderColor: c.warn, borderRadius: 14,
+                   padding: 12, gap: 10, boxShadow: c.shadow.raised }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+        <Icon name="warning" size={16} color={c.warn} />
+        <Text style={{ fontSize: 15, fontWeight: '600', flexShrink: 1 }}><Marked text={T('moneyTitle')} stars /></Text>
+      </View>
+      <Text selectable style={{ fontSize: 15, lineHeight: 22, color: c.ink }}><Marked text={moneyWhy(input, reason)} /></Text>
+      {buttons}
+    </View>
+  );
+
   const tone = danger ? c.danger : c.accentText;
   return (
     <View style={{ backgroundColor: c.card, borderWidth: danger ? 1.5 : 1, borderColor: danger ? c.danger : c.lineStrong, borderRadius: 14,
@@ -853,14 +888,7 @@ export function ApprovalCard({ tool, input, preview, danger, decision, why, onDe
         <Text mono selectable style={{ fontSize: 12.5, lineHeight: 12.5 * 1.5, color: c.ink }}>{edit ? path : tildeAll(preview)}</Text>
         {edit && <View style={{ marginTop: 8, marginHorizontal: -10, borderRadius: 6, overflow: 'hidden' }}><DiffLines input={input} pad={10} max={8} /></View>}
       </View>
-      <View style={{ flexDirection: 'row', gap: 8 }}>
-        <Pressable onPress={() => decide('deny')} style={({ pressed }) => [{ flex: 1, alignItems: 'center', padding: 10, borderRadius: 10, borderWidth: 1, borderColor: c.lineStrong }, pressed && { backgroundColor: c.fill }]}>
-          <Text style={{ fontSize: 14, fontWeight: '600' }}>{T('deny')}</Text>
-        </Pressable>
-        <Pressable onPress={() => decide('allow')} style={({ pressed }) => [{ flex: 1, alignItems: 'center', padding: 10, borderRadius: 10, backgroundColor: c.accent }, pressed && { opacity: 0.8 }]}>
-          <Text style={{ fontSize: 14, fontWeight: '600', color: '#FFFFFF' }}>{T('allow')}</Text>
-        </Pressable>
-      </View>
+      {buttons}
       {!danger && (
         <Pressable onPress={() => decide('allow_session')} hitSlop={6} style={{ alignItems: 'center' }}>
           <Text style={{ fontSize: 12, color: c.muted, textDecorationLine: 'underline' }}>{T('allowSession', { tool })}</Text>

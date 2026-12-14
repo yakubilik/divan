@@ -95,7 +95,7 @@ const en = {
   message: 'Message', noConnection: 'No connection',
   notSent: "Couldn't send", noPermission: 'No permission', photosDenied: 'Photo access was not granted.', uploadFailed: 'Upload failed',
   lookAtFile: 'Look at the attached file.', allow: 'Allow', deny: 'Deny', allowSession: 'Always allow {tool} this session',
-  pending: 'PENDING', danger: 'DANGEROUS', allowed: 'Allowed', allowedSession: 'Allowed for this session', denied: 'Denied', expired: 'Expired',
+  pending: 'PENDING', danger: 'DANGEROUS', moneyTitle: 'Heads up! This agent will **spend money**!', allowed: 'Allowed', allowedSession: 'Allowed for this session', denied: 'Denied', expired: 'Expired',
   approvalExpired: 'Permission timed out, so it was not run', approvalDropped: 'Dropped when the daemon restarted, so it was not run',
   errorPrefix: 'Error: ', empty: '(empty)', stopped: 'stopped',
   dropHere: 'Drop to attach',
