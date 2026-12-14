@@ -20,7 +20,7 @@ import type {
 } from '../lib/protocol';
 import { Chip, Foot } from './BoardCreate';
 import { pathTo } from './BoardPeek';
-import { AddButton, KIND_LINE, KindGlyph, KindMark, LINE, Line, Needs, PriorityMark, StateGlyph, StateMark, Waiting, Who, WhoMark } from './BoardMarks';
+import { KIND_LINE, KindGlyph, KindMark, LINE, Line, Needs, PriorityMark, StateGlyph, StateMark, Waiting, Who, WhoMark } from './BoardMarks';
 import { Modal } from './Modal';
 
 const refusal = (e: any): string => errText(e?.code, e?.message);
@@ -403,9 +403,11 @@ export function Backlog({ board, live, project, onOpen, filter, onComplete, onEd
 
 // ── Sprints ─────────────────────────────────────────────────────────────────
 
-export function Sprints({ board, live, project, onComplete, onEditSprint }: PlanProps & {
+export function Sprints({ board, live, project, onComplete, onEditSprint, action }: PlanProps & {
   onComplete: (s: BoardSprint) => void;
   onEditSprint: (s: BoardSprint | null) => void;
+  /** What there is to do on an empty page: the button that makes one. */
+  action: ReactNode;
 }) {
   const sprints = sprintsOf(board, project);
   const [refused, setRefused] = useState('');
@@ -415,8 +417,7 @@ export function Sprints({ board, live, project, onComplete, onEditSprint }: Plan
   };
   const admin = board.you.admin;
   if (!sprints.length) {
-    return <Empty icon={LINE.calendar} title={t('planNoSprints')}
-      action={admin && <AddButton label={t('planNewSprint')} onClick={() => onEditSprint(null)} />} />;
+    return <Empty icon={LINE.calendar} title={t('planNoSprints')} action={action} />;
   }
   const hasActive = sprints.some((s) => s.state === 'active');
   return (
@@ -529,7 +530,7 @@ export function CompleteDialog({ board, live, sprint, onClose }: {
 
 // ── Roadmap ─────────────────────────────────────────────────────────────────
 
-export function Roadmap({ board, project, onOpen, zoom, onNewEpic }: PlanProps & { zoom: Zoom; onNewEpic: () => void }) {
+export function Roadmap({ board, project, onOpen, zoom, action }: PlanProps & { zoom: Zoom; action: ReactNode }) {
   const items = board.items.filter((i) => i.project_id === project);
   const sprints = sprintsOf(board, project);
   const epics = items.filter((i) => kindOf(i) === 'epic');
@@ -541,7 +542,7 @@ export function Roadmap({ board, project, onOpen, zoom, onNewEpic }: PlanProps &
   });
   const first = Math.min(...rows.map((r) => r.days[0] ?? at));
   const w = useMemo(() => roadmapRange(at, zoom, Number.isFinite(first) ? first : null), [zoom, first]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (!epics.length) return <Empty icon={KIND_LINE.epic} title={t('planNoEpics')} action={<AddButton label={t('planEpic')} onClick={onNewEpic} />} />;
+  if (!epics.length) return <Empty icon={KIND_LINE.epic} title={t('planNoEpics')} action={action} />;
   const marks = weeks(w);
   const months: { left: number; label: string }[] = [];
   for (const m of marks) {
@@ -619,12 +620,12 @@ export function Roadmap({ board, project, onOpen, zoom, onNewEpic }: PlanProps &
 
 // ── Meetings ────────────────────────────────────────────────────────────────
 
-export function Meetings({ board, live, project, onOpen, picked, onPick, onNew }: PlanProps & {
-  picked: string | null; onPick: (id: string) => void; onNew: () => void;
+export function Meetings({ board, live, project, onOpen, picked, onPick, action }: PlanProps & {
+  picked: string | null; onPick: (id: string) => void; action: ReactNode;
 }) {
   const meetings = meetingsOf(board, project);
   const meeting = meetings.find((m) => m.id === picked) ?? meetings[0] ?? null;
-  if (!meeting) return <Empty icon={LINE.calendar} title={t('planNoMeetings')} action={<AddButton label={t('planNewMeeting')} onClick={onNew} />} />;
+  if (!meeting) return <Empty icon={LINE.calendar} title={t('planNoMeetings')} action={action} />;
   return (
     <div className="dv-cb-meetings">
       <nav aria-label={t('planMeetings')}>

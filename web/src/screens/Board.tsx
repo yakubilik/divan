@@ -18,7 +18,7 @@
  */
 import { memo, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent } from 'react';
 import { BoardCreate } from '../components/BoardCreate';
-import { AddButton, KindMark, LINE, Line, Needs, PriorityGlyph, PriorityMark, StateGlyph, StateMark, Waiting, Who } from '../components/BoardMarks';
+import { KindMark, LINE, Line, Needs, PriorityGlyph, PriorityMark, StateGlyph, StateMark, Waiting, Who } from '../components/BoardMarks';
 import { DisplayMenu, FiltersMenu, ViewToggle } from '../components/BoardMenus';
 import { BoardOpenPeek } from '../components/BoardOpenPeek';
 import { BoardPeek, pathTo } from '../components/BoardPeek';
@@ -134,7 +134,13 @@ function Drawn({ hostKey, live, board, open, onOpen, covered, onExpand }: {
   const faces = { board, unfiled: live.unfiled, hidden: prefs.hidden, drag, pick };
   const plan = { board, live, project: project.id, onOpen: (id: string) => onOpen(id) };
   const admin = board.you.admin;
-  const add = (label: string, run: () => void) => <AddButton label={label} onClick={run} />;
+  /** The page's one primary button: a plus and what it makes. On a phone the
+   *  word can go (the stylesheet) and the label stays its name. */
+  const add = (label: string, run: () => void) => (
+    <button type="button" className="dv-btn dv-btn--primary dv-cb-add" aria-label={label} onClick={run}>
+      <Line path={LINE.plus} width={1.8} /><span className="lbl">{label}</span>
+    </button>
+  );
   // A tab with nothing in it says so in its own box, with its one action there.
   const bare = {
     sprints: !sprints.length, roadmap: !board.items.some((i) => i.project_id === project.id && kindOf(i) === 'epic'),
@@ -192,9 +198,11 @@ function Drawn({ hostKey, live, board, open, onOpen, covered, onExpand }: {
           onMeeting={(id) => set({ tab: 'meetings', meeting: id })} />}
         {tab === 'backlog' && <Backlog key={project.id} {...plan} filter={prefs.filter} onComplete={setCompleting}
           onEditSprint={(s) => setSprintEdit({ sprint: s })} />}
-        {tab === 'sprints' && <Sprints key={project.id} {...plan} onComplete={setCompleting} onEditSprint={(s) => setSprintEdit({ sprint: s })} />}
-        {tab === 'roadmap' && <Roadmap key={project.id} {...plan} zoom={prefs.zoom} onNewEpic={() => setCreating({ in: null, kind: 'epic' })} />}
-        {tab === 'meetings' && <Meetings key={project.id} {...plan} picked={prefs.meeting} onPick={(id) => set({ meeting: id })} onNew={() => setMeeting(true)} />}
+        {tab === 'sprints' && <Sprints key={project.id} {...plan} onComplete={setCompleting} onEditSprint={(s) => setSprintEdit({ sprint: s })}
+          action={admin && add(t('planNewSprint'), () => setSprintEdit({ sprint: null }))} />}
+        {tab === 'roadmap' && <Roadmap key={project.id} {...plan} zoom={prefs.zoom} action={add(t('planEpic'), () => setCreating({ in: null, kind: 'epic' }))} />}
+        {tab === 'meetings' && <Meetings key={project.id} {...plan} picked={prefs.meeting} onPick={(id) => set({ meeting: id })}
+          action={add(t('planNewMeeting'), () => setMeeting(true))} />}
         {tab === 'board' && (prefs.layout === 'kanban'
           ? <Kanban key={project.id} groups={groups} cancelled={cancelled} onAdd={(state) => setCreating({ in: state })} {...faces} />
           : <List key={project.id} groups={groups} cancelled={cancelled} {...faces} />)}

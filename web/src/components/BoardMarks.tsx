@@ -178,13 +178,3 @@ export function WhoMark({ value, name, size }: { value: string; name: string; si
   if (value === AGENT) return <AgentMark size={size} />;
   return <Letter name={name} size={size} />;
 }
-
-/** The page's one primary button: a plus and what it makes. On a phone the
- *  word can go (the stylesheet) and the label stays its name. */
-export function AddButton({ label, onClick }: { label: string; onClick: () => void }) {
-  return (
-    <button type="button" className="dv-btn dv-btn--primary dv-cb-add" aria-label={label} onClick={onClick}>
-      <Line path={LINE.plus} width={1.8} /><span className="lbl">{label}</span>
-    </button>
-  );
-}
