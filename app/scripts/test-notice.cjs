@@ -168,6 +168,22 @@ const ready = (async () => {
   const both = details().map(words).join(' ');
   checks.push(['notice (phone): blocked opens its question and failed its error, like the web',
     details().length === 2 && both.includes('Should I merge it?') && both.includes('npm test exited 1') && !INSTRUCTION.test(both)]);
+  // Shown in another language, the queue's English report and facts are not
+  // drawn. The harness's useT does not follow the language: mount again.
+  const I = require(path.join(root, 'src/i18n.ts'));
+  const remount = async (pref) => {
+    I.setLangPref(pref);
+    await act(async () => { page.unmount(); });
+    await act(async () => { page = TR.create(screen()); });
+    await tap(139);
+    await tap(161);
+    return details().map(words).join(' ');
+  };
+  const other = await remount('tr');
+  const back = await remount('en');
+  checks.push(['notice (phone): in another language the open notices draw none of the queue\'s English report',
+    details().length === 2 && !other.includes('Should I merge it?') && !other.includes('npm test exited 1')
+    && back.includes('Should I merge it?')]);
 
   // A live arrival, drawn as history is; then the chat opened again.
   R.store.set({ events: { c1: [...HISTORY, ev(9, { text: F.DONE_157.replace(/157/g, '170'), attachments: [] })], c2: [] } });

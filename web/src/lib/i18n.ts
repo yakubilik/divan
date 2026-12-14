@@ -985,6 +985,7 @@ const en = {
   noticeFailed: 'Failed',
   noticeCiRed: 'CI red',
   noticeFromQueue: 'From the queue',
+  noticeToldBelow: 'What came of it is in the reply below.',
   // lib/task-row.ts: the pill on a finished ticket's row in a chat; the row's
   // other words are the notice's and the timeline's own keys.
   trCompleted: 'Completed',
