@@ -25,10 +25,12 @@ DEFAULTS = {
     # worker's first commit (supervisor.merge_message). Turkish titles once put Turkish into
     # the public Divan history through `Merge ustabasi #N: <title>`.
     "artifact_language": "en",
-    # the language of what reaches the owner's phone: pushes, escalations, the questions
-    # a triage or lead session asks, ticket titles. The questions agents write follow it; the
-    # queue's own notification texts are English. Unset here, Divan's own `language`
-    # (config.toml at `divan_config`) is used, and English without that.
+    # the language of what the owner reads: pushes, notifications, escalations, the questions
+    # a triage or lead session asks, the worker's and the verifier's summaries, ticket titles.
+    # What the agents write follows it by their prompts; the queue's own lines are English
+    # templates (words.py) worded from the language pack `<lang dir>/<code>/ustabasi/*.json`.
+    # Unset here, Divan's own `language` (config.toml at `divan_config`) is used, and English
+    # without that.
     "owner_language": "en",
     # extra words (regular expressions) that make a blocked question the owner's alone, beside
     # the English keys/money/billing list in supervisor.OWNER_ONLY_WORDS: the same words in the

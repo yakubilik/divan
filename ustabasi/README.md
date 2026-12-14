@@ -307,6 +307,22 @@ what the owner reads: ticket titles and descriptions, the questions triage and t
 session ask, and what reaches the phone. When `config.json` does not set it, Divan's own
 `language` (in the `config.toml` that `divan_config` names) is used, and `en` without that.
 
+In an owner language other than English the prompts also tell the worker and the verifier
+to write the fields the owner reads in it: the worker's `summary`, `assumptions` and the
+`evidence` of each criterion, the verifier's `summary`, finding `detail`s, `defects` and
+`missing_tests`, and the lead's `reason`. Those fields never reach git (the merge commit
+names the worker's first commit, nothing pushes a report), and the prompt says so; the
+notes written to the next worker (`[triage]`, `[supervisor]`, the lead's `note`) stay
+English. The queue's own lines (notifications, pushes, the questions it asks about a merge
+or a ticket out of rounds, a board card's step notes) are English templates in
+`ustabasi/words.py`; a language pack outside the repository words them in the owner's
+language, `<lang dir>/<owner_language>/ustabasi/{notify,push,events}.json`, found the way
+`daemon/divan/lang.py` finds a pack (`docs/LANGUAGE.md`). A missing pack, key or slot is
+English, never an error. What a program reads stays English whatever the pack says: the
+head of a notification (`#N <emoji> <title> — <news>` and its bare status word), the
+fact-line prefixes under a report, the `ustabasi ...` commands, and the events the panel or
+the daemon pick apart (`start`, `merge`, `check`, `requeue`, `ci`, `depends`).
+
 A ticket's title is in the owner's language and never reaches git: `add` and `edit` take it in
 any language, the branch name carries an ASCII fold of it (`db.slugify`), and the merge commit
 names the worker's first commit instead (`Merge ustabasi #N: <subject>`, or just

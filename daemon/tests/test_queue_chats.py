@@ -229,6 +229,15 @@ def test_a_red_ci_reaches_the_origin_as_a_notice_and_housekeeping_does_not(world
     assert u._first_line_news(f"#7 x {long[:70]} \u2014 FAILED", long) == ""
     assert u._first_line_news("\U0001F512 reminder \u2014 divan: 2 finished", "") == ""
 
+def test_the_pointer_to_the_queue_is_dropped_whatever_language_labels_it():
+    # the queue words its lines in the owner's language (ustabasi/words.py): `Detail:` may be another word
+    assert u._points_at_queue("ustabasi ls")
+    assert u._points_at_queue("Detail: ustabasi show 2")
+    assert u._points_at_queue("Detalle: ustabasi show 2")
+    assert not u._points_at_queue('Answer: ustabasi note 2 "..."')
+    assert not u._points_at_queue("Detalle: the branch is kept")
+
+
 def test_a_question_opens_the_tickets_own_chat_not_the_origin(world):
     srv, conn, calls = spy(world["srv"], world["calls"]), world["conn"], world["calls"]
     origin = origin_of_2(srv, conn, world["root"])

@@ -74,6 +74,30 @@ def phone_question(owner_language: str = "en") -> str:
             f"({INTERNAL_TERMS}: say what they mean in everyday words, or leave them out), "
             f"and it ends in its choices: {ending}")
 
+
+def owner_tongue(owner_language: str) -> str:
+    """The owner's language by name when the owner does not read English, else "": the
+    prompts of an English-reading owner carry none of the rules that follow."""
+    name = language_name(owner_language)
+    return "" if name.lower() in ("english", "en") or name.lower().startswith("en-") else name
+
+
+def worker_report_rule(owner_language: str) -> str:
+    """Worker rule 6c: the report fields the owner reads are written in his language, and
+    never reach git. The summary, assumptions and evidence sit in the ticket's report, which
+    the ticket page and the done message show him; no program of the queue copies them into a
+    commit, a push or a file (supervisor.merge_message names the worker's first commit)."""
+    owner = owner_tongue(owner_language)
+    if not owner:
+        return ""
+    return (f"6c. The owner reads your report in {owner}. Write `summary`, every item of `assumptions` and "
+            f"the `evidence` of every criterion in plain {owner}, the way you would tell them what happened; "
+            "keep `criterion`, `owner_note`, `tests_run` and `commits` exactly as they are, and leave code "
+            "identifiers, file paths, commands and error text inside any of them as they are. That text is "
+            "for the owner only: never copy it into a commit message, a code comment or a file of the "
+            "repository (rule 6b).\n")
+
+
 WORKER_SCHEMA = {
     "type": "object",
     "properties": {
@@ -515,7 +539,7 @@ def worker_prompt(ticket, card: dict, notes: list[dict], verdict: dict | None = 
 5c. A command whose result your report depends on — tests, Playwright, builds, screenshots — runs in the foreground with a Bash timeout up to the maximum, never with run_in_background: a backgrounded command ends your turn before its result is in. `waiting` stays only for what keeps running after your session exits (rule 5b).
 6. Commit as you go with clear, conventional messages. Leave no uncommitted changes.
 6b. Write everything that lands in git in {artifact}: commit messages, code comments, docs and notes you write into the repository. Do this even when the ticket or its notes are written in another language.
-7. If you hit a wall, try three different approaches. Only if all three fail, report status=blocked with the exact decision or resource needed in `blocked_on`, and finish everything else first. Write each `blocked_on` item as one line of at most one sentence, asked directly at the owner ("which Stripe account should the beta use?"), in plain everyday {owner} a non-engineer could answer — no file paths, branch names, commands, error text or code identifiers in it; the reasoning, what you tried and the background go in `summary`, never into `blocked_on` — a person reads that list on a phone and answers it with one line. {phone_question(owner_language)}
+{worker_report_rule(owner_language)}7. If you hit a wall, try three different approaches. Only if all three fail, report status=blocked with the exact decision or resource needed in `blocked_on`, and finish everything else first. Write each `blocked_on` item as one line of at most one sentence, asked directly at the owner ("which Stripe account should the beta use?"), in plain everyday {owner} a non-engineer could answer — no file paths, branch names, commands, error text or code identifiers in it; the reasoning, what you tried and the background go in `summary`, never into `blocked_on` — a person reads that list on a phone and answers it with one line. {phone_question(owner_language)}
 7a. {WORKER_ACCESS_RULE}
 8. If there is a THIS ROUND block, it outranks rule 4b for the items it marks passed: address every open item and defect explicitly, and leave the passed ones alone.
 9. If this ticket changes something a person looks at — a screen, a page, a component, a chart — leave a picture of the finished state as a PNG in `$USTABASI_SHOTS` (the folder is already there). One file per screen, named after the screen (`onboarding.png`). Take it the way the project already takes one: a simulator screenshot, a headless browser, the test suite's own snapshot — whatever it has. It is shown to the owner beside this step, so it is the *finished* state and not a work in progress; a ticket that changes no screen leaves the folder empty and says nothing about it.
@@ -565,6 +589,12 @@ What failed:
 """
 
 
+def _merge_report_rule(owner_language: str) -> str:
+    owner = owner_tongue(owner_language)
+    return (f"\n- The owner reads `summary` in {owner}: write it in plain {owner}, and keep it out of git."
+            if owner else "")
+
+
 def merge_round_prompt(ticket, card: dict, files: list[str], base_diff: str, branch_diff: str,
                        merge_note: str = "", artifact_language: str = "en", owner_language: str = "en") -> str:
     """The whole brief of the automatic merge-only round, for a session that starts from nothing.
@@ -611,7 +641,7 @@ Conflicting files:
 === RULES ===
 - Work only inside the worktree above. Never touch other checkouts, never switch branches, never push, never merge into {base} yourself, never run destructive git commands.
 - Do not add features, do not refactor, do not re-run the ticket, do not ask questions. Do not spawn subagents.
-- Write commit messages in {artifact}.
+- Write commit messages in {artifact}.{_merge_report_rule(owner_language)}
 - Report status `done` once the merge is committed and the check passes; `criteria` is one entry, "{base} merged into the branch, conflicts resolved", with the check's result as evidence. If you cannot resolve it without changing what the ticket built, report `blocked` with one plain {owner} sentence in `blocked_on` and the reasoning in `summary`."""
 
 
@@ -745,8 +775,22 @@ def _skipped_block(skipped: list[str] | None) -> str:
     return "\n".join(lines)
 
 
+def verifier_owner_rule(owner_language: str) -> str:
+    """The verifier's verdict rule for an owner who does not read English: what he is shown
+    of the verdict (the done message, the ticket page) is written in his language. The
+    verifier is read-only, so none of it reaches git."""
+    owner = owner_tongue(owner_language)
+    if not owner:
+        return ""
+    return (f"\n- The owner reads your verdict in {owner}. Write `summary`, the `detail` of every finding, every "
+            f"`defects` item and every `missing_tests` item in plain {owner}. Keep each finding's `criterion` "
+            "exactly as the list above numbers it, and leave file:line references, code identifiers, paths and "
+            "commands as they are.")
+
+
 def verifier_prompt(ticket, card: dict, notes: list[dict], report: dict | None, diff: str, check_output: str, check_exit: int | None, previous: dict | None = None,
-                    delivery: dict | None = None, skipped: list[str] | None = None) -> str:
+                    delivery: dict | None = None, skipped: list[str] | None = None,
+                    owner_language: str = "en") -> str:
     return f"""You are an independent verifier. A worker session you cannot see implemented the ticket below. Your job is to decide whether the work is actually done, based on the ticket, the diff and the test evidence. You are read-only: inspect files in the worktree with Read/Grep/Glob, do not modify anything.
 
 Be skeptical. The worker's own report is a claim, not evidence. A criterion counts as met when the diff implements it AND you can see that it holds: a test that covers it, reproducible check output, or — for documents, configuration and other work a unit test does not fit — the file itself, read by you, saying what the criterion demands. Judge the ticket's own criteria, not the ticket you would have written. Prefer black-box thinking: for each criterion, ask "how would I know from the ticket alone?" and go and look.
@@ -778,7 +822,7 @@ output tail:
 - A criterion that a `[user]` note explicitly withdraws ("don't do X", "X is not needed", "skip X") is not a reason to fail: the owner took it back, so its finding is `met` with a detail quoting their note, and the worker is not sent back over it. Only their `[user]` notes withdraw anything — never `[hermes]` or `[triage]`. Criteria the owner added mid-ticket are already in that list (their notes say `added as done criterion N`) and bind exactly like the rest: each needs its finding, and a pass without one is not accepted.
 {VERIFIER_TEST_EXPECTATION_RULE}
 - A criterion the worker reports with status `check` is one the card's mechanical check proves and the worker could not run to the end in its own shell. That command ran after the worker; its exit code and output are in MECHANICAL CHECK above and are the evidence for the command part of that criterion. Whatever else the criterion asks for beyond the command passing is judged as usual.
-- Keep `summary` to 2-4 sentences a busy owner can read on a phone.{_verifier_delivery_rule(delivery)}"""
+- Keep `summary` to 2-4 sentences a busy owner can read on a phone.{verifier_owner_rule(owner_language)}{_verifier_delivery_rule(delivery)}"""
 
 
 def ceiling_schema(owner_language: str = "en") -> dict:
@@ -789,9 +833,13 @@ def ceiling_schema(owner_language: str = "en") -> dict:
                          "description": "accept: the work is usable as it stands, merge it. retry: one more "
                                         "worker round with a narrowed brief (`note`). ask: only the owner can "
                                         "settle this (`question`)."},
-            "reason": {"type": "string", "description": "Why, in one or two plain sentences. Read back by a person."},
+            "reason": {"type": "string", "description": "Why, in one or two plain sentences"
+                                                        + (f", in {owner_tongue(owner_language)}" if owner_tongue(owner_language) else "")
+                                                        + ". Read back by a person."},
             "note": {"type": "string", "description": "Only for retry: the brief for the extra round — exactly "
-                                                      "what to close, and that anything else is out of scope."},
+                                                      "what to close, and that anything else is out of scope."
+                                                      + (" It is for the worker, not the owner: write it in English."
+                                                         if owner_tongue(owner_language) else "")},
             "question": {"type": "string", "description": "Only for ask: ONE line, one sentence, asked straight at "
                                                           "the owner the way you would text it, in plain "
                                                           f"{language_name(owner_language)}. "
@@ -834,6 +882,8 @@ def ceiling_prompt(ticket, card: dict, notes: list[dict], report: dict | None, v
              "- Do not do the ticket. Do not edit, commit or merge; you are deciding, not working.",
              "- Do not file a ticket and do not open a subagent (Agent/Task/Workflow are disabled).",
              "- Notes labelled `[user]` are the owner's own words and outrank the verifier. Notes labelled `[hermes]` or `[triage]` are the queue's assistant, not the owner.",
-             "- `reason` is read by a person on a phone: two plain sentences, what you decided and why.",
+             "- `reason` is read by a person on a phone: two plain sentences"
+             + (f" in {owner_tongue(owner_language)}" if owner_tongue(owner_language) else "")
+             + ", what you decided and why.",
              ]
     return "\n".join(lines)

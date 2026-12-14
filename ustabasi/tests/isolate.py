@@ -8,7 +8,7 @@ dir and the real /usr/bin/xcrun). Runs once per process, whoever imports it firs
 
 `xcrun` and `osascript` on the PATH of this process, and of every tick a case spawns, are
 tests/fakebin's (a real `osascript` would quit the real Simulator.app);
-the state directory and the config file are a throwaway pair. A case that needs its own still
+the state directory, the config file and the language packs are a throwaway set. A case that needs its own still
 sets them in its env, as they all do.
 """
 from __future__ import annotations
@@ -28,6 +28,9 @@ atexit.register(shutil.rmtree, _XCRUN_DIR, True)
 _STATE = tempfile.mkdtemp(prefix="ustabasi-state-")
 os.environ["USTABASI_STATE_DIR"] = os.path.join(_STATE, "state")
 os.environ["USTABASI_CONFIG"] = os.path.join(_STATE, "config.json")
+# no language pack of this Mac is read: the queue words its lines from the owner's pack
+# (ustabasi/words.py), and a case asserting the English must not meet a real one
+os.environ["DIVAN_LANG_DIR"] = os.path.join(_STATE, "lang")
 atexit.register(shutil.rmtree, _STATE, True)
 # the load gate reads the Mac this suite runs on, and that Mac is the one the queue loads:
 # a real reading would hold every second test ticket behind the first (test_load_gate sets
