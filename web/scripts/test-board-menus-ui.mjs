@@ -5,8 +5,7 @@
  *      CHROME=/path/to/a/browser node scripts/test-board-menus-ui.mjs
  *
  *  Checks:
- *    1. With an epic titled 'Pilot ilk surum (14 Ara toplantisi) ve cok daha
- *       uzun bir baslik' (with Turkish diacritics) and item peek open at
+ *    1. With a long non-ASCII epic title (ticket #182) and item peek open at
  *       1440x900 and 1024x768, the Epic menu opens inside 0..innerWidth and
  *       0..innerHeight, long labels end in an ellipsis, and show full text on
  *       hover (`title`).
