@@ -4533,7 +4533,7 @@ class Server:
         cwd = d.get("cwd") or self.new_chat_cwd()
         if err := self.policy.cwd_error(cwd):
             raise Err(err, "that folder cannot be opened")
-        cat = self.catalog()[provider]
+        cat = await self._catalog_knowing(provider, d.get("model"))
         agent_id = d.get("agent_id") or None
         model = d.get("model") or cat["models"][0]["id"]
         effort = model_effort(cat, model, d.get("effort"), strict=True)
@@ -4694,7 +4694,7 @@ class Server:
         selection_changed = switching_provider or any(
             key in fields and fields[key] != prev.get(key) for key in ("model", "effort"))
         if selection_changed:
-            cat = self.catalog()[provider]
+            cat = await self._catalog_knowing(provider, fields.get("model"))
             model = fields.get("model", cat["models"][0]["id"] if switching_provider else prev["model"])
             fields["model"] = model
             effort = (fields["effort"] if "effort" in fields else
@@ -6603,7 +6603,7 @@ class Server:
         await self.warm_models()
         return self.catalog()
 
-    async def warm_models(self) -> None:
+    async def warm_models(self, only: str | None = None, wait: float = 3) -> None:
         """Both live model lists, fetched side by side. Called at startup as well
         as from hello, so a chat that nobody opened a picker for still resolves
         its model the way the picker would have shown it."""
@@ -6611,11 +6611,27 @@ class Server:
             return          # no CLI to ask, and none in the catalog
         # agy lists models only for a signed-in account.
         signed = next((a for a in self.accounts.values() if a.provider == "gemini" and a.logged_in), None)
-        await asyncio.gather(self._warm_models("codex", codex_live_models),
-                             self._warm_models("claude", claude_live_models),
-                             self._warm_models("gemini", lambda: geminimod.live_models(signed)))
+        fetches = {"codex": codex_live_models, "claude": claude_live_models,
+                   "gemini": lambda: geminimod.live_models(signed)}
+        await asyncio.gather(*(self._warm_models(name, fetch, wait) for name, fetch in fetches.items()
+                               if only in (None, name)))
 
-    async def _warm_models(self, name: str, fetch) -> None:
+    async def _catalog_knowing(self, provider: str, model: str | None) -> dict:
+        """The tool's catalog for a model about to be checked against it.
+
+        Right after a restart a tool's live list may not have arrived yet, and the
+        fallback names only the default: on 14 Dec 2026 four tries to open a chat
+        on gemini-4-neon-xhigh were refused as "not in this tool's catalog" in the
+        half minute after an update. A model the catalog does not name waits for
+        that list once before it is refused."""
+        cat = self.catalog()[provider]
+        rows = cat["models"] + cat.get("older_models", [])
+        if model and not any(model in (m["id"], m.get("model_id")) for m in rows):
+            await self.warm_models(provider, wait=30)
+            cat = self.catalog()[provider]
+        return cat
+
+    async def _warm_models(self, name: str, fetch, wait: float = 3) -> None:
         """One provider's model fetch: at most one in flight, waited on only
         briefly, and forgotten when it comes back empty so the next call retries.
 
@@ -6631,7 +6647,7 @@ class Server:
             task = self._model_tasks[name] = asyncio.create_task(fetch())
         if not task.done():
             try:
-                await asyncio.wait_for(asyncio.shield(task), timeout=3)
+                await asyncio.wait_for(asyncio.shield(task), timeout=wait)
             except Exception:
                 pass
         if not task.done():
