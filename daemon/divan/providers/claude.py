@@ -678,20 +678,23 @@ class ClaudeProvider(Provider):
         return bool(self.cfg.chat_id) and held.enabled()
 
     def _initial_cost_baseline(self, attaching: bool) -> float:
-        """Running total already accounted for on the CLI process just connected."""
-        if self.cfg.chat_id and held.enabled():
+        """Running total already accounted for on the CLI process just connected.
+
+        A fresh CLI that resumes a session restores that session's running
+        total (seen on every chat that came back after its idle CLI was
+        closed), so a new process does not start from zero: the last total
+        this chat recorded is the baseline. A held CLI taken back after a
+        restart knows its own. A total lower than the baseline later means
+        a session that did not carry one, and `_turn_cost` counts it whole.
+        """
+        if attaching and self.cfg.chat_id and held.enabled():
             st = held.read_state(self.cfg.chat_id)
-            if isinstance(st, dict) and (held._alive(st.get("pid")) or attaching):
-                raw = st.get("cost_baseline_usd")
-                if isinstance(raw, (int, float)) and not isinstance(raw, bool):
-                    return float(raw)
-                if attaching:
-                    raw = st.get("cost_usd")
-                    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            if isinstance(st, dict):
+                for k in ("cost_baseline_usd", "cost_usd"):
+                    raw = st.get(k)
+                    if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw > 0:
                         return float(raw)
-        if attaching and self.cfg.cost_baseline_usd:
-            return float(self.cfg.cost_baseline_usd)
-        return 0.0
+        return self._cost_baseline or float(self.cfg.cost_baseline_usd or 0.0)
 
     def _turn_cost(self, raw_total: float | None) -> tuple[float | None, float | None]:
         """Convert the CLI process's cumulative `total_cost_usd` into `(increment, total)`."""
@@ -726,7 +729,6 @@ class ClaudeProvider(Provider):
 
     async def close(self) -> None:
         key, self._held_key = self._held_key, None
-        self._cost_baseline = 0.0
         detach = held.is_detaching()
         # Disconnect first: the SDK stops its own reader as part of it, and
         # cancelling ours out from under it left it tearing down a transport

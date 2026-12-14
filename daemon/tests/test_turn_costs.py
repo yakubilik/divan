@@ -81,6 +81,39 @@ def test_three_turns_of_one_cli_process_emit_increments_and_raw_totals(fake_cli,
         db._c.close()
 
 
+def test_fresh_cli_after_idle_close_continues_from_stored_total(fake_cli, tmp_path):
+    """The real CLI restores a resumed session's running total; an account switch starts it over."""
+    db = DB(tmp_path / "db.sqlite")
+    work = tmp_path / "work"
+    work.mkdir()
+    chat = db.create_chat(cwd=str(work), provider="claude", model="opus", perm_mode="bypass")
+    cid = chat["id"]
+
+    async def turn(text: str, client_id: str):
+        # A new session each time, as after the idle reaper closed the chat's CLI.
+        session = _make_session(db, db.get_chat(cid), work)
+        try:
+            await session.send(text, [], client_id=client_id)
+            await asyncio.wait_for(session.running, 30)
+        finally:
+            await session.close()
+            await held.stop(cid)
+
+    async def go():
+        await turn("FAST turn 1 COST=2.25", "f-1")
+        await turn("FAST turn 2 COST=3.0", "f-2")
+        db.append_event(cid, "account.switched", {"from": "a1", "to": "a2", "reason": "limit"})
+        await turn("FAST turn 3 COST=0.5", "f-3")
+
+    try:
+        asyncio.run(go())
+        dones = _turn_dones(db, cid)
+        assert [d["cost_usd"] for d in dones] == pytest.approx([2.25, 0.75, 0.5])
+        assert db.get_chat(cid)["total_cost_usd"] == pytest.approx(3.5)
+    finally:
+        db._c.close()
+
+
 @pytest.mark.skipif(not held.enabled(), reason="held CLIs are unix-only")
 def test_replaced_cli_process_counts_from_zero(fake_cli, tmp_path):
     db = DB(tmp_path / "db.sqlite")
@@ -112,7 +145,8 @@ def test_replaced_cli_process_counts_from_zero(fake_cli, tmp_path):
             second_pid = (held.read_state(cid) or {}).get("cli_pid")
             assert second_pid and second_pid != first_pid
 
-            # Also verify a fresh replacement process whose first turn exceeds the prior baseline (0.4 -> 1.2).
+            # A fresh process that resumes the session carries its running total on
+            # (0.4 -> 1.2), as the real CLI does: only the 0.8 is new.
             await session.provider.close()
             await session.send("FAST turn 5 COST=1.2", [], client_id="r-5")
             await asyncio.wait_for(session.running, 30)
@@ -123,9 +157,9 @@ def test_replaced_cli_process_counts_from_zero(fake_cli, tmp_path):
     try:
         asyncio.run(go())
         dones = _turn_dones(db, cid)
-        assert [d["cost_usd"] for d in dones] == [1.0, 0.5, 0.75, 0.4, 1.2]
+        assert [d["cost_usd"] for d in dones] == pytest.approx([1.0, 0.5, 0.75, 0.4, 0.8])
         assert [d["cost_total_usd"] for d in dones] == [1.0, 1.5, 2.25, 0.4, 1.2]
-        assert db.get_chat(cid)["total_cost_usd"] == pytest.approx(2.25 + 0.4 + 1.2)
+        assert db.get_chat(cid)["total_cost_usd"] == pytest.approx(2.25 + 0.4 + 0.8)
     finally:
         db._c.close()
 

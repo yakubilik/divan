@@ -1221,11 +1221,20 @@ class DB:
         return int(r[0] or 0) if r else 0
 
     def last_cost_total_usd(self, chat_id: str) -> float:
-        """The raw CLI running total from the chat's latest priced `turn.done`."""
+        """The CLI running total the chat's next process starts from.
+
+        A CLI resuming the session restores the total it had, so it is the
+        latest priced `turn.done` or `turn.error`; after an account switch
+        the new account's CLI starts from zero (every switch in this Mac's
+        history dropped it), so a switch since then makes it 0.
+        """
         for r in self._all(
-            "SELECT payload FROM events WHERE chat_id=? AND type='turn.done' ORDER BY seq DESC LIMIT 50",
+            "SELECT type, payload FROM events WHERE chat_id=? "
+            "AND type IN ('turn.done', 'turn.error', 'account.switched') ORDER BY seq DESC LIMIT 50",
             (chat_id,),
         ):
+            if r["type"] == "account.switched":
+                return 0.0
             data = json.loads(r["payload"])
             raw = data.get("cost_total_usd")
             if isinstance(raw, (int, float)) and not isinstance(raw, bool):

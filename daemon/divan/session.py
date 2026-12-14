@@ -1712,7 +1712,11 @@ class ChatSession:
         if res.cost_usd:
             fields["total_cost_usd"] = float(chat.get("total_cost_usd") or 0) + res.cost_usd
         if res.is_error:
-            await self.emit("turn.error", {"message": res.error or "error"}, True)
+            # A failed turn can still have spent: its running total is the next
+            # process's baseline as much as a finished turn's is.
+            cost = ({"cost_usd": res.cost_usd, "cost_total_usd": res.cost_total_usd}
+                    if res.cost_total_usd is not None else {})
+            await self.emit("turn.error", {"message": res.error or "error", **cost}, True)
             fields["last_preview"] = f"Error: {res.error}"[:200]
         else:
             await self.emit("turn.done", {
