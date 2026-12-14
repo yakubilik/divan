@@ -319,13 +319,13 @@ def _asked(path: str) -> list[dict] | None:
     """The model list the CLI gives when asked, in an empty home: none of this
     machine's settings, plugins or sign-ins, so the list is the CLI's own, as
     the catalog in the binary was."""
-    with tempfile.TemporaryDirectory() as home:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as home:
         env = {k: v for k, v in os.environ.items() if not k.startswith(("ANTHROPIC_", "CLAUDE_"))}
         env.update(HOME=home, USERPROFILE=home, CLAUDE_CONFIG_DIR=home)
         try:
             done = subprocess.run(
                 [path, "--output-format", "stream-json", "--input-format", "stream-json", "--verbose"],
-                input=_INIT, capture_output=True, cwd=home, env=env, timeout=30)
+                input=_INIT, capture_output=True, cwd=home, env=env, timeout=10)
         except (OSError, subprocess.SubprocessError) as exc:
             log.warning("could not ask %s for its models: %s", path, exc)
             return None
@@ -334,10 +334,10 @@ def _asked(path: str) -> list[dict] | None:
             msg = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(msg, dict):
+        if not isinstance(msg, dict) or msg.get("type") != "control_response":
             continue
-        answer = msg.get("response") or {}
-        if msg.get("type") == "control_response" and answer.get("request_id") == "models":
+        answer = msg.get("response")
+        if isinstance(answer, dict) and answer.get("request_id") == "models":
             return _from_init((answer.get("response") or {}).get("models") or [])
     return None
 
@@ -355,21 +355,24 @@ def models() -> list[dict] | None:
     key = (path, st.st_size, st.st_mtime_ns)
     if _cache and _cache[0] == key:
         return _cache[1]
+    shaped = None
     try:
         src = _object_source(path)
         if src:
             cat = json.loads(_to_json(src))
             shaped, older, families = _shape(cat), _older(cat), _families(cat)
-        else:
-            shaped, older, families = _asked(path), [], ()
-            if not shaped:
-                log.warning("no model catalog found in %s", path)
-                return None
     except Exception as exc:
         log.warning("model catalog in %s unreadable: %s", path, exc)
-        return None
-    if shaped:
-        _cache = (key, shaped, older, families)
+    if not shaped:
+        try:
+            shaped, older, families = _asked(path), [], ()
+        except Exception as exc:
+            log.warning("model list from %s unreadable: %s", path, exc)
+            return None
+        if not shaped:
+            log.warning("no model catalog found in %s", path)
+            return None
+    _cache = (key, shaped, older, families)
     return shaped
 
 
