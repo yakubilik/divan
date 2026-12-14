@@ -736,11 +736,17 @@ a.dv-wg-row:hover{background:var(--dv-s2)}
    over one segmented control. */
 [data-board-screen]:has(>.dv-cb){display:grid!important;grid-template-columns:224px minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
 [data-board-screen]>[data-whose]{grid-area:1/1;padding:8px 16px 0!important}
-[data-board-screen]>[data-whose]>div{flex-direction:column!important;align-items:stretch!important;gap:8px!important}
+[data-board-screen]>[data-whose]>div{flex-direction:column!important;flex-wrap:nowrap!important;align-items:stretch!important;gap:8px!important}
 [data-board-screen]>[data-whose] .dv-meta{padding:0 4px;font:500 13px/18px var(--font-sans);letter-spacing:0;color:var(--ink-3)}
 [data-board-screen]>[data-whose] .dv-meta::first-letter{text-transform:uppercase}
-[data-board-screen]>[data-whose] .dv-seg{height:36px;box-sizing:border-box;padding:2px;border:1px solid var(--glass-edge);background:var(--glass-1)}
-[data-board-screen]>[data-whose] .dv-seg button{flex:1;justify-content:center;height:auto;padding:0;gap:7px;font:500 12px var(--font-mono);color:var(--ink-2)}
+/* Two computers side by side, as one segmented control; three or more one to a
+   row, like the projects under them. A name never wraps: it is cut short on
+   one line instead of spilling out of the control over the page beside it. */
+[data-board-screen]>[data-whose] .dv-seg{display:grid;grid-template-columns:repeat(auto-fit,minmax(80px,1fr));box-sizing:border-box;padding:2px;border:1px solid var(--glass-edge);background:var(--glass-1)}
+[data-board-screen]>[data-whose] .dv-seg button{display:block;min-width:0;height:30px;padding:0 8px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:center;font:500 12px/30px var(--font-mono);color:var(--ink-2)}
+[data-board-screen]>[data-whose] .dv-seg .dv-dot{display:inline-block;margin:0 7px 1px 0;vertical-align:middle}
+[data-board-screen]>[data-whose] .dv-seg:has(>button:nth-child(3)){grid-template-columns:minmax(0,1fr);border-radius:12px}
+[data-board-screen]>[data-whose] .dv-seg:has(>button:nth-child(3)) button{padding:0 10px;border-radius:9px;text-align:left}
 [data-board-screen]>[data-whose] .dv-seg button[aria-pressed="true"]{background:var(--glass-2);box-shadow:none;color:var(--ink)}
 [data-board-screen]>[data-whose] .dv-dot:not(.dv-dot--run){background:transparent;box-shadow:inset 0 0 0 1.5px var(--ink-3)}
 [data-board-screen]>[data-whose] .dv-seg button::after{display:none}
@@ -1252,6 +1258,9 @@ button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(-
   [data-board-screen]>[data-whose]{padding:6px 0 6px 12px!important}
   [data-board-screen]>[data-whose]>div{flex-direction:row!important;align-items:center!important}
   [data-board-screen]>[data-whose] .dv-meta{display:none}
+  [data-board-screen]>[data-whose]{min-width:0;max-width:55vw;overflow-x:auto;scrollbar-width:none}
+  [data-board-screen]>[data-whose] .dv-seg,[data-board-screen]>[data-whose] .dv-seg:has(>button:nth-child(3)){display:flex;border-radius:var(--radius-pill)}
+  [data-board-screen]>[data-whose] .dv-seg:has(>button:nth-child(3)) button{border-radius:var(--radius-pill)}
   [data-board-screen]>[data-whose] .dv-seg button{flex:none;padding:0 14px}
   .dv-cb-projects{grid-area:1/2;flex-direction:row;gap:6px;overflow-x:auto;scrollbar-width:none;padding:6px 12px!important}
   .dv-cb-projects p{display:none}

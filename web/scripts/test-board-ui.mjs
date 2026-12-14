@@ -129,6 +129,26 @@ try {
   ok('a computer whose daemon has no board says so, under the computer picker',
     await b.evaluate(`return document.body.innerText.includes('No board on studio') && !!document.querySelector('[data-whose] button');`));
 
+  // 14 Dec 2026: four computers, two with long names, wrapped their names over
+  // three lines and out of the picker, across the product's title.
+  const fleet = async (width) => {
+    await b.size(width, width < 600);
+    await b.cold('/board', { fixture: 'fleet' });
+    return b.evaluate(`
+      const seg = document.querySelector('[data-whose] .dv-seg');
+      const box = seg.getBoundingClientRect();
+      const main = document.querySelector('.dv-cb-main').getBoundingClientRect();
+      const buttons = [...seg.querySelectorAll('button')];
+      return { n: buttons.length, tallest: Math.max(...buttons.map((el) => Math.round(el.getBoundingClientRect().height))),
+        spills: seg.scrollHeight > seg.clientHeight + 1 || seg.scrollWidth > seg.clientWidth + 1,
+        intoPage: ${width} > 860 && box.right > main.left + 8 };`);
+  };
+  const many = await fleet(1440), few = await fleet(390);
+  ok('four computers with long names stay inside the picker, one line each, off the page beside it',
+    many.n === 4 && many.tallest <= 32 && !many.spills && !many.intoPage && few.n === 4 && few.tallest <= 44,
+    say({ many, few }));
+  await b.size(1440, false);
+
   console.log('── the drawing');
   const drawn = [];
   for (const theme of ['light', 'dark']) {
