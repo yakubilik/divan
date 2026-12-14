@@ -259,8 +259,10 @@ function People({ keys, people }: { keys: readonly string[]; people: readonly Bo
 /** Where a row in the air would land: a section, in front of a row or last. */
 interface Aim { sprint: string; before: string | null }
 
-export function Backlog({ board, live, project, onOpen, filter, onComplete, onEditSprint }: PlanProps & {
+export function Backlog({ board, live, project, onOpen, filter, filters, onComplete, onEditSprint }: PlanProps & {
   filter: BoardFilter;
+  /** Filters, the menu that sets `filter`: at the end of the bar over the sections. */
+  filters: ReactNode;
   onComplete: (s: BoardSprint) => void;
   onEditSprint: (s: BoardSprint | null) => void;
 }) {
@@ -350,6 +352,7 @@ export function Backlog({ board, live, project, onOpen, filter, onComplete, onEd
           choices={[{ value: '', label: t('boardAny') }, ...epics.map((e) => ({ value: e.id, label: e.title, lead: <KindGlyph kind="epic" /> }))]}>
           {epic ? <><KindGlyph kind="epic" /><span className="t">{names.get(epic)}</span></> : <><span className="t">{t('planEpic')}</span><Line path={LINE.down} size={12} width={1.8} /></>}
         </Chip>
+        {filters}
         {!!refused && <span role="alert" className="refused">{refused}</span>}
       </div>
       {list.map((s) => {

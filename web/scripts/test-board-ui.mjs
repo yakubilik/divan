@@ -46,7 +46,7 @@ const places = () => b.evaluate(`
   const box = (el) => { const r = el.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round).join(' '); };
   const out = {};
   for (const el of document.querySelectorAll('[data-item]')) out[el.dataset.item] = box(el);
-  for (const el of document.querySelectorAll('.dv-cb-projects, .dv-cb-top h1, .dv-cb-toggle, .dv-cb-slot, .dv-cb-add, .dv-cb-head')) out[el.className + el.textContent.replace(/\\d+$/, '')] = box(el);
+  for (const el of document.querySelectorAll('.dv-cb-crumbs, .dv-cb-top h1, .dv-cb-toggle, .dv-cb-slot, .dv-cb-add, .dv-cb-head')) out[el.className + el.textContent.replace(/\\d+$/, '')] = box(el);
   return out;`);
 const columns = () => b.evaluate(`return Object.fromEntries([...document.querySelectorAll('section[data-state]')]
   .map((s) => [s.dataset.state, [...s.querySelectorAll('[data-stack] > [data-item]')].map((el) => el.dataset.item)]));`);
@@ -126,28 +126,85 @@ try {
   ok('Board on the line is Divan’s own, with no frame; a product’s Board tab is still Plane',
     own.board && !own.frames && !tab.board && tab.plane, say({ own, tab }));
   await b.cold('/board', { fixture: 'old-board' });
-  ok('a computer whose daemon has no board says so, under the computer picker',
-    await b.evaluate(`return document.body.innerText.includes('No board on studio') && !!document.querySelector('[data-whose] button');`));
+  ok('a computer whose daemon has no board says so, under the breadcrumb that still picks the computer',
+    await b.evaluate(`return document.body.innerText.includes('No board on studio') && !!document.querySelector('.dv-cb-crumbs [data-chip=Computer] button');`));
 
-  // 14 Dec 2026: four computers, two with long names, wrapped their names over
-  // three lines and out of the picker, across the product's title.
+  console.log('── laid out like Jira');
+  /** Where the lanes stand on the page: whether there is a column of anything on the left, how far the
+   *  lanes are from each edge and from the foot, whether they are equal, and whether the page scrolls sideways. */
+  const across = () => b.evaluate(`
+    const lanes = [...document.querySelectorAll('.dv-cb-col')].map((el) => el.getBoundingClientRect()), widths = lanes.map((l) => Math.round(l.width));
+    const k = document.querySelector('.dv-cb-kanban');
+    return { column: !!document.querySelector('.dv-cb-projects, [data-whose]'), n: lanes.length, from: Math.round(lanes[0].left), to: Math.round(innerWidth - lanes.at(-1).right),
+      equal: Math.max(...widths) - Math.min(...widths) <= 1, narrowest: Math.min(...widths), foot: Math.round(innerHeight - Math.max(...lanes.map((l) => l.bottom))),
+      scrolls: k.scrollWidth > k.clientWidth + 1 };`);
+  const spans = {};
+  for (const width of [1863, 1440, 1280]) {
+    await b.size(width, false);
+    await b.cold('/board', { fixture: 'fleet' });
+    spans[width] = await across();
+  }
+  await b.size(1100, false);
+  await b.cold('/board');
+  const tight = await across();
+  await b.size(1440, false);
+  const tabsAcross = {};
+  for (const [tab, panel] of [['Summary', '.dv-cb-summary .dv-cb-panel'], ['Backlog', '.dv-cb-sprint .stack'], ['Sprints', '.dv-cb-table'], ['Roadmap', '.dv-cb-roadmap']]) {
+    await b.cold('/board', { fixture: 'planned' });
+    await b.evaluate(`[...document.querySelectorAll('.dv-cb-tabs button')].find((x) => x.textContent === ${say(tab)}).click(); await new Promise((r) => setTimeout(r, 500));`);
+    tabsAcross[tab] = await b.evaluate(`const all = [...document.querySelectorAll(${say(panel)})].map((el) => el.getBoundingClientRect());
+      return [Math.round(Math.min(...all.map((r) => r.left))), Math.round(innerWidth - Math.max(...all.map((r) => r.right)))];`);
+  }
+  const edge = (x) => !x.column && x.n === 5 && x.from === 24 && x.to === 24 && x.equal && x.foot === 16 && !x.scrolls;
+  ok('the board page has no column on its left: the five lanes are equal, 24px from each edge and 16px from the foot of the window, at 1863, 1440 and 1280 wide; below 224px a lane they scroll sideways, and every other tab uses the width too',
+    Object.values(spans).every(edge) && tight.scrolls && tight.narrowest >= 224 && !tight.column && Object.values(tabsAcross).every(([l]) => l === 24)
+    // …to the right edge, less the room of a scrollbar where the page has one.
+    && Object.values(tabsAcross).every(([, r]) => r >= 24 && r <= 40), say({ spans, tight, tabsAcross }));
+
+  // 14 Dec 2026: four computers, two with long names, wrapped over three lines and out of the picker,
+  // across the product's title. They are a menu now, and the line they are on stays one line.
   const fleet = async (width) => {
     await b.size(width, width < 600);
     await b.cold('/board', { fixture: 'fleet' });
+    await b.evaluate(`document.querySelector('.dv-cb-crumbs [data-chip=Computer] button').click(); await new Promise((r) => setTimeout(r, 150));`);
     return b.evaluate(`
-      const seg = document.querySelector('[data-whose] .dv-seg');
-      const box = seg.getBoundingClientRect();
-      const main = document.querySelector('.dv-cb-main').getBoundingClientRect();
-      const buttons = [...seg.querySelectorAll('button')];
-      return { n: buttons.length, tallest: Math.max(...buttons.map((el) => Math.round(el.getBoundingClientRect().height))),
-        spills: seg.scrollHeight > seg.clientHeight + 1 || seg.scrollWidth > seg.clientWidth + 1,
-        intoPage: ${width} > 860 && box.right > main.left + 8 };`);
+      const line = document.querySelector('.dv-cb-crumbs').getBoundingClientRect(), title = document.querySelector('.dv-cb-top h1').getBoundingClientRect();
+      const menu = document.querySelector('.dv-menu'), at = menu.getBoundingClientRect(), items = [...menu.querySelectorAll('button')];
+      return { names: items.map((el) => el.textContent.trim()), tallest: Math.max(...items.map((el) => Math.round(el.getBoundingClientRect().height))),
+        oneLine: line.height <= 48 && line.bottom <= title.top + 1 && document.querySelector('.dv-cb-crumbs').scrollWidth <= line.width + 1,
+        inside: at.left >= 0 && at.right <= innerWidth && at.bottom <= innerHeight, online: menu.querySelectorAll('.dv-dot--run').length };`);
   };
-  const many = await fleet(1440), few = await fleet(390);
-  ok('four computers with long names stay inside the picker, one line each, off the page beside it',
-    many.n === 4 && many.tallest <= 32 && !many.spills && !many.intoPage && few.n === 4 && few.tallest <= 44,
-    say({ many, few }));
+  const four = { many: await fleet(1440), few: await fleet(390) };
+  const names = ['studio', 'mini', 'Navi-MacBook-Pro', 'Windows-Render-PC'];
+  ok('four computers with long names are a menu on the breadcrumb, one to a line, the line itself staying one line over the title',
+    [four.many, four.few].every((x) => same(x.names, names) && x.tallest <= 44 && x.oneLine && x.inside && x.online === 1), say(four));
   await b.size(1440, false);
+
+  const pick = (chip, name) => b.evaluate(`document.querySelector('.dv-cb-crumbs [data-chip=${chip}] button').click(); await new Promise((r) => setTimeout(r, 100));
+    [...document.querySelectorAll('.dv-menu button')].find((x) => x.querySelector('.t').textContent.trim() === ${say(name)}).click(); await new Promise((r) => setTimeout(r, 700));`);
+  await b.cold('/board', { fixture: 'fleet' });
+  await pick('Computer', 'Windows-Render-PC');
+  const computer = await b.evaluate(`return { focus: window.__fleet.getState().focus, chip: document.querySelector('.dv-cb-crumbs [data-chip=Computer] button').textContent.trim(),
+    says: document.body.innerText.includes('No answer from Windows-Render-PC') };`);
+  await b.cold('/board');
+  const was = await b.evaluate(`return document.querySelector('.dv-cb-top h1').textContent;`);
+  await pick('Project', 'Hush');
+  const project = { was, now: await b.evaluate(`return document.querySelector('.dv-cb-top h1').textContent;`),
+    kept: await b.evaluate(`return JSON.parse(localStorage.getItem('rac.board')).studio.project;`) };
+  await b.reload();
+  project.after = await b.evaluate(`return document.querySelector('.dv-cb-top h1').textContent;`);
+  // From the keyboard: Enter on the button opens the list, Esc puts it away and gives the button its focus back.
+  await b.evaluate(`document.querySelector('.dv-cb-crumbs [data-chip=Project] button').focus();`);
+  await key('Enter', 13);
+  await wait(150);
+  const opened = await b.evaluate(`return !!document.querySelector('.dv-menu');`);
+  await key('Escape', 27);
+  await wait(150);
+  const keys = { opened, shut: await b.evaluate(`return !document.querySelector('.dv-menu');`),
+    back: await b.evaluate(`return document.activeElement === document.querySelector('.dv-cb-crumbs [data-chip=Project] button');`) };
+  ok('both selectors switch: the computer from its list, the product from its list and remembered after a reload; either opens from the keyboard and Esc puts it away with the focus back on its button',
+    same(computer, { focus: 'Windows-Render-PC', chip: 'Windows-Render-PC', says: true }) && same(project, { was: 'Quire', now: 'Hush', kept: 'b-hush', after: 'Hush' })
+    && same(keys, { opened: true, shut: true, back: true }), say({ computer, project, keys }));
 
   console.log('── the drawing');
   const drawn = [];
@@ -573,7 +630,7 @@ try {
   const calm = await b.evaluate(`
     const two = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     const at = (s) => { const r = document.querySelector(s).getBoundingClientRect(); return [r.left, r.width, r.height].map(Math.round).join(' '); };
-    const out = { liquid: document.querySelectorAll('.dv-cb-top [data-gooey-svg]').length };
+    const out = { liquid: document.querySelectorAll('.dv-cb-tools [data-gooey-svg]').length };
     document.querySelector('.dv-cb-tab:last-child').click(); await two();
     const left = (s) => document.querySelector(s).getBoundingClientRect().left;
     out.slid = Math.abs(left('.dv-cb-ground') - left('.dv-cb-tab:last-child')) < 1;
@@ -681,7 +738,7 @@ try {
   for (const tab of ['Sprints', 'Roadmap', 'Meetings']) {
     await tabTo(tab);
     empties[tab] = await b.evaluate(`const box = document.querySelector('.dv-cb-empty');
-      return { box: !!box, title: box?.querySelector('h2')?.textContent, action: box?.querySelector('.dv-cb-add')?.textContent, head: !!document.querySelector('.dv-cb-tools .dv-cb-add') };`);
+      return { box: !!box, title: box?.querySelector('h2')?.textContent, action: box?.querySelector('.dv-cb-add')?.textContent, head: !!document.querySelector('.dv-cb-top .dv-cb-add') };`);
   }
   await click('.dv-cb-empty .dv-cb-add');
   await wait(200);
@@ -738,16 +795,20 @@ try {
   await picture('board-list-phone-light');
   await b.cold('/board');
   const phone = await b.evaluate(`
-    const box = (el) => el.getBoundingClientRect();
-    const head = box(document.querySelector('header')), title = box(document.querySelector('.dv-cb-top h1')), back = box(document.querySelector('.dv-back')),
-      machines = box(document.querySelector('[data-sys=machines]')), menu = box(document.querySelector('.dv-menu-btn'));
-    const tabs = document.querySelector('.dv-cb-tabs'), tools = [...document.querySelectorAll('.dv-cb-tools > *')].map(box), lane = box(document.querySelector('.dv-cb-col'));
-    return { oneLine: head.height <= 60 && title.top >= 0 && title.bottom <= head.bottom && title.left >= back.right - 1 && title.right <= machines.left + 1 && machines.right <= menu.left + 1,
+    const box = (el) => el.getBoundingClientRect(), one = (s) => box(document.querySelector(s));
+    const head = one('header'), back = one('.dv-back'), machines = one('[data-sys=machines]'), menu = one('.dv-menu-btn');
+    const crumbs = one('.dv-cb-crumbs'), chips = [...document.querySelectorAll('.dv-cb-crumbs button')].map(box), title = one('.dv-cb-top'), add = one('.dv-cb-top .dv-cb-add');
+    const tabs = document.querySelector('.dv-cb-tabs'), bar = box(tabs), tools = [...document.querySelectorAll('.dv-cb-tools .dv-cb-slot, .dv-cb-tools .dv-cb-chipslot, .dv-cb-tools .dv-cb-toggle')].map(box);
+    const toolbar = one('.dv-cb-tools'), lane = one('.dv-cb-col');
+    return { topLine: head.height <= 60 && back.right <= machines.left + 1 && machines.right <= menu.left + 1,
+      order: crumbs.bottom <= title.top + 1 && title.bottom <= bar.top + 1 && bar.bottom <= toolbar.top + 1 && toolbar.bottom <= lane.top,
+      crumbsRow: chips.length === 2 && chips.every((c) => Math.abs(c.top - chips[0].top) <= 1) && crumbs.right <= innerWidth,
+      titleRow: add.right <= innerWidth && add.left > one('.dv-cb-top h1').right - 1,
       tabsRow: [...tabs.children].every((t) => box(t).height === 44 && box(t).top === box(tabs.children[0]).top) && tabs.scrollWidth > tabs.clientWidth,
-      toolsRow: tools.every((t) => Math.abs(t.top + t.height / 2 - (tools[0].top + tools[0].height / 2)) <= 1) && tools.at(-1).right <= innerWidth,
-      high: lane.top < 240 };`);
-  ok('on a phone the top line is one row with the product in it, the tabs scroll along in one row, the tools are one row of 44px buttons, and the board starts high',
-    same(phone, { oneLine: true, tabsRow: true, toolsRow: true, high: true }), say(phone));
+      toolsRow: tools.length >= 3 && tools.every((t) => Math.abs(t.top + t.height / 2 - (tools[0].top + tools[0].height / 2)) <= 1) && tools.at(-1).right <= innerWidth,
+      high: lane.top < 280 };`);
+  ok('on a phone the order is the same and compact: the line on top, the breadcrumb on one line, the title with its button, the tabs scrolling along in one row, the tools in one row of 44px buttons, and the board starting high',
+    same(phone, { topLine: true, order: true, crumbsRow: true, titleRow: true, tabsRow: true, toolsRow: true, high: true }), say(phone));
   await b.size(1440, false);
   ok('at a phone’s width the lanes are the same lanes, scrolled sideways, and the list is still rows',
     !narrow.length && same(rows, { rows: 14, lanes: 0, wide: true }), narrow.concat(say(rows)).join('\n    '));
