@@ -554,7 +554,7 @@ function Approval({ item, onRespond }: {
           color={settled ? C.mute : item.danger ? C.danger : C.warn} />
         <span style={{
           fontSize: 13, fontWeight: 600,
-          color: settled ? C.mute : item.danger ? C.danger : C.warn,
+          color: settled ? C.mute : money ? C.text : item.danger ? C.danger : C.warn,
         }}>
           {money ? <Marked text={tl('approvalMoneyTitle')} />
             : item.danger ? tl('timelineDangerousCommand') : tl('timelinePermissionNeeded')}
