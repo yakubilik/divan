@@ -26,7 +26,7 @@ import { Modal } from './Modal';
 /** The daemon's own limits (divan.py): more is refused or cut. */
 const MAX = { title: 160, summary: 600, labels: 5, label: 24 };
 
-interface Choice { value: string; label: string; lead?: ReactNode }
+interface Choice { value: string; label: string; lead?: ReactNode; title?: string }
 
 /** What a press on `slot`'s button opens, and where: laid over the window
  *  rather than in the dialog, which would cut it off at its own edge. */
@@ -87,9 +87,13 @@ export function Chip({ name, text, lead, choices, value, onPick, first, children
         <div className="dv-menu" role="menu" aria-label={name} style={at}>
           {first}
           {choices.map((c) => (
-            <button key={c.value || '-'} type="button" role={many ? 'menuitemcheckbox' : 'menuitemradio'}
+            <button key={c.value || '-'} type="button" role={many ? 'menuitemcheckbox' : 'menuitemradio'} title={c.title}
               aria-checked={many ? value.includes(c.value) : c.value === value}
-              onClick={() => { onPick(c.value); if (!many) close(); }}>
+              onClick={() => {
+                onPick(c.value);
+                // A pick puts the list away and gives the button its focus back, as Esc does.
+                if (!many) { close(); slot.current?.querySelector('button')?.focus(); }
+              }}>
               <span className="dv-cb-choice">{c.lead}<span className="t">{c.label}</span></span>
             </button>
           ))}
