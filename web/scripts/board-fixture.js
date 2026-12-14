@@ -76,7 +76,22 @@ export const OPEN = [
 
 const refuse = (code, message) => { throw Object.assign(new Error(message), { code }); };
 
-export function company({ you = 'ada', at = 0, extra = 0 } = {}) {
+/** What a planned product has: a sprint that runs now, an epic with its days
+ *  across today, and the Quire cards the sprint holds. */
+const planned = (at, items) => {
+  const day = 86400;
+  const sprint = { id: 's1', project_id: 'b-quire', seq: 1, name: 'Sprint 1', goal: 'Plan a project inside the board', state: 'active',
+    start_at: at - 3 * day, end_at: at + 11 * day, done: 2, doing: 3, total: 9, carried: null, started_at: at - 3 * day, closed_at: null };
+  const epic = { id: 'e1', ref: 'QUI-80', seq: 80, project_id: 'b-quire', title: 'Multi-user Quire', column: 'ice_box', position: 99, priority: 'none',
+    labels: [], assignee: null, created_by: 'ada', status: null, ticket: null, asking: false, waiting_approval: false, request_state: null,
+    cancelled: false, created_at: at - 9000, updated_at: at - 90, moved_at: null, kind: 'epic', epic_id: '', sprint_id: '', rank: null,
+    // Its bar ends a day before today, so that its count is where the line for today passes.
+    start_at: at - 20 * day, due_at: at - day, progress: { done: 4, total: 5 } };
+  return { sprints: [sprint], items: [...items.map((i) => (['i66', 'i68', 'i58', 'i62', 'i61', 'i49', 'i48', 'i60', 'i59'].includes(i.id)
+    ? { ...i, sprint_id: 's1', kind: 'task' } : i)), epic] };
+};
+
+export function company({ you = 'ada', at = 0, extra = 0, planning = false } = {}) {
   const admin = you === 'ada';
   let rev = 1;
   let seq = 70;
@@ -91,6 +106,8 @@ export function company({ you = 'ada', at = 0, extra = 0 } = {}) {
   let items = [...ROWS, ...Array.from({ length: extra }, (_, i) => (
     ['ice_box', i + 1, `An older thought ${i + 1}`, ['later'], 'low', ADA]))].map(item);
   items.push({ ...item(['ice_box', 7, 'A quieter alarm', ['sound'], 'low', BORA]), id: 'h7', ref: 'HUS-7', project_id: 'b-hush', position: 0 });
+  const plan = planning ? planned(at, items) : null;
+  if (plan) items = plan.items;
   const titles = {};
   let events = 0;
   const event = (kind, who, data, when = at) => (kind === 'step'
@@ -150,7 +167,7 @@ export function company({ you = 'ada', at = 0, extra = 0 } = {}) {
             projects: [{ id: 'b-quire', key: 'QUI', name: 'Quire', slug: 'quire', hidden: false },
               { id: 'b-hush', key: 'HUS', name: 'Hush', slug: 'hush', hidden: false },
               { id: 'b-none', key: 'UNF', name: 'Unfiled', slug: 'unfiled', hidden: true }],
-            items,
+            items, ...(plan ? { sprints: plan.sprints } : null),
             open_items: OPEN.map(({ id, project_id, title, state, owner }) => ({ id, project_id, title, state, owner })),
           });
         case 'board.item.create': {

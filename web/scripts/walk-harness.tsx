@@ -11,8 +11,9 @@
  *  answered here and recorded on `window.__asked`.
  *
  *  The company board (`board-fixture.js`) is the admin's, with `'member'`
- *  somebody else's, with `'long'` one longer than the window, and with
- *  `'old-board'` a daemon that has never heard of one; `window.__board` is the
+ *  somebody else's, with `'long'` one longer than the window, with `'planned'`
+ *  one with a sprint running and an epic, and with `'old-board'` a daemon that
+ *  has never heard of one; `window.__board` is the
  *  computer's side of it.
  */
 import { StrictMode } from 'react';
@@ -84,7 +85,7 @@ const snapshot: any = bare ? empty() : studio();
 // without naming an agent.
 if (fixture === 'states') snapshot.agents = [];
 
-const board = company({ you: fixture === 'member' ? 'bora' : 'ada', at, extra: fixture === 'long' ? 24 : 0 });
+const board = company({ you: fixture === 'member' ? 'bora' : 'ada', at, extra: fixture === 'long' ? 24 : 0, planning: fixture === 'planned' });
 (window as any).__board = board;
 
 const answer = async (key: string, type: string, data: any = {}) => {

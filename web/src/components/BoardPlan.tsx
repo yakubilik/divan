@@ -7,7 +7,7 @@
  *  it — a button hidden here is no guard. A press on an item opens it over the
  *  page, as on the board. */
 import { useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
-import { mayLift, passes, stateIcon, stateOf, type BoardFilter } from '../lib/board';
+import { mayLift, needsSomebody, passes, stateIcon, stateOf, underway, when, type BoardFilter } from '../lib/board';
 import type { BoardLive } from '../lib/board-live';
 import { hasCardDrag, setCardDrag } from '../lib/dnd';
 import { errText, locale, t } from '../lib/i18n';
@@ -18,10 +18,9 @@ import {
 import type {
   BoardItem, BoardKind, BoardMeeting, BoardPerson, BoardSnapshot, BoardSprint,
 } from '../lib/protocol';
-import { EmptyState } from '../ui/divan';
 import { Chip, Foot } from './BoardCreate';
 import { pathTo } from './BoardPeek';
-import { KindGlyph, KindMark, LINE, Line, PriorityMark, StateDisc, StateGlyph, Who, WhoMark } from './BoardMarks';
+import { KIND_LINE, KindGlyph, KindMark, LINE, Line, Needs, PriorityMark, StateGlyph, StateMark, Waiting, Who, WhoMark } from './BoardMarks';
 import { Modal } from './Modal';
 
 const refusal = (e: any): string => errText(e?.code, e?.message);
@@ -35,26 +34,41 @@ export interface PlanProps {
   onOpen: (id: string) => void;
 }
 
-/** A row of an item, as the backlog, the summary and the roadmap list it: its
- *  kind and number, its title, and the marks of a list row. */
-function ItemRow({ item, epic, lift, onDragStart, children }: {
-  item: BoardItem; epic?: string; lift?: boolean; onDragStart?: (e: DragEvent) => void; children?: ReactNode;
+/** A row of an item in the backlog: its kind and number, its title, and the
+ *  marks of a list row. On a phone the ref and what it waits for go under the
+ *  title (the stylesheet). */
+function ItemRow({ board, item, epic, lift, onDragStart }: {
+  board: BoardSnapshot; item: BoardItem; epic?: string; lift?: boolean; onDragStart?: (e: DragEvent) => void;
 }) {
+  const admin = board.admin.name;
   return (
     <article className="dv-cb-row dv-cb-plan-row" data-item={item.id} draggable={lift || undefined} onDragStart={onDragStart}
-      data-over={item.cancelled || item.column === 'done' || undefined}>
+      data-over={item.cancelled || item.column === 'done' || undefined} data-needs={needsSomebody(item) || undefined}>
       {lift !== undefined && <span className="grip" aria-hidden="true"><Line path={LINE.grip} width={2.2} /></span>}
       <KindMark kind={kindOf(item)} />
       <span className="ref">{item.ref}</span>
       <h3><a href={pathTo(item.id)} draggable={false}>{item.title}</a></h3>
+      <Waiting item={item} admin={admin} mine={board.you.admin} />
       <span className="end">
         {!!epic && <span className="label" title={epic}>{epic}</span>}
-        <StateDisc icon={stateIcon(item)} size={22} />
+        <Needs item={item} admin={admin} />
+        <StateMark icon={stateIcon(item)} />
         <PriorityMark priority={item.priority} />
-        <Who who={item.assignee} size={22} />
-        {children}
+        <Who item={item} />
       </span>
     </article>
+  );
+}
+
+/** A tab with nothing in it: its icon and name in a dashed box, and the one
+ *  thing to do about it. */
+function Empty({ icon, title, action }: { icon: string; title: string; action?: ReactNode }) {
+  return (
+    <section className="dv-cb-empty">
+      <Line path={icon} size={24} width={1.2} />
+      <h2>{title}</h2>
+      {action}
+    </section>
   );
 }
 
@@ -74,15 +88,13 @@ export const openStateName = (state: string): string => (
 const epicNames = (items: readonly BoardItem[]): Map<string, string> => (
   new Map(items.filter((i) => kindOf(i) === 'epic').map((i) => [i.id, i.title])));
 
-/** To do, in progress and done, as three small numbers. */
-function Tally({ items }: { items: readonly BoardItem[] }) {
+/** What is to do, under way and done, each with its word. A part that is none
+ *  is not said. */
+function Counts({ items }: { items: readonly BoardItem[] }) {
   const n = tally(items);
-  return (
-    <span className="dv-cb-tally">
-      <b title={t('planToDo')}>{n.todo}</b><b data-tone="run" title={t('boardInProgress')}>{n.doing}</b>
-      <b data-tone="ink" title={t('boardDone')}>{n.done}</b>
-    </span>
-  );
+  const parts = [n.todo && t('planNToDo', { n: n.todo }), n.doing && t('planNDoing', { n: n.doing }), n.done && t('planNDone', { n: n.done })]
+    .filter(Boolean);
+  return <span className="counts">{parts.join(' · ')}</span>;
 }
 
 function Progress({ done, total }: { done: number; total: number }) {
@@ -106,6 +118,23 @@ function More({ name, actions }: { name: string; actions: { label: string; run: 
 
 // ── Summary ─────────────────────────────────────────────────────────────────
 
+/** One of the last items touched: its state, its ref and title, the amber dot
+ *  where it asks, and when it last changed. */
+function RecentRow({ board, item }: { board: BoardSnapshot; item: BoardItem }) {
+  return (
+    <article className="dv-cb-row dv-cb-plan-row" data-item={item.id} data-over={item.cancelled || item.column === 'done' || undefined}>
+      <StateMark icon={stateIcon(item)} />
+      <span className="ref">{item.ref}</span>
+      <h3><a href={pathTo(item.id)} draggable={false}>{item.title}</a></h3>
+      <span className="end">
+        <Needs item={item} admin={board.admin.name} />
+        <time className="when" dateTime={new Date(item.updated_at * 1000).toISOString()}>{when(item.updated_at, now())}</time>
+        <Who item={item} />
+      </span>
+    </article>
+  );
+}
+
 export function Summary({ board, live, project, onOpen, onComplete, onKind, onOpenItem, onMeeting }: PlanProps & {
   onComplete: (s: BoardSprint) => void;
   /** The backlog, showing only that kind. */
@@ -122,37 +151,39 @@ export function Summary({ board, live, project, onOpen, onComplete, onKind, onOp
   const recent = [...items].filter((i) => kindOf(i) !== 'epic').sort((a, b) => b.updated_at - a.updated_at).slice(0, 5);
   const epics = items.filter((i) => kindOf(i) === 'epic');
   const meeting = nextMeeting(meetingsOf(board, project), now());
-  const names = epicNames(items);
+  // Only the kinds there are: a row of zeros says nothing.
+  const kinds = KINDS.map((k) => [k, items.filter((i) => kindOf(i) === k).length] as const).filter(([, n]) => n > 0);
   const people = new Map(board.people.map((p) => [p.key, p.name]));
   const n = tally(inSprint);
-  const total = inSprint.length || 1;
   void live;
   return (
     <div className="dv-cb-summary" onClick={opener(onOpen)}>
       <div className="col">
-        <section className="dv-cb-panel">
-          <header>
-            <h2>{t('planActiveSprint')}</h2>
-            {active ? <span className="meta">{active.name} · {span(active.start_at, active.end_at)}</span>
-              : <span className="meta">{t('none')}</span>}
-            {!!active && <span className="right">
-              <span className="meta">{t('planDaysLeft', { n: daysLeft(active.end_at, now()) })}</span>
-              {board.you.admin && <button type="button" className="dv-btn dv-btn--ghost dv-cb-small" onClick={() => onComplete(active)}>{t('planCompleteSprint')}</button>}
-            </span>}
-          </header>
-          {!!active && <>
+        {!!active && (
+          <section className="dv-cb-panel sprint">
+            <p className="kicker">{t('planActiveSprint')}</p>
+            <header>
+              <h2>{active.name}</h2>
+              <span className="meta">{span(active.start_at, active.end_at)}</span>
+              <span className="right">
+                <span className="meta">{t('planDaysLeft', { n: daysLeft(active.end_at, now()) })}</span>
+                {board.you.admin && <button type="button" className="dv-btn dv-btn--ghost dv-cb-small" onClick={() => onComplete(active)}>{t('planCompleteSprint')}</button>}
+              </span>
+            </header>
             {!!active.goal && <p className="goal">{active.goal}</p>}
-            <div className="dv-cb-stack3" role="img" aria-label={`${n.done}/${inSprint.length}`}>
-              <i data-tone="ink" style={{ width: `${(n.done / total) * 100}%` }} />
-              <i data-tone="run" style={{ width: `${(n.doing / total) * 100}%` }} />
-            </div>
-            <p className="legend">
-              <span data-tone="ink">{t('boardDone')} {n.done}</span>
-              <span data-tone="run">{t('boardInProgress')} {n.doing}</span>
-              <span>{t('planToDo')} {n.todo}</span>
-            </p>
-          </>}
-        </section>
+            {inSprint.length > 0 && <>
+              <div className="progress">
+                <Progress done={n.done} total={inSprint.length} />
+                <b>{t('planOfDone', { done: n.done, total: inSprint.length })}</b>
+              </div>
+              <p className="legend">
+                <span><StateGlyph icon="queued" size={14} />{t('planNToDo', { n: n.todo })}</span>
+                <span><StateGlyph icon="progress" size={14} />{t('planNDoing', { n: n.doing })}</span>
+                <span><StateGlyph icon="done" size={14} />{t('planNDone', { n: n.done })}</span>
+              </p>
+            </>}
+          </section>
+        )}
         {open.length > 0 && (
           <section className="dv-cb-panel">
             <header><h2>{t('planOpenItems')}</h2><span className="n">{open.length}</span></header>
@@ -171,7 +202,7 @@ export function Summary({ board, live, project, onOpen, onComplete, onKind, onOp
         {recent.length > 0 && (
           <section className="dv-cb-panel flush">
             <header><h2>{t('planRecentlyUpdated')}</h2></header>
-            <div className="rows">{recent.map((i) => <ItemRow key={i.id} item={i} epic={names.get(i.epic_id ?? '')} />)}</div>
+            <div className="rows">{recent.map((i) => <RecentRow key={i.id} board={board} item={i} />)}</div>
           </section>
         )}
       </div>
@@ -184,18 +215,20 @@ export function Summary({ board, live, project, onOpen, onComplete, onKind, onOp
               <People keys={meeting.attendees} people={board.people} /></button>
           </section>
         )}
-        <section className="dv-cb-panel">
-          <header><h2>{t('planByType')}</h2></header>
-          <ul className="dv-cb-lines">
-            {KINDS.map((k) => (
-              <li key={k}><button type="button" className="go" data-type-row={k} onClick={() => onKind(k)}>
-                <KindGlyph kind={k} /><span className="t">{kindName(k)}</span>
-                <span className="num">{items.filter((i) => kindOf(i) === k).length}</span></button></li>
-            ))}
-          </ul>
-        </section>
+        {kinds.length > 0 && (
+          <section className="dv-cb-panel flush">
+            <header><h2>{t('planByType')}</h2></header>
+            <ul className="dv-cb-lines">
+              {kinds.map(([k, count]) => (
+                <li key={k}><button type="button" className="go" data-type-row={k} onClick={() => onKind(k)}>
+                  <KindGlyph kind={k} /><span className="t">{kindName(k)}</span>
+                  <span className="num">{count}</span></button></li>
+              ))}
+            </ul>
+          </section>
+        )}
         {epics.length > 0 && (
-          <section className="dv-cb-panel">
+          <section className="dv-cb-panel flush">
             <header><h2>{t('planEpics')}</h2></header>
             <ul className="dv-cb-lines">
               {epics.map((e) => (
@@ -216,7 +249,7 @@ function People({ keys, people }: { keys: readonly string[]; people: readonly Bo
   const names = new Map(people.map((p) => [p.key, p.name]));
   return (
     <span className="dv-cb-people">
-      {keys.map((k) => <WhoMark key={k} value={k} name={names.get(k) ?? k} size={24} />)}
+      {keys.map((k) => <WhoMark key={k} value={k} name={names.get(k) ?? k} size={28} />)}
     </span>
   );
 }
@@ -322,6 +355,17 @@ export function Backlog({ board, live, project, onOpen, filter, onComplete, onEd
       {list.map((s) => {
         const id = s.sprint?.id ?? '';
         const closed = shut[id] ?? (s.sprint?.state === 'planned' && s.items.length > 6);
+        const sprint = s.sprint;
+        /** What there is to do with the section as a whole: complete it, start it, or make a sprint. */
+        const go = !admin ? null
+          : sprint?.state === 'active' ? { label: t('planCompleteSprint'), run: () => onComplete(sprint), primary: false, off: false }
+            : sprint?.state === 'planned' ? {
+              label: t('planStartSprint'), run: () => void run(() => live.ask('board.sprint.start', { sprint_id: sprint.id })), primary: !hasActive, off: hasActive }
+              : !sprint ? { label: t('planCreateSprint'), run: () => onEditSprint(null), primary: false, off: false } : null;
+        const more = admin && sprint ? [
+          { label: t('planEditSprint'), run: () => onEditSprint(sprint) },
+          ...(sprint.state === 'planned' ? [{ label: t('delete'), run: () => void run(() => live.ask('board.sprint.delete', { sprint_id: sprint.id })) }] : []),
+        ] : [];
         return (
           <section key={id || 'backlog'} className="dv-cb-sprint" data-sprint={id || 'backlog'} {...drop(id)}>
             <header>
@@ -330,26 +374,16 @@ export function Backlog({ board, live, project, onOpen, filter, onComplete, onEd
                 <h2>{s.sprint ? s.sprint.name : t('boardBacklog')}</h2>
               </button>
               {!!s.sprint && <span className="meta">{span(s.sprint.start_at, s.sprint.end_at)}</span>}
-              {!!s.sprint?.goal && <span className="goal">{s.sprint.goal}</span>}
-              <span className="n">{s.items.length}</span>
               <span className="right">
-                <Tally items={s.items} />
-                {admin && s.sprint?.state === 'active' && (
-                  <button type="button" className="dv-btn dv-btn--ghost dv-cb-small" onClick={() => onComplete(s.sprint!)}>{t('planCompleteSprint')}</button>
+                <Counts items={s.items} />
+                {!!go && (
+                  <button type="button" className={`dv-btn ${go.primary ? 'dv-btn--primary' : 'dv-btn--ghost'} dv-cb-small`} disabled={go.off}
+                    onClick={go.run}>{go.label}</button>
                 )}
-                {admin && s.sprint?.state === 'planned' && (
-                  <button type="button" className={`dv-btn ${hasActive ? 'dv-btn--ghost' : 'dv-btn--primary'} dv-cb-small`} disabled={hasActive}
-                    onClick={() => void run(() => live.ask('board.sprint.start', { sprint_id: s.sprint!.id }))}>{t('planStartSprint')}</button>
-                )}
-                {admin && !s.sprint && (
-                  <button type="button" className="dv-btn dv-btn--ghost dv-cb-small" onClick={() => onEditSprint(null)}>{t('planCreateSprint')}</button>
-                )}
-                {admin && !!s.sprint && (
-                  <More name={s.sprint.name} actions={[
-                    { label: t('planEditSprint'), run: () => onEditSprint(s.sprint) },
-                    ...(s.sprint.state === 'planned' ? [{ label: t('delete'), run: () => void run(() => live.ask('board.sprint.delete', { sprint_id: s.sprint!.id })) }] : []),
-                  ]} />
-                )}
+                {more.length > 0 && <span className="wide"><More name={sprint!.name} actions={more} /></span>}
+                {/* On a phone the buttons are folded into the one menu. */}
+                {(!!go && !go.off) || more.length > 0
+                  ? <span className="narrow"><More name={sprint?.name ?? t('boardBacklog')} actions={[...(go && !go.off ? [go] : []), ...more]} /></span> : null}
               </span>
             </header>
             {!closed && (
@@ -357,7 +391,7 @@ export function Backlog({ board, live, project, onOpen, filter, onComplete, onEd
                 {s.items.map((i) => (
                   <div key={i.id} className="slot" data-flying={flying === i.id || undefined}
                     data-aim={aim?.sprint === id && aim.before === i.id ? 'before' : undefined}>
-                    <ItemRow item={i} epic={names.get(i.epic_id ?? '')} lift={mayLift(board.you, i)} onDragStart={lift(i)} />
+                    <ItemRow board={board} item={i} epic={names.get(i.epic_id ?? '')} lift={mayLift(board.you, i)} onDragStart={lift(i)} />
                   </div>
                 ))}
                 {!s.items.length && <p className="empty" />}
@@ -372,9 +406,11 @@ export function Backlog({ board, live, project, onOpen, filter, onComplete, onEd
 
 // ── Sprints ─────────────────────────────────────────────────────────────────
 
-export function Sprints({ board, live, project, onComplete, onEditSprint }: PlanProps & {
+export function Sprints({ board, live, project, onComplete, onEditSprint, action }: PlanProps & {
   onComplete: (s: BoardSprint) => void;
   onEditSprint: (s: BoardSprint | null) => void;
+  /** What there is to do on an empty page: the button that makes one. */
+  action: ReactNode;
 }) {
   const sprints = sprintsOf(board, project);
   const [refused, setRefused] = useState('');
@@ -382,8 +418,10 @@ export function Sprints({ board, live, project, onComplete, onEditSprint }: Plan
     setRefused('');
     try { await ask(); } catch (e) { setRefused(refusal(e)); }
   };
-  if (!sprints.length) return <EmptyState title={t('planNoSprints')} />;
   const admin = board.you.admin;
+  if (!sprints.length) {
+    return <Empty icon={LINE.calendar} title={t('planNoSprints')} action={action} />;
+  }
   const hasActive = sprints.some((s) => s.state === 'active');
   return (
     <div className="dv-cb-scroll">
@@ -399,7 +437,7 @@ export function Sprints({ board, live, project, onComplete, onEditSprint }: Plan
               <td className="name">{s.name}</td>
               <td className="mono">{span(s.start_at, s.end_at)}</td>
               <td className="goal">{s.goal}</td>
-              <td><span className="progress"><Progress done={s.done} total={s.total} /><span className="mono">{s.done}/{s.total}</span></span></td>
+              <td><span className="progress"><Progress done={s.done} total={s.total} /><span className="mono">{s.done} / {s.total}</span></span></td>
               <td>{s.state === 'closed' ? s.carried ?? 0 : '–'}</td>
               <td><span className="dv-cb-state" data-state={s.state}>{t(s.state === 'active' ? 'planActive' : s.state === 'planned' ? 'planPlanned' : 'planClosed')}</span></td>
               <td className="more">
@@ -495,7 +533,7 @@ export function CompleteDialog({ board, live, sprint, onClose }: {
 
 // ── Roadmap ─────────────────────────────────────────────────────────────────
 
-export function Roadmap({ board, project, onOpen, zoom }: PlanProps & { zoom: Zoom }) {
+export function Roadmap({ board, project, onOpen, zoom, action }: PlanProps & { zoom: Zoom; action: ReactNode }) {
   const items = board.items.filter((i) => i.project_id === project);
   const sprints = sprintsOf(board, project);
   const epics = items.filter((i) => kindOf(i) === 'epic');
@@ -507,7 +545,7 @@ export function Roadmap({ board, project, onOpen, zoom }: PlanProps & { zoom: Zo
   });
   const first = Math.min(...rows.map((r) => r.days[0] ?? at));
   const w = useMemo(() => roadmapRange(at, zoom, Number.isFinite(first) ? first : null), [zoom, first]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (!epics.length) return <EmptyState title={t('planNoEpics')} />;
+  if (!epics.length) return <Empty icon={KIND_LINE.epic} title={t('planNoEpics')} action={action} />;
   const marks = weeks(w);
   const months: { left: number; label: string }[] = [];
   for (const m of marks) {
@@ -549,21 +587,21 @@ export function Roadmap({ board, project, onOpen, zoom }: PlanProps & { zoom: Zo
                 <KindGlyph kind="epic" /><span className="ref">{epic.ref}</span>
                 <a className="t" href={pathTo(epic.id)}>{epic.title}</a><span className="pct">{pct}%</span>
               </div>
-              {timeline(!!b && (
-                <span className="bar" data-low={pct < 25 || undefined} style={{ left: `${b.left}%`, width: `${b.width}%` }}>
-                  <i style={{ width: `${pct}%` }} /><b style={pct < 25 ? { paddingLeft: `calc(${pct}% + 8px)` } : undefined}>{p.done}/{p.total}</b>
-                </span>
-              ))}
+              {timeline(!!b && <>
+                <span className="bar" role="img" aria-label={`${epic.title}, ${p.done}/${p.total}`}
+                  style={{ left: `${b.left}%`, width: `${b.width}%` }}><i style={{ width: `${pct}%` }} /></span>
+                <b className="count" style={{ left: `${b.left + b.width}%` }}>{p.done}/{p.total}</b>
+              </>)}
             </div>
             {unfolded && cards.map((c) => {
               const [s, e] = daysOf(c, sprints);
               const cb = bar(s, e, w);
-              const done = stateOf(c) === 'done';
+              const state = stateOf(c);
               return (
                 <div key={c.id} className="row child" data-item={c.id}>
                   <div className="name"><KindGlyph kind={kindOf(c)} /><span className="ref">{c.ref}</span><a className="t" href={pathTo(c.id)}>{c.title}</a></div>
-                  {timeline(!!cb && <span className="bar thin" style={{ left: `${cb.left}%`, width: `${cb.width}%` }}>
-                    <i style={{ width: done ? '100%' : stateOf(c) === 'in_progress' ? '50%' : '0%' }} /></span>)}
+                  {timeline(!!cb && <span className="bar" style={{ left: `${cb.left}%`, width: `${cb.width}%` }}>
+                    <i style={{ width: state === 'done' ? '100%' : underway(state) ? '50%' : '0%' }} /></span>)}
                 </div>
               );
             })}
@@ -585,12 +623,12 @@ export function Roadmap({ board, project, onOpen, zoom }: PlanProps & { zoom: Zo
 
 // ── Meetings ────────────────────────────────────────────────────────────────
 
-export function Meetings({ board, live, project, onOpen, picked, onPick }: PlanProps & {
-  picked: string | null; onPick: (id: string) => void;
+export function Meetings({ board, live, project, onOpen, picked, onPick, action }: PlanProps & {
+  picked: string | null; onPick: (id: string) => void; action: ReactNode;
 }) {
   const meetings = meetingsOf(board, project);
   const meeting = meetings.find((m) => m.id === picked) ?? meetings[0] ?? null;
-  if (!meeting) return <EmptyState title={t('planNoMeetings')} />;
+  if (!meeting) return <Empty icon={LINE.calendar} title={t('planNoMeetings')} action={action} />;
   return (
     <div className="dv-cb-meetings">
       <nav aria-label={t('planMeetings')}>

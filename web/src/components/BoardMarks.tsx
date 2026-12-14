@@ -2,12 +2,11 @@
  *  row, in a menu and in a chip: what state an item is in, how urgent it is and
  *  who has it. Which mark an item gets is `lib/board.ts`'s; the colours are
  *  `lib/theme.ts`'s and nothing else's. */
-import { AGENT, NOBODY, bars, iconName, initial, needsSomebody, priorityName, type StateIcon } from '../lib/board';
+import { AGENT, NOBODY, agentRole, bars, iconName, initial, needsSomebody, priorityName, type StateIcon } from '../lib/board';
 import { t } from '../lib/i18n';
 import { kindName } from '../lib/plan';
 import type { BoardItem, BoardKind, BoardPriority } from '../lib/protocol';
-import { T, outline } from '../lib/theme';
-import { ExecutorBadge } from '../ui/divan';
+import { T } from '../lib/theme';
 
 /** The strokes of the board's own controls, on a 16 pt square. */
 export const LINE = {
@@ -43,10 +42,10 @@ export const KIND_LINE: Record<BoardKind, string> = {
   subtask: 'M3.5 3v5a2 2 0 0 0 2 2h7M10 7.5l2.5 2.5-2.5 2.5',
 };
 
-export function KindGlyph({ kind, size = 14 }: { kind: BoardKind; size?: number }) {
+export function KindGlyph({ kind, size = 16 }: { kind: BoardKind; size?: number }) {
   return (
-    <span aria-hidden="true" style={{ display: 'flex', flex: 'none', color: kind === 'bug' ? T.red : T.ink2 }}>
-      <Line path={KIND_LINE[kind]} size={size} width={1.4} />
+    <span aria-hidden="true" className="dv-cb-kind" data-kind={kind}>
+      <Line path={KIND_LINE[kind]} size={size} width={1.5} />
     </span>
   );
 }
@@ -65,75 +64,66 @@ export function Line({ path, size = 14, width = 1.5 }: { path: string; size?: nu
   );
 }
 
-/** Half a pie for what is being worked on, three quarters for what is being
+/** Half a pie for what is being written, three quarters for what is being
  *  checked; a full disc with a tick or a cross for what is over. */
-const HALF = 'M8 4.5A3.5 3.5 0 0 1 8 11.5z';
-const MOST = 'M8 8V4.5A3.5 3.5 0 1 1 4.5 8z';
+const HALF = 'M8 4.25a3.75 3.75 0 0 1 0 7.5z';
+const MOST = 'M8 4.25a3.75 3.75 0 1 1-3.75 3.75H8z';
 const GLYPH: Record<StateIcon, { ring: string; dash?: string; pie?: string; over?: string }> = {
-  backlog: { ring: T.ink3, dash: '2 1.8' },
+  backlog: { ring: T.ink3, dash: '2.2 2.2' },
   queued: { ring: T.ink2 },
   progress: { ring: T.run, pie: HALF },
   review: { ring: T.run, pie: MOST },
   asking: { ring: T.amber, pie: HALF },
   stuck: { ring: T.red, pie: HALF },
-  done: { ring: T.ink3, over: 'M5.6 8.2l1.6 1.6 3.2-3.4' },
+  done: { ring: T.ink3, over: 'M5.3 8.2l1.8 1.8 3.5-3.8' },
   cancelled: { ring: T.ink3, over: 'M6.1 6.1l3.8 3.8M9.9 6.1l-3.8 3.8' },
 };
 
-export function StateGlyph({ icon, size = 14 }: { icon: StateIcon; size?: number }) {
+export function StateGlyph({ icon, size = 16 }: { icon: StateIcon; size?: number }) {
   const g = GLYPH[icon];
   return (
     <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true" style={{ flex: 'none' }}>
-      <circle cx="8" cy="8" r="5.5" strokeWidth="1.4"
+      <circle cx="8" cy="8" r={g.over ? 6.5 : 5.75} strokeWidth={g.over ? 0 : 1.6}
         style={{ fill: g.over ? g.ring : 'none', stroke: g.ring, strokeDasharray: g.dash }} />
       {!!g.pie && <path d={g.pie} style={{ fill: g.ring }} />}
-      {!!g.over && <path d={g.over} fill="none" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" style={{ stroke: T.s1 }} />}
+      {!!g.over && <path d={g.over} fill="none" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" style={{ stroke: T.s1 }} />}
     </svg>
   );
 }
 
+/** A bar that is not lit: the grey of the meta text, at a third. */
+const DIM = `color-mix(in srgb, ${T.ink3} 35%, transparent)`;
+
 /** Three bars, as many lit as it is urgent; the most urgent is a mark of its
  *  own, since three lit bars is already High. */
-export function PriorityGlyph({ priority, size = 12 }: { priority: BoardPriority; size?: number }) {
+export function PriorityGlyph({ priority, size = 16 }: { priority: BoardPriority; size?: number }) {
   const lit = bars(priority);
   return (
-    <svg width={size} height={size} viewBox="0 0 12 12" aria-hidden="true" style={{ flex: 'none' }}>
+    <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true" style={{ flex: 'none' }}>
       {priority === 'urgent' ? (
         <>
-          <rect x="0.5" y="0.5" width="11" height="11" rx="3" style={{ fill: T.ink2 }} />
-          <path d="M6 3v3.4M6 8.8v.1" fill="none" strokeWidth="1.6" strokeLinecap="round" style={{ stroke: T.s1 }} />
+          <rect x="2" y="2" width="12" height="12" rx="3.5" style={{ fill: T.ink2 }} />
+          <path d="M8 5.2v4M8 11.4v.1" fill="none" strokeWidth="1.7" strokeLinecap="round" style={{ stroke: T.s1 }} />
         </>
-      ) : [7, 4, 1].map((y, i) => (
-        <rect key={y} x={1 + i * 3.8} y={y} width="2.4" height={11 - y} rx="1" style={{ fill: i < lit ? T.ink2 : T.line2 }} />
+      ) : [[9.5, 4.5, 2], [6, 8, 6.5], [2.5, 11.5, 11]].map(([y, h, x], i) => (
+        <rect key={x} x={x} y={y} width="3" height={h} rx="1" style={{ fill: i < lit ? T.ink2 : DIM }} />
       ))}
     </svg>
   );
 }
 
-/** A state or a priority in its circle, as a list row has it. */
-export function Disc({ label, size, children }: { label: string; size: number; children: React.ReactNode }) {
-  return (
-    <span role="img" aria-label={label} title={label} className="dv-cb-disc"
-      style={{ width: size, height: size }}>{children}</span>
-  );
-}
-
-export const StateDisc = ({ icon, size, why }: { icon: StateIcon; size: number; why?: string }) => (
-  <Disc label={why || iconName(icon)} size={size}><StateGlyph icon={icon} size={size > 24 ? 14 : 13} /></Disc>
-);
-
-/** The same marks with nothing round them, as a card's foot has them: the
- *  glyph alone, which says what it is under the pointer. */
-function Mark({ label, children }: { label: string; children: React.ReactNode }) {
-  return <span role="img" aria-label={label} title={label} className="dv-cb-mark">{children}</span>;
+/** A state or a priority as the glyph alone, which says what it is under the
+ *  pointer. */
+function Mark({ label, of, children }: { label: string; of: 'state' | 'priority'; children: React.ReactNode }) {
+  return <span role="img" aria-label={label} title={label} className="dv-cb-mark" data-mark={of}>{children}</span>;
 }
 
 export const StateMark = ({ icon, why }: { icon: StateIcon; why?: string }) => (
-  <Mark label={why || iconName(icon)}><StateGlyph icon={icon} /></Mark>
+  <Mark label={why || iconName(icon)} of="state"><StateGlyph icon={icon} /></Mark>
 );
 
 export const PriorityMark = ({ priority }: { priority: BoardPriority }) => (
-  <Mark label={`${t('boardPriority')}: ${priorityName(priority)}`}><PriorityGlyph priority={priority} size={13} /></Mark>
+  <Mark label={`${t('boardPriority')}: ${priorityName(priority)}`} of="priority"><PriorityGlyph priority={priority} /></Mark>
 );
 
 /** The amber dot, and who it is about: the admin, who answers and approves. */
@@ -143,30 +133,48 @@ export function Needs({ item, admin }: { item: BoardItem; admin: string }) {
   return <i role="img" aria-label={says} title={says} className="needs" />;
 }
 
-/** A person's letter in a circle, or the agent's mark. Nobody is drawn as
- *  nothing. */
-export function Who({ who, size }: { who: BoardItem['assignee']; size: number }) {
-  if (!who) return null;
-  const name = who.kind === 'agent' ? t('overviewCoder') : who.name;
+/** What an agent's question holds up, said on a row: to the admin, who
+ *  answers, that it waits for them; to anybody else, for whom. */
+export function Waiting({ item, admin, mine }: { item: BoardItem; admin: string; mine: boolean }) {
+  if (!needsSomebody(item)) return null;
+  return <span className="waiting"><i className="needs" aria-hidden="true" />{mine ? t('projectWaitingForYou') : t('boardWaitingFor', { name: admin })}</span>;
+}
+
+/** The Coder's `</>` and the Verifier's tick, which is how the agent is told
+ *  from a person: a quiet outline, where a person is a filled disc. */
+const AGENT_GLYPH = { coder: ['M5.5 4L2 8l3.5 4M10.5 4L14 8l-3.5 4', 1.8], verifier: ['M3 8.5l3.2 3.2L13 4.5', 1.9] } as const;
+
+export function AgentMark({ role = 'coder', size = 22 }: { role?: 'coder' | 'verifier'; size?: number }) {
+  const [path, width] = AGENT_GLYPH[role];
   return (
-    <span role="img" aria-label={name} title={name} data-who={who.kind} style={{ flex: 'none', display: 'flex' }}>
-      {who.kind === 'agent'
-        ? <ExecutorBadge executor="coder" size={size} style={{ borderRadius: Math.round(size * 0.3) }} />
-        : <Letter name={who.name} size={size} />}
+    <span aria-hidden="true" className="dv-cb-avatar" data-who="agent" style={{ width: size, height: size }}>
+      <Line path={path} size={Math.round(size * 0.55)} width={width} />
+    </span>
+  );
+}
+
+/** A person's letter in a disc, the agent's mark in a ring, and nobody as a
+ *  dashed ring. */
+export function Who({ item, size = 22 }: { item: BoardItem; size?: number }) {
+  const { assignee } = item;
+  const role = agentRole(item);
+  const name = !assignee ? t('overviewNobody') : assignee.kind === 'agent' ? t(role === 'verifier' ? 'ustabasiVerifier' : 'overviewCoder') : assignee.name;
+  return (
+    <span role="img" aria-label={name} title={name} data-who={assignee?.kind ?? 'nobody'} style={{ flex: 'none', display: 'flex' }}>
+      {!assignee ? <span aria-hidden="true" className="dv-cb-avatar" data-who="nobody" style={{ width: size, height: size }} />
+        : assignee.kind === 'agent' ? <AgentMark role={role} size={size} />
+          : <Letter name={assignee.name} size={size} />}
     </span>
   );
 }
 
 export function Letter({ name, size }: { name: string; size: number }) {
-  return (
-    <span aria-hidden="true" className="dv-cb-letter"
-      style={{ width: size, height: size, boxShadow: outline(T.line2) }}>{initial(name)}</span>
-  );
+  return <span aria-hidden="true" className="dv-cb-letter" style={{ width: size, height: size }}>{initial(name)}</span>;
 }
 
 /** The same, for an assignee as a filter or a chip names one. */
 export function WhoMark({ value, name, size }: { value: string; name: string; size: number }) {
-  if (value === NOBODY) return <span className="dv-cb-letter" style={{ width: size, height: size, boxShadow: outline(T.line2) }} />;
-  if (value === AGENT) return <ExecutorBadge executor="coder" size={size} style={{ borderRadius: Math.round(size * 0.3) }} />;
+  if (value === NOBODY) return <span className="dv-cb-avatar" data-who="nobody" style={{ width: size, height: size }} />;
+  if (value === AGENT) return <AgentMark size={size} />;
   return <Letter name={name} size={size} />;
 }

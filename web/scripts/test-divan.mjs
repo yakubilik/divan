@@ -1281,6 +1281,9 @@ group('every carried screen asks its computer for exactly what it did');
     // A diagram shrunk to the chat's width opens at its own size on a click,
     // and a press beside it there puts it away. It asks the computer nothing.
     'src/components/Diagram.tsx': ['Click', 'MouseDown'],
+    // The phone's menu on the Board page's top line closes when focus leaves it
+    // (`Blur`); it asks the computer nothing.
+    'src/components/Shell.tsx': ['Blur'],
   };
   /** …and the requests gained on purpose. The folder a new chat opens in
    *  became the computer's (ustabasi #299): Settings sets it with

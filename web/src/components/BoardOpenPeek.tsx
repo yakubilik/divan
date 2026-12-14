@@ -17,7 +17,7 @@ import { T } from '../lib/theme';
 import { Monogram } from '../ui/divan';
 import { Chip } from './BoardCreate';
 import { LINE, Line } from './BoardMarks';
-import { Activity, CommentBox, Property, Said, Tool } from './BoardPeek';
+import { Activity, CommentBox, Property, Said, Tool, usePeekFocus } from './BoardPeek';
 import { openStateName } from './BoardPlan';
 
 const STATES = ['blocked', 'waiting', 'todo', 'done'] as const;
@@ -34,7 +34,6 @@ export function BoardOpenPeek({ hostKey, id, board, covered, onClose }: {
   const [refused, setRefused] = useState('');
   const projectId = seen?.project_id ?? full?.project_id ?? '';
   const project = board.projects.find((p) => p.id === projectId);
-  const panel = useRef<HTMLElement>(null);
   const sent = useRef(false);
 
   const take = (list: DivanOpenItem[]) => setFull(list.find((o) => o.id === id) ?? null);
@@ -44,7 +43,6 @@ export function BoardOpenPeek({ hostKey, id, board, covered, onClose }: {
     openItems(hostKey, projectId).then((r) => { if (!gone) { take(r.open_items); setMine(board.you.admin); } }, () => {});
     return () => { gone = true; };
   }, [hostKey, projectId, id]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { panel.current?.focus({ preventScroll: true }); }, []);
   useEffect(() => {
     if (covered) return undefined;
     const esc = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing) onClose(); };
@@ -57,6 +55,7 @@ export function BoardOpenPeek({ hostKey, id, board, covered, onClose }: {
     try { take((await run()).open_items); } catch (e: any) { setRefused(errText(e?.code, e?.message)); throw e; }
   };
   const item = full ?? seen;
+  const { panel, body: scroll } = usePeekFocus(!!item);
   const state = item?.state ?? 'todo';
   const owner = item?.owner ?? '';
   const ownerName = board.people.find((p) => p.key === owner)?.name ?? owner;
@@ -80,8 +79,8 @@ export function BoardOpenPeek({ hostKey, id, board, covered, onClose }: {
           <span className="in">{t('planOpenItems')}</span>
           <span className="tools"><Tool name={t('divanClose')} path={LINE.cross} onClick={onClose} /></span>
         </header>
-        {!!item && (
-          <div className="body">
+        {!!item && (<>
+          <div ref={scroll} className="body" tabIndex={-1}>
             <div className="main">
               <h1>{item.title}</h1>
               <section className="description">
@@ -94,12 +93,6 @@ export function BoardOpenPeek({ hostKey, id, board, covered, onClose }: {
                 <h2>{t('boardActivity')}</h2>
                 {full ? <Activity rows={rows} sent={sent} /> : <div className="log" />}
               </section>
-              {mine && (
-                <CommentBox hostKey={hostKey} id={`open ${id}`} me={board.you.name} onSend={async (text) => {
-                  sent.current = true;
-                  try { await write(() => commentOpenItem(hostKey, projectId, id, text.slice(0, MAX_COMMENT), 'you')); } catch (e) { sent.current = false; throw e; }
-                }} />
-              )}
             </div>
             <div className="side">
               <div className="state" data-property={t('boardState')}>
@@ -107,7 +100,7 @@ export function BoardOpenPeek({ hostKey, id, board, covered, onClose }: {
                   <Chip name={t('boardState')} text={openStateName(state)} value={state}
                     onPick={(v) => { if (v !== state) void write(() => setOpenItem(hostKey, projectId, id, { state: v })).catch(() => {}); }}
                     choices={STATES.map((s) => ({ value: s, label: openStateName(s), lead: <Mark state={s} /> }))}>
-                    <Mark state={state} /><span className="t">{openStateName(state)}</span><Line path={LINE.down} size={12} width={1.8} />
+                    <Mark state={state} /><span className="t">{openStateName(state)}</span><Line path={LINE.down} size={14} width={1.6} />
                   </Chip>
                 ) : <Said lead={<Mark state={state} />} text={openStateName(state)} />}
               </div>
@@ -117,14 +110,20 @@ export function BoardOpenPeek({ hostKey, id, board, covered, onClose }: {
                   <Property label={t('planOwner')}><Said text={ownerName || t('none')} quiet={!ownerName} /></Property>
                   {!!area && <Property label={t('planArea')}><Said text={area} /></Property>}
                   <Property label={t('workProject')}>
-                    <Said lead={!!project && <Monogram name={project.name} size={20} style={{ fontSize: 11 }} />} text={project?.name ?? ''} />
+                    <Said lead={!!project && <Monogram name={project.name} size={22} style={{ fontSize: 12 }} />} text={project?.name ?? ''} />
                   </Property>
                 </dl>
               </section>
               {!!refused && <p role="alert" className="refused">{refused}</p>}
             </div>
           </div>
-        )}
+          {mine && (
+            <CommentBox hostKey={hostKey} id={`open ${id}`} me={board.you.name} onSend={async (text) => {
+              sent.current = true;
+              try { await write(() => commentOpenItem(hostKey, projectId, id, text.slice(0, MAX_COMMENT), 'you')); } catch (e) { sent.current = false; throw e; }
+            }} />
+          )}
+        </>)}
       </aside>
     </div>
   );

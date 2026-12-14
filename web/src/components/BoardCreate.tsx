@@ -188,7 +188,7 @@ export function BoardCreate({ board, project, column, kind: kind0 = 'task', spri
           {you.admin ? (
             <Chip name={t('boardState')} text={stateName(state)} value={state} onPick={(v) => setChosen(v as BoardState)}
               lead={<StateGlyph icon={COLUMN_ICON[state]} />}
-              choices={BOARD_STATES.map((s) => ({ value: s, label: stateName(s), lead: <StateGlyph icon={COLUMN_ICON[s]} /> }))} />
+              choices={BOARD_STATES.filter((s) => s !== 'review').map((s) => ({ value: s, label: stateName(s), lead: <StateGlyph icon={COLUMN_ICON[s]} /> }))} />
           ) : (
             <span className="dv-cb-chip" data-chip={t('boardState')}>
               <StateGlyph icon={COLUMN_ICON[state]} /><span className="t">{stateName(state)}</span>

@@ -5,7 +5,7 @@
  *
  *  A daemon from before planning sends no sprints, no meetings and no kinds: its
  *  items are tasks in the backlog, and every tab says so by being empty. */
-import { stateOf } from './board';
+import { stateOf, underway } from './board';
 import { locale, t, type Key } from './i18n';
 import type { BoardItem, BoardKind, BoardMeeting, BoardSnapshot, BoardSprint } from './protocol';
 
@@ -74,7 +74,7 @@ export function tally(items: readonly BoardItem[]): { todo: number; doing: numbe
   const out = { todo: 0, doing: 0, done: 0 };
   for (const i of items) {
     const s = stateOf(i);
-    if (s === 'done') out.done += 1; else if (s === 'in_progress') out.doing += 1; else out.todo += 1;
+    if (s === 'done') out.done += 1; else if (underway(s)) out.doing += 1; else out.todo += 1;
   }
   return out;
 }
