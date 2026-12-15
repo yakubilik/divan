@@ -1708,9 +1708,9 @@ class ChatSession:
                 await self.emit("turn.error", {"message": str(exc)}, True)
                 await self._finish(last_preview=f"Error: {exc}"[:200])
                 return
-        res, owner = await self._past_network_loss(res, owner, text, prompt, attachments)
         res, owner = await self._past_auth_failure(res, owner, text, prompt, attachments)
         res, owner = await self._past_limit_blip(res, owner, prompt, attachments)
+        res, owner = await self._past_network_loss(res, owner, text, prompt, attachments)
         self.last_active = time.monotonic()
         chat = self.db.get_chat(self.chat_id) or {}
         if (not self._stopped.is_set() and self._handover is None and res.is_error and LIMIT_BLIP_RE.search(res.error or "")
@@ -1900,24 +1900,34 @@ class ChatSession:
         there, and asked again with a recap when there is no session at all.
         """
         from .providers.base import TurnResult
-        tries = 0
-        while (res.is_error and NET_LOST_RE.search(res.error or "") and tries < NET_RETRY_MAX
-               and self._handover is None and not self._stopped.is_set()):
-            tries += 1
-            sent = getattr(self.provider, "submitted_delivery_id", None) == self._turn_id
-            if await _online():
-                # Already back: a blip, tried again after a moment.
-                if not await self._retry_delay(NET_BLIP_DELAY_S):
+        tries = auth_tries = 0
+        sent = False
+        while self._handover is None and not self._stopped.is_set():
+            sent = (sent or self._turn_has_output
+                    or getattr(self.provider, "submitted_delivery_id", None) == self._turn_id)
+            if res.is_error and NET_LOST_RE.search(res.error or "") and tries < NET_RETRY_MAX:
+                tries += 1
+                if await _online():
+                    # Already back: a blip, tried again after a moment.
+                    if not await self._retry_delay(NET_BLIP_DELAY_S):
+                        break
+                else:
+                    log.warning("chat %s: the turn lost the network; waiting for it to come back", self.chat_id)
+                    while not await _online():
+                        if not await self._retry_delay(NET_POLL_S):
+                            break
+                    if self._stopped.is_set():
+                        break
+                    log.warning("chat %s: the network is back; picking the turn up again", self.chat_id)
+            elif tries and res.is_error and res.auth_failed and auth_tries < AUTH_RETRY_MAX:
+                # Every chat on a sign-in wakes when the network does, and all of
+                # them renew its token at once; a fresh process reads the winner's.
+                auth_tries += 1
+                if not await self._retry_delay(AUTH_RETRY_DELAY_S * auth_tries):
                     break
             else:
-                log.warning("chat %s: the turn lost the network; waiting for it to come back", self.chat_id)
-                while not await _online():
-                    if not await self._retry_delay(NET_POLL_S):
-                        break
-                if self._stopped.is_set():
-                    break
-                log.warning("chat %s: the network is back; picking the turn up again", self.chat_id)
-            if res.session_id and owner:
+                break
+            if res.session_id and owner and not res.auth_failed:
                 self._remember_session(owner, res.session_id)
             replay = prompt is not None and not self._turn_has_output
             chat = self.db.get_chat(self.chat_id)
@@ -1927,7 +1937,9 @@ class ChatSession:
                 self._retry_handover = replay
                 break
             chat = self.db.get_chat(self.chat_id) or chat
-            handoff, self._handoff = self._handoff, None
+            # A tool switch made during the wait brings its transcript; it is
+            # spent only once the tool has taken it.
+            handoff = self._handoff
             if chat.get("provider_session_id"):
                 if prompt is not None and not sent:
                     again, files = f"{handoff or ''}{prompt}", attachments
@@ -1947,6 +1959,9 @@ class ChatSession:
             except Exception as exc:
                 log.exception("turn crashed while picking up after a network loss")
                 res = TurnResult(None, None, None, None, None, True, str(exc))
+                break
+            if handoff and getattr(self.provider, "submitted_delivery_id", None) == self._turn_id:
+                self._handoff = None
         if self._stopped.is_set() and res.is_error and NET_LOST_RE.search(res.error or ""):
             # Stopped while it waited: a stop, not a failure.
             res = TurnResult(res.session_id, None, None, None, None, stop_reason="interrupted")
