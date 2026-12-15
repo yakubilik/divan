@@ -5592,6 +5592,20 @@ class Server:
         except ValueError as exc:
             raise Err("ustabasi_refused", str(exc))
 
+    async def h_ustabasi_add(self, dev: Device, d: dict) -> dict:
+        """File a ticket in this computer's own queue: the spec `ustabasi add
+        --json` takes, as another computer hands one over (`divan ticket
+        forward`). The queue's CLI files it and owns every rule; a card with
+        no definition of done is refused here as well, before anything runs."""
+        card = d.get("card")
+        if not isinstance(card, dict) or not isinstance(card.get("done_criteria"), list) \
+                or not any(str(c).strip() for c in card["done_criteria"]):
+            raise Err("bad_card", "a ticket needs card.done_criteria")
+        try:
+            return {"id": await ustabasimod.add(d)}
+        except ValueError as exc:
+            raise Err("ustabasi_refused", str(exc))
+
     async def h_ustabasi_note(self, dev: Device, d: dict) -> dict:
         """Answer a ticket that stopped to ask. The only write this daemon
         makes to that queue, and it goes through the queue's own CLI."""
@@ -6725,6 +6739,10 @@ class Server:
             # unless told `call: false`, and the old call is gone.
             "call": False,
             "npm": tools.npm_available(),
+            # On AC or battery, and how full (`pmset -g batt`): what a computer
+            # handing it a ticket asks first (`divan ticket forward`). Null
+            # where there is no such reading.
+            "power": _power(),
             # Every device is told, every time it asks and every time it
             # changes. A computer that can be driven from a pocket does not get
             # to be discreet about it.
@@ -7577,6 +7595,27 @@ class Server:
                                       "data": await self.host_info_async(), "ts": time.time()})
             await self.archive_quiet()
         return {"hours": self.cfg.auto_archive_h}
+
+
+def parse_pmset(text: str) -> dict | None:
+    """`pmset -g batt` as {"ac": bool, "percent": int|None}; None when it says
+    nothing about a power source. A desktop Mac has no battery line, so no
+    percent."""
+    src = re.search(r"drawing from '([^']+)'", text or "")
+    if not src:
+        return None
+    pct = re.search(r"(\d+)%", text)
+    return {"ac": src[1] == "AC Power", "percent": int(pct[1]) if pct else None}
+
+
+def _power() -> dict | None:
+    if sys.platform != "darwin":
+        return None
+    try:
+        r = subprocess.run(["pmset", "-g", "batt"], capture_output=True, text=True, timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return parse_pmset(r.stdout)
 
 
 def _os_version() -> str:
