@@ -138,6 +138,13 @@ export function apply(items: Item[], ev: RacEvent): Item[] {
 
     case 'text.delta': {
       const seg = Number(d.segment ?? 0);
+      if (d.reset) {
+        const cleaned = items.filter((it) => !(it.kind === 'assistant' && !it.done && it.segment === seg));
+        const base = cleaned.length === items.length ? items : cleaned;
+        if (!d.text) return base;
+        const resetId = ev.seq != null ? `s${ev.seq}` : `l${ev.event}-${ts}-${base.length}`;
+        return [...base, { kind: 'assistant', id: resetId, ts, segment: seg, text: String(d.text), done: false }];
+      }
       const i = lastOpenSegment(items, seg);
       if (i < 0) {
         return [...items, { kind: 'assistant', id, ts, segment: seg, text: d.text ?? '', done: false }];

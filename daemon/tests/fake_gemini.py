@@ -49,8 +49,11 @@ def update(sid: str, u: dict) -> None:
     say({"method": "session/update", "params": {"sessionId": sid, "update": u}})
 
 
-def chunk(sid: str, text: str) -> None:
-    update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
+def chunk(sid: str, text: str, meta: dict | None = None) -> None:
+    payload: dict = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}
+    if meta:
+        payload["_meta"] = meta
+    update(sid, payload)
 
 
 def thought(sid: str, text: str) -> None:
@@ -247,20 +250,29 @@ def scripted_steps(rid, sid: str, text: str, cancel_ev: threading.Event) -> bool
             say({"id": rid, "result": {"stopReason": "cancelled"}})
             return True
         if "chunk" in step:
-            chunk(sid, step["chunk"])
+            chunk(sid, step["chunk"], step.get("meta"))
+        if "reset_chunk" in step:
+            chunk(sid, step["reset_chunk"], {"reset": True})
         if "thought" in step:
             thought(sid, step["thought"])
         if "tool_start" in step:
             info = step["tool_start"]
-            cmd = info.get("command") or info["title"]
-            update(sid, {
+            kind = info.get("kind", "execute")
+            raw_input = info.get("raw_input")
+            if raw_input is None and kind == "execute":
+                raw_input = {"CommandLine": info.get("command") or info["title"]}
+            call_payload: dict = {
                 "sessionUpdate": "tool_call",
                 "toolCallId": info["id"],
                 "status": info.get("status", "in_progress"),
                 "title": info["title"],
-                "kind": info.get("kind", "execute"),
-                "rawInput": {"CommandLine": cmd},
-            })
+                "kind": kind,
+            }
+            if info.get("name"):
+                call_payload["name"] = info["name"]
+            if raw_input is not None:
+                call_payload["rawInput"] = raw_input
+            update(sid, call_payload)
         if "tool_done" in step:
             info = step["tool_done"]
             out = info.get("output", "")

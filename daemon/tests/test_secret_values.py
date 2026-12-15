@@ -393,3 +393,66 @@ def test_nothing_known_leaves_payloads_untouched():
     payload = {"output": "anything"}
     assert secret_values.scrub_obj(payload) is payload
     assert not secret_values.due()
+
+
+def test_reset_delta_discards_held_tail_and_forwards_clear_only_reset():
+    secret_values.set_value(SERVICE, FAKE_VALUE)
+
+    # 1. Direct Stream.pending() and Stream.feed() with a clear-only reset delta.
+    stream = secret_values.Stream()
+    first, data = stream.feed("text.delta", {"segment": 0, "text": "Aborted prefix pla"})
+    assert first == [] and data == {"segment": 0, "text": "Aborted prefix "}
+    assert "text.delta" in stream._held
+
+    reset_payload = {"segment": 0, "text": "", "reset": True}
+    assert stream.pending("text.delta", reset_payload) == ""
+    first, reset_out = stream.feed("text.delta", reset_payload)
+    assert first == []
+    assert reset_out == {"segment": 0, "text": "", "reset": True}
+    assert stream.flush() == []
+
+    # Next chunk after reset must not carry the discarded "pla" prefix.
+    first, after = stream.feed("text.delta", {"segment": 0, "text": "inpass42 would have matched if stale"})
+    assert first == [] and after == {"segment": 0, "text": "inpass42 would have matched if stale"}
+
+    # 2. Direct Stream.feed() without prior pending() also discards held tail on reset (same or different segment)
+    # and handles a replacement reset chunk whose own tail holds a secret prefix without re-sending reset on flush.
+    stream2 = secret_values.Stream()
+    stream2.feed("text.delta", {"segment": 0, "text": "Stale tail plain"})
+    assert "text.delta" in stream2._held
+    first2, repl_out = stream2.feed(
+        "text.delta",
+        {"segment": 0, "text": f"Fresh {FAKE_VALUE} ending in plain", "reset": True},
+    )
+    assert first2 == []
+    assert repl_out == {"segment": 0, "text": f"Fresh {secret_values.BLANK} ending in ", "reset": True}
+    flushed2 = stream2.flush()
+    assert flushed2 == [("text.delta", {"segment": 0, "text": "plain"})]
+
+    # 3. End-to-end through ChatSession provider emit wrapper: clear-only reset reaches broadcast clients.
+    async def go():
+        clients = Clients()
+        db, s = _session(clients)
+        s.cfg.demo = True
+        emit = s._make_provider(db.get_chat(s.chat_id)).emit
+        await emit("text.delta", {"segment": 0, "text": "Partial ending in plainp"}, False)
+        await emit("text.delta", {"segment": 0, "text": "", "reset": True}, False)
+        await emit("thinking.delta", {"text": "Retrying..."}, False)
+        await emit("text.delta", {"segment": 0, "text": "ass42 is not glued onto the aborted prefix."}, False)
+        await emit("message.assistant", {"segment": 0, "text": "ass42 is not glued onto the aborted prefix."}, True)
+
+        deltas = [json.loads(m)["data"] for m in clients.sent if json.loads(m)["event"] == "text.delta"]
+        assert deltas == [
+            {"segment": 0, "text": "Partial ending in "},
+            {"segment": 0, "text": "", "reset": True},
+            {"segment": 0, "text": "ass42 is not glued onto the aborted prefix."},
+        ]
+        events_order = [json.loads(m)["event"] for m in clients.sent]
+        reset_idx = next(
+            i for i, m in enumerate(clients.sent)
+            if json.loads(m)["event"] == "text.delta" and json.loads(m)["data"].get("reset")
+        )
+        think_idx = events_order.index("thinking.delta")
+        assert reset_idx < think_idx
+
+    asyncio.run(go())

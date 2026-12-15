@@ -188,6 +188,9 @@ COMMAND_TOOLS = frozenset({"run_command", "send_command_input", "run_workflow", 
 FILE_TOOLS = frozenset({"write_to_file", "write_file", "edit_file", "replace_file_content",
                         "multi_replace_file_content", "sed_file", "notebook_edit"})
 WRITE_TOOLS = frozenset({"write_to_file", "write_file"})
+# Tools that launch asynchronous background work and return immediately while
+# keeping the ACP turn open waiting for a reactive wakeup notification.
+BACKGROUND_WAKE_TOOLS = frozenset({"invoke_subagent", "schedule", "run_workflow", "swarm"})
 # The kinds of call that only look. They pass without the hooks, which guard
 # what acts; everything else is judged by them, with what it acts on.
 LOOK_KINDS = ("read", "search", "fetch", "think")
@@ -1075,6 +1078,20 @@ def _tool_summary(tool: str, args: dict) -> str:
     return tool
 
 
+def _is_background_wake_call(call: dict) -> bool:
+    """Whether `call` launches background work that wakes the turn later."""
+    name = str(call.get("name") or "").strip().lower()
+    if name:
+        return name in BACKGROUND_WAKE_TOOLS
+    title = str(call.get("title") or "").strip().lower()
+    if not title:
+        return False
+    parts = [p for p in re.split(r"[\s(:]+", title) if p]
+    if not parts:
+        return False
+    return parts[0] in BACKGROUND_WAKE_TOOLS or "_".join(parts[:2]) in BACKGROUND_WAKE_TOOLS
+
+
 def _guard_recovery_prompt(reason: str, canceled_tools: str | None = None) -> str:
     if canceled_tools:
         return (
@@ -1132,6 +1149,8 @@ class GeminiProvider(Provider):
         self._flush_timer: asyncio.Task | None = None
         self._flush_tasks: set[asyncio.Task] = set()
         self._flush_lock = asyncio.Lock()
+        self._background_wait = False
+        self._bg_wake_tids: set[str] = set()
         self._started: set[str] = set()
         self._finished: set[str] = set()
         self._tool_labels: dict[str, str] = {}
@@ -1367,6 +1386,9 @@ class GeminiProvider(Provider):
                 ordered.append(tid)
         return ordered
 
+    def _waiting_on_background(self) -> bool:
+        return bool(self._open_tool_ids() or self._background_wait)
+
     def _on_request_done(self, task: asyncio.Task) -> None:
         self._requests.discard(task)
         self._watchdog_wake.set()
@@ -1438,12 +1460,22 @@ class GeminiProvider(Provider):
             decision = "deny"
         if self._in_turn:
             self._touch_activity()
+            tid = str(call.get("toolCallId") or "")
             if guard_reason is not None:
                 self._record_guard_refusal(call, guard_reason)
+                if tid in self._bg_wake_tids:
+                    self._bg_wake_tids.discard(tid)
+                    self._background_wait = bool(self._bg_wake_tids)
             elif decision not in ("allow", "allow_session"):
-                tid = str(call.get("toolCallId") or "")
                 if tid:
                     self._refused_tids.add(tid)
+                if tid in self._bg_wake_tids:
+                    self._bg_wake_tids.discard(tid)
+                    self._background_wait = bool(self._bg_wake_tids)
+            elif _is_background_wake_call(call):
+                if tid:
+                    self._bg_wake_tids.add(tid)
+                self._background_wait = True
         await self._send({"id": rid, "result": _answer(params.get("options") or [], decision)})
         if self._in_turn and guard_reason is not None and not self._planner_after_refusal:
             self._refusal_at = time.monotonic()
@@ -1558,7 +1590,7 @@ class GeminiProvider(Provider):
 
     # ── updates → events ───────────────────────────────────────────────────
     def _schedule_flush_timer(self) -> None:
-        if not self._in_turn:
+        if not self._in_turn or not self._waiting_on_background():
             return
         if self._flush_timer is not None and not self._flush_timer.done():
             self._flush_timer.cancel()
@@ -1585,13 +1617,13 @@ class GeminiProvider(Provider):
             return
         if self._flush_timer is me:
             self._flush_timer = None
-        if self._in_turn and self._seg_text:
+        if self._in_turn and self._seg_text and self._waiting_on_background():
             await self._flush(_from_timer=True)
 
     async def _flush(self, *, _from_timer: bool = False) -> None:
         await self._cancel_flush_timer()
         async with self._flush_lock:
-            if _from_timer and not self._in_turn:
+            if _from_timer and (not self._in_turn or not self._waiting_on_background()):
                 return
             text = "".join(self._seg_text).strip()
             self._seg_text = []
@@ -1600,6 +1632,16 @@ class GeminiProvider(Provider):
             seg = self._segment
             self._segment += 1
             await self.emit("message.assistant", {"segment": seg, "text": redact(text)}, True)
+
+    async def _discard_stream(self) -> None:
+        await self._cancel_flush_timer()
+        async with self._flush_lock:
+            had_text = bool(self._seg_text)
+            self._seg_text = []
+            if not had_text:
+                return
+            seg = self._segment
+            await self.emit("text.delta", {"segment": seg, "text": "", "reset": True}, False)
 
     def _note_planner_activity(self, *, has_text: bool = False) -> None:
         self._planner_after_refusal = True
@@ -1632,25 +1674,44 @@ class GeminiProvider(Provider):
     async def _update(self, u: dict) -> None:
         kind = u.get("sessionUpdate")
         text = (u.get("content") or {}).get("text") if isinstance(u.get("content"), dict) else None
-        if kind == "agent_message_chunk" and text:
-            if text.startswith("[MODE_UPDATE]"):
+        reset = bool((u.get("_meta") or {}).get("reset")) if kind == "agent_message_chunk" else False
+        if kind == "agent_message_chunk" and (text or reset):
+            if text and text.startswith("[MODE_UPDATE]"):
                 return          # the CLI telling itself its approval mode changed
+            if reset:
+                await self._cancel_flush_timer()
             if self._flush_lock.locked():
                 async with self._flush_lock:
                     pass
-            if (u.get("_meta") or {}).get("reset"):
+            if reset:
                 self._seg_text = []     # a retried answer starts again
-            self._note_planner_activity(has_text=True)
-            self._seg_text.append(text)
-            self._schedule_flush_timer()
-            await self.emit("text.delta", {"segment": self._segment, "text": text}, False)
+            if text:
+                self._note_planner_activity(has_text=True)
+                self._seg_text.append(text)
+                self._schedule_flush_timer()
+            delta: dict[str, Any] = {"segment": self._segment, "text": text or ""}
+            if reset:
+                delta["reset"] = True
+            await self.emit("text.delta", delta, False)
         elif kind == "agent_thought_chunk" and text:
             self._note_planner_activity(has_text=False)
             if self._seg_text or self._flush_lock.locked():
-                await self._flush()
+                if self._waiting_on_background():
+                    await self._flush()
+                else:
+                    await self._discard_stream()
             await self.emit("thinking.delta", {"text": text}, False)
         elif kind in ("tool_call", "tool_call_update"):
             tid = str(u.get("toolCallId") or "")
+            status = u.get("status")
+            if (
+                tid not in self._refused_tids
+                and status not in ("failed", "cancelled", "rejected")
+                and _is_background_wake_call(u)
+            ):
+                if tid:
+                    self._bg_wake_tids.add(tid)
+                self._background_wait = True
             if tid and tid not in self._started and (kind == "tool_call" or u.get("title")):
                 self._started.add(tid)
                 if tid not in self._refused_tids:
@@ -1660,10 +1721,15 @@ class GeminiProvider(Provider):
                 self._tool_labels[tid] = _tool_summary(tool, args)
                 self._watchdog_wake.set()
                 await self.emit("tool.use", {"id": tid, "tool": tool, "input": args}, True)
-            if tid in self._started and tid not in self._finished and u.get("status") in (
+            if tid in self._started and tid not in self._finished and status in (
                 "completed", "failed", "cancelled", "rejected"
             ):
+                if self._seg_text or self._flush_lock.locked():
+                    await self._flush()
                 self._finished.add(tid)
+                if status in ("failed", "cancelled", "rejected") and tid in self._bg_wake_tids:
+                    self._bg_wake_tids.discard(tid)
+                    self._background_wait = bool(self._bg_wake_tids)
                 self._watchdog_wake.set()
                 guard_reason = self._guard_refusals_by_tid.get(tid)
                 raw_out = _text_of(u.get("content")).strip()
@@ -1673,7 +1739,7 @@ class GeminiProvider(Provider):
                     is_error = True
                 else:
                     output = _text_of(u.get("content"))
-                    is_error = u.get("status") in ("failed", "cancelled", "rejected")
+                    is_error = status in ("failed", "cancelled", "rejected")
                 await self.emit("tool.result", {"id": tid, "output": redact(output)[:4000],
                                                 "is_error": is_error}, True)
 
@@ -1835,6 +1901,8 @@ class GeminiProvider(Provider):
                 blocks.append({"type": "text", "text": line})
         await self._cancel_flush_timer()
         self._segment, self._seg_text = 0, []
+        self._background_wait = False
+        self._bg_wake_tids = set()
         self._started, self._finished = set(), set()
         self._tool_labels = {}
         self._guard_refusals_by_tid = {}
