@@ -19,6 +19,7 @@ import { alert } from '../src/components/overlay';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import { skipLaunch } from '../src/launch';
 import { LanConsent } from '../src/components/lan-consent';
+import { UpdateWall } from '../src/components/update-wall';
 import { parsePairCode } from '../src/pair';
 
 /** Presented over the page by the app's own sheet (see components/sheet). */
@@ -286,6 +287,9 @@ export default function RootLayout() {
       <LanConsent />
       <MenuHost />
       <DialogHost />
+      {/* An app the App Store has a newer version of is held here, over all of
+          it, until it is updated (src/app-update.ts). */}
+      <UpdateWall />
     </SafeAreaProvider>
   );
 }
