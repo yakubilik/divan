@@ -76,6 +76,11 @@ def ask_about(sid: str, n: int, call: dict) -> str:
 
 
 def prompt(rid, sid: str, text: str) -> None:
+    if text.startswith("BATCH "):
+        for n, item in enumerate(json.loads(text[len("BATCH "):])):
+            chunk(sid, f" {item['label']} {ask_about(sid, n, item['call'])}")
+        say({"id": rid, "result": {"stopReason": "end_turn"}})
+        return
     if "CALLS" in text:
         for n, (label, call) in enumerate(OTHER_CALLS.items()):
             chunk(sid, f" {label} {ask_about(sid, n, call)}")
