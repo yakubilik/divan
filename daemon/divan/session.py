@@ -319,6 +319,10 @@ class ChatSession:
         self._handover: tuple[str | None, str] | None = None
         self._retry_handover = False
         self._turn_has_output = False
+        # Whether this turn's message is in the tool's session: some attempt
+        # wrote it there and was not refused (`_run_provider`), and whether the
+        # last attempt was that one.
+        self._delivered = self._took_last = False
         #: The provider's streamed text, held back where it could be the start
         #: of a known keychain value (secret_values.Stream): the pieces a
         #: client joins never hold one whole. What is held goes out when the
@@ -1619,8 +1623,16 @@ class ChatSession:
         provider.stop_event = self._stopped
         note = getattr(provider, "skills_note", None)
         surface, self._surface_pending = getattr(self, "_surface_pending", None), None
+        self._took_last = False
         try:
-            return await provider.run(prompt, attachments)
+            res = await provider.run(prompt, attachments)
+            # A refused attempt's session is not kept (`_past_auth_failure`,
+            # `_past_limit_blip`), so what it was given is not in the chat's.
+            self._took_last = (provider.submitted_delivery_id == turn_id and not (
+                res.is_error and (getattr(res, "auth_failed", False)
+                                  or LIMIT_BLIP_RE.search(res.error or ""))))
+            self._delivered = self._delivered or self._took_last
+            return res
         finally:
             if (surface and f"[{SURFACES[surface]}]" in prompt
                     and provider.submitted_delivery_id == turn_id):
@@ -1639,7 +1651,7 @@ class ChatSession:
             return
         assert self.provider is not None
         owner = self._provider_owner
-        self._turn_has_output = False
+        self._turn_has_output = self._delivered = False
         self.turn_started = time.time()
         await self.emit("turn.started", {}, False)
         if self._stopped.is_set():
@@ -1901,10 +1913,7 @@ class ChatSession:
         """
         from .providers.base import TurnResult
         tries = auth_tries = 0
-        sent = False
         while self._handover is None and not self._stopped.is_set():
-            sent = (sent or self._turn_has_output
-                    or getattr(self.provider, "submitted_delivery_id", None) == self._turn_id)
             if res.is_error and NET_LOST_RE.search(res.error or "") and tries < NET_RETRY_MAX:
                 tries += 1
                 if await _online():
@@ -1927,7 +1936,7 @@ class ChatSession:
                     break
             else:
                 break
-            if res.session_id and owner and not res.auth_failed:
+            if res.session_id and owner and self._took_last:
                 self._remember_session(owner, res.session_id)
             replay = prompt is not None and not self._turn_has_output
             chat = self.db.get_chat(self.chat_id)
@@ -1941,7 +1950,7 @@ class ChatSession:
             # spent only once the tool has taken it.
             handoff = self._handoff
             if chat.get("provider_session_id"):
-                if prompt is not None and not sent:
+                if prompt is not None and not (self._delivered or self._turn_has_output):
                     again, files = f"{handoff or ''}{prompt}", attachments
                 else:
                     again, files = f"{handoff or ''}{NET_PROMPT}", None
@@ -1960,9 +1969,9 @@ class ChatSession:
                 log.exception("turn crashed while picking up after a network loss")
                 res = TurnResult(None, None, None, None, None, True, str(exc))
                 break
-            if handoff and getattr(self.provider, "submitted_delivery_id", None) == self._turn_id:
+            if handoff and self._took_last:
                 self._handoff = None
-        if self._stopped.is_set() and res.is_error and NET_LOST_RE.search(res.error or ""):
+        if self._stopped.is_set() and res.is_error and tries:
             # Stopped while it waited: a stop, not a failure.
             res = TurnResult(res.session_id, None, None, None, None, stop_reason="interrupted")
         return res, owner
