@@ -47,6 +47,7 @@ FLUSH_S = 0.01                # output is coalesced this long before it is sent
 CHUNK_MAX = 64 * 1024         # one term.output carries at most this much
 BUFFER_MAX = 256 * 1024       # reading pauses while this much is unsent
 KILL_GRACE_S = 1.0            # SIGHUP, then this long, then SIGKILL
+KILL_WAIT_S = 3.0             # SIGKILL loop and final reap wait at most this long
 MIN_DIM, MAX_DIM = 1, 1000
 
 Send = Callable[[object, dict], Awaitable[None]]
@@ -178,6 +179,8 @@ class Terms:
         view = memoryview(raw)
         deadline = time.monotonic() + 2.0
         while view:
+            if t.ended:
+                raise Err("no_term", "that terminal has ended")
             try:
                 n = os.write(t.master, view)
                 view = view[n:]
@@ -300,6 +303,22 @@ class Terms:
             return
         t.ended = True
         code: int | None = None
+        master_closed = False
+
+        def close_master() -> None:
+            nonlocal master_closed
+            if master_closed:
+                return
+            master_closed = True
+            try:
+                self._stop_reading(t)
+            except Exception:
+                t.reading = False
+            try:
+                os.close(t.master)
+            except OSError:
+                pass
+
         try:
             self._stop_reading(t)
             if t.flushing is not None:
@@ -315,19 +334,17 @@ class Terms:
                     break
                 t.buf += more
             await self._flush(t, final=True)
+            # Close the master before waiting: on macOS, an exiting shell can
+            # sit in `ptsclose` (`?Es`, P_WEXIT) waiting for the master fd to
+            # close, so waiting with the master still open deadlocks both sides.
+            close_master()
             code = await self._wait(t)
         except Exception as exc:
             log.warning("term %s: ending it failed: %r", t.id, exc)
+            close_master()
             code = await asyncio.to_thread(_reap_now, t)
         finally:
-            try:
-                self._stop_reading(t)
-            except Exception:
-                t.reading = False
-            try:
-                os.close(t.master)
-            except OSError:
-                pass
+            close_master()
             self.terms.pop(t.id, None)
         log.info("term %s ended: pid %s, code %s", t.id, t.pid, code)
         try:
@@ -347,14 +364,27 @@ class Terms:
         deadline = time.monotonic() + KILL_GRACE_S
         while not await asyncio.to_thread(_exited, t.pid) and time.monotonic() < deadline:
             await asyncio.sleep(0.02)
+        kill_deadline = time.monotonic() + KILL_WAIT_S
+        timed_out = False
         while not await asyncio.to_thread(_exited, t.pid):
             _signal_group(t.pid, signal.SIGKILL)
+            if time.monotonic() >= kill_deadline:
+                timed_out = not await asyncio.to_thread(_exited, t.pid)
+                break
             await asyncio.sleep(0.02)
         # Whatever the shell left running in its own group, or in the groups
         # job control gave its background jobs, would keep running with nobody
         # to see it: end it too.
         await asyncio.to_thread(_kill_session, t.pid)
-        return await asyncio.get_running_loop().run_in_executor(None, t.proc.wait)
+        try:
+            code = await asyncio.to_thread(t.proc.wait, timeout=KILL_WAIT_S)
+        except subprocess.TimeoutExpired as exc:
+            log.warning("term %s: pid %s could not be reaped: %r", t.id, t.pid, exc)
+            return t.proc.returncode
+        if timed_out:
+            log.warning("term %s: pid %s did not report exit within %.2fs before reap",
+                        t.id, t.pid, KILL_WAIT_S)
+        return code
 
     async def kill(self, t: Term, why: str) -> None:
         if t.ended:
@@ -455,7 +485,7 @@ def _reap_now(t: Term) -> int | None:
     except OSError:
         pass
     try:
-        return t.proc.wait(timeout=KILL_GRACE_S)
+        return t.proc.wait(timeout=KILL_WAIT_S)
     except Exception as exc:
         log.warning("term %s: pid %s could not be reaped: %r", t.id, t.pid, exc)
         return t.proc.returncode
