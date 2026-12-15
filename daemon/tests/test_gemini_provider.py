@@ -23,7 +23,11 @@ Guarded here:
     reach agy;
   * an account Google has not verified yet is not used;
   * a spent plan is reported as the sign-in's limit, in the words the session
-    hands a turn to the pool by.
+    hands a turn to the pool by;
+  * automatic Divan guard refusals recover when agy ends the turn silently
+    (Case A) or stalls with an open background tool (Case B), capped at
+    MAX_GUARD_RECOVERIES, while human denials and user stops are respected and
+    stalled turns hit the general silence watchdog.
 """
 from __future__ import annotations
 
@@ -421,4 +425,274 @@ def test_agy_command_guard_allows_benign_brain_reads_and_refuses_config_and_bypa
         assert not _touches_agy_config("grep -iE 'rac\\.gemini.*' ~/.divan/logs/daemon.log", None)
         assert _touches_agy_config(f"ls -la {real_agy}/antigravity-cli/brain/{sid}/", None)
         await p.close()
+    asyncio.run(go())
+
+
+def _install_refusal_hook(message: str = "that is a main checkout") -> None:
+    hook = Path(tempfile.mkdtemp(prefix="dv-hook-")) / "guard.sh"
+    hook.write_text(f"#!/bin/sh\necho '{message}' >&2\nexit 2\n")
+    hook.chmod(0o755)
+    (Path(os.environ["DIVAN_CLAUDE_HOME"]) / "settings.json").write_text(
+        json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": str(hook)}]}]}})
+    )
+
+
+def test_case_a_guard_refusal_recovers_and_caps_looping_model(fake_gemini):
+    from divan.providers import gemini as gemini_mod
+
+    async def go():
+        # Built-in Divan agy-folder guard refusal recovers automatically when agy ends turn silently.
+        events_agy, asked_agy = [], []
+        p_agy = provider(events_agy, asked_agy, perm="bypass")
+        res_agy = await asyncio.wait_for(p_agy.run("REAL_ABORT_AGY_GUARD"), 10)
+        assert not res_agy.is_error, res_agy.error
+        assert "Recovered with another approach." in said(events_agy)
+        assert not asked_agy
+        prompts_agy = [m["params"]["prompt"][0]["text"] for m in sent(fake_gemini) if m.get("method") == "session/prompt"]
+        assert len(prompts_agy) == 2
+        assert "[Divan]" in prompts_agy[1] and "Antigravity configuration or account folders" in prompts_agy[1]
+
+        # Direct check of the remaining built-in Divan guard categories (secret-print, unreadable target, plan mode).
+        dec_secret, reason_secret = await p_agy._decide({
+            "name": "run_command",
+            "kind": "execute",
+            "title": "security find-generic-password -s test -w",
+            "args": {"CommandLine": "security find-generic-password -s test -w"},
+        })
+        assert dec_secret == "deny" and reason_secret
+        dec_nopath, reason_nopath = await p_agy._decide({
+            "name": "replace_file_content",
+            "kind": "edit",
+            "title": "Editing config",
+            "args": {},
+        })
+        assert dec_nopath == "deny" and reason_nopath and "target file or working folder" in reason_nopath
+        await p_agy.close()
+
+        events_plan, asked_plan = [], []
+        p_plan = provider(events_plan, asked_plan, perm="plan")
+        before_plan = len(sent(fake_gemini))
+        res_plan = await asyncio.wait_for(p_plan.run("REAL_ABORT_ONCE"), 10)
+        assert not res_plan.is_error, res_plan.error
+        assert "Recovered with another approach." in said(events_plan)
+        plan_prompts = [
+            m["params"]["prompt"][0]["text"]
+            for m in sent(fake_gemini)[before_plan:]
+            if m.get("method") == "session/prompt"
+        ]
+        assert len(plan_prompts) == 2 and "plan mode" in plan_prompts[1]
+        await p_plan.close()
+
+        # Claude Code PreToolUse hook refusal surfaces guard reason on tool.result and recovers via continuation.
+        _install_refusal_hook("that is a main checkout")
+        before = len(sent(fake_gemini))
+        events, asked = [], []
+        p = provider(events, asked, perm="bypass")
+        res = await asyncio.wait_for(p.run("REAL_ABORT_ONCE"), 10)
+        assert not res.is_error, res.error
+        assert not asked
+        assert res.usage == {"input_tokens": 11, "output_tokens": 6, "total_tokens": 17}
+        assert "OK, checking..." in said(events) and "Recovered with another approach." in said(events)
+        tool_results = [d for k, d in events if k == "tool.result"]
+        assert len(tool_results) == 1
+        assert tool_results[0]["is_error"] is True
+        assert "[Divan guard] Blocked: that is a main checkout" in tool_results[0]["output"]
+        prompts = [
+            m["params"]["prompt"][0]["text"]
+            for m in sent(fake_gemini)[before:]
+            if m.get("method") == "session/prompt"
+        ]
+        assert len(prompts) == 2
+        assert prompts[0] == "REAL_ABORT_ONCE"
+        assert "[Divan]" in prompts[1] and "that is a main checkout" in prompts[1]
+
+        # A model that keeps triggering guard refusals stops after MAX_GUARD_RECOVERIES (2) and returns an error.
+        assert gemini_mod.MAX_GUARD_RECOVERIES == 2
+        before_loop = len(sent(fake_gemini))
+        events_loop: list = []
+        p.emit = lambda kind, data, persist: _append_async(events_loop, (kind, data))
+        res_loop = await asyncio.wait_for(p.run("REAL_ABORT_LOOP"), 10)
+        assert res_loop.is_error and res_loop.error
+        assert "that is a main checkout" in res_loop.error
+        loop_prompts = [
+            m["params"]["prompt"][0]["text"]
+            for m in sent(fake_gemini)[before_loop:]
+            if m.get("method") == "session/prompt"
+        ]
+        assert len(loop_prompts) == 1 + gemini_mod.MAX_GUARD_RECOVERIES == 3
+
+        # A recovery prompt that still produces no assistant reply returns an error instead of silent idle.
+        events_empty: list = []
+        p.emit = lambda kind, data, persist: _append_async(events_empty, (kind, data))
+        res_empty = await asyncio.wait_for(p.run("REAL_ABORT_EMPTY_RECOVERY"), 10)
+        assert res_empty.is_error and res_empty.error
+        assert "that is a main checkout" in res_empty.error
+        await p.close()
+
+    asyncio.run(go())
+
+
+async def _append_async(target: list, item) -> None:
+    target.append(item)
+
+
+def test_case_b_post_refusal_stall_with_open_background_tool(fake_gemini, monkeypatch):
+    from divan.providers import gemini as gemini_mod
+
+    monkeypatch.setattr(gemini_mod, "POST_REFUSAL_STALL_S", 0.05)
+    monkeypatch.setattr(gemini_mod, "CANCEL_GRACE_S", 0.08)
+    _install_refusal_hook("that is a main checkout")
+
+    async def go():
+        # 1. fake_gemini honors session/cancel -> provider cancels wedged prompt and recovers on same session.
+        events, asked = [], []
+        p = provider(events, asked, perm="bypass")
+        res = await asyncio.wait_for(p.run("CASE_B_BG_STALL"), 5)
+        assert not res.is_error, res.error
+        assert not asked
+        assert "Recovered after background cancel." in said(events)
+        log = sent(fake_gemini)
+        methods = [m.get("method") for m in log if "method" in m]
+        assert "session/cancel" in methods
+        prompts = [m["params"]["prompt"][0]["text"] for m in log if m.get("method") == "session/prompt"]
+        assert len(prompts) == 2
+        assert "that is a main checkout" in prompts[1]
+        assert "pytest -q" in prompts[1] and "canceled" in prompts[1]
+        results = [d for k, d in events if k == "tool.result"]
+        assert len(results) == 2 and all(r["is_error"] for r in results)
+        # 2. A model looping in Case B also stops after MAX_GUARD_RECOVERIES (2) and returns an error.
+        before_loop = len(sent(fake_gemini))
+        res_loop = await asyncio.wait_for(p.run("CASE_B_BG_STALL_LOOP"), 5)
+        assert res_loop.is_error and res_loop.error
+        assert "that is a main checkout" in res_loop.error and "pytest -q" in res_loop.error
+        loop_prompts = [
+            m["params"]["prompt"][0]["text"]
+            for m in sent(fake_gemini)[before_loop:]
+            if m.get("method") == "session/prompt"
+        ]
+        assert len(loop_prompts) == 1 + gemini_mod.MAX_GUARD_RECOVERIES == 3
+        await p.close()
+
+        # 3. fake_gemini ignores session/cancel -> provider force-closes CLI and surfaces a clear error.
+        events2, asked2 = [], []
+        p2 = provider(events2, asked2, perm="bypass")
+        res2 = await asyncio.wait_for(p2.run("CASE_B_BG_STALL IGNORE_CANCEL"), 5)
+        assert res2.is_error and res2.error
+        assert "that is a main checkout" in res2.error
+        assert "pytest -q" in res2.error
+        assert p2._proc is None
+        await p2.close()
+        assert [t for t in asyncio.all_tasks() if t is not asyncio.current_task()] == []
+
+    asyncio.run(go())
+
+
+def test_general_silence_watchdog(fake_gemini, monkeypatch):
+    import time
+    from divan.providers import gemini as gemini_mod
+
+    async def go():
+        # (a) Open tool with no updates times out after OPEN_TOOL_SILENCE_S (and NOT earlier at IDLE_TURN_SILENCE_S).
+        monkeypatch.setattr(gemini_mod, "IDLE_TURN_SILENCE_S", 0.02)
+        monkeypatch.setattr(gemini_mod, "OPEN_TOOL_SILENCE_S", 0.09)
+        monkeypatch.setattr(gemini_mod, "CANCEL_GRACE_S", 0.08)
+        events_a, asked_a = [], []
+        p_a = provider(events_a, asked_a, perm="bypass")
+        t0 = time.monotonic()
+        res_a = await asyncio.wait_for(p_a.run("SILENCE_OPEN_TOOL"), 5)
+        elapsed_a = time.monotonic() - t0
+        assert res_a.is_error and res_a.error
+        assert elapsed_a >= 0.07
+        assert "Bash" in res_a.error and "sleep 9999" in res_a.error and "silence" in res_a.error
+        await p_a.close()
+
+        # (b) Silent prompt with no open tool times out after IDLE_TURN_SILENCE_S.
+        monkeypatch.setattr(gemini_mod, "IDLE_TURN_SILENCE_S", 0.05)
+        monkeypatch.setattr(gemini_mod, "OPEN_TOOL_SILENCE_S", 10.0)
+        events_b, asked_b = [], []
+        p_b = provider(events_b, asked_b, perm="bypass")
+        res_b = await asyncio.wait_for(p_b.run("SILENCE_IDLE_TURN"), 5)
+        assert res_b.is_error and res_b.error
+        assert "silence" in res_b.error and "no active tool" in res_b.error
+        await p_b.close()
+
+        # (c) Pending user approval does NOT trigger the silence watchdog while waiting for the user.
+        monkeypatch.setattr(gemini_mod, "IDLE_TURN_SILENCE_S", 0.04)
+        monkeypatch.setattr(gemini_mod, "OPEN_TOOL_SILENCE_S", 0.04)
+        events_c, asked_c = [], []
+
+        async def slow_approval(tool, inp, reason, hazard=None):
+            asked_c.append((tool, inp))
+            await asyncio.sleep(0.15)
+            return "allow"
+
+        p_c = provider(events_c, [], perm="ask")
+        p_c.approval = slow_approval
+        res_c = await asyncio.wait_for(p_c.run("hello ASK"), 5)
+        assert not res_c.is_error, res_c.error
+        assert len(asked_c) == 1
+        assert "decision allow" in said(events_c)
+        await p_c.close()
+
+        # (d) A fake_gemini that ignores session/cancel is terminated via close() so run() always returns.
+        monkeypatch.setattr(gemini_mod, "OPEN_TOOL_SILENCE_S", 0.04)
+        monkeypatch.setattr(gemini_mod, "IDLE_TURN_SILENCE_S", 10.0)
+        monkeypatch.setattr(gemini_mod, "CANCEL_GRACE_S", 0.05)
+        events_d, asked_d = [], []
+        p_d = provider(events_d, asked_d, perm="bypass")
+        await p_d._ensure()
+        wedged_proc = p_d._proc
+        assert wedged_proc is not None and wedged_proc.returncode is None
+        res_d = await asyncio.wait_for(p_d.run("SILENCE_OPEN_TOOL IGNORE_CANCEL"), 5)
+        assert res_d.is_error and res_d.error
+        assert "sleep 9999" in res_d.error
+        assert p_d._proc is None
+        assert wedged_proc.returncode is not None
+        await p_d.close()
+        assert [t for t in asyncio.all_tasks() if t is not asyncio.current_task()] == []
+
+    asyncio.run(go())
+
+
+def test_human_deny_and_user_stop_do_not_trigger_guard_auto_recovery(fake_gemini):
+    async def go():
+        # Human Deny from self.approval() is NOT a Divan guard refusal and must NOT auto-recover.
+        events, asked = [], []
+        p = provider(events, asked, perm="ask", answer="deny")
+        res = await asyncio.wait_for(p.run("REAL_ABORT_ONCE"), 5)
+        assert len(asked) == 1
+        assert not res.is_error, res.error
+        assert res.stop_reason == "end_turn"
+        assert "Recovered" not in said(events)
+        tool_results = [d for k, d in events if k == "tool.result"]
+        assert len(tool_results) == 1 and "[Divan guard]" not in tool_results[0]["output"]
+        prompts = [m["params"]["prompt"][0]["text"] for m in sent(fake_gemini) if m.get("method") == "session/prompt"]
+        assert prompts == ["REAL_ABORT_ONCE"]
+        await p.close()
+
+        # User stop (stop_event set) during a guard refusal also suppresses auto-recovery.
+        _install_refusal_hook("that is a main checkout")
+        before = len(sent(fake_gemini))
+        events_stop, asked_stop = [], []
+        p_stop = provider(events_stop, asked_stop, perm="bypass")
+        p_stop.stop_event = asyncio.Event()
+
+        async def emit_and_stop(kind, data, persist):
+            events_stop.append((kind, data))
+            if kind == "tool.use":
+                p_stop.stop_event.set()
+
+        p_stop.emit = emit_and_stop
+        res_stop = await asyncio.wait_for(p_stop.run("REAL_ABORT_ONCE"), 5)
+        assert not res_stop.is_error
+        assert res_stop.stop_reason == "interrupted"
+        assert "Recovered" not in said(events_stop)
+        stop_prompts = [
+            m["params"]["prompt"][0]["text"]
+            for m in sent(fake_gemini)[before:]
+            if m.get("method") == "session/prompt"
+        ]
+        assert stop_prompts == ["REAL_ABORT_ONCE"]
+        await p_stop.close()
+
     asyncio.run(go())

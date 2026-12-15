@@ -88,6 +88,14 @@ QUOTA_HOLD_S = 3600
 # say so rather than wait for ever.
 START_TIMEOUT_S = 30
 
+# Automatic recovery and silence watchdog limits for `agy acp` turns.
+# Kept at module scope so tests can monkeypatch them without sleeping.
+MAX_GUARD_RECOVERIES = 2
+POST_REFUSAL_STALL_S = 30.0
+OPEN_TOOL_SILENCE_S = 1800.0
+IDLE_TURN_SILENCE_S = 300.0
+CANCEL_GRACE_S = 5.0
+
 
 class GeminiError(RuntimeError):
     def __init__(self, error: dict):
@@ -1027,10 +1035,12 @@ async def _claude_hook_refusal(tool: str, args: dict, at: str, project: str) -> 
             try:
                 out, err = await asyncio.wait_for(proc.communicate(payload), float(hook.get("timeout") or 60))
             except asyncio.TimeoutError:
-                proc.kill()
-                await proc.wait()
                 log.warning("gemini: a Claude Code hook did not answer in time: %s", hook["command"])
                 return "a hook did not answer in time"
+            finally:
+                if proc.returncode is None:
+                    proc.kill()
+                    await proc.wait()
             said = err.decode("utf-8", "replace").strip()
             if proc.returncode == 2:
                 return said or "refused by a hook"
@@ -1047,6 +1057,50 @@ async def _claude_hook_refusal(tool: str, args: dict, at: str, project: str) -> 
                                              or spec.get("permissionDecision") == "deny"):
                 return str(answer.get("reason") or spec.get("permissionDecisionReason") or "refused by a hook")
     return None
+
+
+def _format_duration(seconds: float) -> str:
+    if seconds >= 10:
+        return f"{int(round(seconds))}s"
+    return f"{max(0.01, round(seconds, 3)):g}s"
+
+
+def _tool_summary(tool: str, args: dict) -> str:
+    for key in ("command", "file_path", "pattern", "url", "description"):
+        val = args.get(key)
+        if isinstance(val, str) and val.strip():
+            clean = redact(" ".join(val.split()))[:120]
+            return f"{tool} ({clean})"
+    return tool
+
+
+def _guard_recovery_prompt(reason: str, canceled_tools: str | None = None) -> str:
+    if canceled_tools:
+        return (
+            f"[Divan] Your previous tool call was blocked by Divan's guard ({reason}), not by the user, "
+            f"and the open background tool ({canceled_tools}) was canceled because the turn stalled after "
+            "the block. Continue using a different approach or explain the block to the person."
+        )
+    return (
+        f"[Divan] Your previous tool call was blocked by Divan's guard ({reason}), not by the user. "
+        "Continue using a different approach or explain the block to the person."
+    )
+
+
+def _merge_usage(acc: dict[str, int | None] | None, raw: dict | None) -> dict[str, int | None] | None:
+    if not isinstance(raw, dict) or not raw:
+        return acc
+    if acc is None:
+        acc = {"input_tokens": None, "output_tokens": None, "total_tokens": None}
+    for out_key, in_key in (
+        ("input_tokens", "inputTokens"),
+        ("output_tokens", "outputTokens"),
+        ("total_tokens", "totalTokens"),
+    ):
+        val = raw.get(in_key)
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            acc[out_key] = (acc[out_key] or 0) + int(val)
+    return acc
 
 
 class GeminiProvider(Provider):
@@ -1076,6 +1130,18 @@ class GeminiProvider(Provider):
         self._seg_text: list[str] = []
         self._started: set[str] = set()
         self._finished: set[str] = set()
+        self._tool_labels: dict[str, str] = {}
+        self._guard_refusals_by_tid: dict[str, str] = {}
+        self._refused_tids: set[str] = set()
+        self._unrecovered_guard_reason: str | None = None
+        self._refusal_at: float | None = None
+        self._planner_after_refusal = False
+        self._text_after_refusal = False
+        self._prompt_had_text = False
+        self._last_activity = time.monotonic()
+        self._awaiting_approval = 0
+        self._interrupted_at: float | None = None
+        self._watchdog_wake = asyncio.Event()
 
     @staticmethod
     def catalog() -> dict:
@@ -1283,6 +1349,24 @@ class GeminiProvider(Provider):
                 if not fut.done():
                     fut.set_exception(error if isinstance(error, Exception) else RuntimeError(error))
 
+    def _touch_activity(self) -> None:
+        self._last_activity = time.monotonic()
+
+    def _is_stopped(self) -> bool:
+        return (self.stop_event is not None and self.stop_event.is_set()) or self._interrupted_at is not None
+
+    def _open_tool_ids(self) -> list[str]:
+        active = (self._started - self._finished) - self._refused_tids
+        ordered = [tid for tid in self._tool_labels if tid in active]
+        for tid in sorted(active):
+            if tid not in self._tool_labels:
+                ordered.append(tid)
+        return ordered
+
+    def _on_request_done(self, task: asyncio.Task) -> None:
+        self._requests.discard(task)
+        self._watchdog_wake.set()
+
     async def _handle(self, m: dict) -> None:
         if "id" in m and "method" not in m:
             fut = self._pending.get(m["id"])
@@ -1296,24 +1380,70 @@ class GeminiProvider(Provider):
         if "id" in m:
             task = asyncio.create_task(self._server_request(m["id"], method, params))
             self._requests.add(task)
-            task.add_done_callback(self._requests.discard)
+            task.add_done_callback(self._on_request_done)
             return
         if method == "session/update" and self._in_turn:
+            self._touch_activity()
             await self._update(params.get("update") or {})
 
     # ── approvals ──────────────────────────────────────────────────────────
+    async def _ask(self, tool: str, tool_input: dict, reason: str | None,
+                   hazard: str | None | bool = False) -> str:
+        self._touch_activity()
+        self._awaiting_approval += 1
+        self._watchdog_wake.set()
+        try:
+            decision = await self.approve(tool, tool_input, reason, hazard)
+            out = decision.get("decision", "deny") if isinstance(decision, dict) else str(decision)
+            if out not in ("allow", "allow_session"):
+                # Human denial or expired card: never misread as a guard refusal.
+                self._unrecovered_guard_reason = None
+                self._refusal_at = None
+            return out
+        finally:
+            self._awaiting_approval = max(0, self._awaiting_approval - 1)
+            self._touch_activity()
+            self._watchdog_wake.set()
+
+    def _record_guard_refusal(self, call: dict, reason: str) -> None:
+        clean = redact(" ".join(reason.split())).strip()[:300] or "refused by Divan guard"
+        tid = str(call.get("toolCallId") or "")
+        if tid:
+            self._guard_refusals_by_tid[tid] = clean
+            self._refused_tids.add(tid)
+        self._unrecovered_guard_reason = clean
+        self._planner_after_refusal = False
+        self._text_after_refusal = False
+        self._refusal_at = time.monotonic()
+        self._watchdog_wake.set()
+
     async def _server_request(self, rid: Any, method: str, params: dict) -> None:
         if method != "session/request_permission":
             # No file system or terminal was offered in `initialize`.
             await self._send({"id": rid, "error": {"code": -32601,
                               "message": "Divan does not support this Gemini request: " + method}})
             return
+        if self._in_turn:
+            self._touch_activity()
+        call = params.get("toolCall") or {}
+        guard_reason: str | None = None
         try:
-            decision = await self._decide(params.get("toolCall") or {})
+            decision, guard_reason = await self._decide(call)
         except Exception as exc:
             log.warning("approval handling failed: %s", exc)
             decision = "deny"
+        if self._in_turn:
+            self._touch_activity()
+            if guard_reason is not None:
+                self._record_guard_refusal(call, guard_reason)
+            elif decision not in ("allow", "allow_session"):
+                tid = str(call.get("toolCallId") or "")
+                if tid:
+                    self._refused_tids.add(tid)
         await self._send({"id": rid, "result": _answer(params.get("options") or [], decision)})
+        if self._in_turn and guard_reason is not None and not self._planner_after_refusal:
+            self._refusal_at = time.monotonic()
+            self._watchdog_wake.set()
 
     def _judged(self, call: dict) -> tuple[str, list[tuple[str, dict, str]]] | None:
         """What a call that acts is, and what the computer's Claude Code hooks
@@ -1342,18 +1472,20 @@ class GeminiProvider(Provider):
             return "file", [(tool, {"file_path": p}, cwd) for p in paths]
         return "other", [((name or title.split(" (", 1)[0] or "Tool")[:80], raw or {"description": title}, cwd)]
 
-    async def _decide(self, call: dict) -> str:
+    async def _decide(self, call: dict) -> tuple[str, str | None]:
         bypass = self.cfg.perm_mode == "bypass"
         if call.get("kind") in LOOK_KINDS:
-            return await self._decide_look(call, bypass)
+            return await self._decide_look(call, bypass), None
         if self.cfg.perm_mode == "plan":
-            return "deny"       # plan only looks, whatever the CLI's own mode is
+            log.warning("gemini: tool call refused in plan mode: %s",
+                        call.get("name") or call.get("kind") or str(call.get("title") or "")[:120])
+            return "deny", "plan mode only allows read-only tools"
         judged = self._judged(call)
         if judged is None:
             # What it acts on is the guards' whole question.
             log.warning("gemini: a tool call with no file or folder it can be judged by, refused: %s %s",
                         call.get("name") or call.get("kind"), str(call.get("title") or "")[:200])
-            return "deny"
+            return "deny", "tool call target file or working folder could not be determined"
         what, calls = judged
         tool, args, at = calls[0]
         if what == "file" and any(set(Path(a["file_path"]).parts) & set(AGY_CUSTOM_DIRS)
@@ -1361,15 +1493,15 @@ class GeminiProvider(Provider):
                                   for _, a, _ in calls):
             # A hook or MCP server written there would run with the next session.
             log.warning("gemini: a write into agy's own folders refused: %s", args["file_path"])
-            return "deny"
+            return "deny", "writing into Antigravity configuration or customization folders is not allowed"
         if what == "command" and _touches_agy_config(args["command"], self._agy_dir, at):
             log.warning("gemini: a command at the account's agy folder refused: %s", args["command"][:200])
-            return "deny"
+            return "deny", "commands accessing Antigravity configuration or account folders are not allowed"
         for tool_, args_, at_ in calls:
             refused = await _claude_hook_refusal(tool_, args_, at_, self.cfg.cwd)
             if refused:
                 log.warning("gemini %s refused by a Claude Code hook: %s", tool_, refused[:300])
-                return "deny"
+                return "deny", refused
         if what == "command":
             cmd = args["command"]
             hazard = destructive_reason(cmd, self.cfg.cwd, at, self.scratch_dir())
@@ -1378,22 +1510,24 @@ class GeminiProvider(Provider):
                 reason = None
             # Bypass answers everything itself except the destructive list,
             # which goes to the phone in every mode.
-            if prints_secret(cmd):
-                return "deny"       # a printed key is at the provider already
+            leak = prints_secret(cmd)
+            if leak:
+                log.warning("gemini: command refused by secret-print guard: %s", leak)
+                return "deny", leak
             if reason is None and (bypass or self._session_allow_cmds):
-                return "allow"
-            decision = await self.approve("Bash", {"command": cmd, "cwd": at}, reason, hazard)
+                return "allow", None
+            decision = await self._ask("Bash", {"command": cmd, "cwd": at}, reason, hazard)
             if decision == "allow_session" and reason is None:
                 self._session_allow_cmds = True
-            return decision
+            return decision, None
         if what == "mcp":
             if bypass or _mcp_of(call) in self._unasked or tool in self._session_allowed:
-                return "allow"
-            return self._remember(tool, await self.approval(tool, args, None))
+                return "allow", None
+            return self._remember(tool, await self._ask(tool, args, None)), None
         if (bypass or tool in self._session_allowed
                 or (what == "file" and self.cfg.perm_mode == "accept-edits")):
-            return "allow"
-        return self._remember(tool, await self.approval(tool, args, None))
+            return "allow", None
+        return self._remember(tool, await self._ask(tool, args, None)), None
 
     async def _decide_look(self, call: dict, bypass: bool) -> str:
         """A call that only looks. Inside the chat's folder and its scratch
@@ -1406,12 +1540,12 @@ class GeminiProvider(Provider):
             if bypass or "WebFetch" in self._session_allowed:
                 return "allow"
             url = _first(_raw(call), URL_KEYS) or str(call.get("title") or "")
-            return self._remember("WebFetch", await self.approval("WebFetch", {"url": url}, None))
+            return self._remember("WebFetch", await self._ask("WebFetch", {"url": url}, None))
         roots = [_local(r, "/") for r in [self.cfg.cwd] + ([self.scratch_dir()] if self.cfg.chat_id else [])]
         outside = [p for p in _paths_of(call, self.cfg.cwd) if not _inside(p, roots)]
         if not outside or bypass or "Read" in self._session_allowed:
             return "allow"
-        return self._remember("Read", await self.approval("Read", {"file_path": outside[0]}, None))
+        return self._remember("Read", await self._ask("Read", {"file_path": outside[0]}, None))
 
     def _remember(self, tool: str, decision: str) -> str:
         if decision == "allow_session":
@@ -1426,6 +1560,34 @@ class GeminiProvider(Provider):
         self._segment += 1
         self._seg_text = []
 
+    def _note_planner_activity(self, *, has_text: bool = False) -> None:
+        self._planner_after_refusal = True
+        if self._refusal_at is not None:
+            self._refusal_at = None
+            self._watchdog_wake.set()
+        if has_text:
+            self._prompt_had_text = True
+            self._text_after_refusal = True
+            self._unrecovered_guard_reason = None
+
+    async def _finalize_unclosed_tools(self, fallback_note: str | None = None) -> None:
+        for tid in list(self._started - self._finished):
+            guard_reason = self._guard_refusals_by_tid.get(tid)
+            if guard_reason is not None:
+                self._finished.add(tid)
+                await self.emit("tool.result", {
+                    "id": tid,
+                    "output": redact(f"[Divan guard] Blocked: {guard_reason}")[:4000],
+                    "is_error": True,
+                }, True)
+            elif fallback_note is not None:
+                self._finished.add(tid)
+                await self.emit("tool.result", {
+                    "id": tid,
+                    "output": redact(fallback_note)[:4000],
+                    "is_error": True,
+                }, True)
+
     async def _update(self, u: dict) -> None:
         kind = u.get("sessionUpdate")
         text = (u.get("content") or {}).get("text") if isinstance(u.get("content"), dict) else None
@@ -1434,21 +1596,167 @@ class GeminiProvider(Provider):
                 return          # the CLI telling itself its approval mode changed
             if (u.get("_meta") or {}).get("reset"):
                 self._seg_text = []     # a retried answer starts again
+            self._note_planner_activity(has_text=True)
             self._seg_text.append(text)
             await self.emit("text.delta", {"segment": self._segment, "text": text}, False)
         elif kind == "agent_thought_chunk" and text:
+            self._note_planner_activity(has_text=False)
             await self.emit("thinking.delta", {"text": text}, False)
         elif kind in ("tool_call", "tool_call_update"):
             tid = str(u.get("toolCallId") or "")
             if tid and tid not in self._started and (kind == "tool_call" or u.get("title")):
                 self._started.add(tid)
+                if tid not in self._refused_tids:
+                    self._note_planner_activity(has_text=False)
                 await self._flush()
                 tool, args = _tool_of(u)
+                self._tool_labels[tid] = _tool_summary(tool, args)
+                self._watchdog_wake.set()
                 await self.emit("tool.use", {"id": tid, "tool": tool, "input": args}, True)
-            if tid in self._started and tid not in self._finished and u.get("status") in ("completed", "failed"):
+            if tid in self._started and tid not in self._finished and u.get("status") in (
+                "completed", "failed", "cancelled", "rejected"
+            ):
                 self._finished.add(tid)
-                await self.emit("tool.result", {"id": tid, "output": redact(_text_of(u.get("content")))[:4000],
-                                                "is_error": u.get("status") == "failed"}, True)
+                self._watchdog_wake.set()
+                guard_reason = self._guard_refusals_by_tid.get(tid)
+                raw_out = _text_of(u.get("content")).strip()
+                if guard_reason is not None:
+                    note = f"[Divan guard] Blocked: {guard_reason}"
+                    output = f"{note}\n{raw_out}" if raw_out else note
+                    is_error = True
+                else:
+                    output = _text_of(u.get("content"))
+                    is_error = u.get("status") in ("failed", "cancelled", "rejected")
+                await self.emit("tool.result", {"id": tid, "output": redact(output)[:4000],
+                                                "is_error": is_error}, True)
+
+    async def _watch_prompt(self, prompt_task: asyncio.Task) -> tuple[str, Any, list[tuple[str, str]]] | None:
+        while not prompt_task.done():
+            self._watchdog_wake.clear()
+            if prompt_task.done():
+                return None
+            now = time.monotonic()
+
+            if self._is_stopped():
+                if self._interrupted_at is None:
+                    self._interrupted_at = now
+                    await self._send_cancel()
+                rem = (self._interrupted_at + CANCEL_GRACE_S) - now
+                if rem <= 0:
+                    return ("user_interrupt_timeout", CANCEL_GRACE_S, [])
+                try:
+                    await asyncio.wait_for(self._watchdog_wake.wait(), timeout=rem)
+                except asyncio.TimeoutError:
+                    pass
+                continue
+
+            if self._awaiting_approval > 0:
+                await self._watchdog_wake.wait()
+                continue
+
+            open_ids = self._open_tool_ids()
+            open_tools = [(tid, self._tool_labels.get(tid, tid)) for tid in open_ids]
+
+            refusal_deadline: float | None = None
+            if (
+                not self._requests
+                and self._refusal_at is not None
+                and not self._planner_after_refusal
+                and self._unrecovered_guard_reason is not None
+                and open_tools
+            ):
+                refusal_deadline = self._refusal_at + POST_REFUSAL_STALL_S
+
+            silence_limit = OPEN_TOOL_SILENCE_S if open_tools else IDLE_TURN_SILENCE_S
+            silence_deadline = self._last_activity + silence_limit
+
+            if refusal_deadline is not None and refusal_deadline <= now:
+                return ("post_refusal_stall", self._unrecovered_guard_reason, open_tools)
+            if not self._requests and silence_deadline <= now:
+                return ("silence_timeout", now - self._last_activity, open_tools)
+
+            if self._requests:
+                await self._watchdog_wake.wait()
+                continue
+
+            next_deadline = silence_deadline if refusal_deadline is None else min(refusal_deadline, silence_deadline)
+            wait_s = next_deadline - now
+            try:
+                await asyncio.wait_for(self._watchdog_wake.wait(), timeout=wait_s)
+            except asyncio.TimeoutError:
+                pass
+        return None
+
+    async def _cancel_wedged_prompt(self, prompt_task: asyncio.Task) -> tuple[bool, dict | None]:
+        """Send `session/cancel` and wait up to `CANCEL_GRACE_S` for `prompt_task`.
+        Force-closes the CLI if `agy` ignores the cancel."""
+        await self._send_cancel()
+        clean_cancel = False
+        result: dict | None = None
+        try:
+            raw = await asyncio.wait_for(asyncio.shield(prompt_task), timeout=CANCEL_GRACE_S)
+            if isinstance(raw, dict):
+                result = raw
+            clean_cancel = self._proc is not None and self._proc.returncode is None
+        except asyncio.TimeoutError:
+            log.warning("gemini did not exit session/prompt within %gs of session/cancel; closing process",
+                        CANCEL_GRACE_S)
+            await self.close()
+        except Exception as exc:
+            log.warning("gemini session/prompt ended with error after cancel: %s", exc)
+            clean_cancel = self._proc is not None and self._proc.returncode is None
+            if not clean_cancel:
+                await self.close()
+        finally:
+            if not prompt_task.done():
+                prompt_task.cancel()
+            await asyncio.gather(prompt_task, return_exceptions=True)
+            if self._requests:
+                stale = list(self._requests)
+                for task in stale:
+                    task.cancel()
+                await asyncio.gather(*stale, return_exceptions=True)
+                self._requests.clear()
+        return clean_cancel, result
+
+    async def _execute_prompt(
+        self, blocks: list[dict]
+    ) -> tuple[str, dict | None, bool, Any, list[tuple[str, str]]]:
+        self._unrecovered_guard_reason = None
+        self._refusal_at = None
+        self._planner_after_refusal = False
+        self._text_after_refusal = False
+        self._prompt_had_text = False
+        self._touch_activity()
+
+        prompt_task = asyncio.create_task(
+            self._call("session/prompt", {"sessionId": self._session_id, "prompt": blocks}, timeout=None)
+        )
+        watchdog_task = asyncio.create_task(self._watch_prompt(prompt_task))
+        try:
+            done, _ = await asyncio.wait(
+                {prompt_task, watchdog_task}, return_when=asyncio.FIRST_COMPLETED
+            )
+            if prompt_task in done:
+                res = prompt_task.result()
+                return "completed", res if isinstance(res, dict) else {}, True, None, []
+            trigger = watchdog_task.result()
+            if trigger is None:
+                res = await prompt_task
+                return "completed", res if isinstance(res, dict) else {}, True, None, []
+            kind, detail, stalled_tools = trigger
+            if kind == "user_interrupt_timeout":
+                log.warning("gemini ignored session/cancel for %gs on user stop; closing process", CANCEL_GRACE_S)
+                await self.close()
+                return kind, None, False, detail, stalled_tools
+            clean_cancel, cancel_res = await self._cancel_wedged_prompt(prompt_task)
+            return kind, cancel_res, clean_cancel, detail, stalled_tools
+        finally:
+            if not watchdog_task.done():
+                watchdog_task.cancel()
+            if not prompt_task.done():
+                prompt_task.cancel()
+            await asyncio.gather(watchdog_task, prompt_task, return_exceptions=True)
 
     # ── Provider API ───────────────────────────────────────────────────────
     async def run(self, prompt: str, attachments: list[dict] | None = None) -> TurnResult:
@@ -1480,19 +1788,125 @@ class GeminiProvider(Provider):
                 blocks.append({"type": "text", "text": line})
         self._segment, self._seg_text = 0, []
         self._started, self._finished = set(), set()
+        self._tool_labels = {}
+        self._guard_refusals_by_tid = {}
+        self._refused_tids = set()
+        self._interrupted_at = None
         self._in_turn = True
+        agg_usage: dict[str, int | None] | None = None
+        recoveries = 0
+        active_guard_reason: str | None = None
+        stop: str | None = None
         try:
-            r = await self._call("session/prompt", {"sessionId": self._session_id, "prompt": blocks}, timeout=None)
+            while True:
+                kind, r, clean_cancel, detail, stalled_tools = await self._execute_prompt(blocks)
+                if r is not None:
+                    agg_usage = _merge_usage(agg_usage, r.get("usage"))
+                if kind == "user_interrupt_timeout":
+                    await self._finalize_unclosed_tools("Canceled when the turn was stopped.")
+                    await self._flush()
+                    return TurnResult(self._session_id, None, agg_usage,
+                                      int((time.monotonic() - started) * 1000), None,
+                                      stop_reason="interrupted")
+                if kind == "silence_timeout":
+                    dur = _format_duration(float(detail))
+                    await self._finalize_unclosed_tools(f"Canceled by Divan after {dur} of silence.")
+                    await self._flush()
+                    if self._is_stopped():
+                        return TurnResult(self._session_id, None, agg_usage,
+                                          int((time.monotonic() - started) * 1000), None,
+                                          stop_reason="interrupted")
+                    if stalled_tools:
+                        names = ", ".join(lbl for _, lbl in stalled_tools)
+                        msg = f"Gemini timed out after {dur} of silence while waiting on {names}."
+                    else:
+                        msg = f"Gemini timed out after {dur} of silence with no active tool call."
+                    return TurnResult(self._session_id, None, agg_usage,
+                                      int((time.monotonic() - started) * 1000), None, True,
+                                      self._error_detail(msg))
+                if kind == "post_refusal_stall":
+                    reason = str(detail or "refused by Divan guard")
+                    names = ", ".join(lbl for _, lbl in stalled_tools) or "background tool"
+                    await self._finalize_unclosed_tools(
+                        "Canceled by Divan after the turn stalled following a guard refusal."
+                    )
+                    if self._is_stopped():
+                        await self._flush()
+                        return TurnResult(self._session_id, None, agg_usage,
+                                          int((time.monotonic() - started) * 1000), None,
+                                          stop_reason="interrupted")
+                    if clean_cancel and recoveries < MAX_GUARD_RECOVERIES:
+                        recoveries += 1
+                        active_guard_reason = reason
+                        if self._seg_text:
+                            await self._flush()
+                        log.warning(
+                            "gemini stalled after Divan guard refusal (%s) with open tool(s) %s; "
+                            "sending recovery prompt (%d/%d)",
+                            reason, names, recoveries, MAX_GUARD_RECOVERIES,
+                        )
+                        blocks = [{"type": "text", "text": _guard_recovery_prompt(reason, canceled_tools=names)}]
+                        continue
+                    await self._flush()
+                    if not clean_cancel:
+                        msg = (
+                            f"Gemini stalled after Divan's guard refused a tool call ({reason}) "
+                            f"while {names} was open, and had to be closed after ignoring cancel."
+                        )
+                    else:
+                        msg = (
+                            f"Gemini stalled repeatedly after Divan's guard refused tool calls ({reason}) "
+                            f"while {names} was open."
+                        )
+                    return TurnResult(self._session_id, None, agg_usage,
+                                      int((time.monotonic() - started) * 1000), None, True,
+                                      self._error_detail(msg))
+
+                await self._finalize_unclosed_tools()
+                stop = (r or {}).get("stopReason")
+                if self._is_stopped() or stop == "cancelled":
+                    await self._flush()
+                    return TurnResult(session_id=self._session_id, cost_usd=None, usage=agg_usage,
+                                      duration_ms=int((time.monotonic() - started) * 1000), num_turns=None,
+                                      stop_reason="interrupted")
+                if (
+                    self._unrecovered_guard_reason is not None
+                    and not self._text_after_refusal
+                    and stop in ("end_turn", None)
+                ):
+                    reason = self._unrecovered_guard_reason
+                    if recoveries < MAX_GUARD_RECOVERIES:
+                        recoveries += 1
+                        active_guard_reason = reason
+                        if self._seg_text:
+                            await self._flush()
+                        log.warning(
+                            "gemini ended turn silently after Divan guard refusal (%s); "
+                            "sending recovery prompt (%d/%d)",
+                            reason, recoveries, MAX_GUARD_RECOVERIES,
+                        )
+                        blocks = [{"type": "text", "text": _guard_recovery_prompt(reason)}]
+                        continue
+                    await self._flush()
+                    msg = f"Gemini stopped repeatedly after Divan's guard refused tool calls ({reason})."
+                    return TurnResult(self._session_id, None, agg_usage,
+                                      int((time.monotonic() - started) * 1000), None, True,
+                                      self._error_detail(msg))
+                if recoveries > 0 and not self._prompt_had_text:
+                    await self._flush()
+                    reason = active_guard_reason or "refused by Divan guard"
+                    msg = f"Gemini produced no reply after Divan's guard refused a tool call ({reason})."
+                    return TurnResult(self._session_id, None, agg_usage,
+                                      int((time.monotonic() - started) * 1000), None, True,
+                                      self._error_detail(msg))
+                break
         except Exception as exc:
             return await self._failed(exc, started)
         finally:
             self._in_turn = False
         await self._flush()
-        usage = (r or {}).get("usage") or {}
-        stop = (r or {}).get("stopReason")
         return TurnResult(session_id=self._session_id, cost_usd=None,
-                          usage={"input_tokens": usage.get("inputTokens"), "output_tokens": usage.get("outputTokens"),
-                                 "total_tokens": usage.get("totalTokens")} if usage else None,
+                          usage=agg_usage,
                           duration_ms=int((time.monotonic() - started) * 1000), num_turns=None,
                           stop_reason="interrupted" if stop == "cancelled" else stop)
 
@@ -1509,13 +1923,18 @@ class GeminiProvider(Provider):
         return TurnResult(self._session_id, None, None, int((time.monotonic() - started) * 1000), None, True,
                           self._error_detail(message), auth_failed=_auth_failed(exc))
 
-    async def interrupt(self) -> None:
+    async def _send_cancel(self) -> None:
         if self._proc is None or self._proc.returncode is not None or not self._session_id:
             return
         try:
             await self._send({"method": "session/cancel", "params": {"sessionId": self._session_id}})
         except Exception as exc:
-            log.warning("gemini interrupt failed: %s", exc)
+            log.warning("gemini cancel failed: %s", exc)
+
+    async def interrupt(self) -> None:
+        self._interrupted_at = time.monotonic()
+        self._watchdog_wake.set()
+        await self._send_cancel()
 
     async def close(self) -> None:
         requests = list(self._requests)
