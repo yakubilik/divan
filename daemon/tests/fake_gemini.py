@@ -15,11 +15,22 @@ import json
 import os
 import sys
 import threading
+import time
 
 LOG = os.environ.get("FAKE_LOG")
 lock = threading.Lock()
 answers: dict = {}
+cancels: dict = {}
+session_state: dict = {"mode": ""}
+ask_seq = 0
 cv = threading.Condition()
+
+
+def next_ask_id() -> str:
+    global ask_seq
+    with lock:
+        ask_seq += 1
+        return f"perm-{ask_seq}"
 
 
 def log(obj) -> None:
@@ -38,8 +49,15 @@ def update(sid: str, u: dict) -> None:
     say({"method": "session/update", "params": {"sessionId": sid, "update": u}})
 
 
-def chunk(sid: str, text: str) -> None:
-    update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
+def chunk(sid: str, text: str, meta: dict | None = None) -> None:
+    payload: dict = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}
+    if meta:
+        payload["_meta"] = meta
+    update(sid, payload)
+
+
+def thought(sid: str, text: str) -> None:
+    update(sid, {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": text}})
 
 
 # label -> a permission request's tool call, as agy 1.5.25 sends them.
@@ -75,7 +93,265 @@ def ask_about(sid: str, n: int, call: dict) -> str:
     return outcome.get("optionId") or outcome.get("outcome")
 
 
-def prompt(rid, sid: str, text: str) -> None:
+def request_permission(sid: str, tid: str, call: dict) -> str:
+    update(sid, {"sessionUpdate": "tool_call", "toolCallId": tid, "status": "pending", "title": call["title"],
+                 "kind": call["kind"], "rawInput": call["args"]})
+    ask = next_ask_id()
+    say({"id": ask, "method": "session/request_permission", "params": {
+        "sessionId": sid, "toolCall": {"toolCallId": tid, **call, "rawInput": call["args"]},
+        "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                    {"optionId": "deny", "name": "Deny", "kind": "reject_once"}]}})
+    with cv:
+        while ask not in answers:
+            cv.wait(1)
+    outcome = (answers[ask].get("result") or {}).get("outcome") or {}
+    return outcome.get("optionId") or outcome.get("outcome")
+
+
+def wait_until_cancelled(cancel_ev: threading.Event, ignore_cancel: bool) -> None:
+    if ignore_cancel:
+        threading.Event().wait()
+    else:
+        cancel_ev.wait()
+
+
+def scripted_abort_or_stall(rid, sid: str, text: str, cancel_ev: threading.Event) -> bool:
+    ignore_cancel = "IGNORE_CANCEL" in text
+    is_recovery = text.lstrip().startswith("[Divan]")
+    if not is_recovery:
+        for tag in (
+            "REAL_ABORT_ONCE",
+            "REAL_ABORT_AGY_GUARD",
+            "REAL_ABORT_LOOP",
+            "REAL_ABORT_EMPTY_RECOVERY",
+            "CASE_B_BG_STALL_LOOP",
+            "CASE_B_BG_STALL",
+            "SILENCE_OPEN_TOOL",
+            "SILENCE_IDLE_TURN",
+        ):
+            if tag in text:
+                session_state["mode"] = tag
+                break
+        else:
+            session_state["mode"] = ""
+            return False
+
+    mode = session_state.get("mode") or ""
+    if not mode:
+        return False
+
+    if mode == "SILENCE_IDLE_TURN":
+        wait_until_cancelled(cancel_ev, ignore_cancel)
+        say({"id": rid, "result": {"stopReason": "cancelled"}})
+        return True
+
+    if mode == "SILENCE_OPEN_TOOL":
+        update(sid, {
+            "sessionUpdate": "tool_call",
+            "toolCallId": f"hang-{rid}",
+            "status": "in_progress",
+            "title": "sleep 9999",
+            "kind": "execute",
+            "rawInput": {"CommandLine": "sleep 9999"},
+        })
+        wait_until_cancelled(cancel_ev, ignore_cancel)
+        say({"id": rid, "result": {"stopReason": "cancelled"}})
+        return True
+
+    if mode in ("CASE_B_BG_STALL", "CASE_B_BG_STALL_LOOP"):
+        if is_recovery and mode == "CASE_B_BG_STALL":
+            chunk(sid, "Recovered after background cancel.")
+            say({"id": rid, "result": {"stopReason": "end_turn",
+                                       "usage": {"inputTokens": 4, "outputTokens": 5, "totalTokens": 9}}})
+            return True
+        chunk(sid, "Running suite... ")
+        update(sid, {
+            "sessionUpdate": "tool_call",
+            "toolCallId": f"bg-{rid}",
+            "status": "in_progress",
+            "title": "pytest -q",
+            "kind": "execute",
+            "rawInput": {"CommandLine": "pytest -q"},
+        })
+        call = {
+            "name": "run_command",
+            "kind": "execute",
+            "title": "touch /tmp/fake-gemini",
+            "args": {"CommandLine": "touch /tmp/fake-gemini"},
+        }
+        tid = f"refused-{rid}"
+        decision = request_permission(sid, tid, call)
+        if decision == "allow":
+            update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": tid, "status": "completed"})
+            update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": f"bg-{rid}", "status": "completed"})
+            chunk(sid, "finished")
+            say({"id": rid, "result": {"stopReason": "end_turn"}})
+            return True
+        update(sid, {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": tid,
+            "status": "failed",
+            "content": [{"type": "content", "content": {"type": "text", "text": "User denied permission."}}],
+        })
+        # Simulate agy aborting its planner loop while keeping session/prompt
+        # open waiting on the orphaned background tool.
+        wait_until_cancelled(cancel_ev, ignore_cancel)
+        say({"id": rid, "result": {"stopReason": "cancelled"}})
+        return True
+
+    if mode in ("REAL_ABORT_ONCE", "REAL_ABORT_AGY_GUARD", "REAL_ABORT_LOOP", "REAL_ABORT_EMPTY_RECOVERY"):
+        if is_recovery and mode in ("REAL_ABORT_ONCE", "REAL_ABORT_AGY_GUARD"):
+            chunk(sid, "Recovered with another approach.")
+            say({"id": rid, "result": {"stopReason": "end_turn",
+                                       "usage": {"inputTokens": 6, "outputTokens": 4, "totalTokens": 10}}})
+            return True
+        if is_recovery and mode == "REAL_ABORT_EMPTY_RECOVERY":
+            say({"id": rid, "result": {"stopReason": "end_turn"}})
+            return True
+        if not is_recovery:
+            chunk(sid, "OK, checking...")
+        call = (
+            OTHER_CALLS["agycmd"]
+            if mode == "REAL_ABORT_AGY_GUARD"
+            else {
+                "name": "run_command",
+                "kind": "execute",
+                "title": "touch /tmp/fake-gemini",
+                "args": {"CommandLine": "touch /tmp/fake-gemini"},
+            }
+        )
+        tid = f"abort-{rid}"
+        decision = request_permission(sid, tid, call)
+        if decision == "allow":
+            update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": tid, "status": "completed"})
+            chunk(sid, " allowed")
+        else:
+            update(sid, {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": tid,
+                "status": "failed",
+                "content": [{"type": "content", "content": {"type": "text", "text": "User denied permission."}}],
+            })
+        # Like real agy acp on reject_once with no open background tool: abort
+        # immediately with end_turn and zero assistant text after the refusal.
+        say({"id": rid, "result": {"stopReason": "end_turn",
+                                   "usage": {"inputTokens": 5, "outputTokens": 2, "totalTokens": 7}}})
+        return True
+
+    return False
+
+
+def _run_steps(rid, sid: str, steps: list[dict], cancel_ev: threading.Event) -> None:
+    usage = {"inputTokens": 4, "outputTokens": 4, "totalTokens": 8}
+    stop_reason = "end_turn"
+    for step in steps:
+        if cancel_ev.is_set():
+            say({"id": rid, "result": {"stopReason": "cancelled"}})
+            return
+        if "chunk" in step:
+            chunk(sid, step["chunk"], step.get("meta"))
+        if "reset_chunk" in step:
+            chunk(sid, step["reset_chunk"], {"reset": True})
+        if "thought" in step:
+            thought(sid, step["thought"])
+        if "tool_start" in step:
+            info = step["tool_start"]
+            kind = info.get("kind", "execute")
+            raw_input = info.get("raw_input")
+            if raw_input is None and kind == "execute":
+                raw_input = {"CommandLine": info.get("command") or info["title"]}
+            call_payload: dict = {
+                "sessionUpdate": "tool_call",
+                "toolCallId": info["id"],
+                "status": info.get("status", "in_progress"),
+                "title": info["title"],
+                "kind": kind,
+            }
+            if info.get("name"):
+                call_payload["name"] = info["name"]
+            if raw_input is not None:
+                call_payload["rawInput"] = raw_input
+            update(sid, call_payload)
+        if "tool_done" in step:
+            info = step["tool_done"]
+            out = info.get("output", "")
+            content = [{"type": "content", "content": {"type": "text", "text": out}}] if out else []
+            update(sid, {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": info["id"],
+                "status": info.get("status", "completed"),
+                "content": content,
+            })
+        if "sleep" in step:
+            if cancel_ev.wait(float(step["sleep"])):
+                say({"id": rid, "result": {"stopReason": "cancelled"}})
+                return
+        if "wait_file" in step:
+            deadline = time.monotonic() + float(step.get("timeout", 5.0))
+            target = step["wait_file"]
+            while not os.path.exists(target) and time.monotonic() < deadline:
+                if cancel_ev.wait(0.01):
+                    say({"id": rid, "result": {"stopReason": "cancelled"}})
+                    return
+        if "usage" in step:
+            usage = step["usage"]
+        if "stop_reason" in step:
+            stop_reason = step["stop_reason"]
+    say({"id": rid, "result": {"stopReason": stop_reason, "usage": usage}})
+
+
+def scripted_sequence(rid, sid: str, blocks: list[dict], text: str, cancel_ev: threading.Event) -> bool:
+    first = str((blocks[0] if blocks else {}).get("text") or "")
+    is_recovery = first.lstrip().startswith("[Divan]")
+    with lock:
+        if first.startswith("SEQUENCE "):
+            raw_seq = first[len("SEQUENCE "):]
+            if not session_state.get("sequence") or session_state.get("sequence_key") != raw_seq:
+                session_state["sequence"] = list(json.loads(raw_seq))
+                session_state["sequence_key"] = raw_seq
+            steps = session_state["sequence"].pop(0)
+            if not session_state["sequence"]:
+                session_state["sequence_key"] = None
+        elif is_recovery and session_state.get("sequence"):
+            steps = session_state["sequence"].pop(0)
+            if not session_state["sequence"]:
+                session_state["sequence_key"] = None
+        else:
+            session_state["sequence"] = []
+            session_state["sequence_key"] = None
+            return False
+    _run_steps(rid, sid, steps, cancel_ev)
+    return True
+
+
+def scripted_steps(rid, sid: str, text: str, cancel_ev: threading.Event) -> bool:
+    if not text.startswith("SCRIPT "):
+        return False
+    steps = json.loads(text[len("SCRIPT "):])
+    _run_steps(rid, sid, steps, cancel_ev)
+    return True
+
+
+def prompt(rid, sid: str, blocks: list[dict], text: str, cancel_ev: threading.Event) -> None:
+    try:
+        if scripted_sequence(rid, sid, blocks, text, cancel_ev):
+            return
+        if scripted_steps(rid, sid, text, cancel_ev):
+            return
+        if scripted_abort_or_stall(rid, sid, text, cancel_ev):
+            return
+        _legacy_prompt(rid, sid, text)
+    finally:
+        with cv:
+            cancels.pop(rid, None)
+
+
+def _legacy_prompt(rid, sid: str, text: str) -> None:
+    if text.startswith("BATCH "):
+        for n, item in enumerate(json.loads(text[len("BATCH "):])):
+            chunk(sid, f" {item['label']} {ask_about(sid, n, item['call'])}")
+        say({"id": rid, "result": {"stopReason": "end_turn"}})
+        return
     if "CALLS" in text:
         for n, (label, call) in enumerate(OTHER_CALLS.items()):
             chunk(sid, f" {label} {ask_about(sid, n, call)}")
@@ -128,10 +404,19 @@ for raw in sys.stdin:
         elif meth in ("session/resume", "session/set_model", "session/set_mode"):
             say({"id": rid, "result": None})
         elif meth == "session/prompt":
-            text = " ".join(b.get("text", "") for b in p.get("prompt") or [])
-            threading.Thread(target=prompt, args=(rid, p["sessionId"], text), daemon=True).start()
+            blocks = p.get("prompt") or []
+            text = " ".join(b.get("text", "") for b in blocks)
+            cancel_ev = threading.Event()
+            with cv:
+                cancels[rid] = cancel_ev
+            threading.Thread(target=prompt, args=(rid, p["sessionId"], blocks, text, cancel_ev), daemon=True).start()
         else:
             say({"id": rid, "error": {"code": -32601, "message": "unknown " + meth}})
+    elif m.get("method") == "session/cancel":
+        with cv:
+            for ev in cancels.values():
+                ev.set()
+            cv.notify_all()
     elif "id" in m:
         with cv:
             answers[m["id"]] = m

@@ -234,7 +234,7 @@ const CB = await (async () => {
   const snapshot = (you) => company({ you, at: NOW }).answer('board.snapshot', {});
   return { company, admin: await snapshot('ada'), member: await snapshot('bora') };
 })();
-const ANY = { state: [], assignee: [], priority: [], labels: [] };
+const ANY = { state: [], assignee: [], priority: [], labels: [], kind: [] };
 const of = (ref, snap = CB.admin) => snap.items.find((i) => i.ref === ref);
 const refs = (items) => items.map((i) => i.seq);
 const grouped = (filter = ANY, order = 'manual') => B.groupsOf(CB.admin.items, 'b-quire', { ...ANY, ...filter }, order);
@@ -242,8 +242,8 @@ const inColumns = (g) => g.groups.map((x) => refs(x.items));
 
 group('the company board: what is in which column, in what order, behind which icon');
 {
-  ok('what the queue is checking stands in In progress, and what is cancelled is put away under Done',
-    eq(inColumns(grouped()), [[69, 67, 65, 64, 63], [62, 61, 60, 59], [58, 66, 68], [49, 48]]) && eq(refs(grouped().cancelled), [50]),
+  ok('what the queue is checking stands in its own In review column, and what is cancelled is put away under Done',
+    eq(inColumns(grouped()), [[69, 67, 65, 64, 63], [62, 61, 60, 59], [66, 68], [58], [49, 48]]) && eq(refs(grouped().cancelled), [50]),
     JSON.stringify(inColumns(grouped())));
   ok('every item wears the icon of what is true of it',
     eq([69, 62, 68, 58, 66, 49, 50].map((n) => B.stateIcon(of(`QUI-${n}`))),
@@ -255,8 +255,9 @@ group('the company board: what is in which column, in what order, behind which i
     eq(inColumns(grouped({}, 'priority'))[0], [64, 63, 69, 67, 65]) && eq(inColumns(grouped({}, 'updated'))[1], [59, 60, 61, 62]));
   ok('Filters ask for state, assignee, priority and label, together; an empty one asks for nothing',
     eq(inColumns(grouped({ assignee: ['ada', B.NOBODY] }))[0], [65, 64])
-    && eq(inColumns(grouped({ assignee: [B.AGENT], labels: ['identity'], priority: ['high'] })), [[], [], [66, 68], [48]])
-    && eq(inColumns(grouped({ state: ['queued'] })).map((c) => c.length), [0, 4, 0, 0]));
+    && eq(inColumns(grouped({ assignee: [B.AGENT], labels: ['identity'], priority: ['high'] })), [[], [], [66, 68], [], [48]])
+    && eq(inColumns(grouped({ state: ['queued'] })).map((c) => c.length), [0, 4, 0, 0, 0])
+    && eq(inColumns(grouped({ state: ['review'] })).map((c) => c.length), [0, 0, 0, 1, 0]));
   ok('the holding place is in the sidebar only while something is in it',
     eq(B.listed(CB.admin.projects, CB.admin.items).map((p) => p.key), ['QUI', 'HUS'])
     && B.listed(CB.admin.projects, [{ ...of('QUI-67'), project_id: 'b-none' }]).some((p) => p.hidden));
@@ -287,7 +288,6 @@ group('the company board: who may pick an item up, and where it lands');
         if (Object.keys(there).some((r) => here[r] !== there[r])) wrong.push(`${item.ref} → ${g.state} before ${before}`);
         const list = B.groupsOf(daemon.items, 'b-quire', ANY, 'manual').groups.find((x) => x.state === g.state).items.map((i) => i.id);
         const next = before && g.items.find((i) => i.id === before);
-        // In In progress a card keeps to its half, so the neighbour counts there.
         if (next && next.column === move.column && list[list.indexOf(item.id) + 1] !== before) wrong.push(`${item.ref} is not before ${before}`);
       }
     }
@@ -299,8 +299,15 @@ group('the company board: who may pick an item up, and where it lands');
     B.landing(of('QUI-62'), 'queued', queued, 'i61', 'manual') === null
     && B.landing(of('QUI-62'), 'queued', queued, null, 'priority') === null
     && eq(B.landing(of('QUI-67'), 'queued', queued, 'i61', 'priority'), { id: 'i67', column: 'queued' }));
-  ok('only the letters the queue refuses make a title ask for an English one',
-    !B.isEnglish(of('QUI-63').title) && B.isEnglish('Café menú, 2nd try') && B.isEnglish(''));
+  const review = grouped().groups[3].items;
+  ok('a drop on In review is a move to review, and one from it to In progress leaves it',
+    eq(B.landing(of('QUI-68'), 'review', review, null, 'priority'), { id: 'i68', column: 'review' })
+    && eq(B.landing(of('QUI-58'), 'in_progress', grouped().groups[2].items, null, 'priority'), { id: 'i58', column: 'in_progress' })
+    && B.landing(of('QUI-58'), 'review', review, null, 'priority') === null);
+  ok('an item is the Verifier’s only while a ticket is running in review, and the Coder’s the rest of the time',
+    eq([58, 66, 49, 50].map((n) => B.agentRole(of(`QUI-${n}`))), ['verifier', 'coder', 'coder', 'coder'])
+    && B.agentRole({ ...of('QUI-58'), ticket: null }) === 'coder' && B.agentRole({ ...of('QUI-58'), status: 'queued' }) === 'coder'
+    && B.agentRole({ ...of('QUI-58'), status: null, ticket: null, assignee: null }) === 'coder');
 }
 
 group('the company board: a poll redraws only what changed');
@@ -330,23 +337,35 @@ group('the company board: an open item');
   ok('one answered from elsewhere stays while a reply to it is half written',
     B.askedNow(null, 'q', ' ') === null && B.askedNow(null, 'q', 'yes b') === 'q' && B.askedNow('new', 'q', 'yes b') === 'new');
 
-  const step = (stage, outcome, at) => ({ id: null, at, kind: 'step', who: '', data: { stage, round: 1, at, ...(outcome ? { ended_at: at + 50, outcome } : {}) } });
+  const step = (stage, outcome, at, extra = {}) => ({
+    id: null, at, kind: 'step', who: '',
+    data: { stage, round: 1, at, ...(outcome ? { ended_at: at + 50, outcome } : {}), ...extra },
+  });
   const did = (id, at, kind, who, data) => ({ id, at, kind, who, data });
   const rows = (events, request = null) => B.activity(CB.admin, { activity: events, request });
   const told = (events, request) => rows(events, request).map((r) => `${r.who} · ${r.kind === 'said' ? `“${r.text}”` : r.what}${r.note ? ` (${r.note})` : ''}`);
-  // A step is listed where it began and said when it ended.
-  const steps = told([step('worker', 'ok', 100), did(1, 120, 'comment', 'bora', { text: 'Nearly?' }), step('check', 'failed', 200), step('worker', 'failed', 300),
-    step('verifier', 'rejected', 400), step('verifier', 'ok', 500), step('worker', 'blocked', 600), step('worker', 'cancelled', 700), step('triage', 'ok', 800), step('worker', null, 900)]);
-  ok('a step is the Coder’s or the Verifier’s, at the time it ended; one still going and the queue’s own sorting are not said',
-    eq(steps, ['Bora · “Nearly?”', 'Coder · finished the build', 'Verifier · found failing tests', 'Coder · could not finish the build', 'Verifier · sent it back',
-      'Verifier · passed the check', 'Coder · asked a question', 'Coder · stopped']), JSON.stringify(steps));
+  // A step is listed where it began (when running) or when it ended; limit switches and stops keep their reason.
+  const steps = told([
+    step('worker', 'ok', 100), did(1, 120, 'comment', 'bora', { text: 'Nearly?' }), step('check', 'failed', 200),
+    step('worker', 'failed', 300), step('verifier', 'rejected', 400), step('verifier', 'ok', 500),
+    step('worker', 'blocked', 600), step('worker', 'limited', 650, { note: 'account brynq session limit; switching to ultra' }),
+    step('worker', 'cancelled', 700, { note: 'cancelled by owner' }), step('triage', 'ok', 800),
+    step('worker', null, 900, { account: 'ultra', model: 'gemini-4-carbon-high' }),
+  ]);
+  ok('a step is the Coder’s or the Verifier’s, including running steps with account/model and limit reasons; internal sorting is silent',
+    eq(steps, [
+      'Bora · “Nearly?”', 'Coder · finished the build', 'Verifier · found failing tests',
+      'Coder · could not finish the build', 'Verifier · sent it back', 'Verifier · passed the check',
+      'Coder · asked a question', 'Coder · hit the usage limit (account brynq session limit; switching to ultra)',
+      'Coder · stopped (cancelled by owner)', 'Coder · is building (ultra · gemini-4-carbon-high)',
+    ]), JSON.stringify(steps));
   const events = told([did(1, 1, 'created', 'bora', { column: 'ice_box' }), did(2, 2, 'moved', 'ada', { from: 'ice_box', to: 'in_progress' }),
     did(3, 3, 'moved', '', { from: 'in_progress', to: 'review' }), did(4, 4, 'assignee', 'ada', { from: { kind: 'person' }, to: { kind: 'agent' } }),
     did(5, 5, 'assignee', 'ada', { from: { kind: 'agent' }, to: { kind: 'person' } }), did(6, 6, 'priority', 'ada', { from: 'none', to: 'high' }),
     did(7, 7, 'labels', 'ada', { from: [], to: ['a', 'b'] }), did(8, 8, 'request', '', { state: 'new' }), did(9, 9, 'request', 'ada', { state: 'rejected', note: 'Later' }),
     did(10, 10, 'request', '', { state: 'done' }), did(11, 11, 'answer', 'ada', { text: 'Yes' }), did(12, 12, 'sung', 'ada', {})], { person: 'bora' });
-  ok('every other event is who and a phrase; being checked is no move, and a kind nobody has heard of is silent',
-    eq(events, ['Bora · created the item', 'Ada · moved it to In progress', 'Ada · assigned it to Coder', 'Ada · removed the assignee', 'Ada · set the priority to High',
+  ok('every other event is who and a phrase; going into review is a move like any other, and a kind nobody has heard of is silent',
+    eq(events, ['Bora · created the item', 'Ada · moved it to In progress', 'Coder · moved it to In review', 'Ada · assigned it to Coder', 'Ada · removed the assignee', 'Ada · set the priority to High',
       'Ada · set the labels to a, b', 'Bora · asked to put it live', 'Ada · rejected the request (Later)', 'Ada · put it live', 'Ada · “Yes”']), JSON.stringify(events));
 
   const said = (id, who) => rows([did(1, 1, 'created', 'ada', {}), did(id, 2, 'comment', who, { text: 'x' })]);

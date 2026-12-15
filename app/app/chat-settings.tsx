@@ -12,8 +12,9 @@ import { Button, Card, Icon, Label, Segmented, Text, TextInput, Toggle } from '.
 import { alert, measure, openMenu, prompt } from '../src/components/overlay';
 import { ModelGroups, shortCwd, tilde } from '../src/components/pickers';
 import { Sheet, SheetBar, useSheet } from '../src/components/sheet';
-import type { Provider } from '../src/protocol';
+import type { Provider, Resident } from '../src/protocol';
 import { PROVIDERS, TOOL_NAMES } from '../src/protocol';
+import { client } from '../src/ws';
 
 export default function ChatSettings() {
   const router = useRouter();
@@ -57,6 +58,18 @@ function Body() {
   const groupRow = useRef<View>(null);
 
   useEffect(() => { void loadProjects().catch(() => {}); }, [loadProjects]);
+  // The agent that lives in this chat, if one does: its routine runs have a
+  // model of their own, set here and applied at once (`resident.set`).
+  const [resident, setResident] = useState<Resident | null>(null);
+  useEffect(() => {
+    client.call<{ residents: Resident[] }>('resident.list', {})
+      .then((r) => setResident(r.residents.find((x) => x.home_chat_id === id) ?? null)).catch(() => {});
+  }, [id]);
+  const resCat = catalog?.[(resident?.provider ?? 'claude') as Provider] ?? null;
+  function setResidentModel(fields: { model: string; effort?: string }) {
+    client.call<{ resident: Resident }>('resident.set', { agent_id: resident!.agent_id, ...fields })
+      .then((r) => setResident(r.resident)).catch((e) => alert(T('couldNotSave'), e.message));
+  }
   useEffect(() => {
     if (!cat || provider === chat?.provider) return;
     setModel(cat.models[0].id); setEffort(modelEffort(cat, cat.models[0].id, null)); setPerm(cat.perm_modes[0]);
@@ -151,6 +164,18 @@ function Body() {
               <Segmented options={cat.perm_modes} value={perm} onChange={(p) => void choosePerm(p)} />
             </View>
           </>
+        )}
+        {resident && resCat && (
+          <View style={{ gap: 6 }}>
+            <Label>{T('agRoutines')}</Label>
+            <Segmented options={resCat.models.map((m) => m.id)} value={resident.model ?? ''}
+              onChange={(m) => setResidentModel({ model: m })}
+              labels={Object.fromEntries(resCat.models.map((m) => [m.id, m.label]))} />
+            {!!resident.model && modelEfforts(resCat, resident.model).length > 0 && (
+              <Segmented options={modelEfforts(resCat, resident.model)} value={resident.effort ?? ''}
+                onChange={(e) => setResidentModel({ model: resident.model!, effort: e })} />
+            )}
+          </View>
         )}
         <Card>
           <Pressable ref={folderRow} onPress={() => void pickFolder()}

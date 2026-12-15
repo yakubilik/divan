@@ -196,6 +196,12 @@ class CiSkipTest(CiCase):
         tid = self.done_and_pushed()
         self.assert_skipped(tid)
 
+    def test_a_repo_in_ci_watch_skip_is_not_watched(self):
+        self._cfg(ci_watch_skip=[str(self.repo)])
+        self.github_remote()
+        tid = self.done_and_pushed()
+        self.assert_skipped(tid)
+
     def test_no_gh_on_this_mac_is_not_watched(self):
         self._cfg(gh_bin=str(self.tmp / "no-such-gh"))
         self.github_remote()

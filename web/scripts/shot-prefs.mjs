@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Settings → New chats: the folder new chats open in (#299), in both themes.
+/** Settings: General, Computers and Accounts, at 1280 and at 390 px wide.
  *
  *     node scripts/shot-prefs.mjs [out-dir]
  *
@@ -65,14 +65,17 @@ const { targetId } = await cdp('Target.createTarget', { url: 'about:blank' });
 const { sessionId } = await cdp('Target.attachToTarget', { targetId, flatten: true });
 const page = (m, p) => cdp(m, p, sessionId);
 try {
-  for (const scheme of ['dark', 'light']) {
-    await page('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1500, deviceScaleFactor: 1, mobile: false });
-    await page('Page.navigate', { url: `http://127.0.0.1:${port}/settings?theme=${scheme}` });
-    await new Promise((r) => setTimeout(r, 2000));
-    const shot = await page('Page.captureScreenshot', { format: 'png' });
-    const file = join(out, `settings-new-chats${scheme === 'dark' ? '' : '-light'}.png`);
-    writeFileSync(file, Buffer.from(shot.data, 'base64'));
-    console.log(file);
+  for (const section of ['general', 'computers', 'accounts']) {
+    for (const width of [1280, 390]) {
+      const mobile = width < 600;
+      await page('Emulation.setDeviceMetricsOverride', { width, height: mobile ? 1600 : 900, deviceScaleFactor: 1, mobile });
+      await page('Page.navigate', { url: `http://127.0.0.1:${port}/settings?section=${section}` });
+      await new Promise((r) => setTimeout(r, 1500));
+      const shot = await page('Page.captureScreenshot', { format: 'png' });
+      const file = join(out, `settings-${section}-${width}.png`);
+      writeFileSync(file, Buffer.from(shot.data, 'base64'));
+      console.log(file);
+    }
   }
 } finally {
   ws.close(); server.close();

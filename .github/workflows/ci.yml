@@ -181,6 +181,14 @@ jobs:
         # `npm run build` is `tsc --noEmit && vite build`, so this is both.
         run: npm run build
         working-directory: web
+      # Some of these tests build their wire fixtures with the daemon's own
+      # code (test-send-now.mjs), so the job needs it installed, as app does.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v5
+      - name: Install the daemon for the wire fixtures
+        run: uv pip install --system -e daemon
       - name: The wall's figures, and a ticket as a conversation
         # What a card says about a ticket — which column it is in, how long it
         # has been open, how long this round has been going, what is on its
@@ -188,7 +196,7 @@ jobs:
         # function of the ticket, so both are checked without a browser. Only
         # the layout needs one, and that is `npm run test:ui`, which is not in
         # CI. See web/scripts/test-ustabasi.mjs.
-        run: npm test
+        run: PY="$(command -v python)" npm test
         working-directory: web
       - name: The build carries no pairing token
         # public/dev-host.json is a real token and vite copies public/ into the

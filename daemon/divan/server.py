@@ -68,6 +68,8 @@ from . import captcha as captchamod
 from . import term as termmod
 from . import ustabasi as ustabasimod
 from . import residents as residentsmod
+from . import meeting as meetingmod
+from . import naming
 from . import divan as divanmod
 from . import golive as golivemod
 from . import boarddoor
@@ -151,6 +153,12 @@ if isinstance(_TR.get("link_push"), str):
 # The languages a device may ask its notifications to be worded in (`hello`,
 # `device.prefs`). English is the tables above; any other is its pack.
 DEVICE_LANGS = ("en", "tr")
+
+
+def _silent_reply(text: str | None) -> bool:
+    """A hidden queue chat's turn that left nothing for the owner: its last
+    reply is `[SILENT]` and nothing else (server.py, `_surface_notices`)."""
+    return (text or "").strip().strip("`").strip().upper() == "[SILENT]"
 
 
 def _bare_url(url: str) -> str:
@@ -310,7 +318,7 @@ class Conn:
     and how long since its last `ping` was answered — a socket the phone gave up
     on mid-heartbeat looks nothing like one iOS took away in the background.
     """
-    __slots__ = ("opened", "transport", "peer", "last_ping", "dropped", "parts", "stuck")
+    __slots__ = ("opened", "transport", "peer", "last_ping", "dropped", "parts", "stuck", "surface")
 
     def __init__(self, via: str | None, peer: str, parts: bool = False) -> None:
         self.opened = time.monotonic()
@@ -324,6 +332,11 @@ class Conn:
         # For a slow_send drop: the message whose send did not finish, its
         # size, and what had been sent before it (see Server._writer).
         self.stuck: str | None = None
+        # Where this socket's person writes from, learned at `hello`: "phone",
+        # "web", "" (a script naming itself something else), or None before
+        # `hello`. Per-socket so scripts sharing a peer gateway credential
+        # cannot mark browsers on that credential as a phone.
+        self.surface: str | None = None
 
     def describe(self, code, reason: str) -> str:
         since = (f"{time.monotonic() - self.last_ping:.1f}s" if self.last_ping is not None
@@ -545,6 +558,15 @@ class Server:
         # Dictation, which is an upload with nothing to upload: see `dictate`.
         self.app.post("/dictate")(self.dictate)
         self.app.post("/dictate/warm")(self.dictate_warm)
+        # Meetings recorded in the panel, written down piece by piece (meeting.py).
+        self.meetings = meetingmod.Meetings(CONFIG_DIR / "meetings", ask=self._meeting_ask,
+                                            deliver=self._meeting_deliver, language=lambda: self.cfg.language)
+        self.app.post("/meeting/start")(self.meeting_start)
+        self.app.post("/meeting/chunk")(self.meeting_chunk)
+        self.app.post("/meeting/end")(self.meeting_end)
+        self.app.post("/meeting/speaker")(self.meeting_speaker)
+        self.app.get("/meeting/list")(self.meeting_list)
+        self.app.get("/meeting/get")(self.meeting_get)
         self.app.get("/files")(self.files)
         # An agent's pictures (agent_art.py), behind the same header as /files.
         self.app.get("/agent-art")(self.agent_art_file)
@@ -600,6 +622,10 @@ class Server:
         self._board_said: str | None = None
         # person's key -> when each of their recent writes arrived, same clock.
         self._board_writes: dict[str, list[float]] = {}
+        # The people who reach this board through a socket of their own
+        # (`boarddoor.BoardDoor.sync` keeps it), by their key: they can be
+        # handed an item as much as config.people can.
+        self.door_people: list[str] = []
         self.golive = golivemod.GoLive(self.db.divan)
         # A person's daemon: the company board's revision and products as its
         # socket last said them (`sync_company`), and the last refusal logged.
@@ -1158,7 +1184,7 @@ class Server:
     # Anything in the log that says the model already answered or acted here.
     SPOKEN = ("turn.done", "message.assistant", "tool.use")
 
-    async def _pool_other_tool(self, chat: dict, plan):
+    async def _pool_other_tool(self, chat: dict, plan, *, signed_out: bool = False):
         """`plan`, or another tool for a Claude chat whose every sign-in is
         spent for longer than the person waits on one (`wait_under_s`), or
         with no reset in sight: moving to another tool is for good.
@@ -1178,14 +1204,15 @@ class Server:
         a subscription is moved to, never a key that bills per call (Yakup,
         5 Dec 2026). And only off a sign-in recorded as spent: a refusal that
         nothing on record backs ("usage limit" text and no window behind it)
-        stops where it is, as it did before."""
-        if not (isinstance(plan, poolmod.Stop) or (
+        stops where it is, as it did before. A confirmed missing sign-in can
+        use the same destinations without a quota reading."""
+        if not signed_out and not (isinstance(plan, poolmod.Stop) or (
                 isinstance(plan, poolmod.Wait) and not plan.stay
                 and plan.until - time.time() > self.pool.settings.wait_under_s)):
             return plan
         provider = chat.get("provider") or "claude"
         current = chat.get("account_id") or acct.DEFAULT_ID + "-" + provider
-        if provider != "claude" or not self.pool.state(current, provider).blocked:
+        if provider != "claude" or (not signed_out and not self.pool.state(current, provider).blocked):
             return plan
         agent_id = chat.get("agent_id")
         spoken = self.db.tail_events(chat["id"], self.SPOKEN, 1)
@@ -1364,8 +1391,8 @@ class Server:
         a = self.accounts.get(acct.DEFAULT_ID + "-" + provider)
         return a is not None and acct.is_metered(a)
 
-    async def _live_account(self, chat: dict, failed: bool = False) -> str | None:
-        """The sign-in a chat should run on instead of its own, or None to stay.
+    async def _live_account(self, chat: dict, failed: bool = False) -> str | dict | None:
+        """The replacement sign-in or provider for a chat, or None to stay.
 
         A chat never runs on a sign-in that cannot authenticate: one the CLI
         says is signed out, the computer's own when nobody signed it in, or one
@@ -1389,6 +1416,8 @@ class Server:
         if nxt is None:
             log.warning("chat %s: account=%s is not signed in and no other %s account is",
                         chat.get("id"), current, provider)
+            if chat.get("id") and self._pool_on(chat) and current not in getattr(self, "_credential_writes", set()):
+                return await self._pool_other_tool(chat, None, signed_out=True)
         return nxt
 
     async def _pool_next_for(self, chat: dict) -> "str | poolmod.Wait | poolmod.Stop | None":
@@ -1483,6 +1512,8 @@ class Server:
                 same_plan = (slot is self.limits.get(account_key)
                              and getattr(self, "_quota_aliases", {}).get((account_key, own_generation)) is slot)
                 if own_slot is slot or same_plan:
+                    log.warning("pool: %s reads as spent, moving chat %s off it; readings %s",
+                                account_key, s.chat_id, list(slot.values()))
                     await s.handover(None, "limit")
         except Exception:
             log.exception("the pool could not move a chat off %s", account_key)
@@ -1516,10 +1547,13 @@ class Server:
         done" and then could not: nothing woke it. This reads what the queue
         sent; a ticket filed from a chat (`card.origin_chat`) has the result sent
         into that chat as a message — the agent there picks it up and tells the
-        person, who gets the chat's own notification for it. Everything else
-        that needs the owner goes to a Hermes chat opened for its ticket
-        (`_queue_chat`), so a push or a Telegram line is never the only place it
-        is said.
+        person, who gets the chat's own notification for it. A question
+        (`blocked`) never goes there: an old chat that does not carry the
+        ticket's name is where #732, #733 and #735 waited for hours unseen, so
+        it gets a Hermes chat of its own titled after the ticket, new or bumped
+        to the top of the list. Everything else that needs the owner goes to a
+        Hermes chat opened for its ticket (`_queue_chat`), so a push or a
+        Telegram line is never the only place it is said.
 
         The place in the queue's notifications is kept on disk. The first run
         starts at the end: an old result is not news.
@@ -1549,7 +1583,9 @@ class Server:
         """Deliver every notification newer than `after` once; the newest id read."""
         got, last = await asyncio.to_thread(ustabasimod.followed, after)
         for f in got:
-            if f["chat"] and self.db.get_chat(f["chat"]):
+            asks = f["kind"] == "blocked" and bool(f["ticket"])
+            if f["chat"] and not asks and f["kind"] in ustabasimod.FOLLOW_KINDS \
+                    and self.db.get_chat(f["chat"]):
                 try:
                     await self.h_chat_send(None, {"chat_id": f["chat"],
                                                   "text": ustabasimod.follow_message(f),
@@ -1563,25 +1599,111 @@ class Server:
             if str(f["id"]) in self._notices()["sent"]:
                 continue
             try:
-                cid = await self._queue_chat(f["ticket"], f["title"], f["repo"])
-                lang = await asyncio.to_thread(ustabasimod.owner_language)
-                await self.h_chat_send(None, {"chat_id": cid,
-                                              "text": ustabasimod.notice_message(f, lang)})
+                cid = await self._queue_chat(f["ticket"], f["title"], f["repo"], own=asks)
+                lang = await asyncio.to_thread(ustabasimod.owner_language) or self.cfg.language
+                # Out of the list (new, or put away since) stays out of it
+                # until its agent needs the owner (`_surface_notices`); a
+                # chat he has in front of him gets the notice in the open.
+                chat = self.db.get_chat(cid) or {}
+                hidden = bool(chat.get("archived"))
+                if hidden and not chat.get("background"):
+                    # Hidden again: what it said while in the list is old news.
+                    last = self.db.tail_events(cid, ("message.assistant", "turn.done", "turn.error"), 1)
+                    self._notices()["checked"][cid] = last[0]["seq"] if last else 0
+                    self.db.update_chat(cid, background=1)
+                    if s := self.sessions.peek(cid):
+                        s.out_of_sight(True)
+                try:
+                    await self.h_chat_send(None, {"chat_id": cid, "quiet": hidden,
+                                                  "text": ustabasimod.notice_message(f, lang, hidden)})
+                except Exception:
+                    # A notice that could not start is not one to lose out of sight.
+                    if hidden:
+                        await self._show_notice_chat(cid)
+                    raise
                 self._notice_sent(f["id"], cid)
                 log.info("notification %s (#%s %s): told queue chat %s",
                          f["id"], f["ticket"], f["kind"], cid)
             except Exception:
                 log.exception("could not put notification %s in a chat", f["id"])
+        await self._surface_notices()
         return last
 
+    async def _surface_notices(self) -> None:
+        """Bring a hidden queue chat to the person once its agent needs them.
+
+        The owner, 14 Dec 2026: a queue chat he can see opens only when
+        something is needed from him. So a queue chat works out of sight
+        (`_queue_chat`, `_follow_pass`); its agent handles each notification
+        through the queue and ends the turn with exactly `[SILENT]` when
+        nothing is left for him. Any turn since the last look that ended
+        otherwise — another reply, no reply, an error — puts the chat in his
+        list with a push. Read from the chat's own events every pass, so
+        neither a restart nor two turns in a row lose one.
+        """
+        state = self._notices()
+        checked = state["checked"]
+        for cid in set(state["chats"].values()):
+            chat = self.db.get_chat(cid)
+            if not chat or not chat.get("background"):
+                continue
+            s = self.sessions.peek(cid)
+            if not chat.get("archived"):
+                # Back already: he wrote in it, or it asked him for approval.
+                self.db.update_chat(cid, background=0)
+                if s:
+                    s.out_of_sight(False)
+                continue
+            if chat.get("status") != "idle" or (s and s.is_busy()):
+                continue
+            since = int(checked.get(cid) or 0)
+            events = sorted((e for e in self.db.tail_events(
+                cid, ("message.user", "message.assistant", "turn.done", "turn.error", "pool.exhausted"),
+                limit=200) if e["seq"] > since), key=lambda e: e["seq"])
+            reply, needed, upto, asked = None, False, since, None
+            for e in events:
+                if e["event"] == "message.user":
+                    asked = e["seq"]
+                    continue
+                if e["event"] == "message.assistant":
+                    reply = str((e["data"] or {}).get("text") or "")
+                    continue
+                needed = needed or e["event"] != "turn.done" or not _silent_reply(reply)
+                reply, upto, asked = None, e["seq"], None
+            if asked is not None:
+                # Idle with a notice nothing answered: a turn that stopped at a
+                # usage limit or with every account out ends without either event.
+                needed, upto = True, asked
+            if upto == since:
+                continue
+            if needed:
+                await self._show_notice_chat(cid)
+            else:
+                log.info("queue chat %s: handled, nothing for the owner", cid)
+            checked[cid] = upto
+            self._notices_save()
+
+    async def _show_notice_chat(self, cid: str) -> None:
+        """Put a hidden queue chat in the owner's list, with a push."""
+        chat = self.db.update_chat(cid, archived=0)
+        if chat is None:
+            return
+        if s := self.sessions.peek(cid):
+            s.out_of_sight(False)
+        await self.broadcast({"seq": None, "chat_id": cid, "event": "chat.updated",
+                              "data": chat, "ts": time.time()})
+        await self.notify("queue", chat)
+        log.info("queue chat %s: needs the owner, shown", cid)
+
     def _notices(self) -> dict:
-        if self._notice_state is None:
+        if getattr(self, "_notice_state", None) is None:
             try:
                 raw = json.loads(self.NOTICE_STATE.read_text())
             except Exception:
                 raw = {}
             self._notice_state = {"chats": dict(raw.get("chats") or {}),
-                                  "sent": dict(raw.get("sent") or {})}
+                                  "sent": dict(raw.get("sent") or {}),
+                                  "checked": dict(raw.get("checked") or {})}
         return self._notice_state
 
     def _notices_save(self) -> None:
@@ -1606,12 +1728,15 @@ class Server:
             cid = state["chats"].get(f"ticket:{int(ticket)}")
         return cid if cid and self.db.get_chat(cid) else None
 
-    async def _queue_chat(self, ticket: int | None, title: str, repo: str) -> str:
+    async def _queue_chat(self, ticket: int | None, title: str, repo: str,
+                          own: bool = False) -> str:
         """The chat a ticket's notifications go to, opened the first time.
 
         A ticket whose repository is a Divan product gets a chat of its own,
-        filed under that product; one with no product, and whatever the queue
-        says about no ticket at all, share one general queue chat (`NOTICE_GENERAL`). Opened
+        filed under that product, and so does any ticket with `own` (a question
+        for the owner), filed under its product or Unfiled; one with no product,
+        and whatever the queue says about no ticket at all, share one general
+        queue chat (`NOTICE_GENERAL`). Opened
         the way the night watch opens its chat (~/server/divan-nightly): through
         `chat.create` and `chat.update` as a client would call them, Hermes as
         the agent, on the owner's accounts in the queue's order.
@@ -1623,20 +1748,22 @@ class Server:
                     project = await asyncio.to_thread(self.db.divan.project_for_repo, repo)
                 except Exception:
                     project = None
-            key = f"ticket:{int(ticket)}" if project else "general"
+            mine = bool(ticket) and (bool(project) or own)
+            key = f"ticket:{int(ticket)}" if mine else "general"
             state = self._notices()
             cid = state["chats"].get(key)
             if cid and self.db.get_chat(cid):
                 return cid
-            if project:
-                cwd = repo if not self.policy.cwd_error(repo) else self.cfg.allowed_roots[0]
+            if mine:
+                cwd = repo if repo and not self.policy.cwd_error(repo) else self.cfg.allowed_roots[0]
                 name = f"#{ticket} {(title or '').strip()}".strip()
             else:
                 cwd, name = self.cfg.allowed_roots[0], self.NOTICE_GENERAL
             chat = await self._open_hermes_chat(cwd, name)
             # Filed by hand, so the computer never refiles it by the repos its
             # agent happens to read; the general chat is Unfiled on purpose.
-            await self.h_chat_update(None, {"chat_id": chat["id"],
+            # Out of sight until its agent needs the owner (`_surface_notices`).
+            await self.h_chat_update(None, {"chat_id": chat["id"], "archived": True,
                                             "project_id": project["id"] if project else ""})
             state["chats"][key] = chat["id"]
             self._notices_save()
@@ -1648,7 +1775,8 @@ class Server:
         none of them able to run Hermes, the default account without it rather
         than no chat at all."""
         order = await asyncio.to_thread(ustabasimod.notice_accounts)
-        spec = {"cwd": cwd, "model": "opus", "effort": "high", "perm_mode": "bypass", "title": title}
+        spec = {"cwd": cwd, "model": "opus", "effort": "high", "perm_mode": "bypass", "title": title,
+                "background": True}
         for account in [a for a in order if a in self.accounts]:
             try:
                 return await self.h_chat_create(None, {**spec, "agent_id": self.NOTICE_AGENT,
@@ -1669,22 +1797,33 @@ class Server:
         by the panel for a notification it holds no chat for. `{ticket, kind}`
         or `{id}` (a notification already recorded). `chat_id` is null for a
         kind that opens no chat."""
+        found = await self._notice_chat_id(d)
+        # A queue chat out of the list takes the notice out of sight
+        # (`_follow_pass`), and its banner is held back with it; a reminder or
+        # a pause never reaches the chat, so its banner still goes.
+        hidden = bool(found and found in self._notices()["chats"].values()
+                      and ustabasimod.wants_chat(str(d.get("kind") or ""))
+                      and (self.db.get_chat(found) or {}).get("archived"))
+        return {"chat_id": found, "hidden": hidden}
+
+    async def _notice_chat_id(self, d: dict) -> str | None:
         nid = d.get("id")
         if nid is not None and (cid := self.notice_chat_of(nid=int(nid))):
-            return {"chat_id": cid}
+            return cid
         kind = str(d.get("kind") or "")
         try:
             ticket = int(d["ticket"]) if d.get("ticket") not in (None, "") else None
         except (TypeError, ValueError):
             raise Err("bad_ticket", "no such ticket")
         if not ustabasimod.wants_chat(kind):
-            return {"chat_id": self.notice_chat_of(ticket=ticket) if ticket else None}
+            return self.notice_chat_of(ticket=ticket) if ticket else None
         brief = await asyncio.to_thread(ustabasimod.ticket_brief, ticket) if ticket else None
-        if brief and brief["origin"] and self.db.get_chat(brief["origin"]):
-            return {"chat_id": brief["origin"]}
-        cid = await self._queue_chat(ticket, (brief or {}).get("title") or "",
-                                     (brief or {}).get("repo") or "")
-        return {"chat_id": cid}
+        asks = kind == "blocked" and bool(ticket)
+        if brief and brief["origin"] and not asks and kind in ustabasimod.FOLLOW_KINDS \
+                and self.db.get_chat(brief["origin"]):
+            return brief["origin"]
+        return await self._queue_chat(ticket, (brief or {}).get("title") or "",
+                                      (brief or {}).get("repo") or "", own=asks)
 
     async def resume_interrupted(self, chat_id: str | None = None) -> None:
         """Handoff precedes fresh sends in that chat, without blocking other chats."""
@@ -2169,7 +2308,9 @@ class Server:
                 # Something an agent did on its own: a routine's result in
                 # its home chat. The banner carries no conversation content.
                 body = push_words(PUSH_TEXT, "push_text", d.lang)["report"]
-            elif kind == "done" and d.push_done:
+            elif kind == "queue" or (kind == "done" and d.push_done):
+                # `queue`: a hidden queue chat that needs him, pushed like the
+                # queue's own banner it stands in for, whatever push_done says.
                 # Sent to connected phones too. A phone that is looking at this
                 # very chat silences it itself — the computer cannot know what
                 # is on screen, and staying silent for every open app meant the
@@ -2185,7 +2326,7 @@ class Server:
             await send_push([d.push_token], title, body, {
                 # A report opens its chat the way a finished turn does; a
                 # phone from before reports knows `done` and nothing else.
-                "chat_id": chat.get("id"), "kind": "done" if kind == "report" else kind,
+                "chat_id": chat.get("id"), "kind": "done" if kind in ("report", "queue") else kind,
                 "device_id": d.id, "host_name": self.cfg.host_name,
             })
 
@@ -2433,6 +2574,106 @@ class Server:
             raise HTTPException(status_code=503, detail="no transcriber on this computer")
         transcribe_warm()
         return {"warming": True}
+
+    # ── meetings ───────────────────────────────────────────────────────────
+    #
+    # A meeting recorded in the panel (meeting.py). Its pieces arrive while it
+    # is recorded, or later, once a connection that dropped is back; every
+    # route here can be sent twice, and the panel sends again until it hears.
+
+    async def _meeting_body(self, request: Request) -> dict:
+        data = bytearray()
+        async for chunk in _body_chunks(request, 4096):
+            data.extend(chunk)
+        try:
+            body = json.loads(bytes(data) or b"{}")
+        except ValueError:
+            raise HTTPException(status_code=400, detail="bad body")
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="bad body")
+        return body
+
+    async def _meeting_door(self, authorization: str, cf_connecting_ip: str | None) -> None:
+        self._device(authorization, cf_connecting_ip)
+        if not await self.learn_transcription() or not await asyncio.to_thread(meetingmod.supported):
+            raise HTTPException(status_code=503, detail="this computer cannot write meetings down")
+
+    @staticmethod
+    async def _meeting_answer(fn, *args) -> dict:
+        # On the loop, not a thread: what changes a meeting may start its work.
+        try:
+            out = fn(*args)
+            return await out if asyncio.iscoroutine(out) else out
+        except KeyError:
+            raise HTTPException(status_code=404, detail="no such meeting")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    async def meeting_start(self, request: Request, id: str = Query(default=""),
+                            authorization: str = Header(default=""),
+                            cf_connecting_ip: str | None = Header(default=None)) -> dict:
+        await self._meeting_door(authorization, cf_connecting_ip)
+        body = await self._meeting_body(request)
+        return await self._meeting_answer(self.meetings.start, id, body.get("title") or "", body.get("started_at"))
+
+    async def meeting_chunk(self, request: Request, id: str = Query(default=""), seq: int = Query(default=-1),
+                            authorization: str = Header(default=""),
+                            cf_connecting_ip: str | None = Header(default=None)) -> dict:
+        await self._meeting_door(authorization, cf_connecting_ip)
+        data = bytearray()
+        async for chunk in _body_chunks(request, meetingmod.MAX_PIECE_BYTES):
+            data.extend(chunk)
+        return await self._meeting_answer(self.meetings.piece, id, seq, bytes(data))
+
+    async def meeting_end(self, request: Request, id: str = Query(default=""), pieces: int = Query(default=-1),
+                          authorization: str = Header(default=""),
+                          cf_connecting_ip: str | None = Header(default=None)) -> dict:
+        await self._meeting_door(authorization, cf_connecting_ip)
+        body = await self._meeting_body(request)
+        return await self._meeting_answer(self.meetings.end, id, None if pieces < 0 else pieces,
+                                          body.get("ended_at"))
+
+    async def meeting_speaker(self, request: Request, id: str = Query(default=""),
+                              authorization: str = Header(default=""),
+                              cf_connecting_ip: str | None = Header(default=None)) -> dict:
+        self._device(authorization, cf_connecting_ip)
+        body = await self._meeting_body(request)
+        return await self._meeting_answer(self.meetings.name, id, body.get("speaker"), body.get("name") or "")
+
+    async def meeting_list(self, authorization: str = Header(default=""),
+                           cf_connecting_ip: str | None = Header(default=None)) -> dict:
+        self._device(authorization, cf_connecting_ip)
+        self.meetings.expire(await asyncio.to_thread(self.meetings.abandoned))
+        return {"meetings": await asyncio.to_thread(self.meetings.list)}
+
+    async def meeting_get(self, id: str = Query(default=""), authorization: str = Header(default=""),
+                          cf_connecting_ip: str | None = Header(default=None)) -> dict:
+        self._device(authorization, cf_connecting_ip)
+        return await self._meeting_answer(asyncio.to_thread, self.meetings.full, id)
+
+    async def _meeting_ask(self, text: str, system: str) -> str | None:
+        """A meeting's notes and summary, on the best Claude sign-in with room:
+        a meeting has no chat of its own to take an account from."""
+        if self.cfg.demo:
+            return None
+        aid = await self._first_signed_in("claude", set())
+        if aid is None:
+            return None
+        return await naming.call(text, system, self.accounts[aid].env(), provider="claude")
+
+    async def _meeting_deliver(self, m: dict, text: str, transcript: Path) -> str | None:
+        """The summary, said in the meeting's own chat: opened the first time,
+        named after the meeting, and pushed like a routine's report. Its agent
+        is told where the whole transcript is (`residents.notes_block`)."""
+        chat = self.db.get_chat(m["chat_id"]) if m.get("chat_id") else None
+        if chat is None:
+            chat = await self.open_as_agent({"provider": "claude", "title": m["title"]})
+            self.db.update_chat(chat["id"], title_by="user")
+            self.meetings.chat_opened(m["id"], chat["id"])
+        ev = await self.say_at_home(chat["id"], text, residentsmod.DELIVERED_SEGMENT,
+                                    {"kind": "meeting", "meeting_id": m["id"]},
+                                    {"kind": "meeting", "title": m["title"], "transcript": str(transcript)})
+        return chat["id"] if ev is not None else None
 
     # ── the office ─────────────────────────────────────────────────────────
     async def _start_office(self) -> None:
@@ -3287,6 +3528,7 @@ class Server:
     #: The HTTP routes a peer is reached on through `/peer/<id>/…`. Only these:
     #: the gateway is a door to a Divan daemon, not a proxy to anything on it.
     PEER_HTTP = {"upload", "files", "screen.jpg", "dictate", "dictate/warm", "plane/pass", "agent-art",
+                 "meeting/start", "meeting/chunk", "meeting/end", "meeting/speaker", "meeting/list", "meeting/get",
                  "office/stream", "office/poll", "office/chat", "office/status",
                  "office/send", "office/archive", "office/report"}
     PEER_OFFICE_ASSETS = {"", "index.html", "office.js", "pixtuoid_web.js",
@@ -4032,7 +4274,7 @@ class Server:
             self._learning = asyncio.ensure_future(asyncio.to_thread(transcribe_available))
         return await self._learning
 
-    async def h_hello(self, dev: Device, d: dict) -> dict:
+    async def h_hello(self, dev: Device, d: dict, ws: WebSocket | None = None) -> dict:
         # Why the phone dialled again, in its own words: the other half of the
         # line written when the last socket closed (see Conn).
         again = d.get("reconnect")
@@ -4060,8 +4302,25 @@ class Server:
         # stored one: ringing a dead token is a call that never arrives.
         if "voip_token" in d:
             dev.voip_token = d["voip_token"] or None
-        if d.get("device_name"):
-            dev.name = d["device_name"]
+        name = d.get("device_name")
+        if name:
+            dev.name = name
+        # Only the phone app names itself "iPhone" or carries push / VoIP /
+        # reconnect metadata; helper scripts also pass `device_name` (such as
+        # "cli" or a peer tool reusing a gateway credential) and must never
+        # mark a shared device as a phone. The web panel sends no `device_name`.
+        is_phone = (bool(d.get("push_token")) or bool(d.get("voip_token"))
+                    or isinstance(d.get("reconnect"), dict) or name == "iPhone")
+        surface = "phone" if is_phone else ("web" if not name else "")
+        if is_phone:
+            dev.app = True
+        elif dev.app and not dev.push_token and not dev.voip_token:
+            # Self-heal a browser or peer-gateway device marked `app = True` by
+            # an earlier daemon when a helper script greeted with `device_name`.
+            dev.app = False
+        conn = getattr(self, "conns", {}).get(ws) if ws is not None else None
+        if conn is not None:
+            conn.surface = surface
         if d.get("lang") in DEVICE_LANGS:
             dev.lang = d["lang"]
         self.cfg.save()
@@ -4274,7 +4533,7 @@ class Server:
         cwd = d.get("cwd") or self.new_chat_cwd()
         if err := self.policy.cwd_error(cwd):
             raise Err(err, "that folder cannot be opened")
-        cat = self.catalog()[provider]
+        cat = await self._catalog_knowing(provider, d.get("model"))
         agent_id = d.get("agent_id") or None
         model = d.get("model") or cat["models"][0]["id"]
         effort = model_effort(cat, model, d.get("effort"), strict=True)
@@ -4435,7 +4694,7 @@ class Server:
         selection_changed = switching_provider or any(
             key in fields and fields[key] != prev.get(key) for key in ("model", "effort"))
         if selection_changed:
-            cat = self.catalog()[provider]
+            cat = await self._catalog_knowing(provider, fields.get("model"))
             model = fields.get("model", cat["models"][0]["id"] if switching_provider else prev["model"])
             fields["model"] = model
             effort = (fields["effort"] if "effort" in fields else
@@ -4558,12 +4817,15 @@ class Server:
     # within seconds or minutes; anything older is found in the delivery ledger.
     SENT_KEEP = 2000
 
-    async def h_chat_send(self, dev: Device, d: dict) -> dict:
+    async def h_chat_send(self, dev: Device, d: dict, ws: WebSocket | None = None) -> dict:
         text = str(d.get("text") or "").strip()
         if not text:
             raise Err("empty_message", "empty message")
         chat_id = d["chat_id"]
         sender = self._sender(chat_id, d.get("from_chat"))
+        if dev is None and d.get("quiet"):
+            # The daemon's own note into a job's hidden chat (`_follow_pass`).
+            sender = {**(sender or {}), "quiet": True}
         client_id = str(d.get("client_id") or "")[:100] or None
         key = (chat_id, client_id)
         answer = None
@@ -4583,6 +4845,21 @@ class Server:
                 # A note from another agent is not the person asking: its
                 # turn is not pushed, whichever device carried it.
                 phone = dev is not None and bool(dev.push_token) and sender is None
+                # Where the person typed it, for the model (Session._surface_note).
+                # Prefer this socket's own `hello` surface so a helper script
+                # sharing a peer gateway credential cannot mislabel browsers on
+                # that credential.
+                conn = getattr(self, "conns", {}).get(ws) if ws is not None else None
+                if dev is None or sender is not None:
+                    via = None
+                elif conn is not None and conn.surface is not None:
+                    via = conn.surface or None
+                elif getattr(dev, "name", "") == "cli":
+                    via = None
+                elif getattr(dev, "app", False) or getattr(dev, "push_token", None):
+                    via = "phone"
+                else:
+                    via = "web"
                 existing = self.db.delivery(chat_id, client_id) if client_id else None
                 if existing:
                     if existing["state"] == "failed":
@@ -4602,7 +4879,7 @@ class Server:
                 else:
                     await self._route_first(chat_id, text)
                     if self.draining:
-                        ack = await self._hold(s, chat_id, text, d.get("attachments"), client_id, phone, sender)
+                        ack = await self._hold(s, chat_id, text, d.get("attachments"), client_id, phone, sender, via)
                     else:
                         # Older unstarted work keeps its order, but a failed
                         # preparation must not block or revive on a fresh send.
@@ -4615,7 +4892,7 @@ class Server:
                             self.db.mark_chat(chat_id, seen_at=time.time())
                         queued = await s.send(text, d.get("attachments"), client_id=client_id,
                                               silent=bool(d.get("silent")) and not client_id and sender is None,
-                                              phone=phone, sender=sender)
+                                              phone=phone, sender=sender, via=via)
                         ack = {"accepted": True, "queued": queued,
                                **({"client_id": client_id} if client_id else {})}
             if answer is not None:
@@ -4688,8 +4965,8 @@ class Server:
                               "data": chat, "ts": time.time()})
 
     async def _hold(self, s, chat_id: str, text: str, attachments, client_id: str | None,
-                    phone: bool = False, sender: dict | None = None) -> dict:
-        await s.hold(text, attachments, client_id=client_id, phone=phone, sender=sender)
+                    phone: bool = False, sender: dict | None = None, via: str | None = None) -> dict:
+        await s.hold(text, attachments, client_id=client_id, phone=phone, sender=sender, via=via)
         return {"accepted": True, "queued": True, "held": True,
                 **({"client_id": client_id} if client_id else {})}
 
@@ -4738,6 +5015,26 @@ class Server:
         if s:
             await s.interrupt()
         return {}
+
+    async def h_chat_send_now(self, dev: Device, d: dict) -> dict:
+        chat_id = str(d.get("chat_id") or "")
+        if not chat_id or self.db.get_chat(chat_id) is None:
+            raise Err("no_chat", "no such chat")
+        raw = d.get("seq")
+        if isinstance(raw, bool):
+            raise Err("not_queued", "that message is not in the queue")
+        try:
+            seq = int(raw)
+        except (TypeError, ValueError):
+            raise Err("not_queued", "that message is not in the queue") from None
+        if seq <= 0:
+            raise Err("not_queued", "that message is not in the queue")
+        if any(m["seq"] == seq for m in self.db.deliveries(chat_id, ("held",))):
+            raise Err("held", "Your message is on hold during brief maintenance. It will start automatically in about 1-2 minutes.")
+        s = self.sessions.peek(chat_id)
+        if s is None:
+            raise Err("not_queued", "that message is not in the queue")
+        return await s.send_now(seq)
 
     async def h_approval_respond(self, dev: Device, d: dict) -> dict:
         s = self.sessions.peek(d["chat_id"])
@@ -5196,7 +5493,7 @@ class Server:
         for item in got.get("items") or []:
             origin = item.pop("origin", None)
             cid = self.notice_chat_of(nid=item["id"])
-            if not cid and origin and ustabasimod.wants_chat(item["kind"]) and self.db.get_chat(origin):
+            if not cid and origin and item["kind"] in ustabasimod.FOLLOW_KINDS and self.db.get_chat(origin):
                 cid = origin
             if not cid and ustabasimod.wants_chat(item["kind"]):
                 cid = self.notice_chat_of(ticket=item["ticket"])
@@ -5292,6 +5589,20 @@ class Server:
         """
         try:
             return await ustabasimod.delete(self._ticket_id(d), bool(d.get("force")))
+        except ValueError as exc:
+            raise Err("ustabasi_refused", str(exc))
+
+    async def h_ustabasi_add(self, dev: Device, d: dict) -> dict:
+        """File a ticket in this computer's own queue: the spec `ustabasi add
+        --json` takes, as another computer hands one over (`divan ticket
+        forward`). The queue's CLI files it and owns every rule; a card with
+        no definition of done is refused here as well, before anything runs."""
+        card = d.get("card")
+        if not isinstance(card, dict) or not isinstance(card.get("done_criteria"), list) \
+                or not any(str(c).strip() for c in card["done_criteria"]):
+            raise Err("bad_card", "a ticket needs card.done_criteria")
+        try:
+            return {"id": await ustabasimod.add(d)}
         except ValueError as exc:
             raise Err("ustabasi_refused", str(exc))
 
@@ -5718,7 +6029,16 @@ class Server:
         something under it, who sent a request)."""
         admin = self._board_admin()
         out, seen = [admin], {admin["key"]}
-        for key in [*self.cfg.person_names(), *sorted(self.db.divan.people_keys())]:
+        for key in self.cfg.person_names():
+            if key not in seen:
+                seen.add(key)
+                out.append({"key": key, "name": key})
+        # Called as their socket calls them (`boarddoor.Caller`).
+        for key in self.door_people:
+            if key not in seen:
+                seen.add(key)
+                out.append({"key": key, "name": key.capitalize()})
+        for key in sorted(self.db.divan.people_keys()):
             if key not in seen:
                 seen.add(key)
                 out.append({"key": key, "name": key})
@@ -5762,7 +6082,8 @@ class Server:
         the admin, exactly as written there. Not `_board_people`, which also
         lists whoever a card already names: a key nobody has is how an item
         comes to say it is the admin's."""
-        if key and key not in (self._board_admin()["key"], *self.cfg.person_names()):
+        if key and key not in (self._board_admin()["key"], *self.cfg.person_names(),
+                               *self.door_people):
             raise Err("no_person", "nobody by that name is on this board")
 
     def _board_item(self, card: dict) -> dict:
@@ -5781,7 +6102,7 @@ class Server:
         # The people are not in the board's tables, so a change in them is a
         # new revision said by hand. Not the caller: two people polling the
         # same board must not make each other's `since` stale.
-        said = json.dumps([people, self.cfg.host_name], sort_keys=True)
+        said = json.dumps([people, self.cfg.host_name, self.cfg.board_admins], sort_keys=True)
         if said != self._board_said:
             self._board_said = said
             board.touch()
@@ -5791,16 +6112,28 @@ class Server:
             return {"rev": rev, "same": True}
         names = {p["key"]: p["name"] for p in people}
 
-        def build() -> tuple[list[dict], list[dict]]:
+        def build() -> dict:
             projects, cards = board.company(self.golive.projects)
             states = board.request_states()
-            return projects, [divanmod.item_view(c, names, states.get(c["id"]))
-                              for c in cards if divanmod.may(actor, "read", c)]
+            progress = board.epic_progress()
+            items = []
+            for c in cards:
+                if divanmod.may(actor, "read", c):
+                    item = divanmod.item_view(c, names, states.get(c["id"]))
+                    if item["kind"] == "epic":
+                        item["progress"] = progress.get(c["id"], {"done": 0, "total": 0})
+                    items.append(item)
+            ids = {p["id"] for p in projects}
+            return {"projects": projects, "items": items,
+                    "sprints": [s for s in board.sprints() if s["project_id"] in ids],
+                    "meetings": [m for m in board.meetings() if m["project_id"] in ids],
+                    "open_items": [{k: o[k] for k in ("id", "project_id", "title", "state", "owner")}
+                                   for p in projects if not p["hidden"]
+                                   for o in board.open_items(p["id"], include_done=False)]}
 
-        projects, items = await asyncio.to_thread(build)
+        built = await asyncio.to_thread(build)
         return {"rev": rev, "home": self.cfg.host_name, "you": actor,
-                "admin": self._board_admin(), "people": people,
-                "projects": projects, "items": items}
+                "admin": self._board_admin(), "people": people, **built}
 
     async def h_board_item_get(self, dev: Device, d: dict) -> dict:
         """One item: its description, the agent's face, the question it is
@@ -5854,7 +6187,8 @@ class Server:
                 summary=str(d.get("summary") or ""), column=column, executor=executor,
                 machine=self.cfg.host_name, assignee=assignee,
                 priority=d.get("priority"), labels=d.get("labels"),
-                created_by=actor["key"], ticket_title=d.get("ticket_title"))
+                created_by=actor["key"], ticket_title=d.get("ticket_title"),
+                plan={k: d[k] for k in divanmod.PLAN_FIELDS if k in d})
         except Err:                     # a code of its own, not `bad_card`
             raise
         except ValueError as exc:
@@ -5870,7 +6204,7 @@ class Server:
         card = self._board_card(d, actor, "edit")
         self._board_write(actor)
         fields = {k: d[k] for k in ("title", "summary", "ticket_title", "assignee",
-                                    "priority", "labels") if k in d}
+                                    "priority", "labels", *divanmod.PLAN_FIELDS) if k in d}
         try:
             if "assignee" in fields:
                 _, key = divanmod.item_assignee(fields["assignee"], card["executor"])
@@ -5889,25 +6223,18 @@ class Server:
         agent, it is filed with the queue, by the same rule as
         `divan.card.move`: a change of column files it, putting In Progress in
         order does not. That half failing leaves the move standing and says
-        why in `error`. The one thing asked first is a title the queue will
-        take: without one the item is refused where it is, so the client can
-        ask for the English title and send the same move again."""
+        why in `error`."""
         actor = self._board_actor(dev)
         card = self._board_card(d, actor, "move")
         self._board_write(actor)
         column = str(d.get("column") or "")
-        if (divanmod.wants_ustabasi({**card, "column": column})
-                and (card["column"] != column or self.db.divan.start_owed(card["id"]))):
-            divanmod.filing_title(card)             # raises `needs_english_title`
         try:
             card = self.db.divan.move(card["id"], column, d.get("position"),
                                       who=actor["key"])
         except (ValueError, TypeError) as exc:
             raise Err("bad_move", str(exc))
-        card, error, code = await divanmod.after_move(
+        card, error, _ = await divanmod.after_move(
             self.db.divan, card, is_allowed=self.policy.is_allowed_cwd, warn=log.warning)
-        if code:                        # the title was changed while it was being filed
-            raise Err(code, error)
         return {"item": self._board_item(card), "error": error}
 
     async def h_board_comment(self, dev: Device, d: dict) -> dict:
@@ -5920,6 +6247,178 @@ class Server:
         self._board_write(actor)
         event = self.db.divan.add_event(card["id"], "comment", actor["key"], {"text": text})
         return {"event": event}
+
+    async def h_board_item_plan(self, dev: Device, d: dict) -> dict:
+        """Put an item in a sprint or in the backlog (`sprint_id` ''), in front
+        of `before` there or last: the backlog's drag. Moving it, by right."""
+        actor = self._board_actor(dev)
+        card = self._board_card(d, actor, "move")
+        self._board_write(actor)
+        before = d.get("before")
+        try:
+            card = self.db.divan.plan(card["id"], str(d.get("sprint_id") or ""),
+                                      str(before) if before else None, who=actor["key"])
+        except ValueError as exc:
+            raise Err("bad_card", str(exc))
+        return {"item": self._board_item(card)}
+
+    def _board_project(self, d: dict) -> dict:
+        project = self.db.divan.get_project(str(d.get("project_id") or ""))
+        if project is None or project["hidden"] or project["archived"]:
+            raise Err("no_such_project", "no such project")
+        return project
+
+    def _board_sprint(self, d: dict, actor: dict) -> dict:
+        """The sprint a request names, once the caller may plan."""
+        if not divanmod.may(actor, "plan", None):
+            raise Err("not_allowed", "only the admin plans sprints")
+        sprint = self.db.divan.get_sprint(str(d.get("sprint_id") or ""))
+        if sprint is None:
+            raise Err("no_such_sprint", "no such sprint")
+        return sprint
+
+    async def h_board_sprint_create(self, dev: Device, d: dict) -> dict:
+        """A planned sprint on a product. The admin's."""
+        actor = self._board_actor(dev)
+        project = self._board_project(d)
+        if not divanmod.may(actor, "plan", None):
+            raise Err("not_allowed", "only the admin plans sprints")
+        self._board_write(actor)
+        try:
+            sprint = self.db.divan.create_sprint(project["id"], d.get("name"), d.get("goal"),
+                                                 d.get("start_at"), d.get("end_at"))
+        except ValueError as exc:
+            raise Err("bad_sprint", str(exc))
+        return {"sprint": sprint}
+
+    async def h_board_sprint_update(self, dev: Device, d: dict) -> dict:
+        """A sprint's name, goal and days: only what is sent. The admin's."""
+        actor = self._board_actor(dev)
+        sprint = self._board_sprint(d, actor)
+        self._board_write(actor)
+        try:
+            sprint = self.db.divan.update_sprint(
+                sprint["id"], **{k: d[k] for k in ("name", "goal", "start_at", "end_at") if k in d})
+        except ValueError as exc:
+            raise Err("bad_sprint", str(exc))
+        return {"sprint": sprint}
+
+    async def h_board_sprint_start(self, dev: Device, d: dict) -> dict:
+        actor = self._board_actor(dev)
+        sprint = self._board_sprint(d, actor)
+        self._board_write(actor)
+        try:
+            return {"sprint": self.db.divan.start_sprint(sprint["id"])}
+        except ValueError as exc:
+            raise Err("bad_sprint", str(exc))
+
+    async def h_board_sprint_complete(self, dev: Device, d: dict) -> dict:
+        """Close the active sprint; what is not done goes to `to`, a planned
+        sprint, or to the backlog."""
+        actor = self._board_actor(dev)
+        sprint = self._board_sprint(d, actor)
+        self._board_write(actor)
+        try:
+            return {"sprint": self.db.divan.complete_sprint(sprint["id"], str(d.get("to") or ""),
+                                                            who=actor["key"])}
+        except ValueError as exc:
+            raise Err("bad_sprint", str(exc))
+
+    async def h_board_sprint_delete(self, dev: Device, d: dict) -> dict:
+        actor = self._board_actor(dev)
+        sprint = self._board_sprint(d, actor)
+        self._board_write(actor)
+        try:
+            self.db.divan.delete_sprint(sprint["id"], who=actor["key"])
+        except ValueError as exc:
+            raise Err("bad_sprint", str(exc))
+        return {}
+
+    def _board_meeting(self, d: dict, actor: dict) -> dict:
+        meeting = self.db.divan.get_meeting(str(d.get("meeting_id") or ""))
+        if meeting is None:
+            raise Err("no_such_meeting", "no such meeting")
+        if not divanmod.may(actor, "meeting", meeting):
+            raise Err("not_allowed", "you may not change this meeting")
+        return meeting
+
+    def _meeting_people(self, d: dict) -> None:
+        for key in d.get("attendees") or []:
+            self._board_known(str(key))
+        if d.get("who"):
+            self._board_known(str(d["who"]))
+
+    async def h_board_meeting_create(self, dev: Device, d: dict) -> dict:
+        """A meeting on a product: anyone may write one down."""
+        actor = self._board_actor(dev)
+        project = self._board_project(d)
+        self._board_write(actor)
+        self._meeting_people(d)
+        try:
+            meeting = self.db.divan.create_meeting(
+                project["id"], actor["key"],
+                **{k: d[k] for k in ("title", "at", "sprint_id", "attendees") if k in d})
+        except ValueError as exc:
+            raise Err("bad_meeting", str(exc))
+        return {"meeting": meeting}
+
+    async def h_board_meeting_update(self, dev: Device, d: dict) -> dict:
+        actor = self._board_actor(dev)
+        meeting = self._board_meeting(d, actor)
+        self._board_write(actor)
+        self._meeting_people(d)
+        try:
+            meeting = self.db.divan.update_meeting(
+                meeting["id"], **{k: d[k] for k in ("title", "at", "sprint_id", "attendees") if k in d})
+        except ValueError as exc:
+            raise Err("bad_meeting", str(exc))
+        return {"meeting": meeting}
+
+    async def h_board_meeting_entry(self, dev: Device, d: dict) -> dict:
+        """Add, change or remove one talking point or decision of a meeting."""
+        actor = self._board_actor(dev)
+        meeting = self._board_meeting(d, actor)
+        self._board_write(actor)
+        self._meeting_people(d)
+        try:
+            meeting = self.db.divan.meeting_entry(
+                meeting["id"], str(d.get("list") or ""), str(d.get("op") or ""),
+                str(d.get("entry_id") or ""), **{k: d[k] for k in ("text", "done", "who") if k in d})
+        except ValueError as exc:
+            raise Err("bad_meeting", str(exc))
+        return {"meeting": meeting}
+
+    async def h_board_meeting_card(self, dev: Device, d: dict) -> dict:
+        """A decision of a meeting, made a card on its product: written down as
+        `board.item.create` writes one (in `ice_box`), and the decision says
+        which card it became."""
+        actor = self._board_actor(dev)
+        meeting = self._board_meeting(d, actor)
+        entry = next((e for e in meeting["decisions"] if e.get("id") == d.get("entry_id")), None)
+        if entry is None:
+            raise Err("bad_meeting", "no such decision")
+        if entry.get("item_id") and self.db.divan.get_card(entry["item_id"]):
+            raise Err("bad_meeting", "this decision is a card already")
+        self._board_write(actor)
+        try:
+            card = self.db.divan.create_card(
+                meeting["project_id"], title=entry["text"], summary=entry["text"],
+                column="ice_box", executor="human", machine=self.cfg.host_name,
+                created_by=actor["key"], ticket_title=d.get("ticket_title"))
+        except Err:
+            raise
+        except ValueError as exc:
+            raise Err("bad_card", str(exc))
+        meeting = self.db.divan.meeting_entry(meeting["id"], "decisions", "update", entry["id"],
+                                              item_id=card["id"])
+        return {"meeting": meeting, "item": self._board_item(card)}
+
+    async def h_board_meeting_delete(self, dev: Device, d: dict) -> dict:
+        actor = self._board_actor(dev)
+        meeting = self._board_meeting(d, actor)
+        self._board_write(actor)
+        self.db.divan.delete_meeting(meeting["id"])
+        return {}
 
     async def h_board_answer(self, dev: Device, d: dict) -> dict:
         """Answer the agent on an item whose ticket is asking: the queue's
@@ -6118,7 +6617,7 @@ class Server:
         await self.warm_models()
         return self.catalog()
 
-    async def warm_models(self) -> None:
+    async def warm_models(self, only: str | None = None, wait: float = 3) -> None:
         """Both live model lists, fetched side by side. Called at startup as well
         as from hello, so a chat that nobody opened a picker for still resolves
         its model the way the picker would have shown it."""
@@ -6126,11 +6625,27 @@ class Server:
             return          # no CLI to ask, and none in the catalog
         # agy lists models only for a signed-in account.
         signed = next((a for a in self.accounts.values() if a.provider == "gemini" and a.logged_in), None)
-        await asyncio.gather(self._warm_models("codex", codex_live_models),
-                             self._warm_models("claude", claude_live_models),
-                             self._warm_models("gemini", lambda: geminimod.live_models(signed)))
+        fetches = {"codex": codex_live_models, "claude": claude_live_models,
+                   "gemini": lambda: geminimod.live_models(signed)}
+        await asyncio.gather(*(self._warm_models(name, fetch, wait) for name, fetch in fetches.items()
+                               if only in (None, name)))
 
-    async def _warm_models(self, name: str, fetch) -> None:
+    async def _catalog_knowing(self, provider: str, model: str | None) -> dict:
+        """The tool's catalog for a model about to be checked against it.
+
+        Right after a restart a tool's live list may not have arrived yet, and the
+        fallback names only the default: on 14 Dec 2026 four tries to open a chat
+        on gemini-4-neon-xhigh were refused as "not in this tool's catalog" in the
+        half minute after an update. A model the catalog does not name waits for
+        that list once before it is refused."""
+        cat = self.catalog()[provider]
+        rows = cat["models"] + cat.get("older_models", [])
+        if model and not any(model in (m["id"], m.get("model_id")) for m in rows):
+            await self.warm_models(provider, wait=30)
+            cat = self.catalog()[provider]
+        return cat
+
+    async def _warm_models(self, name: str, fetch, wait: float = 3) -> None:
         """One provider's model fetch: at most one in flight, waited on only
         briefly, and forgotten when it comes back empty so the next call retries.
 
@@ -6146,7 +6661,7 @@ class Server:
             task = self._model_tasks[name] = asyncio.create_task(fetch())
         if not task.done():
             try:
-                await asyncio.wait_for(asyncio.shield(task), timeout=3)
+                await asyncio.wait_for(asyncio.shield(task), timeout=wait)
             except Exception:
                 pass
         if not task.done():
@@ -6224,6 +6739,10 @@ class Server:
             # unless told `call: false`, and the old call is gone.
             "call": False,
             "npm": tools.npm_available(),
+            # On AC or battery, and how full (`pmset -g batt`): what a computer
+            # handing it a ticket asks first (`divan ticket forward`). Null
+            # where there is no such reading.
+            "power": _power(),
             # Every device is told, every time it asks and every time it
             # changes. A computer that can be driven from a pocket does not get
             # to be discreet about it.
@@ -6528,7 +7047,7 @@ class Server:
             if res.get(k):
                 look[k] = res[k]
         if not look.get("label"):
-            look["label"] = (home or {}).get("title") or res["agent_id"].split(":", 1)[-1]
+            look["label"] = (home or {}).get("title") or (res["agent_id"] or "").split(":", 1)[-1]
         return {**residentsmod.public(res), **look, "routines": n,
                 # Deciding on its own routines right now.
                 "settling": res["agent_id"] in self.db.residents.settling(),
@@ -6714,6 +7233,8 @@ class Server:
         seen: set[str] = set()
         looks = agent_art.ids()
         for r in self.db.residents.residents():
+            if not r["agent_id"]:
+                continue                    # nobody's row: no look to give
             c = self._drawn_as(r)
             if c and c not in seen:
                 seen.add(c)
@@ -6833,7 +7354,7 @@ class Server:
         return [{**r, **{k: (of.get(r["routine_id"]) or {}).get(k) for k in ("title", "created_by")}} for r in runs]
 
     async def h_routine_add(self, dev: Device, d: dict) -> dict:
-        """`{chat_id | agent_id, title, prompt, schedule, kind?, model?}` -> the routine."""
+        """`{chat_id | agent_id, title, prompt, schedule, kind?, model?, gate?}` -> the routine."""
         # The one run that may: the agent settling in, for itself.
         own = self._settling_in(d)
         if own is None:
@@ -6845,6 +7366,7 @@ class Server:
             r = self.residents.add(res["agent_id"], d.get("title"), d.get("prompt"), d.get("schedule"),
                                    kind=d.get("kind") or "check", model=d.get("model"),
                                    cwd=(asking or {}).get("cwd") or d.get("cwd"),
+                                   gate=d.get("gate"),
                                    created_by=who)
         except residentsmod.ResidentError as exc:
             raise self._resident_err(exc)
@@ -6852,11 +7374,11 @@ class Server:
         return residentsmod.routine_public(r)
 
     async def h_routine_update(self, dev: Device, d: dict) -> dict:
-        """`{id, title?, prompt?, schedule?, kind?, model?, enabled?}` -> the routine."""
+        """`{id, title?, prompt?, schedule?, kind?, model?, gate?, enabled?}` -> the routine."""
         self._not_from_a_run(d)
         try:
             r = self.residents.update(str(d.get("id") or ""), **{k: d.get(k) for k in (
-                "title", "prompt", "schedule", "kind", "model", "enabled") if k in d})
+                "title", "prompt", "schedule", "kind", "model", "gate", "enabled") if k in d})
         except residentsmod.ResidentError as exc:
             raise self._resident_err(exc)
         return residentsmod.routine_public(r)
@@ -7075,6 +7597,27 @@ class Server:
         return {"hours": self.cfg.auto_archive_h}
 
 
+def parse_pmset(text: str) -> dict | None:
+    """`pmset -g batt` as {"ac": bool, "percent": int|None}; None when it says
+    nothing about a power source. A desktop Mac has no battery line, so no
+    percent."""
+    src = re.search(r"drawing from '([^']+)'", text or "")
+    if not src:
+        return None
+    pct = re.search(r"(\d+)%", text)
+    return {"ac": src[1] == "AC Power", "percent": int(pct[1]) if pct else None}
+
+
+def _power() -> dict | None:
+    if sys.platform != "darwin":
+        return None
+    try:
+        r = subprocess.run(["pmset", "-g", "batt"], capture_output=True, text=True, timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return parse_pmset(r.stdout)
+
+
 def _os_version() -> str:
     if sys.platform == "darwin":
         return platform.mac_ver()[0] or platform.release()
@@ -7095,9 +7638,10 @@ def _ver(cmd: list[str]) -> str | None:
 
 
 #: The order looks are handed out in: the two drawn in a pose per state first.
-def _agentless(agent_id: str) -> bool:
-    """A resident that is a chat with no agent rather than an agent."""
-    return agent_id == "default" or agent_id.startswith("chat:")
+def _agentless(agent_id: str | None) -> bool:
+    """A resident that is a chat with no agent rather than an agent; one with
+    no agent id at all is not an agent either."""
+    return not agent_id or agent_id == "default" or agent_id.startswith("chat:")
 
 
 class ResidentHost(residentsmod.Host):

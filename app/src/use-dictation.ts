@@ -18,6 +18,7 @@
  *  from the outbox) is kept, and the words go after it. */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, Image } from 'react-native';
+import { useSharedValue } from 'react-native-reanimated';
 import { dictationAvailable, endDictation, onTalk, setDictationCues, startTalk, stopTalk, type TalkEvent } from '../modules/talk';
 import { dictatedText, NOTHING_DICTATED, REVEAL_MS, revealPace, revealStep, withWords, type Dictated } from './dictation';
 import { hasLang } from './lang';
@@ -54,6 +55,9 @@ export function useDictation(o: DictationOptions) {
   const talkOn = useStore((s) => s.hostInfo?.talk === true);
   const available = dictationAvailable && talkOn;
   const [phase, setPhase] = useState<DictationPhase>('idle');
+  /** The microphone's level, 0-1, for the box's waveform and glow: read on
+   *  the UI thread, so the drawing does not wait on a render. */
+  const level = useSharedValue(0);
   const url = useRef<string | null>(null);
   const line = useRef<number | null>(null);
   const before = useRef('');
@@ -125,6 +129,8 @@ export function useDictation(o: DictationOptions) {
       if (e.type === 'listening') {
         setPhase('listening');
         console.log(`[dictation] listening ${Date.now() - tappedAt.current} ms after the tap (native ${e.ms} ms)`);
+      } else if (e.type === 'level') {
+        level.value = e.mic;
       } else if (e.type === 'cue') {
         console.log(`[dictation] ${e.name} sound played out: began ${e.ms} ms after the tap, ${e.played_ms} ms long`);
       } else if (e.type === 'phase') {
@@ -142,6 +148,7 @@ export function useDictation(o: DictationOptions) {
         // Nothing heard leaves the box as it is: it held `before` all along.
         if (heard.current) opts.current.setText(wrote.current = final);
         line.current = null;
+        level.value = 0;
         setPhase('idle');
         const failed = e.reason !== 'done' && e.reason !== 'hangup' && e.reason !== 'replaced';
         if (failed) resolve.current();
@@ -247,5 +254,5 @@ export function useDictation(o: DictationOptions) {
     };
   }, []);
 
-  return { available, phase, active: phase !== 'idle', start, stop };
+  return { available, phase, active: phase !== 'idle', level, start, stop };
 }

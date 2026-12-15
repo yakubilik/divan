@@ -483,7 +483,6 @@ export default function ChatPlace() {
         )}
         renderItem={({ item, index, section }) => (
           <ChatRow chat={item} T={T} locale={locale} first={index === 0} last={index === section.data.length - 1} dimmed={viewMenu}
-            chips={flat || item.status !== 'idle'}
             group={flat && item.group_id ? groupNames[item.group_id] : undefined}
             onPress={onRowPress} onLongPress={onRowLongPress} onArchive={onRowArchive} onDelete={onRowDelete} />
         )}
@@ -583,10 +582,10 @@ function RowPreview({ chat, T, locale }: { chat: Chat; T: ReturnType<typeof useT
   );
 }
 
-const ChatRow = React.memo(function ChatRow({ chat, onPress, onLongPress, onArchive, onDelete, T, locale, group, chips, first, last, dimmed }: {
+const ChatRow = React.memo(function ChatRow({ chat, onPress, onLongPress, onArchive, onDelete, T, locale, group, first, last, dimmed }: {
   chat: Chat; onPress: (chat: Chat) => void; onLongPress: (chat: Chat, ref: React.RefObject<View | null>) => void;
   onArchive: (chat: Chat) => void; onDelete: (chat: Chat) => void;
-  T: ReturnType<typeof useT>; locale: string; group?: string; chips: boolean; first: boolean; last: boolean; dimmed?: boolean;
+  T: ReturnType<typeof useT>; locale: string; group?: string; first: boolean; last: boolean; dimmed?: boolean;
 }) {
   const c = useColors();
   const marks = useStore((s) => s.agentMarks);
@@ -598,7 +597,6 @@ const ChatRow = React.memo(function ChatRow({ chat, onPress, onLongPress, onArch
   const archived = !!chat.archived;
   const lit = light === 'unread' || light === 'failed';
   const bg = bgWhat(chat);
-  const tags = [group, chat.model, chat.effort, chat.perm_mode].filter(Boolean) as string[];
   return (
     <View style={{ marginHorizontal: 12, opacity: dimmed ? 0.4 : 1 }}>
       <SwipeActions
@@ -657,9 +655,11 @@ const ChatRow = React.memo(function ChatRow({ chat, onPress, onLongPress, onArch
           ) : (
             <Text numberOfLines={1} style={{ fontSize: 13, color: archived ? c.faint : c.muted }}>{chat.last_preview || T('emptyChat')}</Text>
           )}
-          {chips && tags.length > 0 && (
+          {/* Only Flat view passes a group: it has no headings to say it. Model,
+              effort and permission live on the chat screen, not on every row. */}
+          {!!group && (
             <View style={{ flexDirection: 'row', gap: 4, flexWrap: 'wrap' }}>
-              {tags.map((t, i) => <Chip key={i}>{t}</Chip>)}
+              <Chip>{group}</Chip>
             </View>
           )}
         </View>

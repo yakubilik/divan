@@ -70,6 +70,14 @@ class ProviderConfig:
     # Variables the daemon adds to the agent's environment: SUDO_ASKPASS when
     # `sudo_secret` is set (askpass.py). Empty adds nothing.
     extra_env: dict[str, str] = field(default_factory=dict)
+    # Config.language: the language every line to the person is written in,
+    # empty when it follows the person's own messages.
+    language: str = ""
+    # Last raw cumulative cost recorded for this chat, used when attaching to a
+    # surviving CLI whose holder has no baseline of its own.
+    cost_baseline_usd: float = 0.0
+    # The session that total was recorded in; None when it is not known.
+    cost_baseline_session: str | None = None
 
 
 @dataclass
@@ -90,6 +98,9 @@ class TurnResult:
     # its single-use refresh token — a fresh process reads the renewed one —
     # and sometimes a sign-in that is really gone. The session decides which.
     auth_failed: bool = False
+    # Raw cumulative cost of the CLI process at the end of this turn; `cost_usd`
+    # is the increment this turn added.
+    cost_total_usd: float | None = None
 
 
 AUTH_FAILED_MARKERS = ("failed to authenticate", "oauth session expired",
@@ -121,6 +132,10 @@ class Provider(ABC):
         # process that ran them goes. A provider that runs nothing in the
         # background never calls it.
         self.on_tasks: Callable[[list[dict]], Awaitable[None]] | None = None
+        # The text of the person's last own message in the chat, read when a
+        # provider wants to know which language they write in. Filled by the
+        # session.
+        self.last_said: Callable[[], str | None] | None = None
         # The definition the chat came with, kept for when what would replace
         # it cannot be had; and one attach at a time.
         self._pack_prompt = cfg.agent_prompt

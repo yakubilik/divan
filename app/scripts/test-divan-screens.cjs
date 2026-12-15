@@ -134,10 +134,10 @@ const FACES = {
   pair: [['the viewfinder', { camera: 'granted' }, ['pairPoint', 'pairManualBtn']],
          ['the camera refused', { camera: 'denied' }, ['pairCameraOff', 'pairHost', 'pairToken']],
          ['the camera not asked yet', { camera: null }, ['pairAddTitle', 'pairPoint']]],
-  accounts: [['the sign-ins', {}, ['tabAccounts', 'addAccount', 'cliMissing', 'moveFromAnother', 'mPool']]],
-  settings: [['the whole page', {}, ['settings', 'stNewChats', 'sgThisPhone', 'sgMore', 'mExecutors']]],
+  accounts: [['the sign-ins', {}, ['tabAccounts', 'addAccount', 'cliMissing', 'sgMore', 'mPool', 'moveSignIn']]],
+  settings: [['the whole page', {}, ['settings', 'stNewChats', 'sgThisPhone', 'sgNotifyWhen', 'pushApproval']]],
   'model-sheet': [
-    ['the defaults', { at: { defaults: '1' } }, ['defaultsShort', 'forNewChats', 'model', 'permMode']],
+    ['the defaults', { at: { defaults: '1' } }, ['ncSheetTitle', 'tool', 'accountFor', 'model', 'permMode', 'ncChipsNote']],
     ["one chat's own", { at: { id: 'c1' } },
       ['modelTitle', 'appliesNowShort', 'model', 'effort', 'accountFor', 'permMode', 'moreSettings']],
     ['a chat that is gone', { at: { id: 'gone' } }, ['modelTitle', 'modelNoChat', 'close']]],
@@ -213,7 +213,8 @@ const UI_ALLOWED = ['ProviderBadge'];
 const LED_TO = {
   welcome: ['/pair'],
   pair: [],
-  accounts: ['/login-method', '/account-login', '/move-signin'],
+  // The pool and moving a sign-in over are the tab's `more` rows (src/shell.ts).
+  accounts: ['/login-method', '/account-login'],
   // The computers, pairing and the sign-ins are tabs of their own since 7 Nov 2026.
   settings: ['/model-sheet', '/divan-gallery'],
   'model-sheet': ['/chat-settings'],
@@ -244,9 +245,12 @@ const wentTo = (p) => R.nav.pushed().find((x) => x && x.pathname === p);
   draw('dark', 'accounts', 'a computer answering', { at: { all: '1' } });
   const signIn = press('signIn') && wentTo('/login-method');
 
-  draw('dark', 'accounts', 'a computer answering');
-  press('mPool');
-  const rows = R.nav.pushed().map((x) => (typeof x === 'string' ? x : x.pathname));
+  // One press per drawing: the page takes no second tap while the first is opening.
+  const rows = ['mPool', 'moveSignIn'].flatMap((row) => {
+    draw('dark', 'accounts', 'a computer answering');
+    press(row);
+    return R.nav.pushed().map((x) => (typeof x === 'string' ? x : x.pathname));
+  });
 
   const wrote = [];
   draw('dark', 'settings', 'a computer answering', { store: { setDevicePrefs: (p) => { wrote.push(p); return Promise.resolve(); } } });
@@ -259,7 +263,7 @@ const wentTo = (p) => R.nav.pushed().find((x) => x && x.pathname === p);
   checks.push([`every way through the eight still leads and still writes where it did${lost.length ? ` (lost ${lost.join(', ')})` : ''}`,
     lost.length === 0
     && !!signIn && signIn.params.id === 'a2' && signIn.params.provider === 'claude'
-    && rows.includes('/pool')
+    && rows.includes('/pool') && rows.includes('/move-signin')
     && flipped && wrote.length === 1 && wrote[0].push_approval === false
     && eq(switched, ['h2'])]);
 }
@@ -308,7 +312,7 @@ const EMPTY = {
   pair: ['pairTitle', 'pairPoint'],
   accounts: ['tabAccounts', 'addAccount'],
   settings: ['settings', 'stNewChats'],
-  'model-sheet': ['defaultsShort'],
+  'model-sheet': ['ncSheetTitle'],
   'host-sheet': ['computersTitle', 'addComputer'],
 };
 {

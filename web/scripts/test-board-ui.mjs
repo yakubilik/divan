@@ -46,7 +46,7 @@ const places = () => b.evaluate(`
   const box = (el) => { const r = el.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round).join(' '); };
   const out = {};
   for (const el of document.querySelectorAll('[data-item]')) out[el.dataset.item] = box(el);
-  for (const el of document.querySelectorAll('.dv-cb-projects, .dv-cb-top h1, .dv-cb-toggle, .dv-cb-slot, .dv-cb-add, .dv-cb-head')) out[el.className + el.textContent.replace(/\\d+$/, '')] = box(el);
+  for (const el of document.querySelectorAll('.dv-cb-crumbs, .dv-cb-top h1, .dv-cb-toggle, .dv-cb-slot, .dv-cb-add, .dv-cb-head')) out[el.className + el.textContent.replace(/\\d+$/, '')] = box(el);
   return out;`);
 const columns = () => b.evaluate(`return Object.fromEntries([...document.querySelectorAll('section[data-state]')]
   .map((s) => [s.dataset.state, [...s.querySelectorAll('[data-stack] > [data-item]')].map((el) => el.dataset.item)]));`);
@@ -126,8 +126,117 @@ try {
   ok('Board on the line is Divan’s own, with no frame; a product’s Board tab is still Plane',
     own.board && !own.frames && !tab.board && tab.plane, say({ own, tab }));
   await b.cold('/board', { fixture: 'old-board' });
-  ok('a computer whose daemon has no board says so, under the computer picker',
-    await b.evaluate(`return document.body.innerText.includes('No board on studio') && !!document.querySelector('[data-whose] button');`));
+  ok('a computer whose daemon has no board says so, under the breadcrumb that still picks the computer',
+    await b.evaluate(`return document.body.innerText.includes('No board on studio') && !!document.querySelector('.dv-cb-crumbs [data-chip=Computer] button');`));
+
+  console.log('── laid out like Jira');
+  /** Where the lanes stand on the page: whether there is a column of anything on the left, how far the
+   *  lanes are from each edge and from the foot, whether they are equal, and whether the page scrolls sideways. */
+  const across = () => b.evaluate(`
+    const lanes = [...document.querySelectorAll('.dv-cb-col')].map((el) => el.getBoundingClientRect()), widths = lanes.map((l) => Math.round(l.width));
+    const k = document.querySelector('.dv-cb-kanban');
+    return { column: !!document.querySelector('.dv-cb-projects, [data-whose]'), n: lanes.length, from: Math.round(lanes[0].left), to: Math.round(innerWidth - lanes.at(-1).right),
+      equal: Math.max(...widths) - Math.min(...widths) <= 1, narrowest: Math.min(...widths), foot: Math.round(innerHeight - Math.max(...lanes.map((l) => l.bottom))),
+      scrolls: k.scrollWidth > k.clientWidth + 1 };`);
+  const spans = {};
+  for (const width of [1863, 1440, 1280]) {
+    await b.size(width, false);
+    await b.cold('/board', { fixture: 'fleet' });
+    spans[width] = await across();
+  }
+  await b.size(1100, false);
+  await b.cold('/board');
+  const tight = await across();
+  await b.size(1440, false);
+  const tabsAcross = {};
+  for (const [tab, panel] of [['Summary', '.dv-cb-summary .dv-cb-panel'], ['Backlog', '.dv-cb-sprint .stack'], ['Sprints', '.dv-cb-table'], ['Roadmap', '.dv-cb-roadmap']]) {
+    await b.cold('/board', { fixture: 'planned' });
+    await b.evaluate(`[...document.querySelectorAll('.dv-cb-tabs button')].find((x) => x.textContent === ${say(tab)}).click(); await new Promise((r) => setTimeout(r, 500));`);
+    tabsAcross[tab] = await b.evaluate(`const all = [...document.querySelectorAll(${say(panel)})].map((el) => el.getBoundingClientRect());
+      return [Math.round(Math.min(...all.map((r) => r.left))), Math.round(innerWidth - Math.max(...all.map((r) => r.right)))];`);
+  }
+  const edge = (x) => !x.column && x.n === 5 && x.from === 24 && x.to === 24 && x.equal && x.foot === 16 && !x.scrolls;
+  ok('the board page has no column on its left: the five lanes are equal, 24px from each edge and 16px from the foot of the window, at 1863, 1440 and 1280 wide; below 224px a lane they scroll sideways, and every other tab uses the width too',
+    Object.values(spans).every(edge) && tight.scrolls && tight.narrowest >= 224 && !tight.column && Object.values(tabsAcross).every(([l]) => l === 24)
+    // …to the right edge, less the room of a scrollbar where the page has one.
+    && Object.values(tabsAcross).every(([, r]) => r >= 24 && r <= 40), say({ spans, tight, tabsAcross }));
+
+  // 14 Dec 2026: four computers, two with long names, wrapped over three lines and out of the picker,
+  // across the product's title. They are a menu now, and the line they are on stays one line.
+  const fleet = async (width) => {
+    await b.size(width, width < 600);
+    await b.cold('/board', { fixture: 'fleet' });
+    await b.evaluate(`document.querySelector('.dv-cb-crumbs [data-chip=Computer] button').click(); await new Promise((r) => setTimeout(r, 150));`);
+    return b.evaluate(`
+      const line = document.querySelector('.dv-cb-crumbs').getBoundingClientRect(), title = document.querySelector('.dv-cb-top h1').getBoundingClientRect();
+      const menu = document.querySelector('.dv-menu'), at = menu.getBoundingClientRect(), items = [...menu.querySelectorAll('button')];
+      return { names: items.map((el) => el.textContent.trim()), tallest: Math.max(...items.map((el) => Math.round(el.getBoundingClientRect().height))),
+        oneLine: line.height <= 48 && line.bottom <= title.top + 1 && document.querySelector('.dv-cb-crumbs').scrollWidth <= line.width + 1,
+        inside: at.left >= 0 && at.right <= innerWidth && at.bottom <= innerHeight, online: menu.querySelectorAll('.dv-dot--run').length };`);
+  };
+  const four = { many: await fleet(1440), few: await fleet(390) };
+  // …and a hostname as long as the real ones: cut short with an ellipsis on the button and in its row, never over the product beside it.
+  const long = async (width) => {
+    await b.size(width, width < 600);
+    await b.cold('/board', { fixture: 'fleet' });
+    return b.evaluate(`
+      const f = window.__fleet, s = f.getState(), slot = s.hosts.studio;
+      f.setState({ hosts: { ...s.hosts, studio: { ...slot, info: { ...slot.info, name: 'Second-Build-Server-Office-Workstation-Pro-Two.local' } } } });
+      await new Promise((r) => setTimeout(r, 200));
+      const chips = [...document.querySelectorAll('.dv-cb-crumbs > * > button')].map((el) => el.getBoundingClientRect()), line = document.querySelector('.dv-cb-crumbs').getBoundingClientRect();
+      document.querySelector('.dv-cb-crumbs [data-chip=Computer] button').click(); await new Promise((r) => setTimeout(r, 150));
+      const row = document.querySelector('.dv-menu button .t'), menu = document.querySelector('.dv-menu').getBoundingClientRect();
+      return { two: chips.length === 2, apart: chips[0].right <= chips[1].left + 1, inLine: chips[1].right <= line.right + 1,
+        cut: row.scrollWidth > row.clientWidth, inside: menu.right <= innerWidth && menu.left >= 0 };`);
+  };
+  four.long = { many: await long(1440), few: await long(390) };
+  const names = ['studio', 'mini', 'Navi-MacBook-Pro', 'Windows-Render-PC'];
+  ok('four computers with long names are a menu on the breadcrumb, one to a line, the line itself staying one line over the title',
+    [four.many, four.few].every((x) => same(x.names, names) && x.tallest <= 44 && x.oneLine && x.inside && x.online === 1)
+    && [four.long.many, four.long.few].every((x) => x.two && x.apart && x.inLine && x.cut && x.inside), say(four));
+  await b.size(1440, false);
+
+  /** Pick `name` from the breadcrumb's list; whether the button of that list has the focus afterwards. */
+  const pick = (chip, name) => b.evaluate(`document.querySelector('.dv-cb-crumbs [data-chip=${chip}] button').click(); await new Promise((r) => setTimeout(r, 100));
+    [...document.querySelectorAll('.dv-menu button')].find((x) => x.querySelector('.t').textContent.trim() === ${say(name)}).click(); await new Promise((r) => setTimeout(r, 700));
+    return document.activeElement === document.querySelector('.dv-cb-crumbs [data-chip=${chip}] button');`);
+  await b.cold('/board', { fixture: 'fleet' });
+  const computerFocus = await pick('Computer', 'Windows-Render-PC');
+  const computer = await b.evaluate(`return { focus: window.__fleet.getState().focus, chip: document.querySelector('.dv-cb-crumbs [data-chip=Computer] button').textContent.trim(),
+    says: document.body.innerText.includes('No answer from Windows-Render-PC') };`);
+  computer.kept = computerFocus;
+  await b.cold('/board');
+  const was = await b.evaluate(`return document.querySelector('.dv-cb-top h1').textContent;`);
+  const projectFocus = await pick('Project', 'Hush');
+  const project = { was, focus: projectFocus, now: await b.evaluate(`return document.querySelector('.dv-cb-top h1').textContent;`),
+    kept: await b.evaluate(`return JSON.parse(localStorage.getItem('rac.board')).studio.project;`) };
+  await b.reload();
+  project.after = await b.evaluate(`return document.querySelector('.dv-cb-top h1').textContent;`);
+  // From the keyboard: Enter on the button opens the list, Esc puts it away and gives the button its focus back.
+  await b.evaluate(`document.querySelector('.dv-cb-crumbs [data-chip=Project] button').focus();`);
+  await key('Enter', 13);
+  await wait(150);
+  const opened = await b.evaluate(`return !!document.querySelector('.dv-menu');`);
+  await key('Escape', 27);
+  await wait(150);
+  const keys = { opened, shut: await b.evaluate(`return !document.querySelector('.dv-menu');`),
+    back: await b.evaluate(`return document.activeElement === document.querySelector('.dv-cb-crumbs [data-chip=Project] button');`) };
+  ok('both selectors switch, and the focus stays on their button: the computer from its list, the product from its list and remembered after a reload; either opens from the keyboard and Esc puts it away with the focus back on its button',
+    same(computer, { focus: 'Windows-Render-PC', chip: 'Windows-Render-PC', says: true, kept: true }) && same(project, { was: 'Quire', focus: true, now: 'Hush', kept: 'b-hush', after: 'Hush' })
+    && same(keys, { opened: true, shut: true, back: true }), say({ computer, project, keys }));
+
+
+  // A computer that stays "connecting" has no board to draw and nothing to say, and the breadcrumb is still the way back.
+  await b.cold('/board', { fixture: 'fleet' });
+  await b.evaluate(`const f = window.__fleet, s = f.getState();
+    f.setState({ hosts: { ...s.hosts, 'Windows-Render-PC': { ...s.hosts['Windows-Render-PC'], status: 'connecting' } } }); await new Promise((r) => setTimeout(r, 100));`);
+  await pick('Computer', 'Windows-Render-PC');
+  const stuck = await b.evaluate(`return { loading: !!document.querySelector('[data-board=loading]'), crumbs: !!document.querySelector('.dv-cb-crumbs'),
+    chip: document.querySelector('.dv-cb-crumbs [data-chip=Computer] button')?.textContent.trim() };`);
+  await pick('Computer', 'studio');
+  stuck.back = await b.evaluate(`return !document.querySelector('[data-board=loading]') && document.querySelector('.dv-cb-top h1')?.textContent === 'Quire';`);
+  ok('a computer that stays connecting leaves a blank page with the breadcrumb on it, and studio can be picked again from it',
+    same(stuck, { loading: true, crumbs: true, chip: 'Windows-Render-PC', back: true }), say(stuck));
 
   console.log('── the drawing');
   const drawn = [];
@@ -138,23 +247,13 @@ try {
       if (theme === 'light' || layout === 'list') await picture(`board-${layout === 'list' ? 'list-' : ''}${theme}`);
       drawn.push(...await b.evaluate(`
         const bad = [];
-        const discs = [...document.querySelectorAll('.dv-cb-disc')];
-        if (${layout === 'list'}) {
-          // A list row keeps its state in a round chip of 22.
-          if (discs.length < 14) bad.push('only ' + discs.length + ' icon chips');
-          for (const el of discs) {
-            const r = el.getBoundingClientRect();
-            if (r.width !== 22 || r.height !== 22 || getComputedStyle(el).borderRadius !== '50%') bad.push('a chip is ' + r.width + 'x' + r.height);
-          }
-        } else {
-          // A card's state and priority are the glyphs alone, with no circle round them.
-          if (discs.length) bad.push(discs.length + ' icon chips on the cards');
-          const marks = [...document.querySelectorAll('.dv-cb-card .dv-cb-mark')];
-          if (marks.length < 28) bad.push('only ' + marks.length + ' marks');
-          for (const el of marks) {
-            const s = getComputedStyle(el);
-            if (s.boxShadow !== 'none' || s.borderTopStyle !== 'none' || s.backgroundColor !== 'rgba(0, 0, 0, 0)' || !el.querySelector('svg')) bad.push('a mark is drawn in a ring: ' + s.boxShadow);
-          }
+        // A state's mark is the glyph alone, 16px, with no circle or ring round it: on a card and in a row.
+        const marks = [...document.querySelectorAll(${say(layout === 'list' ? '.dv-cb-row .dv-cb-mark' : '.dv-cb-card .dv-cb-mark')})];
+        if (marks.length < ${layout === 'list' ? 14 : 28}) bad.push('only ' + marks.length + ' marks');
+        for (const el of marks) {
+          const s = getComputedStyle(el), r = el.getBoundingClientRect();
+          if (s.boxShadow !== 'none' || s.borderTopStyle !== 'none' || s.backgroundColor !== 'rgba(0, 0, 0, 0)' || !el.querySelector('svg')) bad.push('a mark is drawn in a ring: ' + s.boxShadow);
+          if (r.width !== 16 || r.height !== 16) bad.push('a mark is ' + r.width + 'x' + r.height);
         }
         // Every edge, which is a ring 1px outside its box, inside whatever clips it.
         for (const el of document.querySelectorAll('.dv-cb-card, .dv-cb-list .stack:not(:empty)')) {
@@ -168,12 +267,12 @@ try {
         const token = (name) => { const i = document.createElement('i'); i.style.color = 'var(' + name + ')'; document.querySelector('.dv-cb').append(i); const c = getComputedStyle(i).color; i.remove(); return c; };
         // A card is a step up from its lane; the list's box of rows is the plain card surface.
         const face = document.querySelector('.dv-cb-card, .dv-cb-list .stack');
-        if (getComputedStyle(face).backgroundColor !== token(${say(layout === 'kanban' ? '--lane-card' : '--glass-1')})) bad.push('a card is not the token');
+        if (getComputedStyle(face).backgroundColor !== token(${say(layout === 'kanban' ? '--lane-card' : '--panel')})) bad.push('a card is not the token');
         if (getComputedStyle(document.getElementById('root')).backgroundColor !== token('--board-page')) bad.push('the page is not the token');
         return bad.map((x) => ${say(`${theme} ${layout}: `)} + x);`));
     }
   }
-  ok('both ways of reading it, in both themes: bare marks on a card and round chips of 22 in a row, and no edge cut off', !drawn.length, drawn.slice(0, 8).join('\n    '));
+  ok('both ways of reading it, in both themes: bare 16px marks on a card and in a row, and no edge cut off', !drawn.length, drawn.slice(0, 8).join('\n    '));
 
   await b.cold('/board');
   const says = await b.evaluate(`
@@ -185,12 +284,12 @@ try {
     fold.click(); await new Promise((r) => setTimeout(r, 60));
     return { words: words('i66'), asks: amber('i66'), waits: amber('i69'), runs: amber('i68'), before,
       after: !!fold.closest('section').querySelector('[data-item=i50]'),
-      review: !!document.querySelector('section[data-state=in_progress] [data-item=i58] [aria-label="In review"]'),
+      review: !!document.querySelector('section[data-state=review] [data-item=i58] [aria-label="In review"]'),
       heads: [...document.querySelectorAll('.dv-cb-head')].map((h) => h.innerText.replace(/\\s+/g, ' ')) };`);
-  ok('a card says its title, its labels and its ref; what asks or waits is amber; Cancelled is folded under Done; review is in In progress',
-    same(says, { words: ['Harden the identity layer: cookie prefix, CSRF check, MFA proof', 'identity', 'QUI-66', '</>'],
+  ok('a card says its title, its labels and its ref; what asks or waits is amber; Cancelled is folded under Done; what is being checked has its own In review column',
+    same(says, { words: ['Harden the identity layer: cookie prefix, CSRF check, MFA proof', 'identity', 'QUI-66'],
       asks: [true, 1], waits: [true, 1], runs: [false, 0], before: false, after: true, review: true,
-      heads: ['BACKLOG 5', 'QUEUED 4', 'IN PROGRESS 3', 'DONE 2'] }), say(says));
+      heads: ['Backlog 5', 'Queued 4', 'In progress 2', 'In review 1', 'Done 2'] }), say(says));
 
   console.log('── a card, as Jira draws one');
   /** What is wrong with each card's layout: its title first; under it one grey
@@ -199,7 +298,7 @@ try {
   const layout = () => b.evaluate(`
     const box = (el) => el.getBoundingClientRect();
     const token = (name) => { const i = document.createElement('i'); i.style.color = 'var(' + name + ')'; document.querySelector('.dv-cb').append(i); const c = getComputedStyle(i).color; i.remove(); return c; };
-    const grey = token('--lane-card-ink-3'), bad = [], all = document.querySelectorAll('.dv-cb-kanban .dv-cb-card');
+    const grey = token('--ink-3'), bad = [], all = document.querySelectorAll('.dv-cb-kanban .dv-cb-card');
     if (all.length < 12) bad.push('only ' + all.length + ' cards');
     for (const card of all) {
       const id = card.dataset.item, kids = [...card.children];
@@ -207,7 +306,7 @@ try {
       if (h3?.tagName !== 'H3') { bad.push(id + ': the title is not first'); continue; }
       if (!foot || kids.at(-1) !== foot || kids.length !== (labels ? 3 : 2)) { bad.push(id + ': ' + kids.map((k) => k.className || k.tagName).join(' ')); continue; }
       const title = parseFloat(getComputedStyle(h3).fontSize);
-      if (title >= 14) bad.push(id + ': a title of ' + title + 'px');
+      if (title !== 14) bad.push(id + ': a title of ' + title + 'px');
       if (labels) {
         const s = getComputedStyle(labels), r = box(labels);
         if (s.color !== grey || parseFloat(s.fontSize) >= title || r.height > parseFloat(s.lineHeight) + 0.5 || r.top < box(h3).bottom - 0.5) bad.push(id + ': labels ' + s.color + ' ' + s.fontSize + ' ' + r.height);
@@ -230,8 +329,8 @@ try {
   }
   const agentFoot = await b.evaluate(`const f = document.querySelector('[data-item=i66] .foot');
     return [f.querySelector('.ref').textContent, [...f.querySelector('.end').children].map((x) => x.className || x.dataset.who)];`);
-  ok('title first, one grey line of labels, and a foot with the state and the ref on the left, the amber dot, priority and assignee on the right',
-    !cards.length && same(agentFoot, ['QUI-66', ['needs', 'dv-cb-mark', 'agent']]), cards.slice(0, 8).concat(say(agentFoot)).join('\n    '));
+  ok('title first, one grey line of labels, and a foot with the kind and the ref on the left, the amber dot, state, priority and assignee on the right',
+    !cards.length && same(agentFoot, ['QUI-66', ['needs', 'dv-cb-mark', 'dv-cb-mark', 'agent']]), cards.slice(0, 8).concat(say(agentFoot)).join('\n    '));
 
   /** The Backlog of the longer board as the window shows it: how many cards
    *  are whole in it, how far apart they are, and how much room is in one. */
@@ -243,8 +342,49 @@ try {
     return { whole: all.filter((r) => r.top >= view.top - 0.5 && r.bottom <= view.bottom + 0.5).length,
       gaps: [...new Set(all.slice(1, 8).map((r, i) => Math.round(r.top - all[i].bottom)))],
       padding: [s.paddingTop, s.paddingRight, s.paddingBottom, s.paddingLeft].map(parseFloat) };`);
-  ok('at 1440x900 the Backlog shows seven whole cards or more, packed 4 to 6 px apart, with less room inside each than #112’s 16 px',
-    dense.whole >= 7 && dense.gaps.length === 1 && dense.gaps[0] >= 4 && dense.gaps[0] <= 6 && dense.padding.every((x) => x <= 12), say(dense));
+  ok('at 1440x900 the Backlog shows six whole cards or more, 8 px apart, with no more than 12 px of room inside each',
+    dense.whole >= 6 && dense.gaps.length === 1 && dense.gaps[0] === 8 && dense.padding.every((x) => x <= 12), say(dense));
+
+  console.log('── who has it, and who it waits for');
+  await b.cold('/board');
+  const faces = await b.evaluate(`
+    const face = (id) => {
+      const w = document.querySelector('[data-item="' + id + '"] [data-who]'), a = w.firstElementChild, s = getComputedStyle(a);
+      return { name: w.getAttribute('aria-label'), kind: w.dataset.who, round: s.borderRadius === '50%' || s.borderRadius === '999px', size: [a.offsetWidth, a.offsetHeight],
+        glyph: a.querySelector('path')?.getAttribute('d')?.slice(0, 9) ?? '', letter: a.textContent, filled: s.backgroundColor !== 'rgba(0, 0, 0, 0)',
+        ring: s.boxShadow !== 'none' || s.borderTopStyle === 'dashed' };
+    };
+    return { coder: face('i66'), verifier: face('i58'), person: face('i64'), nobody: face('i65') };`);
+  ok('the agent is a quiet ring with a glyph (</> for the Coder, a tick for the Verifier), a person a filled disc with a letter, and nobody a dashed ring: all round and 22px',
+    same(faces, {
+      coder: { name: 'Coder', kind: 'agent', round: true, size: [22, 22], glyph: 'M5.5 4L2 ', letter: '', filled: false, ring: true },
+      verifier: { name: 'Verifier', kind: 'agent', round: true, size: [22, 22], glyph: 'M3 8.5l3.', letter: '', filled: false, ring: true },
+      person: { name: 'Ada', kind: 'person', round: true, size: [22, 22], glyph: '', letter: 'A', filled: true, ring: false },
+      nobody: { name: 'Nobody', kind: 'nobody', round: true, size: [22, 22], glyph: '', letter: '', filled: false, ring: true },
+    }), say(faces));
+  const quiet = await b.evaluate(`
+    const card = document.querySelector('[data-item=i49]'), open = document.querySelector('[data-item=i62]');
+    return { ground: getComputedStyle(card).backgroundColor, weight: getComputedStyle(card.querySelector('h3')).fontWeight, openWeight: getComputedStyle(open.querySelector('h3')).fontWeight,
+      marks: card.querySelectorAll('.end .dv-cb-mark').length, openMarks: open.querySelectorAll('.end .dv-cb-mark').length };`);
+  ok('a finished card is quieter than an open one: no ground, a lighter title, and no priority',
+    same(quiet, { ground: 'rgba(0, 0, 0, 0)', weight: '400', openWeight: '500', marks: 1, openMarks: 2 }), say(quiet));
+  const waiting = {};
+  for (const [name, fixture] of [['admin', 'busy'], ['member', 'member']]) {
+    await b.cold('/board', { fixture });
+    const onCard = await b.evaluate(`const c = document.querySelector('[data-item=i66]'); return { dot: c.querySelectorAll('.needs').length, words: c.querySelectorAll('.waiting').length };`);
+    await click('.dv-cb-tab:last-child');
+    await wait(900);
+    waiting[name] = { onCard, onRow: await b.evaluate(`
+      const amber = (() => { const i = document.createElement('i'); i.style.color = 'var(--amber)'; document.querySelector('.dv-cb').append(i); const c = getComputedStyle(i).color; i.remove(); return c; })();
+      const rows = [...document.querySelectorAll('.dv-cb-row')].filter((r) => r.querySelector('.waiting'));
+      return { rows: rows.map((r) => r.dataset.item), words: [...new Set(rows.map((r) => r.querySelector('.waiting').textContent))],
+        amber: rows.every((r) => getComputedStyle(r.querySelector('.waiting')).color === amber && r.querySelector('.waiting .needs')) };`) };
+  }
+  ok('what an agent is asking is the amber dot and edge on a card, and “Waiting for you” in amber on a row: for the admin, who answers, and as who it waits for, for anybody else',
+    same(waiting, {
+      admin: { onCard: { dot: 1, words: 0 }, onRow: { rows: ['i66', 'i69'], words: ['Waiting for you'], amber: true } },
+      member: { onCard: { dot: 1, words: 0 }, onRow: { rows: ['i66', 'i69'], words: ['Waiting for Ada'], amber: true } },
+    }), say(waiting));
 
   console.log('── the column heads');
   const heads = {};
@@ -255,14 +395,14 @@ try {
       const lane = document.querySelector('.dv-cb-col');
       return [...document.querySelectorAll('.dv-cb-col .dv-cb-head')].map((h) => {
         const name = getComputedStyle(h.querySelector('h2')), n = h.querySelector('.n'), c = getComputedStyle(n);
-        const before = [...h.children].indexOf(h.querySelector('h2'));
-        return name.textTransform === 'uppercase' && name.color === token('--ink-3') && parseFloat(name.fontSize) <= 12 && before === 0
-          && n.previousElementSibling === h.querySelector('h2') && c.backgroundColor !== 'rgba(0, 0, 0, 0)' && parseFloat(c.borderTopLeftRadius) > 0
-          && parseFloat(c.fontSize) <= 11 && n.getBoundingClientRect().height <= 20 && !!h.querySelector('button[aria-label^="Add to"]');
+        const add = h.querySelector('button[aria-label^="Add to"]'), review = h.closest('section').dataset.state === 'review';
+        return name.textTransform === 'none' && name.color === token('--ink') && parseFloat(name.fontSize) === 14 && name.fontWeight === '600'
+          && [...h.children].indexOf(h.querySelector('h2')) === 0 && n.previousElementSibling === h.querySelector('h2')
+          && parseFloat(c.fontSize) === 12 && c.color === token('--ink-3') && (review ? !add : !!add && add.getBoundingClientRect().width === 32);
       });`);
   }
-  ok('a lane’s head reads BACKLOG 5: its name small, uppercase and grey with nothing before it, the count in a small grey badge beside it, and its +',
-    same(heads, { dark: [true, true, true, true], light: [true, true, true, true] }), say(heads));
+  ok('a lane’s head reads Backlog 5: its name in 14px semibold with nothing before it, the count in 12px grey beside it, and its + (In review has none: the queue puts items there)',
+    same(heads, { dark: [true, true, true, true, true], light: [true, true, true, true, true] }), say(heads));
 
   console.log('── the lanes');
   /** Every kanban column: its colour against the page and against its cards,
@@ -280,13 +420,13 @@ try {
         head: inside(head) && head.top - r.top < 12 && box(s.querySelector('.dv-cb-head > :first-child')).left - r.left >= 8,
         cards: inside(cards) && [...s.querySelectorAll('.dv-cb-card')].every((c) => { const x = box(c); return x.left >= r.left + 8 && x.right <= r.right - 8; }),
         card: [...s.querySelectorAll('.dv-cb-card')].map((c) => getComputedStyle(c).backgroundColor),
-        // Corners and outlines as #112 left them: the lane's --radius-lg and no
-        // edge, a card's --radius-md and a 1px ring of --glass-edge.
+        // Corners and outlines as the readability pass draws them: the lane's
+        // --radius-md and a 1px ring of --glass-edge, a card's --radius-sm and the same ring.
         kept: (() => {
           const px = (name) => { const i = document.createElement('i'); i.style.cssText = 'display:block;width:var(' + name + ')'; s.append(i); const w = getComputedStyle(i).width; i.remove(); return w; };
           const edge = (() => { const i = document.createElement('i'); i.style.color = 'var(--glass-edge)'; s.append(i); const c = getComputedStyle(i).color; i.remove(); return c; })();
-          return st.borderTopLeftRadius === px('--radius-lg') && st.boxShadow === 'none' && st.borderTopStyle === 'none'
-            && [...s.querySelectorAll('.dv-cb-card:not([data-needs])')].every((c) => { const x = getComputedStyle(c); return x.borderTopLeftRadius === px('--radius-md') && x.boxShadow === edge + ' 0px 0px 0px 1px'; });
+          return st.borderTopLeftRadius === px('--radius-md') && st.boxShadow === edge + ' 0px 0px 0px 1px' && st.borderTopStyle === 'none'
+            && [...s.querySelectorAll('.dv-cb-card:not([data-needs])')].every((c) => { const x = getComputedStyle(c); return x.borderTopLeftRadius === px('--radius-sm') && x.boxShadow === edge + ' 0px 0px 0px 1px'; });
         })(),
       };
     });`);
@@ -296,15 +436,15 @@ try {
    *  it, and its cards a clear step off it. */
   const laneFaults = async (where) => {
     const [all, ground] = [await lanes(), await page()];
-    const bad = all.length === 4 ? [] : [`${all.length} lanes`];
+    const bad = all.length === 5 ? [] : [`${all.length} lanes`];
     for (const l of all) {
       if (!/^rgb\(/.test(l.colour) || above(l.colour, ground) < STEP) bad.push(`${l.state} is ${l.colour} on a page of ${ground}`);
-      if (!l.kept) bad.push(`${l.state}: its corners or outlines are not #112's`);
+      if (!l.kept) bad.push(`${l.state}: its corners or outlines are not the design's`);
       if (l.round < 12) bad.push(`${l.state} has square corners`);
       if (!l.tall) bad.push(`${l.state} is not the board's height`);
       if (!l.head || !l.cards) bad.push(`${l.state}: ${l.head ? '' : 'the head'} ${l.cards ? '' : 'the cards'} outside it`);
-      // The card's is the clearest step of the three.
-      for (const c of l.card) if (above(c, l.colour) < STEP + 4) bad.push(`${l.state}: a card of ${c} on ${l.colour}`);
+      // An open card is a step lighter than its lane; a finished one has no ground of its own.
+      for (const c of l.card) if (/^rgb\(/.test(c) && above(c, l.colour) < 4) bad.push(`${l.state}: a card of ${c} on ${l.colour}`);
     }
     return bad.map((x) => `${where}: ${x}`);
   };
@@ -331,10 +471,10 @@ try {
       return { amber, edge: getComputedStyle(el).boxShadow, lane: getComputedStyle(el.closest('section')).backgroundColor };`);
     looks[theme].hover = await hover('i62');
   }
-  const edges = Object.entries(looks).filter(([, l]) => !l.edge.includes(l.amber) || apart(l.amber, l.lane) < 40 || l.hover.fromLane < STEP || !l.hover.changed);
-  ok('every column is a lane, a rounded panel a clear step lighter than the page in both themes, the board’s whole height, with its head and cards inside it, and corners and outlines as #112 left them',
+  const edges = Object.entries(looks).filter(([, l]) => !l.edge.includes(l.amber) || apart(l.amber, l.lane) < 40 || l.hover.fromLane < 4 || !l.hover.changed);
+  ok('every column is a lane, a rounded panel a clear step lighter than the page in both themes, the board’s whole height, with its head and cards inside it, and the design’s corners and outlines',
     !laneBad.length, laneBad.join('\n    '));
-  ok('…and the cards on it are a clearer step lighter (whiter by day) than it: at rest, under the pointer, and with the amber edge of one that needs somebody',
+  ok('…and the open cards on it are a step lighter (whiter by day) than it: at rest, under the pointer, and with the amber edge of one that needs somebody',
     !edges.length, say(looks));
 
   /** The colours the window shows at these points, read off a screenshot:
@@ -469,29 +609,21 @@ try {
   ok('somebody who is not the admin writes into the Backlog and nowhere else',
     same(backlog, ['Backlog', 'SPAN', 0]) && (await asked('board.item.create'))[0]?.column === 'ice_box' && (await columns()).ice_box[0] === 'i70', say(backlog));
 
-  // A title the queue will not file: one more field, only there.
+  // A title in the owner's language is filed as it is: no second, English one is asked for.
   await b.cold('/board');
   await click('.dv-cb-add');
   await wait(200);
   await type(TURKISH);
-  const field = () => b.evaluate(`return !!document.querySelector('[name=ticket_title]');`);
-  const person = await field();
   await click('.dv-cb-new .who button:last-child');
   await wait(60);
-  const agent = await field();
-  await key('Escape', 27); // what is written is not thrown away
-  const kept = await field();
+  const fields = await b.evaluate(`return document.querySelectorAll('.dv-cb-new input').length;`);
   await click('.dv-cb-new .dv-btn--ghost');
   await drag('i63', '[data-item="i68"]');
-  await wait(300);
-  const asks = await b.evaluate(`return document.activeElement?.name;`);
-  await type('Simplify the payment page');
-  await key('Enter', 13);
   await wait(500);
-  ok('the agent’s item with a title that is not English asks for an English one, when it is made and when it is dragged to it',
-    same([person, agent, kept], [false, true, true]) && asks === 'ticket_title'
-    && same(await asked('board.item.update'), [{ item_id: 'i63', ticket_title: 'Simplify the payment page' }])
-    && (await columns()).in_progress.includes('i63'), say({ person, agent, kept, asks, now: await columns() }));
+  ok('the agent’s item with a title in the owner’s language is made and dragged to it without asking for an English one',
+    fields === 1 && same(await asked('board.item.update'), [])
+    && (await asked('board.item.move')).some((m) => m.item_id === 'i63' && m.column === 'in_progress')
+    && (await columns()).in_progress.includes('i63'), say({ fields, now: await columns() }));
 
   console.log('── the liquid');
   await b.cold('/board');
@@ -530,7 +662,7 @@ try {
   const calm = await b.evaluate(`
     const two = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     const at = (s) => { const r = document.querySelector(s).getBoundingClientRect(); return [r.left, r.width, r.height].map(Math.round).join(' '); };
-    const out = { liquid: document.querySelectorAll('.dv-cb-top [data-gooey-svg]').length };
+    const out = { liquid: document.querySelectorAll('.dv-cb-tools [data-gooey-svg]').length };
     document.querySelector('.dv-cb-tab:last-child').click(); await two();
     const left = (s) => document.querySelector(s).getBoundingClientRect().left;
     out.slid = Math.abs(left('.dv-cb-ground') - left('.dv-cb-tab:last-child')) < 1;
@@ -560,8 +692,125 @@ try {
   const chosen = await shows();
   await b.reload();
   ok('Filters and Display are as they were after a reload',
-    same(chosen, { ice_box: ['i63'], queued: ['i61'], in_progress: ['i66', 'i68'], done: ['i48'], labels: 0, set: true })
+    same(chosen, { ice_box: ['i63'], queued: ['i61'], in_progress: ['i66', 'i68'], review: [], done: ['i48'], labels: 0, set: true })
     && same(await shows(), chosen), say({ chosen, after: await shows() }));
+
+  console.log('── the summary');
+  const tabTo = async (name) => {
+    await b.evaluate(`[...document.querySelectorAll('.dv-cb-tabs button')].find((x) => x.textContent === ${say(name)}).click();`);
+    await wait(500);
+  };
+  const shown = () => b.evaluate(`return { tab: document.querySelector('.dv-cb-tabs [aria-current=page]')?.textContent,
+    rows: [...document.querySelectorAll('.dv-cb-plan-row')].map((r) => r.dataset.item).sort(),
+    dot: !!document.querySelector('[data-menu=filters] .dv-cb-set') };`);
+  for (const theme of ['light', 'dark']) {
+    await b.cold('/board', { theme });
+    await tabTo('Backlog');
+    const all = (await shown()).rows;
+    await tabTo('Summary');
+    await click('.dv-cb-summary [data-type-row=task]');
+    await wait(500);
+    const tasks = await shown();
+    await picture(`backlog-tasks-${theme}`);
+    await tabTo('Summary');
+    // Only the types there are: this board has no epics, so there is no row of zeros for them.
+    const types = await b.evaluate(`return [...document.querySelectorAll('.dv-cb-summary [data-type-row]')].map((r) => r.dataset.typeRow);`);
+    ok(`${theme}: a type on the summary opens the backlog with only that type, and a type there is none of has no row`,
+      tasks.tab === 'Backlog' && tasks.dot && all.length > 0 && same(tasks.rows, all) && same(types, ['task']), say({ tasks, types }));
+
+    await tabTo('Summary');
+    await click('.dv-cb-summary [data-open-item=o1]');
+    await wait(700);
+    const peek = () => b.evaluate(`const p = document.querySelector('[data-open-peek]');
+      return p && { id: p.dataset.openPeek, title: p.querySelector('h1')?.textContent, body: p.querySelector('.said')?.textContent,
+        said: [...p.querySelectorAll('.lines li .text')].map((x) => x.textContent), box: !!p.querySelector('textarea'),
+        state: p.querySelector('.state .t')?.textContent };`);
+    const o1 = await peek();
+    await picture(`open-item-${theme}`);
+    ok(`${theme}: an open item on the summary opens over the board, with its words, its thread and a box to say something`,
+      o1?.id === 'o1' && o1.title === 'Payment provider token' && /provider console/.test(o1.body ?? '')
+      && same(o1.said, ['Asked for access.']) && o1.box && o1.state === 'blocked', say(o1));
+    await key('Escape', 27);
+    await wait(300);
+    ok(`${theme}: Esc closes it`, !(await peek()));
+  }
+  await b.cold('/board', { fixture: 'member' });
+  await tabTo('Summary');
+  await click('.dv-cb-summary [data-open-item=o2]');
+  await wait(700);
+  const theirs = await b.evaluate(`const p = document.querySelector('[data-open-peek]');
+    return p && { title: p.querySelector('h1')?.textContent, box: !!p.querySelector('textarea'), chip: !!p.querySelector('.state button') };`);
+  ok('somebody who is not the admin reads an open item and has nothing to press', same(theirs, { title: 'Domain transfer', box: false, chip: false }), say(theirs));
+
+  console.log('── what has something in it');
+  await b.cold('/board', { fixture: 'planned' });
+  await tabTo('Summary');
+  const planned = await b.evaluate(`
+    const p = document.querySelector('.dv-cb-panel.sprint');
+    return { sprint: p?.querySelector('h2')?.textContent, progress: p?.querySelector('.progress b')?.textContent,
+      legend: [...(p?.querySelectorAll('.legend span') ?? [])].map((x) => x.textContent),
+      types: [...document.querySelectorAll('[data-type-row]')].map((x) => x.dataset.typeRow + ' ' + x.querySelector('.num').textContent) };`);
+  ok('the summary says the sprint that is running, how far it is and what is left, and a type only where there is one',
+    same(planned, { sprint: 'Sprint 1', progress: '2 of 9 done', legend: ['4 to do', '3 in progress', '2 done'], types: ['epic 1', 'task 15'] }), say(planned));
+  await tabTo('Backlog');
+  const counted = await b.evaluate(`return [...document.querySelectorAll('.dv-cb-sprint > header')].map((h) => h.querySelector('h2').textContent + ': ' + (h.querySelector('.counts')?.textContent ?? ''));`);
+  ok('a section of the backlog says what is in it in words, not in bare numbers',
+    same(counted, ['Sprint 1: 4 to do · 3 in progress · 2 done', 'Backlog: 5 to do']), say(counted));
+  await tabTo('Roadmap');
+  const road = await b.evaluate(`
+    const count = document.querySelector('.dv-cb-roadmap .count'), line = document.querySelector('.dv-cb-roadmap .today');
+    const c = count.getBoundingClientRect(), l = line.getBoundingClientRect();
+    const at = document.elementFromPoint(l.left + l.width / 2, c.top + c.height / 2);
+    return { text: count.textContent, across: l.left >= c.left && l.left <= c.right, readable: count.contains(at),
+      high: +getComputedStyle(count).zIndex > +getComputedStyle(line).zIndex };`);
+  ok('on the roadmap the line for today passes behind a bar’s count and not over it',
+    same(road, { text: '4/5', across: true, readable: true, high: true }), say(road));
+  await b.cold('/board');
+  const empties = {};
+  for (const tab of ['Sprints', 'Roadmap', 'Meetings']) {
+    await tabTo(tab);
+    empties[tab] = await b.evaluate(`const box = document.querySelector('.dv-cb-empty');
+      return { box: !!box, title: box?.querySelector('h2')?.textContent, action: box?.querySelector('.dv-cb-add')?.textContent, head: !!document.querySelector('.dv-cb-top .dv-cb-add') };`);
+  }
+  await click('.dv-cb-empty .dv-cb-add');
+  await wait(200);
+  empties.opens = await b.evaluate(`return document.querySelector('[role=dialog]')?.getAttribute('aria-label');`);
+  ok('a tab with nothing in it says so in one box the size of the rest of the page, with the one thing to do there and none in the head',
+    same(empties, { Sprints: { box: true, title: 'No sprints yet', action: 'New sprint', head: false },
+      Roadmap: { box: true, title: 'No epics yet', action: 'Epic', head: false },
+      Meetings: { box: true, title: 'No meetings yet', action: 'New meeting', head: false }, opens: 'New meeting' }), say(empties));
+
+  console.log('── the type');
+  /** The smallest text on the page, among what a person can see. */
+  const smallest = () => b.evaluate(`
+    let min = Infinity, where = '';
+    for (const el of document.querySelectorAll('#root *')) {
+      const own = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
+      const r = el.getBoundingClientRect();
+      if (!own || r.width <= 1 || r.height <= 1 || getComputedStyle(el).visibility === 'hidden') continue;
+      const size = parseFloat(getComputedStyle(el).fontSize);
+      if (size < min) { min = size; where = el.className || el.tagName; }
+    }
+    return { min, where };`);
+  const sizes = [];
+  for (const theme of ['dark', 'light']) {
+    for (const [name, open] of [['kanban', null], ['list', () => click('.dv-cb-tab:last-child')], ['summary', () => tabTo('Summary')], ['backlog', () => tabTo('Backlog')],
+      ['roadmap', () => tabTo('Roadmap')], ['sprints', () => tabTo('Sprints')], ['meetings', () => tabTo('Meetings')]]) {
+      await b.cold('/board', { theme, fixture: 'planned' });
+      if (open) { await open(); await wait(800); }
+      const { min, where } = await smallest();
+      if (min < 12) sizes.push(`${theme} ${name}: ${min}px in ${where}`);
+    }
+  }
+  await b.size(390, true);
+  for (const [name, open] of [['kanban', null], ['backlog', () => tabTo('Backlog')], ['summary', () => tabTo('Summary')]]) {
+    await b.cold('/board', { fixture: 'planned' });
+    if (open) { await open(); await wait(800); }
+    const { min, where } = await smallest();
+    if (min < 12) sizes.push(`phone ${name}: ${min}px in ${where}`);
+  }
+  await b.size(1440, false);
+  ok('nothing on the board, in either theme, on any tab and on a phone, is set below 12px', !sizes.length, sizes.join('\n    '));
 
   console.log('── the phone');
   await b.size(390, true);
@@ -576,6 +825,22 @@ try {
   const rows = await b.evaluate(`return { rows: document.querySelectorAll('.dv-cb-list .dv-cb-row').length, lanes: document.querySelectorAll('.dv-cb-col').length,
     wide: document.querySelector('.dv-cb-list').scrollWidth > innerWidth };`);
   await picture('board-list-phone-light');
+  await b.cold('/board');
+  const phone = await b.evaluate(`
+    const box = (el) => el.getBoundingClientRect(), one = (s) => box(document.querySelector(s));
+    const head = one('header'), back = one('.dv-back'), machines = one('[data-sys=machines]'), menu = one('.dv-menu-btn');
+    const crumbs = one('.dv-cb-crumbs'), chips = [...document.querySelectorAll('.dv-cb-crumbs button')].map(box), title = one('.dv-cb-top'), add = one('.dv-cb-top .dv-cb-add');
+    const tabs = document.querySelector('.dv-cb-tabs'), bar = box(tabs), tools = [...document.querySelectorAll('.dv-cb-tools .dv-cb-slot, .dv-cb-tools .dv-cb-chipslot, .dv-cb-tools .dv-cb-toggle')].map(box);
+    const toolbar = one('.dv-cb-tools'), lane = one('.dv-cb-col');
+    return { topLine: head.height <= 60 && back.right <= machines.left + 1 && machines.right <= menu.left + 1,
+      order: crumbs.bottom <= title.top + 1 && title.bottom <= bar.top + 1 && bar.bottom <= toolbar.top + 1 && toolbar.bottom <= lane.top,
+      crumbsRow: chips.length === 2 && chips.every((c) => Math.abs(c.top - chips[0].top) <= 1) && crumbs.right <= innerWidth,
+      titleRow: add.right <= innerWidth && add.left > one('.dv-cb-top h1').right - 1,
+      tabsRow: [...tabs.children].every((t) => box(t).height === 44 && box(t).top === box(tabs.children[0]).top) && tabs.scrollWidth > tabs.clientWidth,
+      toolsRow: tools.length >= 3 && tools.every((t) => Math.abs(t.top + t.height / 2 - (tools[0].top + tools[0].height / 2)) <= 1) && tools.at(-1).right <= innerWidth,
+      high: lane.top < 280 };`);
+  ok('on a phone the order is the same and compact: the line on top, the breadcrumb on one line, the title with its button, the tabs scrolling along in one row, the tools in one row of 44px buttons, and the board starting high',
+    same(phone, { topLine: true, order: true, crumbsRow: true, titleRow: true, tabsRow: true, toolsRow: true, high: true }), say(phone));
   await b.size(1440, false);
   ok('at a phone’s width the lanes are the same lanes, scrolled sideways, and the list is still rows',
     !narrow.length && same(rows, { rows: 14, lanes: 0, wide: true }), narrow.concat(say(rows)).join('\n    '));

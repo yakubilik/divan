@@ -22,7 +22,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from . import buildlock, config, db, net, notify, prompts, reap, redact, simlock, wrap
+from . import buildlock, config, db, net, notify, prompts, reap, redact, simlock, words, wrap
 
 LIMIT_RE = re.compile(
     r"(rate.?limit|usage.?limit|spend.?limit|session.?limit|limit (has been )?reached|out of (extra )?usage"
@@ -46,9 +46,13 @@ GEMINI_SIGNED_OUT_RE = re.compile(r"sign in|log in|authentication required|not a
 #: may answer a tool call itself, so Gemini is not used where one is (`_agy_customizations`).
 AGY_CUSTOM_DIRS = (".agents", ".agent", "_agents", "_agent")
 AGY_CODE_FILES = ("hooks.json", "plugins.json", "plugins", "mcp_config.json", "mcp.json")
-#: The verifier's agy settings: ask before every edit and command, never in Auto mode, no
-#: allow rules. A print-mode run that nobody answers is refused whatever asks, so it only reads.
-GEMINI_READ_ONLY = {"agentMode": "", "toolPermission": "strict", "permissions": {}}
+#: The verifier's agy settings: ask before every edit and command, never in Auto mode, and
+#: reading allowed anywhere under the person's home, where the worktree, the scratch folder and
+#: the files a card names live. A print-mode run that nobody answers is refused whatever asks,
+#: so it only reads. Not "strict": that asks for reads too, and a refused call ends a
+#: print-mode run with no report (8 Dec 2026, #135).
+GEMINI_READ_ONLY = {"agentMode": "", "toolPermission": "request-review",
+                    "permissions": {"allow": [f"read_file({os.path.expanduser('~')})"]}}
 #: Ustabasi's guard in an account's agy hooks (`_install_gemini_guard`): its name there, how
 #: long agy gives it (a hook that overruns lets the call pass), and the agy tools it judges,
 #: those that run something or change something; reading is left alone.
@@ -232,9 +236,9 @@ def _limit_hit(run_dir: Path, result: dict | None) -> bool:
 #: five-hour one is worth waiting out, the weekly one parks an account for days — so the time
 #: alone is not the news. The first word is for events and the log, the second for the
 #: message that reaches a phone.
-LIMIT_KINDS = {"five_hour": ("session limit", "five-hour limit"),
-               "seven_day": ("weekly limit", "weekly limit")}
-LIMIT_KIND_UNKNOWN = ("usage limit", "limit")
+LIMIT_KINDS = {"five_hour": ("session limit", "notify.limit_five_hour"),
+               "seven_day": ("weekly limit", "notify.limit_weekly")}
+LIMIT_KIND_UNKNOWN = ("usage limit", "notify.limit_unknown")
 
 
 def _limit_window(run_dir: Path) -> tuple[int | None, str | None]:
@@ -287,10 +291,14 @@ def _auth_lost(run_dir: Path, result: dict | None) -> bool:
 #: its own that is not enough — a worker's own tests print ECONNREFUSED for a dead localhost
 #: port — so it only counts together with `net.up()` failing at the same moment. Night
 #: watch A7 (10 Oct 2026): runs that died while the Wi-Fi was down were counted as the
-#: ticket crashing, exactly as the signed-out account was before 95cf83d.
+#: ticket crashing, exactly as the signed-out account was before 95cf83d. agy says "There
+#: was a network issue" and "no such host" (14 Dec 2026, #182: three of those were three
+#: crashes and a failed ticket); git says "Could not resolve host", or times out when the
+#: router is up and the line behind it is not.
 NET_RE = re.compile(
     r"(ENOTFOUND|ECONNREFUSED|ECONNRESET|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|fetch failed"
-    r"|network (is )?unreachable|getaddrinfo)",
+    r"|network (is )?unreachable|getaddrinfo|network issue|no such host|could not resolve host"
+    r"|could(n't| not) connect to server|no route to host|connection reset|timed out|TimeoutExpired)",
     re.I,
 )
 
@@ -838,13 +846,13 @@ def leftover_message(t, rows: list) -> str:
     """The nag: every process with its pid, age, command and what was tried, and how to
     answer. `rows` are (pid, age seconds, held record)."""
     tid = t["id"]
-    head = f"#{tid} 🧟 {t['title'][:70]} — {len(rows)} process(es) left behind that I could not stop. Look soon:"
+    head = f"#{tid} 🧟 {t['title'][:70]} — {words.say('notify.leftover', n=len(rows))}"
     lines = [f"- #{tid} pid {pid} · {reap.fmt_age(age)} · {reap.short_command(rec['command'])} · {rec['tried']}"
              for pid, age, rec in sorted(rows, key=lambda r: r[0])]
     if len(lines) > 6:
-        lines = lines[:5] + [f"- (+{len(lines) - 5} more: ustabasi leftover {tid})"]
-    tail = (f"\n\nKill: kill -9 {' '.join(str(r[0]) for r in sorted(rows, key=lambda r: r[0]))}"
-            f"\nSilence: ustabasi leftover {tid} --ignore")
+        lines = lines[:5] + [words.say("notify.leftover_more", n=len(lines) - 5, id=tid)]
+    pids = " ".join(str(r[0]) for r in sorted(rows, key=lambda r: r[0]))
+    tail = f"\n\n{words.say('notify.leftover_kill', pids=pids)}\n{words.say('notify.leftover_silence', id=tid)}"
     return head + "\n" + "\n".join(lines) + tail
 
 
@@ -884,7 +892,7 @@ def _nag_leftovers(conn, cfg: dict) -> None:
             alive[pid] = (p, rec)
         if not alive:
             if state.get("nagged_at") and not db.meta_get(conn, _ignored_key(tid)):
-                notify.send(f"#{tid} ✅ {t['title'][:70]} — the left-behind processes are gone, no more messages about them.",
+                notify.send(f"#{tid} ✅ {t['title'][:70]} — {words.say('notify.leftover_cleared')}",
                             conn=conn, ticket_id=tid, kind="leftover_cleared", title=t["title"])
             db.event(conn, tid, "leftover", "every held leftover process is gone")
             conn.execute("DELETE FROM meta WHERE key=?", (row["key"],))
@@ -1698,16 +1706,89 @@ def is_gemini(cfg: dict, name: str | None) -> bool:
     return any(a.get("name") == name for a in cfg.get("gemini_accounts") or [])
 
 
+def _claude_account_key(account: dict) -> str | None:
+    """Divan's `limits.account_key` for a Claude account config entry."""
+    d = account.get("dir")
+    if not d:
+        return None
+    name = Path(d).name
+    return "default-claude" if name == ".claude" else name
+
+
+def _claude_divan_limits(cfg: dict, claude_accts: list[dict]) -> dict[str, float]:
+    """Pre-flight Claude limits read from Divan's `limits` table: account name -> epoch
+    until which that account is rejected or at/above `claude_limit_threshold`.
+
+    Only fresh windows that have not yet reset are considered; missing/unreadable DBs
+    return an empty dict so the queue never blocks on a read error."""
+    path = cfg.get("divan_db")
+    try:
+        threshold = float(cfg.get("claude_limit_threshold", 0.90))
+    except (TypeError, ValueError):
+        threshold = 0.90
+    if not path or threshold <= 0 or not claude_accts or not Path(path).exists():
+        return {}
+    key_to_names: dict[str, list[str]] = {}
+    for a in claude_accts:
+        key = _claude_account_key(a)
+        if key:
+            key_to_names.setdefault(key, []).append(a["name"])
+    if not key_to_names:
+        return {}
+    import sqlite3
+    now = db.now()
+    try:
+        dv = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+        try:
+            placeholders = ",".join("?" for _ in key_to_names)
+            rows = dv.execute(
+                f"SELECT account_key, window, payload, at FROM limits "
+                f"WHERE account_key IN ({placeholders}) AND window IN ('five_hour', 'seven_day')",
+                tuple(key_to_names),
+            ).fetchall()
+        finally:
+            dv.close()
+    except sqlite3.Error as e:
+        log(f"could not read Divan's Claude limits: {e!r}")
+        return {}
+    blocked: dict[str, float] = {}
+    for account_key, _window, raw_payload, at in rows:
+        try:
+            payload = json.loads(raw_payload or "{}")
+        except ValueError:
+            continue
+        if not isinstance(payload, dict):
+            continue
+        resets_raw = payload.get("resets_at")
+        resets_at = float(resets_raw) if isinstance(resets_raw, (int, float)) else None
+        if resets_at is not None and resets_at <= now:
+            continue
+        if resets_at is None and (not isinstance(at, (int, float)) or now - float(at) > 3600):
+            continue
+        status = str(payload.get("status") or "").lower()
+        util_raw = payload.get("utilization")
+        util = float(util_raw) if isinstance(util_raw, (int, float)) else None
+        if status == "rejected" or (util is not None and util >= threshold):
+            until = resets_at if resets_at is not None else now + 300
+            for name in key_to_names.get(account_key, ()):
+                blocked[name] = max(blocked.get(name, 0.0), until)
+    return blocked
+
+
 def account_limits(conn, cfg: dict) -> dict[str, float | None]:
     """name -> epoch until which that account is known to be limited (None = usable)."""
     out = {}
-    for a in accounts(cfg) + gemini_accounts(cfg):
+    claude_accts = accounts(cfg)
+    preflight = _claude_divan_limits(cfg, claude_accts)
+    for a in claude_accts + gemini_accounts(cfg):
         until = db.meta_get(conn, f"limit_until:{a['name']}")
         out[a["name"]] = float(until) if until and db.now() < float(until) else None
         if a.get("provider") == "gemini" and out[a["name"]] is None:
             until, signed_out = _gemini_usage_state(cfg, a)
             # a sign-in Google refuses would stop the run to ask for a code: asked again later
             out[a["name"]] = db.now() + GEMINI_USAGE_TTL_S if signed_out else until
+        elif a.get("provider") != "gemini" and out[a["name"]] is None and a["name"] in preflight:
+            out[a["name"]] = preflight[a["name"]]
     return out
 
 
@@ -1886,6 +1967,421 @@ def _say(t, text: str) -> bool:
         return False
     finally:
         os.close(fd)
+
+
+# ---------------------------------------------------------------- per-command watchdog
+
+WATCHDOG_FILE = "watchdog.json"
+_COMMAND_KEYS = ("CommandLine", "command", "cmd")
+_LONG_RUN_SCRIPTS = ("test", "build", "check", "ci", "typecheck", "lint", "verify", "e2e")
+_DIRECT_LONG_RUNNERS = frozenset({
+    "pytest", "py.test", "tox", "nox", "jest", "vitest", "mocha", "ava",
+    "playwright", "xcodebuild", "gradle", "gradlew", "tsc", "ctest",
+})
+
+
+def _cmd_from_dict(*candidates) -> str | None:
+    for d in candidates:
+        if not isinstance(d, dict):
+            continue
+        for k in _COMMAND_KEYS:
+            v = d.get(k)
+            if isinstance(v, str) and v.strip():
+                return v.strip()
+            if isinstance(v, list) and v:
+                joined = " ".join(str(x) for x in v if str(x).strip()).strip()
+                if joined:
+                    return joined
+    return None
+
+
+def active_tool_command(stdout_log: Path | None) -> tuple[str, str] | None:
+    """(step key, command) of the currently running tool command in `stdout_log`, or None.
+
+    For Gemini (`agy --output-format stream-json`): the last `step_update` with `step_type`
+    `tool` / `run_command` in state `ACTIVE` and no matching `DONE`. For Claude Code
+    (`claude -p --output-format stream-json`): the last open `Bash` `tool_use` block with no
+    matching `tool_result`. A turn's terminal `result` event closes everything before it.
+    """
+    if not stdout_log or not stdout_log.exists():
+        return None
+    open_cmds: dict[str, str] = {}
+
+    def close_last(prefix: str) -> None:
+        for k in reversed(list(open_cmds)):
+            if k.startswith(prefix):
+                open_cmds.pop(k, None)
+                return
+
+    def claude_block(b: dict) -> None:
+        bt = b.get("type")
+        if bt == "tool_use" and str(b.get("name") or "").strip().lower() == "bash":
+            inp = b.get("input") if isinstance(b.get("input"), dict) else {}
+            cmd = _cmd_from_dict(inp, b) or "Bash"
+            tid = b.get("id")
+            key = f"claude:{tid}" if tid is not None else "claude:Bash"
+            open_cmds.pop(key, None)
+            open_cmds[key] = cmd
+        elif bt == "tool_result":
+            rid = b.get("tool_use_id") if b.get("tool_use_id") is not None else b.get("id")
+            if rid is not None:
+                open_cmds.pop(f"claude:{rid}", None)
+            else:
+                close_last("claude:")
+
+    try:
+        fh = open(stdout_log, errors="replace")
+    except OSError:
+        return None
+    with fh:
+        for line in fh:
+            if not any(w in line for w in ('"step_update"', '"tool_use"', '"tool_result"', '"result"')):
+                continue
+            s = line.strip()
+            if not s.startswith("{"):
+                continue
+            try:
+                ev = json.loads(s)
+            except ValueError:
+                continue
+            if not isinstance(ev, dict):
+                continue
+            if ev.get("type") == "result" or ev.get("event") == "result":
+                open_cmds.clear()
+                continue
+            if ev.get("event") == "step_update" or isinstance(ev.get("step_update"), dict):
+                su = ev["step_update"] if isinstance(ev.get("step_update"), dict) else ev
+                state = str(su.get("state") or su.get("status") or "").strip().upper()
+                stype = str(su.get("step_type") or "").strip()
+                tinfo = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}
+                tname = str(su.get("tool_name") or tinfo.get("name") or "").strip()
+                cmd = _cmd_from_dict(tinfo.get("parameters"), tinfo.get("args"), tinfo.get("input"),
+                                     su.get("parameters"), su.get("args"), su.get("input"), su.get("data"),
+                                     tinfo, su)
+                is_cmd = (stype == "run_command"
+                          or (stype == "tool" and (tname.lower() in ("run_command", "bash")
+                                                   or (not tname and bool(cmd)))))
+                raw_id = (su.get("step_index") if su.get("step_index") is not None
+                          else su.get("step_id") if su.get("step_id") is not None
+                          else su.get("id"))
+                key = f"agy:{raw_id}" if raw_id is not None else f"agy:{tname or stype}"
+                if state == "ACTIVE":
+                    if is_cmd:
+                        prev = open_cmds.pop(key, None)
+                        open_cmds[key] = cmd or prev or tname or stype
+                elif state:
+                    if raw_id is not None or key in open_cmds:
+                        open_cmds.pop(key, None)
+                    elif is_cmd or not stype:
+                        close_last("agy:")
+                continue
+            kind = ev.get("type")
+            if kind in ("assistant", "user"):
+                blocks = (ev.get("message") or {}).get("content")
+                if isinstance(blocks, list):
+                    for b in blocks:
+                        if isinstance(b, dict):
+                            claude_block(b)
+            elif kind in ("tool_use", "tool_result"):
+                claude_block(ev)
+    return next(reversed(open_cmds.items())) if open_cmds else None
+
+
+def _verify_patterns(verify_cmd: str | None) -> list[str]:
+    whole = " ".join(str(verify_cmd or "").split())
+    if not whole:
+        return []
+    out = [whole]
+    for part in re.split(r"&&|\|\||;|\||\n", whole):
+        s = part.strip()
+        if not s or s.startswith(("cd ", "export ")) or len(s) < 4:
+            continue
+        if s not in out:
+            out.append(s)
+        if s.startswith("./") and len(s) >= 6 and s[2:] not in out:
+            out.append(s[2:])
+    return out
+
+
+def _shell_segments(command: str) -> list[list[str]]:
+    try:
+        lex = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        words_list = list(lex)
+    except ValueError:
+        return [seg.split() for seg in re.split(r"&&|\|\||;|\||\n", command) if seg.strip()]
+    segs: list[list[str]] = []
+    cur: list[str] = []
+    for w in words_list:
+        if w and set(w) <= set("&|;()"):
+            if cur:
+                segs.append(cur)
+                cur = []
+        else:
+            cur.append(w)
+    if cur:
+        segs.append(cur)
+    return segs
+
+
+def _matches_script_prefix(name: str) -> bool:
+    return any(name == p or name.startswith((p + ":", p + "-", p + "_")) for p in _LONG_RUN_SCRIPTS)
+
+
+def _segment_is_long_runner(tokens: list[str], depth: int = 0) -> bool:
+    if depth > 4 or not tokens:
+        return False
+    toks = list(tokens)
+    while toks:
+        if re.match(r"^[A-Za-z_]\w*=", toks[0]):
+            toks.pop(0)
+            continue
+        exe = os.path.basename(toks[0])
+        if exe in ("env", "time", "nohup", "command"):
+            toks.pop(0)
+            continue
+        if exe == "nice":
+            toks.pop(0)
+            if toks[:1] == ["-n"] and len(toks) >= 2:
+                del toks[:2]
+            elif toks and toks[0].startswith("-n"):
+                toks.pop(0)
+            continue
+        if exe in ("timeout", "gtimeout"):
+            toks.pop(0)
+            while toks and toks[0].startswith("-"):
+                opt = toks.pop(0)
+                if opt in ("-k", "-s", "--kill-after", "--signal") and toks:
+                    toks.pop(0)
+            if toks:
+                toks.pop(0)
+            continue
+        if exe in ("sh", "bash", "zsh"):
+            toks.pop(0)
+            while toks and toks[0].startswith("-"):
+                opt = toks.pop(0)
+                if "c" in opt[1:]:
+                    return _is_known_runner(toks[0], depth + 1) if toks else False
+            continue
+        if exe == "ustabasi":
+            if len(toks) >= 2 and toks[1] == "build-lock":
+                return True
+            if len(toks) >= 2 and toks[1] == "sim":
+                del toks[:2]
+                while toks and toks[0].startswith("-") and toks[0] != "--":
+                    toks.pop(0)
+                if toks[:1] == ["--"]:
+                    toks.pop(0)
+                continue
+        if exe in ("npx", "bunx"):
+            toks.pop(0)
+            while toks and toks[0].startswith("-"):
+                opt = toks.pop(0)
+                if opt in ("-p", "--package") and toks:
+                    toks.pop(0)
+            continue
+        if exe in ("uv", "poetry", "pipenv", "pdm") and len(toks) >= 2 and toks[1] == "run":
+            del toks[:2]
+            while toks and toks[0].startswith("-"):
+                opt = toks.pop(0)
+                if opt in ("--project", "--directory", "-C", "--python", "-p", "--group", "--extra") and toks:
+                    toks.pop(0)
+            continue
+        if exe == "bundle" and len(toks) >= 2 and toks[1] == "exec":
+            del toks[:2]
+            continue
+        if exe in ("pnpm", "yarn") and len(toks) >= 2 and toks[1] in ("dlx", "exec"):
+            del toks[:2]
+            continue
+        break
+    if not toks:
+        return False
+    tok0, rest = toks[0], toks[1:]
+    exe = os.path.basename(tok0)
+    exe_name = exe.split("@", 1)[0] if not exe.startswith("@") else exe
+    if exe in ("check.sh", "test.sh") or tok0.endswith(("scripts/check", "scripts/test")):
+        return True
+    if exe_name in _DIRECT_LONG_RUNNERS:
+        return True
+    if re.match(r"^python[\d.]*$", exe_name):
+        i = 0
+        while i < len(rest) and rest[i].startswith("-"):
+            opt = rest[i]
+            if opt == "-m" and i + 1 < len(rest):
+                mod = rest[i + 1]
+                return mod in ("pytest", "unittest", "tox", "nox", "mypy", "ruff") or mod.startswith("pytest")
+            if opt == "-c":
+                return False
+            i += 2 if opt in ("-W", "-X") else 1
+        return False
+    if exe_name in ("npm", "pnpm", "yarn", "bun"):
+        i = 0
+        while i < len(rest) and rest[i].startswith("-"):
+            opt = rest[i]
+            i += 2 if opt in ("-C", "--prefix", "--cwd", "--workspace", "-w", "--filter", "-F") else 1
+        sub_toks = rest[i:]
+        if not sub_toks:
+            return False
+        sub = sub_toks[0]
+        if sub in ("test", "t", "tst", "build", "check", "typecheck", "lint", "ci-test"):
+            return True
+        if sub in ("run", "run-script") and len(sub_toks) >= 2 and _matches_script_prefix(sub_toks[1]):
+            return True
+        if exe_name in ("yarn", "pnpm") and _matches_script_prefix(sub):
+            return True
+        return False
+    if exe_name in ("vite", "next", "astro", "nuxt", "webpack", "rollup", "esbuild", "parcel"):
+        return "build" in rest[:2]
+    if exe_name == "cypress":
+        return "run" in rest[:2]
+    if exe_name == "turbo":
+        return any(x in ("test", "build", "check", "lint", "typecheck", "ci") for x in rest[:3])
+    if exe_name == "eas":
+        return "build" in rest[:2]
+    if exe_name == "expo":
+        return bool(rest) and (rest[0] in ("export", "prebuild") or rest[0].startswith("run:"))
+    if exe_name == "pod":
+        return rest[:1] == ["install"]
+    if exe_name == "maestro":
+        return rest[:1] == ["test"]
+    if exe_name in ("cargo", "go", "swift", "dotnet"):
+        return bool(rest) and rest[0] in ("test", "build", "check")
+    if exe_name in ("mvn", "mvnw"):
+        return any(x in ("test", "package", "verify", "install", "compile") for x in rest)
+    if exe_name == "cmake":
+        return "--build" in rest
+    if exe_name in ("make", "gmake"):
+        targets = [x for x in rest if not x.startswith("-") and "=" not in x]
+        return any(x in ("test", "tests", "check", "ci", "build", "all", "verify") for x in targets)
+    return False
+
+
+def _is_known_runner(command: str, depth: int = 0) -> bool:
+    return any(_segment_is_long_runner(seg, depth) for seg in _shell_segments(command))
+
+
+def is_long_command(command: str | None, verify_cmd: str | None = None) -> bool:
+    """Does `command` get `long_command_timeout_minutes` instead of `command_timeout_minutes`?
+
+    True when it matches the ticket's `verify_cmd` (or a non-`cd` command chained in it) or a
+    known test/build runner (`scripts/check.sh`, `pytest`, `npm test`, `xcodebuild`,
+    `playwright`, `ustabasi build-lock`, etc.)."""
+    folded = " ".join(str(command or "").split())
+    if not folded:
+        return False
+    if any(re.search(r"(?<![\w./-])" + re.escape(p) + r"(?![\w./-])", folded)
+           for p in _verify_patterns(verify_cmd)):
+        return True
+    return _is_known_runner(folded)
+
+
+def _command_head(command: str, width: int = 120) -> str:
+    """One-line command preview, collapsed on whitespace and cut only by width: shell commands
+    carry `.`, `!` and `?` (`cd . && ...`, `. .venv/bin/activate`, `[ ! -f x ]`), which
+    `notify.one_line`'s prose sentence splitter would chop at the first token."""
+    s = " ".join(redact.scrub_text(str(command or "")).split())
+    if not s:
+        return "command"
+    return s if len(s) <= width else s[: width - 1].rstrip() + "…"
+
+
+def _command_timeout_message(command: str, minutes: int) -> str:
+    return (f"[SUPERVISOR] Your command `{command}` was killed after hanging for {minutes} min. "
+            "Do not re-run it the same way: use an explicit timeout or take a different approach.")
+
+
+def _recorded_agent_pid(run_dir: Path | None) -> int | None:
+    if not run_dir:
+        return None
+    try:
+        return int((run_dir / "agent.pid").read_text().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def command_processes(t, started_after: float, procs: list | None = None) -> list[reap.Proc]:
+    """The live processes started for the ticket's current open tool command (never the
+    wrapper or the agent session itself)."""
+    if not t["pid"]:
+        return []
+    run_dir = Path(t["run_dir"]) if t["run_dir"] else None
+    procs = reap.snapshot() if procs is None else procs
+    return reap.command_tree(procs, int(t["pid"]), agent_pid=_recorded_agent_pid(run_dir),
+                             recorded=recorded_browsers(t), paths=ticket_paths(t),
+                             started_after=started_after, run_started=float(t["started_at"] or 0))
+
+
+def _read_watchdog(run_dir: Path) -> dict:
+    try:
+        data = json.loads((run_dir / WATCHDOG_FILE).read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_watchdog(run_dir: Path, data: dict) -> None:
+    try:
+        (run_dir / WATCHDOG_FILE).write_text(json.dumps(data))
+    except OSError:
+        pass
+
+
+def _check_command_watchdog(conn, t, cfg: dict, card: dict, run_dir: Path | None,
+                            now: float, last_write: float) -> tuple[str, float]:
+    """Check a worker/verifier run for one hung tool command.
+
+    Returns `("killed", now)` when a hung command's process tree was just killed (the worker
+    stays alive and this pass is done with it), `("running", last_active)` while an open
+    command has live child processes and is still inside its per-command timeout, or
+    `("none", last_active)` otherwise (`last_active` carries any earlier command kill time so
+    the whole-run stale check gives the session `stale_minutes` after a command kill).
+    """
+    if not run_dir:
+        return "none", last_write
+    st = _read_watchdog(run_dir)
+    last_killed = float(st["killed_at"]) if isinstance(st.get("killed_at"), (int, float)) else 0.0
+    last_active = max(last_write, last_killed)
+    active = active_tool_command(run_dir / "stdout.log")
+    if active is None:
+        if st.get("key") is not None:
+            _write_watchdog(run_dir, {"killed_at": last_killed} if last_killed else {})
+        return "none", last_active
+    step_key, command = active
+    if st.get("key") == step_key and isinstance(st.get("since"), (int, float)):
+        since = float(st["since"])
+        already_killed = bool(st.get("killed"))
+    else:
+        since = min(now, last_write)
+        already_killed = False
+        _write_watchdog(run_dir, {"key": step_key, "since": since, "killed": False,
+                                  **({"killed_at": last_killed} if last_killed else {})})
+    if already_killed:
+        return "none", last_active
+    limit_key = "long_command_timeout_minutes" if is_long_command(command, card.get("verify_cmd")) \
+        else "command_timeout_minutes"
+    raw_limit = cfg.get(limit_key, config.DEFAULTS[limit_key])
+    if raw_limit is None or raw_limit is False or float(raw_limit) < 0:
+        return "none", last_active
+    cmd_elapsed = max(0.0, now - since)
+    targets = command_processes(t, since)
+    if cmd_elapsed <= float(raw_limit) * 60:
+        return ("running" if targets else "none"), last_active
+    if not targets:
+        return "none", last_active
+    stopped = reap.stop(targets)
+    stopped_pids = {p.pid for p in stopped}
+    more = [p for p in command_processes(t, since) if p.pid not in stopped_pids]
+    if more:
+        stopped += reap.stop(more, grace=1.0)
+    _write_watchdog(run_dir, {"key": step_key, "since": since, "killed": True, "killed_at": now})
+    minutes = int(cmd_elapsed // 60)
+    head = _command_head(command)
+    msg = words.say("events.command_killed", minutes=minutes, command=head)
+    pids = ", ".join(str(p.pid) for p in (stopped or targets))
+    log(f"#{t['id']} {t['stage']} {msg} (pids {pids})")
+    db.event(conn, t["id"], "watchdog", msg)
+    _say(t, _command_timeout_message(head, minutes))
+    return "killed", now
 
 
 def _transcript(account: dict, session_id: str) -> Path | None:
@@ -2426,7 +2922,7 @@ def start_stage(conn, t, cfg: dict) -> None:
         skipped = json.loads(t["coverage_gap"] or "[]") if t["coverage_round"] == t["round"] else None
         prompt = prompts.verifier_prompt(t, card, notes, report, diff, check_out, check_exit, previous,
                                          delivery=delivery_for(cfg, t["repo"], t["base_branch"]),
-                                         skipped=skipped)
+                                         skipped=skipped, owner_language=cfg["owner_language"])
         argv, env = _claude_argv(cfg, "verifier", prompts.VERIFIER_SCHEMA, card, account)
         _spawn(conn, t, "verifier", argv, wt, env, prompt=prompt)
     else:
@@ -2756,16 +3252,12 @@ def _ceiling_exhausted(conn, t, cfg: dict, max_rt: float) -> bool:
     hits = (t["ceiling_hits"] or 0) + 1 if t["ceiling_round"] == t["round"] else 1
     db.update(conn, t["id"], ceiling_round=t["round"], ceiling_hits=hits, grace_at=None)
     if hits <= cfg["max_ceiling_hits"]:
-        db.event(conn, t["id"], "ceiling", f"round {t['round']} ran out of clock {hits}x")
+        db.event(conn, t["id"], "ceiling", words.say("events.ceiling", round=t["round"], hits=hits))
         _requeue(conn, t, t["stage"], next_round=False, note=None, source="supervisor")
         return True
     hours = hits * max_rt / 3600
-    _escalate(conn, t, (
-        f"This ticket does not fit in one round: round {t['round']} ran out of the "
-        f"{int(max_rt // 60)}-minute ceiling {hits} times, about {hours:.0f} hours of worker "
-        f"time, and is still not finished.\n\n"
-        f"Answering this will not help — the card is too big. Split it into smaller tickets "
-        f"(a lane with depends_on) and cancel this one, or say which part of it to keep."))
+    _escalate(conn, t, words.say("notify.ceiling_hits", round=t["round"], minutes=int(max_rt // 60),
+                                 hits=hits, hours=f"{hours:.0f}"))
     return True
 
 
@@ -2853,7 +3345,7 @@ def _triageable(questions: list[str]) -> list[str]:
 def _questions_body(questions: list[str]) -> str:
     """What the owner reads: one line per question, nothing else. The worker's essay stays in
     the report column, where the next worker and the verifier still read it."""
-    return notify.bullets(questions) or "- (worker did not say what it needs)"
+    return notify.bullets(questions) or words.say("notify.no_questions")
 
 
 def _triage_note(resolved: list[dict], partial: bool = False, fixed: str | None = None,
@@ -2891,7 +3383,7 @@ def _triage_escalation(settled: list[dict], remaining: list[dict]) -> str:
     body = _questions_body([r.get("question") for r in remaining])
     if settled:
         done = "; ".join(notify.one_line(r.get("question"), 40) for r in settled)
-        body += "\nTriage solved: " + notify.one_line(done, 120)
+        body += "\n" + words.say("notify.triage_solved", what=notify.one_line(done, 120))
     return body
 
 
@@ -2971,7 +3463,7 @@ def _park(conn, t, out: dict) -> None:
     _mark_followup(conn, t, "park")
     why = notify.one_line(out.get("summary", ""), 120)
     db.event(conn, t["id"], "waiting",
-             f"worker is waiting {minutes}m (until {notify.when(wake_at)}): {why}")
+             words.say("events.waiting", minutes=minutes, until=notify.when(wake_at), why=why))
     log(f"#{t['id']} waiting {minutes}m")
 
 
@@ -3317,8 +3809,8 @@ def kept_line(t, cfg: dict) -> str | None:
     card = json.loads(t["card"])
     if "merge" in ticket_allowed(cfg, card):
         return None
-    why = "comparison run" if is_comparison(card) else "no merge allowed"
-    return f"not merged ({why}): branch {t['branch'] or '-'} kept, not merged and not pushed"
+    why = words.say("notify.kept_comparison" if is_comparison(card) else "notify.kept_no_merge")
+    return words.say("notify.kept", why=why, branch=t["branch"] or "-")
 
 
 def _operation_in_progress(repo: str) -> str | None:
@@ -3384,7 +3876,7 @@ def _merge(conn, t, cfg: dict, allowed: list[str]) -> str:
     # own "would be overwritten" refusal — which it gives before writing anything, staged
     # changes included — counts as the checkout being busy. LC_ALL=C keeps that text English.
     r = subprocess.run(["git", "-C", repo, "merge", "--no-ff", "--no-edit", "-m",
-                        f"Merge ustabasi #{t['id']}: {t['title']}", branch], capture_output=True, text=True,
+                        merge_message(repo, base, branch, t["id"]), branch], capture_output=True, text=True,
                        env={**os.environ, "LC_ALL": "C"})
     if r.returncode != 0 and "would be overwritten by merge" in (r.stderr + r.stdout):
         files = [l.strip() for l in (r.stderr + r.stdout).splitlines() if l.startswith(("\t", "  "))]
@@ -3489,6 +3981,14 @@ def _fetch_base(wt: str, remote: str, rbranch: str) -> str | None:
     return err
 
 
+def merge_message(repo: str, base: str, branch: str, tid: int) -> str:
+    """The merge commit's message: the worker's first commit subject, which is written in
+    `artifact_language`, never the ticket's title, which is in the owner's language."""
+    first = _git(repo, "log", "--reverse", "--no-merges", "--format=%s", f"{base}..{branch}",
+                 check=False).strip().splitlines()
+    return f"Merge ustabasi #{tid}: {first[0]}" if first else f"Merge ustabasi #{tid}"
+
+
 def _land_on_remote(conn, t, cfg: dict, remote: str, rbranch: str) -> str:
     """`_merge` for a base that is a remote branch: fetch it, merge it into the branch in the
     worktree (re-checking a moved base like any other), and push the verified head to the
@@ -3551,6 +4051,170 @@ def _hand_merge_cmd(t) -> str:
 #: failure and cancelled, and each of them leaves the base just as unverified.
 CI_RED = ("failure", "cancelled", "timed_out", "startup_failure")
 
+#: What GitHub's check-run annotations say when Actions refuses to start any job for billing,
+#: a failed payment, a spending limit or exhausted minutes. Such runs finish in seconds as
+#: `conclusion="failure"` with zero job steps rather than `startup_failure`.
+_GITHUB_BILLING_REFUSAL = re.compile(
+    r"account payments have failed"
+    r"|spending limit"
+    r"|billing\s*(?:&|and)\s*plans"
+    r"|job was not started because[^\n]*(?:payment|billing|spending|minutes|quota|disabled)",
+    re.IGNORECASE,
+)
+
+#: Lines in a local CI log that name an actual failing test case or assertion, as opposed to
+#: Docker, colima or an e2e backend failing during start-up before any test ran.
+LOCAL_CI_TEST_FAILURE_RE = re.compile(
+    r"^FAIL(?::|\s)\S"
+    r"|^FAILED\b"
+    r"|\b[1-9]\d*\s+failed\b"
+    r"|^\s*✕\s"
+    r"|^\s*\d+\)\s+\[[^\]]+\]\s+›",
+    re.MULTILINE,
+)
+
+#: Signatures of stack/container/Docker infrastructure breaking during local CI start-up under
+#: machine load (colima socket recreated mid-run, Docker daemon unreachable, testcontainers or
+#: Keycloak failing to resolve or reach its database container before tests run).
+LOCAL_CI_INFRA_RE = re.compile(
+    r"Cannot connect to the Docker daemon"
+    r"|Is the docker daemon running"
+    r"|Error while fetching server API version"
+    r"|docker\.errors\.DockerException"
+    r"|colima[^\n]*(?:docker\.sock|socket|Connection refused|No such file|aborted|reset)"
+    r"|docker\.sock[^\n]*(?:No such file|Connection refused|aborted|reset|FileNotFoundError|ConnectionRefusedError)"
+    r"|ContainerStartupException"
+    r"|(?:backend|e2e[_ -]?stack|next start):\s+(?:exited with|not ready after)[^\n]*"
+    r"|Keycloak (?:exited during start-up|not ready after)[^\n]*"
+    r"|UnknownHostException:\s*[A-Za-z0-9_.-]+"
+    r"|could not translate host name\s+\"[^\"]+\"\s+to address[^\n]*"
+    r"|Temporary failure in name resolution"
+    r"|failed to bind host port[^\n]*address already in use",
+    re.IGNORECASE,
+)
+
+#: How long an infra-failure retry waits on external load alone once no queue run is active.
+LOCAL_CI_QUIET_MAX_WAIT_SECONDS = 3600
+
+
+def _cmd_label(cmd: str | list[str]) -> str:
+    return " ".join(str(c) for c in cmd) if isinstance(cmd, list) else str(cmd).strip()
+
+
+def local_cis(cfg: dict) -> list[dict]:
+    """Every per-repo `local_ci` entry configured, in config order."""
+    only_set = {Path(p).expanduser().resolve() for p in (cfg.get("local_ci_only") or []) if p}
+    out = []
+    for raw_repo, raw in (cfg.get("local_ci") or {}).items():
+        if not raw_repo or not raw:
+            continue
+        only = False
+        if isinstance(raw, dict):
+            cmd = raw.get("cmd")
+            only = bool(raw.get("only") or raw.get("always") or raw.get("mode") == "only")
+        else:
+            cmd = raw
+        if not cmd or (isinstance(cmd, str) and not cmd.strip()):
+            continue
+        resolved = Path(raw_repo).expanduser().resolve()
+        out.append({
+            "repo": str(resolved),
+            "name": resolved.name,
+            "cmd": cmd.strip() if isinstance(cmd, str) else list(cmd),
+            "label": _cmd_label(cmd),
+            "only": only or (resolved in only_set),
+        })
+    return out
+
+
+def local_ci_for(cfg: dict, repo: str) -> dict | None:
+    """The configured local CI entry for `repo`, or None."""
+    try:
+        want = Path(repo).expanduser().resolve()
+    except OSError:
+        return None
+    return next((entry for entry in local_cis(cfg) if Path(entry["repo"]) == want), None)
+
+
+def _local_ci_key(repo: str) -> str:
+    return f"local_ci:{Path(repo).expanduser().resolve()}"
+
+
+def _local_ci_state(conn, repo: str) -> dict:
+    try:
+        raw = json.loads(db.meta_get(conn, _local_ci_key(repo)) or "{}")
+    except ValueError:
+        raw = {}
+    return {
+        "pending": [],
+        "running": None,
+        "runs": 0,
+        "last_sha": None,
+        "wait_quiet": False,
+        "quiet_since": None,
+        "infra_retried": False,
+        **raw,
+    }
+
+
+def _save_local_ci_state(conn, repo: str, st: dict) -> None:
+    db.meta_set(conn, _local_ci_key(repo), json.dumps(st, ensure_ascii=False))
+
+
+def _all_local_ci_states(conn, cfg: dict) -> list[tuple[str, dict]]:
+    """(resolved_repo, state) for every configured or persisted `local_ci:*` state."""
+    repos: list[str] = []
+    seen: set[str] = set()
+    for entry in local_cis(cfg):
+        if entry["repo"] not in seen:
+            seen.add(entry["repo"])
+            repos.append(entry["repo"])
+    for row in conn.execute("SELECT key FROM meta WHERE key LIKE 'local_ci:%' ORDER BY key").fetchall():
+        repo = row["key"].split(":", 1)[1]
+        if repo and repo not in seen:
+            seen.add(repo)
+            repos.append(repo)
+    return [(repo, _local_ci_state(conn, repo)) for repo in repos]
+
+
+def _local_ci_tickets(conn, cfg: dict) -> set[int]:
+    """Ticket ids already handed over to local CI (pending or running), so `_check_ci` does
+    not keep polling GitHub for them."""
+    tids: set[int] = set()
+    for _, st in _all_local_ci_states(conn, cfg):
+        for item in st.get("pending") or []:
+            if item.get("ticket"):
+                tids.add(int(item["ticket"]))
+        for tid in (st.get("running") or {}).get("tickets") or []:
+            tids.add(int(tid))
+    return tids
+
+
+def running_local_ci_count(conn, cfg: dict | None = None) -> int:
+    """How many repos have a local CI process running right now (each counts as one slot)."""
+    cfg = cfg or {}
+    n = 0
+    for _, st in _all_local_ci_states(conn, cfg):
+        run = st.get("running")
+        if run and _pid_alive(run.get("pid")):
+            n += 1
+    return n
+
+
+def local_ci_infra_failure(output: str, *, timed_out: bool = False) -> str | None:
+    """Short description when `output` is a Docker/stack start failure with no failing test,
+    or None when a real test failed (or the failure is ordinary code/lint/typecheck breakage)."""
+    text = output or ""
+    if LOCAL_CI_TEST_FAILURE_RE.search(text):
+        return None
+    m = LOCAL_CI_INFRA_RE.search(text)
+    if m:
+        hit = " ".join(m.group(0).split())[:120]
+        return hit
+    if timed_out:
+        return "timed out under load before any test failed"
+    return None
+
 
 def _github_slug(repo: str) -> str | None:
     """owner/name of the repo's origin when it is on GitHub, else None."""
@@ -3563,11 +4227,101 @@ def _gh(cfg: dict) -> str | None:
     return shutil.which(str(cfg.get("gh_bin") or "gh"))
 
 
-def _start_ci_watch(conn, t, cfg: dict, sha: str) -> None:
-    """Begin watching the CI of a pushed merge. Silent when there is nothing to watch: no
-    GitHub remote, no gh on this Mac. Never lets an error reach the merge that called it."""
+def _gh_api_json(gh: str, endpoint: str, cwd: str):
+    """Call `gh api <endpoint>` and return parsed JSON, or None on error."""
     try:
-        if not (_gh(cfg) and _github_slug(t["repo"])):
+        r = subprocess.run([gh, "api", endpoint], capture_output=True, text=True, timeout=60, cwd=cwd)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        log(f"gh api {endpoint}: {e!r}")
+        return None
+    if r.returncode != 0:
+        return None
+    try:
+        return json.loads(r.stdout or "null")
+    except ValueError:
+        return None
+
+
+def _github_billing_refusal(cfg: dict, t, runs: list[dict]) -> str | None:
+    """Inspect failed runs via `gh api` to tell a GitHub billing/spending-limit refusal
+    (failed jobs with zero steps and a billing annotation) from a real workflow failure."""
+    gh, slug = _gh(cfg), _github_slug(t["repo"])
+    if not (gh and slug):
+        return None
+    for run in runs:
+        if run.get("conclusion") != "failure":
+            continue
+        rid = run.get("databaseId")
+        if not rid:
+            continue
+        data = _gh_api_json(gh, f"repos/{slug}/actions/runs/{rid}/jobs", t["repo"])
+        jobs = (data.get("jobs") if isinstance(data, dict) else None) or []
+        if any(j.get("conclusion") == "startup_failure" for j in jobs if isinstance(j, dict)):
+            return "GitHub Actions ended with startup_failure"
+        for job in jobs:
+            if not isinstance(job, dict) or job.get("conclusion") != "failure":
+                continue
+            if job.get("steps"):
+                # Steps executed on a runner: an actual step failed, not a start refusal.
+                continue
+            jid = job.get("id") or job.get("databaseId")
+            if not jid:
+                continue
+            anns = _gh_api_json(gh, f"repos/{slug}/check-runs/{jid}/annotations", t["repo"])
+            for ann in anns if isinstance(anns, list) else ():
+                if not isinstance(ann, dict):
+                    continue
+                blob = " ".join(str(ann.get(k) or "") for k in ("title", "message", "raw_details"))
+                if _GITHUB_BILLING_REFUSAL.search(blob):
+                    return "GitHub Actions refused to start jobs (billing/spending limit)"
+    return None
+
+
+def _github_cannot_run(cfg: dict, t, runs: list[dict], mins: int, gh_failed: bool) -> str | None:
+    """Why GitHub Actions could not run CI for `t`, or None when GitHub actually ran it."""
+    if not runs:
+        return (f"no GitHub Actions run seen in {mins} min"
+                + (" (gh could not list the runs)" if gh_failed else ""))
+    if any(r.get("conclusion") == "startup_failure" for r in runs):
+        return "GitHub Actions ended with startup_failure"
+    if any(r.get("conclusion") == "failure" for r in runs):
+        return _github_billing_refusal(cfg, t, runs)
+    return None
+
+
+def _queue_local_ci(conn, cfg: dict, lci: dict, t, sha: str, why: str) -> None:
+    """Hand a pushed commit to the repo's local CI queue; coalesces with any other pending
+    merges of the same repo while a run is under way or gates hold."""
+    st = _local_ci_state(conn, lci["repo"])
+    already = {int(it["ticket"]) for it in st["pending"] if it.get("ticket")}
+    already |= {int(i) for i in (st.get("running") or {}).get("tickets") or []}
+    if int(t["id"]) in already:
+        return
+    st["pending"].append({"ticket": int(t["id"]), "sha": sha, "why": why})
+    _save_local_ci_state(conn, lci["repo"], st)
+    behind = (f" behind running {st['running']['sha'][:10]}"
+              if st.get("running") else "")
+    db.event(conn, t["id"], "ci", f"{why}; queued for local CI (`{lci['label']}`){behind}")
+    log(f"#{t['id']} {why}; queued for local CI (`{lci['label']}`) on {sha[:10]}{behind}")
+
+
+def _start_ci_watch(conn, t, cfg: dict, sha: str) -> None:
+    """Begin watching the CI of a pushed merge, or queue local CI right away when the repo is
+    configured local-only (or has `local_ci` without GitHub CLI/remote). Silent when there is
+    nothing to watch: no GitHub remote and no `local_ci`, no gh on this Mac, or a repo in
+    `ci_watch_skip`. Never lets an error reach the merge that called it."""
+    try:
+        repo = Path(t["repo"]).expanduser().resolve()
+        if any(Path(p).expanduser().resolve() == repo for p in cfg.get("ci_watch_skip") or []):
+            return
+        lci = local_ci_for(cfg, t["repo"])
+        has_gh = bool(_gh(cfg) and _github_slug(t["repo"]))
+        if lci and (lci["only"] or not has_gh):
+            db.update(conn, t["id"], ci_sha=sha, ci_since=db.now(), ci_result=None)
+            why = "configured local-only" if lci["only"] else "GitHub Actions unavailable here"
+            _queue_local_ci(conn, cfg, lci, t, sha, why)
+            return
+        if not has_gh:
             return
         db.update(conn, t["id"], ci_sha=sha, ci_since=db.now(), ci_result=None)
         db.event(conn, t["id"], "ci", f"watching CI of {sha[:10]} for up to {cfg.get('ci_watch_minutes', 45)} min")
@@ -3601,11 +4355,342 @@ def _ci_runs(cfg: dict, t) -> list[dict] | None:
     return [{**run, "workflow": wf} for wf, run in newest.items()]
 
 
+def _cleanup_local_ci_run(repo: str, run: dict) -> None:
+    """Stop any browsers or child processes left by a local CI run and delete its throwaway
+    worktree and scratch directory. Never touches the live checkout."""
+    pid = run.get("pid")
+    if _pid_alive(pid):
+        _kill_group(pid)
+    wt = run.get("worktree") or ""
+    scratch = run.get("scratch") or ""
+    run_dir = run.get("run_dir") or ""
+    paths = [p for p in (wt, scratch, run_dir) if p]
+    browsers_file = Path(run_dir) / reap.BROWSERS_FILE if run_dir else None
+    if paths and ((browsers_file and browsers_file.exists())
+                  or db.now() - float(run.get("started") or 0) >= 3.0):
+        try:
+            procs = reap.snapshot()
+            recorded = []
+            if browsers_file and browsers_file.exists():
+                for ln in browsers_file.read_text().splitlines():
+                    try:
+                        recorded.append(json.loads(ln))
+                    except ValueError:
+                        continue
+            browsers = reap.own_browsers(procs, recorded, paths,
+                                         started_after=float(run.get("started") or 0))
+            if browsers:
+                reap.stop(browsers)
+            found = reap.matching(procs, paths)
+            if found:
+                reap.stop(found)
+        except Exception as e:  # noqa: BLE001
+            log(f"local CI process sweep for {repo}: {e!r}")
+    if wt:
+        try:
+            remove_worktree(repo, wt)
+        except Exception:  # noqa: BLE001
+            pass
+        shutil.rmtree(wt, ignore_errors=True)
+        _git(repo, "worktree", "prune", check=False)
+    if scratch:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _record_local_ci_outcome(conn, repo: str, st: dict, run: dict, conclusion: str,
+                             out_log: Path) -> None:
+    """Write `ci_result` and `ci` events on every covered ticket and ring one red CI bell
+    when `conclusion` is red."""
+    tids = [int(i) for i in (run.get("tickets") or [])]
+    cmd = run.get("cmd") or "local"
+    why = run.get("why") or "local fallback"
+    sha = run.get("sha") or ""
+    commit_range = run.get("range")
+    st["running"] = None
+    st["last_sha"] = sha or st.get("last_sha")
+    _save_local_ci_state(conn, repo, st)
+
+    entry = {
+        "workflow": f"local ({cmd})",
+        "conclusion": conclusion,
+        "local": True,
+        "cmd": cmd,
+        "why": why,
+        "tested_sha": sha,
+        "log": str(out_log),
+    }
+    if commit_range:
+        entry["range"] = commit_range
+    range_note = f", commits {commit_range}" if commit_range else ""
+    for tid in tids:
+        db.update(conn, tid, ci_result=[entry])
+        db.event(conn, tid, "ci",
+                 f"local ({cmd}): {conclusion} (ran locally: {why}; tested {sha[:10]}{range_note})")
+    log(f"local CI ({cmd}) of {Path(repo).name} at {sha[:10]} ({', '.join(f'#{i}' for i in tids)}): {conclusion}")
+
+    if conclusion not in CI_RED or not tids:
+        return
+    newest = db.get(conn, tids[-1])
+    if newest is None:
+        return
+    word = _ci_word(conclusion)
+    covered = ""
+    if len(tids) > 1 or commit_range:
+        parts = [", ".join(f"#{i}" for i in tids)]
+        if commit_range:
+            parts.append(words.say("notify.ci_commits", range=commit_range))
+        covered = words.say("notify.ci_covering", what="; ".join(parts))
+    notify.send(
+        f"#{newest['id']} 🔴 {newest['title']}{covered} — "
+        + words.say("notify.ci_red_local", base=newest["base_branch"], cmd=cmd, word=word, why=why, log=out_log)
+        + f"\n\n{notify.detail_line(newest['id'])}",
+        conn=conn, ticket_id=newest["id"], kind="ci", title=newest["title"],
+    )
+
+
+def _reap_local_ci(conn, cfg: dict) -> None:
+    """Reap finished, vanished or timed-out local CI runs; retry once on a quieter machine
+    when Docker/stack infra broke before any test failed."""
+    ceiling_min = float((cfg.get("max_runtime_minutes") or {}).get("local_ci", 120))
+    for repo, st in _all_local_ci_states(conn, cfg):
+        run = st.get("running")
+        if not run:
+            continue
+        try:
+            run_dir = Path(run["run_dir"])
+            exit_file = run_dir / "exit.code"
+            timed_out = False
+            if exit_file.exists():
+                code: int | None = int(exit_file.read_text().strip() or "1")
+            elif not _pid_alive(run.get("pid")):
+                code = None
+            elif ceiling_min >= 0 and db.now() - float(run.get("started") or 0) > ceiling_min * 60:
+                _kill_group(run["pid"])
+                code = None
+                timed_out = True
+            else:
+                continue
+
+            out = _check_output(run_dir)
+            _cleanup_local_ci_run(repo, run)
+
+            if code == 0:
+                _record_local_ci_outcome(conn, repo, st, run, "success", run_dir / "stdout.log")
+                continue
+
+            infra_why = (None if run.get("infra_retry")
+                         else local_ci_infra_failure(out, timed_out=timed_out))
+            if infra_why:
+                requeued = []
+                existing = {int(it["ticket"]) for it in (st.get("pending") or []) if it.get("ticket")}
+                for tid in run.get("tickets") or []:
+                    if int(tid) in existing:
+                        continue
+                    row = db.get(conn, int(tid))
+                    requeued.append({
+                        "ticket": int(tid),
+                        "sha": (row["ci_sha"] if row and row["ci_sha"] else run["sha"]),
+                        "why": run["why"],
+                    })
+                    db.event(conn, int(tid), "ci",
+                             f"local ({run['cmd']}) hit a stack/infra start failure ({infra_why}); "
+                             "retrying once when the machine is quiet")
+                st["pending"] = requeued + list(st.get("pending") or [])
+                st["running"] = None
+                st["wait_quiet"] = True
+                st["quiet_since"] = db.now()
+                st["infra_retried"] = True
+                _save_local_ci_state(conn, repo, st)
+                log(f"local CI ({run['cmd']}) of {Path(repo).name} hit infra failure ({infra_why}); "
+                    "queued one quiet-machine retry")
+                continue
+
+            conclusion = "timed_out" if timed_out else "failure"
+            _record_local_ci_outcome(conn, repo, st, run, conclusion, run_dir / "stdout.log")
+        except Exception as e:  # noqa: BLE001
+            log(f"error while reaping local CI for {repo}: {e!r}")
+
+
+def _local_ci_quiet_hold(conn, cfg: dict, repo: str, st: dict, load: float) -> str | None:
+    """Why an infra-failure local CI retry must keep waiting for a quieter machine, or None."""
+    active_tickets = [t for t in db.all_tickets(conn, ("running",))
+                      if t["stage"] in LOAD_GATED_STAGES]
+    if active_tickets:
+        ids = ", ".join(f"#{t['id']}" for t in active_tickets)
+        return f"local CI retry of {Path(repo).name} waits for quiet machine ({ids} running)"
+    for other_repo, other_st in _all_local_ci_states(conn, cfg):
+        if other_repo != repo and (other_st.get("running") or {}).get("pid") and _pid_alive(other_st["running"]["pid"]):
+            return f"local CI retry of {Path(repo).name} waits for {Path(other_repo).name} local CI"
+    per_core = float(cfg.get("max_load_per_core") or 0)
+    if per_core > 0:
+        cores = os.cpu_count() or 1
+        quiet_limit = min(per_core, 1.0) * cores
+        waited = db.now() - float(st.get("quiet_since") or db.now())
+        if load >= quiet_limit and waited < LOCAL_CI_QUIET_MAX_WAIT_SECONDS:
+            return (f"local CI retry of {Path(repo).name} waits for quiet machine "
+                    f"(load {load:.1f} >= {quiet_limit:.0f})")
+    return None
+
+
+def _ensure_commit_present(repo: str, sha: str) -> None:
+    """Make sure `sha` is in `repo`'s object store before detaching a throwaway worktree at it.
+    Only fetches into the shared object store/remote refs, never touches `repo`'s HEAD or files."""
+    if subprocess.run(["git", "-C", repo, "cat-file", "-e", f"{sha}^{{commit}}"],
+                      capture_output=True).returncode == 0:
+        return
+    subprocess.run(["git", "-C", repo, "fetch", "--quiet", "--no-tags", "origin"],
+                   capture_output=True, timeout=REMOTE_GIT_TIMEOUT)
+
+
+def _start_local_ci(conn, cfg: dict, lci: dict, st: dict) -> bool:
+    """Detach a throwaway worktree at the newest pending commit of `lci['repo']` and spawn
+    `lci['cmd']` under `nice` and `ustabasi.wrap`. Coalesces all pending merges of this repo."""
+    items = list(st.get("pending") or [])
+    if not items:
+        return False
+    repo = lci["repo"]
+    tids = [int(it["ticket"]) for it in items]
+    sha = items[-1]["sha"]
+    why = items[-1]["why"]
+    first_sha = items[0]["sha"]
+    parent_first = _git(repo, "rev-parse", "--verify", "--quiet", f"{first_sha}^1", check=False).strip()
+    from_sha = st.get("last_sha") or parent_first or None
+    if len(items) > 1 or (from_sha and from_sha != sha and first_sha != sha):
+        base_for_range = from_sha if (from_sha and from_sha != sha) else first_sha
+        commit_range: str | None = f"{base_for_range[:10]}..{sha[:10]}"
+    else:
+        commit_range = None
+
+    slug = db.slugify(lci["name"])
+    p = config.paths()
+    wt = p["worktrees"] / f"ci-{slug}-{sha[:10]}"
+    scratch = p["scratch"] / f"ci-{slug}-{sha[:10]}"
+    run_dir = new_run_dir(p["runs"] / f"ci-{slug}", int(st.get("runs") or 0) + 1, "ci")
+    was_infra_retry = bool(st.get("infra_retried"))
+
+    if wt.exists():
+        try:
+            remove_worktree(repo, str(wt))
+        except Exception:  # noqa: BLE001
+            pass
+        shutil.rmtree(wt, ignore_errors=True)
+    _git(repo, "worktree", "prune", check=False)
+
+    try:
+        _ensure_commit_present(repo, sha)
+        _git(repo, "worktree", "add", "--detach", str(wt), sha)
+        _link_worktree(repo, str(wt), cfg)
+        (scratch / "tmp").mkdir(parents=True, exist_ok=True)
+        cmd = lci["cmd"]
+        inner = [os.path.expanduser(c) for c in cmd] if isinstance(cmd, list) else [*login_shell(), cmd]
+        nice = shutil.which("nice")
+        argv = [nice, "-n", "10", *inner] if nice else inner
+        env = _with_extra_path(cfg, {
+            "USTABASI_LOCAL_CI": "1",
+            "USTABASI_CI_SHA": sha,
+            "USTABASI_RUN_DIR": str(run_dir),
+            "USTABASI_TMP": str(scratch),
+            "TMPDIR": str(scratch / "tmp") + "/",
+        })
+        spec: dict = {"argv": argv, "cwd": str(wt), "env": env, "watch_browsers": True}
+        if cfg.get("nudge", True):
+            spec["nudge"] = [sys.executable, "-m", "ustabasi.cli", "tick"]
+        (run_dir / "cmd.json").write_text(json.dumps(spec, ensure_ascii=False))
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "ustabasi.wrap", str(run_dir)],
+            cwd=str(config.REPO_DIR),
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            env=wrap.run_env({"env": {"PYTHONPATH": str(config.REPO_DIR)}}),
+        )
+    except Exception as e:  # noqa: BLE001
+        _cleanup_local_ci_run(repo, {"worktree": str(wt), "scratch": str(scratch), "run_dir": str(run_dir)})
+        err_log = run_dir / "stdout.log"
+        err_log.write_text(f"could not start local CI on {sha}: {e!r}\n")
+        st["pending"] = []
+        st["wait_quiet"] = False
+        st["quiet_since"] = None
+        st["infra_retried"] = False
+        _record_local_ci_outcome(conn, repo, st, {
+            "tickets": tids, "cmd": lci["label"], "why": why, "sha": sha, "range": commit_range,
+        }, "failure", err_log)
+        return False
+
+    run_record = {
+        "pid": proc.pid,
+        "run_dir": str(run_dir),
+        "worktree": str(wt),
+        "scratch": str(scratch),
+        "tickets": tids,
+        "sha": sha,
+        "from_sha": from_sha,
+        "range": commit_range,
+        "cmd": lci["label"],
+        "why": why,
+        "started": db.now(),
+        "infra_retry": was_infra_retry,
+    }
+    st.update(pending=[], wait_quiet=False, quiet_since=None, infra_retried=False,
+              runs=int(st.get("runs") or 0) + 1, running=run_record)
+    _save_local_ci_state(conn, repo, st)
+
+    extra = []
+    if len(tids) > 1:
+        extra.append("covers " + ", ".join(f"#{i}" for i in tids))
+    if commit_range:
+        extra.append(f"commits {commit_range}")
+    if was_infra_retry:
+        extra.append("quiet-machine retry")
+    note = f" ({'; '.join(extra)})" if extra else ""
+    for tid in tids:
+        db.event(conn, tid, "ci",
+                 f"local CI (`{lci['label']}`) started on {sha[:10]} in {wt}{note}; "
+                 f"log {run_dir / 'stdout.log'}")
+    log(f"local CI (`{lci['label']}`) of {lci['name']} started on {sha[:10]} pid={proc.pid}{note}")
+    return True
+
+
+def _start_pending_local_ci(conn, cfg: dict, *, running: int, load: float,
+                            held: list[str] | None = None) -> int:
+    """Start at most one local CI run per repo for pending commits, after ticket stages have
+    taken first pick of slots. Respects the build lock, `slots`, `load_gate`, and the quiet-
+    machine wait of an infra retry."""
+    held = held if held is not None else []
+    for lci in local_cis(cfg):
+        st = _local_ci_state(conn, lci["repo"])
+        if st.get("running") or not st.get("pending"):
+            continue
+        if cfg.get("checks_wait_for_builds", True) and buildlock.holder() is not None:
+            held.append(f"local CI ({lci['name']}) waits for a build")
+            continue
+        if st.get("wait_quiet"):
+            hold = _local_ci_quiet_hold(conn, cfg, lci["repo"], st, load)
+            if hold:
+                held.append(hold)
+                continue
+        else:
+            if running >= cfg["slots"]:
+                held.append(f"local CI ({lci['name']}) waits for a free slot")
+                break
+            hold = load_gate(cfg, running, load)
+            if hold:
+                held.append(f"local CI ({lci['name']}): {hold}")
+                continue
+        if _start_local_ci(conn, cfg, lci, st):
+            running += 1
+    return running
+
+
 def _check_ci(conn, cfg: dict) -> None:
-    """One look per open watch, per tick. Over when every run is completed (and there is at
-    least one) or when ci_watch_minutes has passed; then one `ci` event per workflow, the
-    outcome on the ticket, and one message to the owner if anything is red. The ticket stays done."""
+    """One look per open watch, per tick. Reaps any running local CI first; for GitHub watches,
+    over when every run is completed (and there is at least one) or when ci_watch_minutes has
+    passed. When GitHub could not run CI and the repo declares `local_ci`, hands the commit to
+    the local CI queue instead of reporting an unverified/billing-refused GitHub failure."""
+    _reap_local_ci(conn, cfg)
+    in_local = _local_ci_tickets(conn, cfg)
     for t in conn.execute("SELECT * FROM tickets WHERE ci_since IS NOT NULL AND ci_result IS NULL").fetchall():
+        if int(t["id"]) in in_local:
+            continue
         try:
             runs = _ci_runs(cfg, t)
             timed_out = db.now() - t["ci_since"] >= float(cfg.get("ci_watch_minutes", 45)) * 60
@@ -3614,6 +4699,12 @@ def _check_ci(conn, cfg: dict) -> None:
                 continue
             gh_failed, runs = runs is None, runs or []
             mins = int((db.now() - t["ci_since"]) // 60)
+            lci = local_ci_for(cfg, t["repo"])
+            if lci:
+                cannot_why = _github_cannot_run(cfg, t, runs, mins, gh_failed)
+                if cannot_why:
+                    _queue_local_ci(conn, cfg, lci, t, t["ci_sha"], cannot_why)
+                    continue
             result = []
             for r in runs:
                 state = r.get("conclusion") if r.get("status") == "completed" else f"still {r.get('status')} after {mins} min"
@@ -3626,32 +4717,90 @@ def _check_ci(conn, cfg: dict) -> None:
             red = [r for r in result if r["conclusion"] in CI_RED]
             log(f"#{t['id']} CI of {t['ci_sha'][:10]}: " + (", ".join(f"{r['workflow']} {r['conclusion']}" for r in result) or "no runs"))
             if red:
-                names = ", ".join(f"{r['workflow']} ({_CI_WORDS.get(r['conclusion'], r['conclusion'])})" for r in red)
-                notify.send(f"#{t['id']} 🔴 {t['title']} — pushed to {t['base_branch']} but CI is red: "
-                            f"{names}. The work counts as done; CI needs a look.\n\nDetail: ustabasi show {t['id']}",
+                names = ", ".join(f"{r['workflow']} ({_ci_word(r['conclusion'])})" for r in red)
+                notify.send(f"#{t['id']} 🔴 {t['title']} — "
+                            + words.say("notify.ci_red", base=t["base_branch"], names=names)
+                            + f"\n\n{notify.detail_line(t['id'])}",
                             conn=conn, ticket_id=t["id"], kind="ci", title=t["title"])
         except Exception as e:  # noqa: BLE001
             log(f"#{t['id']} error while watching CI: {e!r}")
 
 
-#: How a red conclusion reads in the message to the owner.
-_CI_WORDS = {"failure": "failed", "cancelled": "cancelled", "timed_out": "timed out",
-             "startup_failure": "could not start"}
+def _ci_word(conclusion: str) -> str:
+    """How a red conclusion reads in the message to the owner: the conclusion itself when
+    there is no word for it."""
+    key = f"notify.ci_{conclusion}"
+    return words.say(key) if words.has(key) else conclusion
 
 
-def ci_summary(t) -> str | None:
+def _format_ci_entry(r: dict, sha: str) -> str:
+    base = f"{r['workflow']} {r['conclusion']}"
+    if not r.get("local"):
+        return base
+    parts = []
+    if r.get("why"):
+        parts.append(f"ran locally: {r['why']}")
+    if r.get("range"):
+        parts.append(f"commits {r['range']}")
+    elif r.get("tested_sha") and r["tested_sha"][:10] != sha:
+        parts.append(f"tested at {r['tested_sha'][:10]}")
+    if r.get("conclusion") in CI_RED and r.get("log"):
+        parts.append(f"log {r['log']}")
+    return f"{base} ({'; '.join(parts)})" if parts else base
+
+
+def ci_summary(t, conn=None) -> str | None:
     """One line for `show`: where the CI watch of this ticket stands, or None if it never had one."""
     keys = t.keys()
     if "ci_since" not in keys or not t["ci_since"]:
         return None
     sha = (t["ci_sha"] or "")[:10]
     if not t["ci_result"]:
+        own = conn is None and "repo" in keys and bool(t["repo"])
+        c = db.connect() if own else conn
+        try:
+            if c is not None and "repo" in keys and t["repo"]:
+                st = _local_ci_state(c, t["repo"])
+                run = st.get("running")
+                if run and int(t["id"]) in {int(i) for i in (run.get("tickets") or [])}:
+                    return (f"CI {sha}: running local `{run['cmd']}` ({run['why']}) "
+                            f"since {notify.when(run['started'])}")
+                item = next((it for it in (st.get("pending") or [])
+                             if int(it.get("ticket") or 0) == int(t["id"])), None)
+                if item:
+                    lci = local_ci_for(config.load(), t["repo"])
+                    cmd = lci["label"] if lci else "local"
+                    state = "waiting for a quiet machine to retry" if st.get("wait_quiet") else "queued for"
+                    return f"CI {sha}: {state} local `{cmd}` ({item['why']})"
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            if own and c is not None:
+                c.close()
         return f"CI {sha}: watching since {notify.when(t['ci_since'])}"
     result = json.loads(t["ci_result"])
     if not result:
         return f"CI {sha}: no run seen"
     red = any(r["conclusion"] in CI_RED for r in result)
-    return f"CI {sha}: {'RED' if red else 'ok'} — " + ", ".join(f"{r['workflow']} {r['conclusion']}" for r in result)
+    return (f"CI {sha}: {'RED' if red else 'ok'} — "
+            + ", ".join(_format_ci_entry(r, sha) for r in result))
+
+
+def local_ci_status_lines(conn, cfg: dict) -> list[str]:
+    """Lines for `ustabasi ls`: active or queued per-repo local CI runs."""
+    lines = []
+    for lci in local_cis(cfg):
+        st = _local_ci_state(conn, lci["repo"])
+        run = st.get("running")
+        if run:
+            tids = ", ".join(f"#{i}" for i in (run.get("tickets") or []))
+            lines.append(f"local CI: {lci['name']} running `{run['cmd']}` on {run['sha'][:10]}"
+                         + (f" ({tids})" if tids else ""))
+        if st.get("pending"):
+            tids = ", ".join(f"#{it['ticket']}" for it in st["pending"])
+            kind = "waiting for quiet machine" if st.get("wait_quiet") else "queued"
+            lines.append(f"local CI: {lci['name']} {kind} (`{lci['label']}` for {tids})")
+    return lines
 
 
 # ---------------------------------------------------------------- the automatic merge round
@@ -3820,14 +4969,35 @@ def _retry_merges(conn, cfg: dict) -> None:
     """Try again the merges `_wait_for_checkout` is holding, and the ones held blocked by a
     checkout that stayed busy past it (`_hold_for_checkout`). No account and no slot needed:
     a merge is plain git, so this runs even while the queue is paused."""
+    offline = bool(db.meta_get(conn, "net_down_since")) and not net.up()
     for t in db.all_tickets(conn, ("queued", "blocked")):
         if not (t["stage"] == "merge" if t["status"] == "queued" else _checkout_held(t)):
+            continue
+        if offline and _waits_for_network(t):
             continue
         try:
             _finish_done(conn, t, cfg, json.loads(t["verdict"] or "{}"))
         except Exception as e:  # noqa: BLE001
             log(f"#{t['id']} error while retrying the merge: {e!r}")
             db.event(conn, t["id"], "error", repr(e))
+
+
+def _waits_for_network(t) -> bool:
+    """Held in the merge stage by `_merge_offline`: the checkout wait sets merge_wait_since."""
+    return t["status"] == "queued" and t["stage"] == "merge" and not t["merge_wait_since"]
+
+
+def _merge_offline(conn, t, outcome: str) -> None:
+    """The merge could not reach the remote because the network is gone. The finished ticket
+    waits in the merge stage, tried again by `_retry_merges` once the network is back, instead
+    of going to the owner as a blocked merge: 14 Dec 2026 #183 was blocked on "Could not
+    resolve host: github.com" at 20:50 and sat there until it was restarted by hand at 00:09."""
+    if not db.meta_get(conn, "net_down_since"):
+        db.meta_set(conn, "net_down_since", db.now())
+    if not _waits_for_network(t):
+        db.event(conn, t["id"], "network", f"{outcome}; the merge is tried again when the network is back")
+        log(f"#{t['id']} merge could not reach the remote offline; waiting for the network")
+    db.update(conn, t["id"], status="queued", stage="merge", pid=None, finished_at=None)
 
 
 # ---------------------------------------------------------------- a checkout held past the wait
@@ -3903,21 +5073,19 @@ def _held_message(repo: str, outcome: str, tickets: list, reminder: bool = False
     files = _held_files(outcome)
     if files:
         shown = ", ".join(files[:HELD_FILES_SHOWN])
-        more = f" (+{len(files) - HELD_FILES_SHOWN} more files)" if len(files) > HELD_FILES_SHOWN else ""
-        what = (f"the main checkout has uncommitted changes (not the tickets', in the main checkout): "
-                f"{shown}{more}")
+        more = (words.say("notify.held_more_files", n=len(files) - HELD_FILES_SHOWN)
+                if len(files) > HELD_FILES_SHOWN else "")
+        what = words.say("notify.held_files", files=shown, more=more)
     elif " is on '" in outcome:
-        what = "the main checkout is on another branch: " + outcome.split(" is on ", 1)[1]
+        what = words.say("notify.held_branch", rest=outcome.split(" is on ", 1)[1])
     elif "in the middle of" in outcome:
-        what = "the main checkout is in the middle of a " + outcome.split("in the middle of a ", 1)[-1]
+        what = words.say("notify.held_middle", rest=outcome.split("in the middle of a ", 1)[-1])
     else:
-        what = "the main checkout has uncommitted changes in files the merge would change (in the main checkout)"
+        what = words.say("notify.held_other")
     ids = ", ".join(f"#{t['id']}" for t in tickets)
-    head = "🔒 reminder — " if reminder else "🔒 "
-    return (f"{head}{folder}: {len(tickets)} finished ticket(s) waiting to merge ({ids}); {what}.\n"
-            f"Once they are committed or removed, the merge I try every minute goes through by itself; "
-            f"I do not touch the files.\n\n"
-            f"Detail: ustabasi show {tickets[0]['id']}")
+    head = words.say("notify.held_reminder") if reminder else "🔒 "
+    return (head + words.say("notify.held", folder=folder, n=len(tickets), ids=ids, what=what)
+            + f"\n\n{notify.detail_line(tickets[0]['id'])}")
 
 
 def _held_reminder_due(cfg: dict, state: dict, now: float) -> bool:
@@ -3953,14 +5121,14 @@ def _check_held_checkouts(conn, cfg: dict) -> None:
         ids = ", ".join(f"#{t['id']}" for t in waiting)
         if not state.get("pushed"):
             notify.send(_held_message(repo, outcome, waiting), conn=conn, kind="checkout_held",
-                        title=f"{Path(repo).name}: waiting to merge")
+                        title=words.say("notify.held_title", folder=Path(repo).name))
             state["pushed"] = now
             for t in waiting:
                 db.event(conn, t["id"], "notify", f"one push for {Path(repo).name} ({ids}): checkout busy")
             log(f"checkout of {repo} holds {ids}; told the owner once")
         elif _held_reminder_due(cfg, state, now):
             notify.send(_held_message(repo, outcome, waiting, reminder=True), conn=conn, kind="checkout_held",
-                        title=f"{Path(repo).name}: waiting to merge")
+                        title=words.say("notify.held_title", folder=Path(repo).name))
             state["reminded"] = time.strftime("%Y-%m-%d", time.localtime(now))
             for t in waiting:
                 db.event(conn, t["id"], "reminder", f"daily reminder for {Path(repo).name} ({ids}): checkout busy")
@@ -4011,7 +5179,7 @@ def _close_hand_merged(conn) -> None:
             mark_delivery_pending(conn, config.load(), t, sha)
             log(f"#{t['id']} {t['branch']} found in {t['base_branch']}: merged by hand ({sha}); done")
             _auto_clean(conn, t)
-            notify.send(f"#{t['id']} ✅ {t['title']} — merged by hand ({sha}), closed.",
+            notify.send(f"#{t['id']} ✅ {t['title']} — {words.say('notify.hand_merged', sha=sha)}",
                         conn=conn, ticket_id=t["id"], kind="done", title=t["title"])
         except Exception as e:  # noqa: BLE001
             log(f"#{t['id']} error while looking for a hand merge: {e!r}")
@@ -4070,7 +5238,8 @@ def _check_red_on_load(conn, t, cfg: dict, output: str) -> bool:
     load = load1()
     if load / cores <= per_core:
         return False
-    tag = f"{RED_ON_LOAD} (round {t['round']})"
+    suffix = " base check" if _base_check_pending(t) else ""
+    tag = f"{RED_ON_LOAD} (round {t['round']}{suffix})"
     if conn.execute("SELECT 1 FROM events WHERE ticket_id=? AND kind='check' AND msg LIKE ?",
                     (t["id"], tag + "%")).fetchone():
         return False
@@ -4110,20 +5279,43 @@ def _start_merge_repair_round(conn, t, cfg: dict, cmdline, why: str, output: str
     _mark_fresh_round(conn, t, cfg)
 
 
+BASE_CHECK_BROKE = "merged into the branch broke the check"
+
+
+def _base_check_bounce_used(conn, t) -> bool:
+    return bool(conn.execute(
+        "SELECT 1 FROM events WHERE ticket_id=? AND kind='merge' AND msg LIKE ?",
+        (t["id"], f"%{BASE_CHECK_BROKE}%"),
+    ).fetchone())
+
+
 def _finish_base_check(conn, t, cfg: dict, code: int, tail: str, why: str | None = None) -> None:
-    """Green: the merge goes on. Red: the base is untouched and the worker gets one more
-    round with the output, since breaking against the base is work, not a decision."""
+    """Green: the merge goes on. Red: the base is untouched and the worker gets at most one
+    more round while below `max_rounds`; once at the ceiling or already bounced once, escalate
+    instead of looping past `max_rounds`."""
     if code == 0:
         _finish_done(conn, t, cfg, json.loads(t["verdict"] or "{}"))
         return
     cmdline = json.loads(t["card"]).get("verify_cmd")
     base = t["base_branch"]
+    reason = why or f"failed with exit {code}"
+    already_bounced = _base_check_bounce_used(conn, t)
     db.update(conn, t["id"], base_check_round=0, merge_round=0)
-    db.event(conn, t["id"], "merge", f"{base} merged into the branch broke the check; {base} untouched")
+    if t["round"] >= cfg["max_rounds"] or already_bounced:
+        commits = _git(t["worktree"], "log", "--oneline", f"{base}..HEAD", check=False).strip()
+        outcome = f"after merging {base} cleanly, `{cmdline}` {reason}; {base} untouched"
+        db.event(conn, t["id"], "merge",
+                 f"{base} {BASE_CHECK_BROKE} (round {t['round']} ceiling reached); {base} untouched")
+        log(f"#{t['id']} check failed after merging {base} into the branch; escalating at round {t['round']}")
+        _escalate(conn, t,
+                  _merge_escalation(t, outcome, len(commits.splitlines()) if commits else 0, auto_tried=True),
+                  ask=_merge_ask(t, outcome, auto_tried=True))
+        return
+    db.event(conn, t["id"], "merge", f"{base} {BASE_CHECK_BROKE}; {base} untouched")
     log(f"#{t['id']} check failed after merging {base} into the branch; back to the worker")
     _requeue(conn, t, "worker", next_round=True, source="supervisor", note=(
         f"The verifier passed this work, but {base} has moved on since. {base} was merged into "
-        f"the branch cleanly, and then the mechanical check `{cmdline}` {why or f'failed with exit {code}'} "
+        f"the branch cleanly, and then the mechanical check `{cmdline}` {reason} "
         f"on the combined tree, so nothing was merged into {base}. Make the branch work with "
         f"what is now in {base}; do not revert {base}'s changes. "
         f"{prompts.BASE_BROKE_CHECK_RULE} Output tail:\n{tail[-2500:]}"))
@@ -4137,7 +5329,8 @@ def _finish_done(conn, t, cfg: dict, verdict: dict) -> None:
     # blocked past the wait and still retried (#558); also when a retry of it brought the
     # base into the branch and is back from that check
     held = _checkout_held(t) or (rechecked and bool(t["checkout_held"]))
-    retrying = bool(t["merge_wait_since"]) or held   # held by _wait_for_checkout, said once already
+    offline = _waits_for_network(t)
+    retrying = bool(t["merge_wait_since"]) or held or offline   # held by _wait_for_checkout or _merge_offline, said once already
     if rechecked:
         db.update(conn, t["id"], base_check_round=0)
     db.update(conn, t["id"], status="done", pid=None, finished_at=db.now())
@@ -4155,6 +5348,10 @@ def _finish_done(conn, t, cfg: dict, verdict: dict) -> None:
             outcome = _merge(conn, t, cfg, allowed)
         except Exception as e:  # noqa: BLE001
             outcome = f"merge failed: {e!r}"
+        if outcome.startswith("merge failed") and NET_RE.search(outcome) and not net.up():
+            if not held:
+                _merge_offline(conn, t, outcome)
+            return
         if not (retrying and _checkout_busy(outcome)):
             db.event(conn, t["id"], "merge", outcome)
             log(f"#{t['id']} {outcome}")
@@ -4198,17 +5395,17 @@ def _finish_done(conn, t, cfg: dict, verdict: dict) -> None:
         merge_line = "🔀 " + outcome + "\n"
         sha = re.search(r"\(([0-9a-f]{4,})\)", outcome)
         for name in mark_delivery_pending(conn, cfg, t, sha.group(1) if sha else None):
-            merge_line += f"📦 {name} delivery queued; one build once the other tickets are in.\n"
+            merge_line += words.say("notify.merge_delivery_queued", name=name) + "\n"
         if retrying:
             db.update(conn, t["id"], status="done", finished_at=db.now(), merge_wait_since=None,
                       checkout_held=None, escalation=None, ask=None)
-            merge_line += "⏳ the main checkout was busy; the merge went through once it was free.\n"
+            merge_line += "⏳ " + words.say("notify.merge_network_was_down" if offline
+                                            else "notify.merge_checkout_was_busy") + "\n"
         if held:
             db.event(conn, t["id"], "merge", f"checkout free again: merged by itself after being held "
                                              f"{_fmt_wait(db.now() - t['checkout_held'])}")
         if auto:
-            merge_line += (f"🤝 ustabasi resolved the conflict with {t['base_branch']} itself "
-                           f"(merge round {t['round']}), nobody waited.\n")
+            merge_line += "🤝 " + words.say("notify.merge_settled", base=t["base_branch"], round=t["round"]) + "\n"
     else:
         # said out loud: a done ticket whose work is not in the base is the owner's to merge
         # or drop (a comparison run: the better of the two branches)
@@ -4217,15 +5414,15 @@ def _finish_done(conn, t, cfg: dict, verdict: dict) -> None:
             db.event(conn, t["id"], "kept", kept)
         merge_line = f"🌿 {kept}\n"
     # the work is in the base now, so the checkout it was done in is only disk
-    where = f"worktree {t['worktree']}"
+    where = words.say("notify.done_worktree", path=t["worktree"])
     try:
         if _auto_clean(conn, t):
-            where = "worktree removed, branch kept"
+            where = words.say("notify.done_worktree_removed")
     except Exception as e:  # noqa: BLE001
         log(f"#{t['id']} error while removing its worktree: {e!r}")
     notify.send(
         f"#{t['id']} ✅ {t['title']} — done\n{verdict.get('summary','')}\n{merge_line}"
-        f"branch {t['branch']} · {n} commit · {where}\n\nustabasi show {t['id']}",
+        f"branch {t['branch']} · {words.say('notify.done_tail', commits=n, where=where)}\n\nustabasi show {t['id']}",
         conn=conn, ticket_id=t["id"], kind="done", title=t["title"],
     )
 
@@ -4258,19 +5455,20 @@ def _merge_ask(t, outcome: str, *, auto_tried: bool = False) -> str:
     the branch, the path and the command stay in the record behind it.
     """
     if "uncommitted" in outcome and outcome.startswith("merge skipped: worktree"):
-        why = "part of the work was left uncommitted"
+        why = "uncommitted"
     elif "uncommitted" in outcome:
-        why = "the main checkout has someone else's uncommitted changes, not this ticket's"
+        why = "dirty"
     elif "in the middle of" in outcome:
-        why = "the project was in the middle of combining other work"
+        why = "middle"
     elif " is on '" in outcome:
-        why = "the project was on another branch at the time"
+        why = "branch"
     elif "conflict" in outcome:
-        why = ("another piece of work changed the same places and the two conflict"
-               + (", and my own try at resolving it failed" if auto_tried else ""))
+        why = "conflict_tried" if auto_tried else "conflict"
+    elif outcome.startswith("after merging "):
+        why = "check"
     else:
-        why = "something went wrong while adding it"
-    return f"This work is done and checked but could not be added to the main code: {why}. Shall I add it?"
+        why = "other"
+    return words.say("notify.merge_ask", why=words.say(f"notify.merge_why_{why}"))
 
 
 def _account_signed_out(conn, t, cfg: dict, used: str, stage: str) -> None:
@@ -4302,7 +5500,7 @@ def _account_signed_out(conn, t, cfg: dict, used: str, stage: str) -> None:
     if first:
         db.meta_set(conn, f"auth_lost:{used}", db.now())
     db.update(conn, t["id"], status="queued", pid=None)
-    fix = "a new Google sign-in in Divan" if is_gemini(cfg, used) else "`claude /login`"
+    fix = words.say("notify.auth_fix_gemini" if is_gemini(cfg, used) else "notify.auth_fix_claude")
     card = json.loads(t["card"])
     nxt = pick_account(conn, cfg, card, gemini=stage != "triage", role=stage)
     if not nxt and gemini_role(cfg, card, stage):
@@ -4311,18 +5509,15 @@ def _account_signed_out(conn, t, cfg: dict, used: str, stage: str) -> None:
                                         f"{resolve_model(cfg, card, stage)}, so it waits for a Gemini account")
         log(f"#{t['id']} account {used} cannot sign in; {stage} waits for a Gemini account")
         if first:
-            notify.send(f"#{t['id']} 🔑 account {used} was signed out and no other Gemini account is free; "
-                        f"this ticket's {stage} runs on a Gemini model, so it waits (the other tickets carry on). "
-                        f"{used} needs {fix}.",
+            notify.send(f"#{t['id']} " + words.say("notify.auth_gemini_waits", used=used, stage=stage, fix=fix),
                         conn=conn, ticket_id=t["id"], kind="auth", title=t["title"])
         return
     if nxt:
         db.event(conn, t["id"], "auth", f"account {used} cannot sign in; switching to {nxt['name']}")
         log(f"#{t['id']} account {used} cannot sign in; next runs use {nxt['name']}")
         if first:
-            notify.send(f"#{t['id']} 🔑 account {used} was signed out (OAuth expired). The queue moved to "
-                        f"{nxt['name']} ({stage} carries on). {used} needs {fix}; "
-                        f"the queue tries it again every {cfg['auth_retry_minutes']} minutes.",
+            notify.send(f"#{t['id']} " + words.say("notify.auth_moved", used=used, next=nxt["name"], stage=stage,
+                                                   fix=fix, minutes=cfg["auth_retry_minutes"]),
                         conn=conn, ticket_id=t["id"], kind="auth", title=t["title"])
         return
     limits = [v for v in account_limits(conn, cfg).values() if v]
@@ -4333,8 +5528,7 @@ def _account_signed_out(conn, t, cfg: dict, used: str, stage: str) -> None:
                                     f"queue paused until {hhmm}")
     log(f"#{t['id']} account {used} cannot sign in, no account free; paused until {hhmm}")
     if first:
-        notify.send(f"#{t['id']} 🔑 account {used} was signed out (OAuth expired) and no other account is free. "
-                    f"The queue is paused until {hhmm}, then tries again; {used} needs {fix}.",
+        notify.send(f"#{t['id']} " + words.say("notify.auth_paused", used=used, until=hhmm, fix=fix),
                     conn=conn, ticket_id=t["id"], kind="auth", title=t["title"])
 
 
@@ -4432,7 +5626,8 @@ def handle_finished(conn, t, cfg: dict) -> None:
         until = (max(reset + 120 if reset else 0, db.now() + 5 * 60) if reset
                  else db.now() + (GEMINI_LIMIT_HOLD_S if is_gemini(cfg, used) else cfg["limit_pause_minutes"] * 60))
         hhmm = notify.when(until)
-        what, what_phone = LIMIT_KINDS.get(kind or "", LIMIT_KIND_UNKNOWN)
+        what, phone_key = LIMIT_KINDS.get(kind or "", LIMIT_KIND_UNKNOWN)
+        what_phone = words.say(phone_key)
         db.meta_set(conn, f"limit_until:{used}", until)
         db.update(conn, t["id"], status="queued", pid=None)
         # A limit read only off the run's words has no reset time and is waited out for
@@ -4451,10 +5646,10 @@ def handle_finished(conn, t, cfg: dict) -> None:
         # means moving the session across, and waiting costs nothing but the wait.
         if until - db.now() <= cfg["limit_wait_minutes"] * 60 and not again and not own_model:
             db.meta_set(conn, "paused_until", until)
-            db.event(conn, t["id"], "limit", f"account {used} {what} until {hhmm}; waiting it out")
+            db.event(conn, t["id"], "limit", words.say("events.limit_wait", used=used, what=what, until=hhmm))
             log(f"#{t['id']} {what} on {used} until {hhmm}; waiting rather than switching")
-            notify.send(f"#{t['id']} ⏸ {what_phone} on account {used} until {hhmm}; that is under half an hour, "
-                        f"so the queue waits instead of switching accounts ({stage} carries on in the same session).",
+            notify.send(f"#{t['id']} " + words.say("notify.limit_wait", what=what_phone, used=used, until=hhmm,
+                                                   stage=stage),
                         conn=conn, ticket_id=t["id"], kind="limit", title=t["title"])
             return
         nxt = pick_account(conn, cfg, card, gemini=stage != "triage", role=stage)
@@ -4473,36 +5668,34 @@ def handle_finished(conn, t, cfg: dict) -> None:
                         "then CONTINUE from that state. Do not redo finished parts, do not revert them.",
                         "supervisor")
         if nxt:
-            db.event(conn, t["id"], "limit", f"account {used} {what} until {hhmm}; switching to {nxt['name']}")
+            db.event(conn, t["id"], "limit", words.say("events.limit_switch", used=used, what=what, until=hhmm,
+                                                       next=nxt["name"]))
             log(f"#{t['id']} {what} on {used} until {hhmm}; next runs use {nxt['name']}")
-            moved = f"the queue moved to {nxt['name']} ({stage} carries on, no answer needed)."
+            moved = words.say("notify.limit_moved", next=nxt["name"], stage=stage)
             if nxt.get("provider") == "gemini" and not is_gemini(cfg, used):
-                moved = (f"no Claude account is free, so the queue moved to Gemini ({nxt['name']}): {stage} "
-                         f"carries on there{' from the Claude session' if stage == 'worker' else ''} and goes "
-                         "back to Claude when an account is free, no answer needed.")
-            notify.send(f"#{t['id']} ⏭ {what_phone} on account {used} (until {hhmm}); {moved}",
+                moved = words.say("notify.limit_moved_gemini", next=nxt["name"], stage=stage,
+                                  session=words.say("notify.limit_from_session") if stage == "worker" else "")
+            notify.send(f"#{t['id']} " + words.say("notify.limit_switched", what=what_phone, used=used,
+                                                   until=hhmm, moved=moved),
                         conn=conn, ticket_id=t["id"], kind="limit", title=t["title"])
             return
         if own_model:
             model = resolve_model(cfg, card, stage)
-            db.event(conn, t["id"], "limit", f"account {used} {what} until {hhmm}; {stage} runs on {model}, "
-                                             "so it waits for a Gemini account")
+            db.event(conn, t["id"], "limit", words.say("events.limit_own", used=used, what=what, until=hhmm,
+                                                       stage=stage, model=model))
             log(f"#{t['id']} {what} on {used} until {hhmm}; {stage} waits for a Gemini account")
-            notify.send(f"#{t['id']} ⏸ {what_phone} on Gemini account {used} (until {hhmm}). Its {stage} runs on "
-                        f"{model}, so this ticket waits for a Gemini account; the other tickets carry on "
-                        "(no answer needed).",
+            notify.send(f"#{t['id']} " + words.say("notify.limit_own_model", what=what_phone, used=used,
+                                                   until=hhmm, stage=stage, model=model),
                         conn=conn, ticket_id=t["id"], kind="limit", title=t["title"])
             return
         limits = [v for v in account_limits(conn, cfg).values() if v]
         until = min(limits) if limits else until
         hhmm = notify.when(until)
         db.meta_set(conn, "paused_until", until)
-        db.event(conn, t["id"], "limit",
-                 f"all accounts limited ({what} on {used}), queue paused until {hhmm}")
+        db.event(conn, t["id"], "limit", words.say("events.limit_all", used=used, what=what, until=hhmm))
         log(f"#{t['id']} all accounts limited; paused until {hhmm}")
-        notify.send(f"#{t['id']} ⏸ Every account is limited ({used}: {what_phone}). "
-                    f"The queue is paused until {hhmm} "
-                    f"({stage} will be tried again, no answer needed).",
+        notify.send(f"#{t['id']} " + words.say("notify.limit_all", used=used, what=what_phone, until=hhmm,
+                                               stage=stage),
                     conn=conn, ticket_id=t["id"], kind="limit", title=t["title"])
         return
 
@@ -4542,8 +5735,9 @@ def handle_finished(conn, t, cfg: dict) -> None:
         if not result or result.get("is_error") or not isinstance(out, dict):
             crashes = t["crashes"] + 1
             db.update(conn, t["id"], crashes=crashes)
-            why = f"worker exited {code} without a report: {(result or {}).get('result', _tail(run_dir / 'stderr.log', 500))[:400]}"
-            db.event(conn, t["id"], "crash", why)
+            what = (result or {}).get("result", _tail(run_dir / "stderr.log", 500))[:400]
+            why = f"worker exited {code} without a report: {what}"
+            db.event(conn, t["id"], "crash", words.say("events.crash_no_report", code=code, what=what))
             if crashes > cfg["max_crashes"]:
                 # one sentence, so trimming it for the phone still leaves the reason in
                 _gave_up(conn, t, f"worker crashed {crashes}x, last: {notify.one_line(why, 90)}")
@@ -4601,8 +5795,10 @@ def handle_finished(conn, t, cfg: dict) -> None:
         if _base_check_pending(t):
             db.event(conn, t["id"], "check", f"verify_cmd {'passed' if code == 0 else f'failed ({code})'} "
                                              f"with {t['base_branch']} merged in")
-            _finish_base_check(conn, t, cfg, code,
-                               _tail(run_dir / "stdout.log", 3000) + _tail(run_dir / "stderr.log", 2000))
+            tail = _tail(run_dir / "stdout.log", 3000) + _tail(run_dir / "stderr.log", 2000)
+            if code != 0 and _check_red_on_load(conn, t, cfg, tail):
+                return
+            _finish_base_check(conn, t, cfg, code, tail)
             return
         if code == 0:
             db.event(conn, t["id"], "check", "verify_cmd passed")
@@ -4626,9 +5822,9 @@ def handle_finished(conn, t, cfg: dict) -> None:
         if not result or result.get("is_error") or not isinstance(out, dict):
             crashes = t["crashes"] + 1
             db.update(conn, t["id"], crashes=crashes)
-            db.event(conn, t["id"], "crash", f"verifier exited {code} without verdict")
+            db.event(conn, t["id"], "crash", words.say("events.crash_no_verdict", code=code))
             if crashes > cfg["max_crashes"]:
-                _escalate(conn, t, "verifier crashed repeatedly; needs a human look", status="failed")
+                _escalate(conn, t, words.say("notify.verifier_crashed"), status="failed")
             else:
                 _requeue(conn, t, "verifier", next_round=False, note=None, source="supervisor")
             return
@@ -4737,11 +5933,10 @@ def _escalate_coverage(conn, t, skipped: list[str]) -> None:
            "criteria, even after being told their names:\n" + "\n".join(f"- {c}" for c in skipped))
     # three lines, the phone's budget (notify.MAX_BODY_LINES), and the question first: a
     # cut always takes the end, and the full list is in the record behind `show`
-    lines = ["The verifier passed the work but twice never looked at the items below. "
-             "Shall I accept it like this, or have it checked once more?"]
+    lines = [words.say("notify.coverage_ask")]
     lines += [f"- {notify.one_line(c, 110)}" for c in skipped[:2]]
     if len(skipped) > 2:
-        lines[-1] += f" (+{len(skipped) - 2} more)"
+        lines[-1] += " " + words.say("notify.more", n=len(skipped) - 2)
     _escalate(conn, t, why, ask="\n".join(lines))
 
 
@@ -4770,11 +5965,11 @@ def _ceiling_ask(t, cfg: dict, found: list[str], question: str | None = None) ->
     if state:
         lines.append(state)
     context = _stuck_line(found)
-    stuck = f"{cfg['max_rounds']} rounds tried, the verifier still does not pass it"
+    stuck = words.say("notify.ceiling_stuck", rounds=cfg["max_rounds"])
     lines.append(f"{stuck}: {context}" if context else stuck + ".")
     # the lead's own question when it looked and found a decision only the owner can make;
     # otherwise the generic choice a ticket out of rounds always comes down to
-    lines.append(question or "Shall I accept it like this, run one more round, or cancel it?")
+    lines.append(question or words.say("notify.ceiling_choice"))
     return "\n".join(lines)
 
 
@@ -5021,9 +6216,9 @@ def _check_killed_on_load(conn, t, cfg: dict, run_dir: Path | None) -> bool:
     if (quiet_max > 0 and _clock_kills_on_load(conn, t["id"]) > quiet_max
             and not db.last_notification(conn, t["id"], ("load",))):
         n = _clock_kills_on_load(conn, t["id"])
-        notify.send(f"#{t['id']} 🐢 {t['title']} — the machine is too loaded to finish its check: it ran out "
-                    f"of time {n} times (last load {load:.0f}, {cores} cores) with no failing test. The code is "
-                    f"not at fault; it is tried again by itself once the load drops.\n\nustabasi show {t['id']}",
+        notify.send(f"#{t['id']} 🐢 {t['title']} — "
+                    + words.say("notify.load_busy", n=n, load=f"{load:.0f}", cores=cores)
+                    + f"\n\nustabasi show {t['id']}",
                     conn=conn, ticket_id=t["id"], kind="load", title=t["title"])
     return True
 
@@ -5054,7 +6249,7 @@ def _check_running(conn, t, cfg: dict) -> None:
             log(f"#{t['id']} {t['stage']} lost to a restart, resuming")
             _requeue(conn, t, t["stage"], next_round=False, note=None, source="supervisor")
             return
-        db.event(conn, t["id"], "crash", f"{t['stage']} process vanished without exit code")
+        db.event(conn, t["id"], "crash", words.say("events.crash_vanished", stage=t["stage"]))
         if t["stage"] == "triage":
             _triage_failed(conn, t, "triage process vanished without a result")
             return
@@ -5067,35 +6262,43 @@ def _check_running(conn, t, cfg: dict) -> None:
         return
     now = db.now()
     elapsed = now - (t["started_at"] or now)
-    max_rt = _max_runtime(cfg, json.loads(t["card"]), t["stage"])
+    card = json.loads(t["card"])
+    max_rt = _max_runtime(cfg, card, t["stage"])
     stdout = run_dir / "stdout.log" if run_dir else None
     last_write = stdout.stat().st_mtime if stdout and stdout.exists() else (t["started_at"] or now)
-    silent = (now - last_write) > cfg["stale_minutes"] * 60 and t["stage"] != "check"
-    # silence is only evidence of a hang when nothing is actually running: a worker waiting
-    # on a 40-minute test suite prints nothing for 40 minutes and is perfectly healthy.
-    stale = silent and not _group_busy(t["pid"], cfg)
-    if silent and not stale:
-        log(f"#{t['id']} {t['stage']} quiet for {int((now - last_write) // 60)} min but its group is busy; leaving it")
     over = elapsed > max_rt
     grace_at = t["grace_at"]
+    hard_over = over and bool(grace_at) and (now - grace_at) >= cfg["grace_minutes"] * 60
+    cmd_state, last_active = ("none", last_write)
+    if not hard_over and t["stage"] in ("worker", "verifier"):
+        cmd_state, last_active = _check_command_watchdog(conn, t, cfg, card, run_dir, now, last_write)
+        if cmd_state == "killed":
+            return
+    silent = (now - last_active) > cfg["stale_minutes"] * 60 and t["stage"] != "check"
+    # silence is only evidence of a hang when nothing is actually running: a worker waiting
+    # on a 40-minute test suite prints nothing for 40 minutes and is perfectly healthy.
+    stale = silent and cmd_state != "running" and not _group_busy(t["pid"], cfg)
+    if silent and not stale:
+        why_busy = "a command is within its timeout" if cmd_state == "running" else "its group is busy"
+        log(f"#{t['id']} {t['stage']} quiet for {int((now - last_active) // 60)} min but {why_busy}; leaving it")
     if over and not stale:
         # the ceiling asks for a wrap-up before it kills: a worker that is told to stop can
         # commit what it has and report it, and the next run resumes from something.
         if not grace_at:
             if _say(t, WRAP_UP_MESSAGE):
                 db.update(conn, t["id"], grace_at=now)
-                db.event(conn, t["id"], "grace", f"{t['stage']} hit {max_rt // 60} min; asked to wrap up")
+                db.event(conn, t["id"], "grace", words.say("events.grace", stage=t["stage"], minutes=max_rt // 60))
                 log(f"#{t['id']} {t['stage']} over {max_rt // 60} min; asked to wrap up")
                 return
         elif now - grace_at < cfg["grace_minutes"] * 60:
             return          # it was asked; it is finishing
     if over or stale:
-        why = ("no output for %d min and nothing running" % ((now - last_write) // 60) if stale
-               else "exceeded %d min (+%d min grace)" % (max_rt // 60, cfg["grace_minutes"]))
+        why = (words.say("events.stuck_silent", minutes=(now - last_active) // 60) if stale
+               else words.say("events.stuck_over", minutes=max_rt // 60, grace=cfg["grace_minutes"]))
         log(f"#{t['id']} {t['stage']} stuck ({why}), killing pid {t['pid']}")
         _kill_group(t["pid"])
         reap_run(conn, t, f"{t['stage']} run killed")
-        db.event(conn, t["id"], "stuck", f"{t['stage']} {why}; killed")
+        db.event(conn, t["id"], "stuck", words.say("events.stuck", stage=t["stage"], why=why))
         if t["stage"] == "triage":
             _triage_failed(conn, t, f"triage {why}")
             return
@@ -5230,12 +6433,13 @@ def _check_reminders(conn, cfg: dict) -> None:
             continue
         anchor = reminder_anchor(conn, t) or now
         msg = notify.escalation_message(
-            t["id"], t["title"], t["status"], t["escalation"] or "(no detail recorded)",
+            t["id"], t["title"], t["status"], t["escalation"] or words.say("notify.no_detail_recorded"),
             reminder=n, reminder_max=reminders_for(t, cfg), waiting=_fmt_wait(now - anchor))
         notify.send(msg, conn=conn, ticket_id=t["id"], kind="reminder", title=t["title"])
         total = reminders_for(t, cfg)
-        db.event(conn, t["id"], "reminder", f"{n}/{total}, unanswered for {_fmt_wait(now - anchor)}"
-                 + (" (needs a device: the only reminder)" if _needs_device(t) else ""))
+        db.event(conn, t["id"], "reminder", words.say("events.reminder", n=n, total=total,
+                                                      waiting=_fmt_wait(now - anchor))
+                 + (words.say("events.reminder_device") if _needs_device(t) else ""))
         log(f"#{t['id']} reminder {n}/{total} ({t['status']}, {_fmt_wait(now - anchor)} unanswered)")
 
 
@@ -5253,13 +6457,13 @@ def _reminders_are_over(conn, t, cfg: dict, now: float) -> str | None:
         # saying "I will stop asking" would be one more than the two he was promised
         return None
     if now - anchor > cfg["reminder_max_age_hours"] * 3600:
-        return f"unanswered for {cfg['reminder_max_age_hours']} hours"
+        return words.say("notify.last_call_age", hours=cfg["reminder_max_age_hours"])
     sent = db.notifications_since(conn, t["id"], "reminder", anchor)
     if len(sent) >= cfg["reminder_max"]:
         # not in the same breath as the last reminder: that one is still waiting for its own
         # answer, and "I will stop asking" arriving beside it answers nothing
         if now >= sent[-1]["ts"] + cfg["reminder_every_minutes"] * 60:
-            return f"{cfg['reminder_max']} reminders unanswered"
+            return words.say("notify.last_call_count", n=cfg["reminder_max"])
     return None
 
 
@@ -5278,11 +6482,11 @@ def _check_last_call(conn, cfg: dict) -> None:
         if not why or db.notifications_since(conn, t["id"], "last_call", anchor):
             continue
         notify.send(
-            f"#{t['id']} 🔕 {t['title']} — {why}, no more reminders.\n"
-            f"{notify.one_line(t['escalation'] or '(no detail)', 220)}\n\n"
-            f"When ready: ustabasi note {t['id']} \"...\"  ·  to drop it: ustabasi cancel {t['id']}",
+            f"#{t['id']} 🔕 {t['title']} — {words.say('notify.last_call', why=why)}\n"
+            f"{notify.one_line(t['escalation'] or words.say('notify.no_detail'), 220)}\n\n"
+            f"{words.say('notify.last_call_how', id=t['id'])}",
             conn=conn, ticket_id=t["id"], kind="last_call", title=t["title"])
-        db.event(conn, t["id"], "last_call", f"reminders over ({why}); said so and stopped")
+        db.event(conn, t["id"], "last_call", words.say("events.last_call", why=why))
         log(f"#{t['id']} reminders over ({why})")
 
 
@@ -5307,8 +6511,8 @@ def _check_red_digest(conn, cfg: dict) -> None:
         return
     db.meta_set(conn, "red_digest_day", today)
     who = " · ".join(f"#{t['id']} {notify.one_line(t['title'], 40)}" for t in red)
-    notify.send(f"⛔ {len(red)} ticket(s) waiting for an answer: {who}\n\nustabasi ls",
-                conn=conn, kind="digest", title="tickets waiting")
+    notify.send(words.say("notify.digest", n=len(red), who=who) + "\n\nustabasi ls",
+                conn=conn, kind="digest", title=words.say("notify.digest_title"))
     log(f"red digest: {len(red)} waiting")
 
 
@@ -5317,10 +6521,10 @@ def _check_deadlines(conn) -> None:
     for t in db.all_tickets(conn, ("queued", "running")):
         if t["deadline_at"] and now > t["deadline_at"] and not db.meta_get(conn, f"deadline_notified_{t['id']}"):
             db.meta_set(conn, f"deadline_notified_{t['id']}", "1")
-            db.event(conn, t["id"], "deadline", "deadline passed, still not done")
-            notify.send(f"#{t['id']} ⏰ {t['title']} — deadline passed, still {t['status']} "
-                        f"({t['stage']} r{t['round']}).\n\nAnswer: ustabasi note {t['id']} \"...\"\n"
-                        f"Detail: ustabasi show {t['id']}",
+            db.event(conn, t["id"], "deadline", words.say("events.deadline"))
+            notify.send(f"#{t['id']} ⏰ {t['title']} — "
+                        + words.say("notify.deadline", status=t["status"], stage=t["stage"], round=t["round"])
+                        + f"\n\n{notify.answer_line(t['id'])}\n{notify.detail_line(t['id'])}",
                         conn=conn, ticket_id=t["id"], kind="deadline", title=t["title"])
 
 
@@ -5565,18 +6769,21 @@ def _finish_delivery(conn, cfg: dict, d: dict, st: dict, code: int | None, why: 
                     db.event(conn, tid, "delivery", f"{d['name']} installed with a newer delivery "
                              f"(with {', '.join(f'#{i}' for i in tids) or 'asked by hand'})")
         tids = tids + earlier
-    names = ", ".join(f"#{i}" for i in tids) or "asked by hand"
+    names = ", ".join(f"#{i}" for i in tids) or words.say("notify.delivery_by_hand")
     if code == 0:
         msg = (f"{d['name']} delivered (with {names})" if not pending_install
                else f"{d['name']} built, not installed: {pending_install} (with {names})")
-        head = (f"📦 {d['name']} {d.get('done_text') or 'installed on the phone'}" if not pending_install
-                else f"📦 {d['name']} build ready, not installed on the phone: {pending_install}")
+        head = (words.say("notify.delivery_done", name=d["name"],
+                          done=d.get("done_text") or words.say("notify.delivery_done_text"))
+                if not pending_install
+                else words.say("notify.delivery_not_installed", name=d["name"], why=pending_install))
         if pending_install and installed and not_installed:
             # some devices got it and some did not: name both (night watch A40, 19 Oct 2026:
             # "not installed on the phone" although one iPhone had it and only the other did not)
-            head = (f"📦 {d['name']} build ready: "
-                    + ", ".join(f"installed on {n}" for n in installed) + ", "
-                    + "; ".join(f"not on {n}: {why}" for n, why in not_installed))
+            head = words.say("notify.delivery_mixed", name=d["name"],
+                             installed=", ".join(words.say("notify.delivery_on", device=n) for n in installed),
+                             not_installed="; ".join(words.say("notify.delivery_not_on", device=n, why=why)
+                                                     for n, why in not_installed))
             msg = (f"{d['name']} installed on {', '.join(installed)}, not on "
                    + "; ".join(f"{n}: {why}" for n, why in not_installed) + f" (with {names})")
         kind = "delivered"
@@ -5587,7 +6794,7 @@ def _finish_delivery(conn, cfg: dict, d: dict, st: dict, code: int | None, why: 
     else:
         why = why or f"exit {code}"
         msg = f"{d['name']} delivery failed ({why}); log {out_log}"
-        head = f"✖ {d['name']} build failed ({why}). The tickets stay done and merged.\nlog: {out_log}"
+        head = words.say("notify.delivery_failed", name=d["name"], why=why, log=out_log)
         kind = "delivery_failed"
         # nothing is reopened; the next delivery, whatever starts it, carries these along
         st["carried"] = [i for i in tids if i not in st["pending"]]
@@ -5642,10 +6849,9 @@ def _delivery_busy(conn, cfg: dict, d: dict, st: dict, why: str) -> None:
         busy["asked"] = True
         _save_delivery_state(conn, d, st)
         hours = (now - busy["since"]) / 3600
-        names = ", ".join(f"#{i}" for i in tids) or "asked by hand"
-        notify.send(f"⏳ {d['name']} delivery has been waiting {hours:.0f} h: {why}.\n"
-                    f"I keep waiting. To force it now:\n"
-                    f"ustabasi deliver \"{d['name']}\" --force\n{_ticket_list(conn, tids)}".rstrip(),
+        names = ", ".join(f"#{i}" for i in tids) or words.say("notify.delivery_by_hand")
+        notify.send(words.say("notify.delivery_busy", name=d["name"], hours=f"{hours:.0f}", why=why)
+                    + f"\nustabasi deliver \"{d['name']}\" --force\n{_ticket_list(conn, tids)}".rstrip(),
                     conn=conn, ticket_id=None, kind="delivery_busy", title=f"{d['name']}: {names}")
 
 
@@ -5715,8 +6921,9 @@ def _finish_install_retry(conn, d: dict, st: dict, code: int | None, why: str = 
         db.event(conn, tid, "delivery", f"{d['name']} installed on the phone (retry {ip['tries'] + 1} of the kept build;"
                  f" with {names})")
     log(f"{d['name']} installed on retry {ip['tries'] + 1} for {names or '-'}")
-    notify.send(f"📦 {d['name']} installed on the phone: {names or 'asked by hand'}\n{_ticket_list(conn, tids)}".rstrip(),
-                conn=conn, ticket_id=None, kind="delivered", title=f"{d['name']}: {names or 'asked by hand'}")
+    said = names or words.say("notify.delivery_by_hand")
+    notify.send(f"{words.say('notify.delivery_retried', name=d['name'], names=said)}\n{_ticket_list(conn, tids)}".rstrip(),
+                conn=conn, ticket_id=None, kind="delivered", title=f"{d['name']}: {said}")
 
 
 def _check_install_retry(conn, cfg: dict, d: dict, st: dict) -> bool:
@@ -6199,8 +7406,8 @@ def battery_gate(conn, cfg: dict, state: tuple[bool, int] | None = None) -> int 
             mins = int((now - float(since)) // 60)
             db.event(conn, None, "battery", f"back on power at {pct}% after {mins} min on battery")
             if told:
-                notify.send(f"🔌 Mac back on power ({pct}%) after {mins} min on battery.", conn=conn,
-                            kind="battery", title=f"Mac back on power ({pct}%)")
+                notify.send(words.say("notify.battery_back", pct=pct, mins=mins), conn=conn,
+                            kind="battery", title=words.say("notify.battery_back_title", pct=pct))
         return None
     if not since:
         since = now
@@ -6210,9 +7417,9 @@ def battery_gate(conn, cfg: dict, state: tuple[bool, int] | None = None) -> int 
     tell = float(cfg.get("battery_tell_minutes") or 0)
     if tell > 0 and now - float(since) >= tell * 60 and not db.meta_get(conn, "battery_told_at"):
         db.meta_set(conn, "battery_told_at", now)
-        notify.send(f"🔋 Mac not charging for {mins} min, battery {pct}%. Check the charger; "
-                    f"below {int(cfg.get('battery_min_percent') or 0)}% I start no new work.",
-                    conn=conn, kind="battery", title=f"Mac not charging ({pct}%)")
+        notify.send(words.say("notify.battery_not_charging", mins=mins, pct=pct,
+                              floor=int(cfg.get("battery_min_percent") or 0)),
+                    conn=conn, kind="battery", title=words.say("notify.battery_not_charging_title", pct=pct))
     floor = int(cfg.get("battery_min_percent") or 0)
     if floor <= 0 or pct > floor:
         return None
@@ -6220,9 +7427,8 @@ def battery_gate(conn, cfg: dict, state: tuple[bool, int] | None = None) -> int 
         db.meta_set(conn, "battery_low_at", now)
         running = len(db.all_tickets(conn, ("running",)))
         db.event(conn, None, "battery", f"battery {pct}%, at or under battery_min_percent {floor}; no new runs")
-        notify.send(f"🪫 Mac battery {pct}%, on battery for {mins} min. I start no new work; "
-                    f"{running} ticket(s) still running will stop halfway if it runs out.",
-                    conn=conn, kind="battery", title=f"Mac battery {pct}%")
+        notify.send(words.say("notify.battery_low", pct=pct, mins=mins, running=running),
+                    conn=conn, kind="battery", title=words.say("notify.battery_low_title", pct=pct))
     return pct
 
 
@@ -6425,21 +7631,19 @@ def disk_growth(conn, cfg: dict) -> tuple[list[tuple[int, str, int, dict[str, in
 
 
 def disk_critical_message(conn, cfg: dict, free: float, critical: float) -> str:
-    lines = [f"🚨 Disk critical: {free:.1f} GB free (critical line {critical:g} GB). "
-             "I start no new work and leave the running work alone."]
+    lines = [words.say("notify.disk_critical", free=f"{free:.1f}", critical=f"{critical:g}")]
     try:
         grown, tmp = disk_growth(conn, cfg)
     except Exception as e:  # noqa: BLE001
         log(f"error while measuring what grows: {e!r}")
         grown, tmp = [], []
     if grown:
-        lines.append("What grew most while the disk filled:")
+        lines.append(words.say("notify.disk_grew"))
         for tid, slug, g, kinds in grown:
             what = ", ".join(f"{k} +{_gb(v)}" for k, v in kinds.items())
             lines.append(f"• #{tid} {slug}: +{_gb(g)}" + (f" ({what})" if what else ""))
     else:
-        lines.append("None of the running tickets grew measurably (worktree, simulator, DerivedData, "
-                     "builds); the space goes to something else. The biggest:")
+        lines.append(words.say("notify.disk_none_grew"))
         try:
             report = disk_report(cfg, conn)[:DISK_GROWTH_TOP]
         except Exception as e:  # noqa: BLE001
@@ -6448,10 +7652,10 @@ def disk_critical_message(conn, cfg: dict, free: float, critical: float) -> str:
         for label, size, _hint in report:
             lines.append(f"• {label}: {_gb(size)}")
     if tmp:
-        lines.append("What the tickets wrote to /tmp:")
+        lines.append(words.say("notify.disk_tmp"))
         for folder, tids, size in tmp:
             lines.append(f"• {folder} (" + ", ".join(f"#{i}" for i in tids) + f"): {_gb(size)}")
-    lines.append("Once there is room, the queue carries on by itself.")
+    lines.append(words.say("notify.disk_room"))
     return "\n".join(lines)
 
 
@@ -6741,15 +7945,14 @@ def disk_report(cfg: dict, conn=None) -> list[tuple[str, int, str]]:
 
 def disk_message(conn, cfg: dict, free: float, limit: float, held: float) -> str:
     hours = held / 3600
-    lines = [f"💾 Disk full for {hours:.0f} h: {free:.1f} GB free (line {limit:g} GB). "
-             "I start no new work; the running work carries on."]
+    lines = [words.say("notify.disk", hours=f"{hours:.0f}", free=f"{free:.1f}", limit=f"{limit:g}")]
     freed = db.meta_get(conn, "disk_freed")
     if freed is not None:
-        lines.append(f"I deleted my own leftovers ({_gb(int(float(freed)))}); not enough.")
-    lines.append("The biggest:")
+        lines.append(words.say("notify.disk_freed", size=_gb(int(float(freed)))))
+    lines.append(words.say("notify.disk_biggest"))
     for label, size, hint in disk_report(cfg, conn):
         lines.append(f"• {label}: {_gb(size)}" + (f" — {hint}" if hint else ""))
-    lines.append("Once there is room, the queue carries on by itself.")
+    lines.append(words.say("notify.disk_room"))
     return "\n".join(lines)
 
 
@@ -6858,6 +8061,12 @@ def tick() -> None:
             for t in db.all_tickets(conn, ("queued",)):
                 if t["stage"] == "triage":
                     _triage_failed(conn, t, "queue paused: no Claude account available")
+            if low is None and flat is None:
+                _start_pending_local_ci(
+                    conn, cfg,
+                    running=len(db.all_tickets(conn, ("running",))) + running_local_ci_count(conn, cfg),
+                    load=load1(),
+                )
             log(f"paused until {notify.when(float(paused_until))}")
             return
         if paused_until:
@@ -6872,7 +8081,7 @@ def tick() -> None:
             queued = len(db.all_tickets(conn, ("queued",)))
             log(f"battery {flat}% <= {cfg['battery_min_percent']}%; nothing started ({queued} queued)")
             return
-        running = len(db.all_tickets(conn, ("running",)))
+        running = len(db.all_tickets(conn, ("running",))) + running_local_ci_count(conn, cfg)
         load = load1()              # once a pass: every start below is judged on the same number
         held = []
         for t in db.all_tickets(conn, ("queued",)):
@@ -6921,6 +8130,7 @@ def tick() -> None:
                     _triage_failed(conn, t, f"could not start triage: {e}")
                 else:
                     _gave_up(conn, t, f"could not start {t['stage']}: {e}")
+        running = _start_pending_local_ci(conn, cfg, running=running, load=load, held=held)
         if held:
             # one line a tick, not a note and not an event: a ticket that merely waits its
             # turn must leave the ticket itself untouched

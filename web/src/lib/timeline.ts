@@ -8,7 +8,7 @@ import type { ConnStatus } from './ws';
  *  which is the only description of a chat that exists: there is no message
  *  table, just `events` ordered by seq. */
 export type Item =
-  | { kind: 'user'; id: string; ts: number; text: string; attachments: any[]; queued: boolean; legacy?: 'active' | 'pending' | 'blocked' | 'done';
+  | { kind: 'user'; id: string; ts: number; text: string; attachments: any[]; queued: boolean; held?: boolean; legacy?: 'active' | 'pending' | 'blocked' | 'done';
       /** Set on a note another agent's chat sent (`divan chat send`): drawn as one line, not a bubble. */
       from?: { chat: string; name: string } }
   | { kind: 'assistant'; id: string; ts: number; segment: number; text: string; done: boolean; attachments?: any[];
@@ -89,7 +89,7 @@ export function apply(items: Item[], ev: RacEvent): Item[] {
     items = items.map((item) => {
       if (item.kind !== 'user' || !states.has(Number(item.id.slice(1)))) return item;
       const state = states.get(Number(item.id.slice(1)));
-      return { ...item, legacy: undefined, queued: state === 'pending' || state === 'held' };
+      return { ...item, legacy: undefined, queued: state === 'pending' || state === 'held', held: state === 'held' };
     });
   }
   // Old daemons only report arrival. Consume their FIFO at observed turn
@@ -97,7 +97,7 @@ export function apply(items: Item[], ev: RacEvent): Item[] {
   if (ev.event === 'pool.exhausted' || ev.event === 'message.user' && d.delivery_state == null && !d.queued) {
     items = items.map((item) => item.kind === 'user' && item.legacy &&
       (ev.event === 'pool.exhausted' || item.legacy !== 'active')
-      ? { ...item, queued: false, legacy: 'done' } : item);
+      ? { ...item, queued: false, held: false, legacy: 'done' } : item);
   }
   const active = items.some((item) => item.kind === 'user' && item.legacy === 'active');
   const terminal = ev.event === 'turn.done' || ev.event === 'turn.error';
@@ -116,24 +116,35 @@ export function apply(items: Item[], ev: RacEvent): Item[] {
       if (terminal && d.stop_reason === 'interrupted' || terminal && item.legacy === 'active' ||
           !active && !consumed && item.legacy === 'pending') {
         consumed = true;
-        return { ...item, queued: false, legacy: terminal ? 'done' : 'active' };
+        return { ...item, queued: false, held: false, legacy: terminal ? 'done' : 'active' };
       }
       return item;
     });
   }
   switch (ev.event) {
-    case 'message.user':
+    case 'message.user': {
+      const queued = d.delivery_state == null ? !!d.queued : d.queued !== false && (d.delivery_state === 'pending' || d.delivery_state === 'held');
+      const held = d.delivery_state == null ? Boolean(d.held && queued) : queued && d.delivery_state === 'held';
       return [...items, {
         kind: 'user', id, ts, text: d.text ?? '',
         attachments: d.attachments ?? [],
         legacy: d.delivery_state == null ? (!d.queued ? 'active' : d.held ||
           items.some((item) => item.kind === 'user' && item.legacy && item.legacy !== 'done') ? 'pending' : 'blocked') : undefined,
-        queued: d.delivery_state == null ? !!d.queued : d.queued !== false && (d.delivery_state === 'pending' || d.delivery_state === 'held'),
+        queued,
+        held,
         ...(d.from_chat ? { from: { chat: String(d.from_chat), name: String(d.from_name || 'another agent') } } : {}),
       }];
+    }
 
     case 'text.delta': {
       const seg = Number(d.segment ?? 0);
+      if (d.reset) {
+        const cleaned = items.filter((it) => !(it.kind === 'assistant' && !it.done && it.segment === seg));
+        const base = cleaned.length === items.length ? items : cleaned;
+        if (!d.text) return base;
+        const resetId = ev.seq != null ? `s${ev.seq}` : `l${ev.event}-${ts}-${base.length}`;
+        return [...base, { kind: 'assistant', id: resetId, ts, segment: seg, text: String(d.text), done: false }];
+      }
       const i = lastOpenSegment(items, seg);
       if (i < 0) {
         return [...items, { kind: 'assistant', id, ts, segment: seg, text: d.text ?? '', done: false }];

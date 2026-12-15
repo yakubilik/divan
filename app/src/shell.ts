@@ -186,8 +186,8 @@ export const MACHINE_ROUTES: string[] = machineRows({ machines: 0, unreachable: 
 
 // ── the four tabs (HANDOVER §4.9) ───────────────────────────────────────────
 
-/** A page that sits under a tab of the Machine place: the row that opens it. */
-export interface MachinePage { key: string; route: string; icon: string; title: Key; note: Key }
+/** A page that sits under a tab of the Machine place: the row or the tile that opens it. */
+export interface MachinePage { key: string; route: string; icon: string; title: Key }
 
 /** One tab of the Machine place, at its own route, and the pages under it. */
 export interface MachineTab { key: 'machines' | 'accounts' | 'terminal' | 'settings'; label: Key; route: string; pages: MachinePage[] }
@@ -195,25 +195,26 @@ export interface MachineTab { key: 'machines' | 'accounts' | 'terminal' | 'setti
 /** Computers · Accounts · Terminal · Settings — the four things a person comes
  *  here for, each a tab of its own (Yakup, 7 Nov 2026: "I can't find what I'm
  *  looking for"). Each computer's screen is a button on its card, and its own
- *  settings sit under the cards. The pool is the one page under Accounts; the
- *  pages nobody opens daily — who is working, the agents, the ticket queue, the
- *  call — are the "more" rows at the foot of Settings, so nothing was lost and
- *  nothing is in the way. The passwords are the first of them: two presses
- *  from the Machine place, as every other tool is. */
+ *  settings sit inside its card. The tools of the computer — passwords, the
+ *  ticket queue, who is working, what the queue sent, the office, the call —
+ *  are a grid at the foot of Computers; the pool and moving a sign-in over are
+ *  the `more` rows at the foot of Accounts. Settings is only what a new chat
+ *  starts as and this phone, so it has none (approved mockups, 8 Dec 2026). */
 export const MACHINE_TABS: MachineTab[] = [
-  { key: 'machines', label: 'tabComputers', route: '/machine', pages: [] },
+  { key: 'machines', label: 'tabComputers', route: '/machine', pages: [
+    { key: 'passwords', route: '/passwords', icon: 'key', title: 'pwTitle' },
+    { key: 'queue', route: '/ustabasi', icon: 'terminal', title: 'mTickets' },
+    { key: 'executors', route: '/executors', icon: 'group', title: 'mExecutors' },
+    { key: 'inbox', route: '/inbox', icon: 'view_agenda', title: 'inboxTitle' },
+    { key: 'office', route: '/office', icon: 'grid_view', title: 'office' },
+    { key: 'call', route: '/talk', icon: 'call', title: 'mCall' },
+  ] },
   { key: 'accounts', label: 'tabAccounts', route: '/accounts', pages: [
-    { key: 'pool', route: '/pool', icon: 'swap_horiz', title: 'mPool', note: 'mPoolNote' },
+    { key: 'pool', route: '/pool', icon: 'swap_horiz', title: 'mPool' },
+    { key: 'move', route: '/move-signin', icon: 'move_down', title: 'moveSignIn' },
   ] },
   { key: 'terminal', label: 'mTerminal', route: '/terminal', pages: [] },
-  { key: 'settings', label: 'mSettings', route: '/settings', pages: [
-    { key: 'passwords', route: '/passwords', icon: 'key', title: 'pwTitle', note: 'pwNote' },
-    { key: 'executors', route: '/executors', icon: 'group', title: 'mExecutors', note: 'mWhoWorks' },
-    { key: 'queue', route: '/ustabasi', icon: 'terminal', title: 'mQueue', note: 'mQueueNote' },
-    { key: 'inbox', route: '/inbox', icon: 'view_agenda', title: 'inboxTitle', note: 'inboxNote' },
-    { key: 'office', route: '/office', icon: 'group', title: 'office', note: 'dashOfficeNote' },
-    { key: 'call', route: '/talk', icon: 'call', title: 'mCall', note: 'mCallNote' },
-  ] },
+  { key: 'settings', label: 'mSettings', route: '/settings', pages: [] },
 ];
 
 /** Every route the four tabs reach, the tabs' own first. */

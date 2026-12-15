@@ -37,7 +37,6 @@ cd "$REPO/app"
 TEAM=$(python3 -c 'import json; print(json.load(open("identity.local.json"))["appleTeamId"])')
 mkdir -p "$OUT"
 echo "delivering $(git -C "$REPO" rev-parse --short HEAD) on $(git -C "$REPO" rev-parse --abbrev-ref HEAD) (tickets ${USTABASI_DELIVERY_TICKETS:--})"
-sh scripts/copy-tts-models.sh
 # `ios/` is generated and gitignored, so the main checkout's copy goes stale: on 10 Oct 2026
 # it was three days old, without a Swift file, the dependency and the icon merged since.
 # It is regenerated whenever anything it is generated from has changed since the last time.

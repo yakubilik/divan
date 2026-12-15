@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { structuredInput, type ApprovalResponse } from '../approval-input';
 import { ApprovalForm } from './approval-form';
+import { isMoney, marked, moneyWhy } from '../money';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { AstRenderer, MarkdownIt, renderRules, stringToTokens, tokensToAST } from 'react-native-markdown-display';
 // @ts-ignore - exported at runtime, absent from the package's typings
@@ -18,7 +19,7 @@ import * as Haptics from 'expo-haptics';
 import { em, family, useColors, type Palette } from '../theme';
 import { brandChanges } from '../brand';
 import { useStore, useT } from '../store';
-import { locale as appLocale, t as tl } from '../i18n';
+import { activeLang, locale as appLocale, t as tl } from '../i18n';
 import { Icon, SelectableText, Spinner, Text } from './ui';
 import { AgentOrb } from './orb';
 import { ORB_CONNECTING, ORB_QUEUED, ORB_WRITING, type OrbState } from '../orb';
@@ -31,12 +32,12 @@ import { fenceLang, fenceView, markClosedFences } from '../mermaid';
 import { isPhoto } from '../media-size';
 import type { Attachment } from '../store';
 import { ticketNotice, type TicketNotice } from '../notice';
-import { NOTICE_ROW, STACK_GAP, type RowStatus } from '../task-row';
+import { NOTICE_PILL, NOTICE_ROW, STACK_GAP, type RowStatus } from '../task-row';
 import { DetailLine, TaskRow } from './task-row';
 import type { OutState } from '../outbox';
 
-export function UserBubble({ text, attachments, queued, onTicket, out, onOut, from }: {
-  text: string; attachments?: Attachment[]; queued?: boolean; onTicket?: (n: number) => void;
+export function UserBubble({ text, attachments, queued, held, onSendNow, onTicket, out, onOut, from }: {
+  text: string; attachments?: Attachment[]; queued?: boolean; held?: boolean; onSendNow?: () => void; onTicket?: (n: number) => void;
   /** The sending agent's name, on a note another agent's chat sent here
    *  (`from_chat` / `from_name` on the event): drawn as one line, not a bubble. */
   from?: string;
@@ -81,10 +82,28 @@ export function UserBubble({ text, attachments, queued, onTicket, out, onOut, fr
           <SelectableText style={{ color: c.ink, fontSize: 17, lineHeight: 24 }}>{withSecrets(text, c)}</SelectableText>
         </View>
       )}
-      {queued && !out && (
+      {queued && !out && held && (
+        <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 6 }}>
+          <View style={{ marginTop: 3 }}>
+            <AgentOrb state={ORB_QUEUED} label={T('tnHeld')} />
+          </View>
+          <Text style={{ fontSize: 12, lineHeight: 17, color: c.faint, flexShrink: 1 }}>{T('tnHeld')}</Text>
+        </View>
+      )}
+      {queued && !out && !held && (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
           <AgentOrb state={ORB_QUEUED} label={T('tnQueued')} />
           <Text mono style={{ fontSize: 11, color: c.faint }}>{T('tnQueued')}</Text>
+          {onSendNow && (
+            <Pressable testID="send-now" onPress={onSendNow} hitSlop={8} accessibilityRole="button"
+              accessibilityLabel={T('tnSendNow')}
+              style={({ pressed }) => [{
+                paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999,
+                borderWidth: 1, borderColor: c.lineStrong, backgroundColor: c.card,
+              }, pressed ? { opacity: 0.6 } : null]}>
+              <Text style={{ fontSize: 11, fontWeight: '600', color: c.text2 }}>{T('tnSendNow')}</Text>
+            </Pressable>
+          )}
         </View>
       )}
       {out === 'sending' && (
@@ -138,6 +157,8 @@ const NOTICE_TONE = {
   done: { icon: 'check', color: 'ok', word: 'tnDone' },
   blocked: { icon: 'info', color: 'warn', word: 'tnBlocked' },
   failed: { icon: 'warning', color: 'danger', word: 'tnFailed' },
+  ci: { icon: 'warning', color: 'danger', word: 'tnCiRed' },
+  note: { icon: 'info', color: 'muted', word: 'tnFromQueue' },
 } as const;
 
 /** A ticket that ended, told to the chat that filed it (`src/notice.ts`).
@@ -145,22 +166,27 @@ const NOTICE_TONE = {
  *  One capsule row — its badge, title, number and pill — and a tap drops the
  *  report out under it, the same as the web's. The paragraph that tells the
  *  agent what to do is part of the stored message and of what the agent read;
- *  it is not drawn at all. */
+ *  it is not drawn at all. The queue's report and status lines are English: in
+ *  another language the row points to the agent's reply under it instead. */
 export function TicketNoticeRow({ notice, queued, onTicket, index = 0 }: {
   notice: TicketNotice; queued?: boolean; onTicket?: (n: number) => void; index?: number;
 }) {
   const c = useColors();
   const T = useT();
   const word = T(NOTICE_TONE[notice.state].word);
+  const english = activeLang() === 'en';
   return (
     <TaskRow state={NOTICE_ROW[notice.state]} title={notice.title} meta={`#${notice.ticket}`} word={word} index={index}
+      pill={NOTICE_PILL[notice.state]}
       label={`${word} #${notice.ticket}: ${notice.title}`} regionLabel={T('tnReport', { n: notice.ticket })}
       after={queued ? <Text mono style={{ fontSize: 11, color: c.faint, flexShrink: 0 }}>{T('tnQueued')}</Text> : undefined}
       details={[
-        notice.report
-          ? <SelectableText style={{ color: c.ink, fontSize: 15, lineHeight: 22 }}>{withSecrets(notice.report, c)}</SelectableText>
-          : <Text style={{ fontSize: 15, color: c.muted }}>{T('tnNoReport')}</Text>,
-        ...notice.facts.map((f) => <SelectableText mono style={{ fontSize: 12, lineHeight: 18, color: c.muted }}>{f}</SelectableText>),
+        !english
+          ? <Text style={{ fontSize: 15, color: c.muted }}>{T('tnToldBelow')}</Text>
+          : notice.report
+            ? <SelectableText style={{ color: c.ink, fontSize: 15, lineHeight: 22 }}>{withSecrets(notice.report, c)}</SelectableText>
+            : <Text style={{ fontSize: 15, color: c.muted }}>{T('tnNoReport')}</Text>,
+        ...(english ? notice.facts : []).map((f) => <SelectableText mono style={{ fontSize: 12, lineHeight: 18, color: c.muted }}>{f}</SelectableText>),
         onTicket ? <GoDetails ticket={notice.ticket} onPress={() => onTicket(notice.ticket)} /> : null,
       ]} />
   );
@@ -411,10 +437,214 @@ function AssistantAttachments({ items }: { items: Attachment[] }) {
   );
 }
 
+const BROWSER_COMPLETE = '::browser-complete';
+
+function browserTitle(attrs: string): string {
+  const dq = attrs.match(/(?:^|[\s,{])title\s*=\s*"((?:\\.|[^"\\])*)"/);
+  const sq = !dq ? attrs.match(/(?:^|[\s,{])title\s*=\s*'((?:\\.|[^'\\])*)'/) : null;
+  const uq = !dq && !sq ? attrs.match(/(?:^|[\s,{])title\s*=\s*([^\s"',{}]+)/) : null;
+  const raw = dq ? dq[1] : sq ? sq[1] : uq ? uq[1] : '';
+  if (!raw) return '';
+  return raw.replace(/\\(.)/g, (_m, c: string) => (c === 'n' || c === 'r' || c === 't' ? ' ' : c)).replace(/\s+/g, ' ').trim();
+}
+
+function hasTrailingDirectivePrefix(text: string): boolean {
+  const max = Math.min(text.length, BROWSER_COMPLETE.length - 1);
+  for (let len = max; len >= 1; len--) {
+    if (BROWSER_COMPLETE.startsWith(text.slice(text.length - len))) return true;
+  }
+  return false;
+}
+
+/** Codex's browser-completion control directive (`::browser-complete{title="…"}`)
+ *  arrives in `text.delta` chunks and persists in `message.assistant`. Turn it
+ *  into its human title outside code spans and fences, hold incomplete trailing
+ *  prefixes back while streaming, and never let a standalone directive leave an
+ *  empty completed answer. */
+export function browserComplete(text: string, streaming = false, fallback = true): string {
+  if (!text) return text;
+  if (!text.includes('::br') && (!streaming || !hasTrailingDirectivePrefix(text))) return text;
+  const n = text.length;
+  let out = '';
+  let saw = false;
+  let i = 0;
+
+  const dropEmptySpan = (end: number): number => {
+    const lastNl = out.lastIndexOf('\n');
+    const onlyBefore = /^[ \t]*$/.test(out.slice(lastNl + 1));
+    let p = end;
+    while (p < n && (text[p] === ' ' || text[p] === '\t')) p++;
+    const onlyAfter = p === n || text[p] === '\n' || (text[p] === '\r' && text[p + 1] === '\n');
+    if (onlyBefore && onlyAfter) {
+      out = out.slice(0, lastNl + 1);
+      if (p === n) {
+        out = out.replace(/(?:\r?\n[ \t]*)+$/, '');
+        return n;
+      }
+      let next = text[p] === '\r' ? p + 2 : p + 1;
+      if (out.length === 0 || /\r?\n[ \t]*\r?\n$/.test(out)) {
+        while (next < n) {
+          let q = next;
+          while (q < n && (text[q] === ' ' || text[q] === '\t')) q++;
+          if (q === n) { out = out.replace(/(?:\r?\n[ \t]*)+$/, ''); return n; }
+          if (text[q] === '\n') { next = q + 1; continue; }
+          if (text[q] === '\r' && text[q + 1] === '\n') { next = q + 2; continue; }
+          break;
+        }
+      } else {
+        let q = next;
+        while (q < n && (text[q] === ' ' || text[q] === '\t')) q++;
+        if (q === n) { out = out.replace(/(?:\r?\n[ \t]*)+$/, ''); return n; }
+      }
+      return next;
+    }
+    if (onlyBefore) return p;
+    if (onlyAfter) { out = out.replace(/[ \t]+$/, ''); return p; }
+    return /[ \t]$/.test(out) && p > end ? p : end;
+  };
+
+  while (i < n) {
+    if (i === 0 || text[i - 1] === '\n') {
+      const nl = text.indexOf('\n', i);
+      const lineEnd = nl === -1 ? n : nl;
+      const line = text.slice(i, lineEnd).replace(/\r$/, '');
+      const fence = line.match(/^[ \t]*(`{3,}|~{3,})(.*)$/);
+      if (fence && (fence[1][0] === '~' || !fence[2].includes('`'))) {
+        const marker = fence[1];
+        const closeRe = new RegExp(`^[ \\t]*${marker[0]}{${marker.length},}[ \\t]*$`);
+        let j = nl === -1 ? n : nl + 1;
+        while (j < n) {
+          const nextNl = text.indexOf('\n', j);
+          const endJ = nextNl === -1 ? n : nextNl;
+          const candidate = text.slice(j, endJ).replace(/\r$/, '');
+          j = nextNl === -1 ? n : nextNl + 1;
+          if (closeRe.test(candidate)) break;
+        }
+        out += text.slice(i, j);
+        i = j;
+        continue;
+      }
+    }
+    if (text[i] === '`') {
+      let ticks = 1;
+      while (i + ticks < n && text[i + ticks] === '`') ticks++;
+      let closeEnd = -1;
+      let k = i + ticks;
+      while (k < n) {
+        if (text[k] === '\n') {
+          let p = k + 1;
+          while (p < n && (text[p] === ' ' || text[p] === '\t')) p++;
+          if (p < n && (text[p] === '\n' || (text[p] === '\r' && text[p + 1] === '\n'))) break;
+        }
+        if (text[k] === '`') {
+          let run = 1;
+          while (k + run < n && text[k + run] === '`') run++;
+          if (run === ticks) { closeEnd = k + run; break; }
+          k += run;
+          continue;
+        }
+        k++;
+      }
+      if (closeEnd !== -1) { out += text.slice(i, closeEnd); i = closeEnd; continue; }
+      if (streaming && text.indexOf('\n', i + ticks) === -1) { out += text.slice(i, n); break; }
+      out += text.slice(i, i + ticks);
+      i += ticks;
+      continue;
+    }
+    if (text[i] === ':') {
+      if (streaming && n - i < BROWSER_COMPLETE.length && BROWSER_COMPLETE.startsWith(text.slice(i))) {
+        i = dropEmptySpan(n);
+        break;
+      }
+      const full = text.startsWith(BROWSER_COMPLETE, i)
+        && (i + BROWSER_COMPLETE.length === n || !/[A-Za-z0-9_-]/.test(text[i + BROWSER_COMPLETE.length]));
+      let headEnd = full ? i + BROWSER_COMPLETE.length : -1;
+      if (!full && text.startsWith('::br', i) && (i === 0 || !/[A-Za-z0-9_]/.test(text[i - 1]))) {
+        let m = 4;
+        while (i + m < n && m < BROWSER_COMPLETE.length && text[i + m] === BROWSER_COMPLETE[m]) m++;
+        if (i + m === n || !/[A-Za-z0-9_-]/.test(text[i + m])) headEnd = i + m;
+      }
+      if (headEnd !== -1) {
+        if (full && headEnd === n && streaming) {
+          i = dropEmptySpan(n);
+          break;
+        }
+        saw = true;
+        let end = headEnd;
+        let title = '';
+        let pending = false;
+        if (headEnd < n && text[headEnd] === '{') {
+          let lineEnd = headEnd + 1;
+          while (lineEnd < n && text[lineEnd] !== '\n' && text[lineEnd] !== '\r') lineEnd++;
+          let quote: '"' | "'" | null = null;
+          let close = -1;
+          for (let k = headEnd + 1; k < lineEnd; k++) {
+            const ch = text[k];
+            if (quote) {
+              if (ch === '\\' && k + 1 < lineEnd) { k++; continue; }
+              if (ch === quote) quote = null;
+            } else if (ch === '"' || ch === "'") {
+              quote = ch;
+            } else if (ch === '}') {
+              close = k;
+              break;
+            } else if (ch === '{') {
+              break;
+            }
+          }
+          if (close !== -1) {
+            title = browserTitle(text.slice(headEnd + 1, close));
+            end = close + 1;
+          } else if (streaming && lineEnd === n) {
+            pending = true;
+            end = n;
+          } else {
+            const nested = text.indexOf('{', headEnd + 1);
+            const bound = nested !== -1 && nested < lineEnd ? nested : lineEnd;
+            const rawClose = text.indexOf('}', headEnd + 1);
+            if (rawClose !== -1 && rawClose < bound) {
+              title = browserTitle(text.slice(headEnd + 1, rawClose));
+              end = rawClose + 1;
+            } else {
+              const rest = text.slice(headEnd + 1, bound);
+              const attrs = rest.match(/^\s*[A-Za-z_-]+\s*=\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"',{}]+)(?:\s+[A-Za-z_-]+\s*=\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"',{}]+))*/);
+              if (attrs) {
+                title = browserTitle(attrs[0]);
+                const after = rest.slice(attrs[0].length);
+                end = /^\s*[A-Za-z_-]+\s*=\s*(?:["'][^"']*)?$/.test(after) || /^\s+$/.test(after)
+                  ? bound : headEnd + 1 + attrs[0].length;
+              } else if (/^\s*(?:[A-Za-z_-]+(?:\s*=\s*(?:["'][^"']*)?)?)?$/.test(rest)) {
+                end = bound;
+              } else {
+                end = headEnd + 1;
+              }
+            }
+          }
+        }
+        if (title && !pending) {
+          const prev = out.length > 0 ? out[out.length - 1] : '';
+          if (prev && !/[\s([{"']/.test(prev)) out += ' ';
+          out += title;
+          const next = end < n ? text[end] : '';
+          if (next && /[A-Za-z0-9([`"]/.test(next)) out += ' ';
+          i = end;
+        } else {
+          i = dropEmptySpan(end);
+        }
+        continue;
+      }
+    }
+    out += text[i];
+    i++;
+  }
+  if (saw && !streaming && fallback && out.trim() === '') return tl('trCompleted');
+  return out;
+}
+
 export const AssistantText = React.memo(function AssistantText({ text, streaming, attachments, chatId, sentAt }: { text: string; streaming?: boolean; attachments?: Attachment[]; chatId?: string; sentAt?: number }) {
   const c = useColors();
   const atts = attachments ?? [];
-  const body = stripLocalRefs(text, atts);
+  const body = browserComplete(stripLocalRefs(text, atts), !!streaming, !atts.length);
   return (
     <View style={{ maxWidth: '94%', marginBottom: -9 }}>
       {!!body && renderMarkdown(body + (streaming ? ' ▍' : ''), c, chatId, sentAt)}
@@ -579,14 +809,23 @@ export function ToolCard({ id, tool, input, result }: { id?: string; tool: strin
   );
 }
 
-export function ApprovalCard({ tool, input, preview, danger, decision, why, onDecide, cwd }: {
-  tool: string; input?: any; preview: string; danger: boolean; decision: string | null; why?: string | null; cwd?: string;
+/** Text with its amounts of money (and, with `stars`, any `**` run) picked out in amber. */
+function Marked({ text, stars }: { text: string; stars?: boolean }) {
+  const c = useColors();
+  return <>{marked(text, stars).map((p, i) => p.hot
+    ? <Text key={i} style={{ backgroundColor: c.warnBg, color: c.warn, fontWeight: '600' }}>{p.text}</Text>
+    : <Text key={i}>{p.text}</Text>)}</>;
+}
+
+export function ApprovalCard({ tool, input, preview, danger, decision, why, onDecide, cwd, reason }: {
+  tool: string; input?: any; preview: string; danger: boolean; decision: string | null; why?: string | null; cwd?: string; reason?: string | null;
   onDecide: (d: 'allow' | 'allow_session' | 'deny', response?: ApprovalResponse) => void | Promise<void>;
 }) {
   const T = useT();
   const c = useColors();
   const resolved = !!decision;
   const edit = tool === 'Edit' || tool === 'Write' || tool === 'MultiEdit';
+  const money = isMoney(reason);
   const path = edit ? relPath(String(input?.file_path ?? input?.path ?? preview.replace(/^\S+\s/, '') ?? ''), cwd) : '';
   const decide = (d: 'allow' | 'allow_session' | 'deny') => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
@@ -607,7 +846,9 @@ export function ApprovalCard({ tool, input, preview, danger, decision, why, onDe
           <View style={{ flex: 1 }} />
           <Text mono numberOfLines={1} style={{ fontSize: 11, color: c.muted, flexShrink: 1 }}>{edit ? path : tool}</Text>
         </View>
-        {edit ? (
+        {money ? (
+          <Text numberOfLines={3} style={{ fontSize: 13, lineHeight: 19, color: c.muted }}>{moneyWhy(input, reason)}</Text>
+        ) : edit ? (
           <View style={{ borderRadius: 6, overflow: 'hidden', opacity: 0.7 }}><DiffLines input={input} pad={8} max={6} /></View>
         ) : (
           <Text mono numberOfLines={3} style={{ fontSize: 12, color: c.muted }}>{tildeAll(preview)}</Text>
@@ -624,6 +865,29 @@ export function ApprovalCard({ tool, input, preview, danger, decision, why, onDe
     <Text>{tool}</Text><ApprovalForm input={input} onDecide={onDecide} />
   </View>;
 
+  const buttons = (
+    <View style={{ flexDirection: 'row', gap: 8 }}>
+      <Pressable onPress={() => decide('deny')} style={({ pressed }) => [{ flex: 1, alignItems: 'center', padding: 10, borderRadius: 10, borderWidth: 1, borderColor: c.lineStrong }, pressed && { backgroundColor: c.fill }]}>
+        <Text style={{ fontSize: 14, fontWeight: '600' }}>{T('deny')}</Text>
+      </Pressable>
+      <Pressable onPress={() => decide('allow')} style={({ pressed }) => [{ flex: 1, alignItems: 'center', padding: 10, borderRadius: 10, backgroundColor: c.accent }, pressed && { opacity: 0.8 }]}>
+        <Text style={{ fontSize: 14, fontWeight: '600', color: '#FFFFFF' }}>{T('allow')}</Text>
+      </Pressable>
+    </View>
+  );
+
+  if (money) return (
+    <View style={{ backgroundColor: c.card, borderWidth: 1.5, borderColor: c.warn, borderRadius: 14,
+                   padding: 12, gap: 10, boxShadow: c.shadow.raised }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+        <Icon name="warning" size={16} color={c.warn} />
+        <Text style={{ fontSize: 15, fontWeight: '600', flexShrink: 1 }}><Marked text={T('moneyTitle')} stars /></Text>
+      </View>
+      <Text selectable style={{ fontSize: 15, lineHeight: 22, color: c.ink }}><Marked text={moneyWhy(input, reason)} /></Text>
+      {buttons}
+    </View>
+  );
+
   const tone = danger ? c.danger : c.accentText;
   return (
     <View style={{ backgroundColor: c.card, borderWidth: danger ? 1.5 : 1, borderColor: danger ? c.danger : c.lineStrong, borderRadius: 14,
@@ -639,14 +903,7 @@ export function ApprovalCard({ tool, input, preview, danger, decision, why, onDe
         <Text mono selectable style={{ fontSize: 12.5, lineHeight: 12.5 * 1.5, color: c.ink }}>{edit ? path : tildeAll(preview)}</Text>
         {edit && <View style={{ marginTop: 8, marginHorizontal: -10, borderRadius: 6, overflow: 'hidden' }}><DiffLines input={input} pad={10} max={8} /></View>}
       </View>
-      <View style={{ flexDirection: 'row', gap: 8 }}>
-        <Pressable onPress={() => decide('deny')} style={({ pressed }) => [{ flex: 1, alignItems: 'center', padding: 10, borderRadius: 10, borderWidth: 1, borderColor: c.lineStrong }, pressed && { backgroundColor: c.fill }]}>
-          <Text style={{ fontSize: 14, fontWeight: '600' }}>{T('deny')}</Text>
-        </Pressable>
-        <Pressable onPress={() => decide('allow')} style={({ pressed }) => [{ flex: 1, alignItems: 'center', padding: 10, borderRadius: 10, backgroundColor: c.accent }, pressed && { opacity: 0.8 }]}>
-          <Text style={{ fontSize: 14, fontWeight: '600', color: '#FFFFFF' }}>{T('allow')}</Text>
-        </Pressable>
-      </View>
+      {buttons}
       {!danger && (
         <Pressable onPress={() => decide('allow_session')} hitSlop={6} style={{ alignItems: 'center' }}>
           <Text style={{ fontSize: 12, color: c.muted, textDecorationLine: 'underline' }}>{T('allowSession', { tool })}</Text>

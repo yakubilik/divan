@@ -96,6 +96,8 @@ export interface HostInfo {
   default_cwd?: string;
   /** Whether somebody set that folder in settings; false is the first root. */
   default_cwd_chosen?: boolean;
+  /** How long a chat may be quiet before it is archived, in hours (0: never). */
+  auto_archive_h?: number;
   /** What the person is called (config.toml `owner_name`), for the empty
    *  chat's greeting. Empty or missing, it greets without a name. */
   owner_name?: string;
@@ -899,6 +901,40 @@ export interface BoardItem {
   request_state: string | null;
   cancelled: boolean;
   created_at: number; updated_at: number; moved_at: number | null;
+  /** Planning; absent from a daemon from before it, which is a task in the
+   *  backlog. `sprint_id` '' is the backlog; `rank` null is not placed yet. */
+  kind?: BoardKind;
+  epic_id?: string; parent_id?: string; sprint_id?: string;
+  rank?: number | null; start_at?: number | null; due_at?: number | null;
+  /** An epic's cards, done and all. */
+  progress?: { done: number; total: number };
+}
+
+export type BoardKind = 'epic' | 'story' | 'task' | 'bug' | 'subtask';
+
+export interface BoardSprint {
+  id: string; project_id: string; seq: number;
+  name: string; goal: string;
+  state: 'planned' | 'active' | 'closed';
+  start_at: number | null; end_at: number | null;
+  /** Its cards: now while it runs, as it ended once closed. */
+  done: number; doing: number; total: number;
+  carried: number | null;
+  started_at: number | null; closed_at: number | null;
+}
+
+export interface BoardMeetingPoint { id: string; text: string; done: boolean; who: string }
+export interface BoardMeetingDecision { id: string; text: string; item_id: string }
+
+export interface BoardMeeting {
+  id: string; project_id: string; title: string; at: number | null; sprint_id: string;
+  attendees: string[]; points: BoardMeetingPoint[]; decisions: BoardMeetingDecision[];
+  created_by: string; created_at: number; updated_at: number;
+}
+
+/** What a product is still waiting on, as the Summary lists it. */
+export interface BoardOpenItem {
+  id: string; project_id: string; title: string; state: 'blocked' | 'waiting' | 'todo'; owner: string;
 }
 
 /** `board.snapshot`: the whole board. */
@@ -911,6 +947,10 @@ export interface BoardSnapshot {
   people: BoardPerson[];
   projects: BoardProject[];
   items: BoardItem[];
+  /** Absent from a daemon from before planning. */
+  sprints?: BoardSprint[];
+  meetings?: BoardMeeting[];
+  open_items?: BoardOpenItem[];
 }
 
 /** …or that nothing on it has changed since the `rev` it was asked with. */
@@ -932,7 +972,8 @@ export interface BoardRequest {
 export interface BoardItemDetail {
   item: BoardItem;
   summary: string;
-  /** The English title its ticket is filed with; empty where nobody wrote one. */
+  /** Legacy: an English title older clients wrote for its ticket. Nothing files with it;
+   *  a ticket takes the item's own title. */
   ticket_title: string;
   /** The agent's face, null on a person's item. */
   agent: { goal: string; done_criteria: string[] } | null;
@@ -949,6 +990,8 @@ export interface BoardChange {
   assignee?: { kind: 'agent' } | { kind: 'person'; key?: string };
   priority?: BoardPriority;
   labels?: string[];
+  kind?: BoardKind; epic_id?: string; parent_id?: string; sprint_id?: string;
+  start_at?: string | number | null; due_at?: string | number | null;
 }
 
 /** What `board.item.create` is sent. */
@@ -956,10 +999,11 @@ export interface BoardDraft {
   project_id: string;
   title: string;
   summary?: string;
-  /** The English title its ticket is filed with, where its own is not. */
+  /** Legacy: older clients sent an English title; nothing files with it. */
   ticket_title?: string;
   assignee?: { kind: 'agent' } | { kind: 'person'; key?: string };
   priority?: BoardPriority;
   labels?: string[];
   column?: DivanColumn;
+  kind?: BoardKind; epic_id?: string; sprint_id?: string;
 }

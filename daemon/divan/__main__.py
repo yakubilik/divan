@@ -1,4 +1,4 @@
-"""CLI: serve | pair | web | peer | project | demo-seed | devices | revoke | unlock | status"""
+"""CLI: serve | pair | web | peer | ticket | project | demo-seed | devices | revoke | unlock | status"""
 from __future__ import annotations
 
 import argparse
@@ -208,6 +208,8 @@ def cmd_serve(args: argparse.Namespace) -> None:
         # A loop that wakes seconds late is a phone that gives up on its ping.
         watch = asyncio.create_task(LoopWatch().run())
         learner = asyncio.create_task(srv.learn_transcription())
+        # Meetings a restart cut off carry on from the piece they were on.
+        meetings = asyncio.create_task(srv.meetings.recover())
         srv.install_starters()
 
         async def stopper() -> None:
@@ -247,6 +249,8 @@ def cmd_serve(args: argparse.Namespace) -> None:
             warmer.cancel()
             watch.cancel()
             learner.cancel()
+            meetings.cancel()
+            await srv.meetings.close()
             stop.cancel()
             if relayer is not None:
                 relayer.cancel()
@@ -297,13 +301,14 @@ def _when(t: float | None) -> str:
 
 def _routine_line(r: dict) -> str:
     state = "on" if r.get("enabled") else "off"
+    gated = ", gated" if r.get("gate") else ""
     last = f", last {r['last_status']} {_when(r.get('last_run_at'))}" if r.get("last_status") else ""
-    return (f"{r['id']}  [{state}] {r['title']} ({r['kind']}, {r['schedule']}) "
+    return (f"{r['id']}  [{state}] {r['title']} ({r['kind']}, {r['schedule']}{gated}) "
             f"next {_when(r.get('next_run_at'))}{last}")
 
 
 def cmd_routine(args: argparse.Namespace) -> None:
-    """`divan routine add|list|pause|resume|rm|run|runs`: an agent's own schedule,
+    """`divan routine add|edit|list|pause|resume|rm|run`: an agent's own schedule,
     from the chat it lives in. See docs/RESIDENTS.md."""
     cfg = Config.load()
     what = args.what
@@ -316,7 +321,8 @@ def cmd_routine(args: argparse.Namespace) -> None:
         if prompt == "-" or not prompt:
             prompt = sys.stdin.read().strip()
         r = call("routine.add", {**_here(args), "title": args.title, "prompt": prompt,
-                                 "schedule": args.schedule, "kind": args.kind, "model": args.model})
+                                 "schedule": args.schedule, "kind": args.kind, "model": args.model,
+                                 **({"gate": args.gate} if args.gate is not None else {})})
         print("added  " + _routine_line(r))
     elif what == "list":
         r = call("routine.list", _here(args))
@@ -342,6 +348,8 @@ def cmd_routine(args: argparse.Namespace) -> None:
         for k in ("title", "schedule", "kind", "model"):
             if getattr(args, k, None):
                 data[k] = getattr(args, k)
+        if args.gate is not None:
+            data["gate"] = args.gate
         if args.prompt:
             prompt = " ".join(args.prompt).strip()
             data["prompt"] = sys.stdin.read().strip() if prompt == "-" else prompt
@@ -728,6 +736,156 @@ def cmd_peer(args: argparse.Namespace) -> None:
     if replaced is not None:
         asyncio.run(fleet.retire(replaced, old_pem, peers))
     print(f"{'re-paired' if replaced else 'registered'} {peer.name} ({peer.id}) at {peer.addr}")
+
+
+class _Local(Exception):
+    """Why a ticket stays on this computer: one line, after `local: `."""
+
+
+#: How long the peer's door on the home network has to answer for the peer to
+#: count as home.
+HOME_TIMEOUT_S = 2.0
+
+
+def _git(repo: str, *args: str, timeout: float = 10) -> str:
+    import subprocess
+    try:
+        r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        raise _Local(f"git {args[0]} failed in {repo}")
+    if r.returncode != 0:
+        raise _Local(f"git {args[0]} failed in {repo}: {(r.stderr or r.stdout).strip()[:200]}")
+    return r.stdout.strip()
+
+
+#: Apple's own netcat. macOS's Local Network privacy refuses a LAN connection
+#: from an interpreter it has not been allowed for ("No route to host", 14 Dec
+#: 2026, from a ticket worker's shell), and does not hold its own tools to that.
+NC = "/usr/bin/nc"
+
+
+async def _connects(host: str, port: int) -> bool:
+    if sys.platform == "darwin" and os.path.exists(NC):
+        proc = await asyncio.create_subprocess_exec(
+            NC, "-z", "-G", str(int(HOME_TIMEOUT_S)), host, str(port),
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+        try:
+            return await asyncio.wait_for(proc.wait(), HOME_TIMEOUT_S + 1) == 0
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            return False
+    try:
+        _, w = await asyncio.wait_for(asyncio.open_connection(host, port), HOME_TIMEOUT_S)
+    except (OSError, asyncio.TimeoutError):
+        return False
+    w.close()
+    return True
+
+
+async def _home(addrs: list[str]) -> bool:
+    """Whether one of a linked peer's addresses on its home network takes a
+    TCP connection: the peer is on the same network as this computer."""
+    from . import link_peer
+    for a in addrs:
+        at = link_peer._endpoint(a)
+        if at and await _connects(*at):
+            return True
+    return False
+
+
+async def _ask(ws, rid: str, typ: str, data: dict | None = None) -> dict:
+    """One request on a peer's socket and its answer, past any events."""
+    from . import fleet
+    await ws.send(json.dumps({"id": rid, "type": typ, "data": data or {}}))
+    async with asyncio.timeout(fleet.ANSWER_TIMEOUT_S):
+        while True:
+            msg = json.loads(await ws.recv())
+            if isinstance(msg, dict) and msg.get("id") == rid:
+                if msg.get("type") == "ok":
+                    return msg.get("data") or {}
+                raise _Local(f"{typ} refused: {(msg.get('data') or {}).get('message') or 'no reason'}")
+
+
+async def forward_ticket(spec: dict, executor: dict, peers) -> str:
+    """Hand a ticket to the computer `[executor] peer` names, or raise _Local.
+
+    The peer takes it only when it can do the work as this computer would: it
+    has the repository, this computer's commits are all on origin, it is on the
+    same network, plugged in and has a free slot. Nothing is sent before every
+    one of those holds.
+    """
+    from . import fleet, link_peer
+    want = str(executor.get("peer") or "").strip()
+    if not want:
+        raise _Local("no [executor] peer in config.toml")
+    peer = next((p for p in peers.all() if want in (p.name, p.id)), None)
+    if peer is None:
+        raise _Local(f"no paired computer named {want}")
+    repo = str(spec.get("repo") or "")
+    card = spec.get("card")
+    if not repo or not isinstance(card, dict):
+        raise _Local("the ticket has no repo or no card")
+    folder = Path(repo).expanduser().name
+    if folder in (executor.get("keep_local") or []):
+        raise _Local(f"{folder} is in keep_local")
+    branch = str(spec.get("base_branch") or "main").removeprefix("origin/")
+    local = str(Path(repo).expanduser())
+    _git(local, "remote", "get-url", "origin")
+    _git(local, "fetch", "--quiet", "origin", branch, timeout=60)
+    if _git(local, "rev-list", f"origin/{branch}..{branch}"):
+        raise _Local(f"{folder} has commits on {branch} that are not on origin")
+    route = link_peer.Route.of(peer.link)
+    if not route or not route.addrs or not await _home(route.addrs):
+        raise _Local(f"{peer.name} is not on this network")
+    try:
+        async with link_peer.reach(peer.host, peer.port, peer.token, peer.link) as (host, port):
+            ws, first = await fleet.dial(host, port, peer.token, once=True)
+            try:
+                status = json.loads(first)
+                power = (status.get("data") or {}).get("power") if status.get("event") == "host.status" else None
+                if not (power or {}).get("ac"):
+                    raise _Local(f"{peer.name} is on battery" if power else f"{peer.name} does not say it is plugged in")
+                projects = (await _ask(ws, "1", "host.projects")).get("projects") or []
+                there = next((p for p in projects if p.get("name") == folder and p.get("is_git")), None)
+                if there is None:
+                    raise _Local(f"{peer.name} has no checkout of {folder}")
+                queue = await _ask(ws, "2", "ustabasi.list", {"closed_limit": 0})
+                if not queue.get("available"):
+                    raise _Local(f"{peer.name} has no ticket queue")
+                running = sum(1 for t in queue.get("tickets") or [] if t.get("status") == "running")
+                slots = (queue.get("queue") or {}).get("slots")
+                if running >= (slots if isinstance(slots, int) and slots > 0 else 1):
+                    raise _Local(f"{peer.name} queue is full ({running} running)")
+                sent = {**spec, "repo": there["path"], "base_branch": f"origin/{branch}"}
+                tid = (await _ask(ws, "3", "ustabasi.add", sent)).get("id")
+            finally:
+                await ws.close()
+    except fleet.PeerError as exc:
+        raise _Local(f"{peer.name} unreachable: {exc}")
+    return f"forwarded {peer.name} #{tid}"
+
+
+def cmd_ticket(args: argparse.Namespace) -> None:
+    """`divan ticket forward --json FILE`: file a ticket on the paired computer
+    config.toml's `[executor] peer` names when it is home, plugged in and free.
+    Prints `forwarded <name> #N`, or `local: <reason>` and exits 3 having sent
+    nothing, so the caller files it here instead."""
+    import tomllib
+    from . import fleet
+    try:
+        spec = json.loads(sys.stdin.read() if args.json == "-" else Path(args.json).read_text())
+        if not isinstance(spec, dict):
+            raise _Local("the ticket JSON is not an object")
+        raw = tomllib.loads(CONFIG_PATH.read_text()) if CONFIG_PATH.exists() else {}
+        executor = raw.get("executor") if isinstance(raw.get("executor"), dict) else {}
+        print(asyncio.run(forward_ticket(spec, executor, fleet.Directory(CONFIG_DIR / "peers.json"))))
+    except _Local as exc:
+        print(f"local: {exc}")
+        sys.exit(3)
+    except Exception as exc:
+        print(f"local: {type(exc).__name__}: {exc}"[:300])
+        sys.exit(3)
 
 
 def cmd_devices(args: argparse.Namespace) -> None:
@@ -1317,6 +1475,10 @@ def main() -> None:
     s.add_argument("--owner", help="whose credential it is (a name in `people`); default the first")
     s.add_argument("--replace", metavar="ID", help="add: the row this is another way to reach, which keeps its id")
     s.set_defaults(fn=cmd_peer)
+    s = sub.add_parser("ticket", help="hand a ticket to the paired computer [executor] peer names")
+    s.add_argument("what", choices=["forward"])
+    s.add_argument("--json", required=True, metavar="FILE", help="the spec `ustabasi add --json` takes; - for stdin")
+    s.set_defaults(fn=cmd_ticket)
     s = sub.add_parser("devices"); s.set_defaults(fn=cmd_devices)
     s = sub.add_parser("revoke"); s.add_argument("device_id"); s.set_defaults(fn=cmd_revoke)
     s = sub.add_parser("plane-login", help="sign a person in to Plane once, for the Board")
@@ -1324,7 +1486,7 @@ def main() -> None:
     s = sub.add_parser("unlock", help="lift a tunnel lock on an address, without a restart")
     s.add_argument("addr"); s.set_defaults(fn=cmd_unlock)
     s = sub.add_parser("status"); s.set_defaults(fn=cmd_status)
-    s = sub.add_parser("routine", help="an agent's own schedule: add, list, pause, resume, rm, run")
+    s = sub.add_parser("routine", help="an agent's own schedule: add, edit, list, pause, resume, rm, run")
     rt = s.add_subparsers(dest="what", required=True)
     for name in ("add", "list", "pause", "resume", "rm", "run", "edit"):
         q = rt.add_parser(name)
@@ -1338,6 +1500,7 @@ def main() -> None:
                            help="every 30m | daily 08:00 | weekdays 09:00 | mon,thu 09:30 | at 2026-12-01 09:00 | cron")
             q.add_argument("--kind", choices=["check", "task"], default="check" if name == "add" else None)
             q.add_argument("--model")
+            q.add_argument("--gate", help="shell command run before the model; empty or unchanged stdout skips the run (\"\" clears)")
             q.add_argument("prompt", nargs="*", help="the instructions; '-' or nothing reads stdin")
         if name == "list":
             q.add_argument("--runs", action="store_true", help="the newest runs too")

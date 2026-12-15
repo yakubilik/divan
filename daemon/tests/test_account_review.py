@@ -782,6 +782,42 @@ def test_killed_turn_recovery_keeps_identity_and_progress(host, tmp_path, monkey
     asyncio.run(go())
 
 
+@pytest.mark.parametrize('sent', [True, False])
+def test_turn_that_lost_the_network_waits_for_it_and_carries_on(host, tmp_path, monkeypatch, sent):
+    async def go():
+        chat, s = chat_session(host, tmp_path)
+        host.db.update_chat(chat['id'], provider='codex')
+        files = [{'path': str(tmp_path / 'input.png'), 'type': 'image'}]
+        calls, probes = [], iter([False, False, True])
+
+        def build(config, emit, approval):
+            p = SimpleNamespace(emit=emit, close=AsyncMock(), interrupt=AsyncMock(), has_pending=lambda: False)
+
+            async def run(text, attachments):
+                calls.append((text, attachments))
+                if len(calls) == 1:
+                    if sent:
+                        p.submitted_delivery_id = p.delivery_id
+                    return TurnResult('old-session', None, None, None, None, True,
+                                      "API Error: Can't reach the API server (ENOTFOUND)")
+                return TurnResult('old-session', None, None, None, None)
+            p.run = run
+            return p
+
+        monkeypatch.setitem(sessions.PROVIDERS, 'codex', build)
+        monkeypatch.setattr(sessions, '_online', AsyncMock(side_effect=lambda: next(probes)))
+        monkeypatch.setattr(sessions, 'NET_POLL_S', 0)
+        await s.send('Complete the requested action.', files)
+        await s.running
+        assert len(calls) == 2
+        # a message the tool never took is sent again; one it took is in the session
+        assert calls[1] == ((sessions.NET_PROMPT, None) if sent else calls[0])
+        types = [e['event'] for e in host.db.events(chat['id'])]
+        assert 'turn.done' in types and 'turn.error' not in types
+        await s.close()
+    asyncio.run(go())
+
+
 @pytest.mark.parametrize('policy', ['blocked', 'pinned', 'move'])
 @pytest.mark.parametrize('progress', [False, True])
 def test_killed_turn_recovery_obeys_pool(host, tmp_path, monkeypatch, policy, progress):
@@ -1732,6 +1768,44 @@ def test_an_agent_made_without_an_account_is_not_put_on_a_metered_default(host):
         for aid in ('a', 'b'):
             host.accounts.pop(aid)
         assert await host._unmetered_account('claude') is None
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("mid_turn", [False, True])
+def test_unanswered_chat_with_expired_claude_moves_to_codex(host, tmp_path, monkeypatch, mid_turn):
+    async def go():
+        chat, s = chat_session(host, tmp_path)
+        for account in host.accounts.values():
+            account.logged_in = False
+        host.accounts['default-codex'] = acct.Account('default-codex', 'codex', 'Codex', logged_in=True)
+        s.live_account = host._live_account
+        if mid_turn:
+            monkeypatch.setattr(sessions, 'AUTH_RETRY_MAX', 0)
+            refused = TurnResult(None, None, None, None, None, is_error=True, auth_failed=True)
+            s._build_provider = Mock(return_value=AsyncMock())
+            s._run_provider = AsyncMock(return_value=TurnResult('ok', None, None, 1, 1))
+            result, _ = await s._past_auth_failure(refused, 'claude:a', 'Hello', 'Hello', None)
+            assert not result.is_error and s._run_provider.await_args.args[0].endswith('Hello')
+            updated = host.db.get_chat(chat['id'])
+        else:
+            updated = await s._pool_before_turn(chat)
+        assert (updated['provider'], updated['account_id']) == ('codex', 'default-codex')
+        await s.close()
+    asyncio.run(go())
+
+
+def test_a_sign_in_move_to_another_tool_sends_its_transcript_note(host, tmp_path, monkeypatch):
+    async def go():
+        chat, s = chat_session(host, tmp_path)
+        monkeypatch.setattr(sessions, 'AUTH_RETRY_MAX', 0)
+        s.live_account = AsyncMock(return_value={
+            'account_id': 'default-gemini', 'provider': 'gemini', 'handoff': 'NOTE\n'})
+        refused = TurnResult(None, None, None, None, None, is_error=True, auth_failed=True)
+        s._build_provider = Mock(return_value=AsyncMock())
+        s._run_provider = AsyncMock(return_value=TurnResult('ok', None, None, 1, 1))
+        await s._past_auth_failure(refused, 'claude:a', 'Hello', 'Hello', None)
+        assert s._run_provider.await_args.args[0] == 'NOTE\nHello' and s._handoff is None
+        await s.close()
     asyncio.run(go())
 
 

@@ -85,7 +85,7 @@ The quoted words are the check's own name.
 | Type into a chat on the wall | Terminal peek | Machine › Terminal peek | `chat.send` | drive: "Terminal takes a command" |
 | Open a chat | Chat list | Chat list; `/chats/<id>` | `chat.get` | drive: "the Chat place lands in a writable chat without a choice" |
 | See which chats finished, failed or are still working in the background | — (new, 4 Nov 2026) | Chat list row: a breathing dot and what is running, a green or red dot by the time; the chat on screen goes out | `chat.seen` | drive: "a chat row lights from the chat" |
-| Send, stream, stop, approve | Chat | Same | `chat.send`, `chat.interrupt`, `approval.respond` | drive: "a message sends chat.send and the reply streams in" |
+| Send, stream, stop, approve | Chat | Same | `chat.send`, `chat.send_now`, `chat.interrupt`, `approval.respond` | drive: "a message sends chat.send and the reply streams in" |
 | Attach a file | Chat box + | Same | `/upload` | refusal: "and the upload went out" |
 | Dictate | Mic | Same | `/dictate` | drive: "interrupt, approval, the picture and the mic are there and work" |
 | Change account / model / effort / mode / folder | Chat head chips | Same | `chat.update` | drive: "…and choosing one moves the chat to it, on the computer that holds it" |
@@ -143,7 +143,7 @@ The quoted words are the check's own name.
 | Hand a card to someone | Card page | Ticket side rows › Executor | `divan.card.executor` | phone: "Executor sends divan.card.executor" |
 | Read a ticket cold | `/ticket/<n>`, `/card/<id>` | Same, one page; old run at `?run=1` | `divan.card.get`, `ustabasi.run` | phone: "a ticket link opened cold draws the ticket" |
 | Open a branch | Branch cards | The card's branch label; a kept branch link lands on its product (ustabasi #146) | — | phone: "a branch has no page of its own; a link kept to one lands on the project it named" |
-| Chat: send, stop, approve, picture, voice note | Conversation | Same | `chat.send`, `chat.interrupt`, `approval.respond` | phone: "Allow sends approval.respond, Stop sends chat.interrupt" |
+| Chat: send, stop, approve, picture, voice note | Conversation | Same | `chat.send`, `chat.send_now`, `chat.interrupt`, `approval.respond` | phone: "Allow sends approval.respond, Stop sends chat.interrupt" |
 | The chat list | Chat tab | Chat tab (`/chat`); the archive ten at a time as it is scrolled | `chat.list`, `chat.archived` | phone: "the Chat place is the list of chats, a chat opened cold goes back to it" |
 | See which chats finished, failed or are still working in the background | — (new, 4 Nov 2026) | Chat list row: a breathing dot and what is running, a green or red dot by the time; an open chat is marked seen | `chat.seen` | phone: "driven: a row says what is still running in the background" |
 | Archive / delete a chat | Chat list row | Chat list row | `chat.update`, `chat.delete` | phone: "a row archives (updateChat) and deletes (deleteChat, after asking)" |
@@ -165,7 +165,7 @@ The quoted words are the check's own name.
 | Auto-archive threshold (main #220) | — | Machine › Settings | `chat.autoarchive` | phone: "sends chat.autoarchive {hours: 48} and the row says so" |
 | Default folder for new chats (#299) | — (the first project in the list) | Machine › Settings, kept on the computer | `host.default_cwd` | phone: "Settings shows the computer's default folder and sets another on the computer" |
 | Face ID | Settings | Machine › Settings | — | phone: "Face ID on launch is written with setPrefs, and turning it off asks Face ID first" |
-| Default account and model | — | Machine › Settings | — | phone: "the default account and model set in Machine › Settings are what the Composer’s chips show" |
+| Default account and model | — | Settings › new chats sheet | — | phone: "the new chats row opens one sheet, its model, account, permission and tool each save through setDefaults, and the row then reads them" |
 | Call the computer | Settings › Call | Machine › Settings › Call | the `/talk` socket (docs/TALK.md) | phone: "the call screen still stands up" |
 | Call a chat (main #143, 7 Oct) | — | Call button in a conversation's header | the `/talk` socket, `kind: "chat"` | phone: "a conversation can pick up the phone" |
 | Inbox: what the queue sent (main, 7 Oct) | Dashboard Inbox row | Dashboard foot, above the queue and Conversations rows | `ustabasi.notifications` | phone: "phone: the Dashboard's Inbox row counts what the queue sent and opens the list, a notice opens its ticket, and the ticket page mounts its Report" |

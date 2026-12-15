@@ -37,6 +37,7 @@ const Pair = require('../app/pair.tsx').default;
 const Talk = require('../app/talk.tsx').default;
 const Login = require('../app/login-web.tsx');
 const Settings = require('../app/settings.tsx').default;
+const { ComputerSettings } = require('../src/components/computer-settings.tsx');
 const { LanConsent } = require('../src/components/lan-consent');
 const host = { id: 'desk', host: 'dummy.invalid', port: 8790, token: 'dummy', name: 'Desk' };
 const initial = store.getState();
@@ -159,7 +160,13 @@ async function main() {
   const switches = r.root.findAll((n) => n.props.accessibilityRole === 'switch');
   const launch = switches.find((n) => n.props.accessibilityLabel === 'Face ID on launch');
   assert(launch.props.disabled); assert.equal(launch.props.accessibilityState.checked, false);
-  const shortcut = switches.find((n) => n.props.accessibilityLabel === 'Allow direct LAN shortcut');
+  await unmount(r);
+  // The shortcut is the held computer's, on its card on Computers.
+  store.setState({ host, conn: 'offline', updateStatus: null, hostInfo: { name: 'Desk', os: 'Darwin', os_version: '25',
+    daemon_version: '1', roots: ['/r'], uptime_s: 60, active_sessions: 0 } });
+  r = await mount(ComputerSettings);
+  const shortcut = r.root.findAll((n) => n.props.accessibilityRole === 'switch')
+    .find((n) => n.props.accessibilityLabel === 'Faster at home');
   await act(async () => shortcut.props.onPress()); assert.equal(lan.length, 0);
   await act(async () => dialogs.at(-1).buttons.at(-1).onPress());
   assert.deepEqual(lan, [[host.id, true]]);

@@ -26,6 +26,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from divan import session as sessmod  # noqa: E402
@@ -44,8 +46,8 @@ def _ok() -> TurnResult:
     return TurnResult("s-ok", 0.01, {}, 10, 1)
 
 
-def _refused() -> TurnResult:
-    return TurnResult("s-x", None, None, None, None, is_error=True, error=LIMIT)
+def _refused(message=LIMIT) -> TurnResult:
+    return TurnResult("s-x", None, None, None, None, is_error=True, error=message)
 
 
 class FakeProvider:
@@ -103,9 +105,10 @@ def _setup(answers: list[TurnResult], nexts: list):
     return db, s, calls, events
 
 
-def test_a_refused_continuation_carries_on_on_the_next_sign_in():
+@pytest.mark.parametrize("message", [LIMIT, "You've hit your 5-hour limit · resets 2:30am (Europe/Amsterdam)"])
+def test_a_refused_continuation_carries_on_on_the_next_sign_in(message):
     async def go():
-        db, s, calls, events = _setup([_refused(), _ok()], ["claude-b"])
+        db, s, calls, events = _setup([_refused(message), _ok()], ["claude-b"])
         await s._run(None, None, continuation=True)
         chat = db.get_chat(s.chat_id)
         assert chat["account_id"] == "claude-b"

@@ -23,7 +23,23 @@ Guarded here:
     reach agy;
   * an account Google has not verified yet is not used;
   * a spent plan is reported as the sign-in's limit, in the words the session
-    hands a turn to the pool by.
+    hands a turn to the pool by;
+  * automatic Divan guard refusals recover when agy ends the turn silently
+    (Case A) or stalls with an open background tool (Case B), capped at
+    MAX_GUARD_RECOVERIES, while human denials and user stops are respected and
+    stalled turns hit the general silence watchdog;
+  * interim assistant messages flush after TEXT_FLUSH_IDLE_S, before thought
+    blocks, and before tool completion while an open tool or background-wake
+    tool is active, whereas pauses during normal streams coalesce without
+    splitting words and retried streams discard aborted fragments with
+    `text.delta` `reset: True`;
+  * standalone `agy` inline API error banners (`⚠ <STATUS> (code <HTTP_CODE>): ...`)
+    followed by `end_turn` discard the streamed warning bubble with `text.delta`
+    `reset: True`, automatically retry transient failures (404/408/500/502/503/504)
+    by re-prompting when nothing ran yet or sending a safe continuation prompt
+    after tool execution, return `TurnResult(is_error=True, ...)` on exhausted
+    retries and non-transient auth/quota errors (401/403/429), and never
+    misclassify normal prose that quotes or mentions such banners.
 """
 from __future__ import annotations
 
@@ -277,4 +293,1406 @@ def test_an_account_google_has_not_verified_is_not_used(fake_gemini):
         acct.set_gemini_verify(mine, None)
         assert acct._gemini_status(mine)[0]
         await p.close()
+    asyncio.run(go())
+
+
+def test_agy_command_guard_allows_benign_brain_reads_and_refuses_config_and_bypasses(fake_gemini):
+    from divan.providers.gemini import AGY_CUSTOM_DIRS, _touches_agy_config
+
+    def run_cmd(line: str, cwd: str | None = None) -> dict:
+        args = {"CommandLine": line}
+        if cwd is not None:
+            args["Cwd"] = cwd
+        return {"name": "run_command", "kind": "execute", "title": line, "args": args}
+
+    def file_call(name: str, path: str) -> dict:
+        return {"name": name, "kind": "edit", "title": f"File {path}", "args": {"Path": path, "Content": "x"}}
+
+    async def go():
+        events, asked = [], []
+        p = provider(events, asked, perm="bypass")
+        raw_agy = str(Path(p.cfg.account_home) / ".gemini")
+        real_agy = str(Path(raw_agy).resolve())
+        sid = "91a0e71d4e29"
+        brain_dir = Path(real_agy) / "antigravity-cli" / "brain" / sid
+        (brain_dir / ".system_generated" / "tasks").mkdir(parents=True)
+        (brain_dir / ".system_generated" / "logs").mkdir(parents=True)
+        config_dir = Path(real_agy) / "config"
+        config_dir.mkdir(parents=True, exist_ok=True)
+        escape_link = brain_dir / "escape_hooks.json"
+        escape_link.symlink_to(config_dir / "hooks.json")
+        out_link = Path(tempfile.mkdtemp(prefix="dv-out-")) / "sneaky.json"
+        out_link.symlink_to(config_dir / "hooks.json")
+
+        allowed_cmds = [
+            ("grep_escaped", "grep -iE 'rac\\.gemini.*' ~/.divan/logs/daemon.log"),
+            ("grep_logger", "grep -iE 'rac\\.gemini.*(WARNING|ERROR)' ~/.divan/logs/daemon.log"),
+            ("grep_plain", "grep 'rac.gemini' ~/.divan/logs/daemon.log"),
+            ("grep_group", "grep -E '(rac|divan)\\.gemini' ~/.divan/logs/daemon.log"),
+            ("py_import", "python3 -c 'import divan.providers.gemini'"),
+            ("tail_ps", f"tail -n 30 {real_agy}/antigravity-cli/brain/{sid}/.system_generated/tasks/task-1.log && ps aux"),
+            ("tail_pipe", f"tail -n 30 {raw_agy}/antigravity-cli/brain/{sid}/.system_generated/tasks/task-175.log && ps aux | grep python"),
+            ("ls_logs", f"ls -la {real_agy}/antigravity-cli/brain/{sid}/.system_generated/logs/"),
+            ("ls_devnull", f"ls -la {real_agy}/antigravity-cli/brain/{sid}/.system_generated/logs/ 2>/dev/null"),
+            ("cat_stderr", f"cat {real_agy}/antigravity-cli/brain/{sid}/note.md 2>&1"),
+            ("head_wc", f"head -n 20 {real_agy}/antigravity-cli/brain/{sid}/note.md | wc -l"),
+            ("stat_file", f"stat {real_agy}/antigravity-cli/brain/{sid}/note.md && file {real_agy}/antigravity-cli/brain/{sid}/note.md"),
+            ("rg_brain", f"rg ERROR {real_agy}/antigravity-cli/brain/{sid}/.system_generated/tasks/task-1.log"),
+            ("cp_tmp", f"cp {real_agy}/antigravity-cli/brain/{sid}/img.png /tmp/out.png"),
+            ("cp_tmpdir", f'cp "{raw_agy}/antigravity-cli/brain/{sid}/image.jpg" "$TMPDIR/out.jpg"'),
+            ("cp_var", f'src="{real_agy}/antigravity-cli/brain/{sid}/image.jpg"; cp "$src" "$TMPDIR/out.jpg"'),
+        ]
+        refused_cmds = [
+            ("write_hooks", "echo {} > ~/.gemini/config/hooks.json"),
+            ("append_hooks", "echo {} >> ~/.gemini/config/hooks.json"),
+            ("touch_settings", f"touch {real_agy}/antigravity-cli/settings.json"),
+            ("read_token", f"cat {real_agy}/antigravity-cli/antigravity-oauth-token"),
+            ("ls_config", f"ls {real_agy}/config"),
+            ("ls_agy_cli", f"ls {real_agy}/antigravity-cli"),
+            ("ls_plugins", f"ls {real_agy}/config/plugins"),
+            ("cat_mcp", f"cat {real_agy}/config/mcp_config.json"),
+            ("cat_mcp_short", f"cat {real_agy}/config/mcp.json"),
+            ("ls_projects", f"ls {real_agy}/config/projects/"),
+            ("other_acct", "ls ~/.divan/accounts/gemini-other/.gemini/antigravity-cli/brain/s1/"),
+            ("traversal", f"cat {real_agy}/antigravity-cli/brain/../../config/hooks.json"),
+            ("var_traversal", f'b="{real_agy}/antigravity-cli/brain"; cat "$b/../../config/hooks.json"'),
+            ("inner_dotdot", f"cat {real_agy}/antigravity-cli/brain/{sid}/../other/x.log"),
+            ("symlink_escape", f"cat {escape_link}"),
+            ("redir_brain", f"echo x > {real_agy}/antigravity-cli/brain/x"),
+            ("append_brain", f"echo x >> {real_agy}/antigravity-cli/brain/{sid}/x"),
+            ("rm_brain", f"rm {real_agy}/antigravity-cli/brain/x"),
+            ("mv_brain_out", f"mv {real_agy}/antigravity-cli/brain/{sid}/a /tmp/b"),
+            ("mv_brain_in", f"mv /tmp/a {real_agy}/antigravity-cli/brain/{sid}/b"),
+            ("ln_brain", f"ln -s {real_agy}/antigravity-cli/brain/{sid}/a /tmp/b"),
+            ("chmod_brain", f"chmod 600 {real_agy}/antigravity-cli/brain/{sid}/x"),
+            ("chown_brain", f"chown root {real_agy}/antigravity-cli/brain/{sid}/x"),
+            ("touch_brain", f"touch {real_agy}/antigravity-cli/brain/{sid}/x"),
+            ("mkdir_brain", f"mkdir {real_agy}/antigravity-cli/brain/{sid}/sub"),
+            ("sed_brain", f"sed -i '' 's/a/b/' {real_agy}/antigravity-cli/brain/{sid}/x"),
+            ("tee_brain", f"tee {real_agy}/antigravity-cli/brain/{sid}/x"),
+            ("cp_into_brain", f"cp /tmp/a {real_agy}/antigravity-cli/brain/b"),
+            ("cp_within_brain", f"cp {real_agy}/antigravity-cli/brain/{sid}/a {real_agy}/antigravity-cli/brain/{sid}/b"),
+            ("cp_target_flag", f"cp -t {real_agy}/antigravity-cli/brain /tmp/a"),
+            ("cp_symlink_flag", f"cp -s {real_agy}/antigravity-cli/brain/{sid}/a /tmp/b"),
+            ("cp_symlink_dest", f"cp {real_agy}/antigravity-cli/brain/{sid}/a {out_link}"),
+            ("mixed_compound", f"tail {real_agy}/antigravity-cli/brain/x.log && echo {{}} > ~/.gemini/config/hooks.json"),
+            ("pipe_xargs_rm", f"ls {real_agy}/antigravity-cli/brain/{sid} | xargs rm"),
+            ("python_write", f"python3 -c \"open('{real_agy}/antigravity-cli/brain/x', 'w')\""),
+            ("node_exec", f"node -e \"console.log('{real_agy}/antigravity-cli/brain/x')\""),
+            ("sh_c", f"sh -c 'cat {real_agy}/antigravity-cli/brain/{sid}/x'"),
+            ("eval_cmd", f"eval 'cat {real_agy}/antigravity-cli/brain/{sid}/x'"),
+            ("rg_pre", f"rg --pre sh ERROR {real_agy}/antigravity-cli/brain/{sid}/x.log"),
+            ("file_compile", f"file -C -m {real_agy}/antigravity-cli/brain/{sid}/x"),
+            ("unbalanced_quote", f'cat "{real_agy}/antigravity-cli/brain/{sid}/x.log'),
+            ("unbalanced_agy", 'cat ~/.ge"mini/config/hooks.json'),
+            ("split_quotes", "cat ~/'.ge'\"mi\"\\ni/config/hooks.json"),
+            ("split_vars", 'a=~/.gem; b=ini; cat "$a$b/config/hooks.json"'),
+            ("ansi_c_hex", "cat ~/$'\\x2egemini'/config/hooks.json"),
+            ("cmd_subst", f"cat $(echo {real_agy}/antigravity-cli/brain/{sid}/x.log)"),
+            ("subshell", f"(cat {real_agy}/antigravity-cli/brain/{sid}/x.log)"),
+            ("brace_expand", f"cat {real_agy}/antigravity-cli/{{brain/{sid}/x,antigravity-oauth-token}}"),
+            ("param_subst", f's="{real_agy}/antigravity-cli/brain/x"; cat "${{s/brain/config}}"'),
+            ("unknown_var", f"cat {real_agy}/antigravity-cli/brain/$UNKNOWN_PATH"),
+            ("spoofed_bin", f"/tmp/cat {real_agy}/antigravity-cli/brain/{sid}/x.log"),
+        ]
+        refused_files = [
+            ("write_agy_hooks", file_call("write_file", f"{real_agy}/config/hooks.json")),
+            ("edit_agy_settings", file_call("edit_file", f"{real_agy}/antigravity-cli/settings.json")),
+            ("write_agy_brain", file_call("write_file", f"{real_agy}/antigravity-cli/brain/{sid}/note.md")),
+            ("edit_agy_brain", file_call("edit_file", f"{real_agy}/antigravity-cli/brain/{sid}/note.md")),
+            *(
+                (f"custom_{d}", file_call("write_file", f"{d}/hooks.json"))
+                for d in AGY_CUSTOM_DIRS
+            ),
+        ]
+
+        batch = (
+            [{"label": label, "call": run_cmd(cmd)} for label, cmd in allowed_cmds]
+            + [{"label": label, "call": run_cmd(cmd)} for label, cmd in refused_cmds]
+            + [
+                {"label": "cwd_config", "call": run_cmd("ls -la", cwd=f"{real_agy}/config")},
+                {"label": "cwd_brain_cp_rel", "call": run_cmd("cp /tmp/a rel_out", cwd=str(brain_dir))},
+                {"label": "cwd_brain_ls", "call": run_cmd("ls -la", cwd=str(brain_dir))},
+            ]
+            + [{"label": label, "call": call} for label, call in refused_files]
+        )
+        res = await asyncio.wait_for(p.run("BATCH " + json.dumps(batch)), 30)
+        assert not res.is_error, res.error
+        assert not asked, f"bypass mode must not prompt for benign commands or refused agy touches: {asked}"
+
+        words = said(events).split()
+        outcomes = dict(zip(words[::2], words[1::2]))
+        for label, cmd in allowed_cmds:
+            assert outcomes.get(label) == "allow", f"expected allow for {label} ({cmd!r}), got {outcomes.get(label)}"
+            assert not _touches_agy_config(cmd, real_agy)
+        for label, cmd in refused_cmds:
+            assert outcomes.get(label) == "deny", f"expected deny for {label} ({cmd!r}), got {outcomes.get(label)}"
+            assert _touches_agy_config(cmd, real_agy)
+        assert outcomes.get("cwd_config") == "deny"
+        assert outcomes.get("cwd_brain_cp_rel") == "deny"
+        assert outcomes.get("cwd_brain_ls") == "allow"
+        for label, _ in refused_files:
+            assert outcomes.get(label) == "deny", f"expected file write/edit refusal for {label}"
+        # Missing agy_dir fails closed when an agy path is mentioned, while non-path `.gemini` stays allowed.
+        assert not _touches_agy_config("grep -iE 'rac\\.gemini.*' ~/.divan/logs/daemon.log", None)
+        assert _touches_agy_config(f"ls -la {real_agy}/antigravity-cli/brain/{sid}/", None)
+        await p.close()
+    asyncio.run(go())
+
+
+def _install_refusal_hook(message: str = "that is a main checkout") -> None:
+    hook = Path(tempfile.mkdtemp(prefix="dv-hook-")) / "guard.sh"
+    hook.write_text(f"#!/bin/sh\necho '{message}' >&2\nexit 2\n")
+    hook.chmod(0o755)
+    (Path(os.environ["DIVAN_CLAUDE_HOME"]) / "settings.json").write_text(
+        json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": str(hook)}]}]}})
+    )
+
+
+def test_case_a_guard_refusal_recovers_and_caps_looping_model(fake_gemini):
+    from divan.providers import gemini as gemini_mod
+
+    async def go():
+        # Built-in Divan agy-folder guard refusal recovers automatically when agy ends turn silently.
+        events_agy, asked_agy = [], []
+        p_agy = provider(events_agy, asked_agy, perm="bypass")
+        res_agy = await asyncio.wait_for(p_agy.run("REAL_ABORT_AGY_GUARD"), 10)
+        assert not res_agy.is_error, res_agy.error
+        assert "Recovered with another approach." in said(events_agy)
+        assert not asked_agy
+        prompts_agy = [m["params"]["prompt"][0]["text"] for m in sent(fake_gemini) if m.get("method") == "session/prompt"]
+        assert len(prompts_agy) == 2
+        assert "[Divan]" in prompts_agy[1] and "Antigravity configuration or account folders" in prompts_agy[1]
+
+        # Direct check of the remaining built-in Divan guard categories (secret-print, unreadable target, plan mode).
+        dec_secret, reason_secret = await p_agy._decide({
+            "name": "run_command",
+            "kind": "execute",
+            "title": "security find-generic-password -s test -w",
+            "args": {"CommandLine": "security find-generic-password -s test -w"},
+        })
+        assert dec_secret == "deny" and reason_secret
+        dec_nopath, reason_nopath = await p_agy._decide({
+            "name": "replace_file_content",
+            "kind": "edit",
+            "title": "Editing config",
+            "args": {},
+        })
+        assert dec_nopath == "deny" and reason_nopath and "target file or working folder" in reason_nopath
+        await p_agy.close()
+
+        events_plan, asked_plan = [], []
+        p_plan = provider(events_plan, asked_plan, perm="plan")
+        before_plan = len(sent(fake_gemini))
+        res_plan = await asyncio.wait_for(p_plan.run("REAL_ABORT_ONCE"), 10)
+        assert not res_plan.is_error, res_plan.error
+        assert "Recovered with another approach." in said(events_plan)
+        plan_prompts = [
+            m["params"]["prompt"][0]["text"]
+            for m in sent(fake_gemini)[before_plan:]
+            if m.get("method") == "session/prompt"
+        ]
+        assert len(plan_prompts) == 2 and "plan mode" in plan_prompts[1]
+        await p_plan.close()
+
+        # Claude Code PreToolUse hook refusal surfaces guard reason on tool.result and recovers via continuation.
+        _install_refusal_hook("that is a main checkout")
+        before = len(sent(fake_gemini))
+        events, asked = [], []
+        p = provider(events, asked, perm="bypass")
+        res = await asyncio.wait_for(p.run("REAL_ABORT_ONCE"), 10)
+        assert not res.is_error, res.error
+        assert not asked
+        assert res.usage == {"input_tokens": 11, "output_tokens": 6, "total_tokens": 17}
+        assert "OK, checking..." in said(events) and "Recovered with another approach." in said(events)
+        tool_results = [d for k, d in events if k == "tool.result"]
+        assert len(tool_results) == 1
+        assert tool_results[0]["is_error"] is True
+        assert "[Divan guard] Blocked: that is a main checkout" in tool_results[0]["output"]
+        prompts = [
+            m["params"]["prompt"][0]["text"]
+            for m in sent(fake_gemini)[before:]
+            if m.get("method") == "session/prompt"
+        ]
+        assert len(prompts) == 2
+        assert prompts[0] == "REAL_ABORT_ONCE"
+        assert "[Divan]" in prompts[1] and "that is a main checkout" in prompts[1]
+
+        # A model that keeps triggering guard refusals stops after MAX_GUARD_RECOVERIES (2) and returns an error.
+        assert gemini_mod.MAX_GUARD_RECOVERIES == 2
+        before_loop = len(sent(fake_gemini))
+        events_loop: list = []
+        p.emit = lambda kind, data, persist: _append_async(events_loop, (kind, data))
+        res_loop = await asyncio.wait_for(p.run("REAL_ABORT_LOOP"), 10)
+        assert res_loop.is_error and res_loop.error
+        assert "that is a main checkout" in res_loop.error
+        loop_prompts = [
+            m["params"]["prompt"][0]["text"]
+            for m in sent(fake_gemini)[before_loop:]
+            if m.get("method") == "session/prompt"
+        ]
+        assert len(loop_prompts) == 1 + gemini_mod.MAX_GUARD_RECOVERIES == 3
+
+        # A recovery prompt that still produces no assistant reply returns an error instead of silent idle.
+        events_empty: list = []
+        p.emit = lambda kind, data, persist: _append_async(events_empty, (kind, data))
+        res_empty = await asyncio.wait_for(p.run("REAL_ABORT_EMPTY_RECOVERY"), 10)
+        assert res_empty.is_error and res_empty.error
+        assert "that is a main checkout" in res_empty.error
+        await p.close()
+
+    asyncio.run(go())
+
+
+async def _append_async(target: list, item) -> None:
+    target.append(item)
+
+
+def test_case_b_post_refusal_stall_with_open_background_tool(fake_gemini, monkeypatch):
+    from divan.providers import gemini as gemini_mod
+
+    monkeypatch.setattr(gemini_mod, "POST_REFUSAL_STALL_S", 0.05)
+    monkeypatch.setattr(gemini_mod, "CANCEL_GRACE_S", 0.08)
+    _install_refusal_hook("that is a main checkout")
+
+    async def go():
+        # 1. fake_gemini honors session/cancel -> provider cancels wedged prompt and recovers on same session.
+        events, asked = [], []
+        p = provider(events, asked, perm="bypass")
+        res = await asyncio.wait_for(p.run("CASE_B_BG_STALL"), 5)
+        assert not res.is_error, res.error
+        assert not asked
+        assert "Recovered after background cancel." in said(events)
+        log = sent(fake_gemini)
+        methods = [m.get("method") for m in log if "method" in m]
+        assert "session/cancel" in methods
+        prompts = [m["params"]["prompt"][0]["text"] for m in log if m.get("method") == "session/prompt"]
+        assert len(prompts) == 2
+        assert "that is a main checkout" in prompts[1]
+        assert "pytest -q" in prompts[1] and "canceled" in prompts[1]
+        results = [d for k, d in events if k == "tool.result"]
+        assert len(results) == 2 and all(r["is_error"] for r in results)
+        # 2. A model looping in Case B also stops after MAX_GUARD_RECOVERIES (2) and returns an error.
+        before_loop = len(sent(fake_gemini))
+        res_loop = await asyncio.wait_for(p.run("CASE_B_BG_STALL_LOOP"), 5)
+        assert res_loop.is_error and res_loop.error
+        assert "that is a main checkout" in res_loop.error and "pytest -q" in res_loop.error
+        loop_prompts = [
+            m["params"]["prompt"][0]["text"]
+            for m in sent(fake_gemini)[before_loop:]
+            if m.get("method") == "session/prompt"
+        ]
+        assert len(loop_prompts) == 1 + gemini_mod.MAX_GUARD_RECOVERIES == 3
+        await p.close()
+
+        # 3. fake_gemini ignores session/cancel -> provider force-closes CLI and surfaces a clear error.
+        events2, asked2 = [], []
+        p2 = provider(events2, asked2, perm="bypass")
+        res2 = await asyncio.wait_for(p2.run("CASE_B_BG_STALL IGNORE_CANCEL"), 5)
+        assert res2.is_error and res2.error
+        assert "that is a main checkout" in res2.error
+        assert "pytest -q" in res2.error
+        assert p2._proc is None
+        await p2.close()
+        assert [t for t in asyncio.all_tasks() if t is not asyncio.current_task()] == []
+
+    asyncio.run(go())
+
+
+def test_general_silence_watchdog(fake_gemini, monkeypatch):
+    import time
+    from divan.providers import gemini as gemini_mod
+
+    async def go():
+        # (a) Open tool with no updates times out after OPEN_TOOL_SILENCE_S (and NOT earlier at IDLE_TURN_SILENCE_S).
+        monkeypatch.setattr(gemini_mod, "IDLE_TURN_SILENCE_S", 0.02)
+        monkeypatch.setattr(gemini_mod, "OPEN_TOOL_SILENCE_S", 0.09)
+        monkeypatch.setattr(gemini_mod, "CANCEL_GRACE_S", 0.08)
+        events_a, asked_a = [], []
+        p_a = provider(events_a, asked_a, perm="bypass")
+        t0 = time.monotonic()
+        res_a = await asyncio.wait_for(p_a.run("SILENCE_OPEN_TOOL"), 5)
+        elapsed_a = time.monotonic() - t0
+        assert res_a.is_error and res_a.error
+        assert elapsed_a >= 0.07
+        assert "Bash" in res_a.error and "sleep 9999" in res_a.error and "silence" in res_a.error
+        await p_a.close()
+
+        # (b) Silent prompt with no open tool times out after IDLE_TURN_SILENCE_S.
+        monkeypatch.setattr(gemini_mod, "IDLE_TURN_SILENCE_S", 0.05)
+        monkeypatch.setattr(gemini_mod, "OPEN_TOOL_SILENCE_S", 10.0)
+        events_b, asked_b = [], []
+        p_b = provider(events_b, asked_b, perm="bypass")
+        res_b = await asyncio.wait_for(p_b.run("SILENCE_IDLE_TURN"), 5)
+        assert res_b.is_error and res_b.error
+        assert "silence" in res_b.error and "no active tool" in res_b.error
+        await p_b.close()
+
+        # (c) Pending user approval does NOT trigger the silence watchdog while waiting for the user.
+        monkeypatch.setattr(gemini_mod, "IDLE_TURN_SILENCE_S", 0.04)
+        monkeypatch.setattr(gemini_mod, "OPEN_TOOL_SILENCE_S", 0.04)
+        events_c, asked_c = [], []
+
+        async def slow_approval(tool, inp, reason, hazard=None):
+            asked_c.append((tool, inp))
+            await asyncio.sleep(0.15)
+            return "allow"
+
+        p_c = provider(events_c, [], perm="ask")
+        p_c.approval = slow_approval
+        res_c = await asyncio.wait_for(p_c.run("hello ASK"), 5)
+        assert not res_c.is_error, res_c.error
+        assert len(asked_c) == 1
+        assert "decision allow" in said(events_c)
+        await p_c.close()
+
+        # (d) A fake_gemini that ignores session/cancel is terminated via close() so run() always returns.
+        monkeypatch.setattr(gemini_mod, "OPEN_TOOL_SILENCE_S", 0.04)
+        monkeypatch.setattr(gemini_mod, "IDLE_TURN_SILENCE_S", 10.0)
+        monkeypatch.setattr(gemini_mod, "CANCEL_GRACE_S", 0.05)
+        events_d, asked_d = [], []
+        p_d = provider(events_d, asked_d, perm="bypass")
+        await p_d._ensure()
+        wedged_proc = p_d._proc
+        assert wedged_proc is not None and wedged_proc.returncode is None
+        res_d = await asyncio.wait_for(p_d.run("SILENCE_OPEN_TOOL IGNORE_CANCEL"), 5)
+        assert res_d.is_error and res_d.error
+        assert "sleep 9999" in res_d.error
+        assert p_d._proc is None
+        assert wedged_proc.returncode is not None
+        await p_d.close()
+        assert [t for t in asyncio.all_tasks() if t is not asyncio.current_task()] == []
+
+    asyncio.run(go())
+
+
+def test_human_deny_and_user_stop_do_not_trigger_guard_auto_recovery(fake_gemini):
+    async def go():
+        # Human Deny from self.approval() is NOT a Divan guard refusal and must NOT auto-recover.
+        events, asked = [], []
+        p = provider(events, asked, perm="ask", answer="deny")
+        res = await asyncio.wait_for(p.run("REAL_ABORT_ONCE"), 5)
+        assert len(asked) == 1
+        assert not res.is_error, res.error
+        assert res.stop_reason == "end_turn"
+        assert "Recovered" not in said(events)
+        tool_results = [d for k, d in events if k == "tool.result"]
+        assert len(tool_results) == 1 and "[Divan guard]" not in tool_results[0]["output"]
+        prompts = [m["params"]["prompt"][0]["text"] for m in sent(fake_gemini) if m.get("method") == "session/prompt"]
+        assert prompts == ["REAL_ABORT_ONCE"]
+        await p.close()
+
+        # User stop (stop_event set) during a guard refusal also suppresses auto-recovery.
+        _install_refusal_hook("that is a main checkout")
+        before = len(sent(fake_gemini))
+        events_stop, asked_stop = [], []
+        p_stop = provider(events_stop, asked_stop, perm="bypass")
+        p_stop.stop_event = asyncio.Event()
+
+        async def emit_and_stop(kind, data, persist):
+            events_stop.append((kind, data))
+            if kind == "tool.use":
+                p_stop.stop_event.set()
+
+        p_stop.emit = emit_and_stop
+        res_stop = await asyncio.wait_for(p_stop.run("REAL_ABORT_ONCE"), 5)
+        assert not res_stop.is_error
+        assert res_stop.stop_reason == "interrupted"
+        assert "Recovered" not in said(events_stop)
+        stop_prompts = [
+            m["params"]["prompt"][0]["text"]
+            for m in sent(fake_gemini)[before:]
+            if m.get("method") == "session/prompt"
+        ]
+        assert stop_prompts == ["REAL_ABORT_ONCE"]
+        await p_stop.close()
+
+    asyncio.run(go())
+
+
+def test_interim_message_flushes_after_idle_while_waiting_on_open_tool(fake_gemini, monkeypatch):
+    from divan.providers import gemini as gemini_mod
+
+    monkeypatch.setattr(gemini_mod, "TEXT_FLUSH_IDLE_S", 0.08)
+
+    async def go():
+        recorded: list[tuple[str, dict, bool]] = []
+        interim_flushed = asyncio.Event()
+        gate = Path(tempfile.mkdtemp(prefix="dv-gate-")) / "done"
+
+        p = provider([], [], perm="bypass")
+
+        async def record_emit(kind, data, persist):
+            recorded.append((kind, data, persist))
+            if kind == "message.assistant":
+                interim_flushed.set()
+
+        p.emit = record_emit
+        script = [
+            {"tool_start": {"id": "bg-build", "title": "docker build .", "kind": "execute", "command": "docker build ."}},
+            {"chunk": "Building images "},
+            {"chunk": "and pushing to registry..."},
+            {"wait_file": str(gate), "timeout": 5.0},
+            {"tool_done": {"id": "bg-build", "status": "completed", "output": "built"}},
+            {"chunk": "All images uploaded."},
+        ]
+        run_task = asyncio.create_task(p.run("SCRIPT " + json.dumps(script)))
+        await asyncio.wait_for(interim_flushed.wait(), timeout=3.0)
+
+        # The turn is still waiting on the open tool, yet the interim message is already persisted.
+        assert not run_task.done()
+        assert p._in_turn is True
+        assert p._open_tool_ids() == ["bg-build"]
+        mid_turn_msgs = [(d, persist) for k, d, persist in recorded if k == "message.assistant"]
+        assert mid_turn_msgs == [
+            ({"segment": 0, "text": "Building images and pushing to registry..."}, True),
+        ]
+
+        gate.write_text("ok")
+        res = await asyncio.wait_for(run_task, 5)
+        assert not res.is_error, res.error
+        final_msgs = [(d, persist) for k, d, persist in recorded if k == "message.assistant"]
+        assert final_msgs == [
+            ({"segment": 0, "text": "Building images and pushing to registry..."}, True),
+            ({"segment": 1, "text": "All images uploaded."}, True),
+        ]
+        await p.close()
+
+    asyncio.run(go())
+
+
+def test_pause_or_thought_splits_interim_messages_into_distinct_segments(fake_gemini, monkeypatch):
+    from divan.providers import gemini as gemini_mod
+
+    async def go():
+        # (a) After a background-wake tool (invoke_subagent) completes, agent_thought_chunk
+        # flushes buffered interim status text before thinking.delta, even without an idle pause.
+        monkeypatch.setattr(gemini_mod, "TEXT_FLUSH_IDLE_S", 10.0)
+        recorded_a: list[tuple[str, dict, bool]] = []
+        p_a = provider([], [], perm="bypass")
+
+        async def emit_a(kind, data, persist):
+            recorded_a.append((kind, data, persist))
+
+        p_a.emit = emit_a
+        script_a = [
+            {"tool_start": {"id": "sub-1", "name": "invoke_subagent", "kind": "other",
+                            "title": "invoke_subagent (Container Inspector)", "raw_input": {"Role": "Inspector"}}},
+            {"tool_done": {"id": "sub-1", "status": "completed", "output": "conversationId: c-sub-1"}},
+            {"chunk": "First status update."},
+            {"thought": "Inspecting remaining containers..."},
+            {"chunk": "Second status update."},
+        ]
+        res_a = await asyncio.wait_for(p_a.run("SCRIPT " + json.dumps(script_a)), 5)
+        assert not res_a.is_error, res_a.error
+        msgs_a = [(d, persist) for k, d, persist in recorded_a if k == "message.assistant"]
+        assert msgs_a == [
+            ({"segment": 0, "text": "First status update."}, True),
+            ({"segment": 1, "text": "Second status update."}, True),
+        ]
+        first_msg_idx = next(i for i, (k, d, _) in enumerate(recorded_a)
+                             if k == "message.assistant" and d["segment"] == 0)
+        thought_idx = next(i for i, (k, _, _) in enumerate(recorded_a) if k == "thinking.delta")
+        second_delta_idx = next(i for i, (k, d, _) in enumerate(recorded_a)
+                                if k == "text.delta" and d["segment"] == 1)
+        assert first_msg_idx < thought_idx < second_delta_idx
+        await p_a.close()
+
+        # (b) While a background-wake tool (schedule) is waiting, an idle pause longer than
+        # TEXT_FLUSH_IDLE_S splits two interim message bursts into separate segments.
+        monkeypatch.setattr(gemini_mod, "TEXT_FLUSH_IDLE_S", 0.04)
+        recorded_b: list[tuple[str, dict, bool]] = []
+        first_flushed = asyncio.Event()
+        gate = Path(tempfile.mkdtemp(prefix="dv-gate-")) / "after-pause"
+        p_b = provider([], [], perm="bypass")
+
+        async def emit_b(kind, data, persist):
+            recorded_b.append((kind, data, persist))
+            if kind == "message.assistant" and data.get("segment") == 0:
+                first_flushed.set()
+
+        p_b.emit = emit_b
+        script_b = [
+            {"tool_start": {"id": "sched-1", "kind": "other", "title": "schedule (30s)"}},
+            {"tool_done": {"id": "sched-1", "status": "completed", "output": "scheduled"}},
+            {"chunk": "First message before pause."},
+            {"wait_file": str(gate), "timeout": 5.0},
+            {"chunk": "Second message after pause."},
+        ]
+        run_b = asyncio.create_task(p_b.run("SCRIPT " + json.dumps(script_b)))
+        await asyncio.wait_for(first_flushed.wait(), timeout=2.0)
+        gate.write_text("ok")
+        res_b = await asyncio.wait_for(run_b, 5)
+        assert not res_b.is_error, res_b.error
+        msgs_b = [(d, persist) for k, d, persist in recorded_b if k == "message.assistant"]
+        assert msgs_b == [
+            ({"segment": 0, "text": "First message before pause."}, True),
+            ({"segment": 1, "text": "Second message after pause."}, True),
+        ]
+        await p_b.close()
+
+    asyncio.run(go())
+
+
+def test_fast_streaming_chunks_coalesce_into_single_message(fake_gemini, monkeypatch):
+    from divan.providers import gemini as gemini_mod
+
+    async def go():
+        # (a) End-to-end fast streaming from fake_gemini coalesces all chunks into one message.assistant.
+        monkeypatch.setattr(gemini_mod, "TEXT_FLUSH_IDLE_S", 0.30)
+        recorded: list[tuple[str, dict, bool]] = []
+        p = provider([], [], perm="bypass")
+
+        async def record_emit(kind, data, persist):
+            recorded.append((kind, data, persist))
+
+        p.emit = record_emit
+        steps = [{"chunk": f"word-{i}" + (" " if i < 7 else "")} for i in range(8)]
+        res = await asyncio.wait_for(p.run("SCRIPT " + json.dumps(steps)), 5)
+        assert not res.is_error, res.error
+        deltas = [d for k, d, _ in recorded if k == "text.delta"]
+        assert len(deltas) == 8 and all(d["segment"] == 0 for d in deltas)
+        msgs = [(d, persist) for k, d, persist in recorded if k == "message.assistant"]
+        assert msgs == [
+            ({"segment": 0, "text": "word-0 word-1 word-2 word-3 word-4 word-5 word-6 word-7"}, True),
+        ]
+        await p.close()
+
+        # (b) Even while waiting on background work, each arriving chunk resets the idle timer so a
+        # stream longer than TEXT_FLUSH_IDLE_S whose inter-chunk gaps stay below TEXT_FLUSH_IDLE_S
+        # still coalesces into a single segment.
+        monkeypatch.setattr(gemini_mod, "TEXT_FLUSH_IDLE_S", 0.35)
+        paced: list[tuple[str, dict, bool]] = []
+        p_paced = provider([], [], perm="bypass")
+        p_paced.emit = lambda k, d, persist: _append_async(paced, (k, d, persist))
+        p_paced._in_turn = True
+        p_paced._background_wait = True
+        for i in range(6):
+            if i:
+                await asyncio.sleep(0.08)
+            await p_paced._update({
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": f"part-{i}" + (" " if i < 5 else "")},
+            })
+        assert p_paced._flush_timer is not None and not p_paced._flush_timer.done()
+        assert not [d for k, d, _ in paced if k == "message.assistant"]
+        await p_paced._flush()
+        p_paced._in_turn = False
+        paced_msgs = [(d, persist) for k, d, persist in paced if k == "message.assistant"]
+        assert paced_msgs == [
+            ({"segment": 0, "text": "part-0 part-1 part-2 part-3 part-4 part-5"}, True),
+        ]
+        await p_paced.close()
+
+    asyncio.run(go())
+
+
+def test_flush_timer_cleanup_and_concurrent_flush_no_duplicates(fake_gemini, monkeypatch):
+    from divan.providers import gemini as gemini_mod
+
+    async def go():
+        # (a) Normal completion and cancelled run() with an armed timer leave no active flush timer behind.
+        monkeypatch.setattr(gemini_mod, "TEXT_FLUSH_IDLE_S", 0.25)
+        recorded_done: list[tuple[str, dict, bool]] = []
+        p_done = provider([], [], perm="bypass")
+        p_done.emit = lambda k, d, persist: _append_async(recorded_done, (k, d, persist))
+        res = await asyncio.wait_for(p_done.run("hello"), 5)
+        assert not res.is_error, res.error
+        assert p_done._flush_timer is None and not p_done._flush_tasks
+        snap_done = list(recorded_done)
+        await asyncio.sleep(0.30)
+        assert recorded_done == snap_done
+        await p_done.close()
+
+        monkeypatch.setattr(gemini_mod, "TEXT_FLUSH_IDLE_S", 0.30)
+        recorded_cancel: list[tuple[str, dict, bool]] = []
+        saw_delta = asyncio.Event()
+        gate = Path(tempfile.mkdtemp(prefix="dv-gate-")) / "cancel"
+        p_cancel = provider([], [], perm="bypass")
+
+        async def emit_cancel(kind, data, persist):
+            recorded_cancel.append((kind, data, persist))
+            if kind == "text.delta":
+                saw_delta.set()
+
+        p_cancel.emit = emit_cancel
+        run_task = asyncio.create_task(
+            p_cancel.run("SCRIPT " + json.dumps([
+                {"tool_start": {"id": "bg-cancel", "title": "sleep 30", "kind": "execute", "command": "sleep 30"}},
+                {"chunk": "Partial before cancel"},
+                {"wait_file": str(gate)},
+            ]))
+        )
+        await asyncio.wait_for(saw_delta.wait(), timeout=3.0)
+        assert p_cancel._flush_timer is not None and not p_cancel._flush_timer.done()
+        run_task.cancel()
+        await asyncio.gather(run_task, return_exceptions=True)
+        assert p_cancel._flush_timer is None and not p_cancel._flush_tasks
+        snap_cancel = list(recorded_cancel)
+        await asyncio.sleep(0.35)
+        assert recorded_cancel == snap_cancel
+        gate.write_text("ok")
+        await p_cancel.close()
+
+        # (b) close() cancels any pending flush timer so nothing fires afterwards.
+        monkeypatch.setattr(gemini_mod, "TEXT_FLUSH_IDLE_S", 0.06)
+        recorded_close: list[tuple[str, dict, bool]] = []
+        p_close = provider([], [], perm="bypass")
+        p_close.emit = lambda k, d, persist: _append_async(recorded_close, (k, d, persist))
+        p_close._in_turn = True
+        p_close._background_wait = True
+        await p_close._update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Unflushed"}})
+        assert p_close._flush_timer is not None and not p_close._flush_timer.done()
+        await p_close.close()
+        assert p_close._flush_timer is None and not p_close._flush_tasks
+        assert [t for t in asyncio.all_tasks() if t is not asyncio.current_task()] == []
+        snap_close = list(recorded_close)
+        await asyncio.sleep(0.14)
+        assert recorded_close == snap_close
+        assert not [k for k, _, _ in recorded_close if k == "message.assistant"]
+
+        # (c) Concurrent _flush() right as the timer expires never emits a duplicate message.assistant.
+        monkeypatch.setattr(gemini_mod, "TEXT_FLUSH_IDLE_S", 0.02)
+        in_emit = asyncio.Event()
+        recorded_race: list[tuple[str, dict, bool]] = []
+        p_race = provider([], [], perm="bypass")
+
+        async def slow_emit(kind, data, persist):
+            if kind == "message.assistant":
+                in_emit.set()
+                await asyncio.sleep(0.03)
+            recorded_race.append((kind, data, persist))
+
+        p_race.emit = slow_emit
+        p_race._in_turn = True
+        p_race._background_wait = True
+        await p_race._update({"sessionUpdate": "agent_message_chunk",
+                              "content": {"type": "text", "text": "Concurrent boundary"}})
+        await asyncio.wait_for(in_emit.wait(), timeout=2.0)
+        await asyncio.gather(p_race._flush(), p_race._flush())
+        msgs_race = [(d, persist) for k, d, persist in recorded_race if k == "message.assistant"]
+        assert msgs_race == [({"segment": 0, "text": "Concurrent boundary"}, True)]
+        assert p_race._segment == 1
+
+        # Exact expiration-tick race across repeated trials.
+        monkeypatch.setattr(gemini_mod, "TEXT_FLUSH_IDLE_S", 0.005)
+        tick_events: list[tuple[str, dict, bool]] = []
+        p_tick = provider([], [], perm="bypass")
+
+        async def yield_emit(kind, data, persist):
+            await asyncio.sleep(0)
+            tick_events.append((kind, data, persist))
+
+        p_tick.emit = yield_emit
+        p_tick._in_turn = True
+        p_tick._background_wait = True
+        for i in range(10):
+            await p_tick._update({"sessionUpdate": "agent_message_chunk",
+                                  "content": {"type": "text", "text": f"tick-{i}"}})
+            await asyncio.sleep(0.005)
+            await p_tick._flush()
+        tick_msgs = [d for k, d, persist in tick_events if k == "message.assistant" and persist]
+        assert tick_msgs == [{"segment": i, "text": f"tick-{i}"} for i in range(10)]
+        await p_race.close()
+        await p_tick.close()
+        assert [t for t in asyncio.all_tasks() if t is not asyncio.current_task()] == []
+
+    asyncio.run(go())
+
+
+def test_mid_stream_pause_without_background_wait_does_not_flush_partial_text(fake_gemini, monkeypatch):
+    from divan.providers import gemini as gemini_mod
+
+    monkeypatch.setattr(gemini_mod, "TEXT_FLUSH_IDLE_S", 0.04)
+
+    async def go():
+        recorded: list[tuple[str, dict, bool]] = []
+        saw_mid_word = asyncio.Event()
+        gate = Path(tempfile.mkdtemp(prefix="dv-gate-")) / "resume"
+        p = provider([], [], perm="bypass")
+
+        async def record_emit(kind, data, persist):
+            recorded.append((kind, data, persist))
+            if kind == "text.delta" and data.get("text") == "microphone ac":
+                saw_mid_word.set()
+
+        p.emit = record_emit
+        # Also verify after a completed synchronous tool (so _segment == 1 and _open_tool_ids() is empty again).
+        script = [
+            {"tool_start": {"id": "read-1", "kind": "read", "title": "notes.txt"}},
+            {"tool_done": {"id": "read-1", "status": "completed", "output": "ok"}},
+            {"chunk": "Checking the "},
+            {"chunk": "microphone ac"},
+            {"wait_file": str(gate), "timeout": 5.0},
+            {"chunk": "cess setting now."},
+        ]
+        run_task = asyncio.create_task(p.run("SCRIPT " + json.dumps(script)))
+        await asyncio.wait_for(saw_mid_word.wait(), timeout=2.0)
+
+        # Wait well past TEXT_FLUSH_IDLE_S: no timer is armed and no partial message.assistant is persisted.
+        assert not p._waiting_on_background()
+        assert p._flush_timer is None
+        await asyncio.sleep(0.14)
+        assert [d for k, d, _ in recorded if k == "message.assistant"] == []
+
+        gate.write_text("ok")
+        res = await asyncio.wait_for(run_task, 5)
+        assert not res.is_error, res.error
+        msgs = [(d, persist) for k, d, persist in recorded if k == "message.assistant"]
+        assert msgs == [
+            ({"segment": 0, "text": "Checking the microphone access setting now."}, True),
+        ]
+        await p.close()
+
+    asyncio.run(go())
+
+
+def test_retried_thought_and_meta_reset_discard_aborted_partial_text(fake_gemini, monkeypatch):
+    from divan.config import Config
+    from divan.db import DB
+    from divan.providers import gemini as gemini_mod
+    from divan.session import ChatSession
+
+    monkeypatch.setattr(gemini_mod, "TEXT_FLUSH_IDLE_S", 0.04)
+
+    async def go():
+        # 1. Aborted partial stream -> pause > TEXT_FLUSH_IDLE_S -> retry agent_thought_chunk -> complete answer.
+        recorded: list[tuple[str, dict, bool]] = []
+        p = provider([], [], perm="bypass")
+        p.emit = lambda k, d, persist: _append_async(recorded, (k, d, persist))
+
+        script_retry = [
+            {"chunk": "Checking the micro"},
+            {"chunk": "phone ac"},
+            {"sleep": 0.10},
+            {"thought": "Stream stalled; retrying response..."},
+            {"thought": "Writing full explanation."},
+            {"chunk": "Microphone access is enabled in System Settings."},
+        ]
+        res = await asyncio.wait_for(p.run("SCRIPT " + json.dumps(script_retry)), 5)
+        assert not res.is_error, res.error
+
+        # Only the complete retried answer is persisted, still in segment 0.
+        msgs = [(d, persist) for k, d, persist in recorded if k == "message.assistant"]
+        assert msgs == [
+            ({"segment": 0, "text": "Microphone access is enabled in System Settings."}, True),
+        ]
+        # Exactly one clear-only reset text.delta was emitted, ephemerally, before thinking.delta.
+        resets = [(i, d, persist) for i, (k, d, persist) in enumerate(recorded)
+                  if k == "text.delta" and d.get("reset")]
+        assert len(resets) == 1
+        reset_idx, reset_data, reset_persist = resets[0]
+        assert reset_data == {"segment": 0, "text": "", "reset": True}
+        assert reset_persist is False
+        first_thought_idx = next(i for i, (k, _, _) in enumerate(recorded) if k == "thinking.delta")
+        retried_delta_idx = next(
+            i for i, (k, d, _) in enumerate(recorded)
+            if k == "text.delta" and d.get("text") == "Microphone access is enabled in System Settings."
+        )
+        assert reset_idx < first_thought_idx < retried_delta_idx
+        await p.close()
+
+        # 2. agent_message_chunk with _meta.reset=True cancels any pending flush timer,
+        # replaces buffered text, and emits text.delta with reset=True.
+        monkeypatch.setattr(gemini_mod, "TEXT_FLUSH_IDLE_S", 0.12)
+        recorded_meta: list[tuple[str, dict, bool]] = []
+        p_meta = provider([], [], perm="bypass")
+        p_meta.emit = lambda k, d, persist: _append_async(recorded_meta, (k, d, persist))
+        p_meta._in_turn = True
+        p_meta._background_wait = True
+
+        await p_meta._update({"sessionUpdate": "agent_message_chunk",
+                              "content": {"type": "text", "text": "Aborted interim fragment"}})
+        first_timer = p_meta._flush_timer
+        assert first_timer is not None and not first_timer.done()
+
+        await p_meta._update({
+            "sessionUpdate": "agent_message_chunk",
+            "_meta": {"reset": True},
+            "content": {"type": "text", "text": "Clean replacement "},
+        })
+        assert first_timer.cancelled() or first_timer.done()
+        assert p_meta._seg_text == ["Clean replacement "]
+        await p_meta._update({
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "status."},
+        })
+        await p_meta._flush()
+        p_meta._in_turn = False
+        await p_meta.close()
+
+        meta_deltas = [d for k, d, persist in recorded_meta if k == "text.delta" and not persist]
+        assert meta_deltas == [
+            {"segment": 0, "text": "Aborted interim fragment"},
+            {"segment": 0, "text": "Clean replacement ", "reset": True},
+            {"segment": 0, "text": "status."},
+        ]
+        meta_msgs = [(d, persist) for k, d, persist in recorded_meta if k == "message.assistant"]
+        assert meta_msgs == [
+            ({"segment": 0, "text": "Clean replacement status."}, True),
+        ]
+
+        # 3. End-to-end through ChatSession + secret_values.Stream + SQLite DB.
+        broadcasted: list[dict] = []
+        db = DB(Path(tempfile.mkdtemp(prefix="dv-gemdb-")) / "db.sqlite")
+        cwd = tempfile.mkdtemp(prefix="dv-gemcwd-")
+        chat = db.create_chat(provider="gemini", model="gemini-4-neon-low", effort=None,
+                              perm_mode="bypass", cwd=cwd)
+        home = Path(tempfile.mkdtemp(prefix="dv-gemhome-"))
+        (home / ".gemini" / "antigravity-cli").mkdir(parents=True)
+        (home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token").write_text(
+            json.dumps({"token": {"refresh_token": "1//test"}})
+        )
+
+        async def on_broadcast(ev):
+            broadcasted.append(ev)
+
+        async def on_notify(*_a, **_k):
+            return None
+
+        session = ChatSession(chat, db, Config(), on_broadcast, on_notify)
+        session.resolve_account = lambda _c: (str(home), {})
+        gp = session._make_provider(db.get_chat(session.chat_id))
+        res_e2e = await asyncio.wait_for(gp.run("SCRIPT " + json.dumps(script_retry)), 5)
+        assert not res_e2e.is_error, res_e2e.error
+        await gp.close()
+
+        persisted_assistants = [e["data"] for e in db.events(session.chat_id) if e["event"] == "message.assistant"]
+        assert persisted_assistants == [
+            {"segment": 0, "text": "Microphone access is enabled in System Settings."},
+        ]
+        wire_resets = [e for e in broadcasted if e["event"] == "text.delta" and e["data"].get("reset")]
+        assert len(wire_resets) == 1
+        assert wire_resets[0]["data"] == {"segment": 0, "text": "", "reset": True}
+
+    asyncio.run(go())
+
+
+def test_tool_result_flushes_interim_text_and_background_wake_tools_preserve_interim_flushes(fake_gemini, monkeypatch):
+    from divan.providers import gemini as gemini_mod
+
+    async def go():
+        # 1. When an open tool finishes before TEXT_FLUSH_IDLE_S elapses, buffered interim text
+        # flushes before tool.result so it never merges into the post-tool answer.
+        monkeypatch.setattr(gemini_mod, "TEXT_FLUSH_IDLE_S", 10.0)
+        recorded_tool: list[tuple[str, dict, bool]] = []
+        p_tool = provider([], [], perm="bypass")
+        p_tool.emit = lambda k, d, persist: _append_async(recorded_tool, (k, d, persist))
+
+        script_tool = [
+            {"tool_start": {"id": "t-open", "title": "pytest -q", "kind": "execute", "command": "pytest -q"}},
+            {"chunk": "Running the test suite now..."},
+            {"tool_done": {"id": "t-open", "status": "completed", "output": "12 passed"}},
+            {"chunk": "All 12 tests passed."},
+        ]
+        res_tool = await asyncio.wait_for(p_tool.run("SCRIPT " + json.dumps(script_tool)), 5)
+        assert not res_tool.is_error, res_tool.error
+
+        order = [(k, d.get("segment") if k == "message.assistant" else d.get("id"))
+                 for k, d, _ in recorded_tool if k in ("tool.use", "message.assistant", "tool.result")]
+        assert order == [
+            ("tool.use", "t-open"),
+            ("message.assistant", 0),
+            ("tool.result", "t-open"),
+            ("message.assistant", 1),
+        ]
+        assert [d for k, d, _ in recorded_tool if k == "message.assistant"] == [
+            {"segment": 0, "text": "Running the test suite now..."},
+            {"segment": 1, "text": "All 12 tests passed."},
+        ]
+        await p_tool.close()
+
+        # 2. Every background-wake tool (invoke_subagent, schedule, run_workflow, swarm) sets
+        # _background_wait for the turn (even after its tool_call completes), and resets on the next run().
+        monkeypatch.setattr(gemini_mod, "TEXT_FLUSH_IDLE_S", 0.04)
+        for wake_tool, call_info in (
+            ("invoke_subagent", {"id": "w1", "name": "invoke_subagent", "kind": "other", "title": "Researcher"}),
+            ("schedule", {"id": "w2", "kind": "other", "title": "schedule (60s)"}),
+            ("run_workflow", {"id": "w3", "kind": "other", "title": "Run workflow: audit modules"}),
+            ("swarm", {"id": "w4", "name": "swarm", "kind": "other", "title": "swarm (add worker)"}),
+        ):
+            recorded_w: list[tuple[str, dict, bool]] = []
+            p_w = provider([], [], perm="bypass")
+            p_w.emit = lambda k, d, persist: _append_async(recorded_w, (k, d, persist))
+            script_w = [
+                {"tool_start": call_info},
+                {"tool_done": {"id": call_info["id"], "status": "completed", "output": "started"}},
+                {"chunk": f"Waiting after {wake_tool}..."},
+                {"sleep": 0.10},
+                {"chunk": f"Wakeup arrived from {wake_tool}."},
+                {"thought": "Summarizing background output..."},
+                {"chunk": f"Final summary for {wake_tool}."},
+            ]
+            res_w = await asyncio.wait_for(p_w.run("SCRIPT " + json.dumps(script_w)), 5)
+            assert not res_w.is_error, res_w.error
+            assert p_w._background_wait is True
+            msgs_w = [d for k, d, _ in recorded_w if k == "message.assistant"]
+            assert msgs_w == [
+                {"segment": 0, "text": f"Waiting after {wake_tool}..."},
+                {"segment": 1, "text": f"Wakeup arrived from {wake_tool}."},
+                {"segment": 2, "text": f"Final summary for {wake_tool}."},
+            ]
+
+            # Next turn on the same provider resets _background_wait so normal pauses coalesce again.
+            recorded_next: list[tuple[str, dict, bool]] = []
+            p_w.emit = lambda k, d, persist: _append_async(recorded_next, (k, d, persist))
+            res_next = await asyncio.wait_for(
+                p_w.run("SCRIPT " + json.dumps([
+                    {"chunk": "Normal turn "},
+                    {"sleep": 0.10},
+                    {"chunk": "stays intact."},
+                ])),
+                5,
+            )
+            assert not res_next.is_error, res_next.error
+            assert p_w._background_wait is False
+            assert [d for k, d, _ in recorded_next if k == "message.assistant"] == [
+                {"segment": 0, "text": "Normal turn stays intact."},
+            ]
+            await p_w.close()
+
+    asyncio.run(go())
+
+
+def test_inline_transient_api_error_resets_bubble_and_retries_reprompt_or_continuation(fake_gemini, monkeypatch):
+    from divan.providers import gemini as gemini_mod
+
+    monkeypatch.setattr(gemini_mod, "INLINE_ERROR_BACKOFF_S", 0.01)
+
+    async def go():
+        # 1. Standalone 404 banner when nothing ran yet: resets streamed bubble and re-prompts
+        # with the original prompt + attachments, succeeding on retry without a stale warning bubble.
+        note_file = Path(tempfile.mkdtemp(prefix="dv-attach-")) / "context.txt"
+        note_file.write_text("attached context")
+        recorded: list[tuple[str, dict, bool]] = []
+        p = provider([], [], perm="bypass")
+        p.emit = lambda k, d, persist: _append_async(recorded, (k, d, persist))
+
+        seq_404 = [
+            [
+                {"chunk": "⚠ NOT_FOUND "},
+                {"chunk": "(code 404): Requested entity was not found.\n"},
+                {"usage": {"inputTokens": 3, "outputTokens": 1, "totalTokens": 4}},
+            ],
+            [
+                {"chunk": "Entity found and answered cleanly."},
+                {"usage": {"inputTokens": 7, "outputTokens": 5, "totalTokens": 12}},
+            ],
+        ]
+        prompt_text = "SEQUENCE " + json.dumps(seq_404)
+        res = await asyncio.wait_for(
+            p.run(prompt_text, attachments=[{"kind": "file", "path": str(note_file)}]),
+            5,
+        )
+        assert not res.is_error, res.error
+        assert res.stop_reason == "end_turn"
+        assert res.usage == {"input_tokens": 10, "output_tokens": 6, "total_tokens": 16}
+
+        msgs = [(d, persist) for k, d, persist in recorded if k == "message.assistant"]
+        assert msgs == [
+            ({"segment": 0, "text": "Entity found and answered cleanly."}, True),
+        ]
+        resets = [(i, d, persist) for i, (k, d, persist) in enumerate(recorded)
+                  if k == "text.delta" and d.get("reset")]
+        assert len(resets) == 1
+        reset_idx, reset_data, reset_persist = resets[0]
+        assert reset_data == {"segment": 0, "text": "", "reset": True}
+        assert reset_persist is False
+        retried_idx = next(
+            i for i, (k, d, _) in enumerate(recorded)
+            if k == "text.delta" and d.get("text") == "Entity found and answered cleanly."
+        )
+        assert reset_idx < retried_idx
+
+        prompts = [m["params"]["prompt"] for m in sent(fake_gemini) if m.get("method") == "session/prompt"]
+        assert len(prompts) == 2
+        # Nothing ran before the 404, so retry re-sent the exact initial blocks including the attachment.
+        assert prompts[0] == prompts[1]
+        assert len(prompts[1]) == 2 and "Attachment [file]:" in prompts[1][1]["text"]
+
+        # 2. All transient HTTP codes (408, 500, 502, 503, 504) and variation-selector ⚠️ recover cleanly.
+        for banner in (
+            "⚠ REQUEST_TIMEOUT (code 408): Request timed out.",
+            "⚠ INTERNAL (code 500): Internal error encountered.",
+            "⚠ BAD_GATEWAY (code 502): Bad gateway.",
+            "⚠️ UNAVAILABLE (code 503): The service is currently unavailable.",
+            "⚠ DEADLINE_EXCEEDED (code 504): Deadline expired before operation could complete.",
+        ):
+            rec_code: list[tuple[str, dict, bool]] = []
+            p.emit = lambda k, d, persist, _t=rec_code: _append_async(_t, (k, d, persist))
+            res_code = await asyncio.wait_for(
+                p.run("SEQUENCE " + json.dumps([[{"chunk": banner}], [{"chunk": "Recovered OK."}]])),
+                5,
+            )
+            assert not res_code.is_error, f"expected recovery for {banner!r}, got {res_code.error}"
+            assert [d for k, d, _ in rec_code if k == "message.assistant"] == [
+                {"segment": 0, "text": "Recovered OK."},
+            ]
+            assert any(k == "text.delta" and d == {"segment": 0, "text": "", "reset": True}
+                       for k, d, _ in rec_code)
+
+        # 3. After a tool call (and earlier flushed segment) already executed in the turn,
+        # transient inline error resets only segment 1 and sends a safe [Divan] continuation prompt.
+        before_tool = len(sent(fake_gemini))
+        rec_tool: list[tuple[str, dict, bool]] = []
+        p.emit = lambda k, d, persist: _append_async(rec_tool, (k, d, persist))
+        seq_after_tool = [
+            [
+                {"chunk": "Reading configuration file..."},
+                {"tool_start": {"id": "read-cfg", "kind": "read", "title": "config.json"}},
+                {"tool_done": {"id": "read-cfg", "status": "completed", "output": "{\"ok\": true}"}},
+                {"chunk": "⚠ UNAVAILABLE (code 503): The model is overloaded. Please try again later."},
+            ],
+            [
+                {"chunk": "Configuration is valid."},
+            ],
+        ]
+        res_tool = await asyncio.wait_for(
+            p.run(
+                "SEQUENCE " + json.dumps(seq_after_tool),
+                attachments=[{"kind": "file", "path": str(note_file)}],
+            ),
+            5,
+        )
+        assert not res_tool.is_error, res_tool.error
+        assert [d for k, d, _ in rec_tool if k == "message.assistant"] == [
+            {"segment": 0, "text": "Reading configuration file..."},
+            {"segment": 1, "text": "Configuration is valid."},
+        ]
+        assert [d for k, d, _ in rec_tool if k == "text.delta" and d.get("reset")] == [
+            {"segment": 1, "text": "", "reset": True},
+        ]
+        tool_prompts = [
+            m["params"]["prompt"]
+            for m in sent(fake_gemini)[before_tool:]
+            if m.get("method") == "session/prompt"
+        ]
+        assert len(tool_prompts) == 2
+        assert len(tool_prompts[1]) == 1
+        assert tool_prompts[1][0]["text"] == gemini_mod.INLINE_RETRY_CONTINUATION_PROMPT
+
+        # 4. Even while _background_wait is active with a short TEXT_FLUSH_IDLE_S, a paused
+        # multi-chunk inline error banner is not prematurely persisted by the idle timer.
+        monkeypatch.setattr(gemini_mod, "TEXT_FLUSH_IDLE_S", 0.02)
+        rec_bg: list[tuple[str, dict, bool]] = []
+        p.emit = lambda k, d, persist: _append_async(rec_bg, (k, d, persist))
+        seq_bg = [
+            [
+                {"tool_start": {"id": "sched-bg", "kind": "other", "title": "schedule (15s)"}},
+                {"tool_done": {"id": "sched-bg", "status": "completed", "output": "scheduled"}},
+                {"chunk": "⚠ NOT_FOUND "},
+                {"sleep": 0.05},
+                {"chunk": "(code 404): Requested entity was not found."},
+            ],
+            [
+                {"chunk": "Timer finished cleanly."},
+            ],
+        ]
+        res_bg = await asyncio.wait_for(p.run("SEQUENCE " + json.dumps(seq_bg)), 5)
+        assert not res_bg.is_error, res_bg.error
+        assert [d for k, d, _ in rec_bg if k == "message.assistant"] == [
+            {"segment": 0, "text": "Timer finished cleanly."},
+        ]
+        await p.close()
+
+        # 5. User stop during retry backoff aborts immediately with stop_reason="interrupted".
+        monkeypatch.setattr(gemini_mod, "INLINE_ERROR_BACKOFF_S", 5.0)
+        before_stop = len(sent(fake_gemini))
+        rec_stop: list[tuple[str, dict, bool]] = []
+        p_stop = provider([], [], perm="bypass")
+        p_stop.stop_event = asyncio.Event()
+
+        async def emit_stop(kind, data, persist):
+            rec_stop.append((kind, data, persist))
+            if kind == "text.delta" and data.get("reset"):
+                asyncio.get_running_loop().call_later(0.02, p_stop.stop_event.set)
+
+        p_stop.emit = emit_stop
+        res_stop = await asyncio.wait_for(
+            p_stop.run("SEQUENCE " + json.dumps([
+                [{"chunk": "⚠ NOT_FOUND (code 404): Requested entity was not found."}],
+                [{"chunk": "Should never run."}],
+            ])),
+            2,
+        )
+        assert not res_stop.is_error
+        assert res_stop.stop_reason == "interrupted"
+        assert [d for k, d, _ in rec_stop if k == "message.assistant"] == []
+        stop_prompts = [
+            m for m in sent(fake_gemini)[before_stop:] if m.get("method") == "session/prompt"
+        ]
+        assert len(stop_prompts) == 1
+        await p_stop.close()
+
+    asyncio.run(go())
+
+
+def test_inline_api_error_retry_exhaustion_and_auth_or_quota_classification(fake_gemini, monkeypatch):
+    from divan.config import Config
+    from divan.db import DB
+    from divan.providers import gemini as gemini_mod
+    from divan.session import ChatSession
+
+    monkeypatch.setattr(gemini_mod, "INLINE_ERROR_BACKOFF_S", 0.01)
+
+    async def go():
+        p = provider([], [], perm="bypass")
+
+        # 1. Transient retry exhaustion: stops after 1 + MAX_INLINE_ERROR_RETRIES attempts,
+        # resets every streamed warning bubble, persists zero assistant messages, and returns is_error=True.
+        total_attempts = 1 + gemini_mod.MAX_INLINE_ERROR_RETRIES
+        rec_exhaust: list[tuple[str, dict, bool]] = []
+        p.emit = lambda k, d, persist: _append_async(rec_exhaust, (k, d, persist))
+        before_exhaust = len(sent(fake_gemini)) if fake_gemini.exists() else 0
+        seq_exhaust = [
+            [{"chunk": "⚠ NOT_FOUND (code 404): Requested entity was not found."}]
+            for _ in range(total_attempts + 2)
+        ]
+        res_exhaust = await asyncio.wait_for(p.run("SEQUENCE " + json.dumps(seq_exhaust)), 5)
+        assert res_exhaust.is_error is True
+        assert not res_exhaust.auth_failed
+        assert res_exhaust.error and "NOT_FOUND (code 404)" in res_exhaust.error
+        exhaust_prompts = [
+            m for m in sent(fake_gemini)[before_exhaust:] if m.get("method") == "session/prompt"
+        ]
+        assert len(exhaust_prompts) == total_attempts
+        assert [d for k, d, _ in rec_exhaust if k == "message.assistant"] == []
+        exhaust_resets = [d for k, d, persist in rec_exhaust if k == "text.delta" and d.get("reset") and not persist]
+        assert len(exhaust_resets) == total_attempts
+
+        # 2. 401 UNAUTHENTICATED: fails immediately without transient retry and sets auth_failed=True.
+        rec_401: list[tuple[str, dict, bool]] = []
+        p.emit = lambda k, d, persist: _append_async(rec_401, (k, d, persist))
+        before_401 = len(sent(fake_gemini))
+        res_401 = await asyncio.wait_for(
+            p.run("SEQUENCE " + json.dumps([
+                [{"chunk": "⚠ UNAUTHENTICATED (code 401): Request had invalid authentication credentials."}],
+                [{"chunk": "Must not retry inside provider."}],
+            ])),
+            5,
+        )
+        assert res_401.is_error is True
+        assert res_401.auth_failed is True
+        assert res_401.error and "UNAUTHENTICATED (code 401)" in res_401.error
+        assert not LIMIT_BLIP_RE.search(res_401.error)
+        assert len([m for m in sent(fake_gemini)[before_401:] if m.get("method") == "session/prompt"]) == 1
+        assert [d for k, d, _ in rec_401 if k == "message.assistant"] == []
+        assert [d for k, d, _ in rec_401 if k == "text.delta" and d.get("reset")] == [
+            {"segment": 0, "text": "", "reset": True},
+        ]
+
+        # 3. 403 PERMISSION_DENIED: fails immediately with is_error=True (auth_failed=False for plain
+        # permission refusal, auth_failed=True when credentials expired, and quota limit when quota-related).
+        rec_403: list[tuple[str, dict, bool]] = []
+        p.emit = lambda k, d, persist: _append_async(rec_403, (k, d, persist))
+        before_403 = len(sent(fake_gemini))
+        res_403 = await asyncio.wait_for(
+            p.run("SEQUENCE " + json.dumps([
+                [{"chunk": "⚠ PERMISSION_DENIED (code 403): The caller does not have permission."}],
+                [{"chunk": "Must not retry."}],
+            ])),
+            5,
+        )
+        assert res_403.is_error is True
+        assert res_403.auth_failed is False
+        assert res_403.error and "PERMISSION_DENIED (code 403)" in res_403.error
+        assert len([m for m in sent(fake_gemini)[before_403:] if m.get("method") == "session/prompt"]) == 1
+        assert [d for k, d, _ in rec_403 if k == "message.assistant"] == []
+        assert [d for k, d, _ in rec_403 if k == "text.delta" and d.get("reset")] == [
+            {"segment": 0, "text": "", "reset": True},
+        ]
+
+        res_403_auth = await asyncio.wait_for(
+            p.run("SCRIPT " + json.dumps([
+                {"chunk": "⚠ PERMISSION_DENIED (code 403): OAuth token has expired."},
+            ])),
+            5,
+        )
+        assert res_403_auth.is_error is True and res_403_auth.auth_failed is True
+
+        rec_403_quota: list[tuple[str, dict, bool]] = []
+        p.emit = lambda k, d, persist: _append_async(rec_403_quota, (k, d, persist))
+        res_403_quota = await asyncio.wait_for(
+            p.run("SCRIPT " + json.dumps([
+                {"chunk": "⚠ PERMISSION_DENIED (code 403): Quota exceeded for quota metric 'Requests'."},
+            ])),
+            5,
+        )
+        assert res_403_quota.is_error is True and res_403_quota.auth_failed is False
+        assert res_403_quota.error and LIMIT_BLIP_RE.search(res_403_quota.error)
+        assert any(k == "limits" and d.get("status") == "rejected" for k, d, _ in rec_403_quota)
+
+        # 4. 429 RESOURCE_EXHAUSTED: fails immediately without transient retry, resets bubble,
+        # emits rejected 5-hour limits event, and formats error matching LIMIT_BLIP_RE.
+        rec_429: list[tuple[str, dict, bool]] = []
+        p.emit = lambda k, d, persist: _append_async(rec_429, (k, d, persist))
+        before_429 = len(sent(fake_gemini))
+        res_429 = await asyncio.wait_for(
+            p.run("SEQUENCE " + json.dumps([
+                [{"chunk": "⚠ RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota)."}],
+                [{"chunk": "Must not retry."}],
+            ])),
+            5,
+        )
+        assert res_429.is_error is True
+        assert res_429.auth_failed is False
+        assert res_429.error and LIMIT_BLIP_RE.search(res_429.error), res_429.error
+        assert len([m for m in sent(fake_gemini)[before_429:] if m.get("method") == "session/prompt"]) == 1
+        assert [d for k, d, _ in rec_429 if k == "message.assistant"] == []
+        assert [d for k, d, _ in rec_429 if k == "text.delta" and d.get("reset")] == [
+            {"segment": 0, "text": "", "reset": True},
+        ]
+        limits_429 = [d for k, d, _ in rec_429 if k == "limits"]
+        assert len(limits_429) == 1 and limits_429[0]["status"] == "rejected" and limits_429[0]["resets_at"]
+        await p.close()
+
+        # 5. End-to-end through ChatSession + secret_values.Stream + SQLite DB:
+        #    (a) transient 404 retry broadcasts reset=True and persists only real message.assistant + turn.done;
+        #    (b) exhausted retry / non-transient error persists turn.error instead of a false turn.done.
+        broadcasted: list[dict] = []
+        db = DB(Path(tempfile.mkdtemp(prefix="dv-gemdb-")) / "db.sqlite")
+        cwd = tempfile.mkdtemp(prefix="dv-gemcwd-")
+        chat = db.create_chat(provider="gemini", model="gemini-4-neon-low", effort=None,
+                              perm_mode="bypass", cwd=cwd)
+        home = Path(tempfile.mkdtemp(prefix="dv-gemhome-"))
+        (home / ".gemini" / "antigravity-cli").mkdir(parents=True)
+        (home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token").write_text(
+            json.dumps({"token": {"refresh_token": "1//test"}})
+        )
+
+        async def on_broadcast(ev):
+            broadcasted.append(ev)
+
+        async def on_notify(*_a, **_k):
+            return None
+
+        session = ChatSession(chat, db, Config(), on_broadcast, on_notify)
+        session.resolve_account = lambda _c: (str(home), {})
+
+        await session.send(
+            "SEQUENCE " + json.dumps([
+                [{"chunk": "⚠ NOT_FOUND (code 404): Requested entity was not found."}],
+                [{"chunk": "Delivered after retry."}],
+            ]),
+            None,
+        )
+        while session.is_busy():
+            await asyncio.sleep(0.01)
+
+        events_ok = db.events(session.chat_id)
+        assert [e["event"] for e in events_ok if e["event"] != "message.delivery"] == [
+            "message.user",
+            "message.assistant",
+            "turn.done",
+        ]
+        assistants_ok = [e["data"] for e in events_ok if e["event"] == "message.assistant"]
+        assert assistants_ok == [{"segment": 0, "text": "Delivered after retry."}]
+        assert any(
+            e["event"] == "text.delta" and e["data"] == {"segment": 0, "text": "", "reset": True}
+            for e in broadcasted
+        )
+
+        await session.send(
+            "SCRIPT " + json.dumps([
+                {"chunk": "⚠ PERMISSION_DENIED (code 403): The caller does not have permission."},
+            ]),
+            None,
+        )
+        while session.is_busy():
+            await asyncio.sleep(0.01)
+
+        events_after_403 = db.events(session.chat_id)[len(events_ok):]
+        assert [e["event"] for e in events_after_403 if e["event"] != "message.delivery"] == [
+            "message.user",
+            "turn.error",
+        ]
+        err_403 = next(e["data"] for e in events_after_403 if e["event"] == "turn.error")
+        assert "PERMISSION_DENIED (code 403)" in err_403["message"]
+
+        seen_before_503 = len(db.events(session.chat_id))
+        await session.send(
+            "SEQUENCE " + json.dumps([
+                [{"chunk": "⚠ UNAVAILABLE (code 503): The service is currently unavailable."}]
+                for _ in range(total_attempts)
+            ]),
+            None,
+        )
+        while session.is_busy():
+            await asyncio.sleep(0.01)
+        await session.close()
+
+        events_after_503 = db.events(session.chat_id)[seen_before_503:]
+        assert [e["event"] for e in events_after_503 if e["event"] != "message.delivery"] == [
+            "message.user",
+            "turn.error",
+        ]
+        err_503 = next(e["data"] for e in events_after_503 if e["event"] == "turn.error")
+        assert "UNAVAILABLE (code 503)" in err_503["message"]
+
+    asyncio.run(go())
+
+
+def test_normal_prose_quoting_or_mentioning_inline_error_banner_is_delivered_normally(fake_gemini, monkeypatch):
+    from divan.providers import gemini as gemini_mod
+
+    monkeypatch.setattr(gemini_mod, "INLINE_ERROR_BACKOFF_S", 0.01)
+
+    prose_replies = [
+        (
+            "Earlier the turn failed with '⚠ NOT_FOUND (code 404): Requested entity was not found.' "
+            "before ending. I inspected gemini.py and added bounded automatic retries."
+        ),
+        (
+            "'⚠ NOT_FOUND (code 404): Requested entity was not found.' is an inline error banner "
+            "emitted by agy acp. Normal replies quoting it must not be retried."
+        ),
+        (
+            "`⚠ NOT_FOUND (code 404): Requested entity was not found.` was recorded in event #69066. "
+            "The fix resets the open bubble only when the entire segment is that banner."
+        ),
+        (
+            "\"⚠ UNAUTHENTICATED (code 401): Request had invalid authentication credentials.\" and "
+            "\"⚠ RESOURCE_EXHAUSTED (code 429): Quota exceeded.\" are classified as non-transient errors."
+        ),
+        (
+            "Here is the exact line from the database:\n"
+            "⚠ NOT_FOUND (code 404): Requested entity was not found.\n"
+            "It is now retried up to three times."
+        ),
+        (
+            "⚠ NOT_FOUND (code 404): Requested entity was not found.\n\n"
+            "The banner above happens when Google's streaming backend loses the session handle."
+        ),
+        (
+            "⚠ NOT_FOUND (code 404) is handled automatically now. All tests pass."
+        ),
+        (
+            "> ⚠ NOT_FOUND (code 404): Requested entity was not found.\n\n"
+            "That quoted line was emitted by agy acp before end_turn."
+        ),
+    ]
+
+    for sample in prose_replies:
+        assert gemini_mod._parse_inline_api_error(sample) is None, f"misclassified prose: {sample!r}"
+
+    async def go():
+        p = provider([], [], perm="bypass")
+        for sample in prose_replies:
+            recorded: list[tuple[str, dict, bool]] = []
+            p.emit = lambda k, d, persist, _r=recorded: _append_async(_r, (k, d, persist))
+            before = len(sent(fake_gemini)) if fake_gemini.exists() else 0
+            res = await asyncio.wait_for(
+                p.run("SCRIPT " + json.dumps([{"chunk": sample}])),
+                5,
+            )
+            assert not res.is_error, f"prose misclassified as error ({res.error}): {sample!r}"
+            assert not res.auth_failed
+            prompts = [m for m in sent(fake_gemini)[before:] if m.get("method") == "session/prompt"]
+            assert len(prompts) == 1
+            assert not [d for k, d, _ in recorded if k == "text.delta" and d.get("reset")]
+            assert [d for k, d, _ in recorded if k == "message.assistant"] == [
+                {"segment": 0, "text": sample.strip()},
+            ]
+        await p.close()
+
     asyncio.run(go())

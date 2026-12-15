@@ -138,7 +138,9 @@ export function startBlock(t: Ticket, snap: QueueSnap, now: number): string | nu
   if (t.status !== 'queued') return null;
   const x = t as Ticket & Extra;
   const ev = t.last_event;
-  const until = (msg: string | undefined) => /until (\d{1,2}:\d{2})/.exec(msg || '')?.[1];
+  // The first clock time the queue wrote, with its date when it is not today's. Read without the
+  // word before it, since the queue words these lines in the owner's language (ustabasi/words.py).
+  const until = (msg: string | undefined) => /(?:^|[^\d.:])((?:\d{2}\.\d{2} )?\d{1,2}:\d{2})(?!\d)/.exec(msg || '')?.[1];
   if (x.wake_at && x.wake_at > now) return tl('workTheWorkerAskedTo', { hm: hm(x.wake_at) });
   if (ev?.kind === 'waiting') {
     const u = until(ev.msg);

@@ -1,13 +1,20 @@
 #!/usr/bin/env python3
 """Stand-in for the GitHub CLI, so the CI watch can be tested without GitHub.
 
-Only `gh run list ... --json ...` is answered. Every call is appended to $FAKE_GH_LOG as a
-JSON argv list. What it prints is the content of $FAKE_GH_RUNS (a JSON list of runs, the
-shape `gh run list --json databaseId,workflowName,name,status,conclusion,url` gives), or
-`[]` when that file does not exist yet. FAKE_GH_FAIL=1 makes it exit 1 like an offline gh.
+Answers:
+- `gh run list ... --json ...`: prints `$FAKE_GH_RUNS` (a JSON list of runs, or a `{sha: [...]}`
+  map when keyed by `--commit`), or `[]` when that file does not exist yet.
+- `gh api repos/<owner>/<repo>/actions/runs/<rid>/jobs`: returns `{"jobs": ...}` from the
+  matching run's `"jobs"` key (or synthesises a zero-step failed job when `"annotations"` is
+  present on the run, else a one-step job).
+- `gh api repos/<owner>/<repo>/check-runs/<jid>/annotations`: returns the matching job's or
+  run's `"annotations"` list (`str` items become `{"annotation_level": "failure", "message": s}`).
+
+Every call is appended to `$FAKE_GH_LOG` as a JSON argv list. `FAKE_GH_FAIL=1` exits 1.
 """
 import json
 import os
+import re
 import sys
 
 log = os.environ.get("FAKE_GH_LOG")
@@ -17,8 +24,69 @@ if log:
 if os.environ.get("FAKE_GH_FAIL"):
     sys.stderr.write("error connecting to api.github.com\n")
     sys.exit(1)
-if sys.argv[1:3] != ["run", "list"]:
-    sys.stderr.write(f"fake gh: unsupported {sys.argv[1:]}\n")
-    sys.exit(2)
-runs = os.environ.get("FAKE_GH_RUNS")
-print(open(runs).read() if runs and os.path.exists(runs) else "[]")
+
+
+def _load_raw():
+    path = os.environ.get("FAKE_GH_RUNS")
+    if not path or not os.path.exists(path):
+        return []
+    return json.loads(open(path).read() or "[]")
+
+
+def _all_runs(raw) -> list[dict]:
+    if isinstance(raw, dict):
+        return [r for items in raw.values() if isinstance(items, list) for r in items]
+    return list(raw) if isinstance(raw, list) else []
+
+
+def _norm_anns(anns) -> list[dict]:
+    out = []
+    for a in anns or []:
+        out.append({"annotation_level": "failure", "message": a} if isinstance(a, str) else a)
+    return out
+
+
+if sys.argv[1:3] == ["run", "list"]:
+    raw = _load_raw()
+    if isinstance(raw, dict):
+        sha = sys.argv[sys.argv.index("--commit") + 1] if "--commit" in sys.argv else ""
+        runs = raw.get(sha, raw.get("*", []))
+    else:
+        runs = raw
+    print(json.dumps(runs))
+    sys.exit(0)
+
+if sys.argv[1:2] == ["api"] and len(sys.argv) >= 3:
+    endpoint = sys.argv[2]
+    all_runs = _all_runs(_load_raw())
+    m_jobs = re.match(r"^repos/[^/]+/[^/]+/actions/runs/(\d+)/jobs$", endpoint)
+    if m_jobs:
+        rid = int(m_jobs.group(1))
+        hit = next((r for r in all_runs if int(r.get("databaseId") or 0) == rid), None)
+        if hit and "jobs" in hit:
+            jobs = hit["jobs"]
+        elif hit and "annotations" in hit:
+            jobs = [{"id": rid * 100 + 1, "conclusion": "failure", "steps": []}]
+        elif hit:
+            c = hit.get("conclusion") or "failure"
+            jobs = [{"id": rid * 100 + 1, "conclusion": c, "steps": [{"name": "test", "conclusion": c}]}]
+        else:
+            jobs = []
+        print(json.dumps({"jobs": jobs}))
+        sys.exit(0)
+    m_ann = re.match(r"^repos/[^/]+/[^/]+/check-runs/(\d+)/annotations$", endpoint)
+    if m_ann:
+        jid = int(m_ann.group(1))
+        anns = []
+        for r in all_runs:
+            for j in r.get("jobs") or []:
+                if int(j.get("id") or j.get("databaseId") or 0) == jid:
+                    anns = _norm_anns(j.get("annotations") or r.get("annotations"))
+                    break
+            if not anns and int(r.get("databaseId") or 0) == jid // 100:
+                anns = _norm_anns(r.get("annotations"))
+        print(json.dumps(anns))
+        sys.exit(0)
+
+sys.stderr.write(f"fake gh: unsupported {sys.argv[1:]}\n")
+sys.exit(2)

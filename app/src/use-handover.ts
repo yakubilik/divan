@@ -4,7 +4,7 @@ import { PanResponder, PixelRatio, type GestureResponderEvent, type LayoutChange
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { client } from './ws';
-import { capPoints, inputQueue, keyboardAfter, typedActions, type CapPoint } from './captcha';
+import { capPoints, inputQueue, keyboardAfter, swipeToScroll, typedActions, type CapPoint } from './captcha';
 
 /** The live half of a handover (daemon captcha.py, docs/PROTOCOL.md
  *  *Handovers*), shared by the card in the chat (components/handover.tsx)
@@ -253,9 +253,13 @@ export function useHandover(o: {
         const p = at(e);
         if (p) pts.current.push(p);
         const b = boxRef.current;
-        const out = b ? capPoints(pts.current, b.w, b.h, TAP_SLOP) : null;
+        let out = b ? capPoints(pts.current, b.w, b.h, TAP_SLOP) : null;
         pts.current = [];
         if (!out) return;
+        // Over a sign-in or a code page a swipe scrolls it; over a captcha
+        // it stays a drag, for a slider.
+        const shown = frameRef.current;
+        if (shown?.reason) out = swipeToScroll(out, shown.w, shown.h);
         Haptics.selectionAsync().catch(() => {});
         sendRef.current([out]);
         if (out.type !== 'tap') return;

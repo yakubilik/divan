@@ -13,6 +13,7 @@ Run: python3 -m unittest discover -s tests -v
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import unittest
@@ -119,6 +120,75 @@ class BaseCheckTest(LoopCase):
         self.assertNotIn("merge held", show)
         self.assertNotIn("with main merged in", show)
         self.assertIn("merged into main (", show)
+
+    def test_base_check_at_round_ceiling_escalates_instead_of_looping(self):
+        """A ticket already at `max_rounds` whose post-merge check fails must escalate rather
+        than bouncing back to the worker past the ceiling (infinite loop when ceiling triage
+        accepts and the base check keeps failing)."""
+        self._cfg(max_rounds=1)
+        tid = self.ticket(verify_cmd=BREAKABLE_CHECK)
+        human = self.commit_on_base(tid, "BREAKS", "merges cleanly, breaks the ticket\n",
+                                    "main ships something the ticket does not survive")
+        head = self.run_until(tid, ["[done", "[blocked", "[failed"])
+        show = self.events(tid)
+        row = self.ticket_row(tid)
+        self.assertIn("[blocked", head, show)
+        self.assertEqual(human, self.base_sha())
+        self.assertEqual(row["round"], 1, show)
+        self.assertEqual(row["base_check_round"], 0)
+        self.assertIn("after merging main cleanly", row["escalation"] or "")
+        self.assertIn("newer main changes", row["ask"] or "")
+
+    def test_second_base_check_failure_escalates_instead_of_bouncing_again(self):
+        """Even with rounds to spare, `_finish_base_check` bounces back to the worker at most
+        once per ticket; a second post-merge check failure escalates to the owner."""
+        self._cfg(max_rounds=5)
+        ok1 = self.tmp / "ok1"
+        cmd = (
+            f"test -f feature.txt && "
+            f"{{ ! test -f BREAK1 || test -f {ok1}; }} && "
+            f"{{ ! test -f BREAK2 || {{ echo broken-twice >&2; exit 3; }}; }}"
+        )
+        tid = self.ticket(verify_cmd=cmd)
+        self.commit_on_base(tid, "BREAK1", "first breakage\n", "main breaks check 1")
+        for _ in range(30):
+            self.tick_and_settle(tid)
+            if "broke the check" in self.events(tid):
+                break
+        self.assertEqual(self.ticket_row(tid)["round"], 3, self.events(tid))
+        self.assertEqual(self.ticket_row(tid)["stage"], "worker")
+
+        # round 3's branch survives BREAK1, then main moves again with BREAK2
+        ok1.write_text("fixed\n")
+        human2 = self.commit_on_base(tid, "BREAK2", "second breakage\n", "main breaks check 2")
+        head = self.run_until(tid, ["[done", "[blocked", "[failed"])
+        show = self.events(tid)
+        row = self.ticket_row(tid)
+        self.assertIn("[blocked", head, show)
+        self.assertEqual(human2, self.base_sha())
+        self.assertEqual(row["round"], 3, show)
+        self.assertEqual(row["base_check_round"], 0)
+        self.assertIn("after merging main cleanly", row["escalation"] or "")
+
+    def test_base_check_timeout_on_loaded_mac_is_rerun_before_bouncing(self):
+        """A post-merge check that fails on a timeout under high load gets one uncounted rerun
+        before bouncing to a worker round."""
+        mark = self.tmp / "base-check-once"
+        cmd = (
+            "test -f feature.txt && "
+            "if ! test -f OTHER.md; then exit 0; fi; "
+            f"if [ -f {mark} ]; then exit 0; fi; "
+            f"touch {mark}; echo 'Error: Test timed out in 5000ms.'; exit 1"
+        )
+        tid = self.ticket(verify_cmd=cmd)
+        self.commit_on_base(tid, "OTHER.md", "unrelated work on main\n", "main moved")
+        env = {**self.env, "USTABASI_FAKE_LOAD": str(10 * (os.cpu_count() or 1))}
+        head = self.run_until(tid, ["[done", "[blocked", "[failed"], env=env)
+        show = self.events(tid)
+        self.assertIn("[done", head, show)
+        self.assertEqual(self.ticket_row(tid)["round"], 2, show)
+        self.assertIn("red on a loaded Mac with a timeout", show)
+        self.assertNotIn("broke the check", show)
 
 
 if __name__ == "__main__":

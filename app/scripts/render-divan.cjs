@@ -189,7 +189,7 @@ const ReactNative = {
   useWindowDimensions: () => ({ width: 390, height: 844 }),
   AppState: { addEventListener: () => ({ remove() {} }) },
   // The app's own dialog closes the keyboard before it comes up.
-  Keyboard: { dismiss: () => {}, addListener: () => ({ remove() {} }) },
+  Keyboard: { dismiss: () => {}, addListener: () => ({ remove() {} }), isVisible: () => false },
   Platform: { OS: 'ios', select: (o) => o.ios ?? o.default },
 };
 
@@ -199,8 +199,16 @@ const STUBS = {
   'react-native': ReactNative,
   // The board face is Plane in a web view: drawn as a tag carrying its address.
   'react-native-webview': { WebView: (props) => React.createElement('iframe', { 'data-webview': props.source?.uri || '' }) },
-  // The call screen's ground, as tags.
-  '@shopify/react-native-skia': { Canvas: host('div', 'Canvas'), Rect: host('div', 'Rect'),
+  // The + menu's droplets (plus-menu.tsx): still, at their resting places.
+  'react-native-reanimated': {
+    __esModule: true, default: { View: host('div', 'Animated.View') },
+    useSharedValue: (v) => ({ value: v }), useDerivedValue: (fn) => ({ value: fn() }), useAnimatedStyle: () => ({}),
+    withTiming: (v) => v, withDelay: (_d, v) => v, runOnJS: (fn) => fn, Easing: { bezier: () => (t) => t },
+  },
+  // Skia's drawing (the call's ground, the + menu's goo), as tags.
+  '@shopify/react-native-skia': { Canvas: host('div', 'Canvas'), Rect: host('div', 'Rect'), Circle: host('div', 'Circle'),
+                                  Group: host('div', 'Group'), Paint: host('div', 'Paint'), Blur: host('div', 'Blur'),
+                                  ColorMatrix: host('div', 'ColorMatrix'),
                                   LinearGradient: host('div', 'LinearGradient'), RadialGradient: host('div', 'RadialGradient'),
                                   vec: (x, y) => ({ x, y }) },
   'react-native-svg': { __esModule: true, default: host('span', 'Svg'), Svg: host('span', 'Svg'), Path: host('span', 'Path'),
@@ -370,6 +378,17 @@ Module._load = function (request, parent, isMain) {
   if (request.startsWith('.') && parent
       && path.resolve(path.dirname(parent.filename), request) === path.join(root, 'vendor/thinking-orbs-native/src')) {
     return ORB_PORT;
+  }
+  // The send button's liquid metal and the dictation's waveform and glow are
+  // Skia drawn on animation frames too: their boxes stand in.
+  if (request.startsWith('.') && parent
+      && path.resolve(path.dirname(parent.filename), request) === path.join(root, 'vendor/metal-fx-native/src')) {
+    return { MetalFx: ({ children }) => children };
+  }
+  if (request.startsWith('.') && parent) {
+    const at = path.resolve(path.dirname(parent.filename), request);
+    if (at === path.join(root, 'src/components/live-waveform')) return { LiveWaveform: host('div', 'LiveWaveform') };
+    if (at === path.join(root, 'src/components/voice-glow')) return { VoiceGlow: host('div', 'VoiceGlow') };
   }
   if (request.startsWith('.') && parent
       && path.resolve(path.dirname(parent.filename), request) === path.join(root, 'src/store')) return STORE;

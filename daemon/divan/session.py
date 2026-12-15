@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager, nullcontext
 from typing import Awaitable, Callable
 
 from . import workers
-from .accounts import DEFAULT_ID
+from .accounts import DEFAULT_ID, USAGE_LIMIT_RE
 from .config import Config
 from .db import DB, new_id
 from .errors import Err
@@ -65,6 +65,10 @@ def is_untitled(title: str) -> bool:
 # A queue is a convenience, not an inbox: past this the phone is typing into
 # a chat that will not catch up for a very long time.
 MAX_QUEUED = 20
+# The note a turn opens with when the person changes where they write from
+# (`Session._surface_note`); the system prompt says what it means.
+SURFACES = {"phone": "Sent from the Divan app on the phone",
+            "web": "Sent from the Divan web panel in a browser"}
 # A chat archived by hand while a turn is running stays archived through the
 # rest of that turn; only these bring it back before the turn is over — the
 # person wrote to it, or it needs the person.
@@ -103,7 +107,7 @@ AUTH_RETRY_DELAY_S = 1.5
 # limit … resets 12am" and the same sign-in answered their next message within
 # minutes; one waited for a "??" (night watch A91). A limit the windows confirm
 # goes to the pool as before; this is only for the refusal nothing else backs.
-LIMIT_BLIP_RE = re.compile(r"hit your (?:\w+ )*limit|spend limit|usage limit", re.I)
+LIMIT_BLIP_RE = USAGE_LIMIT_RE
 LIMIT_BLIP_DELAY_S = 60.0
 
 # A limit refusal that comes back as the turn's own result (past the quiet
@@ -113,6 +117,36 @@ LIMIT_BLIP_DELAY_S = 60.0
 # spend limit" and simply ended in an error for two hours while another
 # sign-in had room. Capped per run so sign-ins refusing in turn cannot loop.
 LIMIT_MOVES_MAX = 3
+
+# A turn the tool gave up on because it could not reach its API waits for the
+# connection and carries on (`_past_network_loss`). 14 Dec 2026 20:47-00:08
+# this Mac lost its internet and every running turn ended in "API Error: Can't
+# reach the API server (ENOTFOUND)", to be picked up again by hand.
+NET_LOST_RE = re.compile(
+    r"ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ECONNRESET|ECONNREFUSED|ETIMEDOUT"
+    r"|can't reach the API server|connection error|network issue|error sending request"
+    r"|stream disconnected|getaddrinfo|could not resolve host|fetch failed", re.I)
+# Where the connection is looked for: a DNS lookup and a TCP handshake, nothing sent.
+NET_PROBE = ("api.anthropic.com", 443)
+NET_POLL_S = 15.0
+NET_BLIP_DELAY_S = 10.0
+# Per turn, so a tool that keeps saying "connection error" while the network
+# is up cannot loop.
+NET_RETRY_MAX = 3
+NET_PROMPT = ("[Divan] This computer lost its internet connection in the middle of your turn and "
+              "the request failed; the connection is back now. Nobody asked anything new. Check "
+              "what was already done, then carry on from where it stopped; do not start over, and "
+              "do not mention this note unless it changes something for the person.")
+
+
+async def _online() -> bool:
+    """Whether the API host takes a connection right now."""
+    try:
+        _, writer = await asyncio.wait_for(asyncio.open_connection(*NET_PROBE), 5.0)
+    except (OSError, asyncio.TimeoutError):
+        return False
+    writer.close()
+    return True
 
 # Rebuilding a dropped CLI session from the chat's own event log.
 # A chat outlives the CLI session behind it: switching account or tool clears the
@@ -235,6 +269,7 @@ class ChatSession:
         # them one by one when it finishes, so the phone never has to stop the
         # agent just to get a word in.
         self.queued: list[tuple[str, list[dict], int]] = []
+        self._send_now: list[tuple[str, list[dict], int]] = []
         self._owned_deliveries: set[int] = set()
         self._turn_id: str | None = None
         self._stopped = asyncio.Event()
@@ -284,6 +319,10 @@ class ChatSession:
         self._handover: tuple[str | None, str] | None = None
         self._retry_handover = False
         self._turn_has_output = False
+        # Whether this turn's message is in the tool's session: some attempt
+        # wrote it there and was not refused (`_run_provider`), and whether the
+        # last attempt was that one.
+        self._delivered = self._took_last = False
         #: The provider's streamed text, held back where it could be the start
         #: of a known keychain value (secret_values.Stream): the pieces a
         #: client joins never hold one whole. What is held goes out when the
@@ -292,6 +331,10 @@ class ChatSession:
         #: What a silent turn was asked: on no timeline, so a move to another
         #: sign-in has to carry it along itself.
         self._unsaid: str | None = None
+        # The message the running turn delivers, and the surface it tells the
+        # model about, once the provider has the prompt (_surface_note).
+        self._turn_seq: int | None = None
+        self._surface_pending: str | None = None
         # limit refusals handed to the pool in this run of turns (LIMIT_MOVES_MAX)
         self._limit_moves = 0
         # A wait the pool asked for before the turn opened, done by `_run`
@@ -340,7 +383,10 @@ class ChatSession:
             # Something happened here, so an archived chat — archived by hand
             # or for going quiet — is back in the list, and told so before the
             # event itself so the list has the chat the event belongs to.
-            if type_ == "message.user":
+            # A note a job leaves in its own chat out of sight (`quiet`, the
+            # ticket queue's hidden chats) is not somebody writing in it.
+            quiet = type_ == "message.user" and self._job and bool(payload.get("quiet"))
+            if type_ == "message.user" and not quiet:
                 self._job = False
                 if payload.get("phone"):
                     self._asked_at = time.time()
@@ -350,7 +396,7 @@ class ChatSession:
                     # push at its end. Queued behind the person's turn, the
                     # push the person is owed still comes when the chat idles.
                     self._asked_at = None
-            if type_ in WAKES_ARCHIVED or not (self._archived_mid_turn or self._job):
+            if (type_ in WAKES_ARCHIVED and not quiet) or not (self._archived_mid_turn or self._job):
                 self._archived_mid_turn = False
                 chat = self.db.unarchive(self.chat_id)
                 if chat is not None:
@@ -507,6 +553,7 @@ class ChatSession:
         # before the switch was turned on: it has no CLI to run anything else.
         cls = DemoProvider if self.cfg.demo else PROVIDERS.get(chat["provider"], ClaudeProvider)
         home, env = self.resolve_account(chat) if self.resolve_account else (None, {})
+        cost_total, cost_session = self.db.last_cost_total(self.chat_id)
         pc = ProviderConfig(
             account_home=home, account_id=chat.get("account_id"), account_env=env,
             model=chat["model"], effort=chat.get("effort"), perm_mode=chat["perm_mode"],
@@ -515,9 +562,11 @@ class ChatSession:
             agent_installed=bool(self.agent_installed(chat)) if self.agent_installed else False,
             cwd=chat["cwd"], session_id=chat.get("provider_session_id"),
             max_turns=chat.get("max_turns"), max_budget_usd=chat.get("max_budget_usd"),
+            cost_baseline_usd=cost_total, cost_baseline_session=cost_session,
             chat_id=self.chat_id, bypass_asks=self.cfg.bypass_asks,
             ask_for=self.cfg.ask_for, approval_timeout_s=self.cfg.approval_timeout_s,
             extra_env=askpass.configure(self.cfg),
+            language=getattr(self.cfg, "language", "") or "",
         )
         pc.preamble = preamble.build(self.cfg, pc, chat["provider"])
         # A settings edit can change the chat row while this provider is still
@@ -560,6 +609,7 @@ class ChatSession:
         provider = cls(pc, emit, self._approval)
         provider.on_idle_output = self._on_idle_output
         provider.on_tasks = self._on_tasks
+        provider.last_said = lambda: self.db.last_user_text(self.chat_id)
         return provider
 
     async def _on_tasks(self, tasks: list[dict]) -> None:
@@ -819,6 +869,7 @@ class ChatSession:
         if isinstance(plan, (Wait, Stop)):
             async with self.lock:
                 self.queued.clear()
+                self._send_now.clear()
             await self.emit("pool.exhausted", {
                 "account_id": chat.get("account_id"), "window": None,
                 "until": plan.until if isinstance(plan, Wait) else None,
@@ -903,7 +954,8 @@ class ChatSession:
             was = chat.get("account_id")
             settled = await self._settle(chat, account_id, reason)
             if settled is None:
-                await self._finish(last_preview="Stopped at the usage limit")
+                if not self._send_now:
+                    await self._finish(last_preview="Stopped at the usage limit")
                 return None
             chat = settled
             await self._swap_provider(chat)
@@ -922,6 +974,7 @@ class ChatSession:
             # do not leave messages queued for a chat that cannot run them.
             async with self.lock:
                 self.queued.clear()
+                self._send_now.clear()
             await self.emit("pool.exhausted", {
                 "account_id": chat.get("account_id"), "window": None, "until": None,
             }, True)
@@ -947,13 +1000,42 @@ class ChatSession:
         typed into it or a question for the person brings it back."""
         self._archived_mid_turn = self.is_busy()
 
+    def out_of_sight(self, hidden: bool) -> None:
+        """The ticket queue hid this chat (True) or handed it to the person
+        (False); see server.py, `_surface_notices`."""
+        self._job = hidden
+
     # ── turn ───────────────────────────────────────────────────────────────
     def is_busy(self) -> bool:
         return self.running is not None and not self.running.done()
 
+    @staticmethod
+    def _said(client_id: str | None, phone: bool, sender: dict | None, via: str | None) -> dict:
+        """What a person's message carries besides its words."""
+        said = {**({"client_id": client_id} if client_id else {}), **(sender or {})}
+        if phone:
+            said["phone"] = True
+        if via and not sender:
+            said["via"] = via
+        return said
+
+    def _surface_note(self, text: str | None) -> tuple[str | None, str]:
+        """The surface the message this turn runs was typed on, and the line
+        that tells the model so, when that is news to this provider: its first
+        such message, or a move between the phone and the web panel. Nothing
+        for a turn that is not the person's own words (a restart's carry-on,
+        a note from another agent, a script)."""
+        seq = getattr(self, "_turn_seq", None)
+        said = self.db.events(self.chat_id, seq - 1, 1) if seq and text else []
+        via = (said[0]["data"].get("via") if said and said[0]["event"] == "message.user"
+               and said[0]["data"].get("text") == text else None)
+        if via not in SURFACES or via == getattr(self.provider, "surface_told", None):
+            return None, ""
+        return via, f"[{SURFACES[via]}]\n\n"
+
     async def send(self, text: str, attachments: list[dict] | None,
                    client_id: str | None = None, silent: bool = False, phone: bool = False,
-                   sender: dict | None = None) -> bool:
+                   sender: dict | None = None, via: str | None = None) -> bool:
         """Start a turn, or queue the message behind the one already running.
 
         Returns True when the message went to the back of the queue. Waiting for
@@ -975,10 +1057,11 @@ class ChatSession:
 
         `sender`: the mark of a note from another agent's chat (`from_chat`,
         `from_name`), kept on the message; the turn it starts is not pushed.
+
+        `via`: the surface the person wrote from, `phone` or `web` (see
+        `_surface_note`); None for anything a person did not type.
         """
-        said = {**({"client_id": client_id} if client_id else {}), **(sender or {})}
-        if phone:
-            said["phone"] = True
+        said = self._said(client_id, phone, sender, via)
         text = await self._capture_secrets(text)
         async with self.lock, self._view_ownership({"attachments": attachments}) as views_locked:
             busy = self.is_busy()
@@ -986,14 +1069,8 @@ class ChatSession:
                 raise Err("busy", "too many queued messages")
             if busy:
                 self.last_active = time.monotonic()
-                steered = (not self._stopped.is_set() and not self.queued and self.provider is not None
-                           and await self.provider.steer(text, attachments or []))
-                if isinstance(steered, str):
-                    # The whole turn completes together. Bind its unfinished
-                    # messages to this accepted request, including a background
-                    # continuation whose local turn ID never reached the holder.
-                    self.db.delivery_turn(self.chat_id, self._turn_id, steered)
-                    self._turn_id = steered
+                steered = (not self.queued and not self._send_now
+                           and await self._steer(text, attachments or []))
                 ev = await self.emit("message.user", {"text": text, "attachments": attachments or [],
                                                      **({} if steered else {"queued": True}), **said}, True,
                                      views_locked=views_locked)
@@ -1012,6 +1089,47 @@ class ChatSession:
             self._unsaid = text if silent else None
             self.running = asyncio.create_task(self._run(text, attachments))
         return False
+
+    async def _steer(self, text: str, attachments: list[dict]) -> bool | str:
+        if not self.is_busy() or self._stopped.is_set() or self.provider is None:
+            return False
+        try:
+            steered = await self.provider.steer(text, attachments)
+        except Exception as exc:
+            log.warning("steer failed: %s", exc)
+            return False
+        if isinstance(steered, str):
+            # The whole turn completes together. Bind its unfinished
+            # messages to this accepted request, including a background
+            # continuation whose local turn ID never reached the holder.
+            self.db.delivery_turn(self.chat_id, self._turn_id, steered)
+            self._turn_id = steered
+        return steered
+
+    async def send_now(self, seq: int) -> dict:
+        """Deliver one queued message now: steer it into the running turn when
+        the provider can, or stop the current turn and run it next while keeping
+        the rest of the queue in order behind it."""
+        provider = None
+        async with self.lock:
+            idx = next((i for i, (_, _, s) in enumerate(self.queued) if s == seq), None)
+            if idx is None or self._interrupting:
+                raise Err("not_queued", "that message is not in the queue")
+            text, attachments, _ = self.queued.pop(idx)
+            self.last_active = time.monotonic()
+            if await self._steer(text, attachments or []):
+                if self._turn_id is None:
+                    self._turn_id = new_id()
+                await self._broadcast_delivery(self.db.delivery_state(seq, "running", self._turn_id))
+                self._owned_deliveries.add(seq)
+                return {"ok": True, "steered": True}
+            self._send_now.append((text, attachments, seq))
+            self._owned_deliveries.add(seq)
+            self._stopped.set()
+            self._handover = None
+            provider = self.provider
+        await self._stop_turn(provider)
+        return {"ok": True, "steered": False}
 
     async def _prepare_delivery(self, text: str, attachments: list[dict] | None,
                                 seq: int | None, announce: dict | None = None, *,
@@ -1080,10 +1198,18 @@ class ChatSession:
             except Exception:
                 log.exception("could not broadcast delivery state; reconnect will replay it")
 
+    async def _close_stopped_deliveries(self) -> None:
+        event = self.db.cancel_deliveries(self.chat_id, ("running",))
+        if event is not None:
+            for row in event["data"].get("deliveries", ()):
+                self._owned_deliveries.discard(row["seq"])
+            await self._broadcast_delivery(event)
+
     async def _start_delivery(self, seq: int | None) -> bool:
         if self._stopped.is_set():
             return False
         self._turn_id = new_id()
+        self._turn_seq = seq
         if seq is not None:
             event = self.db.delivery_state(seq, "running", self._turn_id)
             if event is None:
@@ -1094,11 +1220,9 @@ class ChatSession:
 
     async def hold(self, text: str, attachments: list[dict] | None,
                    client_id: str | None = None, phone: bool = False,
-                   sender: dict | None = None) -> tuple[str, list[dict]]:
+                   sender: dict | None = None, via: str | None = None) -> tuple[str, list[dict]]:
         """Accept durably during a restart without opening a provider turn."""
-        said = {**({"client_id": client_id} if client_id else {}), **(sender or {})}
-        if phone:
-            said["phone"] = True
+        said = self._said(client_id, phone, sender, via)
         text = await self._capture_secrets(text)
         await self.emit("message.user", {"text": text, "attachments": attachments or [],
                                          "queued": True, "held": True, **said}, True)
@@ -1374,9 +1498,12 @@ class ChatSession:
         try:
             await self._run_all(text, attachments, continuation)
         finally:
+            if self._stopped.is_set():
+                self.db.cancel_deliveries(self.chat_id, ("running",))
             self._retry_handover = False
             self._unsaid = None
             self._owned_deliveries.clear()
+            self._send_now.clear()
             self.queued.clear()
 
     async def _run_all(self, text: str | None, attachments: list[dict] | None,
@@ -1390,20 +1517,25 @@ class ChatSession:
                 chat = self.db.get_chat(self.chat_id) or {}
                 settled = await self._settle(chat, plan, "limit")
                 if settled is None:
-                    await self._finish(last_preview="Stopped at the usage limit")
-                    return
-                if self.dirty:
-                    await self._swap_provider(settled)
-                    self._recap = (None if settled.get("provider_session_id")
-                                   else self._build_recap(text or ""))
-                if text == getattr(self.db, "CARRY_ON", None):
-                    await self._set_status("running")
-                else:
-                    await self._set_status("running", last_preview=plain(secrets.shown(text or ""))[:200])
+                    if not self._send_now:
+                        await self._finish(last_preview="Stopped at the usage limit")
+                        return
+                elif not self._stopped.is_set():
+                    if self.dirty:
+                        await self._swap_provider(settled)
+                        if not self._stopped.is_set():
+                            self._recap = (None if settled.get("provider_session_id")
+                                           else self._build_recap(text or ""))
+                    if not self._stopped.is_set():
+                        if text == getattr(self.db, "CARRY_ON", None):
+                            await self._set_status("running")
+                        else:
+                            await self._set_status("running", last_preview=plain(secrets.shown(text or ""))[:200])
             await self._turn(text, attachments, continuation)
             continuation = False
             if self._stopped.is_set():
                 self._handover = None
+                await self._close_stopped_deliveries()
                 await self._finish(last_preview="Stopped")
             if self._handover is not None:
                 # The turn was stopped, not finished. Same chat, same model,
@@ -1420,28 +1552,34 @@ class ChatSession:
                     await self._finish(last_preview="Error: could not change account")
                     return
                 if text is None:
-                    return
-                if retry and original is not None:
-                    # The refusal did not submit this message. An existing
-                    # resume id remembers earlier turns, not these words or
-                    # attachments. Replay them after the wait or account move.
-                    text = original
-                    chat = self.db.get_chat(self.chat_id) or {}
-                    self._recap = (None if chat.get("provider_session_id")
-                                   else self._build_recap(text))
+                    if self._stopped.is_set():
+                        await self._close_stopped_deliveries()
+                        await self._finish(last_preview="Stopped")
+                    if not self._send_now:
+                        return
+                else:
+                    if retry and original is not None:
+                        # The refusal did not submit this message. An existing
+                        # resume id remembers earlier turns, not these words or
+                        # attachments. Replay them after the wait or account move.
+                        text = original
+                        chat = self.db.get_chat(self.chat_id) or {}
+                        self._recap = (None if chat.get("provider_session_id")
+                                       else self._build_recap(text))
+                        continue
+                    if self._unsaid and text != RESUME_NOTE:
+                        text += ("\n\nWhat that turn was asked, which the transcript does not show:\n\n"
+                                 + self._unsaid)
+                    attachments = None
                     continue
-                if self._unsaid and text != RESUME_NOTE:
-                    text += ("\n\nWhat that turn was asked, which the transcript does not show:\n\n"
-                             + self._unsaid)
-                attachments = None
-                continue
             while True:
                 async with self.lock:
                     if self._interrupting:
+                        self._send_now.clear()
                         self.queued.clear()
                         await self._finish(last_preview="Stopped")
                         return
-                    if not self.queued:
+                    if not self._send_now and not self.queued:
                         # Nothing was asked, but the model may have carried on by
                         # itself while this turn ran — a background agent that
                         # finished halfway through it. That belongs to this chat
@@ -1452,13 +1590,17 @@ class ChatSession:
                             self._unsaid = None
                             break
                         return
-                    text, attachments, seq = self.queued.pop(0)
+                    from_send_now = bool(self._send_now)
+                    text, attachments, seq = (self._send_now if from_send_now else self.queued).pop(0)
                     self._stopped.clear()
                     self._unsaid = None
                 # A queued message was already announced when it arrived; it only
                 # needs the provider and the status that a fresh send would set up.
                 try:
                     if not await self._prepare_delivery(text, attachments, seq):
+                        async with self.lock:
+                            if not from_send_now and not self._interrupting and self._send_now and seq is not None:
+                                self.queued.insert(0, (text, attachments, seq))
                         continue
                 except Exception as exc:
                     log.exception("queued turn could not start")
@@ -1480,9 +1622,21 @@ class ChatSession:
         provider.submitted_delivery_id = None
         provider.stop_event = self._stopped
         note = getattr(provider, "skills_note", None)
+        surface, self._surface_pending = getattr(self, "_surface_pending", None), None
+        self._took_last = False
         try:
-            return await provider.run(prompt, attachments)
+            res = await provider.run(prompt, attachments)
+            # A refused attempt's session is not kept (`_past_auth_failure`,
+            # `_past_limit_blip`), so what it was given is not in the chat's.
+            self._took_last = (provider.submitted_delivery_id == turn_id and not (
+                res.is_error and (getattr(res, "auth_failed", False)
+                                  or LIMIT_BLIP_RE.search(res.error or ""))))
+            self._delivered = self._delivered or self._took_last
+            return res
         finally:
+            if (surface and f"[{SURFACES[surface]}]" in prompt
+                    and provider.submitted_delivery_id == turn_id):
+                provider.surface_told = surface
             if (note and prompt.endswith("\n\n" + note)
                     and provider.submitted_delivery_id == turn_id):
                 # The send owns this acknowledgement, even when waiting for
@@ -1497,7 +1651,7 @@ class ChatSession:
             return
         assert self.provider is not None
         owner = self._provider_owner
-        self._turn_has_output = False
+        self._turn_has_output = self._delivered = False
         self.turn_started = time.time()
         await self.emit("turn.started", {}, False)
         if self._stopped.is_set():
@@ -1508,7 +1662,8 @@ class ChatSession:
             # the person's answer to a report reaches an agent that has read it.
             lead = residents.notes_block(residents.pop_notes(self.db, self.chat_id))
             handoff, self._handoff = self._handoff, None
-            prompt, self._recap = f"{handoff or self._recap or ''}{lead}{text}", None
+            self._surface_pending, surface = self._surface_note(text)
+            prompt, self._recap = f"{handoff or self._recap or ''}{lead}{surface}{text}", None
             note = getattr(self.provider, "skills_note", None)
             if note:
                 # Behind the message, as Hermes delivers it: the system prompt
@@ -1567,6 +1722,7 @@ class ChatSession:
                 return
         res, owner = await self._past_auth_failure(res, owner, text, prompt, attachments)
         res, owner = await self._past_limit_blip(res, owner, prompt, attachments)
+        res, owner = await self._past_network_loss(res, owner, text, prompt, attachments)
         self.last_active = time.monotonic()
         chat = self.db.get_chat(self.chat_id) or {}
         if (not self._stopped.is_set() and self._handover is None and res.is_error and LIMIT_BLIP_RE.search(res.error or "")
@@ -1600,11 +1756,17 @@ class ChatSession:
         if res.cost_usd:
             fields["total_cost_usd"] = float(chat.get("total_cost_usd") or 0) + res.cost_usd
         if res.is_error:
-            await self.emit("turn.error", {"message": res.error or "error"}, True)
+            # A failed turn can still have spent: its running total is the next
+            # process's baseline as much as a finished turn's is.
+            cost = ({"cost_usd": res.cost_usd, "cost_total_usd": res.cost_total_usd,
+                     "session_id": res.session_id}
+                    if res.cost_total_usd is not None else {})
+            await self.emit("turn.error", {"message": res.error or "error", **cost}, True)
             fields["last_preview"] = f"Error: {res.error}"[:200]
         else:
             await self.emit("turn.done", {
-                "cost_usd": res.cost_usd, "usage": res.usage,
+                "cost_usd": res.cost_usd, "cost_total_usd": res.cost_total_usd,
+                "session_id": res.session_id, "usage": res.usage,
                 "duration_ms": res.duration_ms, "num_turns": res.num_turns,
                 "stop_reason": res.stop_reason,
             }, True)
@@ -1657,14 +1819,18 @@ class ChatSession:
                         nxt = await self.live_account(chat, True)
                     except Exception:
                         log.exception("could not find another sign-in")
-                if not nxt or nxt == chat.get("account_id") or nxt in moved:
+                aid = nxt["account_id"] if isinstance(nxt, dict) else nxt
+                if not aid or aid == chat.get("account_id") or aid in moved:
                     break
-                moved.add(nxt)
+                moved.add(aid)
                 tries = AUTH_RETRY_MAX     # a new sign-in is not retried on its own
                 log.warning("chat %s: account=%s cannot authenticate; moving to account=%s",
-                            self.chat_id, chat.get("account_id"), nxt)
+                            self.chat_id, chat.get("account_id"), aid)
                 chat = await self._rebind(chat, nxt, "auth")
-                recap = self._build_recap(text or "", handover=text is None)
+                # A move to another tool brings the old one's transcript note,
+                # which this path sends itself (only `_turn` reads `_handoff`).
+                handoff, self._handoff = self._handoff, None
+                recap = handoff or self._build_recap(text or "", handover=text is None)
                 body = text if text is not None else REVIVE_PROMPT
                 again = f"{recap}{body}" if recap else body
             if await self._retry_needs_handover(chat):
@@ -1735,6 +1901,81 @@ class ChatSession:
             res = TurnResult(None, None, None, None, None, True, str(exc))
         return res, owner
 
+    async def _past_network_loss(self, res, owner, text, prompt, attachments):
+        """Wait out a lost internet connection, then pick the turn up where it stopped.
+
+        The tool gives up on an unreachable API after its own few minutes of
+        retries; the session it worked in is still on disk. So the turn stays
+        running until the API host takes a connection again, however long that
+        is (Stop ends the wait), and goes on in a fresh process: resumed when
+        the session has the message, the message sent again when it never got
+        there, and asked again with a recap when there is no session at all.
+        """
+        from .providers.base import TurnResult
+        tries = auth_tries = 0
+        while self._handover is None and not self._stopped.is_set():
+            if res.is_error and NET_LOST_RE.search(res.error or "") and tries < NET_RETRY_MAX:
+                tries += 1
+                if await _online():
+                    # Already back: a blip, tried again after a moment.
+                    if not await self._retry_delay(NET_BLIP_DELAY_S):
+                        break
+                else:
+                    log.warning("chat %s: the turn lost the network; waiting for it to come back", self.chat_id)
+                    while not await _online():
+                        if not await self._retry_delay(NET_POLL_S):
+                            break
+                    if self._stopped.is_set():
+                        break
+                    log.warning("chat %s: the network is back; picking the turn up again", self.chat_id)
+            elif tries and res.is_error and res.auth_failed and auth_tries < AUTH_RETRY_MAX:
+                # Every chat on a sign-in wakes when the network does, and all of
+                # them renew its token at once; a fresh process reads the winner's.
+                auth_tries += 1
+                if not await self._retry_delay(AUTH_RETRY_DELAY_S * auth_tries):
+                    break
+            else:
+                break
+            if res.session_id and owner and (self._took_last or prompt is None):
+                self._remember_session(owner, res.session_id)
+            replay = prompt is not None and not self._turn_has_output
+            chat = self.db.get_chat(self.chat_id)
+            if chat is None or self._handover is not None:
+                break
+            if await self._retry_needs_handover(chat):
+                self._retry_handover = replay and not self._delivered
+                break
+            chat = self.db.get_chat(self.chat_id) or chat
+            # A tool switch made during the wait brings its transcript; it is
+            # spent only once the tool has taken it.
+            handoff = self._handoff
+            if chat.get("provider_session_id"):
+                if prompt is not None and not (self._delivered or self._turn_has_output):
+                    again, files = f"{handoff or ''}{prompt}", attachments
+                else:
+                    again, files = f"{handoff or ''}{NET_PROMPT}", None
+            else:
+                recap = handoff or self._build_recap((text or "") if replay else "", handover=not replay)
+                again = f"{recap or ''}{text if replay else NET_PROMPT}"
+                files = attachments if replay else None
+            try:
+                await self._swap_provider(chat)
+                if self._stopped.is_set():
+                    break
+                owner = self._provider_owner
+                self._recap = None
+                res = await self._run_provider(again, files)
+            except Exception as exc:
+                log.exception("turn crashed while picking up after a network loss")
+                res = TurnResult(None, None, None, None, None, True, str(exc))
+                break
+            if handoff and self._took_last:
+                self._handoff = None
+        if self._stopped.is_set() and res.is_error and tries:
+            # Stopped while it waited: a stop, not a failure.
+            res = TurnResult(res.session_id, None, None, None, None, stop_reason="interrupted")
+        return res, owner
+
     async def _finish(self, **fields) -> None:
         """End of one turn. Only a turn with nothing queued behind it puts the
         chat back to idle and tells the phone it is done — otherwise the next
@@ -1743,7 +1984,7 @@ class ChatSession:
         # A chat nothing has claimed yet is filed by the first turn that works
         # on a product — before the status goes out, which carries the chat.
         self.db.file_chat(self.chat_id)
-        if self.queued:
+        if self.queued or self._send_now:
             await self._set_status("running", **fields)
             return
         # When the work ended and whether it went wrong: the lists light a
@@ -1755,6 +1996,18 @@ class ChatSession:
             self._asked_at = None
             await self.notify("done", self.db.get_chat(self.chat_id) or {})
 
+    async def _stop_turn(self, provider: Provider | None) -> None:
+        for fut in self.pending.values():
+            if not fut.done():
+                fut.set_result("deny")
+        if self._wake is not None:
+            # Waiting out a limit: stopping is just waking it up.
+            self._pool_recheck = False
+            self._wake.set()
+            return
+        if provider:
+            await provider.interrupt()
+
     async def interrupt(self) -> None:
         self._interrupting += 1
         try:
@@ -1765,20 +2018,12 @@ class ChatSession:
             async with self.lock:
                 # A fresh send may have cleared the flag while Stop waited here.
                 self._stopped.set()
+                self._send_now.clear()
                 self.queued.clear()
                 await self._broadcast_delivery(self.db.cancel_deliveries(self.chat_id))
         finally:
             self._interrupting -= 1
-        for fut in self.pending.values():
-            if not fut.done():
-                fut.set_result("deny")
-        if self._wake is not None:
-            # Waiting out a limit: stopping is just waking it up.
-            self._pool_recheck = False
-            self._wake.set()
-            return
-        if self.provider:
-            await self.provider.interrupt()
+        await self._stop_turn(self.provider)
 
     def _stop_review(self) -> None:
         # Its CLI goes with it (`hermes.run_review_cli`); a daemon that comes
@@ -1811,7 +2056,7 @@ class ChatSession:
         seeing the detach marker, takes as "keep the CLI". Queued deliveries
         are already on disk; their execution state is left unfinished.
         """
-        queued, self.queued = list(self.queued), []
+        queued, self._send_now, self.queued = [*self._send_now, *self.queued], [], []
         self._stop_review()
         if self.running and not self.running.done():
             self.running.cancel()
@@ -1964,7 +2209,7 @@ class SessionManager:
                 continue
             # An approval still waiting on the phone is work too: on 2 Nov
             # 2026 a restart dropped one whose turn had already given up.
-            busy, queued = sess.is_busy() or bool(sess.pending), len(sess.queued)
+            busy, queued = sess.is_busy() or bool(sess.pending), len(sess.queued) + len(sess._send_now)
             if busy or queued:
                 out.append({"chat_id": cid, "busy": busy, "queued": queued})
         return out

@@ -57,13 +57,14 @@ const reads = () => b.evaluate(`
     buttons: [...(ask?.querySelectorAll('fieldset button') ?? [])].map((x) => x.textContent + (x.matches(':disabled') ? ' (off)' : '')),
     boxes: ask?.querySelectorAll('input, textarea').length ?? 0,
     state: el.querySelector('.side > .state').textContent };`);
-/** Where everything in it stands, and how far the activity is scrolled. */
+/** Where everything in it stands, and how far the one scroll over the comment box is scrolled. */
 const stands = () => b.evaluate(`
   const box = (s) => { const r = document.querySelector(s)?.getBoundingClientRect(); return r && [r.left, r.top, r.width, r.height].map(Math.round).join(' '); };
-  const log = document.querySelector('${peek} .lines');
-  return { peek: box('${peek}'), log: box('${peek} .log'), say: box('${peek} .say'), side: box('${peek} .side'),
-    page: document.scrollingElement.scrollHeight - innerHeight, main: document.querySelector('${peek} .main').scrollHeight - document.querySelector('${peek} .main').clientHeight,
-    end: Math.round(log.scrollHeight - log.clientHeight - log.scrollTop), over: log.scrollHeight > log.clientHeight, at: Math.round(log.scrollTop) };`);
+  const body = document.querySelector('${peek} .body'), lines = document.querySelector('${peek} .lines');
+  const last = lines.lastElementChild?.getBoundingClientRect(), view = body.getBoundingClientRect();
+  return { peek: box('${peek}'), say: box('${peek} .say'), side: box('${peek} .side'), page: document.scrollingElement.scrollHeight - innerHeight,
+    over: body.scrollHeight > body.clientHeight, at: Math.round(body.scrollTop), end: Math.round(body.scrollHeight - body.clientHeight - body.scrollTop),
+    own: getComputedStyle(lines).overflowY, seen: !!last && last.top >= view.top - 1 && last.bottom <= view.bottom + 1 };`);
 const lines = () => b.evaluate(`return [...document.querySelectorAll('${peek} .lines li')].map((li) => { const c = li.cloneNode(true); for (const x of c.querySelectorAll('time, i, .dv-cb-letter')) x.remove(); return c.textContent.replace(/\\s+/g, ' ').trim(); });`);
 
 try {
@@ -102,13 +103,13 @@ try {
           const rows = [...d.querySelectorAll('.property')].map((p) => [p.querySelector('dt').getBoundingClientRect(), p.querySelector('dd').getBoundingClientRect()]);
           const token = (name) => { const i = document.createElement('i'); i.style.color = 'var(' + name + ')'; el.append(i); const c = getComputedStyle(i).color; i.remove(); return c; };
           return { head: d.firstElementChild.tagName + ' ' + d.firstElementChild.textContent,
-            // Each label in ink and semibold, as Jira's; each value as it was.
-            labels: [...d.querySelectorAll('dt')].every((t) => getComputedStyle(t).color === token('--ink') && Number(getComputedStyle(t).fontWeight) >= 600),
+            // Each label small, grey and medium; each value as it was.
+            labels: [...d.querySelectorAll('dt')].every((t) => getComputedStyle(t).color === token('--ink-3') && getComputedStyle(t).fontWeight === '500'),
             values: [...d.querySelectorAll('dd .value .t')].every((t) => Number(getComputedStyle(t).fontWeight) < 600),
-            border: [s.borderTopWidth, s.borderTopStyle, s.borderBottomWidth, s.borderLeftWidth, s.borderRightWidth, s.borderTopColor !== 'rgba(0, 0, 0, 0)'].join(' '),
+            ring: s.boxShadow.endsWith('0px 0px 0px 1px') && s.borderTopStyle === 'none' && s.borderTopLeftRadius === '16px',
             named: d.getAttribute('aria-labelledby') === d.firstElementChild.id,
             all: rows.length === el.querySelectorAll('.property').length,
-            sides: rows.every(([l, v]) => l.left > b.left && l.right <= v.left && v.right < b.right && Math.abs(l.top - v.top) < 1) };
+            sides: rows.every(([l, v]) => l.left > b.left && l.right <= v.left && v.right < b.right && Math.abs((l.top + l.bottom) / 2 - (v.top + v.bottom) / 2) < 1) };
         })(),
         // The state is a button with a chevron at the top of the side column,
         // over the Details box, and not one of its rows.
@@ -119,21 +120,21 @@ try {
             chevron: button?.lastElementChild?.tagName ?? null, above: !!r && r.bottom <= d.top, left: !!r && Math.abs(r.left - d.left) < 1,
             needs: st?.querySelectorAll('.needs').length ?? 0, rows: el.querySelectorAll('.details [data-property=State], .details .needs').length };
         })(),
-        // A step smaller than #112's: the title, the words and the rows.
+        // The type scale: the title, the words, a line of the activity and a label.
         sizes: [el.querySelector('h1'), el.querySelector('.said'), el.querySelector('.event'), el.querySelector('dt')].map((x) => parseFloat(getComputedStyle(x).fontSize)),
         row: Math.round(el.querySelector('.details .property').getBoundingClientRect().height) };`);
-    if (!same(drawn, { box: [532, 8, 1432, 892], lift: true, round: '22px', amber: true, face: false,
+    if (!same(drawn, { box: [512, 8, 1432, 892], lift: true, round: '22px', amber: true, face: false,
       tools: ['Copy link', 'Open full page', 'More', 'Close'],
-      properties: ['Assignee</>Coder', 'PriorityHigh', 'Labelsidentity', 'ProjectQQuire'],
+      properties: ['AssigneeCoder', 'TypeTask', 'SprintBacklog', 'EpicNone', 'ParentNone', 'PriorityHigh', 'Labelsidentity', 'ProjectQQuire'],
       description: ['Description'], said: true,
-      details: { head: 'H2 Details', labels: true, values: true, border: '1px solid 1px 1px 1px true', named: true, all: true, sides: true },
-      state: { first: true, says: 'State: In progress', menu: 'menu', chevron: 'svg', above: true, left: true, needs: 1, rows: 0 },
-      sizes: [20, 13.5, 12.5, 12.5], row: 28 }) || (await reads())?.ref !== 'QUI-66') wrong.push(say(drawn));
+      details: { head: 'H2 Details', labels: true, values: true, ring: true, named: true, all: true, sides: true },
+      state: { first: true, says: 'State: In progress', menu: 'menu', chevron: 'svg', above: true, left: true, needs: 0, rows: 0 },
+      sizes: [22, 14, 14, 13], row: 36 }) || (await reads())?.ref !== 'QUI-66') wrong.push(say(drawn));
     await picture(`peek-asking-${theme}`);
   }
   ok('a press opens it over the board in both themes; Esc, close and a press beside it give the board back as it was; a reload opens it again;'
-    + ' its words are under Description, a step smaller than before, and its properties in a bordered box headed Details, labels left in ink and semibold and values right,'
-    + ' in rows of 28; the state is a button with a chevron over that box and none of its rows', !wrong.length, wrong.join('\n    '));
+    + ' its words are under the title in 14px, and its properties in a box headed Details, labels left in grey and values right,'
+    + ' in rows of 36; the state is a button with a chevron over that box and none of its rows', !wrong.length, wrong.join('\n    '));
 
   await b.cold('/board');
   await click('.dv-cb-tab:last-child');
@@ -245,7 +246,7 @@ try {
   ok('anybody comments on any item: it is the last line, in view; an empty one is not sent, and one that failed is still in the box',
     empty && blank && !sentBlank && failed.kept === 'I can take the session file out of mine.' && !!failed.why
     && same(said, { last: ['AdaLooking at the diff now.', 'BoraI can take the session file out of mine.'], box: '' })
-    && after.end === 0 && same([before.peek, before.log, before.say], [after.peek, after.log, after.say]), say({ empty, blank, sentBlank, failed, said, before, after }));
+    && after.seen && same([before.peek, before.say], [after.peek, after.say]), say({ empty, blank, sentBlank, failed, said, before, after }));
 
   console.log('── the activity');
   await b.cold('/board/i68');
@@ -257,7 +258,7 @@ try {
   const many = await stands();
   await picture('peek-activity-dark');
   // Somebody reading further up, and writing, while others go on.
-  await b.evaluate(`document.querySelector('${peek} .lines').scrollTop = 300; await new Promise((r) => setTimeout(r, 100));`);
+  await b.evaluate(`document.querySelector('${peek} .body').scrollTop = 300; await new Promise((r) => setTimeout(r, 100));`);
   await click(`${peek} textarea`);
   await type('Half a thou');
   const top = `[...document.querySelectorAll('${peek} .lines li')].map((li) => [li.dataset.row, Math.round(li.getBoundingClientRect().top)])`;
@@ -273,12 +274,12 @@ try {
   await b.cold('/board/i66');
   const short = { ...await stands(), foot: await b.evaluate(`return Math.round(document.querySelector('${peek}').getBoundingClientRect().bottom - document.querySelector('${peek} .say').getBoundingClientRect().bottom);`) };
   await b.size(1440, false);
-  const size = (x) => [x.peek, x.log, x.say, x.side, x.page, x.main];
-  ok('with more than it can show it scrolls inside its own height, opens at the newest, and the box under it does not move',
-    !few.over && many.over && many.end === 0 && many.page === 0 && many.main === 0 && same(size(few), size(many))
-    && short.over && short.end === 0 && short.page === 0 && short.main === 0 && short.foot === 20, say({ few, many, short }));
+  const size = (x) => [x.peek, x.say, x.side, x.page];
+  ok('with more than it can show the page over the comment box scrolls as one, opens at its top, nothing in it has a scroll of its own, and the box under it does not move',
+    !few.over && many.over && many.at === 0 && many.page === 0 && many.own === 'visible' && same([few.peek, few.say], [many.peek, many.say])
+    && short.over && short.at === 0 && short.page === 0 && short.foot === 0, say({ few, many, short }));
   ok('what a poll brings moves neither what is being read nor what is being written',
-    same(size(reading), size(stayed)) && reading.at === stayed.at && same(now.slice(0, rows.length), rows) && now.length === rows.length + 2
+    same(size(reading), size(stayed)) && reading.at === 300 && stayed.at === 300 && same(now.slice(0, rows.length), rows) && now.length === rows.length + 2
     && same(typing, ['TEXTAREA', 'Half a thou']) && last === 'Coder finished the build', say({ reading, stayed, typing, last }));
 
   console.log('── the properties and the agent face');
@@ -303,19 +304,16 @@ try {
   ok('a property is a choice where the computer allows it to this caller and plain text everywhere else, the state’s button opens the list of states, and a choice is written',
     same(may, { 'member i66': '', 'member i64': '', 'member i69': '', 'member i67': 'State Assignee Priority Labels',
       'busy i66': 'State Priority Labels', 'busy i67': 'State Assignee Priority Labels' })
-    && same(changed, { states: ['Backlog *', 'Queued', 'In progress', 'Done'], sent: [[{ item_id: 'i67', priority: 'urgent' }], [['i67', 'done']]], shown: ['Done', 'Urgent'] }), say({ may, changed }));
+    && same(changed, { states: ['Backlog *', 'Queued', 'In progress', 'In review', 'Done'], sent: [[{ item_id: 'i67', priority: 'urgent' }], [['i67', 'done']]], shown: ['Done', 'Urgent'] }), say({ may, changed }));
   await b.cold('/board');
   await b.evaluate(`window.__board.put('QUI-67', { title: ${say(TURKISH)} });`);
   await click('[data-item="i67"] h3');
   await until(`document.querySelector('${peek} h1')?.textContent === ${say(TURKISH)}`, 5000);
   await choose('Assignee', 'Coder');
-  const field = await b.evaluate(`return document.activeElement?.name;`);
-  await type('Simplify the payment page');
-  await key('Enter', 13);
   await wait(300);
-  ok('handed to the agent, an item whose title is not English asks for an English one first',
-    field === 'ticket_title' && same(await asked('board.item.update'), [{ item_id: 'i67', assignee: { kind: 'agent' }, ticket_title: 'Simplify the payment page' }]),
-    say({ field, sent: await asked('board.item.update') }));
+  ok('handed to the agent, an item whose title is in the owner’s language is handed over as it is',
+    same(await asked('board.item.update'), [{ item_id: 'i67', assignee: { kind: 'agent' } }]),
+    say({ sent: await asked('board.item.update') }));
   await b.cold('/board/i66');
   const goal = () => b.evaluate(`const d = document.querySelector('${peek} .agent'); return [d.open, d.querySelector('.said').checkVisibility(), d.querySelectorAll('li').length];`);
   const shut = await goal();
@@ -326,7 +324,7 @@ try {
   await wait(300);
   const page = await b.evaluate(`return location.pathname;`);
   ok('the agent face is folded until it is pressed, and opening it pushes nothing out; the admin goes on to the ticket’s own page',
-    same([shut, face], [[false, false, 2], [true, true, 2]]) && held.page === 0 && held.main === 0 && held.say === many.say && page !== '/board/i66' && !page.startsWith('/board'),
+    same([shut, face], [[false, false, 2], [true, true, 2]]) && held.page === 0 && held.own === 'visible' && held.say === many.say && page !== '/board/i66' && !page.startsWith('/board'),
     say({ shut, face, held, page }));
 
   await b.size(390, true);

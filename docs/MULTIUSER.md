@@ -309,6 +309,7 @@ constants in `daemon/divan/boarddoor.py`, not settings.
 |---|---|---|
 | `board_door` | the admin's | the folder of sockets, the same path as `paths.board_door`; absent, there is no door |
 | `board_group` | the admin's | the macOS group that gets sockets, the same as `people.group`; `divanpeople` when absent |
+| `board_admins` | the admin's | optional list of macOS user names who get admin rights on the company board (including `board.answer` and `board.request.decide`) through their socket |
 | `board_home` | a person's | `<paths.board_door>/NAME.sock`, written by `divan-person board NAME` and by `divan-person add`; absent, `board.*` is that daemon's own board. The memory inbox comes and goes with it ([below](#shared-project-memory)) |
 
 All three are read again when the file changes; no daemon has to be restarted. A

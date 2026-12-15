@@ -69,7 +69,7 @@ const ROOMY = 1100;
 export function useAskingRoom(view: DivanView): number {
   const state = useAsking();
   const hosts = useFleet((s) => s.hosts);
-  const open = useMemo(() => sync(state, pending(view, hosts), view, Date.now() / 1000).threads.length > 0,
+  const open = useMemo(() => sync(state, pending(view, hosts), view, Date.now() / 1000, hosts).threads.length > 0,
     [state, view, hosts]);
   const vp = useViewport();
   return open && vp.width >= ROOMY ? 24 + SIZE.panel + 30 + 16 : 0;
@@ -83,7 +83,7 @@ export function Asking({ view }: { view: DivanView }) {
 
   // What is asking now, folded into what is open. The same answer twice is the
   // same state (`sync`), so a poll that changed nothing does nothing.
-  useEffect(() => { useAsking.getState().sync(asking, view); }, [asking, view]);
+  useEffect(() => { useAsking.getState().sync(asking, view, hosts); }, [asking, view, hosts]);
   // What asks comes from two places — a ticket's question from the boards, a
   // chat waiting to be allowed something from the chat lists — so on a
   // refresh the windows and their tabs are drawn once both are in, not a tab

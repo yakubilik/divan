@@ -25,6 +25,7 @@ import type { DivanView, HostDivan, MergedProject } from './divan';
 import type { CliAccount, Defaults, DivanCard, DivanColumn, LimitWindow, Provider, ProviderCatalog } from './protocol';
 import { PROVIDERS } from './protocol';
 import { modelRows } from './model-settings';
+import { permissionFor } from './permissions';
 import { t, type Key } from './i18n';
 
 /** How long the card's own sentences are allowed to be. S9 counts `108 / 220`
@@ -318,11 +319,23 @@ export function short(seconds: number): string {
   return `${Math.floor(d / 30)}${t('unitMonth')}`;
 }
 
-/** The tool the Composer opens a new chat on: Claude where the computer has it
- *  (every chat it starts is Hermes'), the computer's usual one where not. */
-export function composerProvider(catalog: Partial<Record<Provider, ProviderCatalog>> | null | undefined,
-                                 d: Defaults | null | undefined): Provider {
-  return catalog?.claude ? 'claude' : d?.provider ?? 'claude';
+/** What a new chat starts as (Machine › Settings, the `new chats` row and its
+ *  sheet): the usual tool, its model, its permission mode and the sign-in it
+ *  runs on, each as the store keeps it and checked against what the computer
+ *  offers now. */
+export function newChatsNow(catalog: Partial<Record<Provider, ProviderCatalog>> | null | undefined,
+                            d: Defaults, accounts: CliAccount[]) {
+  const tool = d.provider;
+  const models = modelRows(catalog?.[tool]);
+  const pd = d.byProvider?.[tool];
+  const model = [pd?.model, d.model]
+    .find((m) => m && models.some((x) => x.id === m)) ?? models[0]?.id ?? null;
+  return {
+    tool, models, model,
+    perm: permissionFor(tool, catalog?.[tool], d),
+    accounts: accountValues(accounts, tool),
+    account: workingAccount(accounts, tool, pd?.account_id ?? ''),
+  };
 }
 
 /** Machine › Settings writing a lasting default (HANDOVER §5): the sign-in or

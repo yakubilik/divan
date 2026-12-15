@@ -15,7 +15,13 @@ function badges(events, expected) {
   assert.deepEqual(rows.map((row) => row.data.queued), expected);
   for (const [i, row] of rows.entries()) {
     const html = R.render('dark', h(UserBubble, row.data));
-    assert.equal(/>queued</.test(html), expected[i], `rendered row ${row.key}`);
+    const isNotice = typeof row.data.text === 'string' && row.data.text.startsWith('🔔');
+    if (expected[i] && row.data.held && !isNotice) {
+      assert(html.includes('on hold during brief maintenance'), `held row ${row.key} renders maintenance notice`);
+      assert(!/>queued</.test(html), `held row ${row.key} does not render queued`);
+    } else {
+      assert.equal(/>queued</.test(html), expected[i], `rendered row ${row.key}`);
+    }
   }
 }
 badges([event(9, 'message.user', { text: 'Idle dummy', delivery_state: 'pending', queued: false })], [false]);
@@ -79,7 +85,9 @@ const { apply } = require(path.join(web, 'lib/timeline.ts'));
 const py = require('./ws-live-kit.cjs').python();
 assert(py, 'Set PY to the daemon Python for the real queue fixture');
 const wire = spawnSync(py, [path.join(__dirname, 'queue-wire.py')], {
-  encoding: 'utf8', timeout: 20000,
+  // Importing the daemon alone takes ~15 s of wall time on a busy Mac (check.sh runs
+  // its parts side by side); 20 s timed out there with nothing wrong.
+  encoding: 'utf8', timeout: 60000,
   env: { ...process.env, PYTHONPATH: process.env.QUEUE_DAEMON || path.resolve(__dirname, '../../daemon') },
 });
 assert.equal(wire.status, 0, wire.stderr || String(wire.error));

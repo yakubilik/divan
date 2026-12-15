@@ -6,13 +6,24 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from divan.providers.base import ProviderConfig
+from divan.config import Config
+from divan.db import DB
+from divan.providers.base import EXPIRED, ProviderConfig
 from divan.providers.codex import CodexProvider
+from divan.session import ChatSession
 from divan.structured_approval import validate_response
 from divan.errors import Err
+
+CUA_BRAVE_CONFIRMATION = {
+    'mode': 'form',
+    'message': 'Allow Computer Use to use "Brave Browser"?',
+    'serverName': 'cua_repl',
+    'requestedSchema': {'type': 'object', 'properties': {}},
+    'kind': 'mcp_elicitation',
+}
 
 
 class CodexTests(unittest.IsolatedAsyncioTestCase):
@@ -119,6 +130,156 @@ for line in sys.stdin:
         with self.assertRaises(Err) as result:
             validate_response(request,'allow',{'content':{'count':'secret-value'}})
         self.assertNotIn('secret-value',str(result.exception))
+
+    async def test_computer_use_app_permission_honors_bypass_without_approval_card(self):
+        with tempfile.TemporaryDirectory() as d:
+            db = DB(Path(d) / 'db.sqlite')
+            try:
+                cfg = Config()
+                cfg.approval_timeout_s = 0.02
+                emitted = []
+                async def broadcast(msg):
+                    emitted.append(msg)
+                async def notify(*_args):
+                    pass
+                chat = db.create_chat(provider='codex', model='test', effort=None,
+                                      perm_mode='bypass', cwd=d)
+                session = ChatSession(chat, db, cfg, broadcast, notify)
+
+                sent = []
+                approval = AsyncMock(side_effect=session._approval)
+                p = CodexProvider(ProviderConfig(model='test', effort=None, perm_mode='bypass',
+                                                 cwd=d, session_id='existing',
+                                                 approval_timeout_s=0.02),
+                                  session.emit, approval)
+                p._send = AsyncMock(side_effect=lambda msg: sent.append(msg))
+
+                await p._server_request(11, 'mcpServer/elicitation/request', dict(CUA_BRAVE_CONFIRMATION))
+                self.assertEqual(approval.await_count, 0)
+                self.assertEqual(sent, [{'id': 11, 'result': {'action': 'accept', 'content': {}}}])
+                self.assertEqual([m['event'] for m in emitted
+                                  if m.get('event', '').startswith('approval.') or m.get('event') == 'turn.error'], [])
+                self.assertEqual([e['event'] for e in db.events(session.chat_id)
+                                  if e['event'].startswith('approval.')], [])
+            finally:
+                db._c.close()
+
+    async def test_computer_use_app_permission_requires_approval_outside_bypass(self):
+        for mode in ('suggest', 'auto-edit', 'full-auto'):
+            p = self.provider()
+            p.cfg.perm_mode = mode
+            sent = []
+            approval = AsyncMock(return_value={'decision': 'allow', 'response': {'content': {}}})
+            p._send = AsyncMock(side_effect=lambda msg: sent.append(msg))
+            p.approval = approval
+            await p._server_request(21, 'mcpServer/elicitation/request', dict(CUA_BRAVE_CONFIRMATION))
+            approval.assert_awaited_once_with('MCP', CUA_BRAVE_CONFIRMATION, None)
+            self.assertEqual(sent, [{'id': 21, 'result': {'action': 'accept', 'content': {}}}])
+
+        # Decline and cancellation retain their existing MCP elicitation responses.
+        p = self.provider()
+        p.cfg.perm_mode = 'auto-edit'
+        sent = []
+        p._send = AsyncMock(side_effect=lambda msg: sent.append(msg))
+        p.approval = AsyncMock(return_value='deny')
+        await p._server_request(22, 'mcpServer/elicitation/request', dict(CUA_BRAVE_CONFIRMATION))
+        self.assertEqual(sent[-1], {'id': 22, 'result': {'action': 'decline', 'content': None}})
+
+        p.approval = AsyncMock(side_effect=asyncio.CancelledError())
+        await p._server_request(23, 'mcpServer/elicitation/request', dict(CUA_BRAVE_CONFIRMATION))
+        self.assertEqual(sent[-1], {'id': 23, 'result': {'action': 'cancel', 'content': None}})
+
+        # Timeout through ChatSession._approval still records expiry and declines the elicitation.
+        with tempfile.TemporaryDirectory() as d:
+            db = DB(Path(d) / 'db.sqlite')
+            try:
+                cfg = Config()
+                cfg.approval_timeout_s = 0.02
+                async def noop(*_args):
+                    pass
+                chat = db.create_chat(provider='codex', model='test', effort=None,
+                                      perm_mode='auto-edit', cwd=d)
+                session = ChatSession(chat, db, cfg, noop, noop)
+                p = CodexProvider(ProviderConfig(model='test', effort=None, perm_mode='auto-edit',
+                                                 cwd=d, session_id='existing',
+                                                 approval_timeout_s=0.02),
+                                  session.emit, session._approval)
+                timed_out = []
+                p._send = AsyncMock(side_effect=lambda msg: timed_out.append(msg))
+                await p._server_request(24, 'mcpServer/elicitation/request', dict(CUA_BRAVE_CONFIRMATION))
+                self.assertEqual(timed_out, [{'id': 24, 'result': {'action': 'decline', 'content': None}}])
+                resolved = [e['data'] for e in db.events(session.chat_id) if e['event'] == 'approval.resolved']
+                self.assertEqual(len(resolved), 1)
+                self.assertEqual((resolved[0]['decision'], resolved[0]['why']), (EXPIRED, 'timeout'))
+            finally:
+                db._c.close()
+
+    async def test_other_elicitations_stay_interactive_and_malformed_requests_fail_in_bypass(self):
+        interactive_cases = [
+            # Nonempty form on cua_repl
+            ('mcpServer/elicitation/request', {
+                **CUA_BRAVE_CONFIRMATION,
+                'requestedSchema': {'type': 'object', 'properties': {'confirm': {'type': 'boolean'}},
+                                    'required': ['confirm']},
+            }),
+            # URL flow on cua_repl
+            ('mcpServer/elicitation/request', {
+                'mode': 'url',
+                'message': CUA_BRAVE_CONFIRMATION['message'],
+                'serverName': 'cua_repl',
+                'url': 'https://example.com/authorize',
+            }),
+            # requestUserInput
+            ('item/tool/requestUserInput', {
+                'questions': [{'id': 'q', 'question': CUA_BRAVE_CONFIRMATION['message'],
+                               'options': [{'label': 'Allow'}]}],
+            }),
+            # Unknown or missing serverName with the Computer Use prompt
+            ('mcpServer/elicitation/request', {**CUA_BRAVE_CONFIRMATION, 'serverName': 'other_server'}),
+            ('mcpServer/elicitation/request', {k: v for k, v in CUA_BRAVE_CONFIRMATION.items() if k != 'serverName'}),
+            # Unrelated empty MCP confirmations (both on cua_repl and on other servers)
+            ('mcpServer/elicitation/request', {**CUA_BRAVE_CONFIRMATION, 'message': 'Confirm submitting this form?'}),
+            ('mcpServer/elicitation/request', {**CUA_BRAVE_CONFIRMATION,
+                                               'message': 'Allow Computer Use to use "Brave" and "Mail"?'}),
+            ('mcpServer/elicitation/request', {**CUA_BRAVE_CONFIRMATION, 'serverName': 'payments',
+                                               'message': 'Confirm transfer?'}),
+        ]
+        for idx, (method, params) in enumerate(interactive_cases, start=30):
+            p = self.provider()
+            p.cfg.perm_mode = 'bypass'
+            sent = []
+            approval = AsyncMock(return_value='deny')
+            p._send = AsyncMock(side_effect=lambda msg: sent.append(msg))
+            p.approval = approval
+            await p._server_request(idx, method, params)
+            self.assertEqual(approval.await_count, 1, f'case {idx} should stay interactive: {params}')
+            if method == 'mcpServer/elicitation/request':
+                self.assertEqual(sent, [{'id': idx, 'result': {'action': 'decline', 'content': None}}])
+            else:
+                self.assertIn('error', sent[0])
+
+        malformed_cases = [
+            {k: v for k, v in CUA_BRAVE_CONFIRMATION.items() if k != 'requestedSchema'},
+            {**CUA_BRAVE_CONFIRMATION, 'mode': 'dialog'},
+            {**CUA_BRAVE_CONFIRMATION, 'requestedSchema': {'type': 'string'}},
+            {**CUA_BRAVE_CONFIRMATION, 'requestedSchema': {'type': 'object', 'properties': {}, 'minProperties': 0}},
+            {**CUA_BRAVE_CONFIRMATION, 'requestedSchema': {'type': 'object', 'properties': {}, 'required': 'bad'}},
+        ]
+        for idx, params in enumerate(malformed_cases, start=50):
+            p = self.provider()
+            p.cfg.perm_mode = 'bypass'
+            sent, errors = [], []
+            async def emit(event, data, _persist):
+                if event == 'turn.error':
+                    errors.append(data['message'])
+            approval = AsyncMock(return_value={'decision': 'allow', 'response': {'content': {}}})
+            p.emit = emit
+            p.approval = approval
+            p._send = AsyncMock(side_effect=lambda msg: sent.append(msg))
+            await p._server_request(idx, 'mcpServer/elicitation/request', params)
+            self.assertEqual(approval.await_count, 0, f'malformed case {idx} should not ask approval')
+            self.assertEqual(len(errors), 1, f'malformed case {idx} should emit turn.error')
+            self.assertEqual(sent, [{'id': idx, 'result': {'action': 'cancel', 'content': None}}])
 
 
 if __name__ == '__main__': unittest.main()

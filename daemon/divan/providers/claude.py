@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import os
 import logging
+import re
 import time
 import uuid
 from pathlib import Path
@@ -27,7 +28,7 @@ from claude_agent_sdk import (
     UserMessage,
 )
 
-from ..config import UPLOAD_DIR
+from ..config import UPLOAD_DIR, language_name
 from ..security import MONEY, asked, destructive_reason, prints_secret, redact
 from .. import accounts, agents, held, legacy, widgets
 from . import claude_models
@@ -97,6 +98,31 @@ PERM_MODES = {
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 
 
+# The languages a person's message can be told apart in, each by the letters
+# only it uses and by common words of it typed without those letters. Two
+# words, or one letter, decide; anything else is English or unknown, and both
+# are left alone (`ClaudeProvider._post_tool_hook`).
+# audit: language-data — the letters and common words the language detector looks for
+_LANGUAGES = {
+    "Turkish": (re.compile(r"[ğĞşŞıİ]"),
+                frozenset("ve bir bu ne mi mu var yok ama icin degil nasil neden simdi kanka abi tamam "
+                          "evet olur bak yap misin musun lazim bence sonra daha gibi naber hadi bunu "
+                          "sunu onu hepsi".split())),
+}
+# audit: end-language-data
+
+
+def person_language(text: str | None) -> str | None:
+    """The language `text` is written in, when it is one of `_LANGUAGES`."""
+    if not text:
+        return None
+    words = set(re.findall(r"\w+", text.lower()))
+    for name, (letters, common) in _LANGUAGES.items():
+        if letters.search(text) or len(words & common) >= 2:
+            return name
+    return None
+
+
 _REAL_CLI: str | None = None
 
 
@@ -149,6 +175,9 @@ class ClaudeProvider(Provider):
         # of background work is that it is still going after the turn ends.
         self._tasks: dict[str, dict] = {}
         self._attached_turn = False
+        self._attaching = False
+        self._cost_baseline: float = 0.0
+        self._cost_session: str | None = None
 
     # The list as of Claude Code 2.1, for when the CLI's catalog cannot be read.
     # Opus first: the first row is the default a new chat opens on.
@@ -221,8 +250,10 @@ class ClaudeProvider(Provider):
             return {}
         # Judged where the shell stands (the hook is told; the tool's input is
         # not), and kept as found: `ask_for` decides what a person is asked,
-        # not what a voice on a call may allow (talk/policy.py).
-        hazard = destructive_reason(cmd, self.cfg.cwd, input_data.get("cwd"), self.scratch_dir())
+        # not what a voice on a call may allow (talk/policy.py). The Bash tool
+        # is bash wherever it runs: Git Bash on Windows, where `/c/x` is C:.
+        hazard = destructive_reason(cmd, self.cfg.cwd, input_data.get("cwd"), self.scratch_dir(),
+                                    shell="bash")
         reason = asked(hazard, self.cfg.ask_for)
         if not reason:
             if self.cfg.perm_mode != "ask" or "Bash" in self._session_allow:
@@ -249,6 +280,47 @@ class ClaudeProvider(Provider):
             "hookEventName": "PreToolUse", "permissionDecision": "deny",
             "permissionDecisionReason": EXPIRED_TO_AGENT if decision == EXPIRED else "Denied from the phone.",
         }}
+
+    def _language_line(self, event: str) -> dict:
+        """One line naming the language to write in, as `event`'s added context.
+
+        The house style says so already, but far from where the words are
+        written; after a tool result, which is English, the next line drifted
+        to English (one block in four in Turkish chats, Dec 2026), and so did a
+        turn woken by a background task's English notification. The daemon's
+        `language` decides; without it, the language of the person's last own
+        message, and nothing for English or a language not told apart, so
+        those pay no tokens.
+        """
+        name = language_name(getattr(self.cfg, "language", ""))
+        if name == "English":           # what the model writes anyway: no tokens for it
+            return {}
+        said = "This Divan speaks" if name else "The person writes in"
+        if not name:
+            try:
+                name = person_language(self.last_said() if self.last_said else None)
+            except Exception:
+                log.exception("could not read the person's last message")
+                return {}
+        if not name:
+            return {}
+        where = ("including the short notes between tool calls" if event == "PostToolUse" else
+                 "including a turn a background result or notification started")
+        return {"hookSpecificOutput": {
+            "hookEventName": event,
+            "additionalContext": f"{said} {name}: keep every line you write to them in {name}, {where}.",
+        }}
+
+    async def _post_tool_hook(self, input_data: dict, tool_use_id: str | None, context: Any) -> dict:
+        """After every tool call: keep writing in the person's language."""
+        return self._language_line("PostToolUse")
+
+    async def _prompt_hook(self, input_data: dict, tool_use_id: str | None, context: Any) -> dict:
+        """Before a turn's first word: the CLI runs it for the person's message
+        and for a `<task-notification>` that wakes an idle chat alike (checked
+        against Claude Code 2.1.334), so a woken turn that answers before any
+        tool call is reminded too."""
+        return self._language_line("UserPromptSubmit")
 
     async def _ask(self, tool: str, tool_input: dict, reason: str | None, hazard: str | None | bool = False):
         self._asking += 1
@@ -399,7 +471,9 @@ class ClaudeProvider(Provider):
         # the 900 s a request may wait never ran, so a request left unanswered
         # was cut off at ten minutes instead of expiring (30 Oct 2026).
         kw["hooks"] = {"PreToolUse": [HookMatcher(matcher="Bash", hooks=[self._pre_tool_hook],
-                                                  timeout=c.approval_timeout_s + 60)]}
+                                                  timeout=c.approval_timeout_s + 60)],
+                       "PostToolUse": [HookMatcher(matcher=None, hooks=[self._post_tool_hook])],
+                       "UserPromptSubmit": [HookMatcher(matcher=None, hooks=[self._prompt_hook])]}
         # Where it is first, then who it is. An agent's own definition is the
         # more specific instruction and so goes last, but it never replaces the
         # context: an agent that does not know it is being read on a phone
@@ -541,6 +615,7 @@ class ClaudeProvider(Provider):
             # rather than write into a stream nobody reads.
             await self.close()
         if self._client is None:
+            attaching = self._attaching
             try:
                 # Taking back a CLI the restart left (no retry) collects its tail
                 # even if it has exited; anything else wants a CLI that runs.
@@ -551,8 +626,10 @@ class ClaudeProvider(Provider):
                 # The held CLI would not answer (`_connect` has stopped it): a
                 # fresh one resumes the session from its transcript.
                 log.warning("held CLI of %s did not answer; starting a fresh one", self.cfg.chat_id)
+                attaching = False
                 client = await self._connect()
             self._client = client
+            self._cost_baseline = self._initial_cost_baseline(attaching)
             self._inbox = asyncio.Queue(maxsize=256)
             self._reader_error = None
             self._idle_notified = False
@@ -601,6 +678,41 @@ class ClaudeProvider(Provider):
     def survives_restart(self) -> bool:
         return bool(self.cfg.chat_id) and held.enabled()
 
+    def _initial_cost_baseline(self, attaching: bool) -> float:
+        """Running total already accounted for on the CLI process just connected.
+
+        A CLI that resumes a session restores that session's running total
+        (seen on every chat that came back after its idle CLI was closed), so
+        the baseline is the last total recorded in the session being resumed.
+        A held CLI taken back after a restart knows its own. A new session
+        starts from zero, and a total lower than the baseline later means one
+        that did not carry it; `_turn_cost` counts that whole.
+        """
+        if attaching and self.cfg.chat_id and held.enabled():
+            st = held.read_state(self.cfg.chat_id)
+            if isinstance(st, dict):
+                for k in ("cost_baseline_usd", "cost_usd"):
+                    raw = st.get(k)
+                    if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw > 0:
+                        return float(raw)
+        sid = self._session_id
+        if not sid:
+            return 0.0
+        if self._cost_session == sid:
+            return self._cost_baseline
+        if self.cfg.cost_baseline_session in (None, sid):
+            return float(self.cfg.cost_baseline_usd or 0.0)
+        return 0.0
+
+    def _turn_cost(self, raw_total: float | None) -> tuple[float | None, float | None]:
+        """Convert the CLI process's cumulative `total_cost_usd` into `(increment, total)`."""
+        if raw_total is None or isinstance(raw_total, bool) or not isinstance(raw_total, (int, float)):
+            return None, None
+        total = float(raw_total)
+        inc = total - self._cost_baseline if total >= self._cost_baseline else total
+        self._cost_baseline, self._cost_session = total, self._session_id
+        return inc, total
+
     async def attach(self, in_turn: bool, turn_id: str | None = None) -> None:
         """Connect to a CLI a holder kept through a daemon restart.
 
@@ -611,6 +723,7 @@ class ClaudeProvider(Provider):
         if in_turn:
             self._turn_active = True
             self._attached_turn = True
+        self._attaching = True
         try:
             # No second try here: a fresh CLI is not in the turn being taken
             # back. The server resumes the chat from its transcript instead.
@@ -619,6 +732,8 @@ class ClaudeProvider(Provider):
             self._turn_active = False
             self._attached_turn = False
             raise
+        finally:
+            self._attaching = False
 
     async def close(self) -> None:
         key, self._held_key = self._held_key, None
@@ -1184,17 +1299,20 @@ class ClaudeProvider(Provider):
         if result.session_id:
             self._session_id = result.session_id
         err = None
+        cost_usd, cost_total_usd = self._turn_cost(result.total_cost_usd)
         if result.is_error and self._interrupted:
             # An interrupted turn is not a failure; report it as a normal stop.
             usage = result.usage if result.usage and any(result.usage.values()) else None
-            return TurnResult(self._session_id, None, usage, result.duration_ms,
-                              result.num_turns, False, None, "interrupted")
+            return TurnResult(self._session_id, cost_usd, usage, result.duration_ms,
+                              result.num_turns, False, None, "interrupted",
+                              cost_total_usd=cost_total_usd)
         if result.is_error:
             err = result.result or (result.errors[0] if result.errors else "unknown error")
             auth_failed = auth_failed or is_auth_failure(err)
         return TurnResult(
             session_id=self._session_id,
-            cost_usd=result.total_cost_usd,
+            cost_usd=cost_usd,
+            cost_total_usd=cost_total_usd,
             usage=_with_context(result.usage, ctx_tokens,
                                 getattr(result, "model_usage", None)),
             duration_ms=result.duration_ms,

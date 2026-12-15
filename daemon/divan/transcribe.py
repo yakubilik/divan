@@ -159,6 +159,11 @@ def _backend() -> str | None:
         return None
 
 
+def backend() -> str | None:
+    """`mlx`, `faster` or None. Imports a backend: ask it on a thread."""
+    return _backend()
+
+
 _known: bool | None = None
 
 
@@ -209,22 +214,26 @@ def _decode(src: Path):
 _mlx_models: dict[str, object] = {}
 
 
-def _mlx(audio, prompt: str | None, language: str | None = None,
-         model: str | None = None) -> dict | None:
+def _mlx_run(audio, path: str, **opts) -> dict:
     import mlx_whisper
     from mlx_whisper.transcribe import ModelHolder
-    path = model or MODEL
     if ModelHolder.model is not None and ModelHolder.model_path not in _mlx_models:
         _mlx_models[ModelHolder.model_path] = ModelHolder.model
     if path in _mlx_models:
         ModelHolder.model, ModelHolder.model_path = _mlx_models[path], path
+    out = mlx_whisper.transcribe(audio, path_or_hf_repo=path, **opts)
+    _mlx_models[path] = ModelHolder.model
+    return out
+
+
+def _mlx(audio, prompt: str | None, language: str | None = None,
+         model: str | None = None) -> dict | None:
     # A voice note passes no `language`: whisper detects it, and forcing one
     # makes it *translate* a note spoken in another language instead of
     # transcribing it. Dictation does pass one — see `pcm`.
-    out = mlx_whisper.transcribe(audio, path_or_hf_repo=path,
-                                 **({"initial_prompt": prompt} if prompt else {}),
-                                 **({"language": language} if language else {}))
-    _mlx_models[path] = ModelHolder.model
+    out = _mlx_run(audio, model or MODEL,
+                   **({"initial_prompt": prompt} if prompt else {}),
+                   **({"language": language} if language else {}))
     text = (out.get("text") or "").strip()
     return {"text": text, "language": out.get("language")} if text else None
 
@@ -282,6 +291,34 @@ async def transcribe(path: Path, prompt: str | None = None) -> dict | None:
     except Exception as exc:
         log.warning("transcription failed: %s", exc)
         return None
+
+
+# ── meetings ─────────────────────────────────────────────────────────────────
+
+async def exclusive(fn, *args, timeout: float = 900):
+    """`fn(*args)` on a thread as audio work: queued behind the transcription
+    or dictation in hand, and holding the model while it runs. A meeting's
+    piece (meeting.py) runs whisper and a diarizer in one go through here."""
+    def held():
+        with _run_lock:
+            return fn(*args)
+    return await _audio_work(held, timeout=timeout, wait=True)
+
+
+def timed(audio, prompt: str | None = None) -> dict | None:
+    """Whisper's segments with a time on every word, for a meeting's piece:
+    the words are handed to whoever the diarizer heard at each one. Runs on a
+    thread whose caller holds the model (`exclusive`). mlx only; None elsewhere.
+
+    The language is detected: two minutes of a meeting is enough to tell, and
+    a meeting is not always in the language the panel dictates in. Previous
+    text is not carried from window to window: on a long piece with a quiet
+    stretch in it, that is how whisper ends up repeating one line for a minute."""
+    if _backend() != "mlx":
+        return None
+    return _mlx_run(audio, MODEL, word_timestamps=True, condition_on_previous_text=False,
+                    hallucination_silence_threshold=2.0,
+                    **({"initial_prompt": prompt} if prompt else {}))
 
 
 # ── dictation ────────────────────────────────────────────────────────────────

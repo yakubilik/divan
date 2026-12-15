@@ -361,14 +361,13 @@ def test_the_protocol_document_describes_every_board_request():
     server = (ROOT / "daemon" / "divan" / "server.py").read_text()
     requests = ["board." + name.replace("_", ".")
                 for name in re.findall(r"async def h_board_(\w+)\(", server)]
-    assert len(requests) == 8
+    assert len(requests) == 19
     missing = [r for r in requests if f"`{r}`" not in doc]
     assert not missing, missing
     start = server.index("# ── the company board")
     board_code = server[start:server.index("\n    @staticmethod", start)]
     codes = set(re.findall(r'Err\("(\w+)"', board_code))
     assert {"not_allowed", "not_asking", "no_such_item"} <= codes
-    codes.add(divanmod.NEEDS_ENGLISH_TITLE)            # raised by the board itself
     assert not [c for c in codes if f"`{c}`" not in doc]
     fields = set(divanmod.item_view({"id": "x", "project_id": "p", "title": "t",
                                      "column": "ice_box", "position": 0}))

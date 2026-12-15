@@ -164,6 +164,54 @@ function lineColour(st: PresenceState): string {
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
+/** How soon a failed `resident.list` is retried, and how often an online roster
+ *  refreshes quietly on its own so one missed read never leaves it empty for good. */
+export const ROSTER_RETRY_MS = 2000;
+export const ROSTER_POLL_MS = 30_000;
+
+function useRosterRefresh(keys: readonly (string | null | undefined)[]): void {
+  const hosts = useFleet((s) => s.hosts);
+  const refreshResidents = useFleet((s) => s.refreshResidents);
+  const signature = keys
+    .filter((k): k is string => !!k && hosts[k]?.status === 'online')
+    .map((k) => `${k}:${hosts[k]?.residentsError ? (hosts[k]?.residentsFailedAt ?? 1) : 0}`)
+    .join(',');
+
+  useEffect(() => {
+    if (!signature || !refreshResidents) return;
+    const active = keys.filter((k): k is string => !!k && useFleet.getState().hosts[k]?.status === 'online');
+    if (!active.length) return;
+    const ask = (onlyFailed: boolean) => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      for (const k of active) {
+        const slot = useFleet.getState().hosts[k];
+        if (slot?.status !== 'online') continue;
+        if (!onlyFailed || slot.residentsError) void refreshResidents(k);
+      }
+    };
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const failed = active.filter((k) => !!useFleet.getState().hosts[k]?.residentsError);
+    if (failed.length) {
+      const oldest = Math.min(...failed.map((k) => useFleet.getState().hosts[k]?.residentsFailedAt ?? Date.now()));
+      const wait = Math.max(0, ROSTER_RETRY_MS - (Date.now() - oldest));
+      const retry = setTimeout(() => ask(true), wait);
+      (retry as any)?.unref?.();
+      timers.push(retry);
+    }
+    const poll = setInterval(() => ask(false), ROSTER_POLL_MS);
+    (poll as any)?.unref?.();
+    const wake = () => { if (typeof document === 'undefined' || !document.hidden) ask(false); };
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', wake);
+    if (typeof window !== 'undefined') window.addEventListener('focus', wake);
+    return () => {
+      for (const t of timers) clearTimeout(t);
+      clearInterval(poll);
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', wake);
+      if (typeof window !== 'undefined') window.removeEventListener('focus', wake);
+    };
+  }, [signature, refreshResidents]); // eslint-disable-line react-hooks/exhaustive-deps
+}
+
 /** The roster, for one computer. Nothing at all where it is offline. */
 export function Roster({ hostKey, selected, onOpen }: {
   hostKey: string | null;
@@ -172,6 +220,7 @@ export function Roster({ hostKey, selected, onOpen }: {
 }) {
   const slot = useFleet((s) => (hostKey ? s.hosts[hostKey] : undefined));
   const call = useFleet((s) => s.call);
+  useRosterRefresh([hostKey]);
   const [sheet, setSheet] = useState<string | null>(null);
   const [making, setMaking] = useState(false);
   const [shut, setShut] = useState(false);
@@ -215,7 +264,7 @@ export function Roster({ hostKey, selected, onOpen }: {
           <Icon path={P.plus} size={13} color={C.mute} width={2.2} />
         </button>
       </div>
-      {!shut && residents.length === 0 && (
+      {!shut && residents.length === 0 && !slot.residentsError && (
         <button type="button" onClick={() => setMaking(true)} style={{
           width: '100%', padding: '8px', borderRadius: R.card, cursor: 'pointer', textAlign: 'left',
           background: 'transparent', border: `1px dashed ${C.borderStrong}`, color: C.mute, fontSize: 12, lineHeight: '17px',
@@ -748,6 +797,7 @@ export function AgentsStrip({ onChat }: { onChat?: (host: string, chatId: string
   const hosts = useFleet((s) => s.hosts);
   const order = useFleet((s) => s.order);
   const call = useFleet((s) => s.call);
+  useRosterRefresh(order);
   const all = order.flatMap((k) => (hosts[k]?.status === 'online' ? hosts[k].residents ?? [] : []).map((r) => ({ k, r })))
     .sort((a, b) => RANK[stateOf(a.r)] - RANK[stateOf(b.r)]);
   if (!all.length) return null;

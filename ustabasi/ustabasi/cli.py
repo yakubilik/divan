@@ -10,27 +10,9 @@ import sys
 import time
 from pathlib import Path
 
-from . import buildlock, config, db, notify, simlock, supervisor
+from . import buildlock, config, db, notify, simlock, supervisor, words
 
 RED = ("blocked", "failed")     # the statuses that wait for an answer from the owner
-
-#: letters only Turkish uses among the languages a title is likely to be typed in; a
-#: title goes into the branch name and the merge commit, so with artifact_language=en
-#: one of these is Turkish about to land in git history
-# written as escapes so this file carries none of them (scripts/audit.py reads it)
-TURKISH_LETTERS = set("\u00e7\u011f\u0131\u00f6\u015f\u00fc\u00c7\u011e\u0130\u00d6\u015e\u00dc")
-
-
-def check_title(title: str, cfg: dict) -> str | None:
-    """Why this title cannot be queued under the configured artifact language, or None."""
-    if config.language_name(cfg.get("artifact_language", "en")) != "English":
-        return None
-    found = sorted({c for c in title if c in TURKISH_LETTERS})
-    if found:
-        return (f"title must be in English (artifact_language=en): it contains {' '.join(found)}."
-                " The title becomes the branch name and the merge commit; write it in English.")
-    return None
-
 
 def _fmt_age(ts: float | None) -> str:
     if not ts:
@@ -243,9 +225,6 @@ def cmd_add(a) -> None:
     gone = supervisor.missing_programs(card.get("verify_cmd"))
     if gone:
         sys.exit(f"card.verify_cmd runs {', '.join(gone)}, which is not on PATH here; every check would exit 127")
-    problem = check_title(spec.get("title") or "", config.load())
-    if problem:
-        sys.exit(problem)
     # per-ticket model choice: --model / --verifier-model, or "models" at the top level of the JSON spec
     models = dict(spec.get("models") or card.get("models") or {})
     if getattr(a, "model", None):
@@ -343,6 +322,7 @@ def cmd_ls(a) -> None:
         names = [a["name"] for a in supervisor.accounts(cfg) + supervisor.gemini_accounts(cfg)]
         signed_out = {n for n in names if db.meta_get(conn, f"auth_lost:{n}")}
         net_down = db.meta_get(conn, "net_down_since")
+        local_ci_lines = supervisor.local_ci_status_lines(conn, cfg)
 
     def _account(n: str) -> str:
         if n in signed_out:
@@ -357,6 +337,8 @@ def cmd_ls(a) -> None:
         print(f"WAITING FOR DISK: {low:.1f} GB free, under min_free_gb {cfg['min_free_gb']:g}; no new runs start")
     if net_down:
         print(f"WAITING FOR NETWORK since {notify.when(float(net_down))}; no new runs start")
+    for line in local_ci_lines:
+        print(line)
     print(f"last tick: {_fmt_age(float(last_tick)) if last_tick else 'never'} ago")
     if not rows:
         print("queue empty")
@@ -612,15 +594,15 @@ def cmd_escalate(a) -> None:
         if t["status"] != "blocked":
             sys.exit(f"#{a.id} is {t['status']} — escalate only hands over a blocked ticket's question")
         msg = notify.escalation_message(t["id"], t["title"], "blocked",
-                                        t["ask"] or t["escalation"] or "(no detail recorded)")
+                                        t["ask"] or t["escalation"] or words.say("notify.no_detail_recorded"))
         why = notify.one_line(a.text or "")
         if why:
             head, _, rest = msg.partition("\n")
             msg = f"{head}\n💬 {why}\n{rest}"
         ok = notify.send(msg, conn=conn, ticket_id=t["id"], kind="blocked", title=t["title"],
                          phone=True)
-        db.event(conn, t["id"], "escalated", f"handed to the owner{': ' + why if why else ''}"
-                 + ("" if ok else " (no path took it)"))
+        db.event(conn, t["id"], "escalated", words.say("events.escalated") + (f": {why}" if why else "")
+                 + ("" if ok else words.say("events.escalated_unsent")))
     print(f"#{a.id} escalated" + ("" if ok else " — no path took it, see supervisor.log"))
 
 
@@ -633,7 +615,7 @@ def cmd_cancel(a) -> None:
             supervisor._kill_group(t["pid"])
             supervisor.reap_run(conn, t, "ticket cancelled")
         db.update(conn, a.id, status="cancelled", pid=None, finished_at=db.now())
-        db.event(conn, a.id, "cancelled", "by user")
+        db.event(conn, a.id, "cancelled", words.say("events.cancelled"))
     print(f"#{a.id} cancelled")
 
 
@@ -657,7 +639,7 @@ def cmd_restart(a) -> None:
             sys.exit(f"#{a.id} is running — `note --now` restarts the run it is in")
         db.update(conn, a.id, status="queued", stage="worker", escalation=None, ask=None,
                   pid=None, crashes=0, finished_at=None, checkout_held=None)
-        db.event(conn, a.id, "restarted", "by user")
+        db.event(conn, a.id, "restarted", words.say("events.restarted"))
     print(f"#{a.id} back in the queue")
 
 
@@ -763,9 +745,6 @@ def cmd_edit(a) -> None:
             db.event(conn, a.id, "lane", f"{lane} (repo default)")
             print(f"lane {lane}: this repo's default lane, the ticket had none")
         if a.title:
-            problem = check_title(a.title, config.load())
-            if problem:
-                sys.exit(problem)
             fields["title"] = a.title
         db.update(conn, a.id, **fields)
         only_verify = a.verify is not None and not (a.title or a.goal is not None or a.criteria)

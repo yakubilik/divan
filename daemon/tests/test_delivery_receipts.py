@@ -28,7 +28,7 @@ def test_native_request_receipt_survives_completion_and_next_request(tmp_path, m
             provider = object.__new__(ClaudeProvider)
             # Use the SDK's actual serializer without connecting a client.
             client = ClaudeSDKClient()
-            client._query = object()
+            client._query = SimpleNamespace(track_prompt=lambda message: message)
             client._transport = SimpleNamespace(write=holder._from_client)
 
             async def submit(identity):

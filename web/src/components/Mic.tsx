@@ -76,7 +76,9 @@ export function useMic({ hostKey, folder, onCommit, scopeKey }: {
  *  shows the listening itself (the composers' waveform and glow,
  *  `components/Voice.tsx`): the disc keeps its resting fill and only its glyph
  *  turns into the stop it now is. */
-export function MicButton({ mic, size = 36, quiet = false }: { mic: Dictation; size?: number; quiet?: boolean }) {
+/** `bare` leaves the button without a ground or a ring until it listens: for one
+ *  that sits inside a box of its own. */
+export function MicButton({ mic, size = 36, quiet = false, bare }: { mic: Dictation; size?: number; quiet?: boolean; bare?: boolean }) {
   if (!mic.listens) return null;
   const listening = mic.state === 'listening';
   const lit = listening && !quiet;
@@ -93,8 +95,8 @@ export function MicButton({ mic, size = 36, quiet = false }: { mic: Dictation; s
       style={{
         width: size, height: size, borderRadius: size / 2, flexShrink: 0,
         cursor: waiting ? 'default' : 'pointer',
-        background: lit ? C.accent : C.surface2,
-        border: `1px solid ${lit ? C.accent : C.border}`,
+        background: lit ? C.accent : bare ? 'transparent' : C.surface2,
+        border: `1px solid ${lit ? C.accent : bare ? 'transparent' : C.border}`,
         display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 0,
       }}
     >
@@ -150,7 +152,7 @@ export function DictatingComposer({ hostKey, value, onChange, placeholder, ...re
         readOnly={mic.locked}
         placeholder={listening ? t('micListening') : placeholder}
         onSend={rest.onSend && (() => { if (mic.state !== 'idle') { mic.stop(); return; } rest.onSend!(); })}
-        after={<MicButton mic={mic} size={40} />}
+        after={<MicButton mic={mic} size={rest.pill ? 32 : 40} bare={rest.pill} />}
       />
       {(mic.error || mic.state === 'installing') && (
         <div style={{ margin: '-6px 12px 12px', ...rest.style }}><MicNote mic={mic} /></div>

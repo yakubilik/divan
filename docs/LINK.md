@@ -281,6 +281,27 @@ and the size and timing of what went by. Not the pin: that is inside.
 `daemon/scripts/test_link_tunnel.py` runs a real door and a real carrier
 against the phone's side of both. The tunnel itself is not in the test.
 
+## Handing a ticket to a paired computer
+
+`divan ticket forward --json FILE` takes the spec `ustabasi add --json` takes
+and files it on the paired computer config.toml names, when that one can do the
+work as this one would:
+
+```toml
+[executor]
+peer = "Worker Mac"                # a name or id from `divan peer list`
+keep_local = ["divan"]             # repo folders that never leave this computer
+```
+
+It is sent only when the peer has a git checkout of the same folder, this
+checkout has an `origin` and no commits on the base branch that origin lacks,
+one of the peer's door addresses takes a TCP connection within 2 s (it is on
+this network), its `host.status` says `power.ac`, and its queue has fewer
+tickets running than its slots (none, when it names no slots). The repo is
+rewritten to the peer's path and the base to `origin/<branch>`, and it prints
+`forwarded <name> #N`. Anything else prints one line, `local: <reason>`, exits
+3 and sends nothing, so the caller files the ticket here.
+
 ## Another computer, instead of a phone
 
 A computer that shows this one in its panel (`docs/PROTOCOL.md`, Peers) can

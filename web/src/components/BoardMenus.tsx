@@ -15,14 +15,15 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Liquid } from 'liquid-gooey';
 import {
-  AGENT, BOARD_STATES, COLUMN_ICON, FILTER_FIELDS, NOBODY, ORDERS, PRIORITIES, PROPERTIES, labelsOn, priorityName,
+  AGENT, BOARD_STATES, COLUMN_ICON, FILTER_FIELDS, NOBODY, NO_FILTER, ORDERS, PRIORITIES, PROPERTIES, labelsOn, priorityName,
   stateName, toggled, type BoardFilter, type BoardOrder, type BoardProperty, type FilterField,
 } from '../lib/board';
 import { t, type Key } from '../lib/i18n';
+import { KINDS, kindName } from '../lib/plan';
 import type { BoardItem, BoardPerson, BoardPriority } from '../lib/protocol';
 import type { BoardPrefs } from '../lib/prefs';
 import { T, outline } from '../lib/theme';
-import { LINE, Line, PriorityGlyph, StateGlyph, WhoMark } from './BoardMarks';
+import { KindGlyph, LINE, Line, PriorityGlyph, StateGlyph, WhoMark } from './BoardMarks';
 import { pours } from './PlusMenu';
 
 // ── whether it moves ────────────────────────────────────────────────────────
@@ -80,7 +81,7 @@ export function ViewToggle({ value, onPick }: { value: BoardPrefs['layout']; onP
   );
   const tabs = VIEWS.map((v) => (
     <button key={v.key} type="button" className="dv-cb-tab" aria-pressed={v.key === value} onClick={() => onPick(v.key)}>
-      <Line path={v.icon} />{t(v.label)}
+      <Line path={v.icon} /><span className="lbl">{t(v.label)}</span>
     </button>
   ));
   return (
@@ -131,7 +132,7 @@ function PillMenu({ name, label, icon, width, dot, layer, children }: {
   /** The pill, which is the menu's head. */
   const [pill, setPill] = useState({ w: 0, h: 0 });
   const [tall, setTall] = useState(0);
-  const [room, setRoom] = useState({ w: width, h: 400 });
+  const [room, setRoom] = useState({ w: width, h: 400, dx: 0, up: false, top: 0, bottom: 0 });
   const slot = useRef<HTMLSpanElement>(null);
   const ghost = useRef<HTMLSpanElement>(null);
   const head = useRef<HTMLButtonElement>(null);
@@ -143,10 +144,29 @@ function PillMenu({ name, label, icon, width, dot, layer, children }: {
   }, ghost, []);
   useMeasured(() => setTall(body.current?.offsetHeight ?? 0), body, [times]);
 
+  const measureRoom = () => {
+    const r = slot.current?.getBoundingClientRect();
+    if (!r || !window.innerWidth || !window.innerHeight) return;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const w = Math.min(width, Math.max(0, vw - 2 * EDGE));
+    const openLeft = Math.max(EDGE, Math.min(r.left, vw - w - EDGE));
+    const dx = openLeft - r.left;
+    const under = vh - r.bottom - EDGE;
+    const above = r.top - EDGE;
+    const up = under < 180 && above > under;
+    const h = Math.max(0, up
+      ? Math.min(r.bottom, vh - EDGE) - pill.h - EDGE
+      : vh - Math.max(EDGE, r.top) - pill.h - EDGE);
+    setRoom((was) => (
+      was.w === w && was.h === h && was.dx === dx && was.up === up && was.top === r.top && was.bottom === r.bottom
+        ? was : { w, h, dx, up, top: r.top, bottom: r.bottom }
+    ));
+  };
+
   const toggle = () => {
     if (!open) {
-      const r = slot.current!.getBoundingClientRect();
-      setRoom({ w: Math.max(pill.w, Math.min(width, window.innerWidth - r.left - EDGE)), h: window.innerHeight - r.bottom - EDGE });
+      measureRoom();
       setTimes(times + 1);
     }
     setOpen(!open);
@@ -168,29 +188,53 @@ function PillMenu({ name, label, icon, width, dot, layer, children }: {
     };
     window.addEventListener('mousedown', away);
     window.addEventListener('keydown', esc, true);
+    window.addEventListener('resize', measureRoom);
     return () => {
       window.removeEventListener('mousedown', away);
       window.removeEventListener('keydown', esc, true);
+      window.removeEventListener('resize', measureRoom);
     };
-  }, [open]);
+  });
+
+  const vh = typeof window === 'undefined' ? 0 : window.innerHeight;
+  const dy = !vh || (!room.top && !room.bottom) ? 0 : room.up
+    ? Math.max(EDGE, Math.min(room.bottom, vh - EDGE) - (pill.h + tall)) - room.top
+    : Math.max(EDGE, Math.min(room.top, vh - pill.h - EDGE)) - room.top;
+  const canvasX = Math.min(0, room.dx);
+  const openX = Math.max(0, room.dx);
+  const closedX = Math.max(0, -room.dx);
+  const canvasY = Math.min(0, dy);
+  const openY = Math.max(0, dy);
+  const closedY = Math.max(0, -dy);
 
   const face = (
     <>
       <span className="dv-badged"><Line path={icon} />{dot && <i className="dv-cb-set" aria-hidden="true" />}</span>
-      {label}
+      <span className="lbl">{label}</span>
     </>
   );
+  const pillShift = open && (room.dx < 0 || room.up) ? {
+    ...(room.dx < 0 ? { marginLeft: Math.min(-room.dx, Math.max(0, room.w - pill.w)) } : null),
+    ...(room.up ? { marginTop: tall } : null),
+  } : undefined;
   const box = (
     <div className="dv-cb-box" data-open={open || undefined} data-still={still || undefined}
-      style={open ? { width: room.w, height: pill.h + tall } : { width: pill.w, height: pill.h }}>
-      <button ref={head} type="button" className="dv-cb-pill" aria-expanded={open} onClick={toggle}>{face}</button>
+      style={open
+        ? { ...(openX ? { left: openX } : null), ...(openY ? { top: openY } : null), width: room.w, height: pill.h + tall }
+        : { ...(closedX ? { left: closedX } : null), ...(closedY ? { top: closedY } : null), width: pill.w, height: pill.h }}>
+      <button ref={head} type="button" className="dv-cb-pill" style={pillShift} aria-expanded={open} onClick={toggle}>{face}</button>
       <div ref={body} key={times} className="dv-cb-menu" role="menu" aria-label={label}
-        style={{ top: pill.h, width: room.w, maxHeight: room.h }}>{times > 0 && children}</div>
+        style={{ top: room.up ? 0 : pill.h, width: room.w, maxHeight: room.h }}>{times > 0 && children}</div>
     </div>
   );
   // Room for the open menu, kept after it closes so that the way back is not
   // cut short. It lies over the page and takes no presses: the box in it does.
-  const reach = { width: room.w, height: pill.h + tall };
+  const reach = {
+    ...(canvasX ? { left: canvasX } : null),
+    ...(canvasY ? { top: canvasY } : null),
+    width: Math.max(openX + room.w, closedX + pill.w),
+    height: Math.max(openY + pill.h + tall, closedY + pill.h),
+  };
   return (
     <span ref={slot} className="dv-cb-slot" data-menu={name} style={{ zIndex: layer }}
       // Tabbing on past the last row is leaving the menu, as a press elsewhere is.
@@ -214,7 +258,7 @@ function Option({ kind, on, lead, label, onPick }: {
 }) {
   return (
     <button type="button" role={kind === 'radio' ? 'menuitemradio' : 'menuitemcheckbox'} aria-checked={on}
-      className="dv-cb-option" onClick={onPick}>
+      className="dv-cb-option" title={label} onClick={onPick}>
       {lead}
       <span className="name">{label}</span>
       {on && <Line path={LINE.check} />}
@@ -225,6 +269,7 @@ function Option({ kind, on, lead, label, onPick }: {
 // ── Filters ─────────────────────────────────────────────────────────────────
 
 const FIELD: Record<FilterField, { label: Key; lead: ReactNode }> = {
+  kind: { label: 'planType', lead: <KindGlyph kind="task" /> },
   state: { label: 'boardState', lead: <StateGlyph icon="backlog" /> },
   assignee: { label: 'boardAssignee', lead: <Line path={LINE.person} /> },
   priority: { label: 'boardPriority', lead: <PriorityGlyph priority="high" size={14} /> },
@@ -234,6 +279,7 @@ const FIELD: Record<FilterField, { label: Key; lead: ReactNode }> = {
 interface FilterChoice { value: string; label: string; lead?: ReactNode }
 
 function choicesOf(field: FilterField, people: BoardPerson[], labels: string[]): FilterChoice[] {
+  if (field === 'kind') return KINDS.map((k) => ({ value: k, label: kindName(k), lead: <KindGlyph kind={k} /> }));
   if (field === 'state') {
     return BOARD_STATES.map((s) => ({ value: s, label: stateName(s), lead: <StateGlyph icon={COLUMN_ICON[s]} /> }));
   }
@@ -295,7 +341,7 @@ function FilterPages({ filter, items, people, onChange }: React.ComponentProps<t
       })}
       {FILTER_FIELDS.some((f) => filter[f].length > 0) && (
         <button type="button" role="menuitem" className="dv-cb-option" data-clear=""
-          onClick={() => onChange({ state: [], assignee: [], priority: [], labels: [] })}>
+          onClick={() => onChange(NO_FILTER)}>
           <span className="lead"><Line path={LINE.cross} /></span><span className="name">{t('terminalClear')}</span>
         </button>
       )}

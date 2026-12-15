@@ -261,8 +261,6 @@ export default function Accounts() {
             </Group>
           );
         })}
-        <ListRow first icon="move_down" title={T('moveFromAnother')} onPress={() => router.push('/move-signin')}
-          style={{ marginTop: 4 }} />
         <UnderTab here="accounts" style={{ marginTop: 8 }} />
       </ScrollView>
     </Shell>

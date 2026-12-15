@@ -75,7 +75,7 @@ twenty-one hours that way on 2026-09-28: three worker runs were killed the momen
 crossed the three-hour ceiling, one of them while a 40-minute test suite it had already
 finished the work for was still running, and every replacement started from nothing.
 
-So three things hold:
+So four things hold:
 
 - **One session per ticket, kept.** A worker runs with `--session-id`, and the transcript
   stays on disk. A run that is killed, cut off by a usage limit or crashes is restarted
@@ -87,10 +87,23 @@ So three things hold:
   run a message — commit what is finished, report where you are — and gives it
   `grace_minutes` to do it. Only a run that does not answer is killed. A ticket whose work
   does not fit the default can say so with `card.max_runtime_minutes`.
-- **Quiet is not stuck.** A worker waiting on one long command prints nothing for as long
-  as the command takes. Before a silent run is killed, the supervisor looks at whether its
-  process group is burning CPU (`idle_cpu_percent`); if it is, the run is working and is
-  left alone.
+- **A hung command is killed on its own, not the run.** When a worker or verifier run has
+  an open tool command in `stdout.log` — an `ACTIVE` `run_command` `step_update` with no
+  `DONE` under `agy`, or an open `Bash` `tool_use` with no `tool_result` under Claude Code —
+  longer than `command_timeout_minutes` (default 10; negative or null turns it off), the
+  supervisor kills only that command's process tree (its descendants, re-parented helpers
+  and browsers started for that step, never the wrapper or the agent process), writes a
+  `watchdog` event (`events.command_killed` in `words.py`) and a `supervisor.log` line
+  naming the command, and drops a note through `_say` telling the model to use an explicit
+  timeout or a different approach so the tool call returns an error and the run carries on
+  (#182, 14 Dec 2026: a headless Chrome screenshot script hung in `ACTIVE` for 20 minutes).
+  Commands matching the ticket's `verify_cmd` or known test/build runners (`scripts/check.sh`,
+  `scripts/test.sh`, `pytest`, `npm test`, `xcodebuild`, `playwright`, `ustabasi build-lock`,
+  etc.) get `long_command_timeout_minutes` (default 45) instead.
+- **Quiet is not stuck; whole-run stale kill is the last resort.** A run with no active
+  command inside its timeout whose `stdout.log` has not changed for `stale_minutes` (default
+  15) is checked against its process group's CPU (`idle_cpu_percent`); only when it is both
+  silent and idle is the whole run killed and restarted.
 
 A round that runs out of clock twice is not a run to retry: the card does not fit in a
 round, and more rounds will not change that. The second hit in the same round (the budget is
@@ -302,12 +315,32 @@ triage and verifier alike; left empty, Claude Code's own default applies.
 ### Languages
 
 Two settings in `config.json`. `artifact_language` (default `en`) is everything that lands in
-git or on a ticket: the worker is told to write commit messages and code comments in it, and
-with `en` a title with Turkish letters is refused by `add` and `edit`, because the title
-becomes the branch name and the merge commit. `owner_language` (default `en`) is what reaches
-the owner's phone: the questions triage and the lead session ask. `bin/install-launchd.sh`
-runs `ustabasi setup`, which asks for the artifact language once when it is not set; so does
-the first `ustabasi` run from a terminal.
+git: the worker is told to write commit messages and code comments in it. `owner_language` is
+what the owner reads: ticket titles and descriptions, the questions triage and the lead
+session ask, and what reaches the phone. When `config.json` does not set it, Divan's own
+`language` (in the `config.toml` that `divan_config` names) is used, and `en` without that.
+
+In an owner language other than English the prompts also tell the worker and the verifier
+to write the fields the owner reads in it: the worker's `summary`, `assumptions` and the
+`evidence` of each criterion, the verifier's `summary`, finding `detail`s, `defects` and
+`missing_tests`, and the lead's `reason`. Those fields never reach git (the merge commit
+names the worker's first commit, nothing pushes a report), and the prompt says so; the
+notes written to the next worker (`[triage]`, `[supervisor]`, the lead's `note`) stay
+English. The queue's own lines (notifications, pushes, the questions it asks about a merge
+or a ticket out of rounds, a board card's step notes) are English templates in
+`ustabasi/words.py`; a language pack outside the repository words them in the owner's
+language, `<lang dir>/<owner_language>/ustabasi/{notify,push,events}.json`, found the way
+`daemon/divan/lang.py` finds a pack (`docs/LANGUAGE.md`). A missing pack, key or slot is
+English, never an error. What a program reads stays English whatever the pack says: the
+head of a notification (`#N <emoji> <title> — <news>` and its bare status word), the
+fact-line prefixes under a report, the `ustabasi ...` commands, and the events the panel or
+the daemon pick apart (`start`, `merge`, `check`, `requeue`, `ci`, `depends`).
+
+A ticket's title is in the owner's language and never reaches git: `add` and `edit` take it in
+any language, the branch name carries an ASCII fold of it (`db.slugify`), and the merge commit
+names the worker's first commit instead (`Merge ustabasi #N: <subject>`, or just
+`Merge ustabasi #N`). `bin/install-launchd.sh` runs `ustabasi setup`, which asks for the
+artifact language once when it is not set; so does the first `ustabasi` run from a terminal.
 
 ## Running it
 
@@ -693,6 +726,45 @@ If you do the merge by hand, nothing has to be told: every tick looks at the tic
 on a merge or waiting in the `merge` stage, and one whose branch is already in its base is
 closed as done with a `merged by hand (<sha>)` event, its worktree removed, and whatever
 depends on it free to start.
+
+### CI watch and local CI fallback
+
+Every pushed merge on a GitHub repository (when `gh` is on `PATH` and the repository is not
+in `ci_watch_skip`) is watched for up to `ci_watch_minutes` (default 45): one
+`gh run list --commit <sha>` per tick, never waiting inside a pass. Once every workflow run
+has completed — or the watch window has elapsed — each workflow's conclusion is recorded on
+the ticket (`ci_result`, `ci` events, `ustabasi show`), and if any workflow is red one red
+`ci` bell goes out to the owner and the ticket's `origin_chat`. The ticket itself stays
+`done`.
+
+A repository can declare a full local CI command in `local_ci` in the config, keyed by its
+main checkout like `default_verify_cmd`:
+
+- `{"/path/to/repo": "make ci"}` (or an argv list) runs as a fallback whenever GitHub
+  Actions cannot run the watched commit's CI: no run appears within `ci_watch_minutes`, a
+  run ends `startup_failure`, or GitHub refuses to start jobs for billing or a spending
+  limit (detected from `gh api` on failed runs whose jobs executed zero steps and carry
+  GitHub's payment/spending-limit check-run annotation). When GitHub runs normally — green
+  or a real test failure — the local command does not run.
+- Put the repository in `local_ci_only` (or write `{"cmd": "make ci", "only": true}` in
+  `local_ci`) to skip GitHub Actions altogether and always run CI locally after a push.
+- The command always runs in a throwaway detached worktree under `wt/ci-<repo>-<sha>` with
+  its own scratch `TMPDIR`, never in the live main checkout, and both folders (together with
+  any leftover child processes or browsers) are deleted as soon as the run ends.
+- Runs coalesce per repository: at most one local CI process runs per repository at a time,
+  and merges landing meanwhile are covered together by a single following run on the newest
+  pushed commit. Every covered ticket receives the `ci_result` and `ci` event (`ustabasi
+  show`), and a red coalesced run sends one red CI bell naming the covered tickets, the
+  commit range (`<prev>..<newest>`), that it ran locally, and why.
+- Local CI respects the disk, battery, network, build-lock and load gates. Queued ticket
+  stages always take free slots ahead of pending local CI runs; once started, an active
+  local CI run counts as one slot and executes under `nice -n 10` so it does not starve
+  ticket workers (soft ceiling `max_runtime_minutes.local_ci`, default 120).
+- If a run fails from a Docker, colima or e2e stack start-up failure before any test fails
+  (or times out under load with no failing test), it is retried once when the machine is
+  quiet — no ticket worker or mechanical check running and one-minute load under one per
+  core — before ringing a red bell. A real test failure, or a second failure on the retry,
+  rings red at once.
 
 ### Delivery and builds
 
