@@ -241,14 +241,13 @@ def scripted_abort_or_stall(rid, sid: str, text: str, cancel_ev: threading.Event
     return False
 
 
-def scripted_steps(rid, sid: str, text: str, cancel_ev: threading.Event) -> bool:
-    if not text.startswith("SCRIPT "):
-        return False
-    steps = json.loads(text[len("SCRIPT "):])
+def _run_steps(rid, sid: str, steps: list[dict], cancel_ev: threading.Event) -> None:
+    usage = {"inputTokens": 4, "outputTokens": 4, "totalTokens": 8}
+    stop_reason = "end_turn"
     for step in steps:
         if cancel_ev.is_set():
             say({"id": rid, "result": {"stopReason": "cancelled"}})
-            return True
+            return
         if "chunk" in step:
             chunk(sid, step["chunk"], step.get("meta"))
         if "reset_chunk" in step:
@@ -286,21 +285,57 @@ def scripted_steps(rid, sid: str, text: str, cancel_ev: threading.Event) -> bool
         if "sleep" in step:
             if cancel_ev.wait(float(step["sleep"])):
                 say({"id": rid, "result": {"stopReason": "cancelled"}})
-                return True
+                return
         if "wait_file" in step:
             deadline = time.monotonic() + float(step.get("timeout", 5.0))
             target = step["wait_file"]
             while not os.path.exists(target) and time.monotonic() < deadline:
                 if cancel_ev.wait(0.01):
                     say({"id": rid, "result": {"stopReason": "cancelled"}})
-                    return True
-    say({"id": rid, "result": {"stopReason": "end_turn",
-                               "usage": {"inputTokens": 4, "outputTokens": 4, "totalTokens": 8}}})
+                    return
+        if "usage" in step:
+            usage = step["usage"]
+        if "stop_reason" in step:
+            stop_reason = step["stop_reason"]
+    say({"id": rid, "result": {"stopReason": stop_reason, "usage": usage}})
+
+
+def scripted_sequence(rid, sid: str, blocks: list[dict], text: str, cancel_ev: threading.Event) -> bool:
+    first = str((blocks[0] if blocks else {}).get("text") or "")
+    is_recovery = first.lstrip().startswith("[Divan]")
+    with lock:
+        if first.startswith("SEQUENCE "):
+            raw_seq = first[len("SEQUENCE "):]
+            if not session_state.get("sequence") or session_state.get("sequence_key") != raw_seq:
+                session_state["sequence"] = list(json.loads(raw_seq))
+                session_state["sequence_key"] = raw_seq
+            steps = session_state["sequence"].pop(0)
+            if not session_state["sequence"]:
+                session_state["sequence_key"] = None
+        elif is_recovery and session_state.get("sequence"):
+            steps = session_state["sequence"].pop(0)
+            if not session_state["sequence"]:
+                session_state["sequence_key"] = None
+        else:
+            session_state["sequence"] = []
+            session_state["sequence_key"] = None
+            return False
+    _run_steps(rid, sid, steps, cancel_ev)
     return True
 
 
-def prompt(rid, sid: str, text: str, cancel_ev: threading.Event) -> None:
+def scripted_steps(rid, sid: str, text: str, cancel_ev: threading.Event) -> bool:
+    if not text.startswith("SCRIPT "):
+        return False
+    steps = json.loads(text[len("SCRIPT "):])
+    _run_steps(rid, sid, steps, cancel_ev)
+    return True
+
+
+def prompt(rid, sid: str, blocks: list[dict], text: str, cancel_ev: threading.Event) -> None:
     try:
+        if scripted_sequence(rid, sid, blocks, text, cancel_ev):
+            return
         if scripted_steps(rid, sid, text, cancel_ev):
             return
         if scripted_abort_or_stall(rid, sid, text, cancel_ev):
@@ -369,11 +404,12 @@ for raw in sys.stdin:
         elif meth in ("session/resume", "session/set_model", "session/set_mode"):
             say({"id": rid, "result": None})
         elif meth == "session/prompt":
-            text = " ".join(b.get("text", "") for b in p.get("prompt") or [])
+            blocks = p.get("prompt") or []
+            text = " ".join(b.get("text", "") for b in blocks)
             cancel_ev = threading.Event()
             with cv:
                 cancels[rid] = cancel_ev
-            threading.Thread(target=prompt, args=(rid, p["sessionId"], text, cancel_ev), daemon=True).start()
+            threading.Thread(target=prompt, args=(rid, p["sessionId"], blocks, text, cancel_ev), daemon=True).start()
         else:
             say({"id": rid, "error": {"code": -32601, "message": "unknown " + meth}})
     elif m.get("method") == "session/cancel":
