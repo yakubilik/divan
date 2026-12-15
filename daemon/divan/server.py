@@ -7029,7 +7029,7 @@ class Server:
             if res.get(k):
                 look[k] = res[k]
         if not look.get("label"):
-            look["label"] = (home or {}).get("title") or res["agent_id"].split(":", 1)[-1]
+            look["label"] = (home or {}).get("title") or (res["agent_id"] or "").split(":", 1)[-1]
         return {**residentsmod.public(res), **look, "routines": n,
                 # Deciding on its own routines right now.
                 "settling": res["agent_id"] in self.db.residents.settling(),
@@ -7215,6 +7215,8 @@ class Server:
         seen: set[str] = set()
         looks = agent_art.ids()
         for r in self.db.residents.residents():
+            if not r["agent_id"]:
+                continue                    # nobody's row: no look to give
             c = self._drawn_as(r)
             if c and c not in seen:
                 seen.add(c)
@@ -7597,9 +7599,10 @@ def _ver(cmd: list[str]) -> str | None:
 
 
 #: The order looks are handed out in: the two drawn in a pose per state first.
-def _agentless(agent_id: str) -> bool:
-    """A resident that is a chat with no agent rather than an agent."""
-    return agent_id == "default" or agent_id.startswith("chat:")
+def _agentless(agent_id: str | None) -> bool:
+    """A resident that is a chat with no agent rather than an agent; one with
+    no agent id at all is not an agent either."""
+    return not agent_id or agent_id == "default" or agent_id.startswith("chat:")
 
 
 class ResidentHost(residentsmod.Host):
