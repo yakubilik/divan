@@ -108,6 +108,22 @@ class OutageIsNotACrashTest(NetCase):
         self.assertEqual(self.probe_count(), 0, "a crash with no connection error probed the network")
 
 
+class GeminiOutageTest(unittest.TestCase):
+    def test_agy_dying_offline_reads_as_the_network(self):
+        """14 Dec 2026, #182: agy's outage words were three crashes and a failed ticket."""
+        from ustabasi import supervisor
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            run = Path(d)
+            (run / "stderr.log").write_text('request failed: dial tcp: lookup '
+                                            'daily-cloudcode-pa.googleapis.com: no such host\n')
+            result = {"is_error": True,
+                      "result": "There was a network issue connecting to the server, please try again."}
+            self.assertTrue(supervisor._net_lost(run, result))
+            (run / "stderr.log").write_text("")
+            self.assertTrue(supervisor._net_lost(run, result))
+
+
 class ProbeOncePerTickTest(NetCase):
     def test_two_runs_dying_offline_in_one_tick_cost_one_probe(self):
         self._cfg(slots=2)
