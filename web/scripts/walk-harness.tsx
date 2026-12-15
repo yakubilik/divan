@@ -13,8 +13,9 @@
  *  The company board (`board-fixture.js`) is the admin's, with `'member'`
  *  somebody else's, with `'long'` one longer than the window, with `'planned'`
  *  one with a sprint running and an epic, and with `'old-board'` a daemon that
- *  has never heard of one; `window.__board` is the
- *  computer's side of it.
+ *  has never heard of one; `window.__board` is the computer's side of it.
+ *  `window.__hear(level)` says how loud a microphone that is not there is, for
+ *  the composers' waveform and glow.
  */
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -25,6 +26,7 @@ import { App } from '../src/App';
 import { Fallback } from '../src/components/Fallback';
 import { answered, silent, useDivanStore } from '../src/lib/divan';
 import { useFleet } from '../src/lib/fleet';
+import { hear } from '../src/lib/dictate';
 import { useLogs } from '../src/lib/timeline';
 import { OPEN, company } from './board-fixture.js';
 import { empty, mini, studio } from './divan-fixture.js';
@@ -179,6 +181,9 @@ class FakeSocket {
 }
 (window as any).WebSocket = FakeSocket;
 (window as any).__fleet = useFleet;
+// How loud the microphone is, for a test with no microphone: what the
+// composers' waveform and glow follow (`lib/dictate.ts`, `hear`).
+(window as any).__hear = hear;
 (window as any).__emit = (event: string, data: object) => {
   for (const s of sockets) if (s.readyState === 1) s.onmessage?.({ data: JSON.stringify({ type: 'event', event, data }) });
 };

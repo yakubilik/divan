@@ -72,12 +72,16 @@ export function useMic({ hostKey, folder, onCommit, scopeKey }: {
 }
 
 /** The round button beside a box. Draws nothing when this browser has no way
- *  to listen, rather than a button that cannot work. */
+ *  to listen, rather than a button that cannot work. `quiet` is for a box that
+ *  shows the listening itself (the composers' waveform and glow,
+ *  `components/Voice.tsx`): the disc keeps its resting fill and only its glyph
+ *  turns into the stop it now is. */
 /** `bare` leaves the button without a ground or a ring until it listens: for one
  *  that sits inside a box of its own. */
-export function MicButton({ mic, size = 36, bare }: { mic: Dictation; size?: number; bare?: boolean }) {
+export function MicButton({ mic, size = 36, quiet = false, bare }: { mic: Dictation; size?: number; quiet?: boolean; bare?: boolean }) {
   if (!mic.listens) return null;
   const listening = mic.state === 'listening';
+  const lit = listening && !quiet;
   const waiting = mic.state === 'thinking' || mic.state === 'installing';
   return (
     <span style={{ position: 'relative', display: 'inline-flex' }}>
@@ -91,14 +95,15 @@ export function MicButton({ mic, size = 36, bare }: { mic: Dictation; size?: num
       style={{
         width: size, height: size, borderRadius: size / 2, flexShrink: 0,
         cursor: waiting ? 'default' : 'pointer',
-        background: listening ? C.accent : bare ? 'transparent' : C.surface2,
-        border: `1px solid ${listening ? C.accent : bare ? 'transparent' : C.border}`,
+        background: lit ? C.accent : bare ? 'transparent' : C.surface2,
+        border: `1px solid ${lit ? C.accent : bare ? 'transparent' : C.border}`,
         display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 0,
       }}
     >
       {waiting || mic.state === 'opening'
         ? <Spinner size={size < 34 ? 12 : 14} />
-        : listening ? <Pulse color={C.onAccent} />
+        : lit ? <Pulse color={C.onAccent} />
+        : listening ? <Icon path={P.stop} size={size < 34 ? 10 : 12} color={C.text} fill />
         : <Icon path={P.mic} size={size < 34 ? 14 : 16} color={C.text} />}
     </button>
     {mic.needsConsent && (

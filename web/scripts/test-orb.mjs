@@ -163,9 +163,11 @@ ok('RunLog\'s live line and TicketChat\'s running step no longer turn a Spinner'
   !/<Spinner size=\{11\} \/>\s*<span[^>]*>(working…|\{t\('runLogWorking'\)\})/.test(src('src/components/RunLog.tsx'))
   && !/step\.state === 'running' \? <Spinner/.test(src('src/components/TicketChat.tsx')));
 
-// Loading that is not an agent keeps its Spinner, place for place.
+// Loading that is not an agent keeps its Spinner, place for place. The chat
+// box's send disc, with its spinner, is `SendButton` now.
 const KEPT = {
-  'src/components/ChatComposer.tsx': 3, 'src/components/ChatView.tsx': 1, 'src/components/Mic.tsx': 2,
+  'src/components/ChatComposer.tsx': 2, 'src/components/SendButton.tsx': 1,
+  'src/components/ChatView.tsx': 1, 'src/components/Mic.tsx': 2,
   'src/components/RunLog.tsx': 2, 'src/components/TicketChat.tsx': 1,
   'src/screens/Fleet.tsx': 1, 'src/screens/Onboarding.tsx': 2, 'src/screens/Preferences.tsx': 4,
   'src/screens/Screen.tsx': 1, 'src/screens/Update.tsx': 1, 'src/screens/Ustabasi.tsx': 1,
