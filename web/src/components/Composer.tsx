@@ -248,7 +248,9 @@ export function Composer({ view, onAsk, inputRef, lock = null }: ComposerProps) 
 
   return (
     <section className="dv-glass-strong dv-composer" ref={box} aria-label={t('composerComposer')}
-      style={{ position: 'relative', isolation: 'isolate' }}
+      // Isolated so the glow sits on the box's surface under its content;
+      // raised so the pickers' menus still open over what follows the box.
+      style={{ position: 'relative', isolation: 'isolate', zIndex: 1 }}
       data-dragging={dragging ? 'true' : undefined}
       onDragEnter={(e) => {
         if (!e.dataTransfer?.types.includes('Files')) return;

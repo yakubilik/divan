@@ -425,7 +425,7 @@ try {
     const el = ${field};
     const box = ${BOX(field)};
     const send = box.querySelector('button.dv-send');
-    const wrap = send.parentElement;
+    const wrap = send.closest('.dv-send-metal');
     const mic = box.querySelector('button[aria-pressed]');
     const wave = box.querySelector('canvas[data-waveform]');
     const glow = box.querySelector('[data-voice-glow]');

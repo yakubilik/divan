@@ -27,8 +27,17 @@ import { micLevel } from '../lib/dictate';
 import { C, useTheme } from '../lib/theme';
 import { pours } from './PlusMenu';
 
-/** Fetched with the first dictation, not with the panel. */
-const VoiceBeam = lazy(() => import('voice-glow').then((m) => ({ default: m.VoiceBeam })));
+/** Fetched with the first dictation, not with the panel; a fetch that fails
+ *  leaves the box without its glow rather than taking the panel down. */
+const VoiceBeam = lazy(() => import('voice-glow').then(
+  (m) => ({ default: m.VoiceBeam }),
+  () => ({ default: (() => null) as unknown as typeof import('voice-glow').VoiceBeam }),
+));
+
+/** Whether the person has asked for less motion: then the composers draw no
+ *  waveform or glow, and the send disc's metal holds still. */
+export const stillness = () => typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+  && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 /** How tall the waveform's band is: the room it takes under the text. */
 export const WAVE_BAND = 28;
@@ -47,12 +56,13 @@ export type WaveMode = 'live' | 'processing' | 'off';
 
 /** A dictation's state as the waveform draws it. */
 export function waveMode(state: string): WaveMode {
+  if (stillness()) return 'off';
   return state === 'listening' || state === 'opening' ? 'live' : state === 'thinking' ? 'processing' : 'off';
 }
 
 /** The waveform, laid over the bottom `WAVE_BAND` pixels of `field`'s text,
  *  where the composer has made room for it. The field's offset parent is the
- *  box. Nothing is drawn while `mode` is off and the last bars have faded. */
+ *  box. Nothing is drawn while `mode` is off. */
 export function Waveform({ field, mode }: { field: React.RefObject<HTMLTextAreaElement>; mode: WaveMode }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const was = useRef<WaveMode>('off');
@@ -68,7 +78,6 @@ export function Waveform({ field, mode }: { field: React.RefObject<HTMLTextAreaE
     let bars: number[] = [];
     let last: number[] = [];
     let blend = 1;
-    let fade = 1;
     let wave = 0;
     let taken = 0;
     let raf = 0;
@@ -119,7 +128,6 @@ export function Waveform({ field, mode }: { field: React.RefObject<HTMLTextAreaE
         }
         last = bars;
         blend = 0;
-        fade = 1;
       } else if (m === 'processing') {
         wave += 0.03;
         blend = Math.min(1, blend + 0.02);
@@ -131,10 +139,10 @@ export function Waveform({ field, mode }: { field: React.RefObject<HTMLTextAreaE
           const from = last[Math.min(i, last.length - 1)] ?? 0;
           bars.push(Math.max(0.05, Math.min(1, last.length ? from * (1 - blend) + v * blend : v)));
         }
-        fade = 1;
       } else if (m === 'off') {
-        fade -= 0.03;
-        if (fade <= 0) { cancelAnimationFrame(raf); setShown(false); return; }
+        // The box gives the band back to the text at once, so the bars go
+        // with it rather than fading over the words that just came in.
+        cancelAnimationFrame(raf); setShown(false); return;
       }
 
       const h = WAVE_BAND;
@@ -142,9 +150,9 @@ export function Waveform({ field, mode }: { field: React.RefObject<HTMLTextAreaE
       ctx.clearRect(0, 0, at.width, h);
       ctx.fillStyle = getComputedStyle(el).color;
       for (let i = 0; i < bars.length && i < count; i++) {
-        const v = bars[i] * (m === 'off' ? fade : 1);
+        const v = bars[i];
         const bh = Math.max(3, v * h * 0.8);
-        ctx.globalAlpha = (0.4 + v * 0.6) * (m === 'off' ? fade : 1);
+        ctx.globalAlpha = 0.4 + v * 0.6;
         ctx.beginPath();
         ctx.roundRect(i * (BAR + GAP), (h - bh) / 2, BAR, bh, RADIUS);
         ctx.fill();
@@ -168,7 +176,7 @@ export function Waveform({ field, mode }: { field: React.RefObject<HTMLTextAreaE
   }, [shown, field]);
 
   was.current = mode;
-  if (!shown) return null;
+  if (!shown || mode === 'off') return null;
   return (
     <canvas
       ref={canvas} data-waveform={mode} aria-hidden="true"

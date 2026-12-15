@@ -24,11 +24,17 @@ import { lazy, Suspense, useState } from 'react';
 import { T, useTheme } from '../lib/theme';
 import { Icon, P, Spinner } from '../ui/kit';
 import { pours } from './PlusMenu';
+import { stillness } from './Voice';
 
 /** Fetched the first time a disc lights up, not with the panel: it is a
  *  WebGL engine the page does not need until then, and it writes its
- *  stylesheet into whatever document it is imported in. */
-const MetalFx = lazy(() => import('metal-fx').then((m) => ({ default: m.MetalFx })));
+ *  stylesheet into whatever document it is imported in. A fetch that fails
+ *  (the panel updated under an open tab, the network gone) leaves the bare
+ *  disc rather than taking the panel down. */
+const MetalFx = lazy(() => import('metal-fx').then(
+  (m) => ({ default: m.MetalFx }),
+  () => ({ default: Bare as unknown as typeof import('metal-fx').MetalFx }),
+));
 
 /** What a press does now: nothing (`idle`), send, wait for the send that is
  *  going, or stop the agent's turn. */
@@ -48,14 +54,18 @@ export function SendButton({ size, glyph, mode, disabled, onClick, label }: {
   label: string;
 }) {
   const [metal] = useState(pours);
+  const [still] = useState(stillness);
   const { scheme } = useTheme();
-  const lit = mode !== 'idle';
+  // A disc that cannot be pressed now (a file still uploading, a choice in
+  // error) wears the quiet fill whatever it would do; a send under way keeps
+  // its spinner on the dark disc.
+  const lit = mode === 'sending' || (mode !== 'idle' && !disabled);
   const face = !lit ? { fill: T.line2, ink: T.ink3 }
     : scheme === 'dark' ? { fill: T.bg, ink: T.ink } : { fill: T.ink, ink: T.onInk };
   const surface: React.CSSProperties = { flexShrink: 0, borderRadius: '50%', background: face.fill };
   const button = (
     <button
-      type="button" className="dv-send" data-send={mode} aria-label={label} title={label}
+      type="button" className="dv-send dv-send-disc" data-send={mode} aria-label={label} title={label}
       disabled={disabled} onClick={onClick}
       style={{ width: size, height: size, cursor: disabled ? 'default' : 'pointer', background: 'transparent', color: face.ink }}
     >
@@ -73,7 +83,7 @@ export function SendButton({ size, glyph, mode, disabled, onClick, label }: {
     <Suspense fallback={bare}>
       <MetalFx
         className={className} variant="circle" preset="chromatic" theme={scheme} innerShadow
-        strength={0.9} style={surface}
+        strength={0.9} style={surface} paused={still} normalizeHostStyles={false}
       >
         {button}
       </MetalFx>

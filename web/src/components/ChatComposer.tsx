@@ -299,6 +299,10 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
   // pressing it would do something: send, end a dictation, or stop the turn,
   // which it says with a square. At rest it is the quiet fill.
   const armed = busy || ready || sending || starting || mic.state !== 'idle';
+  // While a dictation runs the disc ends it (`submit`), busy or not: the
+  // microphone beside it shows a stop square then too, and a second square
+  // that stopped the agent instead would be pressed by mistake.
+  const stops = busy && !ready && mic.state === 'idle';
   return (
     <div
       style={{ padding: compact ? '6px 10px 10px' : '8px 20px 16px', flexShrink: 0 }}
@@ -377,10 +381,10 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
         <MicButton mic={mic} size={disc} quiet />
         <SendButton
           size={disc} glyph={compact ? 14 : 16}
-          mode={sending || starting ? 'sending' : busy && !ready ? 'stop' : armed ? 'send' : 'idle'}
-          onClick={busy && !ready ? onInterrupt : submit}
+          mode={sending || starting ? 'sending' : stops ? 'stop' : armed ? 'send' : 'idle'}
+          onClick={stops ? onInterrupt : submit}
           disabled={starting || uploading || sending || !!choiceError || (!busy && !ready && mic.state === 'idle')}
-          label={busy && !ready ? t('chatCompStop') : t('divanSend')}
+          label={stops ? t('chatCompStop') : t('divanSend')}
         />
         <VoiceGlow on={wave === 'live'} radius={28} small={compact} />
       </div>
