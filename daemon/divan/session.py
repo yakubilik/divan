@@ -1936,14 +1936,14 @@ class ChatSession:
                     break
             else:
                 break
-            if res.session_id and owner and self._took_last:
+            if res.session_id and owner and (self._took_last or prompt is None):
                 self._remember_session(owner, res.session_id)
             replay = prompt is not None and not self._turn_has_output
             chat = self.db.get_chat(self.chat_id)
             if chat is None or self._handover is not None:
                 break
             if await self._retry_needs_handover(chat):
-                self._retry_handover = replay
+                self._retry_handover = replay and not self._delivered
                 break
             chat = self.db.get_chat(self.chat_id) or chat
             # A tool switch made during the wait brings its transcript; it is
