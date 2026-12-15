@@ -430,6 +430,163 @@ def test_failure(srv: Server, a: Sock) -> None:
     check(a.until(lambda: a.exited(tid) is not None), "without os.waitid: term.exit is sent")
     ends_whole(srv, tid, pid, bg, fd, ident, "without os.waitid")
 
+    print("pty master closes before _wait, and never twice")
+    tid = a.ok("term.open", {})["term_id"]
+    pid, bg, fd, ident = opened(srv, a, tid)
+    real_close = term.os.close
+    real_flush = srv.terms._flush
+    real_wait = srv.terms._wait
+    closes: list[tuple | None] = []
+    reused: int | None = None
+    reused_ident: tuple | None = None
+    open_during_flush = False
+    closed_before_wait = False
+
+    def spy_close(closed_fd: int) -> None:
+        nonlocal reused, reused_ident
+        if closed_fd == fd:
+            pre = fd_identity(closed_fd)
+            if pre == ident or pre is None or (reused == fd and pre == reused_ident):
+                closes.append(pre)
+            real_close(closed_fd)
+            if pre == ident and reused is None:
+                reused = os.open(os.devnull, os.O_RDONLY)
+                reused_ident = fd_identity(reused)
+            return
+        real_close(closed_fd)
+
+    async def spy_flush(t_arg: term.Term, final: bool = False) -> None:
+        nonlocal open_during_flush
+        if final and t_arg.id == tid:
+            open_during_flush = fd_identity(fd) == ident
+        await real_flush(t_arg, final=final)
+
+    async def spy_wait(t_arg: term.Term) -> int | None:
+        nonlocal closed_before_wait
+        if t_arg.id == tid:
+            closed_before_wait = fd_identity(fd) != ident and len(closes) == 1
+        return await real_wait(t_arg)
+
+    term.os.close = spy_close
+    srv.terms._flush = spy_flush
+    srv.terms._wait = spy_wait
+    try:
+        closed = a.ok("term.close", {"term_id": tid})
+        still_reused = reused is not None and fd_identity(reused) == reused_ident
+    finally:
+        srv.terms._wait = real_wait
+        srv.terms._flush = real_flush
+        term.os.close = real_close
+        if reused is not None:
+            try:
+                real_close(reused)
+            except OSError:
+                pass
+    check(closed.get("ended") is True, "early master close: term.close answers ended", str(closed))
+    check(open_during_flush, "the pty master is still open during final flush")
+    check(closed_before_wait, "the pty master is already closed when _wait runs")
+    check(len(closes) == 1 and still_reused, "the pty master is closed once and a reused fd is left alone",
+          f"closes={len(closes)}, still_reused={still_reused}")
+    ends_whole(srv, tid, pid, bg, fd, ident, "early master close")
+
+    print("a failure during flush still closes the pty master once")
+    tid = a.ok("term.open", {})["term_id"]
+    pid, bg, fd, ident = opened(srv, a, tid)
+    closes = []
+    reused = None
+    reused_ident = None
+    records = []
+    term.log.addHandler(catch)
+
+    async def broken_flush(t_arg: term.Term, final: bool = False) -> None:
+        if final and t_arg.id == tid:
+            raise RuntimeError("injected: final flush failed")
+        await real_flush(t_arg, final=final)
+
+    term.os.close = spy_close
+    srv.terms._flush = broken_flush
+    try:
+        closed = a.ok("term.close", {"term_id": tid})
+        still_reused = reused is not None and fd_identity(reused) == reused_ident
+    finally:
+        srv.terms._flush = real_flush
+        term.os.close = real_close
+        term.log.removeHandler(catch)
+        if reused is not None:
+            try:
+                real_close(reused)
+            except OSError:
+                pass
+    check(closed.get("ended") is True, "flush failure: term.close still answers ended", str(closed))
+    check(a.until(lambda: a.exited(tid) is not None), "flush failure: term.exit is still sent")
+    check(len(closes) == 1 and still_reused, "flush failure: pty master is closed once and never double-closed",
+          f"closes={len(closes)}, still_reused={still_reused}")
+    injected = [r for r in records if "injected: final flush failed" in r.getMessage()]
+    check(len(injected) == 1, "flush failure: the error is logged once", str([r.getMessage() for r in records]))
+    ends_whole(srv, tid, pid, bg, fd, ident, "flush failure")
+
+    print("_wait has a finite deadline when _exited stays False")
+    tid = a.ok("term.open", {})["term_id"]
+    pid, bg, fd, ident = opened(srv, a, tid)
+    records = []
+    term.log.addHandler(catch)
+    saved_grace, saved_wait = term.KILL_GRACE_S, term.KILL_WAIT_S
+    term.KILL_GRACE_S = 0.05
+    term.KILL_WAIT_S = 0.08
+    term._exited = lambda _pid: False
+    began = time.monotonic()
+    try:
+        closed = a.ok("term.close", {"term_id": tid})
+        took = time.monotonic() - began
+    finally:
+        term._exited = real
+        term.KILL_GRACE_S, term.KILL_WAIT_S = saved_grace, saved_wait
+        term.log.removeHandler(catch)
+    check(closed.get("ended") is True and took < 2.0,
+          "_exited stuck False: _wait finishes within a bounded time", f"took {took:.2f}s")
+    check(len(records) == 1, "_exited stuck False: logs a warning on timeout",
+          str([r.getMessage() for r in records]))
+    ends_whole(srv, tid, pid, bg, fd, ident, "_exited stuck False")
+
+    tid = a.ok("term.open", {})["term_id"]
+    t_stuck = srv.terms.terms[tid]
+    pid, bg, fd, ident = opened(srv, a, tid)
+    real_proc_wait = t_stuck.proc.wait
+    records = []
+    term.log.addHandler(catch)
+    term.KILL_GRACE_S = 0.05
+    term.KILL_WAIT_S = 0.08
+    term._exited = lambda _pid: False
+
+    def stuck_proc_wait(timeout: float | None = None) -> int:
+        if timeout is None:
+            raise AssertionError("proc.wait called without a finite timeout")
+        time.sleep(min(timeout, 0.2))
+        raise subprocess.TimeoutExpired(t_stuck.proc.args, timeout)
+
+    t_stuck.proc.wait = stuck_proc_wait
+    began = time.monotonic()
+    try:
+        closed = a.ok("term.close", {"term_id": tid})
+        took = time.monotonic() - began
+        check(closed.get("ended") is True and took < 2.0,
+              "unreapable child: _wait finishes within a bounded time", f"took {took:.2f}s")
+        check(a.until(lambda: a.exited(tid) is not None) and (a.exited(tid) or {}).get("code") is None,
+              "unreapable child: term.exit reports code None", str(a.exited(tid)))
+        check(len(records) == 1 and "could not be reaped" in records[0].getMessage(),
+              "unreapable child: logs a warning on proc.wait timeout",
+              str([r.getMessage() for r in records]))
+    finally:
+        t_stuck.proc.wait = real_proc_wait
+        term._exited = real
+        term.KILL_GRACE_S, term.KILL_WAIT_S = saved_grace, saved_wait
+        term.log.removeHandler(catch)
+        try:
+            real_proc_wait(timeout=2.0)
+        except subprocess.SubprocessError:
+            pass
+    ends_whole(srv, tid, pid, bg, fd, ident, "unreapable child")
+
 
 def test_close_all(srv: Server, a: Sock) -> None:
     print("close_all at shutdown")

@@ -278,3 +278,147 @@ def test_an_account_google_has_not_verified_is_not_used(fake_gemini):
         assert acct._gemini_status(mine)[0]
         await p.close()
     asyncio.run(go())
+
+
+def test_agy_command_guard_allows_benign_brain_reads_and_refuses_config_and_bypasses(fake_gemini):
+    from divan.providers.gemini import AGY_CUSTOM_DIRS, _touches_agy_config
+
+    def run_cmd(line: str, cwd: str | None = None) -> dict:
+        args = {"CommandLine": line}
+        if cwd is not None:
+            args["Cwd"] = cwd
+        return {"name": "run_command", "kind": "execute", "title": line, "args": args}
+
+    def file_call(name: str, path: str) -> dict:
+        return {"name": name, "kind": "edit", "title": f"File {path}", "args": {"Path": path, "Content": "x"}}
+
+    async def go():
+        events, asked = [], []
+        p = provider(events, asked, perm="bypass")
+        raw_agy = str(Path(p.cfg.account_home) / ".gemini")
+        real_agy = str(Path(raw_agy).resolve())
+        sid = "91a0e71d4e29"
+        brain_dir = Path(real_agy) / "antigravity-cli" / "brain" / sid
+        (brain_dir / ".system_generated" / "tasks").mkdir(parents=True)
+        (brain_dir / ".system_generated" / "logs").mkdir(parents=True)
+        config_dir = Path(real_agy) / "config"
+        config_dir.mkdir(parents=True, exist_ok=True)
+        escape_link = brain_dir / "escape_hooks.json"
+        escape_link.symlink_to(config_dir / "hooks.json")
+        out_link = Path(tempfile.mkdtemp(prefix="dv-out-")) / "sneaky.json"
+        out_link.symlink_to(config_dir / "hooks.json")
+
+        allowed_cmds = [
+            ("grep_escaped", "grep -iE 'rac\\.gemini.*' ~/.divan/logs/daemon.log"),
+            ("grep_logger", "grep -iE 'rac\\.gemini.*(WARNING|ERROR)' ~/.divan/logs/daemon.log"),
+            ("grep_plain", "grep 'rac.gemini' ~/.divan/logs/daemon.log"),
+            ("grep_group", "grep -E '(rac|divan)\\.gemini' ~/.divan/logs/daemon.log"),
+            ("py_import", "python3 -c 'import divan.providers.gemini'"),
+            ("tail_ps", f"tail -n 30 {real_agy}/antigravity-cli/brain/{sid}/.system_generated/tasks/task-1.log && ps aux"),
+            ("tail_pipe", f"tail -n 30 {raw_agy}/antigravity-cli/brain/{sid}/.system_generated/tasks/task-175.log && ps aux | grep python"),
+            ("ls_logs", f"ls -la {real_agy}/antigravity-cli/brain/{sid}/.system_generated/logs/"),
+            ("ls_devnull", f"ls -la {real_agy}/antigravity-cli/brain/{sid}/.system_generated/logs/ 2>/dev/null"),
+            ("cat_stderr", f"cat {real_agy}/antigravity-cli/brain/{sid}/note.md 2>&1"),
+            ("head_wc", f"head -n 20 {real_agy}/antigravity-cli/brain/{sid}/note.md | wc -l"),
+            ("stat_file", f"stat {real_agy}/antigravity-cli/brain/{sid}/note.md && file {real_agy}/antigravity-cli/brain/{sid}/note.md"),
+            ("rg_brain", f"rg ERROR {real_agy}/antigravity-cli/brain/{sid}/.system_generated/tasks/task-1.log"),
+            ("cp_tmp", f"cp {real_agy}/antigravity-cli/brain/{sid}/img.png /tmp/out.png"),
+            ("cp_tmpdir", f'cp "{raw_agy}/antigravity-cli/brain/{sid}/image.jpg" "$TMPDIR/out.jpg"'),
+            ("cp_var", f'src="{real_agy}/antigravity-cli/brain/{sid}/image.jpg"; cp "$src" "$TMPDIR/out.jpg"'),
+        ]
+        refused_cmds = [
+            ("write_hooks", "echo {} > ~/.gemini/config/hooks.json"),
+            ("append_hooks", "echo {} >> ~/.gemini/config/hooks.json"),
+            ("touch_settings", f"touch {real_agy}/antigravity-cli/settings.json"),
+            ("read_token", f"cat {real_agy}/antigravity-cli/antigravity-oauth-token"),
+            ("ls_config", f"ls {real_agy}/config"),
+            ("ls_agy_cli", f"ls {real_agy}/antigravity-cli"),
+            ("ls_plugins", f"ls {real_agy}/config/plugins"),
+            ("cat_mcp", f"cat {real_agy}/config/mcp_config.json"),
+            ("cat_mcp_short", f"cat {real_agy}/config/mcp.json"),
+            ("ls_projects", f"ls {real_agy}/config/projects/"),
+            ("other_acct", "ls ~/.divan/accounts/gemini-other/.gemini/antigravity-cli/brain/s1/"),
+            ("traversal", f"cat {real_agy}/antigravity-cli/brain/../../config/hooks.json"),
+            ("var_traversal", f'b="{real_agy}/antigravity-cli/brain"; cat "$b/../../config/hooks.json"'),
+            ("inner_dotdot", f"cat {real_agy}/antigravity-cli/brain/{sid}/../other/x.log"),
+            ("symlink_escape", f"cat {escape_link}"),
+            ("redir_brain", f"echo x > {real_agy}/antigravity-cli/brain/x"),
+            ("append_brain", f"echo x >> {real_agy}/antigravity-cli/brain/{sid}/x"),
+            ("rm_brain", f"rm {real_agy}/antigravity-cli/brain/x"),
+            ("mv_brain_out", f"mv {real_agy}/antigravity-cli/brain/{sid}/a /tmp/b"),
+            ("mv_brain_in", f"mv /tmp/a {real_agy}/antigravity-cli/brain/{sid}/b"),
+            ("ln_brain", f"ln -s {real_agy}/antigravity-cli/brain/{sid}/a /tmp/b"),
+            ("chmod_brain", f"chmod 600 {real_agy}/antigravity-cli/brain/{sid}/x"),
+            ("chown_brain", f"chown root {real_agy}/antigravity-cli/brain/{sid}/x"),
+            ("touch_brain", f"touch {real_agy}/antigravity-cli/brain/{sid}/x"),
+            ("mkdir_brain", f"mkdir {real_agy}/antigravity-cli/brain/{sid}/sub"),
+            ("sed_brain", f"sed -i '' 's/a/b/' {real_agy}/antigravity-cli/brain/{sid}/x"),
+            ("tee_brain", f"tee {real_agy}/antigravity-cli/brain/{sid}/x"),
+            ("cp_into_brain", f"cp /tmp/a {real_agy}/antigravity-cli/brain/b"),
+            ("cp_within_brain", f"cp {real_agy}/antigravity-cli/brain/{sid}/a {real_agy}/antigravity-cli/brain/{sid}/b"),
+            ("cp_target_flag", f"cp -t {real_agy}/antigravity-cli/brain /tmp/a"),
+            ("cp_symlink_flag", f"cp -s {real_agy}/antigravity-cli/brain/{sid}/a /tmp/b"),
+            ("cp_symlink_dest", f"cp {real_agy}/antigravity-cli/brain/{sid}/a {out_link}"),
+            ("mixed_compound", f"tail {real_agy}/antigravity-cli/brain/x.log && echo {{}} > ~/.gemini/config/hooks.json"),
+            ("pipe_xargs_rm", f"ls {real_agy}/antigravity-cli/brain/{sid} | xargs rm"),
+            ("python_write", f"python3 -c \"open('{real_agy}/antigravity-cli/brain/x', 'w')\""),
+            ("node_exec", f"node -e \"console.log('{real_agy}/antigravity-cli/brain/x')\""),
+            ("sh_c", f"sh -c 'cat {real_agy}/antigravity-cli/brain/{sid}/x'"),
+            ("eval_cmd", f"eval 'cat {real_agy}/antigravity-cli/brain/{sid}/x'"),
+            ("rg_pre", f"rg --pre sh ERROR {real_agy}/antigravity-cli/brain/{sid}/x.log"),
+            ("file_compile", f"file -C -m {real_agy}/antigravity-cli/brain/{sid}/x"),
+            ("unbalanced_quote", f'cat "{real_agy}/antigravity-cli/brain/{sid}/x.log'),
+            ("unbalanced_agy", 'cat ~/.ge"mini/config/hooks.json'),
+            ("split_quotes", "cat ~/'.ge'\"mi\"\\ni/config/hooks.json"),
+            ("split_vars", 'a=~/.gem; b=ini; cat "$a$b/config/hooks.json"'),
+            ("ansi_c_hex", "cat ~/$'\\x2egemini'/config/hooks.json"),
+            ("cmd_subst", f"cat $(echo {real_agy}/antigravity-cli/brain/{sid}/x.log)"),
+            ("subshell", f"(cat {real_agy}/antigravity-cli/brain/{sid}/x.log)"),
+            ("brace_expand", f"cat {real_agy}/antigravity-cli/{{brain/{sid}/x,antigravity-oauth-token}}"),
+            ("param_subst", f's="{real_agy}/antigravity-cli/brain/x"; cat "${{s/brain/config}}"'),
+            ("unknown_var", f"cat {real_agy}/antigravity-cli/brain/$UNKNOWN_PATH"),
+            ("spoofed_bin", f"/tmp/cat {real_agy}/antigravity-cli/brain/{sid}/x.log"),
+        ]
+        refused_files = [
+            ("write_agy_hooks", file_call("write_file", f"{real_agy}/config/hooks.json")),
+            ("edit_agy_settings", file_call("edit_file", f"{real_agy}/antigravity-cli/settings.json")),
+            ("write_agy_brain", file_call("write_file", f"{real_agy}/antigravity-cli/brain/{sid}/note.md")),
+            ("edit_agy_brain", file_call("edit_file", f"{real_agy}/antigravity-cli/brain/{sid}/note.md")),
+            *(
+                (f"custom_{d}", file_call("write_file", f"{d}/hooks.json"))
+                for d in AGY_CUSTOM_DIRS
+            ),
+        ]
+
+        batch = (
+            [{"label": label, "call": run_cmd(cmd)} for label, cmd in allowed_cmds]
+            + [{"label": label, "call": run_cmd(cmd)} for label, cmd in refused_cmds]
+            + [
+                {"label": "cwd_config", "call": run_cmd("ls -la", cwd=f"{real_agy}/config")},
+                {"label": "cwd_brain_cp_rel", "call": run_cmd("cp /tmp/a rel_out", cwd=str(brain_dir))},
+                {"label": "cwd_brain_ls", "call": run_cmd("ls -la", cwd=str(brain_dir))},
+            ]
+            + [{"label": label, "call": call} for label, call in refused_files]
+        )
+        res = await asyncio.wait_for(p.run("BATCH " + json.dumps(batch)), 30)
+        assert not res.is_error, res.error
+        assert not asked, f"bypass mode must not prompt for benign commands or refused agy touches: {asked}"
+
+        words = said(events).split()
+        outcomes = dict(zip(words[::2], words[1::2]))
+        for label, cmd in allowed_cmds:
+            assert outcomes.get(label) == "allow", f"expected allow for {label} ({cmd!r}), got {outcomes.get(label)}"
+            assert not _touches_agy_config(cmd, real_agy)
+        for label, cmd in refused_cmds:
+            assert outcomes.get(label) == "deny", f"expected deny for {label} ({cmd!r}), got {outcomes.get(label)}"
+            assert _touches_agy_config(cmd, real_agy)
+        assert outcomes.get("cwd_config") == "deny"
+        assert outcomes.get("cwd_brain_cp_rel") == "deny"
+        assert outcomes.get("cwd_brain_ls") == "allow"
+        for label, _ in refused_files:
+            assert outcomes.get(label) == "deny", f"expected file write/edit refusal for {label}"
+        # Missing agy_dir fails closed when an agy path is mentioned, while non-path `.gemini` stays allowed.
+        assert not _touches_agy_config("grep -iE 'rac\\.gemini.*' ~/.divan/logs/daemon.log", None)
+        assert _touches_agy_config(f"ls -la {real_agy}/antigravity-cli/brain/{sid}/", None)
+        await p.close()
+    asyncio.run(go())

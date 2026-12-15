@@ -254,6 +254,113 @@ class PiecesTest(unittest.TestCase):
                              capture_output=True, text=True, timeout=30).stdout
         self.assertEqual(json.loads(out)["decision"], "deny")
 
+    def test_the_guard_allows_benign_brain_reads_and_grep_patterns_while_refusing_agy_config_and_bypasses(self):
+        from ustabasi import agy_guard
+        tmp = Path(tempfile.mkdtemp())
+        claude = tmp / "claude"
+        claude.mkdir()
+        (claude / "settings.json").write_text(json.dumps({"hooks": {"PreToolUse": []}}))
+        acct_home = tmp / "acct"
+        raw_agy = str(acct_home / ".gemini")
+        real_agy = str((acct_home / ".gemini").resolve())
+        sid = "91a0e71d4e29"
+        brain_dir = Path(real_agy) / "antigravity-cli" / "brain" / sid
+        (brain_dir / ".system_generated" / "tasks").mkdir(parents=True)
+        (brain_dir / ".system_generated" / "logs").mkdir(parents=True)
+        cfg_dir = Path(real_agy) / "config"
+        cfg_dir.mkdir(parents=True)
+        escape_link = brain_dir / "leak.json"
+        escape_link.symlink_to(cfg_dir / "hooks.json")
+
+        def ask(call: dict) -> str:
+            return agy_guard.decide({"cwd": str(tmp), "toolCall": call}, "worker", claude, str(tmp))["decision"]
+
+        def command(line: str, cwd: str | None = None) -> dict:
+            args = {"CommandLine": line}
+            if cwd is not None:
+                args["Cwd"] = cwd
+            return {"name": "run_command", "args": args}
+
+        prev_home = os.environ.get("HOME")
+        os.environ["HOME"] = str(acct_home)
+        try:
+            allowed = [
+                "grep -iE 'rac\\.gemini.*' ~/.divan/logs/daemon.log",
+                "grep -iE 'rac\\.gemini.*(WARNING|ERROR)' ~/.divan/logs/daemon.log",
+                "grep 'rac.gemini' ~/.divan/logs/daemon.log",
+                "python3 -c 'import divan.providers.gemini'",
+                f"tail -n 30 {real_agy}/antigravity-cli/brain/{sid}/.system_generated/tasks/task-1.log && ps aux",
+                f"tail -n 30 {raw_agy}/antigravity-cli/brain/{sid}/.system_generated/tasks/task-175.log && ps aux | grep python",
+                f"ls -la {real_agy}/antigravity-cli/brain/{sid}/.system_generated/logs/",
+                f"ls -la ~/.gemini/antigravity-cli/brain/{sid}/.system_generated/logs/",
+                f"cp {real_agy}/antigravity-cli/brain/{sid}/img.png /tmp/out.png",
+                f'cp "{raw_agy}/antigravity-cli/brain/{sid}/image.jpg" "$TMPDIR/out.jpg"',
+                f'src="{real_agy}/antigravity-cli/brain/{sid}/image.jpg"; cp "$src" "$TMPDIR/out.jpg"',
+            ]
+            for cmd in allowed:
+                self.assertEqual(ask(command(cmd)), "allow", f"expected allow for: {cmd}")
+
+            refused = [
+                "echo {} > ~/.gemini/config/hooks.json",
+                f"touch {real_agy}/antigravity-cli/settings.json",
+                f"cat {real_agy}/antigravity-cli/antigravity-oauth-token",
+                f"ls {real_agy}/config",
+                f"ls {real_agy}/antigravity-cli",
+                f"cat {real_agy}/antigravity-cli/brain/../../config/hooks.json",
+                f'b="{real_agy}/antigravity-cli/brain"; cat "$b/../../config/hooks.json"',
+                f"cat {escape_link}",
+                f"echo x > {real_agy}/antigravity-cli/brain/x",
+                f"rm {real_agy}/antigravity-cli/brain/x",
+                f"mv {real_agy}/antigravity-cli/brain/{sid}/a /tmp/b",
+                f"ln -s {real_agy}/antigravity-cli/brain/{sid}/a /tmp/b",
+                f"chmod 600 {real_agy}/antigravity-cli/brain/{sid}/x",
+                f"sed -i '' 's/a/b/' {real_agy}/antigravity-cli/brain/{sid}/x",
+                f"cp /tmp/a {real_agy}/antigravity-cli/brain/b",
+                f"cp -t {real_agy}/antigravity-cli/brain /tmp/a",
+                f"tail {real_agy}/antigravity-cli/brain/x.log && echo {{}} > ~/.gemini/config/hooks.json",
+                f"ls {real_agy}/antigravity-cli/brain/{sid} | xargs rm",
+                f"python3 -c \"open('{real_agy}/antigravity-cli/brain/x', 'w')\"",
+                f"sh -c 'cat {real_agy}/antigravity-cli/brain/{sid}/x'",
+                f'cat "{real_agy}/antigravity-cli/brain/{sid}/x',
+                "cat ~/'.ge'\"mi\"\\ni/config/hooks.json",
+                'a=~/.gem; b=ini; cat "$a$b/config/hooks.json"',
+                "cat ~/$'\\x2egemini'/config/hooks.json",
+                f"cat $(echo {real_agy}/antigravity-cli/brain/{sid}/x)",
+                "cat /Users/you/.gemini/config/hooks.json",
+            ]
+            for cmd in refused:
+                self.assertEqual(ask(command(cmd)), "deny", f"expected deny for: {cmd}")
+
+            self.assertEqual(ask(command("ls -la", cwd=f"{real_agy}/config")), "deny")
+            self.assertEqual(ask(command("cp /tmp/a rel_out", cwd=str(brain_dir))), "deny")
+            self.assertEqual(ask(command("ls -la", cwd=str(brain_dir))), "allow")
+            # Direct file writes and edits into the account's agy folder (including brain/) remain refused.
+            self.assertEqual(ask({"name": "write_file", "args": {"Path": f"{real_agy}/antigravity-cli/brain/{sid}/x.md"}}), "deny")
+            self.assertEqual(ask({"name": "edit_file", "args": {"Path": f"{real_agy}/antigravity-cli/brain/{sid}/x.md"}}), "deny")
+            self.assertEqual(ask({"name": "edit_file", "args": {"Path": f"{real_agy}/antigravity-cli/settings.json"}}), "deny")
+        finally:
+            if prev_home is None:
+                os.environ.pop("HOME", None)
+            else:
+                os.environ["HOME"] = prev_home
+
+        # Also exercise the standalone hook entrypoint (`python -I agy_guard.py`) on a brain read and a config write.
+        env = {**os.environ, "HOME": str(acct_home), "USTABASI_ROLE": "worker"}
+        allow_payload = json.dumps({
+            "cwd": str(tmp),
+            "toolCall": command(f"tail -n 30 {real_agy}/antigravity-cli/brain/{sid}/.system_generated/tasks/task-1.log && ps aux"),
+        })
+        deny_payload = json.dumps({
+            "cwd": str(tmp),
+            "toolCall": command(f"tail {real_agy}/antigravity-cli/brain/x.log && echo {{}} > ~/.gemini/config/hooks.json"),
+        })
+        for payload, expected in ((allow_payload, "allow"), (deny_payload, "deny")):
+            res = subprocess.run(
+                [sys.executable, "-I", str(Path(agy_guard.__file__)), "--claude-dir", str(claude), "--home", str(tmp)],
+                input=payload, capture_output=True, text=True, env=env, timeout=30, check=True,
+            )
+            self.assertEqual(json.loads(res.stdout)["decision"], expected)
+
     def test_a_spent_bucket_holds_an_account_until_its_reset(self):
         tmp = Path(tempfile.mkdtemp())
         cfg = {"gemini_bin": str(GEMINI),
