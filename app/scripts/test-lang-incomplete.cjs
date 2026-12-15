@@ -34,7 +34,10 @@ const run = (pkg, file, lang) => {
 };
 
 try {
-  const runs = [['app', 'test-language.cjs', 'app/i18n', app], ['web', 'test-language.mjs', 'web/i18n', web]];
+  // the web script compiles with web's own tsc; CI's app job does not install web
+  const runs = [['app', 'test-language.cjs', 'app/i18n', app], ['web', 'test-language.mjs', 'web/i18n', web]]
+    .filter(([pkg]) => pkg === 'app' || fs.existsSync(path.join(root, 'web/node_modules/.bin/tsc'))
+      || (console.log('SKIP  web: web/node_modules not installed'), false));
   for (const [pkg, file, pack, en] of runs) {
     // The call screen's words live in their own pack, so the app one is given whole there.
     const words = full(en);
