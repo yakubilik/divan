@@ -60,6 +60,7 @@ NOTIFY = {
     "done_worktree_removed": "worktree removed, branch kept",
     "merge_delivery_queued": "📦 {name} delivery queued; one build once the other tickets are in.",
     "merge_checkout_was_busy": "the main checkout was busy; the merge went through once it was free.",
+    "merge_network_was_down": "the network was down; the merge went through once it was back.",
     "merge_settled": "ustabasi resolved the conflict with {base} itself (merge round {round}), nobody waited.",
     "hand_merged": "merged by hand ({sha}), closed.",
     "kept": "not merged ({why}): branch {branch} kept, not merged and not pushed",

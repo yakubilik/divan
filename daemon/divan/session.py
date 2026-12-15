@@ -118,6 +118,36 @@ LIMIT_BLIP_DELAY_S = 60.0
 # sign-in had room. Capped per run so sign-ins refusing in turn cannot loop.
 LIMIT_MOVES_MAX = 3
 
+# A turn the tool gave up on because it could not reach its API waits for the
+# connection and carries on (`_past_network_loss`). 14 Dec 2026 20:47-00:08
+# this Mac lost its internet and every running turn ended in "API Error: Can't
+# reach the API server (ENOTFOUND)", to be picked up again by hand.
+NET_LOST_RE = re.compile(
+    r"ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ECONNRESET|ECONNREFUSED|ETIMEDOUT"
+    r"|can't reach the API server|connection error|network issue|error sending request"
+    r"|stream disconnected|getaddrinfo|could not resolve host|fetch failed", re.I)
+# Where the connection is looked for: a DNS lookup and a TCP handshake, nothing sent.
+NET_PROBE = ("api.anthropic.com", 443)
+NET_POLL_S = 15.0
+NET_BLIP_DELAY_S = 10.0
+# Per turn, so a tool that keeps saying "connection error" while the network
+# is up cannot loop.
+NET_RETRY_MAX = 3
+NET_PROMPT = ("[Divan] This computer lost its internet connection in the middle of your turn and "
+              "the request failed; the connection is back now. Nobody asked anything new. Check "
+              "what was already done, then carry on from where it stopped; do not start over, and "
+              "do not mention this note unless it changes something for the person.")
+
+
+async def _online() -> bool:
+    """Whether the API host takes a connection right now."""
+    try:
+        _, writer = await asyncio.wait_for(asyncio.open_connection(*NET_PROBE), 5.0)
+    except (OSError, asyncio.TimeoutError):
+        return False
+    writer.close()
+    return True
+
 # Rebuilding a dropped CLI session from the chat's own event log.
 # A chat outlives the CLI session behind it: switching account or tool clears the
 # resume id, and the next turn opens a session that has never seen this chat.
@@ -289,6 +319,10 @@ class ChatSession:
         self._handover: tuple[str | None, str] | None = None
         self._retry_handover = False
         self._turn_has_output = False
+        # Whether this turn's message is in the tool's session: some attempt
+        # wrote it there and was not refused (`_run_provider`), and whether the
+        # last attempt was that one.
+        self._delivered = self._took_last = False
         #: The provider's streamed text, held back where it could be the start
         #: of a known keychain value (secret_values.Stream): the pieces a
         #: client joins never hold one whole. What is held goes out when the
@@ -1589,8 +1623,16 @@ class ChatSession:
         provider.stop_event = self._stopped
         note = getattr(provider, "skills_note", None)
         surface, self._surface_pending = getattr(self, "_surface_pending", None), None
+        self._took_last = False
         try:
-            return await provider.run(prompt, attachments)
+            res = await provider.run(prompt, attachments)
+            # A refused attempt's session is not kept (`_past_auth_failure`,
+            # `_past_limit_blip`), so what it was given is not in the chat's.
+            self._took_last = (provider.submitted_delivery_id == turn_id and not (
+                res.is_error and (getattr(res, "auth_failed", False)
+                                  or LIMIT_BLIP_RE.search(res.error or ""))))
+            self._delivered = self._delivered or self._took_last
+            return res
         finally:
             if (surface and f"[{SURFACES[surface]}]" in prompt
                     and provider.submitted_delivery_id == turn_id):
@@ -1609,7 +1651,7 @@ class ChatSession:
             return
         assert self.provider is not None
         owner = self._provider_owner
-        self._turn_has_output = False
+        self._turn_has_output = self._delivered = False
         self.turn_started = time.time()
         await self.emit("turn.started", {}, False)
         if self._stopped.is_set():
@@ -1680,6 +1722,7 @@ class ChatSession:
                 return
         res, owner = await self._past_auth_failure(res, owner, text, prompt, attachments)
         res, owner = await self._past_limit_blip(res, owner, prompt, attachments)
+        res, owner = await self._past_network_loss(res, owner, text, prompt, attachments)
         self.last_active = time.monotonic()
         chat = self.db.get_chat(self.chat_id) or {}
         if (not self._stopped.is_set() and self._handover is None and res.is_error and LIMIT_BLIP_RE.search(res.error or "")
@@ -1856,6 +1899,81 @@ class ChatSession:
             log.exception("turn crashed while retrying after a limit refusal")
             from .providers.base import TurnResult
             res = TurnResult(None, None, None, None, None, True, str(exc))
+        return res, owner
+
+    async def _past_network_loss(self, res, owner, text, prompt, attachments):
+        """Wait out a lost internet connection, then pick the turn up where it stopped.
+
+        The tool gives up on an unreachable API after its own few minutes of
+        retries; the session it worked in is still on disk. So the turn stays
+        running until the API host takes a connection again, however long that
+        is (Stop ends the wait), and goes on in a fresh process: resumed when
+        the session has the message, the message sent again when it never got
+        there, and asked again with a recap when there is no session at all.
+        """
+        from .providers.base import TurnResult
+        tries = auth_tries = 0
+        while self._handover is None and not self._stopped.is_set():
+            if res.is_error and NET_LOST_RE.search(res.error or "") and tries < NET_RETRY_MAX:
+                tries += 1
+                if await _online():
+                    # Already back: a blip, tried again after a moment.
+                    if not await self._retry_delay(NET_BLIP_DELAY_S):
+                        break
+                else:
+                    log.warning("chat %s: the turn lost the network; waiting for it to come back", self.chat_id)
+                    while not await _online():
+                        if not await self._retry_delay(NET_POLL_S):
+                            break
+                    if self._stopped.is_set():
+                        break
+                    log.warning("chat %s: the network is back; picking the turn up again", self.chat_id)
+            elif tries and res.is_error and res.auth_failed and auth_tries < AUTH_RETRY_MAX:
+                # Every chat on a sign-in wakes when the network does, and all of
+                # them renew its token at once; a fresh process reads the winner's.
+                auth_tries += 1
+                if not await self._retry_delay(AUTH_RETRY_DELAY_S * auth_tries):
+                    break
+            else:
+                break
+            if res.session_id and owner and (self._took_last or prompt is None):
+                self._remember_session(owner, res.session_id)
+            replay = prompt is not None and not self._turn_has_output
+            chat = self.db.get_chat(self.chat_id)
+            if chat is None or self._handover is not None:
+                break
+            if await self._retry_needs_handover(chat):
+                self._retry_handover = replay and not self._delivered
+                break
+            chat = self.db.get_chat(self.chat_id) or chat
+            # A tool switch made during the wait brings its transcript; it is
+            # spent only once the tool has taken it.
+            handoff = self._handoff
+            if chat.get("provider_session_id"):
+                if prompt is not None and not (self._delivered or self._turn_has_output):
+                    again, files = f"{handoff or ''}{prompt}", attachments
+                else:
+                    again, files = f"{handoff or ''}{NET_PROMPT}", None
+            else:
+                recap = handoff or self._build_recap((text or "") if replay else "", handover=not replay)
+                again = f"{recap or ''}{text if replay else NET_PROMPT}"
+                files = attachments if replay else None
+            try:
+                await self._swap_provider(chat)
+                if self._stopped.is_set():
+                    break
+                owner = self._provider_owner
+                self._recap = None
+                res = await self._run_provider(again, files)
+            except Exception as exc:
+                log.exception("turn crashed while picking up after a network loss")
+                res = TurnResult(None, None, None, None, None, True, str(exc))
+                break
+            if handoff and self._took_last:
+                self._handoff = None
+        if self._stopped.is_set() and res.is_error and tries:
+            # Stopped while it waited: a stop, not a failure.
+            res = TurnResult(res.session_id, None, None, None, None, stop_reason="interrupted")
         return res, owner
 
     async def _finish(self, **fields) -> None:
