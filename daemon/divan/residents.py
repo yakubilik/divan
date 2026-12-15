@@ -666,6 +666,14 @@ def migrate(conn: sqlite3.Connection) -> None:
                       ("until", "REAL")):
         if col not in have:
             conn.execute(f"ALTER TABLE routine_runs ADD COLUMN {col} {kind}")
+    # A resident with no agent id is nobody's: rows such a write left behind
+    # (an unlocked read on the shared connection handed `put_resident` a
+    # wrong value) go, with the routines and runs that hang off them.
+    nameless = "agent_id IS NULL OR TRIM(agent_id)=''"
+    conn.execute(f"DELETE FROM routine_runs WHERE {nameless} "
+                 f"OR routine_id IN (SELECT id FROM routines WHERE {nameless})")
+    conn.execute(f"DELETE FROM routines WHERE {nameless}")
+    conn.execute(f"DELETE FROM residents WHERE {nameless}")
     conn.commit()
 
 
@@ -778,8 +786,8 @@ class Store:
 
     def residents(self) -> list[dict]:
         """The owner's agents: not the daemon's own jobs (`OWN_PREFIX`)."""
-        return self._all("SELECT * FROM residents WHERE agent_id NOT LIKE ? ORDER BY created_at",
-                         (OWN_PREFIX + "%",))
+        return self._all("SELECT * FROM residents WHERE agent_id NOT LIKE ? AND TRIM(agent_id)!='' "
+                         "ORDER BY created_at", (OWN_PREFIX + "%",))
 
     def drop_resident(self, agent_id: str) -> None:
         self._write("DELETE FROM residents WHERE agent_id=?", (agent_id,))
@@ -802,6 +810,8 @@ class Store:
         return self._one("SELECT * FROM residents WHERE home_chat_id=?", (chat_id,))
 
     def put_resident(self, agent_id: str, **fields: Any) -> dict:
+        if not isinstance(agent_id, str) or not agent_id.strip():
+            raise ResidentError("no_resident", "a resident needs an agent id")
         now = _now()
         with self._lock:
             if self._row("SELECT 1 FROM residents WHERE agent_id=?", (agent_id,)) is None:
