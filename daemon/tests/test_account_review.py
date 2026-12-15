@@ -782,29 +782,36 @@ def test_killed_turn_recovery_keeps_identity_and_progress(host, tmp_path, monkey
     asyncio.run(go())
 
 
-def test_turn_that_lost_the_network_waits_for_it_and_carries_on(host, tmp_path, monkeypatch):
+@pytest.mark.parametrize('sent', [True, False])
+def test_turn_that_lost_the_network_waits_for_it_and_carries_on(host, tmp_path, monkeypatch, sent):
     async def go():
         chat, s = chat_session(host, tmp_path)
         host.db.update_chat(chat['id'], provider='codex')
+        files = [{'path': str(tmp_path / 'input.png'), 'type': 'image'}]
         calls, probes = [], iter([False, False, True])
 
-        async def run(text, attachments):
-            calls.append(text)
-            if len(calls) == 1:
-                return TurnResult('old-session', None, None, None, None, True,
-                                  "API Error: Can't reach the API server (ENOTFOUND)")
-            return TurnResult('old-session', None, None, None, None)
-
         def build(config, emit, approval):
-            return SimpleNamespace(run=run, emit=emit, close=AsyncMock(), interrupt=AsyncMock(),
-                                   has_pending=lambda: False)
+            p = SimpleNamespace(emit=emit, close=AsyncMock(), interrupt=AsyncMock(), has_pending=lambda: False)
+
+            async def run(text, attachments):
+                calls.append((text, attachments))
+                if len(calls) == 1:
+                    if sent:
+                        p.submitted_delivery_id = p.delivery_id
+                    return TurnResult('old-session', None, None, None, None, True,
+                                      "API Error: Can't reach the API server (ENOTFOUND)")
+                return TurnResult('old-session', None, None, None, None)
+            p.run = run
+            return p
 
         monkeypatch.setitem(sessions.PROVIDERS, 'codex', build)
         monkeypatch.setattr(sessions, '_online', AsyncMock(side_effect=lambda: next(probes)))
         monkeypatch.setattr(sessions, 'NET_POLL_S', 0)
-        await s.send('Complete the requested action.', None)
+        await s.send('Complete the requested action.', files)
         await s.running
-        assert calls[1] == sessions.NET_PROMPT and len(calls) == 2
+        assert len(calls) == 2
+        # a message the tool never took is sent again; one it took is in the session
+        assert calls[1] == ((sessions.NET_PROMPT, None) if sent else calls[0])
         types = [e['event'] for e in host.db.events(chat['id'])]
         assert 'turn.done' in types and 'turn.error' not in types
         await s.close()

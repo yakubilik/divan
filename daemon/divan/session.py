@@ -1708,9 +1708,9 @@ class ChatSession:
                 await self.emit("turn.error", {"message": str(exc)}, True)
                 await self._finish(last_preview=f"Error: {exc}"[:200])
                 return
+        res, owner = await self._past_network_loss(res, owner, text, prompt, attachments)
         res, owner = await self._past_auth_failure(res, owner, text, prompt, attachments)
         res, owner = await self._past_limit_blip(res, owner, prompt, attachments)
-        res, owner = await self._past_network_loss(res, owner, text, prompt, attachments)
         self.last_active = time.monotonic()
         chat = self.db.get_chat(self.chat_id) or {}
         if (not self._stopped.is_set() and self._handover is None and res.is_error and LIMIT_BLIP_RE.search(res.error or "")
@@ -1896,12 +1896,15 @@ class ChatSession:
         retries; the session it worked in is still on disk. So the turn stays
         running until the API host takes a connection again, however long that
         is (Stop ends the wait), and goes on in a fresh process: resumed when
-        there is a session, asked again with a recap when there is none.
+        the session has the message, the message sent again when it never got
+        there, and asked again with a recap when there is no session at all.
         """
+        from .providers.base import TurnResult
         tries = 0
         while (res.is_error and NET_LOST_RE.search(res.error or "") and tries < NET_RETRY_MAX
                and self._handover is None and not self._stopped.is_set()):
             tries += 1
+            sent = getattr(self.provider, "submitted_delivery_id", None) == self._turn_id
             if await _online():
                 # Already back: a blip, tried again after a moment.
                 if not await self._retry_delay(NET_BLIP_DELAY_S):
@@ -1910,32 +1913,43 @@ class ChatSession:
                 log.warning("chat %s: the turn lost the network; waiting for it to come back", self.chat_id)
                 while not await _online():
                     if not await self._retry_delay(NET_POLL_S):
-                        return res, owner
+                        break
+                if self._stopped.is_set():
+                    break
                 log.warning("chat %s: the network is back; picking the turn up again", self.chat_id)
             if res.session_id and owner:
                 self._remember_session(owner, res.session_id)
+            replay = prompt is not None and not self._turn_has_output
             chat = self.db.get_chat(self.chat_id)
-            if chat is None or self._handover is not None or await self._retry_needs_handover(chat):
+            if chat is None or self._handover is not None:
+                break
+            if await self._retry_needs_handover(chat):
+                self._retry_handover = replay
                 break
             chat = self.db.get_chat(self.chat_id) or chat
-            replay = prompt is not None and not self._turn_has_output
+            handoff, self._handoff = self._handoff, None
             if chat.get("provider_session_id"):
-                again, files = NET_PROMPT, None
+                if prompt is not None and not sent:
+                    again, files = f"{handoff or ''}{prompt}", attachments
+                else:
+                    again, files = f"{handoff or ''}{NET_PROMPT}", None
             else:
-                recap = self._build_recap((text or "") if replay else "", handover=not replay)
+                recap = handoff or self._build_recap((text or "") if replay else "", handover=not replay)
                 again = f"{recap or ''}{text if replay else NET_PROMPT}"
                 files = attachments if replay else None
-            await self._swap_provider(chat)
-            if self._stopped.is_set():
-                break
-            owner = self._provider_owner
-            self._recap = None
             try:
+                await self._swap_provider(chat)
+                if self._stopped.is_set():
+                    break
+                owner = self._provider_owner
+                self._recap = None
                 res = await self._run_provider(again, files)
             except Exception as exc:
                 log.exception("turn crashed while picking up after a network loss")
-                from .providers.base import TurnResult
                 res = TurnResult(None, None, None, None, None, True, str(exc))
+        if self._stopped.is_set() and res.is_error and NET_LOST_RE.search(res.error or ""):
+            # Stopped while it waited: a stop, not a failure.
+            res = TurnResult(res.session_id, None, None, None, None, stop_reason="interrupted")
         return res, owner
 
     async def _finish(self, **fields) -> None:

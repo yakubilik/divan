@@ -293,10 +293,12 @@ def _auth_lost(run_dir: Path, result: dict | None) -> bool:
 #: watch A7 (10 Oct 2026): runs that died while the Wi-Fi was down were counted as the
 #: ticket crashing, exactly as the signed-out account was before 95cf83d. agy says "There
 #: was a network issue" and "no such host" (14 Dec 2026, #182: three of those were three
-#: crashes and a failed ticket); git says "Could not resolve host".
+#: crashes and a failed ticket); git says "Could not resolve host", or times out when the
+#: router is up and the line behind it is not.
 NET_RE = re.compile(
     r"(ENOTFOUND|ECONNREFUSED|ECONNRESET|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|fetch failed"
-    r"|network (is )?unreachable|getaddrinfo|network issue|no such host|could not resolve host)",
+    r"|network (is )?unreachable|getaddrinfo|network issue|no such host|could not resolve host"
+    r"|could(n't| not) connect to server|no route to host|connection reset|timed out|TimeoutExpired)",
     re.I,
 )
 
