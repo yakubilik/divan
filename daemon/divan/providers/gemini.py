@@ -95,6 +95,7 @@ POST_REFUSAL_STALL_S = 30.0
 OPEN_TOOL_SILENCE_S = 1800.0
 IDLE_TURN_SILENCE_S = 300.0
 CANCEL_GRACE_S = 5.0
+TEXT_FLUSH_IDLE_S = 3.0
 
 
 class GeminiError(RuntimeError):
@@ -1128,6 +1129,9 @@ class GeminiProvider(Provider):
         self._in_turn = False
         self._segment = 0
         self._seg_text: list[str] = []
+        self._flush_timer: asyncio.Task | None = None
+        self._flush_tasks: set[asyncio.Task] = set()
+        self._flush_lock = asyncio.Lock()
         self._started: set[str] = set()
         self._finished: set[str] = set()
         self._tool_labels: dict[str, str] = {}
@@ -1553,12 +1557,49 @@ class GeminiProvider(Provider):
         return decision
 
     # ── updates → events ───────────────────────────────────────────────────
-    async def _flush(self) -> None:
-        text = "".join(self._seg_text).strip()
-        if text:
-            await self.emit("message.assistant", {"segment": self._segment, "text": redact(text)}, True)
-        self._segment += 1
-        self._seg_text = []
+    def _schedule_flush_timer(self) -> None:
+        if not self._in_turn:
+            return
+        if self._flush_timer is not None and not self._flush_timer.done():
+            self._flush_timer.cancel()
+        task = asyncio.create_task(self._idle_flush())
+        self._flush_timer = task
+        self._flush_tasks.add(task)
+        task.add_done_callback(self._flush_tasks.discard)
+
+    async def _cancel_flush_timer(self) -> None:
+        timer = self._flush_timer
+        self._flush_timer = None
+        cur = asyncio.current_task()
+        if timer is not None and timer is not cur and not timer.done():
+            timer.cancel()
+        pending = [t for t in self._flush_tasks if t is not cur]
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
+    async def _idle_flush(self) -> None:
+        me = asyncio.current_task()
+        try:
+            await asyncio.sleep(TEXT_FLUSH_IDLE_S)
+        except asyncio.CancelledError:
+            return
+        if self._flush_timer is me:
+            self._flush_timer = None
+        if self._in_turn and self._seg_text:
+            await self._flush(_from_timer=True)
+
+    async def _flush(self, *, _from_timer: bool = False) -> None:
+        await self._cancel_flush_timer()
+        async with self._flush_lock:
+            if _from_timer and not self._in_turn:
+                return
+            text = "".join(self._seg_text).strip()
+            self._seg_text = []
+            if not text:
+                return
+            seg = self._segment
+            self._segment += 1
+            await self.emit("message.assistant", {"segment": seg, "text": redact(text)}, True)
 
     def _note_planner_activity(self, *, has_text: bool = False) -> None:
         self._planner_after_refusal = True
@@ -1594,13 +1635,19 @@ class GeminiProvider(Provider):
         if kind == "agent_message_chunk" and text:
             if text.startswith("[MODE_UPDATE]"):
                 return          # the CLI telling itself its approval mode changed
+            if self._flush_lock.locked():
+                async with self._flush_lock:
+                    pass
             if (u.get("_meta") or {}).get("reset"):
                 self._seg_text = []     # a retried answer starts again
             self._note_planner_activity(has_text=True)
             self._seg_text.append(text)
+            self._schedule_flush_timer()
             await self.emit("text.delta", {"segment": self._segment, "text": text}, False)
         elif kind == "agent_thought_chunk" and text:
             self._note_planner_activity(has_text=False)
+            if self._seg_text or self._flush_lock.locked():
+                await self._flush()
             await self.emit("thinking.delta", {"text": text}, False)
         elif kind in ("tool_call", "tool_call_update"):
             tid = str(u.get("toolCallId") or "")
@@ -1786,6 +1833,7 @@ class GeminiProvider(Provider):
                 if a.get("transcript"):
                     line += "\nTranscript: " + a["transcript"]
                 blocks.append({"type": "text", "text": line})
+        await self._cancel_flush_timer()
         self._segment, self._seg_text = 0, []
         self._started, self._finished = set(), set()
         self._tool_labels = {}
@@ -1904,6 +1952,7 @@ class GeminiProvider(Provider):
             return await self._failed(exc, started)
         finally:
             self._in_turn = False
+            await self._cancel_flush_timer()
         await self._flush()
         return TurnResult(session_id=self._session_id, cost_usd=None,
                           usage=agg_usage,
@@ -1937,6 +1986,8 @@ class GeminiProvider(Provider):
         await self._send_cancel()
 
     async def close(self) -> None:
+        self._in_turn = False
+        await self._cancel_flush_timer()
         requests = list(self._requests)
         for task in requests:
             task.cancel()
@@ -1947,6 +1998,7 @@ class GeminiProvider(Provider):
             self._reader.cancel()
             await asyncio.gather(self._reader, return_exceptions=True)
             self._reader = None
+        await self._cancel_flush_timer()
         if self._proc and self._proc.returncode is None:
             try:
                 self._proc.terminate()

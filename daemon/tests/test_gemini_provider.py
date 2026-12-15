@@ -27,7 +27,11 @@ Guarded here:
   * automatic Divan guard refusals recover when agy ends the turn silently
     (Case A) or stalls with an open background tool (Case B), capped at
     MAX_GUARD_RECOVERIES, while human denials and user stops are respected and
-    stalled turns hit the general silence watchdog.
+    stalled turns hit the general silence watchdog;
+  * interim assistant messages flush after TEXT_FLUSH_IDLE_S during long open
+    tools or pauses, split into distinct segments across pauses or thought
+    blocks while coalescing fast chunks, and never leak timers or emit
+    duplicates when a turn finishes, closes, or flushes concurrently.
 """
 from __future__ import annotations
 
@@ -694,5 +698,278 @@ def test_human_deny_and_user_stop_do_not_trigger_guard_auto_recovery(fake_gemini
         ]
         assert stop_prompts == ["REAL_ABORT_ONCE"]
         await p_stop.close()
+
+    asyncio.run(go())
+
+
+def test_interim_message_flushes_after_idle_while_waiting_on_open_tool(fake_gemini, monkeypatch):
+    from divan.providers import gemini as gemini_mod
+
+    monkeypatch.setattr(gemini_mod, "TEXT_FLUSH_IDLE_S", 0.08)
+
+    async def go():
+        recorded: list[tuple[str, dict, bool]] = []
+        interim_flushed = asyncio.Event()
+        gate = Path(tempfile.mkdtemp(prefix="dv-gate-")) / "done"
+
+        p = provider([], [], perm="bypass")
+
+        async def record_emit(kind, data, persist):
+            recorded.append((kind, data, persist))
+            if kind == "message.assistant":
+                interim_flushed.set()
+
+        p.emit = record_emit
+        script = [
+            {"tool_start": {"id": "bg-build", "title": "docker build .", "kind": "execute", "command": "docker build ."}},
+            {"chunk": "Building images "},
+            {"chunk": "and pushing to registry..."},
+            {"wait_file": str(gate), "timeout": 5.0},
+            {"tool_done": {"id": "bg-build", "status": "completed", "output": "built"}},
+            {"chunk": "All images uploaded."},
+        ]
+        run_task = asyncio.create_task(p.run("SCRIPT " + json.dumps(script)))
+        await asyncio.wait_for(interim_flushed.wait(), timeout=3.0)
+
+        # The turn is still waiting on the open tool, yet the interim message is already persisted.
+        assert not run_task.done()
+        assert p._in_turn is True
+        assert p._open_tool_ids() == ["bg-build"]
+        mid_turn_msgs = [(d, persist) for k, d, persist in recorded if k == "message.assistant"]
+        assert mid_turn_msgs == [
+            ({"segment": 0, "text": "Building images and pushing to registry..."}, True),
+        ]
+
+        gate.write_text("ok")
+        res = await asyncio.wait_for(run_task, 5)
+        assert not res.is_error, res.error
+        final_msgs = [(d, persist) for k, d, persist in recorded if k == "message.assistant"]
+        assert final_msgs == [
+            ({"segment": 0, "text": "Building images and pushing to registry..."}, True),
+            ({"segment": 1, "text": "All images uploaded."}, True),
+        ]
+        await p.close()
+
+    asyncio.run(go())
+
+
+def test_pause_or_thought_splits_interim_messages_into_distinct_segments(fake_gemini, monkeypatch):
+    from divan.providers import gemini as gemini_mod
+
+    async def go():
+        # (a) agent_thought_chunk flushes buffered assistant text before thinking.delta, even without an idle pause.
+        monkeypatch.setattr(gemini_mod, "TEXT_FLUSH_IDLE_S", 10.0)
+        recorded_a: list[tuple[str, dict, bool]] = []
+        p_a = provider([], [], perm="bypass")
+
+        async def emit_a(kind, data, persist):
+            recorded_a.append((kind, data, persist))
+
+        p_a.emit = emit_a
+        script_a = [
+            {"chunk": "First status update."},
+            {"thought": "Inspecting remaining containers..."},
+            {"chunk": "Second status update."},
+        ]
+        res_a = await asyncio.wait_for(p_a.run("SCRIPT " + json.dumps(script_a)), 5)
+        assert not res_a.is_error, res_a.error
+        msgs_a = [(d, persist) for k, d, persist in recorded_a if k == "message.assistant"]
+        assert msgs_a == [
+            ({"segment": 0, "text": "First status update."}, True),
+            ({"segment": 1, "text": "Second status update."}, True),
+        ]
+        first_msg_idx = next(i for i, (k, d, _) in enumerate(recorded_a)
+                             if k == "message.assistant" and d["segment"] == 0)
+        thought_idx = next(i for i, (k, _, _) in enumerate(recorded_a) if k == "thinking.delta")
+        second_delta_idx = next(i for i, (k, d, _) in enumerate(recorded_a)
+                                if k == "text.delta" and d["segment"] == 1)
+        assert first_msg_idx < thought_idx < second_delta_idx
+        await p_a.close()
+
+        # (b) An idle pause longer than TEXT_FLUSH_IDLE_S splits two message bursts into separate segments.
+        monkeypatch.setattr(gemini_mod, "TEXT_FLUSH_IDLE_S", 0.04)
+        recorded_b: list[tuple[str, dict, bool]] = []
+        first_flushed = asyncio.Event()
+        gate = Path(tempfile.mkdtemp(prefix="dv-gate-")) / "after-pause"
+        p_b = provider([], [], perm="bypass")
+
+        async def emit_b(kind, data, persist):
+            recorded_b.append((kind, data, persist))
+            if kind == "message.assistant" and data.get("segment") == 0:
+                first_flushed.set()
+
+        p_b.emit = emit_b
+        script_b = [
+            {"chunk": "First message before pause."},
+            {"wait_file": str(gate), "timeout": 5.0},
+            {"chunk": "Second message after pause."},
+        ]
+        run_b = asyncio.create_task(p_b.run("SCRIPT " + json.dumps(script_b)))
+        await asyncio.wait_for(first_flushed.wait(), timeout=2.0)
+        gate.write_text("ok")
+        res_b = await asyncio.wait_for(run_b, 5)
+        assert not res_b.is_error, res_b.error
+        msgs_b = [(d, persist) for k, d, persist in recorded_b if k == "message.assistant"]
+        assert msgs_b == [
+            ({"segment": 0, "text": "First message before pause."}, True),
+            ({"segment": 1, "text": "Second message after pause."}, True),
+        ]
+        await p_b.close()
+
+    asyncio.run(go())
+
+
+def test_fast_streaming_chunks_coalesce_into_single_message(fake_gemini, monkeypatch):
+    from divan.providers import gemini as gemini_mod
+
+    async def go():
+        # (a) End-to-end fast streaming from fake_gemini coalesces all chunks into one message.assistant.
+        monkeypatch.setattr(gemini_mod, "TEXT_FLUSH_IDLE_S", 0.30)
+        recorded: list[tuple[str, dict, bool]] = []
+        p = provider([], [], perm="bypass")
+
+        async def record_emit(kind, data, persist):
+            recorded.append((kind, data, persist))
+
+        p.emit = record_emit
+        steps = [{"chunk": f"word-{i}" + (" " if i < 7 else "")} for i in range(8)]
+        res = await asyncio.wait_for(p.run("SCRIPT " + json.dumps(steps)), 5)
+        assert not res.is_error, res.error
+        deltas = [d for k, d, _ in recorded if k == "text.delta"]
+        assert len(deltas) == 8 and all(d["segment"] == 0 for d in deltas)
+        msgs = [(d, persist) for k, d, persist in recorded if k == "message.assistant"]
+        assert msgs == [
+            ({"segment": 0, "text": "word-0 word-1 word-2 word-3 word-4 word-5 word-6 word-7"}, True),
+        ]
+        await p.close()
+
+        # (b) Each arriving chunk resets the idle timer so a stream longer than TEXT_FLUSH_IDLE_S
+        # whose inter-chunk gaps stay below TEXT_FLUSH_IDLE_S still coalesces into a single segment.
+        monkeypatch.setattr(gemini_mod, "TEXT_FLUSH_IDLE_S", 0.35)
+        paced: list[tuple[str, dict, bool]] = []
+        p_paced = provider([], [], perm="bypass")
+        p_paced.emit = lambda k, d, persist: _append_async(paced, (k, d, persist))
+        p_paced._in_turn = True
+        for i in range(6):
+            if i:
+                await asyncio.sleep(0.08)
+            await p_paced._update({
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": f"part-{i}" + (" " if i < 5 else "")},
+            })
+        assert not [d for k, d, _ in paced if k == "message.assistant"]
+        await p_paced._flush()
+        p_paced._in_turn = False
+        paced_msgs = [(d, persist) for k, d, persist in paced if k == "message.assistant"]
+        assert paced_msgs == [
+            ({"segment": 0, "text": "part-0 part-1 part-2 part-3 part-4 part-5"}, True),
+        ]
+        await p_paced.close()
+
+    asyncio.run(go())
+
+
+def test_flush_timer_cleanup_and_concurrent_flush_no_duplicates(fake_gemini, monkeypatch):
+    from divan.providers import gemini as gemini_mod
+
+    async def go():
+        # (a) Normal completion and cancelled run() leave no active flush timer behind.
+        monkeypatch.setattr(gemini_mod, "TEXT_FLUSH_IDLE_S", 0.25)
+        recorded_done: list[tuple[str, dict, bool]] = []
+        p_done = provider([], [], perm="bypass")
+        p_done.emit = lambda k, d, persist: _append_async(recorded_done, (k, d, persist))
+        res = await asyncio.wait_for(p_done.run("hello"), 5)
+        assert not res.is_error, res.error
+        assert p_done._flush_timer is None and not p_done._flush_tasks
+        snap_done = list(recorded_done)
+        await asyncio.sleep(0.30)
+        assert recorded_done == snap_done
+        await p_done.close()
+
+        monkeypatch.setattr(gemini_mod, "TEXT_FLUSH_IDLE_S", 0.30)
+        recorded_cancel: list[tuple[str, dict, bool]] = []
+        saw_delta = asyncio.Event()
+        gate = Path(tempfile.mkdtemp(prefix="dv-gate-")) / "cancel"
+        p_cancel = provider([], [], perm="bypass")
+
+        async def emit_cancel(kind, data, persist):
+            recorded_cancel.append((kind, data, persist))
+            if kind == "text.delta":
+                saw_delta.set()
+
+        p_cancel.emit = emit_cancel
+        run_task = asyncio.create_task(
+            p_cancel.run("SCRIPT " + json.dumps([{"chunk": "Partial before cancel"}, {"wait_file": str(gate)}]))
+        )
+        await asyncio.wait_for(saw_delta.wait(), timeout=3.0)
+        assert p_cancel._flush_timer is not None and not p_cancel._flush_timer.done()
+        run_task.cancel()
+        await asyncio.gather(run_task, return_exceptions=True)
+        assert p_cancel._flush_timer is None and not p_cancel._flush_tasks
+        snap_cancel = list(recorded_cancel)
+        await asyncio.sleep(0.35)
+        assert recorded_cancel == snap_cancel
+        gate.write_text("ok")
+        await p_cancel.close()
+
+        # (b) close() cancels any pending flush timer so nothing fires afterwards.
+        monkeypatch.setattr(gemini_mod, "TEXT_FLUSH_IDLE_S", 0.06)
+        recorded_close: list[tuple[str, dict, bool]] = []
+        p_close = provider([], [], perm="bypass")
+        p_close.emit = lambda k, d, persist: _append_async(recorded_close, (k, d, persist))
+        p_close._in_turn = True
+        await p_close._update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Unflushed"}})
+        assert p_close._flush_timer is not None and not p_close._flush_timer.done()
+        await p_close.close()
+        assert p_close._flush_timer is None and not p_close._flush_tasks
+        assert [t for t in asyncio.all_tasks() if t is not asyncio.current_task()] == []
+        snap_close = list(recorded_close)
+        await asyncio.sleep(0.14)
+        assert recorded_close == snap_close
+        assert not [k for k, _, _ in recorded_close if k == "message.assistant"]
+
+        # (c) Concurrent _flush() right as the timer expires never emits a duplicate message.assistant.
+        monkeypatch.setattr(gemini_mod, "TEXT_FLUSH_IDLE_S", 0.02)
+        in_emit = asyncio.Event()
+        recorded_race: list[tuple[str, dict, bool]] = []
+        p_race = provider([], [], perm="bypass")
+
+        async def slow_emit(kind, data, persist):
+            if kind == "message.assistant":
+                in_emit.set()
+                await asyncio.sleep(0.03)
+            recorded_race.append((kind, data, persist))
+
+        p_race.emit = slow_emit
+        p_race._in_turn = True
+        await p_race._update({"sessionUpdate": "agent_message_chunk",
+                              "content": {"type": "text", "text": "Concurrent boundary"}})
+        await asyncio.wait_for(in_emit.wait(), timeout=2.0)
+        await asyncio.gather(p_race._flush(), p_race._flush())
+        msgs_race = [(d, persist) for k, d, persist in recorded_race if k == "message.assistant"]
+        assert msgs_race == [({"segment": 0, "text": "Concurrent boundary"}, True)]
+        assert p_race._segment == 1
+
+        # Exact expiration-tick race across repeated trials.
+        monkeypatch.setattr(gemini_mod, "TEXT_FLUSH_IDLE_S", 0.005)
+        tick_events: list[tuple[str, dict, bool]] = []
+        p_tick = provider([], [], perm="bypass")
+
+        async def yield_emit(kind, data, persist):
+            await asyncio.sleep(0)
+            tick_events.append((kind, data, persist))
+
+        p_tick.emit = yield_emit
+        p_tick._in_turn = True
+        for i in range(10):
+            await p_tick._update({"sessionUpdate": "agent_message_chunk",
+                                  "content": {"type": "text", "text": f"tick-{i}"}})
+            await asyncio.sleep(0.005)
+            await p_tick._flush()
+        tick_msgs = [d for k, d, persist in tick_events if k == "message.assistant" and persist]
+        assert tick_msgs == [{"segment": i, "text": f"tick-{i}"} for i in range(10)]
+        await p_race.close()
+        await p_tick.close()
+        assert [t for t in asyncio.all_tasks() if t is not asyncio.current_task()] == []
 
     asyncio.run(go())

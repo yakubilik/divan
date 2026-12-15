@@ -15,6 +15,7 @@ import json
 import os
 import sys
 import threading
+import time
 
 LOG = os.environ.get("FAKE_LOG")
 lock = threading.Lock()
@@ -50,6 +51,10 @@ def update(sid: str, u: dict) -> None:
 
 def chunk(sid: str, text: str) -> None:
     update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
+
+
+def thought(sid: str, text: str) -> None:
+    update(sid, {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": text}})
 
 
 # label -> a permission request's tool call, as agy 1.5.25 sends them.
@@ -233,8 +238,59 @@ def scripted_abort_or_stall(rid, sid: str, text: str, cancel_ev: threading.Event
     return False
 
 
+def scripted_steps(rid, sid: str, text: str, cancel_ev: threading.Event) -> bool:
+    if not text.startswith("SCRIPT "):
+        return False
+    steps = json.loads(text[len("SCRIPT "):])
+    for step in steps:
+        if cancel_ev.is_set():
+            say({"id": rid, "result": {"stopReason": "cancelled"}})
+            return True
+        if "chunk" in step:
+            chunk(sid, step["chunk"])
+        if "thought" in step:
+            thought(sid, step["thought"])
+        if "tool_start" in step:
+            info = step["tool_start"]
+            cmd = info.get("command") or info["title"]
+            update(sid, {
+                "sessionUpdate": "tool_call",
+                "toolCallId": info["id"],
+                "status": info.get("status", "in_progress"),
+                "title": info["title"],
+                "kind": info.get("kind", "execute"),
+                "rawInput": {"CommandLine": cmd},
+            })
+        if "tool_done" in step:
+            info = step["tool_done"]
+            out = info.get("output", "")
+            content = [{"type": "content", "content": {"type": "text", "text": out}}] if out else []
+            update(sid, {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": info["id"],
+                "status": info.get("status", "completed"),
+                "content": content,
+            })
+        if "sleep" in step:
+            if cancel_ev.wait(float(step["sleep"])):
+                say({"id": rid, "result": {"stopReason": "cancelled"}})
+                return True
+        if "wait_file" in step:
+            deadline = time.monotonic() + float(step.get("timeout", 5.0))
+            target = step["wait_file"]
+            while not os.path.exists(target) and time.monotonic() < deadline:
+                if cancel_ev.wait(0.01):
+                    say({"id": rid, "result": {"stopReason": "cancelled"}})
+                    return True
+    say({"id": rid, "result": {"stopReason": "end_turn",
+                               "usage": {"inputTokens": 4, "outputTokens": 4, "totalTokens": 8}}})
+    return True
+
+
 def prompt(rid, sid: str, text: str, cancel_ev: threading.Event) -> None:
     try:
+        if scripted_steps(rid, sid, text, cancel_ev):
+            return
         if scripted_abort_or_stall(rid, sid, text, cancel_ev):
             return
         _legacy_prompt(rid, sid, text)
