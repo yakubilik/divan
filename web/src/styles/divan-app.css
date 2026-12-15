@@ -23,8 +23,15 @@
 /* The right-hand group fills the line and stands its buttons at the end, rather
    than being pushed there by a margin: something put in at its start later (the
    machines, the week) then goes into room the group already had, and the group
-   itself does not move. */
+   itself does not move. Wider than a phone, Shell drops the buttons' words
+   when they do not fit (`data-tight`; the icons stay, as on a phone), and a
+   group still wider than its room starts where the room does and runs off the
+   free end (`safe`), never back over the word or the way back. */
 .dv-topline .sys{flex:1 1 0%;min-width:0;justify-content:flex-end}
+@media (min-width:721px){
+  .dv-topline .sys{justify-content:safe flex-end}
+  .dv-topline .sys[data-tight] .sys-word{display:none}
+}
 .dv-topline .sys .dv-btn{flex:none;white-space:nowrap}
 .dv-topline-lead{flex:none;display:flex;align-items:center;justify-content:flex-end;gap:8px}
 .dv-topline-lead .dv-back{margin-right:auto}

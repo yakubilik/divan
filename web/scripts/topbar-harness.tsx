@@ -1,6 +1,14 @@
 /** The top line with its two boxes, one of them open: `?open=machines` or
- *  `?open=inbox`. Built and photographed by `scripts/shot-topbar.mjs`. */
-import { createElement as h } from 'react';
+ *  `?open=inbox`. Built and photographed by `scripts/shot-topbar.mjs`, and
+ *  measured by `scripts/test-topbar.mjs`.
+ *
+ *  `?full=1` gives the line all it can carry: the weekly quota and the board,
+ *  office, meetings and work buttons. `?view=` picks the page under it:
+ *  `overview` (the Dashboard, the default: the line is the home column's
+ *  width), `chats` (the whole window's width), or `back` (a page whose left end
+ *  is the way back); `?lead=1` puts the chat list's hide at the left end, as the
+ *  Chat place does. Every page a press asks for is kept in `window.__views`. */
+import { createElement as h, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import '../src/styles/divan-tokens.css';
 import '../src/styles/divan-components.css';
@@ -9,10 +17,14 @@ import { Shell } from '../src/components/Shell';
 import { InboxBell } from '../src/components/Inbox';
 import { useFleet } from '../src/lib/fleet';
 import { useInbox } from '../src/lib/inbox';
+import type { View } from '../src/lib/shell';
 import { setThemeChoice, themeCss } from '../src/lib/theme';
 
 const q = new URLSearchParams(location.search);
 const scheme = q.get('theme') === 'light' ? 'light' : 'dark';
+const full = q.get('full') === '1';
+const start = q.get('view') ?? 'overview';
+const lead = q.get('lead') === '1';
 setThemeChoice(scheme);
 document.documentElement.dataset.theme = scheme;
 const root = document.getElementById('root')!;
@@ -27,7 +39,8 @@ const host = (key: string, machine: string, os: string, v: string, reachable: bo
 const fleet: any = {
   hosts: [host('studio', 'MacBook', 'macOS', '26.3', true, 2, 20), host('salure', 'Salure', 'Ubuntu', '24.04', true, 0, 40),
           host('cinema', 'Cinema PC', 'Windows', '11', false, 0, 3 * 3600)],
-  projects: [], cards: [], agents: [], quota: {}, now,
+  projects: [], cards: [], agents: [], now,
+  quota: full ? { weekly: { used: 0.64, at: now, resets_at: now + 3 * 86400 } } : {},
   totals: { needsYou: 0, stuck: 0, running: 2, unknown: 0, queued: 0, paused: 0, machines: 3, reachable: 2, complete: false, asOf: now },
 };
 const slot = (name: string) => ({ cfg: { name }, status: 'online', info: null, chats: [], groups: [] });
@@ -49,11 +62,31 @@ useInbox.setState({
   ] as any,
 });
 
-createRoot(root).render(h('div', null,
-  h('style', null, themeCss()),
-  h(Shell, { view: 'overview', fleet, onView: () => {}, inbox: h(InboxBell, { onOpen: () => {} }) } as any),
-));
-setTimeout(() => {
-  const which = q.get('open') === 'inbox' ? 'button[data-inbox]' : 'button[data-sys="machines"]';
-  (document.querySelector(which) as HTMLButtonElement | null)?.click();
-}, 400);
+const views: View[] = [];
+(window as any).__views = views;
+
+function Harness() {
+  const [view, setView] = useState<View>(start === 'back' ? 'machines' : start as View);
+  const go = (v: View) => { views.push(v); setView(v); };
+  const place = (v: View) => (full ? { on: view === v, onOpen: () => go(v) } : null);
+  return h('div', null,
+    h('style', null, themeCss()),
+    h(Shell, {
+      view, fleet, onView: go, inbox: h(InboxBell, { onOpen: () => {} }),
+      back: start === 'back' ? { label: 'Dashboard', onBack: () => go('overview') } : null,
+      // The list's width in the Sidebar, which is what App gives the lead.
+      lead: lead ? { node: h('button', { type: 'button', className: 'dv-icon-btn dv-hit', 'aria-label': 'Hide the chat list' }), width: 260 } : null,
+      board: place('board'), office: place('office'), meetings: place('meetings'),
+      work: full ? { on: false, onOpen: () => go('overview') } : null,
+    } as any),
+  );
+}
+
+createRoot(root).render(h(Harness));
+const open = q.get('open');
+if (open) {
+  setTimeout(() => {
+    const which = open === 'inbox' ? 'button[data-inbox]' : 'button[data-sys="machines"]';
+    (document.querySelector(which) as HTMLButtonElement | null)?.click();
+  }, 400);
+}

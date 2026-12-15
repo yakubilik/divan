@@ -13,7 +13,7 @@
  *  Every number on it is counted off the merged view. A quota nothing has
  *  measured is not drawn at all.
  */
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { setThemeChoice, useTheme } from '../lib/theme';
 import { placeOf, type Chip, type Place, type View } from '../lib/shell';
 import type { DivanView } from '../lib/divan';
@@ -118,8 +118,35 @@ function Sys({ fleet, view, here, dots, onView, inbox, work, board, office, meet
     window.addEventListener('keydown', esc, true);
     return () => { window.removeEventListener('mousedown', away); window.removeEventListener('keydown', esc, true); };
   }, [menu]);
+  // The buttons' words go when the line has no room for them, and come back
+  // when it has: measured with them drawn, in whatever language and with
+  // whatever buttons the line carries, again whenever the room changes, the
+  // group's contents do, or the panel's typeface arrives. The icons stay, as on
+  // a phone (the stylesheet, `data-tight`).
+  const box = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return undefined;
+    const fit = () => {
+      el.removeAttribute('data-tight');
+      let start = Infinity;
+      let end = -Infinity;
+      for (const k of el.querySelectorAll(':scope > *, :scope > .nav > *')) {
+        const r = k.getBoundingClientRect();
+        if (r.width) { start = Math.min(start, r.left); end = Math.max(end, r.right); }
+      }
+      if (end - start > el.getBoundingClientRect().width + 0.5) el.setAttribute('data-tight', '');
+    };
+    fit();
+    const room = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fit);
+    room?.observe(el);
+    const contents = new MutationObserver(fit);
+    contents.observe(el, { subtree: true, childList: true, characterData: true, attributeFilter: ['aria-current'] });
+    document.fonts?.addEventListener('loadingdone', fit);
+    return () => { room?.disconnect(); contents.disconnect(); document.fonts?.removeEventListener('loadingdone', fit); };
+  }, []);
   return (
-    <div className="sys" data-menu={menu || undefined} onClick={() => { if (menu) setMenu(false); }}
+    <div ref={box} className="sys" data-menu={menu || undefined} onClick={() => { if (menu) setMenu(false); }}
       // Tabbing on past the menu is leaving it.
       onBlur={(e) => {
         const next = e.relatedTarget as Node | null;

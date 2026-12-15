@@ -16,9 +16,20 @@
  *     the next time the list is opened.
  *
  *  Compiled with the panel's own TypeScript, the way `test-newchat.mjs` does.
+ *
+ *  Then the line laid out, in a browser when there is one on the machine
+ *  (`CHROME=/path/to/chrome` picks it; with none this part says it is skipped):
+ *  `topbar-harness.tsx` with everything the line can carry — the weekly quota
+ *  and the board, office, meetings and work buttons — at 1440, 1280, 1100 and
+ *  900px, on the Dashboard (the home column's width), on a page with the whole
+ *  window, beside the chat list and behind a way back. The right-hand group
+ *  starts at or after the end of the left one and ends on the screen; where
+ *  that leaves no room for the buttons' words they go and the buttons still
+ *  answer a press, and a wider window brings the words back.
  */
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -64,6 +75,9 @@ const dom = new JSDOM('<!doctype html><html><head></head><body><div id="root"></
   url: 'http://127.0.0.1:5177/chats', pretendToBeVisual: true,
 });
 const w = dom.window;
+// Node's own: the browser part below talks over Node's WebSocket, which will
+// not fire jsdom's events.
+const nodeEvent = globalThis.Event;
 for (const name of Object.getOwnPropertyNames(w)) {
   if (name in globalThis) continue;
   try { globalThis[name] = w[name]; } catch { /* not ours */ }
@@ -277,5 +291,189 @@ group('an Inbox row reads as a headline, what came of it, and the rest');
 }
 
 await act(async () => { root.unmount(); });
+
+// ── the line laid out ───────────────────────────────────────────────────────
+
+const chrome = [
+  process.env.CHROME,
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/Applications/Chromium.app/Contents/MacOS/Chromium',
+  '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
+  '/usr/bin/google-chrome', '/usr/bin/chromium',
+].filter(Boolean).find((p) => existsSync(p));
+if (chrome) await laidOut(chrome);
+else console.log('── the line laid out: skipped, no browser found (set CHROME to one)');
+
+async function laidOut(chrome) {
+  globalThis.Event = nodeEvent;
+  const { panelFonts } = await import('./panel-fonts.mjs');
+  const build = join(web, '.test-build', 'topbar-ui');
+  rmSync(build, { recursive: true, force: true });
+  mkdirSync(build, { recursive: true });
+  execFileSync(join(web, 'node_modules', '.bin', 'esbuild'), [
+    'scripts/topbar-harness.tsx', '--bundle', '--format=iife', '--jsx=automatic', '--target=es2022',
+    `--outfile=${join(build, 'harness.js')}`, '--define:process.env.NODE_ENV="production"',
+    '--define:import.meta.env.DEV=false', '--loader:.png=dataurl', '--log-level=warning',
+  ], { cwd: web, stdio: 'inherit' });
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8">${panelFonts()}<link rel="stylesheet" href="/harness.css">`
+    + '<style>html,body,#root{height:100%;margin:0}body{overflow:hidden}button,input,textarea{font:inherit;color:inherit}</style>'
+    + '</head><body><div id="root"></div><script src="/harness.js"></script></body></html>';
+  const server = createServer((req, res) => {
+    const path = (req.url ?? '/').split('?')[0];
+    if (path === '/harness.js' || path === '/harness.css') {
+      res.writeHead(200, { 'content-type': path.endsWith('.js') ? 'text/javascript' : 'text/css' });
+      res.end(readFileSync(join(build, path)));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end(html);
+  });
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  const url = `http://127.0.0.1:${server.address().port}/`;
+  const browser = spawn(chrome, [
+    '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+    // A Linux runner's kernel may refuse the sandbox its namespaces; the page is this harness.
+    ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
+    '--remote-debugging-port=0', `--user-data-dir=${join(build, 'profile')}`, 'about:blank',
+  ], { stdio: ['ignore', 'ignore', 'pipe'] });
+  // Closed however this ends, a throw in a socket's handler included.
+  process.once('exit', () => browser.kill());
+  let ws = null;
+  try {
+    const endpoint = await new Promise((done, fail) => {
+      let buf = '';
+      const timer = setTimeout(() => fail(new Error('the browser never said where it was listening')), 20000);
+      browser.stderr.on('data', (d) => {
+        buf += d;
+        const m = buf.match(/ws:\/\/[^\s]+/);
+        if (m) { clearTimeout(timer); done(m[0]); }
+      });
+    });
+    ws = new WebSocket(endpoint);
+    await new Promise((done, fail) => { ws.onopen = done; ws.onerror = fail; });
+    let n = 0;
+    const waiting = new Map();
+    ws.onmessage = (e) => {
+      const m = JSON.parse(e.data);
+      const it = waiting.get(m.id);
+      if (!it) return;
+      waiting.delete(m.id);
+      m.error ? it.fail(new Error(m.error.message)) : it.done(m.result);
+    };
+    const cdp = (method, params = {}, sessionId) => new Promise((done, fail) => {
+      const id = ++n;
+      waiting.set(id, { done, fail });
+      ws.send(JSON.stringify({ id, method, params, sessionId }));
+    });
+    const { targetId } = await cdp('Target.createTarget', { url: 'about:blank' });
+    const { sessionId } = await cdp('Target.attachToTarget', { targetId, flatten: true });
+    const page = (method, params) => cdp(method, params, sessionId);
+    const evaluate = async (body) => {
+      const r = await page('Runtime.evaluate', {
+        expression: `(async () => { ${body} })()`, awaitPromise: true, returnByValue: true,
+      });
+      if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || 'threw');
+      return r.result.value;
+    };
+    const frames = 'for (let i = 0; i < 3; i++) await new Promise((r) => requestAnimationFrame(r));';
+    const size = async (width) => {
+      await page('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false });
+      await evaluate(frames);
+    };
+    // Where the line's two ends are, and whether its words are drawn.
+    const measure = () => evaluate(`
+      const line = document.querySelector('.dv-topline');
+      const sys = line.querySelector(':scope > .sys');
+      const lead = line.firstElementChild;
+      const buttons = [...sys.querySelectorAll('button')].filter((b) => b.getBoundingClientRect().width > 0);
+      const words = [...sys.querySelectorAll('.sys-word')];
+      return {
+        lead: lead.matches('a.dv-word') ? 'word' : lead.matches('.dv-back') ? 'back' : 'lead',
+        leadRight: lead.getBoundingClientRect().right,
+        first: sys.firstElementChild.getBoundingClientRect().left,
+        right: Math.max(...buttons.map((b) => b.getBoundingClientRect().right)),
+        width: innerWidth,
+        labels: buttons.map((b) => b.getAttribute('aria-label') || b.dataset.sys || '').join(','),
+        quota: !!sys.querySelector('[data-sys="quota"]'),
+        shown: words.filter((w) => getComputedStyle(w).display !== 'none' && w.getBoundingClientRect().width > 0).length,
+        words: words.length,
+      };
+    `);
+    const load = async (query, width) => {
+      await size(width);
+      await page('Page.navigate', { url: `${url}?full=1&${query}` });
+      const up = await evaluate(`
+        for (let i = 0; i < 100; i++) {
+          if (document.querySelector('.dv-topline .sys [data-sys="quota"]') && document.querySelector('.dv-topline [data-inbox]')) {
+            await document.fonts.ready;
+            ${frames}
+            return true;
+          }
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        return false;
+      `);
+      if (!up) throw new Error(`the line never came up at ${query}`);
+    };
+
+    group('the right-hand group never draws over the left end, and stays on the screen');
+    const pages = [['view=overview', 'the Dashboard'], ['view=chats', 'a whole-window page'],
+      ['view=chats&lead=1', 'beside the chat list'], ['view=back', 'behind a way back']];
+    for (const [query, name] of pages) {
+      for (const width of [1440, 1280, 1100, 900]) {
+        await load(query, width);
+        const m = await measure();
+        const all = ['Board', 'Office', 'Meetings', 'Work', 'Chats', 'Panes', 'Settings', 'Inbox'].every((l) => m.labels.includes(l))
+          && m.labels.includes('machines') && m.quota;
+        ok(`${name} at ${width}px: everything is on the line, the group starts after the ${m.lead} and ends on the screen`,
+          all && m.first >= m.leadRight && m.right <= m.width,
+          `first child at ${m.first}, ${m.lead} ends at ${m.leadRight}; last button ends at ${m.right} of ${m.width}; ${m.labels}`);
+      }
+    }
+
+    group('a group wider than its room even without its words runs off the free end, not over the left one');
+    {
+      // The narrowest window that is not a phone, with the chat list beside the line.
+      await load('view=chats&lead=1', 721);
+      const m = await measure();
+      ok('at 721px beside the chat list the icons alone overflow, and the group still starts after the lead',
+        m.shown === 0 && m.right > m.width && m.first >= m.leadRight,
+        `first child at ${m.first}, lead ends at ${m.leadRight}; last button ends at ${m.right} of ${m.width}; ${m.shown} words shown`);
+    }
+
+    group('with no room for the words, the buttons keep their icons and still answer; room brings the words back');
+    {
+      await load('view=chats', 900);
+      const narrow = await measure();
+      ok('at 900px the words are dropped', narrow.words > 0 && narrow.shown === 0, `${narrow.shown} of ${narrow.words} shown`);
+      const at = await evaluate(`
+        const b = [...document.querySelectorAll('.dv-topline .sys button')].find((x) => x.getAttribute('aria-label') === 'Settings');
+        const r = b.getBoundingClientRect();
+        const x = r.left + r.width / 2, y = r.top + r.height / 2;
+        return { x, y, hit: b.contains(document.elementFromPoint(x, y)) };
+      `);
+      ok('…the Settings icon is drawn where a press lands on it', at.hit, JSON.stringify(at));
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await page('Input.dispatchMouseEvent', { type, x: at.x, y: at.y, button: 'left', clickCount: 1 });
+      }
+      await evaluate(frames);
+      const views = await evaluate('return window.__views.slice();');
+      ok('…and pressing it calls onView(\'settings\')', views.at(-1) === 'settings', JSON.stringify(views));
+      await size(1600);
+      const wide = await measure();
+      ok('widened to 1600px, the same line draws every word again', wide.words > 0 && wide.shown === wide.words,
+        `${wide.shown} of ${wide.words} shown`);
+      await size(900);
+      const again = await measure();
+      ok('…and narrowed to 900px, drops them again', again.shown === 0 && again.right <= again.width,
+        `${again.shown} of ${again.words} shown; ends at ${again.right} of ${again.width}`);
+    }
+  } finally {
+    ws?.close();
+    browser.kill();
+    server.close();
+  }
+}
+
 console.log(failures ? `\n${failures} failed` : '\nall good');
 process.exit(failures ? 1 : 0);
