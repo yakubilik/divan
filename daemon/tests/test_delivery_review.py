@@ -1407,7 +1407,7 @@ def test_steering_receipts_prevent_replay_after_restart(rig, tmp_path, monkeypat
         pipe = SimpleNamespace(write=Mock(), drain=AsyncMock())
         holder.proc = SimpleNamespace(pid=1, stdin=pipe)
         client = ClaudeSDKClient()
-        client._query = object()
+        client._query = SimpleNamespace(track_prompt=lambda message: message)
         client._transport = SimpleNamespace(write=holder._from_client)
         provider = ClaudeProvider(ProviderConfig(model='dummy', effort=None, perm_mode='bypass',
                                                  cwd='/tmp', session_id=None, chat_id=cid),

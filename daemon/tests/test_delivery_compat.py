@@ -43,7 +43,7 @@ def test_skills_acknowledgement_belongs_to_the_send(rig, monkeypatch, dialect, p
 
         if dialect == 'claude':
             client = ClaudeSDKClient()
-            client._query = object()
+            client._query = SimpleNamespace(track_prompt=lambda message: message)
             async def write(line):
                 await accepted(json.loads(line)['message']['content'])
             client._transport = SimpleNamespace(write=write)
