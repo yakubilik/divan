@@ -88,6 +88,10 @@ REVIVE_MAX = 2
 # (`has_background`). A helper or a build finishes well inside it; a dev server
 # that never ends stops holding the chat after it.
 BG_KEEPALIVE_S = 3 * 3600
+# How long a chat may say it is working with no turn running before the reaper
+# ends that turn for it (`SessionManager.settle_stale`). Well past the instant
+# between a send marking the chat running and its turn starting.
+STALE_STATUS_S = 60
 REVIVE_PROMPT = ("[Divan] The process running this session was stopped from outside in the "
                  "middle of your turn and has been started again. Nobody asked anything new. Carry on "
                  "with what you were doing from where it stopped; do not start over, and do not "
@@ -117,6 +121,36 @@ LIMIT_BLIP_DELAY_S = 60.0
 # spend limit" and simply ended in an error for two hours while another
 # sign-in had room. Capped per run so sign-ins refusing in turn cannot loop.
 LIMIT_MOVES_MAX = 3
+
+# A turn the tool gave up on because it could not reach its API waits for the
+# connection and carries on (`_past_network_loss`). 14 Dec 2026 20:47-00:08
+# this Mac lost its internet and every running turn ended in "API Error: Can't
+# reach the API server (ENOTFOUND)", to be picked up again by hand.
+NET_LOST_RE = re.compile(
+    r"ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ECONNRESET|ECONNREFUSED|ETIMEDOUT"
+    r"|can't reach the API server|connection error|network issue|error sending request"
+    r"|stream disconnected|getaddrinfo|could not resolve host|fetch failed", re.I)
+# Where the connection is looked for: a DNS lookup and a TCP handshake, nothing sent.
+NET_PROBE = ("api.anthropic.com", 443)
+NET_POLL_S = 15.0
+NET_BLIP_DELAY_S = 10.0
+# Per turn, so a tool that keeps saying "connection error" while the network
+# is up cannot loop.
+NET_RETRY_MAX = 3
+NET_PROMPT = ("[Divan] This computer lost its internet connection in the middle of your turn and "
+              "the request failed; the connection is back now. Nobody asked anything new. Check "
+              "what was already done, then carry on from where it stopped; do not start over, and "
+              "do not mention this note unless it changes something for the person.")
+
+
+async def _online() -> bool:
+    """Whether the API host takes a connection right now."""
+    try:
+        _, writer = await asyncio.wait_for(asyncio.open_connection(*NET_PROBE), 5.0)
+    except (OSError, asyncio.TimeoutError):
+        return False
+    writer.close()
+    return True
 
 # Rebuilding a dropped CLI session from the chat's own event log.
 # A chat outlives the CLI session behind it: switching account or tool clears the
@@ -289,6 +323,10 @@ class ChatSession:
         self._handover: tuple[str | None, str] | None = None
         self._retry_handover = False
         self._turn_has_output = False
+        # Whether this turn's message is in the tool's session: some attempt
+        # wrote it there and was not refused (`_run_provider`), and whether the
+        # last attempt was that one.
+        self._delivered = self._took_last = False
         #: The provider's streamed text, held back where it could be the start
         #: of a known keychain value (secret_values.Stream): the pieces a
         #: client joins never hold one whole. What is held goes out when the
@@ -469,7 +507,11 @@ class ChatSession:
                 fut.cancel()
             chat = self.db.get_chat(self.chat_id) or {}
             if chat.get("status") == "awaiting_approval":
-                await self._set_status("awaiting_approval" if self.pending else "running")
+                # Asked by a helper after the turn ended: nothing is running.
+                # A turn `close` cut is `end_cut_turn`'s to end.
+                await self._set_status("awaiting_approval" if self.pending
+                                       else "running" if self.is_busy() or getattr(self, "_cut", False)
+                                       else "idle")
 
     def respond(self, request_id: str, decision: str, response: object = None) -> bool:
         """Answer a waiting request. False when it is no longer waiting: see `approval_gone`."""
@@ -1589,8 +1631,16 @@ class ChatSession:
         provider.stop_event = self._stopped
         note = getattr(provider, "skills_note", None)
         surface, self._surface_pending = getattr(self, "_surface_pending", None), None
+        self._took_last = False
         try:
-            return await provider.run(prompt, attachments)
+            res = await provider.run(prompt, attachments)
+            # A refused attempt's session is not kept (`_past_auth_failure`,
+            # `_past_limit_blip`), so what it was given is not in the chat's.
+            self._took_last = (provider.submitted_delivery_id == turn_id and not (
+                res.is_error and (getattr(res, "auth_failed", False)
+                                  or LIMIT_BLIP_RE.search(res.error or ""))))
+            self._delivered = self._delivered or self._took_last
+            return res
         finally:
             if (surface and f"[{SURFACES[surface]}]" in prompt
                     and provider.submitted_delivery_id == turn_id):
@@ -1609,7 +1659,7 @@ class ChatSession:
             return
         assert self.provider is not None
         owner = self._provider_owner
-        self._turn_has_output = False
+        self._turn_has_output = self._delivered = False
         self.turn_started = time.time()
         await self.emit("turn.started", {}, False)
         if self._stopped.is_set():
@@ -1680,6 +1730,7 @@ class ChatSession:
                 return
         res, owner = await self._past_auth_failure(res, owner, text, prompt, attachments)
         res, owner = await self._past_limit_blip(res, owner, prompt, attachments)
+        res, owner = await self._past_network_loss(res, owner, text, prompt, attachments)
         self.last_active = time.monotonic()
         chat = self.db.get_chat(self.chat_id) or {}
         if (not self._stopped.is_set() and self._handover is None and res.is_error and LIMIT_BLIP_RE.search(res.error or "")
@@ -1858,6 +1909,81 @@ class ChatSession:
             res = TurnResult(None, None, None, None, None, True, str(exc))
         return res, owner
 
+    async def _past_network_loss(self, res, owner, text, prompt, attachments):
+        """Wait out a lost internet connection, then pick the turn up where it stopped.
+
+        The tool gives up on an unreachable API after its own few minutes of
+        retries; the session it worked in is still on disk. So the turn stays
+        running until the API host takes a connection again, however long that
+        is (Stop ends the wait), and goes on in a fresh process: resumed when
+        the session has the message, the message sent again when it never got
+        there, and asked again with a recap when there is no session at all.
+        """
+        from .providers.base import TurnResult
+        tries = auth_tries = 0
+        while self._handover is None and not self._stopped.is_set():
+            if res.is_error and NET_LOST_RE.search(res.error or "") and tries < NET_RETRY_MAX:
+                tries += 1
+                if await _online():
+                    # Already back: a blip, tried again after a moment.
+                    if not await self._retry_delay(NET_BLIP_DELAY_S):
+                        break
+                else:
+                    log.warning("chat %s: the turn lost the network; waiting for it to come back", self.chat_id)
+                    while not await _online():
+                        if not await self._retry_delay(NET_POLL_S):
+                            break
+                    if self._stopped.is_set():
+                        break
+                    log.warning("chat %s: the network is back; picking the turn up again", self.chat_id)
+            elif tries and res.is_error and res.auth_failed and auth_tries < AUTH_RETRY_MAX:
+                # Every chat on a sign-in wakes when the network does, and all of
+                # them renew its token at once; a fresh process reads the winner's.
+                auth_tries += 1
+                if not await self._retry_delay(AUTH_RETRY_DELAY_S * auth_tries):
+                    break
+            else:
+                break
+            if res.session_id and owner and (self._took_last or prompt is None):
+                self._remember_session(owner, res.session_id)
+            replay = prompt is not None and not self._turn_has_output
+            chat = self.db.get_chat(self.chat_id)
+            if chat is None or self._handover is not None:
+                break
+            if await self._retry_needs_handover(chat):
+                self._retry_handover = replay and not self._delivered
+                break
+            chat = self.db.get_chat(self.chat_id) or chat
+            # A tool switch made during the wait brings its transcript; it is
+            # spent only once the tool has taken it.
+            handoff = self._handoff
+            if chat.get("provider_session_id"):
+                if prompt is not None and not (self._delivered or self._turn_has_output):
+                    again, files = f"{handoff or ''}{prompt}", attachments
+                else:
+                    again, files = f"{handoff or ''}{NET_PROMPT}", None
+            else:
+                recap = handoff or self._build_recap((text or "") if replay else "", handover=not replay)
+                again = f"{recap or ''}{text if replay else NET_PROMPT}"
+                files = attachments if replay else None
+            try:
+                await self._swap_provider(chat)
+                if self._stopped.is_set():
+                    break
+                owner = self._provider_owner
+                self._recap = None
+                res = await self._run_provider(again, files)
+            except Exception as exc:
+                log.exception("turn crashed while picking up after a network loss")
+                res = TurnResult(None, None, None, None, None, True, str(exc))
+                break
+            if handoff and self._took_last:
+                self._handoff = None
+        if self._stopped.is_set() and res.is_error and tries:
+            # Stopped while it waited: a stop, not a failure.
+            res = TurnResult(res.session_id, None, None, None, None, stop_reason="interrupted")
+        return res, owner
+
     async def _finish(self, **fields) -> None:
         """End of one turn. Only a turn with nothing queued behind it puts the
         chat back to idle and tells the phone it is done — otherwise the next
@@ -1907,6 +2033,31 @@ class ChatSession:
             self._interrupting -= 1
         await self._stop_turn(self.provider)
 
+    async def end_cut_turn(self) -> None:
+        """End a turn whose task stopped before `_finish`: cancelled by `close`
+        (a sign-out, delete or move of the chat's account mid-turn), or lost to
+        a crash. Its row still said running and every screen still drew it
+        working, with nothing left that would ever finish it (16 Dec 2026: a
+        chat "thinking" for over an hour after its account was signed out)."""
+        if self.is_busy() or self.lock.locked() or any(not f.done() for f in self.pending.values()):
+            return                  # a turn is under way here after all, or a helper's question is open
+        chat = self.db.get_chat(self.chat_id)
+        if chat is None or chat.get("status") == "idle":
+            return
+        log.info("chat %s: ending a turn nothing runs any more (it said %s)", self.chat_id, chat["status"])
+        # Nothing awaited until the status is written: a send let in meanwhile
+        # would have its own turn ended with this one.
+        stopped = self.db.cancel_deliveries(self.chat_id, ("running",))
+        tools = self.db.close_open_tools(self.chat_id, "Stopped.")
+        self._asked_at = None       # a turn cut off is not news worth a push
+        await self._finish(last_preview="Stopped")
+        await self._broadcast_delivery(stopped)
+        for ev in tools:
+            await self.broadcast(ev)
+        # Ending is not news either: an archived chat stays archived.
+        self._archived_mid_turn = bool(chat.get("archived"))
+        await self.emit("turn.done", {"cost_usd": 0.0, "stop_reason": "interrupted"}, True)
+
     def _stop_review(self) -> None:
         # Its CLI goes with it (`hermes.run_review_cli`); a daemon that comes
         # back counts the chat again.
@@ -1915,13 +2066,19 @@ class ChatSession:
 
     async def close(self) -> None:
         self._stop_review()
-        await self.interrupt()
-        if self.running and not self.running.done():
-            self.running.cancel()
-        if self.provider:
-            await self.provider.close()
-            self.provider = None
-            self._provider_quota_owner = None
+        try:
+            await self.interrupt()
+            if self.running and not self.running.done():
+                self._cut = True
+                self.running.cancel()
+                await asyncio.gather(self.running, return_exceptions=True)
+        finally:
+            # Even when the close itself is cancelled: a CLI left open here
+            # belongs to a session nobody holds any more.
+            if self.provider:
+                await self.provider.close()
+                self.provider = None
+                self._provider_quota_owner = None
 
     def survives_restart(self) -> bool:
         """Whether this chat's CLI outlives the daemon (`held.py`). A chat with
@@ -2029,6 +2186,8 @@ class SessionManager:
         self.pool_on = pool_on
         self.live_account = live_account
         self.sessions: dict[str, ChatSession] = {}
+        # Set once every CLI is let go of for a restart (`detach_all`).
+        self.detached = False
 
     def get(self, chat_id: str) -> ChatSession:
         s = self.sessions.get(chat_id)
@@ -2053,8 +2212,20 @@ class SessionManager:
 
     async def drop(self, chat_id: str) -> None:
         s = self.sessions.pop(chat_id, None)
-        if s:
+        if not s:
+            return
+        try:
             await s.close()
+        finally:
+            # Only a turn it cut (even if closing the CLI then failed), and
+            # not when a send meanwhile opened a new session: that turn is live.
+            try:
+                if getattr(s, "_cut", False) and chat_id not in self.sessions:
+                    await s.end_cut_turn()
+            except Exception:
+                log.exception("could not end the turn of chat %s", chat_id)
+            finally:
+                s._cut = False
 
     async def reap_idle(self) -> None:
         now = time.monotonic()
@@ -2068,6 +2239,23 @@ class SessionManager:
                 # failure may still have a durable delivery waiting to retry.
                 await s.detach()
                 self.sessions.pop(cid, None)
+
+    async def settle(self, chat_id: str) -> None:
+        """End the turn a chat still says it is in when nothing here runs it."""
+        if getattr(self, "detached", False):
+            return              # the next daemon reads those statuses as turns to resume
+        chat = self.db.get_chat(chat_id)
+        if chat is not None and chat.get("status") != "idle":
+            await self.get(chat_id).end_cut_turn()
+
+    async def settle_stale(self) -> None:
+        """`settle` every chat that has said it is working for a while: whatever
+        left it so, the chat does not show "thinking" until the next restart."""
+        for cid in self.db.unsettled_chats(time.time() - STALE_STATUS_S):
+            try:
+                await self.settle(cid)
+            except Exception:
+                log.exception("could not end the stale turn of chat %s", cid)
 
     def active_count(self) -> int:
         return sum(1 for s in self.sessions.values() if s.is_busy())
@@ -2109,6 +2297,7 @@ class SessionManager:
         for startup recovery, including messages queued behind a held CLI."""
         from . import held
         held.mark_detaching()
+        self.detached = True
         for cid, s in list(self.sessions.items()):
             # Even a CLI that cannot survive is closed without a user Stop:
             # its unfinished deliveries belong to the next daemon.

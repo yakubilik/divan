@@ -320,7 +320,7 @@ class DB:
         plans = []
         for cid in chat_ids:
             if running:
-                self._close_open_tools(cid)
+                self.close_open_tools(cid)
             msgs = self._unanswered_messages(cid) if running else self.deliveries(cid, ("pending",))
             if not msgs:
                 # A self-started turn has no delivery row; keep its separate
@@ -364,10 +364,12 @@ class DB:
             (chat_id,))
         return int(row[0] or 0) if row else 0
 
-    def _close_open_tools(self, chat_id: str) -> None:
+    def close_open_tools(self, chat_id: str,
+                         output: str = "Stopped: the daemon restarted while this was running.") -> list[dict]:
         """End the calls the dead turn left open. Their CLI is gone, so no
         result is coming; without one a client draws the row as running for
-        as long as the chat is open (27 Nov 2026: "looking at files… 39m")."""
+        as long as the chat is open (27 Nov 2026: "looking at files… 39m").
+        Returns the results written, for a caller that has clients to tell."""
         rows = self._all(
             "SELECT type, payload FROM events WHERE chat_id=? ORDER BY seq DESC LIMIT 400",
             (chat_id,))
@@ -386,10 +388,8 @@ class DB:
                 done.add(tid)
             elif tid and tid not in done:
                 open_ids.append(tid)
-        for tid in reversed(open_ids):
-            self.append_event(chat_id, "tool.result", {
-                "id": tid, "output": "Stopped: the daemon restarted while this was running.",
-                "is_error": True})
+        return [self.append_event(chat_id, "tool.result", {"id": tid, "output": output, "is_error": True})
+                for tid in reversed(open_ids)]
 
     def _unanswered_messages(self, chat_id: str) -> list[dict]:
         """Unfinished deliveries, independent of the timeline's size or ordering."""
@@ -870,6 +870,11 @@ class DB:
     # A chat in either of these is in the middle of something, and is never
     # archived however long it has been at it.
     BUSY_STATUSES = ("running", "awaiting_approval")
+
+    def unsettled_chats(self, before: float) -> list[str]:
+        """Chats that have said they are working since before `before`."""
+        return [r["id"] for r in self._all(
+            "SELECT id FROM chats WHERE status!='idle' AND COALESCE(updated_at, 0) < ?", (before,))]
 
     def archive_stale(self, before: float, skip: set[str] | frozenset = frozenset()) -> list[dict]:
         """Archive every chat that has not moved since `before`, and return them.

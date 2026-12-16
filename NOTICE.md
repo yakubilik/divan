@@ -94,16 +94,24 @@ elsewhere is a question for Anthropic.
   modified from the original, of Paper Design's `liquidMetal` shader from
   **Paper Shaders** (<https://github.com/paper-design/shaders>), licensed under
   the Apache License 2.0, Copyright (c) Paper Design, Inc.; the licence text is
-  `LICENSE-APACHE-2.0` there, and the copied `NOTICE` says which parts.
+  `LICENSE-APACHE-2.0` there, and the copied `NOTICE` says which parts. The
+  web panel's send button installs `metal-fx` itself from npm, which inlines
+  the same shader unmodified into its bundle as its own NOTICE says.
 - **Voice** (`voice-glow`) by Jakub Antalik (<https://libraries.dev/voice>,
   Libraries.dev), licensed under the MIT License, Copyright (c) 2026 Jakub
   Antalik. The glow under the chat box while it dictates
   (`app/src/components/voice-glow.tsx`) is drawn with Skia after its look:
-  its lobe sizes, palettes and per-theme opacities are copied from it.
+  its lobe sizes, palettes and per-theme opacities are copied from it. The
+  web panel installs `voice-glow` from npm for the same glow along the foot
+  of its composers; its Libraries Pro parts (the processing beam, the Pro
+  looks) are not used.
 - **Live Waveform** from ElevenLabs UI (<https://ui.elevenlabs.io>), licensed
   under the MIT License, Copyright (c) ElevenLabs. The dictation's waveform
   (`app/src/components/live-waveform.tsx`) is drawn after it with Skia; no
-  code of it is copied.
+  code of it is copied. The web panel's (`web/src/components/Voice.tsx`) is
+  written after its static mode: the bar geometry, the opacity by height, the
+  faded edges and the processing wave and its blend in are adapted from its
+  source.
 - **liquid-gooey** by Jakub Antalik (<https://libraries.dev/gooey>,
   Libraries.dev), licensed under the MIT License, Copyright (c) 2026 Jakub
   Antalik. The web panel installs it from npm for its + menu; the app's + menu

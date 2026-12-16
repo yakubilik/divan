@@ -34,6 +34,8 @@ import { fileUrl } from '../lib/actions';
 import { appendSpeech, dictateLang, langName } from '../lib/dictate';
 import { MicButton, useMic } from './Mic';
 import { PlusMenu } from './PlusMenu';
+import { SendButton } from './SendButton';
+import { VoiceGlow, WAVE_BAND, Waveform, waveMode } from './Voice';
 import type { Chat } from '../lib/protocol';
 
 /** A file attached to a box whose chat does not exist yet: the file itself, kept
@@ -176,6 +178,7 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
   // them over: `onChange` writes whatever is in the box, interim included —
   // where there is typing: over `/talk` the box is the dictation's (`locked`).
   const shown = mic.interim ? appendSpeech(text, mic.interim) : text;
+  const wave = waveMode(mic.state);
 
   // Dictation appends, so the end of the box is the part worth looking at.
   useEffect(() => {
@@ -251,7 +254,7 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
     if (!el) return;
     el.style.height = '0px';
     el.style.height = `${Math.max(disc, Math.min(tallest, el.scrollHeight))}px`;
-  }, [shown, disc, tallest]);
+  }, [shown, disc, tallest, wave]);
 
   const submit = async () => {
     if (submitting.current || sending || uploading || choiceError) return;
@@ -292,15 +295,14 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
 
   const folder = chat?.cwd.split(/[/\\]/).pop();
   const ready = !!text.trim() || pending.length > 0;
-  // The disc takes a colour only when pressing it would do something: red to
-  // send, red to stop, and at rest the quiet fill. What is drawn on it follows
-  // — `onAccent` is the white that belongs on a filled colour and nothing else,
-  // so a resting button gets an ink instead. (It used to be white at half
-  // opacity on `surface2`, which in the light theme is white on off-white: the
-  // send button looked empty until you typed.)
+  // The disc lights up (`SendButton`: dark, with its metal ring) only when
+  // pressing it would do something: send, end a dictation, or stop the turn,
+  // which it says with a square. At rest it is the quiet fill.
   const armed = busy || ready || sending || starting || mic.state !== 'idle';
-  const sendFace = busy && !ready ? C.danger : armed ? C.accent : C.surface2;
-  const sendGlyph = armed ? C.onAccent : C.mute;
+  // While a dictation runs the disc ends it (`submit`), busy or not: the
+  // microphone beside it shows a stop square then too, and a second square
+  // that stopped the agent instead would be pressed by mistake.
+  const stops = busy && !ready && mic.state === 'idle';
   return (
     <div
       style={{ padding: compact ? '6px 10px 10px' : '8px 20px 16px', flexShrink: 0 }}
@@ -331,7 +333,7 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
       {/* The chat's own box is the Composer of the frame (HANDOVER §4.8); the
           small one in a question window keeps its pill. */}
       <div className={compact ? undefined : 'dv-glass-strong dv-composer'} style={{
-        display: 'flex', alignItems: 'flex-end', gap: 8,
+        display: 'flex', alignItems: 'flex-end', gap: 8, position: 'relative', isolation: 'isolate',
         ...(compact
           ? { padding: 6, borderRadius: R.composer, background: C.surface, border: `1px solid ${dragging ? C.accent : C.border}` }
           : { padding: '10px 10px 10px 12px', ...(dragging ? { borderColor: C.accent } : null) }),
@@ -372,24 +374,19 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
             background: 'transparent', border: 'none', outline: 'none',
             fontSize: compact ? 13.5 : 15, lineHeight: `${line}px`,
             padding: `calc((${press} - ${line}px) / 2) ${compact ? 4 : 6}px`, color: C.text, overflowY: 'auto',
+            ...(wave === 'off' ? null : { paddingBottom: `calc((${press} - ${line}px) / 2 + ${WAVE_BAND}px)` }),
           }}
         />
-        <MicButton mic={mic} size={disc} />
-        <button
-          type="button" onClick={busy && !ready ? onInterrupt : submit}
+        <Waveform field={ref} mode={wave} />
+        <MicButton mic={mic} size={disc} quiet />
+        <SendButton
+          size={disc} glyph={compact ? 14 : 16}
+          mode={sending || starting ? 'sending' : stops ? 'stop' : armed ? 'send' : 'idle'}
+          onClick={stops ? onInterrupt : submit}
           disabled={starting || uploading || sending || !!choiceError || (!busy && !ready && mic.state === 'idle')}
-          title={busy && !ready ? t('chatCompStop') : t('divanSend')} aria-label={busy && !ready ? t('chatCompStop') : t('divanSend')}
-          style={{
-            width: disc, height: disc, borderRadius: disc / 2, flexShrink: 0,
-            cursor: busy || ready ? 'pointer' : 'default',
-            background: sendFace, color: sendGlyph, border: 'none',
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-          }}
-        >
-          {sending || starting ? <Spinner size={compact ? 12 : 14} color={sendGlyph} />
-            : busy && !ready ? <Icon path={P.stop} size={compact ? 12 : 14} color={sendGlyph} fill />
-            : <Icon path={P.send} size={compact ? 14 : 16} color={sendGlyph} width={2.4} />}
-        </button>
+          label={stops ? t('chatCompStop') : t('divanSend')}
+        />
+        <VoiceGlow on={wave === 'live'} radius={28} small={compact} />
       </div>
       {!compact && (
         // One line under the box: what a dictation says at the left, the

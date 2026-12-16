@@ -35,6 +35,7 @@ import re
 import shlex
 import tempfile
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
@@ -43,7 +44,7 @@ from ..errors import Err
 from ..security import asked, destructive_reason, prints_secret, redact
 from .. import accounts as acct, legacy, tools, widgets
 from ..config import machine_home
-from .base import Provider, ProviderConfig, TurnResult
+from .base import Provider, ProviderConfig, TurnResult, is_auth_failure
 from .strength import version
 
 log = logging.getLogger("rac.gemini")
@@ -91,24 +92,124 @@ START_TIMEOUT_S = 30
 # Automatic recovery and silence watchdog limits for `agy acp` turns.
 # Kept at module scope so tests can monkeypatch them without sleeping.
 MAX_GUARD_RECOVERIES = 2
+MAX_INLINE_ERROR_RETRIES = 3
+INLINE_ERROR_BACKOFF_S = 0.5
 POST_REFUSAL_STALL_S = 30.0
 OPEN_TOOL_SILENCE_S = 1800.0
 IDLE_TURN_SILENCE_S = 300.0
 CANCEL_GRACE_S = 5.0
 TEXT_FLUSH_IDLE_S = 3.0
 
+TRANSIENT_INLINE_CODES = frozenset({404, 408, 500, 502, 503, 504})
+TRANSIENT_INLINE_STATUSES = frozenset({
+    "NOT_FOUND",
+    "REQUEST_TIMEOUT",
+    "INTERNAL",
+    "INTERNAL_SERVER_ERROR",
+    "BAD_GATEWAY",
+    "UNAVAILABLE",
+    "SERVICE_UNAVAILABLE",
+    "DEADLINE_EXCEEDED",
+    "GATEWAY_TIMEOUT",
+    "ABORTED",
+    "UNKNOWN",
+})
+INLINE_RETRY_CONTINUATION_PROMPT = (
+    "[Divan] Your previous model request in this turn failed with a transient Gemini API error "
+    "after work in the turn had already started. Nobody asked anything new. Carry on from where "
+    "the turn stopped without repeating completed work, and do not mention this note unless it "
+    "matters for the person."
+)
+_INLINE_API_ERROR_RE = re.compile(
+    r"⚠[\ufe0e\ufe0f]?[ \t]+([A-Z][A-Z0-9_]+)[ \t]+\(code[ \t]+(\d{3})\):[ \t]*(.*)",
+    re.S,
+)
+_INLINE_API_ERROR_PREFIX_RE = re.compile(
+    r"⚠[\ufe0e\ufe0f]?(?:[ \t]+(?:[A-Z][A-Z0-9_]*(?:[ \t]+(?:\((?:c(?:o(?:d(?:e(?:[ \t]+\d{0,3}\)?)?)?)?)?)?)?)?)?)?"
+)
+_BLANK_LINE_RE = re.compile(r"\n[ \t]*\r?\n")
+
+
+@dataclass(frozen=True)
+class _InlineApiError:
+    status: str
+    code: int
+    detail: str
+    banner: str
+
 
 class GeminiError(RuntimeError):
     def __init__(self, error: dict):
-        super().__init__(error.get("message") or "Gemini request failed")
+        raw_msg = str(error.get("message") or "")
+        super().__init__(raw_msg or "Gemini request failed")
         self.code = error.get("code")
+        self.status = str(error.get("status") or "").upper()
         # -32000 is the protocol's "authentication required", the answer to a
         # session opened on a sign-in that is gone. A 403 is a refusal of one
-        # thing, not a lost sign-in.
-        self.auth_failed = self.code in (-32000, 401)
-        message = str(error.get("message") or "").lower()
-        self.quota = (self.code == 429 or "quota" in message or "resource_exhausted" in message
-                      or "rate limit" in message)
+        # thing, not a lost sign-in, unless the message itself names expired or
+        # invalid credentials.
+        self.auth_failed = (
+            self.code in (-32000, 401)
+            or self.status == "UNAUTHENTICATED"
+            or is_auth_failure(raw_msg)
+        )
+        message = raw_msg.lower()
+        self.quota = not self.auth_failed and (
+            self.code == 429
+            or self.status == "RESOURCE_EXHAUSTED"
+            or "quota" in message
+            or "resource_exhausted" in message
+            or "rate limit" in message
+        )
+
+
+def _parse_inline_api_error(raw: str) -> _InlineApiError | None:
+    """Parse a standalone `agy` inline API error banner (`⚠ STATUS (code NNN): ...`).
+
+    Matches only when the entire stripped assistant segment is that error banner,
+    never normal prose that quotes or mentions it.
+    """
+    stripped = raw.strip()
+    if not stripped or len(stripped) > 2000:
+        return None
+    if "```" in stripped or _BLANK_LINE_RE.search(stripped):
+        return None
+    m = _INLINE_API_ERROR_RE.fullmatch(stripped)
+    if m is None:
+        return None
+    status = m.group(1)
+    code = int(m.group(2))
+    if not (400 <= code <= 599):
+        return None
+    detail = (m.group(3) or "").strip()
+    return _InlineApiError(status=status, code=code, detail=detail, banner=stripped)
+
+
+def _holds_inline_api_error(raw: str) -> bool:
+    """Whether `raw` is (or is streaming the prefix of) a standalone inline error banner."""
+    stripped = raw.strip()
+    if not stripped:
+        return False
+    return (
+        _parse_inline_api_error(stripped) is not None
+        or _INLINE_API_ERROR_PREFIX_RE.fullmatch(stripped) is not None
+    )
+
+
+def _is_transient_inline_error(banner: _InlineApiError, exc: GeminiError) -> bool:
+    if exc.auth_failed or exc.quota:
+        return False
+    if banner.code in (400, 401, 403, 429) or banner.status in (
+        "UNAUTHENTICATED",
+        "PERMISSION_DENIED",
+        "RESOURCE_EXHAUSTED",
+        "INVALID_ARGUMENT",
+        "FAILED_PRECONDITION",
+        "OUT_OF_RANGE",
+        "UNIMPLEMENTED",
+    ):
+        return False
+    return banner.code in TRANSIENT_INLINE_CODES or banner.status in TRANSIENT_INLINE_STATUSES
 
 
 SIGNED_OUT = {"code": -32000, "message": "this Gemini account's Google sign-in is gone; sign it in again"}
@@ -188,6 +289,9 @@ COMMAND_TOOLS = frozenset({"run_command", "send_command_input", "run_workflow", 
 FILE_TOOLS = frozenset({"write_to_file", "write_file", "edit_file", "replace_file_content",
                         "multi_replace_file_content", "sed_file", "notebook_edit"})
 WRITE_TOOLS = frozenset({"write_to_file", "write_file"})
+# Tools that launch asynchronous background work and return immediately while
+# keeping the ACP turn open waiting for a reactive wakeup notification.
+BACKGROUND_WAKE_TOOLS = frozenset({"invoke_subagent", "schedule", "run_workflow", "swarm"})
 # The kinds of call that only look. They pass without the hooks, which guard
 # what acts; everything else is judged by them, with what it acts on.
 LOOK_KINDS = ("read", "search", "fetch", "think")
@@ -1075,6 +1179,20 @@ def _tool_summary(tool: str, args: dict) -> str:
     return tool
 
 
+def _is_background_wake_call(call: dict) -> bool:
+    """Whether `call` launches background work that wakes the turn later."""
+    name = str(call.get("name") or "").strip().lower()
+    if name:
+        return name in BACKGROUND_WAKE_TOOLS
+    title = str(call.get("title") or "").strip().lower()
+    if not title:
+        return False
+    parts = [p for p in re.split(r"[\s(:]+", title) if p]
+    if not parts:
+        return False
+    return parts[0] in BACKGROUND_WAKE_TOOLS or "_".join(parts[:2]) in BACKGROUND_WAKE_TOOLS
+
+
 def _guard_recovery_prompt(reason: str, canceled_tools: str | None = None) -> str:
     if canceled_tools:
         return (
@@ -1132,6 +1250,8 @@ class GeminiProvider(Provider):
         self._flush_timer: asyncio.Task | None = None
         self._flush_tasks: set[asyncio.Task] = set()
         self._flush_lock = asyncio.Lock()
+        self._background_wait = False
+        self._bg_wake_tids: set[str] = set()
         self._started: set[str] = set()
         self._finished: set[str] = set()
         self._tool_labels: dict[str, str] = {}
@@ -1367,6 +1487,9 @@ class GeminiProvider(Provider):
                 ordered.append(tid)
         return ordered
 
+    def _waiting_on_background(self) -> bool:
+        return bool(self._open_tool_ids() or self._background_wait)
+
     def _on_request_done(self, task: asyncio.Task) -> None:
         self._requests.discard(task)
         self._watchdog_wake.set()
@@ -1438,12 +1561,22 @@ class GeminiProvider(Provider):
             decision = "deny"
         if self._in_turn:
             self._touch_activity()
+            tid = str(call.get("toolCallId") or "")
             if guard_reason is not None:
                 self._record_guard_refusal(call, guard_reason)
+                if tid in self._bg_wake_tids:
+                    self._bg_wake_tids.discard(tid)
+                    self._background_wait = bool(self._bg_wake_tids)
             elif decision not in ("allow", "allow_session"):
-                tid = str(call.get("toolCallId") or "")
                 if tid:
                     self._refused_tids.add(tid)
+                if tid in self._bg_wake_tids:
+                    self._bg_wake_tids.discard(tid)
+                    self._background_wait = bool(self._bg_wake_tids)
+            elif _is_background_wake_call(call):
+                if tid:
+                    self._bg_wake_tids.add(tid)
+                self._background_wait = True
         await self._send({"id": rid, "result": _answer(params.get("options") or [], decision)})
         if self._in_turn and guard_reason is not None and not self._planner_after_refusal:
             self._refusal_at = time.monotonic()
@@ -1558,7 +1691,7 @@ class GeminiProvider(Provider):
 
     # ── updates → events ───────────────────────────────────────────────────
     def _schedule_flush_timer(self) -> None:
-        if not self._in_turn:
+        if not self._in_turn or not self._waiting_on_background():
             return
         if self._flush_timer is not None and not self._flush_timer.done():
             self._flush_timer.cancel()
@@ -1585,13 +1718,17 @@ class GeminiProvider(Provider):
             return
         if self._flush_timer is me:
             self._flush_timer = None
-        if self._in_turn and self._seg_text:
+        if self._in_turn and self._seg_text and self._waiting_on_background():
             await self._flush(_from_timer=True)
 
     async def _flush(self, *, _from_timer: bool = False) -> None:
         await self._cancel_flush_timer()
         async with self._flush_lock:
-            if _from_timer and not self._in_turn:
+            if _from_timer and (
+                not self._in_turn
+                or not self._waiting_on_background()
+                or _holds_inline_api_error("".join(self._seg_text))
+            ):
                 return
             text = "".join(self._seg_text).strip()
             self._seg_text = []
@@ -1600,6 +1737,22 @@ class GeminiProvider(Provider):
             seg = self._segment
             self._segment += 1
             await self.emit("message.assistant", {"segment": seg, "text": redact(text)}, True)
+
+    async def _discard_stream(self) -> None:
+        await self._cancel_flush_timer()
+        async with self._flush_lock:
+            had_text = bool(self._seg_text)
+            self._seg_text = []
+            if not had_text:
+                return
+            seg = self._segment
+            await self.emit("text.delta", {"segment": seg, "text": "", "reset": True}, False)
+
+    async def _flush_or_discard_inline_error(self) -> None:
+        if self._seg_text and _parse_inline_api_error("".join(self._seg_text)) is not None:
+            await self._discard_stream()
+        else:
+            await self._flush()
 
     def _note_planner_activity(self, *, has_text: bool = False) -> None:
         self._planner_after_refusal = True
@@ -1632,25 +1785,44 @@ class GeminiProvider(Provider):
     async def _update(self, u: dict) -> None:
         kind = u.get("sessionUpdate")
         text = (u.get("content") or {}).get("text") if isinstance(u.get("content"), dict) else None
-        if kind == "agent_message_chunk" and text:
-            if text.startswith("[MODE_UPDATE]"):
+        reset = bool((u.get("_meta") or {}).get("reset")) if kind == "agent_message_chunk" else False
+        if kind == "agent_message_chunk" and (text or reset):
+            if text and text.startswith("[MODE_UPDATE]"):
                 return          # the CLI telling itself its approval mode changed
+            if reset:
+                await self._cancel_flush_timer()
             if self._flush_lock.locked():
                 async with self._flush_lock:
                     pass
-            if (u.get("_meta") or {}).get("reset"):
+            if reset:
                 self._seg_text = []     # a retried answer starts again
-            self._note_planner_activity(has_text=True)
-            self._seg_text.append(text)
-            self._schedule_flush_timer()
-            await self.emit("text.delta", {"segment": self._segment, "text": text}, False)
+            if text:
+                self._note_planner_activity(has_text=True)
+                self._seg_text.append(text)
+                self._schedule_flush_timer()
+            delta: dict[str, Any] = {"segment": self._segment, "text": text or ""}
+            if reset:
+                delta["reset"] = True
+            await self.emit("text.delta", delta, False)
         elif kind == "agent_thought_chunk" and text:
             self._note_planner_activity(has_text=False)
             if self._seg_text or self._flush_lock.locked():
-                await self._flush()
+                if self._waiting_on_background() and not _holds_inline_api_error("".join(self._seg_text)):
+                    await self._flush()
+                else:
+                    await self._discard_stream()
             await self.emit("thinking.delta", {"text": text}, False)
         elif kind in ("tool_call", "tool_call_update"):
             tid = str(u.get("toolCallId") or "")
+            status = u.get("status")
+            if (
+                tid not in self._refused_tids
+                and status not in ("failed", "cancelled", "rejected")
+                and _is_background_wake_call(u)
+            ):
+                if tid:
+                    self._bg_wake_tids.add(tid)
+                self._background_wait = True
             if tid and tid not in self._started and (kind == "tool_call" or u.get("title")):
                 self._started.add(tid)
                 if tid not in self._refused_tids:
@@ -1660,10 +1832,15 @@ class GeminiProvider(Provider):
                 self._tool_labels[tid] = _tool_summary(tool, args)
                 self._watchdog_wake.set()
                 await self.emit("tool.use", {"id": tid, "tool": tool, "input": args}, True)
-            if tid in self._started and tid not in self._finished and u.get("status") in (
+            if tid in self._started and tid not in self._finished and status in (
                 "completed", "failed", "cancelled", "rejected"
             ):
+                if self._seg_text or self._flush_lock.locked():
+                    await self._flush()
                 self._finished.add(tid)
+                if status in ("failed", "cancelled", "rejected") and tid in self._bg_wake_tids:
+                    self._bg_wake_tids.discard(tid)
+                    self._background_wait = bool(self._bg_wake_tids)
                 self._watchdog_wake.set()
                 guard_reason = self._guard_refusals_by_tid.get(tid)
                 raw_out = _text_of(u.get("content")).strip()
@@ -1673,7 +1850,7 @@ class GeminiProvider(Provider):
                     is_error = True
                 else:
                     output = _text_of(u.get("content"))
-                    is_error = u.get("status") in ("failed", "cancelled", "rejected")
+                    is_error = status in ("failed", "cancelled", "rejected")
                 await self.emit("tool.result", {"id": tid, "output": redact(output)[:4000],
                                                 "is_error": is_error}, True)
 
@@ -1805,6 +1982,41 @@ class GeminiProvider(Provider):
                 prompt_task.cancel()
             await asyncio.gather(watchdog_task, prompt_task, return_exceptions=True)
 
+    async def _wait_retry_backoff(self, delay: float) -> bool:
+        """Wait up to `delay` seconds before retrying; return False if interrupted."""
+        if self._is_stopped():
+            return False
+        if delay <= 0:
+            return not self._is_stopped()
+        deadline = time.monotonic() + delay
+        while not self._is_stopped():
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                break
+            self._watchdog_wake.clear()
+            if self._is_stopped():
+                return False
+            if self.stop_event is not None:
+                stop_wait = asyncio.create_task(self.stop_event.wait())
+                wake_wait = asyncio.create_task(self._watchdog_wake.wait())
+                try:
+                    await asyncio.wait(
+                        {stop_wait, wake_wait},
+                        timeout=rem,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                finally:
+                    for t in (stop_wait, wake_wait):
+                        if not t.done():
+                            t.cancel()
+                    await asyncio.gather(stop_wait, wake_wait, return_exceptions=True)
+            else:
+                try:
+                    await asyncio.wait_for(self._watchdog_wake.wait(), timeout=rem)
+                except asyncio.TimeoutError:
+                    break
+        return not self._is_stopped()
+
     # ── Provider API ───────────────────────────────────────────────────────
     async def run(self, prompt: str, attachments: list[dict] | None = None) -> TurnResult:
         started = time.monotonic()
@@ -1833,8 +2045,12 @@ class GeminiProvider(Provider):
                 if a.get("transcript"):
                     line += "\nTranscript: " + a["transcript"]
                 blocks.append({"type": "text", "text": line})
+        initial_blocks = list(blocks)
+        is_recovery_blocks = False
         await self._cancel_flush_timer()
         self._segment, self._seg_text = 0, []
+        self._background_wait = False
+        self._bg_wake_tids = set()
         self._started, self._finished = set(), set()
         self._tool_labels = {}
         self._guard_refusals_by_tid = {}
@@ -1843,10 +2059,13 @@ class GeminiProvider(Provider):
         self._in_turn = True
         agg_usage: dict[str, int | None] | None = None
         recoveries = 0
+        inline_retries = 0
         active_guard_reason: str | None = None
         stop: str | None = None
         try:
             while True:
+                tools_before_attempt = len(self._started)
+                seg_before_attempt = self._segment
                 kind, r, clean_cancel, detail, stalled_tools = await self._execute_prompt(blocks)
                 if r is not None:
                     agg_usage = _merge_usage(agg_usage, r.get("usage"))
@@ -1894,6 +2113,7 @@ class GeminiProvider(Provider):
                             reason, names, recoveries, MAX_GUARD_RECOVERIES,
                         )
                         blocks = [{"type": "text", "text": _guard_recovery_prompt(reason, canceled_tools=names)}]
+                        is_recovery_blocks = True
                         continue
                     await self._flush()
                     if not clean_cancel:
@@ -1913,10 +2133,52 @@ class GeminiProvider(Provider):
                 await self._finalize_unclosed_tools()
                 stop = (r or {}).get("stopReason")
                 if self._is_stopped() or stop == "cancelled":
-                    await self._flush()
+                    await self._flush_or_discard_inline_error()
                     return TurnResult(session_id=self._session_id, cost_usd=None, usage=agg_usage,
                                       duration_ms=int((time.monotonic() - started) * 1000), num_turns=None,
                                       stop_reason="interrupted")
+                inline_err = _parse_inline_api_error("".join(self._seg_text)) if self._seg_text else None
+                if inline_err is not None:
+                    await self._discard_stream()
+                    await self._finalize_unclosed_tools("Interrupted by a Gemini API error.")
+                    gem_err = GeminiError({
+                        "code": inline_err.code,
+                        "status": inline_err.status,
+                        "message": inline_err.banner,
+                    })
+                    if _is_transient_inline_error(inline_err, gem_err):
+                        if inline_retries < MAX_INLINE_ERROR_RETRIES:
+                            inline_retries += 1
+                            delay = INLINE_ERROR_BACKOFF_S * (2 ** (inline_retries - 1))
+                            log.warning(
+                                "gemini ended turn with inline transient API error (%s %d); "
+                                "retrying in %gs (%d/%d)",
+                                inline_err.status, inline_err.code, delay,
+                                inline_retries, MAX_INLINE_ERROR_RETRIES,
+                            )
+                            if not await self._wait_retry_backoff(delay):
+                                await self._flush_or_discard_inline_error()
+                                return TurnResult(
+                                    session_id=self._session_id, cost_usd=None, usage=agg_usage,
+                                    duration_ms=int((time.monotonic() - started) * 1000),
+                                    num_turns=None, stop_reason="interrupted",
+                                )
+                            if is_recovery_blocks:
+                                if len(self._started) > tools_before_attempt or self._segment > seg_before_attempt:
+                                    blocks = [{"type": "text", "text": INLINE_RETRY_CONTINUATION_PROMPT}]
+                            elif self._started or self._segment > 0:
+                                blocks = [{"type": "text", "text": INLINE_RETRY_CONTINUATION_PROMPT}]
+                                is_recovery_blocks = True
+                            else:
+                                blocks = initial_blocks
+                            continue
+                        exhausted = GeminiError({
+                            "code": inline_err.code,
+                            "status": inline_err.status,
+                            "message": f"{inline_err.banner} (retried {inline_retries} times)",
+                        })
+                        return await self._failed(exhausted, started, usage=agg_usage)
+                    return await self._failed(gem_err, started, usage=agg_usage)
                 if (
                     self._unrecovered_guard_reason is not None
                     and not self._text_after_refusal
@@ -1934,6 +2196,7 @@ class GeminiProvider(Provider):
                             reason, recoveries, MAX_GUARD_RECOVERIES,
                         )
                         blocks = [{"type": "text", "text": _guard_recovery_prompt(reason)}]
+                        is_recovery_blocks = True
                         continue
                     await self._flush()
                     msg = f"Gemini stopped repeatedly after Divan's guard refused tool calls ({reason})."
@@ -1949,7 +2212,7 @@ class GeminiProvider(Provider):
                                       self._error_detail(msg))
                 break
         except Exception as exc:
-            return await self._failed(exc, started)
+            return await self._failed(exc, started, usage=agg_usage)
         finally:
             self._in_turn = False
             await self._cancel_flush_timer()
@@ -1959,8 +2222,14 @@ class GeminiProvider(Provider):
                           duration_ms=int((time.monotonic() - started) * 1000), num_turns=None,
                           stop_reason="interrupted" if stop == "cancelled" else stop)
 
-    async def _failed(self, exc: Exception, started: float) -> TurnResult:
-        await self._flush()
+    async def _failed(
+        self,
+        exc: Exception,
+        started: float,
+        *,
+        usage: dict[str, int | None] | None = None,
+    ) -> TurnResult:
+        await self._flush_or_discard_inline_error()
         message = str(exc)
         if getattr(exc, "quota", False):
             # Filed as the sign-in's plan running out, so the pool moves this
@@ -1969,7 +2238,7 @@ class GeminiProvider(Provider):
             await self.emit("limits", {"window": "five_hour", "status": "rejected", "utilization": 1.0,
                                        "resets_at": time.time() + QUOTA_HOLD_S}, False)
             message = f"Gemini usage limit reached: {message}"
-        return TurnResult(self._session_id, None, None, int((time.monotonic() - started) * 1000), None, True,
+        return TurnResult(self._session_id, None, usage, int((time.monotonic() - started) * 1000), None, True,
                           self._error_detail(message), auth_failed=_auth_failed(exc))
 
     async def _send_cancel(self) -> None:

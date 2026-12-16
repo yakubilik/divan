@@ -571,7 +571,7 @@ function forgetChat(get: () => State, set: (p: Partial<State>) => void, id: stri
  *  the open chat that many times a second, on top of the typewriter's own tick.
  *  Collect them and write on a frame the eye can actually see; the chat screen
  *  still types out whatever has landed. */
-const pendingDeltas = new Map<string, { segment: number; text: string }>();
+const pendingDeltas = new Map<string, { segment: number; text: string; reset?: boolean }>();
 let deltaTimer: ReturnType<typeof setTimeout> | null = null;
 const DELTA_FLUSH_MS = 80;
 
@@ -580,6 +580,10 @@ function flushDeltas() {
   if (pendingDeltas.size === 0) return;
   const live = { ...useStore.getState().live };
   for (const [cid, d] of pendingDeltas) {
+    if (d.reset) {
+      live[cid] = d.text ? { segment: d.segment, text: d.text } : null;
+      continue;
+    }
     const cur = live[cid];
     live[cid] = cur && cur.segment === d.segment ? { ...cur, text: cur.text + d.text } : { segment: d.segment, text: d.text };
   }
@@ -587,9 +591,12 @@ function flushDeltas() {
   useStore.setState({ live });
 }
 
-function bufferDelta(cid: string, segment: number, text: string) {
+function bufferDelta(cid: string, segment: number, text: string, reset?: boolean) {
   const cur = pendingDeltas.get(cid);
-  if (cur && cur.segment === segment) cur.text += text;
+  if (reset) {
+    if (cur && cur.segment !== segment) flushDeltas();
+    pendingDeltas.set(cid, { segment, text, reset: true });
+  } else if (cur && cur.segment === segment) cur.text += text;
   else {
     // A new segment cannot wait behind the previous one's tail.
     if (cur) flushDeltas();
@@ -865,7 +872,7 @@ export const useStore = create<State>((set, get) => {
         return;
       }
       case 'text.delta':
-        bufferDelta(cid, ev.data.segment as number, ev.data.text as string);
+        bufferDelta(cid, ev.data.segment as number, (ev.data.text ?? '') as string, Boolean(ev.data.reset));
         return;
       case 'turn.progress':
         set({ progress: { ...s.progress, [cid]: ev.data } });

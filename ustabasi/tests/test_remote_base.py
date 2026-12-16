@@ -331,6 +331,46 @@ class RefusedTest(RemoteBaseCase):
         self.assertEqual(self.checkout_state(), before)
 
 
+class OfflineMergeTest(RemoteBaseCase):
+    def test_a_merge_that_cannot_reach_the_remote_offline_waits_for_the_network(self):
+        """14 Dec 2026: #183 went blocked on "Could not resolve host: github.com" and waited
+        three hours for a person. Offline, the finished ticket waits in the merge stage and
+        lands by itself on the first tick the network is back."""
+        helper = self.tmp / "bin" / "git-remote-offline"
+        helper.parent.mkdir()
+        helper.write_text("#!/bin/sh\necho \"fatal: unable to access 'https://github.com/x.git/': "
+                          "Could not resolve host: github.com\" >&2\nexit 128\n")
+        helper.chmod(0o755)
+        down = {**self.env, "PATH": f"{helper.parent}:{self.env['PATH']}", "USTABASI_FAKE_NET": "down"}
+        _git(self.repo, "remote", "set-url", "origin", "offline::x")
+        tid = self.remote_ticket()
+        for _ in range(30):
+            self.tick_and_settle(tid, env=down)
+            row = self.ticket_row(tid)
+            if (row["status"], row["stage"]) == ("queued", "merge"):
+                break
+        else:
+            self.fail(self.events(tid))
+        for _ in range(2):
+            self.tick_and_settle(tid, env=down)
+        row, show = self.ticket_row(tid), self.events(tid)
+        self.assertEqual((row["status"], row["stage"]), ("queued", "merge"), show)
+        self.assertFalse(row["escalation"])
+        conn = sqlite3.connect(self.state / "ustabasi.db")
+        waits = conn.execute("SELECT msg FROM events WHERE ticket_id=? AND kind='network'", (tid,)).fetchall()
+        conn.close()
+        self.assertEqual(len(waits), 1, show)
+        self.assertIn("Could not resolve host", waits[0][0])
+        self.assertEqual(self.notifications(tid, ("done", "blocked", "failed")), [])
+
+        _git(self.repo, "remote", "set-url", "origin", str(self.remote))
+        self.assertIn("[done", self.run_until(tid, ENDED), self.events(tid))
+        self.assert_landed(tid)
+        done = self.notifications(tid, ("done",))
+        self.assertEqual(len(done), 1)
+        self.assertIn("the network was down", done[0]["text"])
+
+
 class RemoteBaseNameTest(unittest.TestCase):
     """Which bases are remote ones. Plain git, no queue."""
 

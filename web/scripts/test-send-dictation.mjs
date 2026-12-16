@@ -295,6 +295,53 @@ try {
   assert.equal(field().value, 'Next thought');
   assert.deepEqual(useDrafts.getState().attached[draft], [next]);
 
+  console.log('keys pressed while a send is on its way leave only the words that were not sent');
+  // The box stays editable during the flight. The acknowledgement used to
+  // clear only an exactly unchanged draft, so one keystroke kept the sent words
+  // in the box and the next Enter sent them twice. Both composers clear
+  // through the shared useDrafts.acknowledge.
+  const SENT = 'Sent words';
+  const noTextKeys = async (el) => {
+    for (const init of [{ key: 'Shift', shiftKey: true }, { key: 'ArrowLeft' }, { key: 'ArrowRight' },
+      { key: 'Meta', metaKey: true }]) await key(el, init);
+  };
+  const flights = [
+    ['characters typed after Enter', (el) => type(el, `${SENT} and the next`), 'and the next'],
+    ['a character typed right after the sent words', (el) => type(el, `${SENT}!`), '!'],
+    ['a new line and more typed after Enter', (el) => type(el, `${SENT}\n\nNext line`), 'Next line'],
+    ['Backspace on the sent words', (el) => type(el, SENT.slice(0, -1)), ''],
+    ['Backspace several times', (el) => type(el, SENT.slice(0, 3)), ''],
+    ['keys that do not change the text', noTextKeys, ''],
+    ['the draft rewritten into something else', (el) => type(el, 'Something else entirely'),
+      'Something else entirely'],
+  ];
+  const homeKey = draftKey('studio', 'compose:home');
+  const boxes = [
+    ['chat box', draft, async () => setDraft(''),
+      (flight, said) => h(ChatComposer, { ...base, onSend: (text) => { said.push(text); return flight.promise; } })],
+    ['Dashboard box', homeKey, async () => act(async () => useDrafts.getState().clear(homeKey)),
+      (flight, said) => h(Composer, { view: { projects: [] }, onAsk: (words) => { said.push(words); return flight.promise; } })],
+  ];
+  for (const [box, boxKey, empty, composer] of boxes) {
+    for (const [what, during, left] of flights) {
+      const flight = deferred(); const said = [];
+      await empty();
+      await render(composer(flight, said));
+      await type(field(), SENT);
+      await key(field(), {});
+      assert.deepEqual(said, [SENT], `${box}, ${what}: Enter sends once`);
+      await during(field());
+      await act(async () => flight.resolve());
+      assert.equal(field().value, left, `${box}, ${what}: what the box holds after the acknowledgement`);
+      assert.equal(useDrafts.getState().text[boxKey] ?? '', left, `${box}, ${what}: the stored draft`);
+      // The next Enter sends what was typed during the flight, never the sent words again.
+      await key(field(), {});
+      assert.deepEqual(said, left ? [SENT, left] : [SENT], `${box}, ${what}: no duplicate send`);
+      assert.equal(field().value, '', `${box}, ${what}: the second send clears the box`);
+    }
+  }
+  await render(null);
+
   console.log('a failed upload keeps the original file for retry');
   await setDraft('Upload');
   let uploads = 0;

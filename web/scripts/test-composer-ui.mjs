@@ -14,10 +14,22 @@
  *  promises is all about layout, motion and the real file dialog, so it is
  *  checked here too: one check for each thing the menu was asked to do.
  *
+ *  So is what the box draws around a send and a dictation
+ *  (`components/SendButton.tsx`, `components/Voice.tsx`): the send disc lit
+ *  only when there is something to send, and while a dictation runs a
+ *  waveform under the words that follows the voice, and a glow.
+ *
  *  With USTABASI_SHOTS set it leaves `chat-composer.png`,
  *  `chat-composer-multiline.png`, `chat-composer-narrow.png`,
- *  `chat-window-composer.png`, and the menu open in `chat-plus-menu.png`,
- *  `chat-plus-menu-light.png` and `chat-window-plus-menu.png` there.
+ *  `chat-window-composer.png`, the menu open in `chat-plus-menu.png`,
+ *  `chat-plus-menu-light.png` and `chat-window-plus-menu.png`, the send disc
+ *  lit in `chat-composer-send-dark.png` and `chat-composer-send-light.png`,
+ *  a dictation in `chat-composer-dictating.png` and `composer-dictating.png`,
+ *  and the box holding only what was typed while a send was on its way in
+ *  `chat-composer-after-send.png` there.
+ *
+ *  And what the box keeps of keys pressed between Enter and the computer's
+ *  acknowledgement of the send (`lib/drafts.ts`, `unsent`).
  */
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -396,6 +408,207 @@ try {
         && l.glyphs.every((g) => g === l.want.ink);
     }) && looks.dark.fill !== looks.light.fill && looks.dark.edge.join() !== looks.light.edge.join(),
     JSON.stringify(looks));
+
+  // ── the send disc, and what a dictation draws ─────────────────────────────
+  // A speech engine that starts when asked and hears only what the test says
+  // (`__sr.onresult`), and stops when told — after `__srDelay`, the time the
+  // last words take to come back. How loud the voice is goes in through
+  // `__hear`, which is what the microphone's samples call.
+  await b.page('Page.addScriptToEvaluateOnNewDocument', { source: `
+    localStorage.setItem('rac.cloud-speech', 'allowed');
+    localStorage.setItem('rac.dictate.engine', 'browser');
+    window.SpeechRecognition = class {
+      start() { window.__sr = this; setTimeout(() => this.onstart && this.onstart(), 0); }
+      stop() { setTimeout(() => this.onend && this.onend(), window.__srDelay || 0); }
+      abort() { setTimeout(() => this.onend && this.onend(), 0); }
+    };` });
+  const BOX = (field) => `${field}.closest('.dv-composer')`;
+  /** The send disc, the microphone, the waveform and the glow of the box
+   *  `field` is in, and the colours the disc should wear. */
+  const voice = (field = FIELD) => b.evaluate(`
+    const el = ${field};
+    const box = ${BOX(field)};
+    const send = box.querySelector('button.dv-send');
+    const wrap = send.closest('.dv-send-metal');
+    const mic = box.querySelector('button[aria-pressed]');
+    const wave = box.querySelector('canvas[data-waveform]');
+    const glow = box.querySelector('[data-voice-glow]');
+    const probe = document.getElementById('root').appendChild(document.createElement('i'));
+    const token = (name) => { probe.style.color = 'var(' + name + ')'; return getComputedStyle(probe).color; };
+    const want = { bg: token('--dv-bg'), ink: token('--dv-ink'), s2: token('--dv-s2'), line2: token('--dv-line2') };
+    probe.remove();
+    const rect = (x) => { const r = x.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; };
+    let bars = null;
+    if (wave && wave.width > 8) {
+      // The tallest lit run of pixels in each tenth of the canvas.
+      const g = wave.getContext('2d'); const W = wave.width, H = wave.height;
+      const d = g.getImageData(0, 0, W, H).data;
+      bars = Array.from({ length: 10 }, (_, k) => {
+        let tall = 0;
+        for (let x = Math.floor(k * W / 10); x < Math.floor((k + 1) * W / 10); x++) {
+          let n = 0;
+          for (let y = 0; y < H; y++) if (d[(y * W + x) * 4 + 3] > 16) n++;
+          tall = Math.max(tall, n);
+        }
+        return tall / H;
+      });
+    }
+    return {
+      mode: send.dataset.send, disabled: send.disabled, metal: wrap.classList.contains('metal-fx-root'),
+      lit: wrap.classList.contains('is-lit'), face: getComputedStyle(wrap).backgroundColor,
+      shown: getComputedStyle(wrap).visibility !== 'hidden', want,
+      mic: mic && { pressed: mic.getAttribute('aria-pressed'), face: getComputedStyle(mic).backgroundColor },
+      wave: wave && { mode: wave.dataset.waveform, at: rect(wave), bars }, glow: glow?.dataset.voiceGlow ?? null,
+      field: rect(el), text: el.value, placeholder: el.placeholder, box: rect(box), webgl: !!document.createElement('canvas').getContext('webgl2'),
+    };`);
+  const altSpace = () => key(' ', { modifiers: 1, code: 'Space', vk: 32 });
+
+  console.log('── the send disc: quiet with nothing to send, dark with its metal ring once there is');
+  const discs = {};
+  for (const theme of ['dark', 'light']) {
+    await b.size(1440, false);
+    await b.cold('/chats/c1', { theme });
+    const empty = await voice();
+    await focus();
+    await typeIn('Ship the beta tonight');
+    await wait(400);
+    const typed = await voice();
+    discs[theme] = { empty, typed };
+    if (shots) await b.shot(join(shots, `chat-composer-send-${theme}.png`), 1440, false);
+  }
+  ok('7 · with nothing to send the disc is the quiet fill and cannot be pressed; with text it is lit, dark in both themes, with metal-fx round it where WebGL2 is',
+    ['dark', 'light'].every((theme) => {
+      const { empty, typed } = discs[theme];
+      const dark = theme === 'dark' ? typed.want.bg : typed.want.ink;
+      return empty.mode === 'idle' && empty.disabled && !empty.lit && !empty.metal && empty.face === empty.want.line2
+        && typed.mode === 'send' && !typed.disabled && typed.lit && typed.face === dark
+        && typed.metal === typed.webgl && typed.shown;
+    }), JSON.stringify(discs));
+
+  console.log('── a dictation: a waveform in the box and a glow from its foot');
+  await b.cold('/chats/c1');
+  const resting = await voice();
+  await focus();
+  await altSpace();
+  await b.evaluate(`window.__talking = setInterval(() => window.__hear(0.35 + 0.6 * Math.abs(Math.sin(performance.now() / 160))), 8);`);
+  await wait(1500);
+  const live = await voice();
+  if (shots) await b.shot(join(shots, 'chat-composer-dictating.png'), 1440, false);
+  await b.evaluate(`window.__sr.onresult({ resultIndex: 0, results: [Object.assign([{ transcript: 'ship the beta' }], { isFinal: false })] });`);
+  await wait(400);
+  const words = await voice();
+  const mid = (bars) => Math.max(bars[4], bars[5]);
+  ok('8 · ⌥Space starts it, and the box draws a live waveform under the words: taller at the centre than at the edges',
+    live.mic?.pressed === 'true' && live.placeholder === 'Listening…' && live.wave?.mode === 'live'
+    && !!live.wave.bars && mid(live.wave.bars) > 0.3 && mid(live.wave.bars) > 1.5 * Math.max(live.wave.bars[0], live.wave.bars[9])
+    && live.wave.at.left >= live.field.left && live.wave.at.right <= live.field.right + 0.5
+    && live.wave.at.top >= live.field.top && live.wave.at.bottom <= live.field.bottom + 0.5
+    && words.text === 'ship the beta' && words.wave?.mode === 'live',
+    JSON.stringify({ live, words: { text: words.text, wave: words.wave?.mode } }));
+  ok('9 · the glow rises from the box\'s foot while it listens, and the microphone stays the quiet disc',
+    live.glow === 'on' && live.mic?.face === resting.mic?.face && resting.mic?.face === live.want.s2,
+    JSON.stringify({ glow: live.glow, mic: live.mic, resting: resting.mic }));
+  await b.evaluate(`clearInterval(window.__talking); window.__hear(0);`);
+  await b.evaluate(`window.__srDelay = 1500;`);
+  await altSpace();
+  await wait(200);
+  const thinking = await voice();
+  await wait(2600);
+  const after = await voice();
+  ok('10 · stopping it waves while the last words come back, then the waveform and the glow go and the box is its own height again',
+    thinking.wave?.mode === 'processing' && thinking.glow === 'off'
+    && !after.wave && after.glow === 'off' && after.mic?.pressed === 'false'
+    && Math.abs((after.box.bottom - after.box.top) - (resting.box.bottom - resting.box.top)) < 1,
+    JSON.stringify({ thinking: thinking.wave, after: { wave: after.wave, glow: after.glow, box: after.box }, resting: resting.box }));
+  await b.evaluate(`window.__srDelay = 0;`);
+
+  await focus();
+  await altSpace();
+  await wait(400);
+  const going = await voice();
+  await key('Escape', { code: 'Escape', vk: 27 });
+  await wait(1500);
+  const discarded = await voice();
+  ok('11 · Esc still gives a dictation up, and takes the waveform with it',
+    going.wave?.mode === 'live' && discarded.mic?.pressed === 'false' && !discarded.wave,
+    JSON.stringify({ going: going.wave?.mode, discarded: { mic: discarded.mic, wave: discarded.wave } }));
+
+  console.log('── the Dashboard\'s Composer draws the same');
+  const HOME = `document.querySelector('#composer-in')`;
+  await b.cold('/');
+  const quiet = await voice(HOME);
+  await b.evaluate(`${HOME}.focus();`);
+  await typeIn('Ship the beta tonight');
+  await wait(400);
+  const ready = await voice(HOME);
+  await b.evaluate(`${HOME}.select();`);
+  await key('Backspace', { code: 'Backspace', vk: 8 });
+  await b.evaluate(`${BOX(HOME)}.querySelector('button[aria-pressed]').click();
+    window.__talking = setInterval(() => window.__hear(0.35 + 0.6 * Math.abs(Math.sin(performance.now() / 160))), 8);`);
+  await wait(1500);
+  const homeLive = await voice(HOME);
+  if (shots) await b.shot(join(shots, 'composer-dictating.png'), 1440, false);
+  await b.evaluate(`clearInterval(window.__talking); window.__hear(0); ${BOX(HOME)}.querySelector('button[aria-pressed]').click();`);
+  await wait(1800);
+  ok('12 · on the Dashboard the send disc lights with text, and a dictation draws the waveform and the glow',
+    quiet.mode === 'idle' && quiet.disabled && ready.mode === 'send' && ready.lit && ready.face === ready.want.bg
+    && homeLive.wave?.mode === 'live' && homeLive.glow === 'on' && mid(homeLive.wave.bars) > 0.3,
+    JSON.stringify({ quiet, ready, homeLive }));
+
+  // ── keys pressed while a send is on its way ──────────────────────────────
+  // The computer's acknowledgement takes a moment, and the box stays editable
+  // while it comes. It used to be cleared only if it still held exactly what
+  // was sent, so one key in that moment kept the sent words, and the next
+  // Enter sent them twice. The acknowledgement is held here
+  // (`window.__holdSends`) while real keys go in.
+  console.log('── keys pressed while a send is on its way');
+  const SENT = 'Ship the beta tonight';
+  const letters = async (word) => {
+    for (const ch of word) {
+      await key(ch, ch === ' ' ? { code: 'Space', vk: 32, text: ' ' } : { text: ch });
+    }
+  };
+  const field = () => b.evaluate(`return ${FIELD}.value;`);
+  const sends = async () => (await asked()).filter((a) => a.type === 'chat.send').map((a) => a.data?.text);
+  const enter = () => key('Enter', { code: 'Enter', vk: 13, text: '\r' });
+  const flights = [
+    ['characters typed after Enter', () => letters(' next'), `${SENT} next`, 'next'],
+    ['Backspace on the sent words', () => key('Backspace', { code: 'Backspace', vk: 8 }), SENT.slice(0, -1), ''],
+    ['Shift, the arrows and ⌘, which type nothing', async () => {
+      await key('Shift', { code: 'ShiftLeft', vk: 16, modifiers: 8 });
+      await key('ArrowLeft', { code: 'ArrowLeft', vk: 37 });
+      await key('ArrowRight', { code: 'ArrowRight', vk: 39 });
+      await key('Meta', { code: 'MetaLeft', vk: 91, modifiers: META });
+    }, SENT, ''],
+    ['the words rewritten into others', async () => { await b.evaluate(`${FIELD}.select();`); await letters('Other'); },
+      'Other', 'Other'],
+  ];
+  const flown = [];
+  for (const [what, during, typed, left] of flights) {
+    await b.size(1440, false);
+    await b.cold('/chats/c1');
+    await focus();
+    await typeIn(SENT);
+    await b.evaluate('window.__holdSends = true;');
+    await enter();
+    const sent = await sends();
+    await during();
+    const meanwhile = await field();
+    await b.evaluate('window.__holdSends = false; window.__releaseSends();');
+    await wait(400);
+    const acknowledged = await field();
+    if (shots && left === 'next') await b.shot(join(shots, 'chat-composer-after-send.png'), 1440, false);
+    await enter();
+    await wait(400);
+    flown.push({ what, sent, meanwhile, typed, acknowledged, left, then: await sends(), after: await field() });
+  }
+  ok('13 · keys pressed after Enter, before the computer acknowledges the send, go into the box, and once it does the box holds only those',
+    flown.every((f) => f.sent.length === 1 && f.sent[0] === SENT && f.meanwhile === f.typed && f.acknowledged === f.left),
+    JSON.stringify(flown));
+  ok('…so the next Enter sends only what was typed after the first, never the sent words a second time',
+    flown.every((f) => f.then.filter((t) => t === SENT).length === 1
+      && f.then.length === (f.left ? 2 : 1) && (!f.left || f.then[1] === f.left) && f.after === ''),
+    JSON.stringify(flown.map(({ what, then, after }) => ({ what, then, after }))));
 
   const errors = b.drain();
   ok('nothing was logged as an error on the way', errors.length === 0, errors.join('\n'));

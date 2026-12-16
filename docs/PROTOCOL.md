@@ -834,7 +834,7 @@ than on the list.
 | `message.user` | ✓ | `{text, attachments, delivery_state?, queued?, from_chat?, from_name?}` — `delivery_state` is the current per-message ledger state; `queued` is its compatibility projection |
 | `message.delivery` | ✓ | `{deliveries: [{seq, state}]}` — updates only the user rows with these event sequence numbers, including messages without a client ID |
 | `turn.started` | – | – |
-| `text.delta` | – | `{segment, text}` — the same `segment` appends to the same bubble |
+| `text.delta` | – | `{segment, text, reset?}` — the same `segment` appends to the same bubble; when `reset` is true, any open streaming bubble for `segment` is cleared first (and replaced with `text` when non-empty), so an aborted attempt that the provider retries leaves no partial fragment on screen |
 | `thinking.delta` | – | `{text}` |
 | `message.assistant` | ✓ | `{segment, text, attachments?}` — the segment's final form; replace the live text with this. `attachments` lists the files the text names by local path (see below) |
 | `tool.use` | ✓ | `{id, tool, input}` — a `tool` named `mcp__divan-widgets__<name>` is a card (see *Widgets* below): `input` is the card's content, uncut, on Codex too. Gemini chats are not given the cards: its protocol shows a tool's title, never its arguments. On Gemini `input` is what the title says (`command` for a shell, `file_path` for a file tool) |
@@ -986,8 +986,9 @@ call as a compact text form (`widgets.as_text`).
 ## The ordering rule (clients)
 
 The timeline is the durable events, in `seq` order. Live `text.delta`s go into a
-temporary "streaming segment" bubble; when `message.assistant` arrives, that
-segment becomes permanent. A `tool.use` closes the segment before it.
+temporary "streaming segment" bubble (`reset: true` clears or replaces that
+segment's open bubble); when `message.assistant` arrives, that segment becomes
+permanent. A `tool.use` closes the segment before it.
 
 ## The call
 

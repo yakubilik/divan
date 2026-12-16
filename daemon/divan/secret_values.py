@@ -317,6 +317,9 @@ class Stream:
     def pending(self, kind: str, data: dict) -> str:
         """The text held for `kind` with this piece added: what to look for
         item names in before the piece goes through `feed`."""
+        if data.get("reset"):
+            self._held.pop(kind, None)
+            return str(data.get("text") or "")
         held = self._held.get(kind)
         same = held is not None and held[0].get("segment") == data.get("segment")
         return (held[1] if same else "") + str(data.get("text") or "")
@@ -325,16 +328,22 @@ class Stream:
         """(pieces to send first, this piece to send or None). The first are
         what was held for an earlier segment, which has ended."""
         first: list[tuple[str, dict]] = []
-        held = self._held.get(kind)
-        if held is not None and held[0].get("segment") != data.get("segment"):
-            first = self.flush(kind)
+        reset = bool(data.get("reset"))
+        if reset:
+            self._held.pop(kind, None)
             held = None
+        else:
+            held = self._held.get(kind)
+            if held is not None and held[0].get("segment") != data.get("segment"):
+                first = self.flush(kind)
+                held = None
         raw = (held[1] if held else "") + str(data.get("text") or "")
         self._held.pop(kind, None)
         send, keep = split(raw)
         if keep:
-            self._held[kind] = (data, keep)
-        return first, ({**data, "text": send} if send else None)
+            held_data = {k: v for k, v in data.items() if k != "reset"} if reset else data
+            self._held[kind] = (held_data, keep)
+        return first, ({**data, "text": send} if (send or reset) else None)
 
     def flush(self, kind: str | None = None) -> list[tuple[str, dict]]:
         """What is held (of `kind`, or of every kind), to send now: the stream

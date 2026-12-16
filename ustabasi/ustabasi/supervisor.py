@@ -291,10 +291,14 @@ def _auth_lost(run_dir: Path, result: dict | None) -> bool:
 #: its own that is not enough — a worker's own tests print ECONNREFUSED for a dead localhost
 #: port — so it only counts together with `net.up()` failing at the same moment. Night
 #: watch A7 (10 Oct 2026): runs that died while the Wi-Fi was down were counted as the
-#: ticket crashing, exactly as the signed-out account was before 95cf83d.
+#: ticket crashing, exactly as the signed-out account was before 95cf83d. agy says "There
+#: was a network issue" and "no such host" (14 Dec 2026, #182: three of those were three
+#: crashes and a failed ticket); git says "Could not resolve host", or times out when the
+#: router is up and the line behind it is not.
 NET_RE = re.compile(
     r"(ENOTFOUND|ECONNREFUSED|ECONNRESET|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|fetch failed"
-    r"|network (is )?unreachable|getaddrinfo)",
+    r"|network (is )?unreachable|getaddrinfo|network issue|no such host|could not resolve host"
+    r"|could(n't| not) connect to server|no route to host|connection reset|timed out|TimeoutExpired)",
     re.I,
 )
 
@@ -4965,14 +4969,35 @@ def _retry_merges(conn, cfg: dict) -> None:
     """Try again the merges `_wait_for_checkout` is holding, and the ones held blocked by a
     checkout that stayed busy past it (`_hold_for_checkout`). No account and no slot needed:
     a merge is plain git, so this runs even while the queue is paused."""
+    offline = bool(db.meta_get(conn, "net_down_since")) and not net.up()
     for t in db.all_tickets(conn, ("queued", "blocked")):
         if not (t["stage"] == "merge" if t["status"] == "queued" else _checkout_held(t)):
+            continue
+        if offline and _waits_for_network(t):
             continue
         try:
             _finish_done(conn, t, cfg, json.loads(t["verdict"] or "{}"))
         except Exception as e:  # noqa: BLE001
             log(f"#{t['id']} error while retrying the merge: {e!r}")
             db.event(conn, t["id"], "error", repr(e))
+
+
+def _waits_for_network(t) -> bool:
+    """Held in the merge stage by `_merge_offline`: the checkout wait sets merge_wait_since."""
+    return t["status"] == "queued" and t["stage"] == "merge" and not t["merge_wait_since"]
+
+
+def _merge_offline(conn, t, outcome: str) -> None:
+    """The merge could not reach the remote because the network is gone. The finished ticket
+    waits in the merge stage, tried again by `_retry_merges` once the network is back, instead
+    of going to the owner as a blocked merge: 14 Dec 2026 #183 was blocked on "Could not
+    resolve host: github.com" at 20:50 and sat there until it was restarted by hand at 00:09."""
+    if not db.meta_get(conn, "net_down_since"):
+        db.meta_set(conn, "net_down_since", db.now())
+    if not _waits_for_network(t):
+        db.event(conn, t["id"], "network", f"{outcome}; the merge is tried again when the network is back")
+        log(f"#{t['id']} merge could not reach the remote offline; waiting for the network")
+    db.update(conn, t["id"], status="queued", stage="merge", pid=None, finished_at=None)
 
 
 # ---------------------------------------------------------------- a checkout held past the wait
@@ -5304,7 +5329,8 @@ def _finish_done(conn, t, cfg: dict, verdict: dict) -> None:
     # blocked past the wait and still retried (#558); also when a retry of it brought the
     # base into the branch and is back from that check
     held = _checkout_held(t) or (rechecked and bool(t["checkout_held"]))
-    retrying = bool(t["merge_wait_since"]) or held   # held by _wait_for_checkout, said once already
+    offline = _waits_for_network(t)
+    retrying = bool(t["merge_wait_since"]) or held or offline   # held by _wait_for_checkout or _merge_offline, said once already
     if rechecked:
         db.update(conn, t["id"], base_check_round=0)
     db.update(conn, t["id"], status="done", pid=None, finished_at=db.now())
@@ -5322,6 +5348,10 @@ def _finish_done(conn, t, cfg: dict, verdict: dict) -> None:
             outcome = _merge(conn, t, cfg, allowed)
         except Exception as e:  # noqa: BLE001
             outcome = f"merge failed: {e!r}"
+        if outcome.startswith("merge failed") and NET_RE.search(outcome) and not net.up():
+            if not held:
+                _merge_offline(conn, t, outcome)
+            return
         if not (retrying and _checkout_busy(outcome)):
             db.event(conn, t["id"], "merge", outcome)
             log(f"#{t['id']} {outcome}")
@@ -5369,7 +5399,8 @@ def _finish_done(conn, t, cfg: dict, verdict: dict) -> None:
         if retrying:
             db.update(conn, t["id"], status="done", finished_at=db.now(), merge_wait_since=None,
                       checkout_held=None, escalation=None, ask=None)
-            merge_line += "⏳ " + words.say("notify.merge_checkout_was_busy") + "\n"
+            merge_line += "⏳ " + words.say("notify.merge_network_was_down" if offline
+                                            else "notify.merge_checkout_was_busy") + "\n"
         if held:
             db.event(conn, t["id"], "merge", f"checkout free again: merged by itself after being held "
                                              f"{_fmt_wait(db.now() - t['checkout_held'])}")
