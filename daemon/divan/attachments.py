@@ -14,13 +14,16 @@ Only a file the path policy would serve is lifted (inside an allowed root,
 not a secret), plus anything under the uploads folder, which the phone sent
 in the first place, plus anything in the answering chat's own TMPDIR (its
 scratch folder, `<divan home>/scratch/<chat id>`): that is where the chat was
-told to put what it makes, so a screenshot written there has to show. Only
-that one chat's folder counts, after symlinks are resolved: another chat's
-folder, the scratch root itself and the rest of the divan home (config, db,
-accounts) stay out. A path that fails all of this is simply not an
-attachment; the text still says it, and `/files` would refuse it anyway.
-`/files` serves a file in a chat's scratch folder only when that chat lifted
-it (see `in_chat_scratch` and the server's `/files`).
+told to put what it makes, so a screenshot written there has to show. The same
+rule holds for a provider's own per-conversation artifact folder (such as
+Gemini's `<gemini dir>/antigravity-cli/brain/<session id>`), where built-in
+tools save generated pictures. Only that one chat's folder counts, after
+symlinks are resolved: another chat's folder, the parent root itself and the
+rest of the divan home or account folder (config, db, tokens, settings) stay
+out. A path that fails all of this is simply not an attachment; the text still
+says it, and `/files` would refuse it anyway. `/files` serves a file in a
+chat's scratch or artifact folder only when that chat lifted it (see
+`in_owned_dir`, `in_chat_scratch` and the server's `/files`).
 
 A picture also gets a copy of itself kept here (`view`), because a screenshot
 belongs to the transcript and the file it was read from does not: the agent
@@ -39,6 +42,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterable
 from pathlib import Path
 
 from . import config
@@ -168,37 +172,45 @@ def _candidates(text: str) -> list[str]:
     return out
 
 
-def in_chat_scratch(path: str | Path, chat_id: str | None) -> bool:
-    """Is this a regular file inside this chat's own scratch folder (its TMPDIR)?
+def in_owned_dir(path: str | Path, root: Path, name: str) -> bool:
+    """Is this a regular file inside `root / name`?
 
     Both the file and the folder are resolved first, so a symlink or a `..`
-    that leads into another chat's folder, the scratch root or anywhere else
-    under the divan home is not inside. A chat folder that is itself a symlink
-    out of the scratch root does not count either. The names that hold
-    secrets stay unservable here as everywhere else.
+    that leads into a sibling folder, `root` itself or anywhere else is not
+    inside. A folder that is itself a symlink out of `root` does not count
+    either. The names that hold secrets stay unservable here as everywhere else.
     """
-    if not chat_id:
+    if not name or "/" in name or "\\" in name or name in (".", ".."):
         return False
     try:
-        scratch = config.SCRATCH_DIR.resolve(strict=True)
-        own = (config.SCRATCH_DIR / config.chat_scratch_name(chat_id)).resolve(strict=True)
+        base = root.resolve(strict=True)
+        own = (base / name).resolve(strict=True)
         p = Path(path).expanduser().resolve(strict=True)
     except Exception:
         return False
-    if own.parent != scratch or own not in p.parents or not p.is_file():
+    if own.parent != base or own not in p.parents or not p.is_file():
         return False
     if UNSERVABLE_NAMES.match(p.name):
         return False
     return not any(part in UNSERVABLE_DIRS for part in p.relative_to(own).parts)
 
 
-def extract(text: str, policy: PathPolicy, chat_id: str | None = None) -> list[dict]:
+def in_chat_scratch(path: str | Path, chat_id: str | None) -> bool:
+    """Is this a regular file inside this chat's own scratch folder (its TMPDIR)?"""
+    return bool(chat_id) and in_owned_dir(path, config.SCRATCH_DIR, config.chat_scratch_name(chat_id))
+
+
+def extract(text: str, policy: PathPolicy, chat_id: str | None = None,
+            owned_dirs: Iterable[tuple[Path, str]] = ()) -> list[dict]:
     """The attachments named in one assistant message, in order of mention.
-    `chat_id` is the chat that wrote it: a file in its own TMPDIR is lifted too."""
+    `chat_id` is the chat that wrote it: a file in its own TMPDIR is lifted too,
+    as is one in any `(root, name)` folder in `owned_dirs` (such as a Gemini
+    session's own artifact folder)."""
     if not text or "](" not in text:
         return []
     out: list[dict] = []
     uploads = UPLOAD_DIR.resolve()
+    extra = tuple(owned_dirs)
     for raw in _candidates(text):
         try:
             p = Path(raw).expanduser().resolve(strict=True)
@@ -206,7 +218,8 @@ def extract(text: str, policy: PathPolicy, chat_id: str | None = None) -> list[d
             continue
         if not p.is_file():
             continue
-        if not (uploads in p.parents or policy.is_servable(p) or in_chat_scratch(p, chat_id)):
+        if not (uploads in p.parents or policy.is_servable(p) or in_chat_scratch(p, chat_id)
+                or any(in_owned_dir(p, root, name) for root, name in extra)):
             continue
         out.append({"path": str(p), "name": p.name, "size": p.stat().st_size,
                     "kind": kind_of(p), "url": f"/files?path={p}"})

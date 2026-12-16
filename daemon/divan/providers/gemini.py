@@ -456,6 +456,13 @@ class GeminiProvider(Provider):
             return None
         return FAMILIES.index(hit[2]), (version(hit[1]), LEVELS.index(hit[3]) if hit[3] else -1)
 
+    def artifact_dir(self) -> tuple[Path, str] | None:
+        """`(brain_root, session_id)` where agy writes this conversation's
+        artifacts, including pictures from its built-in image generator."""
+        if self._agy_dir and self._session_id:
+            return Path(self._agy_dir) / "antigravity-cli" / "brain", self._session_id
+        return None
+
     # ── process / rpc ──────────────────────────────────────────────────────
     def _env(self) -> dict[str, str]:
         # The account's environment is the daemon's with what must not reach

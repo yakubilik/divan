@@ -6,6 +6,7 @@ import inspect
 import asyncio
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 # emit(event_type, payload, persist) -> None
@@ -249,6 +250,11 @@ class Provider(ABC):
             return None
         from .. import config
         return str(config.chat_scratch(self.cfg.chat_id))
+
+    def artifact_dir(self) -> tuple[Path, str] | None:
+        """`(root, folder_name)` where this CLI writes per-session artifacts,
+        or None when the tool has no separate artifact folder."""
+        return None
 
     @abstractmethod
     async def run(self, prompt: str, attachments: list[dict] | None = None) -> TurnResult: ...

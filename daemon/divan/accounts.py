@@ -173,6 +173,35 @@ def gemini_dir(acc: Account) -> Path:
     return Path(acc.home) / ".gemini" if acc.home else machine_home("gemini")
 
 
+def gemini_brain_dir(acc: Account) -> Path:
+    """The `brain` folder where agy stores a Gemini account's per-session artifacts."""
+    return gemini_dir(acc) / "antigravity-cli" / "brain"
+
+
+def gemini_sessions(chat: dict) -> list[tuple[str | None, str]]:
+    """Every `(account_id, session_id)` this chat has held on Gemini (`None`
+    for the computer's own default Gemini sign-in)."""
+    default_key = DEFAULT_ID + "-gemini"
+    pairs: list[tuple[str | None, str]] = []
+    try:
+        ids = json.loads(chat.get("session_ids") or "{}")
+    except (TypeError, ValueError):
+        ids = {}
+    if isinstance(ids, dict):
+        for key, sid in ids.items():
+            if isinstance(key, str) and key.startswith("gemini:") and isinstance(sid, str) and sid:
+                acc_id = key.split(":", 1)[1]
+                pair = (None if not acc_id or acc_id == default_key else acc_id, sid)
+                if pair not in pairs:
+                    pairs.append(pair)
+    if chat.get("provider") == "gemini" and chat.get("provider_session_id"):
+        acc_id = chat.get("account_id")
+        pair = (None if not acc_id or acc_id == default_key else str(acc_id), str(chat["provider_session_id"]))
+        if pair not in pairs:
+            pairs.append(pair)
+    return pairs
+
+
 def agy_env(acc: Account) -> dict[str, str]:
     """The environment for an agy command that takes no `--gemini-dir`
     (`usage`, `models`, `-p`): HOME is the account's folder, so its `.gemini` is
