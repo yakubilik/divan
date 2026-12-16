@@ -466,7 +466,7 @@ def test_the_preamble_sends_sign_ins_and_codes_to_a_handover(tmp_path):
     assert "never ask for a password or a code in the chat" in line
     assert "A sign-in in a browser you drive is yours first" in line
     assert "only when you truly cannot pass it" in line and "never solve one" in line
-    for rule in ("without printing it", "Never retry a password a site refused",
+    for rule in ("on stdin, never as an argument, without printing it", "Never retry a password a site refused",
                  "signing in is not signing up", "or use a solving service"):
         assert rule in line, rule
     assert "`outcome: done`" in line and "never what they typed" in line
