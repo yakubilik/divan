@@ -450,7 +450,8 @@ def test_a_restart_closes_an_open_handover_as_dropped(tmp_path):
 
 
 def test_the_preamble_sends_sign_ins_and_codes_to_a_handover(tmp_path):
-    """Every agent is told: a captcha, a sign-in page or a 2FA code goes
+    """Every agent is told: a sign-in is its own to try first with what the
+    computer holds; only a captcha, or a sign-in or code it cannot pass, goes
     through `divan handover`, never through a password asked for in the chat,
     and the flags it names are the command's own."""
     import subprocess
@@ -463,6 +464,11 @@ def test_the_preamble_sends_sign_ins_and_codes_to_a_handover(tmp_path):
     line = preamble.captcha_line()
     assert f"{sys.executable} -m divan handover --reason captcha|login|code" in line
     assert "never ask for a password or a code in the chat" in line
+    assert "A sign-in in a browser you drive is yours first" in line
+    assert "only when you truly cannot pass it" in line and "never solve one" in line
+    for rule in ("on stdin, never as an argument, without printing it", "Never retry a password a site refused",
+                 "signing in is not signing up", "or use a solving service"):
+        assert rule in line, rule
     assert "`outcome: done`" in line and "never what they typed" in line
     pc = ProviderConfig(model="opus", effort=None, perm_mode="ask", cwd=str(tmp_path), session_id=None)
     for tool in ("claude", "codex"):
