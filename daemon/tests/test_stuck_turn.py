@@ -30,11 +30,39 @@ def test_dropping_a_session_mid_turn_ends_the_turn(rig):
         await send(host, cid, "Long job", "m0")
         await until(lambda: len(provider.calls) == 1)
         assert host.db.get_chat(cid)["status"] == "running"
+        host.db.append_event(cid, "tool.use", {"id": "t1", "tool": "Bash", "input": {}})
 
         await host.sessions.drop(cid)       # what a sign-out or account delete does
 
         assert host.db.get_chat(cid)["status"] == "idle"
         assert [e["data"].get("stop_reason") for e in ends(host, cid)] == ["interrupted"]
+        # No call is left drawn running with nothing to finish it.
+        assert [e["data"]["id"] for e in host.db.events(cid) if e["event"] == "tool.result"] == ["t1"]
+    asyncio.run(go())
+
+
+def test_a_send_while_the_session_closes_keeps_its_turn(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        provider = rig[1][cid] = InterruptibleProvider()
+        first, second = asyncio.Event(), asyncio.Event()
+        provider.gates = [first, second]
+        provider.interrupt = lambda: asyncio.sleep(0)
+        await send(host, cid, "Long job", "m0")
+        await until(lambda: len(provider.calls) == 1)
+
+        dropping = asyncio.create_task(host.sessions.drop(cid))
+        await asyncio.sleep(0)
+        await send(host, cid, "Next one", "m1")
+        await dropping
+
+        session = host.sessions.peek(cid)
+        assert session is not None and session.is_busy()
+        assert host.db.get_chat(cid)["status"] == "running"
+        second.set()
+        await session.running
+        assert host.db.get_chat(cid)["status"] == "idle"
     asyncio.run(go())
 
 
@@ -43,12 +71,28 @@ def test_stop_ends_a_turn_nothing_runs(rig):
         host = rig[0]()
         cid = chat(host)
         host.db.update_chat(cid, status="running")
+        host.db.append_event(cid, "message.user", {"text": "Dummy request"}, turn_id="lost")
         assert host.sessions.peek(cid) is None
 
         assert await host.h_chat_interrupt(None, {"chat_id": cid}) == {}
 
         assert host.db.get_chat(cid)["status"] == "idle"
         assert len(ends(host, cid)) == 1
+        # Stopped means stopped: a restart does not run that message again.
+        assert host.db.deliveries(cid, ("running", "pending")) == []
+    asyncio.run(go())
+
+
+def test_nothing_is_settled_once_the_daemon_lets_go_for_a_restart(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        host.db.update_chat(cid, status="running")
+        await host.sessions.detach_all()
+
+        await host.sessions.settle(cid)
+
+        assert host.db.get_chat(cid)["status"] == "running"
     asyncio.run(go())
 
 
