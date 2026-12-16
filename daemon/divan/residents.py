@@ -139,6 +139,10 @@ DAILY_CAP = 24
 #: Failures in a row after which a routine is switched off.
 FAIL_LIMIT = 10
 FAIL_TELL = 3    # failures in a row before the owner hears of it
+#: A routine whose runs are at least this far apart is told at the second
+#: failure in a row: three failed dailies are three missed days (16 Dec 2026).
+FAIL_TELL_SPARSE = 2
+SPARSE_GAP_S = 20 * 3600
 #: Settling in: routines an agent may set itself there, and the shortest gap
 #: between two runs of one. Tighter than what an owner may ask for, because
 #: nobody asked for these.
@@ -1402,6 +1406,14 @@ class Scheduler:
             outcome = Outcome(error=str(exc) or exc.__class__.__name__)
         await self._finish(run_id, routine, outcome, seen)
 
+    def _fail_tell(self, routine: dict, now: float) -> int:
+        """Failures in a row before the owner hears of them: fewer when runs are a day apart."""
+        try:
+            gap = parse_schedule(routine["schedule"], now).shortest_gap(now)
+        except ResidentError:
+            gap = None
+        return FAIL_TELL_SPARSE if gap and gap >= SPARSE_GAP_S else FAIL_TELL
+
     def _told(self, routine: dict) -> list[str]:
         sent = [r["result"] for r in self.store.runs(routine["id"], limit=10)
                 if r["status"] == "reported" and r.get("delivered") and r.get("result")]
@@ -1443,7 +1455,7 @@ class Scheduler:
                 # It comes back by itself; a word only when it is over. The
                 # attempt's chat goes: each one left a failed chat behind.
                 self._arm_again(fresh, SETTLE_RETRY_S[min(streak, len(SETTLE_RETRY_S)) - 1])
-            elif streak == FAIL_TELL:
+            elif streak == self._fail_tell(fresh, now):
                 # One failed run (a timeout, a blip) is the routine's business; the
                 # owner hears when it keeps failing (5 Dec 2026).
                 text = f"\"{fresh['title']}\" failed {streak} times in a row: {str(failed)[:300]}"
