@@ -240,14 +240,14 @@ try {
   assert.equal(last.pcm.length, 125 * 128, 'with what was heard before it was refused');
   assert.equal(log.at(-1) === 'mic closed' && log.at(-2), 'cue /sounds/exit_voice_mode.mp3');
 
-  console.log('── `talk` false: POST /dictate, no socket and no sounds');
+  console.log('── `talk` false: POST /dictate, no socket, the same two sounds');
   await paired({ studio: computer(false) });
   await reset('');
   await tap();
   await speak(100);
   await tap();
   await until('Written the other way.');
-  assert.deepEqual(log, ['mic open', 'mic closed']);
+  assert.deepEqual(log, ['mic open', 'cue /sounds/enter_voice_mode.mp3', 'cue /sounds/exit_voice_mode.mp3', 'mic closed']);
   assert.equal(posts.length, 1);
   assert.equal(posts[0].pcm.length, 100 * 128);
   assert.match(posts[0].url.searchParams.get('prompt'), /^studio, hush, quire, commit, /);

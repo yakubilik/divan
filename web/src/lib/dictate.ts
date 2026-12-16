@@ -726,8 +726,7 @@ export function useDictation({ onCommit, names = [], keep = [], whisper, scopeKe
     return () => { alive = false; };
   }, [lang, !!whisper]);
 
-  const talks = !!whisper?.talk;
-  useEffect(() => { if (talks) loadCues(); }, [talks]);
+  useEffect(() => { if (whisper) loadCues(); }, [!!whisper]);
 
   useEffect(() => {
     if (state !== 'listening') return;
@@ -798,7 +797,7 @@ export function useDictation({ onCommit, names = [], keep = [], whisper, scopeKe
     try {
       const opened = await capture((pcm) => { if (mine === run.current) sendPhrase(pcm); });
       if (mine !== run.current || !wanted.current) { opened.cancel(); return; }
-      cap.current = opened;
+      cap.current = { ...opened, stop: () => { playCue('stop'); return opened.stop(); } };
     } catch (e: any) {
       if (mine !== run.current) return;
       setError(e?.name === 'NotAllowedError'
@@ -808,6 +807,7 @@ export function useDictation({ onCommit, names = [], keep = [], whisper, scopeKe
       return;
     }
     if (!wanted.current) { cap.current.cancel(); finish(); return; }
+    playCue('start');
     setState('listening');
   }, [finish, sendPhrase]);
 
