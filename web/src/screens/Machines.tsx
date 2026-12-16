@@ -14,7 +14,7 @@ import { t } from '../lib/i18n';
 import { uptime } from '../lib/format';
 import { STALE_AFTER_S, type DivanView, type HostView } from '../lib/divan';
 import {
-  ACTION_LABEL, executorLines, machineLines, quotaVerdict, resetsWords, useThresholds,
+  ACTION_LABEL, machineLines, quotaVerdict, resetsWords, useThresholds,
   type MachineAction,
 } from '../lib/machine';
 import { useFleet } from '../lib/fleet';
@@ -191,7 +191,7 @@ export function PairCard({
   );
 }
 
-/** Fleet-wide quota ring and executors summary: side by side in `.dv-prefs-cols`
+/** Fleet-wide quota ring: side by side in `.dv-prefs-cols`
  *  at the top of Accounts, or stacked in a narrow aside. */
 export function FleetSummary({ view, onView, stacked = false }: {
   view: DivanView;
@@ -203,7 +203,6 @@ export function FleetSummary({ view, onView, stacked = false }: {
   const left = view.quota.left != null && !view.quota.unknown ? Math.max(0, Math.min(1, view.quota.left)) : null;
   const low = quota.state === 'warn' || quota.state === 'stop' || quota.state === 'spent';
   const resets = view.quota.resets_at != null ? resetsWords(view.quota.resets_at, view.now) : '';
-  const workers = executorLines(view);
 
   const body = (
     <>
@@ -237,24 +236,6 @@ export function FleetSummary({ view, onView, stacked = false }: {
           <button type="button" className="dv-btn dv-btn--ghost dv-hit" onClick={() => onView('quota')}>{t('machineChange')}</button>
           <button type="button" className="dv-btn dv-btn--ghost dv-hit" onClick={() => onView('fleet')}
             title={t('machinesEverySessionRunningAnywhere')}>{t('machinesPlanLimits')}</button>
-        </div>
-      </section>
-      <section style={{ minWidth: 0 }}>
-        <div className="dv-sec" style={{ alignItems: 'center', minHeight: 30 }}>
-          <h3>{t('shellExecutors')}</h3><span className="dv-meta">{workers.length}</span>
-          <button type="button" className="dv-btn dv-btn--ghost dv-hit"
-            onClick={() => onView('executors')}>{t('machinesAll')}</button>
-        </div>
-        <div className="dv-glass" style={{ borderRadius: 'var(--radius-md)', padding: '2px 14px' }}>
-          {workers.map((e) => (
-            <div key={e.key} className="dv-live" style={{ padding: '12px 4px' }}>
-              <i className={`dv-dot${e.tone === 'run' ? ' dv-dot--run' : e.tone === 'amber' ? ' dv-dot--ask' : e.tone === 'red' ? ' dv-dot--stuck' : ''}`} aria-hidden="true" />
-              <span className="t">{e.who}</span>
-              <span className="dv-meta" style={e.tone === 'amber' ? { color: T.amber } : e.tone === 'red' ? { color: T.red } : undefined}>
-                {[e.machine?.replace(/\.local$/, ''), e.says].filter(Boolean).join(' · ')}
-              </span>
-            </div>
-          ))}
         </div>
       </section>
     </>

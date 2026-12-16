@@ -446,7 +446,6 @@ const onComputers = (label) => () => click([...doc.querySelectorAll('[data-machi
 // answers; here it never has, so its row offers only Try again.
 await way('Computers › Plan limits', '/machine/machines', '/machine/fleet', onComputers('Plan limits'));
 await way('Computers › the quota\'s Change', '/machine/machines', '/machine/quota', onComputers('Change'));
-await way('Computers › the executors\' All', '/machine/machines', '/machine/executors', onComputers('All'));
 // The three sections of Settings at the address with its side menu (8 Dec
 // 2026): each press is one entry, Back is the section before it, and a reload
 // of each lands on it. General is the page's own address.

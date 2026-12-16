@@ -2911,16 +2911,15 @@ group('Chat and Machine (HANDOVER §4.8, §4.9), and where a branch link leads')
     await click([...doc.querySelectorAll('[data-machine-page] button')].find((b) => (b.textContent ?? '').trim().startsWith(label)));
     under[v] = w.location.pathname === `/machine/${v}`;
   }
-  for (const [label, v] of [['Plan limits', 'fleet'], ['Change', 'quota'], ['All', 'executors']]) {
+  for (const [label, v] of [['Plan limits', 'fleet'], ['Change', 'quota']]) {
     await click(machineTab('Accounts'));
     await click([...doc.querySelectorAll('[data-machine-page] button')].find((b) => (b.textContent ?? '').trim() === label));
     under[v] = w.location.pathname === `/machine/${v}`;
   }
   await click(machineTab('Accounts'));
   const accountsText = doc.querySelector('[data-machine-page]')?.textContent ?? '';
-  under.accountsOrder = accountsText.includes('Quota') && accountsText.includes('Executors')
-    && accountsText.indexOf('Quota') < accountsText.indexOf('Executors')
-    && accountsText.indexOf('Executors') < accountsText.indexOf('Add Claude account');
+  under.accountsOrder = accountsText.includes('Quota') && !accountsText.includes('Executors')
+    && accountsText.indexOf('Quota') < accountsText.indexOf('Add Claude account');
   await click(machineTab('Settings'));
   const settingsText = doc.querySelector('[data-machine-page]')?.textContent ?? '';
   under.sections = settingsText.includes('Default folder') && settingsText.includes('Archive idle chats')
@@ -2967,7 +2966,7 @@ group('Chat and Machine (HANDOVER §4.8, §4.9), and where a branch link leads')
   if (confirmDel) await click(confirmDel);
   await settle();
   const deleted = sent('account.delete');
-  ok('Machine has three underline tabs at their own paths (Accounts, Terminal, Settings), Add pairing toggle, and single-computer picker; Screen, Folders and Update open from Settings; Plan limits, Change and All open from Accounts; Quota and Executors stand above sign-ins on Accounts; Settings orders computer settings, General and More; Terminal takes a command; account.login and account.delete still go out',
+  ok('Machine has three underline tabs at their own paths (Accounts, Terminal, Settings), Add pairing toggle, and single-computer picker; Screen, Folders and Update open from Settings; Plan limits and Change open from Accounts; Quota stands above sign-ins on Accounts, with no Executors list; Settings orders computer settings, General and More; Terminal takes a command; account.login and account.delete still go out',
     JSON.stringify(paths) === JSON.stringify(['/machine/accounts', '/machine/terminal', '/machine/settings'])
     && Object.values(under).every(Boolean)
     && command && login && deleted,

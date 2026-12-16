@@ -160,8 +160,8 @@ group('title computer picker, underline tabs, and moved sections');
     && machines.drawer.includes('class="dv-mtabs"')
     && !machines.drawer.includes('dv-seg'),
     words(machines.drawer).slice(0, 200));
-  ok('old /machine/machines opens Accounts: quota ring and executors summary above the sign-ins',
-    has(machines.body, 'Quota', 'warn 20%', 'stop 5%', 'Change', 'Plan limits', 'Executors', 'All', 'Accounts', 'Add Claude account'),
+  ok('old /machine/machines opens Accounts: quota ring above the sign-ins',
+    has(machines.body, 'Quota', 'warn 20%', 'stop 5%', 'Change', 'Plan limits', 'Accounts', 'Add Claude account'),
     words(machines.body).slice(0, 240));
 
   const executors = page('executors');
@@ -174,11 +174,11 @@ group('title computer picker, underline tabs, and moved sections');
 
   const accounts = page('accounts');
   const bodyWords = words(accounts.body);
-  ok('Accounts shows the quota ring and executors summary above the chosen computer’s sign-ins',
-    has(accounts.body, 'Quota', 'warn 20%', 'stop 5%', 'Executors', 'Accounts', 'Add Claude account',
+  ok('Accounts shows the quota ring above the chosen computer’s sign-ins, with no executors list',
+    has(accounts.body, 'Quota', 'warn 20%', 'stop 5%', 'Accounts', 'Add Claude account',
       'Rename', 'Sign out', 'plan:', 'left', 'more', 'Account pool', 'Move a sign-in from another computer')
-    && bodyWords.indexOf('Quota') < bodyWords.indexOf('Executors')
-    && bodyWords.indexOf('Executors') < bodyWords.indexOf('Add Claude account'),
+    && !bodyWords.includes('Executors')
+    && bodyWords.indexOf('Quota') < bodyWords.indexOf('Add Claude account'),
     bodyWords.slice(0, 260));
 
   const quota = page('quota');
