@@ -74,11 +74,22 @@ def secret_line() -> str:
 
 
 def captcha_line() -> str:
-    """What an agent does when a browser it drives is stopped by a captcha, a
-    site's sign-in page or a two-factor code: hand it over, never ask."""
+    """What an agent does when a browser it drives meets a sign-in page, a
+    two-factor code or a captcha: sign in itself first, hand over only what it
+    cannot pass, never ask. The owner's rule: agents come to the person only
+    when truly stuck."""
     return (
-        "A captcha, a site's sign-in page or a 2FA / e-mail code in a browser you drive is for the "
-        "person, not you: never solve a captcha or use a solving service, and never ask for a "
+        "A sign-in in a browser you drive is yours first. Look before handing it over: your own "
+        "browser profiles already signed in, \"Continue with Google\" through a Google account "
+        f"signed in there, your own keychain (`security dump-keychain{keychain.hint()} | grep svce` "
+        "lists its items; pipe a password from "
+        f"`security find-generic-password -s NAME -w{keychain.hint()}` into the program that types "
+        "it, on stdin, never as an argument, without printing it), a "
+        "mailed code from an inbox you can open. Never retry a password a site refused (it locks "
+        "the account), and signing in is not signing up: no new account, password reset or new app "
+        "grant unless the person asked. Hand the page to the person only when you truly cannot "
+        "pass it: a captcha (never solve one or use a solving service), a code or device "
+        "confirmation you cannot reach, or no credential for the site here; never ask for a "
         f"password or a code in the chat. Run `{sys.executable} -m divan handover --reason "
         "captcha|login|code` (`--port N` for the browser's DevTools port, `--url-match` part of the "
         "tab's address if several are open, `--until url:/home` or `--until selector:CSS` for what "
