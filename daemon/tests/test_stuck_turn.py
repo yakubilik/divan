@@ -128,3 +128,25 @@ def test_reaper_ends_stale_turns_and_leaves_live_ones(rig):
         await host.sessions.get(live).running
         assert host.db.get_chat(live)["status"] == "idle"
     asyncio.run(go())
+
+
+def test_an_open_question_after_the_turn_is_not_a_stuck_turn(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        session = host.sessions.get(cid)
+        # A helper left running after the turn asks for approval: no turn task.
+        asking = asyncio.create_task(session._approval("Bash", {"command": "ls"}, None))
+        await until(lambda: session.pending)
+        assert host.db.get_chat(cid)["status"] == "awaiting_approval"
+        with host.db._lock:
+            host.db._c.execute("UPDATE chats SET updated_at=? WHERE id=?", (time.time() - 3600, cid))
+            host.db._c.commit()
+
+        await host.sessions.settle_stale()
+        assert host.db.get_chat(cid)["status"] == "awaiting_approval"
+
+        assert session.respond(next(iter(session.pending)), "allow")
+        await asking
+        assert host.db.get_chat(cid)["status"] == "idle"
+    asyncio.run(go())

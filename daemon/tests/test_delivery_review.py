@@ -517,6 +517,7 @@ def test_multiple_approvals_keep_waiting_until_last_response(rig):
         host = rig[0]()
         cid = chat(host)
         session = host.sessions.get(cid)
+        session.running = asyncio.create_task(asyncio.Event().wait())    # the turn asking
         tasks = [asyncio.create_task(session._approval('Read', {'path': f'dummy-{i}'}, None)) for i in range(2)]
         await until(lambda: len(session.pending) == 2)
         first, second = list(session.pending)
@@ -527,6 +528,7 @@ def test_multiple_approvals_keep_waiting_until_last_response(rig):
         assert await tasks[1] == 'deny'
         assert host.db.get_chat(cid)['status'] == 'running'
         assert not session.pending and not session._approval_inputs
+        session.running.cancel()
     asyncio.run(go())
 
 
@@ -816,6 +818,7 @@ def test_approval_timeout_does_not_clear_another_waiting_request(rig):
         cid = chat(host)
         session = host.sessions.get(cid)
         session.cfg.approval_timeout_s = 0.02
+        session.running = asyncio.create_task(asyncio.Event().wait())    # the turn asking
         first = asyncio.create_task(session._approval('Read', {'path': 'dummy-first'}, None))
         await until(lambda: len(session.pending) == 1)
         session.cfg.approval_timeout_s = 10
@@ -826,6 +829,7 @@ def test_approval_timeout_does_not_clear_another_waiting_request(rig):
         session.respond(next(iter(session.pending)), 'allow')
         assert await second == 'allow'
         assert host.db.get_chat(cid)['status'] == 'running'
+        session.running.cancel()
     asyncio.run(go())
 
 

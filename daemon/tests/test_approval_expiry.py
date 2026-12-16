@@ -108,12 +108,14 @@ def test_a_cancelled_request_is_resolved_not_left_open(tmp_path):
     session = _session(db, 60)
 
     async def run():
+        session.running = asyncio.create_task(asyncio.Event().wait())    # the turn asking
         task = asyncio.create_task(session._approval("Bash", {"command": "dropdb x"}, "danger"))
         await asyncio.sleep(0.01)
         request_id = next(iter(session.pending))
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+        session.running.cancel()
         return request_id
 
     request_id = asyncio.run(run())

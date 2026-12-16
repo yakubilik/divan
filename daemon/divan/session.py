@@ -507,7 +507,9 @@ class ChatSession:
                 fut.cancel()
             chat = self.db.get_chat(self.chat_id) or {}
             if chat.get("status") == "awaiting_approval":
-                await self._set_status("awaiting_approval" if self.pending else "running")
+                # Asked by a helper after the turn ended: nothing is running.
+                await self._set_status("awaiting_approval" if self.pending
+                                       else "running" if self.is_busy() else "idle")
 
     def respond(self, request_id: str, decision: str, response: object = None) -> bool:
         """Answer a waiting request. False when it is no longer waiting: see `approval_gone`."""
@@ -2035,8 +2037,8 @@ class ChatSession:
         a crash. Its row still said running and every screen still drew it
         working, with nothing left that would ever finish it (16 Dec 2026: a
         chat "thinking" for over an hour after its account was signed out)."""
-        if self.is_busy() or self.lock.locked():
-            return                  # a turn is under way here after all
+        if self.is_busy() or self.lock.locked() or any(not f.done() for f in self.pending.values()):
+            return                  # a turn is under way here after all, or a helper's question is open
         chat = self.db.get_chat(self.chat_id)
         if chat is None or chat.get("status") == "idle":
             return
