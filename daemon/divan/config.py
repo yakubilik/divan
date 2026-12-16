@@ -459,6 +459,13 @@ class Config:
                 cfg.port = int(os.environ["DIVAN_PORT"])
             cfg.save()
             return cfg
+        return cls._read()
+
+    @classmethod
+    def _read(cls) -> "Config":
+        """The file as it is now. Unlike `load`, a missing file is an error here
+        (FileNotFoundError), never a default written in its place: this is also
+        read with the write lock held, which a save would wait on forever."""
         raw = tomllib.loads(CONFIG_PATH.read_text())
         devices = {
             did: _device(did, d) for did, d in raw.pop("devices", {}).items()
@@ -516,6 +523,35 @@ class Config:
         LOG_DIR.mkdir(exist_ok=True)
         with _writing():
             self._save()
+
+    def _change_file(self, change: Callable[["Config"], bool]) -> None:
+        """Make one change to config.toml as the file is now, and write only that.
+
+        `save()` writes this process's whole picture of the file. A command
+        that read it long ago and saves now puts back every setting written
+        since. On 15 Dec 2026 a helper that loaded config.toml once and called
+        the daemon every 20 s for eight hours did that on every call: what had
+        been written meanwhile (the pool switched from the phone, an account's
+        key expiry, an `[executor]` table) was gone again within seconds.
+
+        So `change` gets a copy read fresh, under the lock every save holds for
+        its own read and write, and that copy is what is written: a save from
+        another process cannot land between the read and the write and be
+        lost. `change` returns False when it found nothing to do, and then
+        nothing is written.
+
+        With no file yet there is nothing to write over, and this process's
+        own picture becomes the file, as `save()` would make it.
+        """
+        CONFIG_DIR.mkdir(mode=0o700, exist_ok=True)
+        LOG_DIR.mkdir(exist_ok=True)
+        with _writing():
+            try:
+                fresh = type(self)._read()
+            except FileNotFoundError:
+                fresh = self
+            if change(fresh):
+                fresh._save()
 
     def _save(self) -> None:
         # The tunnel's settings are only ever written by hand, so the file is
@@ -645,15 +681,28 @@ class Config:
     def add_device(self, name: str, tunnel: bool = False, access_for: str | None = None,
                    token_of: Callable[[str], str] | None = None) -> tuple[Device, str]:
         """A new device and its token. `token_of`, given the new id, makes the
-        token instead of chance: see `access_device`."""
+        token instead of chance: see `access_device`.
+
+        Written onto the file as it is now, the device and nothing else
+        (`_change_file`): a command that loaded the file long ago and mints a
+        device for every call must not put its old settings back each time.
+        This process keeps the device in its own copy as well, counted as one
+        already on disk, so its token works here at once, a later save of this
+        copy writes it again, and a revoke from elsewhere drops it here too."""
         did = secrets.token_hex(6)
         token = token_of(did) if token_of else secrets.token_urlsafe(32)
         dev = Device(
             id=did, name=name, token_hash=self.hash_token(token), created_at=time.time(),
             tunnel=tunnel, access_for=access_for,
         )
+
+        def add(cfg: Config) -> bool:
+            cfg.devices[dev.id] = dev
+            return True
+
+        self._change_file(add)
         self.devices[dev.id] = dev
-        self.save()
+        self._disk_ids = {*getattr(self, "_disk_ids", self.devices), dev.id}
         return dev, token
 
     def access_device(self, email: str, host: str, token_of: Callable[[str], str]) -> tuple[Device, str]:
@@ -943,9 +992,11 @@ class Config:
         last minutes (a captcha waits for a person), and meanwhile the daemon
         writes settings the phone changed. Saving the stale copy put them back
         — the account pool switched on from the phone was off again on disk
-        after one `divan captcha` (23 Nov 2026).
+        after one `divan captcha` (23 Nov 2026). The read and the write share one
+        hold of the lock (`_change_file`), so a save landing between them is
+        not lost either.
         """
-        type(self).load().revoke(device_id, remember=False)
+        self._change_file(lambda cfg: cfg.devices.pop(device_id, None) is not None)
         self.devices.pop(device_id, None)
 
     # ── network ────────────────────────────────────────────────────────────

@@ -593,11 +593,13 @@ class Door:
             # The phone never got its token, or the device could not be written
             # down: either way this device is nobody's. The code is spent;
             # pairing again takes a new one.
-            # Only what this pairing made. `add_device` saves, and a save
-            # folds in whatever `divan pair` wrote meanwhile: those devices
-            # are somebody else's and stay. When `add_device` itself failed
-            # there is no `dev` to name, so it is the one that is neither from
-            # before nor on disk.
+            # Only what this pairing made. The save below folds in whatever
+            # `divan pair` wrote meanwhile: those devices are somebody else's
+            # and stay. `add_device` wrote its device to the file and holds it
+            # as one on disk, so dropping it here takes it off the file too.
+            # When `add_device` itself failed there is no `dev` to name, so it
+            # is any that is neither from before nor on disk (there should be
+            # none: it holds its device only once the file has it).
             mine = [dev.id] if dev is not None else [
                 d for d in self.cfg.devices
                 if d not in had and d not in getattr(self.cfg, "_disk_ids", ())]

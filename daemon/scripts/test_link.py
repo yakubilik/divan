@@ -130,6 +130,30 @@ async def main() -> None:
           "the answer carries that device's token and the certificate the door will look for")
     check(told == [answer.get("device_id")], "the phones already paired are told", str(told))
 
+    # Adding a device writes only that device onto the file as it is now; the
+    # daemon keeps it in memory, and its own next save keeps it on disk.
+    token = answer.get("token", "")
+    on_disk = Config.load().devices.get(answer.get("device_id", ""))
+    check(dev is not None and on_disk is not None and on_disk.link_fp == dev.link_fp,
+          "the paired device is on disk, with the certificate the door will look for")
+    cfg.save()
+    check(dev is not None and dev.id in Config.load().devices and cfg.find_device_by_token(token) is dev,
+          "and the daemon's next save keeps it, its token still good")
+
+    # A pairing that fails once its device is written leaves no device behind,
+    # in memory or on disk, and the daemon's next save does not bring it back.
+    def unsigned(*_args):
+        raise RuntimeError("no certificate today")
+    identity.sign_device = unsigned
+    try:
+        failed, _ = await Phone().pair(port, link.mint_code("Broken phone"))
+    finally:
+        del identity.sign_device
+    cfg.save()
+    left = [d.id for d in (*cfg.devices.values(), *Config.load().devices.values()) if d.name == "Broken phone"]
+    check(failed == {"ok": False, "error": "failed"} and not left,
+          "a pairing that fails after its device was written leaves none behind", f"{failed} {left}")
+
     again, _ = await Phone().pair(port, code)
     check(again == {"ok": False, "error": "bad_code"}, "the same code a second time is refused", str(again))
 

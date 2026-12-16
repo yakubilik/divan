@@ -246,6 +246,9 @@ def main() -> None:
     cfg.allowed_roots = [str(projects)]
     cfg.auto_update = False
     cfg.demo = True
+    # Written down before the device: adding one writes only the device,
+    # and the daemon started below reads these from the file.
+    cfg.save()
     _, token = cfg.add_device("test")
     (TMP / "home").mkdir()
 

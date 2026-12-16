@@ -96,3 +96,25 @@ def test_the_running_daemon_refuses_a_token_revoked_elsewhere_at_once(tmp_path: 
     Config.load().revoke(dev.id)        # `divan revoke`, nothing else in between
 
     assert daemon.find_device_by_token(token) is None
+
+
+def test_a_device_the_daemon_adds_survives_its_next_save(tmp_path: Path, monkeypatch):
+    """The daemon's own pairing (link.py) writes only its new device onto the
+    file: the device is found by its token at once, the daemon's next save
+    keeps it with what was set on it since, and a `divan pair` made since the
+    daemon last read the file is kept as well."""
+    _isolate(tmp_path, monkeypatch)
+    daemon = Config.load()
+    peer, peer_token = Config.load().add_device("peer")
+
+    dev, token = daemon.add_device("phone")
+    assert daemon.find_device_by_token(token) is dev
+    assert dev.id in Config.load().devices
+    dev.link_fp = "ab" * 32
+    daemon.save()
+
+    after = Config.load()
+    assert after.devices[dev.id].link_fp == "ab" * 32
+    assert peer.id in after.devices
+    assert daemon.find_device_by_token(token) is dev
+    assert daemon.find_device_by_token(peer_token) is not None
