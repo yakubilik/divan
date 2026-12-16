@@ -88,6 +88,10 @@ REVIVE_MAX = 2
 # (`has_background`). A helper or a build finishes well inside it; a dev server
 # that never ends stops holding the chat after it.
 BG_KEEPALIVE_S = 3 * 3600
+# How long a chat may say it is working with no turn running before the reaper
+# ends that turn for it (`SessionManager.settle_stale`). Well past the instant
+# between a send marking the chat running and its turn starting.
+STALE_STATUS_S = 60
 REVIVE_PROMPT = ("[Divan] The process running this session was stopped from outside in the "
                  "middle of your turn and has been started again. Nobody asked anything new. Carry on "
                  "with what you were doing from where it stopped; do not start over, and do not "
@@ -503,7 +507,11 @@ class ChatSession:
                 fut.cancel()
             chat = self.db.get_chat(self.chat_id) or {}
             if chat.get("status") == "awaiting_approval":
-                await self._set_status("awaiting_approval" if self.pending else "running")
+                # Asked by a helper after the turn ended: nothing is running.
+                # A turn `close` cut is `end_cut_turn`'s to end.
+                await self._set_status("awaiting_approval" if self.pending
+                                       else "running" if self.is_busy() or getattr(self, "_cut", False)
+                                       else "idle")
 
     def respond(self, request_id: str, decision: str, response: object = None) -> bool:
         """Answer a waiting request. False when it is no longer waiting: see `approval_gone`."""
@@ -2025,6 +2033,31 @@ class ChatSession:
             self._interrupting -= 1
         await self._stop_turn(self.provider)
 
+    async def end_cut_turn(self) -> None:
+        """End a turn whose task stopped before `_finish`: cancelled by `close`
+        (a sign-out, delete or move of the chat's account mid-turn), or lost to
+        a crash. Its row still said running and every screen still drew it
+        working, with nothing left that would ever finish it (16 Dec 2026: a
+        chat "thinking" for over an hour after its account was signed out)."""
+        if self.is_busy() or self.lock.locked() or any(not f.done() for f in self.pending.values()):
+            return                  # a turn is under way here after all, or a helper's question is open
+        chat = self.db.get_chat(self.chat_id)
+        if chat is None or chat.get("status") == "idle":
+            return
+        log.info("chat %s: ending a turn nothing runs any more (it said %s)", self.chat_id, chat["status"])
+        # Nothing awaited until the status is written: a send let in meanwhile
+        # would have its own turn ended with this one.
+        stopped = self.db.cancel_deliveries(self.chat_id, ("running",))
+        tools = self.db.close_open_tools(self.chat_id, "Stopped.")
+        self._asked_at = None       # a turn cut off is not news worth a push
+        await self._finish(last_preview="Stopped")
+        await self._broadcast_delivery(stopped)
+        for ev in tools:
+            await self.broadcast(ev)
+        # Ending is not news either: an archived chat stays archived.
+        self._archived_mid_turn = bool(chat.get("archived"))
+        await self.emit("turn.done", {"cost_usd": 0.0, "stop_reason": "interrupted"}, True)
+
     def _stop_review(self) -> None:
         # Its CLI goes with it (`hermes.run_review_cli`); a daemon that comes
         # back counts the chat again.
@@ -2033,13 +2066,19 @@ class ChatSession:
 
     async def close(self) -> None:
         self._stop_review()
-        await self.interrupt()
-        if self.running and not self.running.done():
-            self.running.cancel()
-        if self.provider:
-            await self.provider.close()
-            self.provider = None
-            self._provider_quota_owner = None
+        try:
+            await self.interrupt()
+            if self.running and not self.running.done():
+                self._cut = True
+                self.running.cancel()
+                await asyncio.gather(self.running, return_exceptions=True)
+        finally:
+            # Even when the close itself is cancelled: a CLI left open here
+            # belongs to a session nobody holds any more.
+            if self.provider:
+                await self.provider.close()
+                self.provider = None
+                self._provider_quota_owner = None
 
     def survives_restart(self) -> bool:
         """Whether this chat's CLI outlives the daemon (`held.py`). A chat with
@@ -2147,6 +2186,8 @@ class SessionManager:
         self.pool_on = pool_on
         self.live_account = live_account
         self.sessions: dict[str, ChatSession] = {}
+        # Set once every CLI is let go of for a restart (`detach_all`).
+        self.detached = False
 
     def get(self, chat_id: str) -> ChatSession:
         s = self.sessions.get(chat_id)
@@ -2171,8 +2212,20 @@ class SessionManager:
 
     async def drop(self, chat_id: str) -> None:
         s = self.sessions.pop(chat_id, None)
-        if s:
+        if not s:
+            return
+        try:
             await s.close()
+        finally:
+            # Only a turn it cut (even if closing the CLI then failed), and
+            # not when a send meanwhile opened a new session: that turn is live.
+            try:
+                if getattr(s, "_cut", False) and chat_id not in self.sessions:
+                    await s.end_cut_turn()
+            except Exception:
+                log.exception("could not end the turn of chat %s", chat_id)
+            finally:
+                s._cut = False
 
     async def reap_idle(self) -> None:
         now = time.monotonic()
@@ -2186,6 +2239,23 @@ class SessionManager:
                 # failure may still have a durable delivery waiting to retry.
                 await s.detach()
                 self.sessions.pop(cid, None)
+
+    async def settle(self, chat_id: str) -> None:
+        """End the turn a chat still says it is in when nothing here runs it."""
+        if getattr(self, "detached", False):
+            return              # the next daemon reads those statuses as turns to resume
+        chat = self.db.get_chat(chat_id)
+        if chat is not None and chat.get("status") != "idle":
+            await self.get(chat_id).end_cut_turn()
+
+    async def settle_stale(self) -> None:
+        """`settle` every chat that has said it is working for a while: whatever
+        left it so, the chat does not show "thinking" until the next restart."""
+        for cid in self.db.unsettled_chats(time.time() - STALE_STATUS_S):
+            try:
+                await self.settle(cid)
+            except Exception:
+                log.exception("could not end the stale turn of chat %s", cid)
 
     def active_count(self) -> int:
         return sum(1 for s in self.sessions.values() if s.is_busy())
@@ -2227,6 +2297,7 @@ class SessionManager:
         for startup recovery, including messages queued behind a held CLI."""
         from . import held
         held.mark_detaching()
+        self.detached = True
         for cid, s in list(self.sessions.items()):
             # Even a CLI that cannot survive is closed without a user Stop:
             # its unfinished deliveries belong to the next daemon.
