@@ -2066,15 +2066,19 @@ class ChatSession:
 
     async def close(self) -> None:
         self._stop_review()
-        await self.interrupt()
-        if self.running and not self.running.done():
-            self._cut = True
-            self.running.cancel()
-            await asyncio.gather(self.running, return_exceptions=True)
-        if self.provider:
-            await self.provider.close()
-            self.provider = None
-            self._provider_quota_owner = None
+        try:
+            await self.interrupt()
+            if self.running and not self.running.done():
+                self._cut = True
+                self.running.cancel()
+                await asyncio.gather(self.running, return_exceptions=True)
+        finally:
+            # Even when the close itself is cancelled: a CLI left open here
+            # belongs to a session nobody holds any more.
+            if self.provider:
+                await self.provider.close()
+                self.provider = None
+                self._provider_quota_owner = None
 
     def survives_restart(self) -> bool:
         """Whether this chat's CLI outlives the daemon (`held.py`). A chat with

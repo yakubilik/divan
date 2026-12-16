@@ -221,3 +221,55 @@ def test_closing_a_chat_with_no_turn_writes_no_turn(rig):
         assert host.db.get_chat(cid)["status"] == "idle"
         assert ends(host, cid) == []
     asyncio.run(go())
+
+
+def test_a_send_that_waited_through_a_drop_runs_on_the_live_session(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        provider = rig[1][cid] = InterruptibleProvider()
+        gate = asyncio.Event()
+        provider.gates = [gate]
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def route(*_):
+            entered.set()
+            await release.wait()
+        host._route_first = route
+        old = host.sessions.get(cid)
+        sending = asyncio.create_task(send(host, cid, "First", "m0"))
+        await entered.wait()
+        await host.sessions.drop(cid)       # the account goes while the send waits
+        release.set()
+        await sending
+
+        live = host.sessions.peek(cid)
+        assert live is not None and live is not old and live.is_busy()
+        gate.set()
+        await live.running
+        assert host.db.get_chat(cid)["status"] == "idle"
+    asyncio.run(go())
+
+
+def test_a_cancelled_close_still_closes_the_cli(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        provider = rig[1][cid] = InterruptibleProvider()
+        provider.gates = [asyncio.Event()]
+        provider.interrupt = lambda: asyncio.sleep(0)
+        closed = []
+
+        async def close():
+            closed.append(True)
+        provider.close = close
+        await send(host, cid, "Long job", "m0")
+        await until(lambda: len(provider.calls) == 1)
+
+        dropping = asyncio.create_task(host.sessions.drop(cid))
+        await asyncio.sleep(0)
+        dropping.cancel()
+        await asyncio.gather(dropping, return_exceptions=True)
+
+        assert closed == [True]
+    asyncio.run(go())

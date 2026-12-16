@@ -4841,7 +4841,11 @@ class Server:
         try:
             await self.resume_interrupted(chat_id)
             async with self._send_locks.setdefault(chat_id, asyncio.Lock()):
-                s = self.sessions.get(chat_id)
+                # Fails here for a chat that is gone. The session is taken
+                # again where it is used, never kept across an await: a
+                # sign-out or delete meanwhile closes this one, and a turn
+                # started on it would run where nothing can stop or end it.
+                self.sessions.get(chat_id)
                 # A note from another agent is not the person asking: its
                 # turn is not pushed, whichever device carried it.
                 phone = dev is not None and bool(dev.push_token) and sender is None
@@ -4870,7 +4874,7 @@ class Server:
                                  if m["seq"] < existing["seq"]]
                         if older:
                             await self._resume_plans([{"chat_id": chat_id, "messages": older}])
-                        await s.release(existing["text"], existing.get("attachments") or [], existing["seq"])
+                        await self.sessions.get(chat_id).release(existing["text"], existing.get("attachments") or [], existing["seq"])
                     ack = {"accepted": True, "queued": bool(existing.get("queued")), "client_id": client_id}
                     if existing.get("held"):
                         ack["held"] = True
@@ -4879,7 +4883,7 @@ class Server:
                 else:
                     await self._route_first(chat_id, text)
                     if self.draining:
-                        ack = await self._hold(s, chat_id, text, d.get("attachments"), client_id, phone, sender, via)
+                        ack = await self._hold(self.sessions.get(chat_id), chat_id, text, d.get("attachments"), client_id, phone, sender, via)
                     else:
                         # Older unstarted work keeps its order, but a failed
                         # preparation must not block or revive on a fresh send.
@@ -4890,7 +4894,7 @@ class Server:
                         if dev is not None and (prev := self.db.get_chat(chat_id)) and \
                                 (prev.get("done_at") or 0) > (prev.get("seen_at") or 0):
                             self.db.mark_chat(chat_id, seen_at=time.time())
-                        queued = await s.send(text, d.get("attachments"), client_id=client_id,
+                        queued = await self.sessions.get(chat_id).send(text, d.get("attachments"), client_id=client_id,
                                               silent=bool(d.get("silent")) and not client_id and sender is None,
                                               phone=phone, sender=sender, via=via)
                         ack = {"accepted": True, "queued": queued,
