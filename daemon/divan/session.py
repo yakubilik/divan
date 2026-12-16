@@ -508,9 +508,9 @@ class ChatSession:
             chat = self.db.get_chat(self.chat_id) or {}
             if chat.get("status") == "awaiting_approval":
                 # Asked by a helper after the turn ended: nothing is running.
-                # A session closing has a cut turn that `end_cut_turn` ends.
+                # A turn `close` cut is `end_cut_turn`'s to end.
                 await self._set_status("awaiting_approval" if self.pending
-                                       else "running" if self.is_busy() or getattr(self, "_closing", False)
+                                       else "running" if self.is_busy() or getattr(self, "_cut", False)
                                        else "idle")
 
     def respond(self, request_id: str, decision: str, response: object = None) -> bool:
@@ -2065,10 +2065,10 @@ class ChatSession:
             self._reviewing.cancel()
 
     async def close(self) -> None:
-        self._closing = True
         self._stop_review()
         await self.interrupt()
         if self.running and not self.running.done():
+            self._cut = True
             self.running.cancel()
             await asyncio.gather(self.running, return_exceptions=True)
         if self.provider:
@@ -2208,14 +2208,18 @@ class SessionManager:
 
     async def drop(self, chat_id: str) -> None:
         s = self.sessions.pop(chat_id, None)
-        if s:
-            await s.close()
-            if chat_id in self.sessions:
-                return          # a send meanwhile opened a new session, and its turn is live
-            try:
+        if not s:
+            return
+        await s.close()
+        try:
+            # Only a turn it cut, and not when a send meanwhile opened a new
+            # session: that one's turn is live.
+            if getattr(s, "_cut", False) and chat_id not in self.sessions:
                 await s.end_cut_turn()
-            except Exception:
-                log.exception("could not end the turn of chat %s", chat_id)
+        except Exception:
+            log.exception("could not end the turn of chat %s", chat_id)
+        finally:
+            s._cut = False
 
     async def reap_idle(self) -> None:
         now = time.monotonic()

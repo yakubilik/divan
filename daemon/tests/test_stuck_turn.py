@@ -180,3 +180,20 @@ def test_a_question_asked_while_closing_does_not_hide_the_cut_turn(rig):
         assert late and host.db.get_chat(cid)["status"] == "idle"
         assert [e["data"].get("stop_reason") for e in ends(host, cid)] == ["interrupted"]
     asyncio.run(go())
+
+
+def test_closing_a_chat_with_no_turn_writes_no_turn(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        session = host.sessions.get(cid)
+        # A helper's question is open after the turn ended; then the account goes.
+        asking = asyncio.create_task(session._approval("Bash", {"command": "ls"}, None))
+        await until(lambda: session.pending)
+
+        await host.sessions.drop(cid)
+        await asyncio.gather(asking, return_exceptions=True)
+
+        assert host.db.get_chat(cid)["status"] == "idle"
+        assert ends(host, cid) == []
+    asyncio.run(go())
