@@ -41,6 +41,10 @@ from divan.errors import Err
 from divan.server import Server
 
 ME, OTHER = pwd.getpwuid(os.getuid()).pw_name, "nobody"
+# The admin's key on the board: the world's, unless this login has that name.
+# Then the person at the socket would be the admin too, and the door rightly
+# opens no socket for the admin's own key.
+BOSS = ADMIN["key"] if ME != ADMIN["key"] else "boss"
 UID_OF = boarddoor.uid_of
 mac_only = pytest.mark.skipif(sys.platform != "darwin", reason="macOS ACLs")
 
@@ -64,7 +68,7 @@ def door(world, people):                                         # noqa: F811
     top = Path(tempfile.mkdtemp(prefix="dv", dir="/tmp")).resolve()
     cfg = world.srv.cfg
     cfg.refresh_tunnel()            # the file is read; what is set here now stays
-    cfg.people, cfg.board_door = {"yakup": []}, str(top / "board")
+    cfg.people, cfg.board_door = {BOSS: []}, str(top / "board")
     yield BoardDoor(world.srv)
     shutil.rmtree(top, ignore_errors=True)
 
@@ -183,8 +187,8 @@ def test_a_persons_daemon_answers_from_the_admins_board_in_their_name(
             srv, ask = persons_daemon(folder / f"{ME}.sock")
             assert srv.host_info()["board"] == "relay" and world.srv.cfg.board_home == ""
             # Whatever the request says about its sender is not read.
-            liar = {"key": "yakup", "name": "Yakup", "admin": True, "created_by": "yakup", "who": "yakup",
-                    "actor": ADMIN, "you": ADMIN}
+            boss = {**ADMIN, "key": BOSS}
+            liar = {**boss, "created_by": BOSS, "who": BOSS, "actor": boss, "you": boss}
             item = (await ask("board.item.create", {"project_id": product["id"], "title": "Mine",
                                                     "column": "in_progress", **liar}))["item"]
             assert (item["created_by"], item["column"]) == (ME, "ice_box")
