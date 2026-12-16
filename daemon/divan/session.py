@@ -2035,9 +2035,12 @@ class ChatSession:
         a crash. Its row still said running and every screen still drew it
         working, with nothing left that would ever finish it (16 Dec 2026: a
         chat "thinking" for over an hour after its account was signed out)."""
+        if self.is_busy() or self.lock.locked():
+            return                  # a turn is under way here after all
         chat = self.db.get_chat(self.chat_id)
         if chat is None or chat.get("status") == "idle":
             return
+        log.info("chat %s: ending a turn nothing runs any more (it said %s)", self.chat_id, chat["status"])
         # Nothing awaited until the status is written: a send let in meanwhile
         # would have its own turn ended with this one.
         stopped = self.db.cancel_deliveries(self.chat_id, ("running",))
@@ -2226,14 +2229,9 @@ class SessionManager:
         """End the turn a chat still says it is in when nothing here runs it."""
         if getattr(self, "detached", False):
             return              # the next daemon reads those statuses as turns to resume
-        s = self.sessions.get(chat_id)
-        if s is not None and (s.is_busy() or s.pending or s.lock.locked()):
-            return
         chat = self.db.get_chat(chat_id)
-        if chat is None or chat.get("status") == "idle":
-            return
-        log.warning("chat %s said %s with no turn running; ending that turn", chat_id, chat["status"])
-        await self.get(chat_id).end_cut_turn()
+        if chat is not None and chat.get("status") != "idle":
+            await self.get(chat_id).end_cut_turn()
 
     async def settle_stale(self) -> None:
         """`settle` every chat that has said it is working for a while: whatever
