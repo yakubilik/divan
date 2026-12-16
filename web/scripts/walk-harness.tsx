@@ -15,7 +15,9 @@
  *  one with a sprint running and an epic, and with `'old-board'` a daemon that
  *  has never heard of one; `window.__board` is the computer's side of it.
  *  `window.__hear(level)` says how loud a microphone that is not there is, for
- *  the composers' waveform and glow.
+ *  the composers' waveform and glow. With `window.__holdSends` set, no
+ *  `chat.send` is answered until `window.__releaseSends()`, as over a slow road
+ *  to the computer.
  */
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -64,6 +66,8 @@ const usageNow = () => {
 const withRuns = fixture === 'running' || fixture === 'done';
 const asked: { key: string; type: string; data: any }[] = [];
 (window as any).__asked = asked;
+let heldSends: (() => void)[] = [];
+(window as any).__releaseSends = () => { const go = heldSends; heldSends = []; for (const f of go) f(); };
 
 const base = host();
 const studioSlot = bare
@@ -102,7 +106,9 @@ const answer = async (key: string, type: string, data: any = {}) => {
     return board.answer(type, data);
   }
   switch (type) {
-    case 'chat.send': return { accepted: true, queued: false, client_id: data.client_id };
+    case 'chat.send':
+      if ((window as any).__holdSends) await new Promise<void>((go) => heldSends.push(go));
+      return { accepted: true, queued: false, client_id: data.client_id };
     case 'divan.snapshot': return snapshot;
     case 'account.list': return { accounts: base.accounts };
     case 'agent.list': return { agents: [{ id: 'hermes', name: 'hermes', label: 'Hermes', installed: true, scope: 'account' },
@@ -192,6 +198,21 @@ useFleet.setState({
   hosts: { studio: studioSlot as any, mini: miniSlot as any, ...fleetSlots as any },
   order: ['studio', 'mini', ...fleet], focus: 'studio', ready: true, call: answer as any,
 });
+// Files are read from a computer over plain HTTP (`/files`, `fileUrl` in
+// `lib/actions.ts`), and nothing listens on the made-up computers' ports: the
+// refused connection of the tool pool's read (`lib/havuz.ts`) was logged as an
+// error on every page that makes it. Answer it the way a computer without the
+// file does.
+const computers = new Set([studioSlot, miniSlot, ...Object.values(fleetSlots)]
+  .map(({ cfg }: any) => `${cfg.host}:${cfg.port}`));
+const realFetch = window.fetch.bind(window);
+window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+  const url = new URL(input instanceof Request ? input.url : String(input), location.href);
+  if (computers.has(url.host) && url.pathname === '/files') {
+    return Promise.resolve(new Response('not found', { status: 404 }));
+  }
+  return realFetch(input, init);
+};
 useDivanStore.setState({
   snaps: {
     studio: answered(snapshot as any, at),

@@ -23,9 +23,13 @@
  *  `chat-composer-multiline.png`, `chat-composer-narrow.png`,
  *  `chat-window-composer.png`, the menu open in `chat-plus-menu.png`,
  *  `chat-plus-menu-light.png` and `chat-window-plus-menu.png`, the send disc
- *  lit in `chat-composer-send-dark.png` and `chat-composer-send-light.png`, and
- *  a dictation in `chat-composer-dictating.png` and `composer-dictating.png`
- *  there.
+ *  lit in `chat-composer-send-dark.png` and `chat-composer-send-light.png`,
+ *  a dictation in `chat-composer-dictating.png` and `composer-dictating.png`,
+ *  and the box holding only what was typed while a send was on its way in
+ *  `chat-composer-after-send.png` there.
+ *
+ *  And what the box keeps of keys pressed between Enter and the computer's
+ *  acknowledgement of the send (`lib/drafts.ts`, `unsent`).
  */
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -550,6 +554,61 @@ try {
     quiet.mode === 'idle' && quiet.disabled && ready.mode === 'send' && ready.lit && ready.face === ready.want.bg
     && homeLive.wave?.mode === 'live' && homeLive.glow === 'on' && mid(homeLive.wave.bars) > 0.3,
     JSON.stringify({ quiet, ready, homeLive }));
+
+  // ── keys pressed while a send is on its way ──────────────────────────────
+  // The computer's acknowledgement takes a moment, and the box stays editable
+  // while it comes. It used to be cleared only if it still held exactly what
+  // was sent, so one key in that moment kept the sent words, and the next
+  // Enter sent them twice. The acknowledgement is held here
+  // (`window.__holdSends`) while real keys go in.
+  console.log('── keys pressed while a send is on its way');
+  const SENT = 'Ship the beta tonight';
+  const letters = async (word) => {
+    for (const ch of word) {
+      await key(ch, ch === ' ' ? { code: 'Space', vk: 32, text: ' ' } : { text: ch });
+    }
+  };
+  const field = () => b.evaluate(`return ${FIELD}.value;`);
+  const sends = async () => (await asked()).filter((a) => a.type === 'chat.send').map((a) => a.data?.text);
+  const enter = () => key('Enter', { code: 'Enter', vk: 13, text: '\r' });
+  const flights = [
+    ['characters typed after Enter', () => letters(' next'), `${SENT} next`, 'next'],
+    ['Backspace on the sent words', () => key('Backspace', { code: 'Backspace', vk: 8 }), SENT.slice(0, -1), ''],
+    ['Shift, the arrows and ⌘, which type nothing', async () => {
+      await key('Shift', { code: 'ShiftLeft', vk: 16, modifiers: 8 });
+      await key('ArrowLeft', { code: 'ArrowLeft', vk: 37 });
+      await key('ArrowRight', { code: 'ArrowRight', vk: 39 });
+      await key('Meta', { code: 'MetaLeft', vk: 91, modifiers: META });
+    }, SENT, ''],
+    ['the words rewritten into others', async () => { await b.evaluate(`${FIELD}.select();`); await letters('Other'); },
+      'Other', 'Other'],
+  ];
+  const flown = [];
+  for (const [what, during, typed, left] of flights) {
+    await b.size(1440, false);
+    await b.cold('/chats/c1');
+    await focus();
+    await typeIn(SENT);
+    await b.evaluate('window.__holdSends = true;');
+    await enter();
+    const sent = await sends();
+    await during();
+    const meanwhile = await field();
+    await b.evaluate('window.__holdSends = false; window.__releaseSends();');
+    await wait(400);
+    const acknowledged = await field();
+    if (shots && left === 'next') await b.shot(join(shots, 'chat-composer-after-send.png'), 1440, false);
+    await enter();
+    await wait(400);
+    flown.push({ what, sent, meanwhile, typed, acknowledged, left, then: await sends(), after: await field() });
+  }
+  ok('13 · keys pressed after Enter, before the computer acknowledges the send, go into the box, and once it does the box holds only those',
+    flown.every((f) => f.sent.length === 1 && f.sent[0] === SENT && f.meanwhile === f.typed && f.acknowledged === f.left),
+    JSON.stringify(flown));
+  ok('…so the next Enter sends only what was typed after the first, never the sent words a second time',
+    flown.every((f) => f.then.filter((t) => t === SENT).length === 1
+      && f.then.length === (f.left ? 2 : 1) && (!f.left || f.then[1] === f.left) && f.after === ''),
+    JSON.stringify(flown.map(({ what, then, after }) => ({ what, then, after }))));
 
   const errors = b.drain();
   ok('nothing was logged as an error on the way', errors.length === 0, errors.join('\n'));
