@@ -74,12 +74,19 @@ def secret_line() -> str:
 
 
 def captcha_line() -> str:
-    """What an agent does when a browser it drives is stopped by a captcha, a
-    site's sign-in page or a two-factor code: hand it over, never ask."""
+    """What an agent does when a browser it drives meets a sign-in page, a
+    two-factor code or a captcha: sign in itself first, hand over only what it
+    cannot pass, never ask. The owner's rule: agents come to the person only
+    when truly stuck."""
     return (
-        "A captcha, a site's sign-in page or a 2FA / e-mail code in a browser you drive is for the "
-        "person, not you: never solve a captcha or use a solving service, and never ask for a "
-        f"password or a code in the chat. Run `{sys.executable} -m divan handover --reason "
+        "A sign-in in a browser you drive is yours first: use what this computer already holds (a "
+        "browser profile already signed in, \"Continue with Google\" through a Google account "
+        "signed in there, a password from the keychain typed without printing it, a mailed code "
+        "from an inbox you can open), and never retry a password a site refused, which locks "
+        "accounts. Hand the page to the person only when you truly cannot pass it: a captcha "
+        "(never solve one or use a solving service), a code or device confirmation you cannot "
+        "reach, or no credential for the site here; never ask for a password or a code in the "
+        f"chat. Run `{sys.executable} -m divan handover --reason "
         "captcha|login|code` (`--port N` for the browser's DevTools port, `--url-match` part of the "
         "tab's address if several are open, `--until url:/home` or `--until selector:CSS` for what "
         "the page shows once it is done) and wait: the chat shows them the page as a card and they "
