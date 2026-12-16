@@ -871,6 +871,11 @@ class DB:
     # archived however long it has been at it.
     BUSY_STATUSES = ("running", "awaiting_approval")
 
+    def unsettled_chats(self, before: float) -> list[str]:
+        """Chats that have said they are working since before `before`."""
+        return [r["id"] for r in self._all(
+            "SELECT id FROM chats WHERE status!='idle' AND COALESCE(updated_at, 0) < ?", (before,))]
+
     def archive_stale(self, before: float, skip: set[str] | frozenset = frozenset()) -> list[dict]:
         """Archive every chat that has not moved since `before`, and return them.
 

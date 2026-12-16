@@ -5014,6 +5014,9 @@ class Server:
         s = self.sessions.peek(d["chat_id"])
         if s:
             await s.interrupt()
+        # Stop always works: a chat still drawn working with no turn behind
+        # it is put back to idle now, not at the reaper's next round.
+        await self.sessions.settle(d["chat_id"])
         return {}
 
     async def h_chat_send_now(self, dev: Device, d: dict) -> dict:
@@ -6763,6 +6766,10 @@ class Server:
                 await self.sessions.reap_idle()
             except Exception as exc:
                 log.warning("reaper: %s", exc)
+            try:
+                await self.sessions.settle_stale()
+            except Exception as exc:
+                log.warning("stale chat status: %s", exc)
             try:
                 await self.archive_quiet()
             except Exception as exc:
