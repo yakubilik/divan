@@ -9,6 +9,8 @@ there was no session left to stop.
 import asyncio
 import time
 
+import pytest
+
 from test_delivery_review import chat, rig, send, until  # noqa: F401
 from test_send_now import InterruptibleProvider
 
@@ -38,6 +40,28 @@ def test_dropping_a_session_mid_turn_ends_the_turn(rig):
         assert [e["data"].get("stop_reason") for e in ends(host, cid)] == ["interrupted"]
         # No call is left drawn running with nothing to finish it.
         assert [e["data"]["id"] for e in host.db.events(cid) if e["event"] == "tool.result"] == ["t1"]
+    asyncio.run(go())
+
+
+def test_a_cli_that_fails_to_close_still_ends_the_cut_turn(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        provider = rig[1][cid] = InterruptibleProvider()
+        provider.gates = [asyncio.Event()]
+        provider.interrupt = lambda: asyncio.sleep(0)
+
+        async def broken_close():
+            raise RuntimeError("Dummy disconnect failure")
+        provider.close = broken_close
+        await send(host, cid, "Long job", "m0")
+        await until(lambda: len(provider.calls) == 1)
+
+        with pytest.raises(RuntimeError):
+            await host.sessions.drop(cid)
+
+        assert host.db.get_chat(cid)["status"] == "idle"
+        assert [e["data"].get("stop_reason") for e in ends(host, cid)] == ["interrupted"]
     asyncio.run(go())
 
 

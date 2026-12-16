@@ -2210,16 +2210,18 @@ class SessionManager:
         s = self.sessions.pop(chat_id, None)
         if not s:
             return
-        await s.close()
         try:
-            # Only a turn it cut, and not when a send meanwhile opened a new
-            # session: that one's turn is live.
-            if getattr(s, "_cut", False) and chat_id not in self.sessions:
-                await s.end_cut_turn()
-        except Exception:
-            log.exception("could not end the turn of chat %s", chat_id)
+            await s.close()
         finally:
-            s._cut = False
+            # Only a turn it cut (even if closing the CLI then failed), and
+            # not when a send meanwhile opened a new session: that turn is live.
+            try:
+                if getattr(s, "_cut", False) and chat_id not in self.sessions:
+                    await s.end_cut_turn()
+            except Exception:
+                log.exception("could not end the turn of chat %s", chat_id)
+            finally:
+                s._cut = False
 
     async def reap_idle(self) -> None:
         now = time.monotonic()
