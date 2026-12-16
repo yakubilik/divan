@@ -508,8 +508,10 @@ class ChatSession:
             chat = self.db.get_chat(self.chat_id) or {}
             if chat.get("status") == "awaiting_approval":
                 # Asked by a helper after the turn ended: nothing is running.
+                # A session closing has a cut turn that `end_cut_turn` ends.
                 await self._set_status("awaiting_approval" if self.pending
-                                       else "running" if self.is_busy() else "idle")
+                                       else "running" if self.is_busy() or getattr(self, "_closing", False)
+                                       else "idle")
 
     def respond(self, request_id: str, decision: str, response: object = None) -> bool:
         """Answer a waiting request. False when it is no longer waiting: see `approval_gone`."""
@@ -2063,6 +2065,7 @@ class ChatSession:
             self._reviewing.cancel()
 
     async def close(self) -> None:
+        self._closing = True
         self._stop_review()
         await self.interrupt()
         if self.running and not self.running.done():

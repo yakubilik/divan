@@ -150,3 +150,33 @@ def test_an_open_question_after_the_turn_is_not_a_stuck_turn(rig):
         await asking
         assert host.db.get_chat(cid)["status"] == "idle"
     asyncio.run(go())
+
+
+def test_a_question_asked_while_closing_does_not_hide_the_cut_turn(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        provider = rig[1][cid] = InterruptibleProvider()
+        provider.gates = [asyncio.Event()]
+        session = host.sessions.get(cid)
+        late = []
+
+        async def interrupt():
+            # The CLI asks once more on its way down; closing it cancels the ask.
+            late.append(asyncio.create_task(session._approval("Bash", {"command": "ls"}, None)))
+            await asyncio.sleep(0)
+
+        async def close():
+            for task in late:
+                task.cancel()
+            await asyncio.gather(*late, return_exceptions=True)
+
+        provider.interrupt, provider.close = interrupt, close
+        await send(host, cid, "Long job", "m0")
+        await until(lambda: len(provider.calls) == 1)
+
+        await host.sessions.drop(cid)
+
+        assert late and host.db.get_chat(cid)["status"] == "idle"
+        assert [e["data"].get("stop_reason") for e in ends(host, cid)] == ["interrupted"]
+    asyncio.run(go())
