@@ -115,6 +115,27 @@ interface DraftState {
   acknowledge: (key: string, text: string, attached: any[]) => void;
 }
 
+/** What stays in the box once the computer has acknowledged `sent`, given the
+ *  `draft` the box holds by then.
+ *
+ *  The acknowledgement takes a moment, and the box is not locked while it is
+ *  on its way: the next message is often already being typed. Clearing only a
+ *  draft exactly equal to what went left the whole of it — the sent words
+ *  included — after a single keystroke in that moment, and the next Enter sent
+ *  them a second time. So:
+ *  - the draft still reads `sent` followed by more: only the more stays, from
+ *    its first character that is not a space or a line break;
+ *  - the draft is `sent` with characters taken off its end (Backspace during
+ *    the flight): nothing of it is a draft any more;
+ *  - the draft was rewritten into something else: it is kept as it is.
+ *  An attachment-only send (`sent` empty) leaves the words alone. */
+export function unsent(draft: string, sent: string): string {
+  if (draft === sent) return '';
+  if (sent && draft.startsWith(sent)) return draft.slice(sent.length).replace(/^\s+/, '');
+  if (sent.startsWith(draft)) return '';
+  return draft;
+}
+
 /** Stable, so a selector returning it does not look like a change every time. */
 const NONE: any[] = [];
 
@@ -178,7 +199,7 @@ export const useDrafts = create<DraftState>((set, get) => ({
   },
   acknowledge: (key, text, attached) => {
     // Only the version acknowledged by the computer has left the box.
-    if (draftText(get(), key) === text) get().setText(key, '');
+    get().setText(key, (draft) => unsent(draft, text));
     get().setAttached(key, (current) => current.filter((a) => !attached.includes(a)));
   },
   clear: (key) => {
