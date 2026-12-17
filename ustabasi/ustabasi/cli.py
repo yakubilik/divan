@@ -817,7 +817,8 @@ def cmd_clean(a) -> None:
     with db.tx() as conn:
         t = db.get(conn, a.id)
         if t and t["status"] == "queued" and t["stage"] == "merge":
-            sys.exit(f"#{a.id} is waiting in the merge stage; its worktree is what lands")
+            sys.exit(f"#{a.id} is waiting in the merge stage; its worktree is what lands "
+                     f"(`ustabasi cancel {a.id}` first to drop it)")
         scratch = bool(t) and supervisor.scratch_dir(t).exists()
         if not t or not (t["worktree"] or scratch or (a.branch and t["branch"])):
             sys.exit("nothing to clean")

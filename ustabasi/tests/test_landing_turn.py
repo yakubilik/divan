@@ -315,6 +315,20 @@ class LandingMatrixTest(LandingCase):
         self.assertIn("merge stage", r.stderr)
         self.assertEqual(self.ticket_row(self.waiter)["worktree"], "/somewhere/wt")
 
+    def test_a_finished_ticket_whose_worktree_is_gone_is_told_as_a_failed_merge_not_an_error_every_tick(self):
+        self.sql("UPDATE tickets SET status='failed' WHERE id=?", self.holder)          # nobody is landing
+        self.sql("UPDATE tickets SET status='running', stage='verifier', worktree=NULL WHERE id=?", self.waiter)
+        code = ("from ustabasi import config, db, supervisor\n"
+                "with db.tx() as conn:\n"
+                f"    supervisor._finish_done(conn, db.get(conn, {self.waiter}), config.load(), {{}})\n")
+        r = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=self.env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        # an ordinary failed merge: a merge-only round, which cuts the worktree again, or the
+        # owner; not `done`, and no TypeError for `_retry_merges` to log on every tick
+        self.assertIn(self.ticket_row(self.waiter)["status"], ("queued", "blocked"))
+        self.assertEqual(len(self.event_ids(self.waiter, "merge failed%")), 1)
+        self.assertEqual(self.event_ids(self.waiter, "TypeError%"), [])
+
     def mark_waiting(self, tid: int) -> None:
         self.sql("INSERT OR REPLACE INTO meta (key, value) VALUES (?,?)",
                  f"landing_wait:{tid}", "waits for #99 to land")

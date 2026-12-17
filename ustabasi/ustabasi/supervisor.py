@@ -5395,7 +5395,8 @@ def _finish_base_check(conn, t, cfg: dict, code: int, tail: str, why: str | None
 
 def _finish_done(conn, t, cfg: dict, verdict: dict) -> None:
     auto = in_merge_round(t)
-    commits = _git(t["worktree"], "log", "--oneline", f"{t['base_branch']}..HEAD", check=False).strip()
+    commits = (_git(t["worktree"], "log", "--oneline", f"{t['base_branch']}..HEAD", check=False).strip()
+               if t["worktree"] else "")       # `ustabasi clean` empties the column: _merge then fails, told
     rechecked = _base_check_pending(t)         # back from the check `_start_base_check` asked for
     # blocked past the wait and still retried (#558); also when a retry of it brought the
     # base into the branch and is back from that check
