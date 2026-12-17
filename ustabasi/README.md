@@ -668,14 +668,16 @@ A branch already up to date with the base costs no extra run.
 
 One landing at a time per repo and base (17 Dec 2026: on a loaded Mac the check takes 30-60
 minutes, and a ticket that landed meanwhile threw away #228's three passes and #231's three).
-While a ticket of the repo has its base check queued or running, any other ticket whose
-verifier passed waits in the `merge` stage, even one that needs no base check, since landing
-moves the base under the check. `ls` shows `waits for #N to land`, the tick's `waiting:` line
-says it, and its events say it once. When that ticket has landed, failed, been cancelled or
-given up (the check ceiling and the vanished-process reaping free it like any other check),
-the next one waiting goes, in queue order. A holder that cannot start for its own reason (a
-lane or dependency) holds nothing. Pushes from outside the queue still move the base, and the
-base check is what catches them.
+While a ticket of the repo is landing, any other ticket whose verifier passed waits in the
+`merge` stage, even one that needs no base check, since landing moves the base under the check.
+Landing means its base check queued or running, its merge-only round, or a landing deferred
+for a busy checkout or the network. `ls` shows `waits for #N to land`, the tick's `waiting:`
+line says it, and its events say it once. When that ticket has landed, failed, been cancelled
+or given up (the check ceiling and the vanished-process reaping free it like any other check),
+the next one waiting goes, in queue order (priority, then id), and a ticket that has just
+passed its verifier queues behind an older one already waiting. A queued ticket that cannot
+start for its own reason (a lane or dependency) holds nothing. Pushes from outside the queue
+still move the base, and the base check is what catches them.
 
 A base that is a remote branch, such as `origin/main` (what `add` picks when the checkout's
 main follows one), is never merged into the main checkout: its updater moves the live

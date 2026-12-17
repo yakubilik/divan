@@ -2943,7 +2943,8 @@ def _requeue(conn, t, stage: str, *, next_round: bool, note: str | None, source:
     rnd = t["round"] + (1 if next_round else 0)
     if note:
         db.add_note(conn, t["id"], note, source)
-    db.update(conn, t["id"], status="queued", stage=stage, round=rnd, pid=None, checkout_held=None)
+    db.update(conn, t["id"], status="queued", stage=stage, round=rnd, pid=None, checkout_held=None,
+              **({} if stage == "check" else {"base_check_round": 0}))   # not in a base check any more
     db.event(conn, t["id"], "requeue", f"-> {stage} round {rnd}")
 
 
@@ -4973,7 +4974,7 @@ def _retry_merges(conn, cfg: dict) -> None:
     for t in db.all_tickets(conn, ("queued", "blocked")):
         if not (t["stage"] == "merge" if t["status"] == "queued" else _checkout_held(t)):
             continue
-        if offline and _waits_for_network(t):
+        if offline and _waits_for_network(t) and not landing_marker(conn, t):
             continue
         try:
             _finish_done(conn, t, cfg, json.loads(t["verdict"] or "{}"))
@@ -5204,6 +5205,19 @@ def landing_marker(conn, t) -> str | None:
     return db.meta_get(conn, f"landing_wait:{t['id']}") if t["stage"] == "merge" else None
 
 
+def _landing(conn, t) -> bool:
+    """Is this ticket the one landing, or on its way to it: in its base check or its merge-only
+    round, or past them with the landing deferred (the main checkout busy, the network gone,
+    `_wait_for_checkout`, `_merge_offline`, `_hold_for_checkout`)?"""
+    if t["status"] == "blocked":
+        return _checkout_held(t)
+    if t["status"] not in ("queued", "running"):
+        return False                    # failed, cancelled or done: nothing is landing
+    if t["stage"] == "merge":
+        return t["status"] == "queued" and not landing_marker(conn, t)
+    return in_merge_round(t) or (t["stage"] == "check" and _base_check_pending(t))
+
+
 def landing_wait(conn, t) -> str | None:
     """Why this verified ticket may not start landing yet, in the words `ls` puts on its
     line, or None: one landing at a time per repo and base.
@@ -5211,20 +5225,27 @@ def landing_wait(conn, t) -> str | None:
     A base check takes 30-60 minutes on this Mac, and whatever lands meanwhile moves the base
     under it, so the check starts over or the merge conflicts. 17 Dec 2026: #228 passed its
     base check three times and #231 three times, each time to find the base had moved because
-    a ticket beside it had landed. So while another ticket of this repo and base is in its base
-    check, this one waits in the merge stage instead of merging the base in and starting a base
-    check of its own. The holder is a ticket whose base check is queued or running: one that
-    failed, was cancelled or gave up (the check ceiling, a vanished process) is neither, and
-    one that cannot start for its own reason (`hold_reason`: a lane, a dependency) holds
-    nothing, so two tickets never wait for each other. The ticket back from its own base
-    check is the one landing, and one blocked by a busy checkout keeps retrying on its own.
+    a ticket beside it had landed. So while another ticket of this repo and base is landing
+    (`_landing`), this one waits in the merge stage instead of merging the base in and starting
+    a base check of its own, and so does a ticket that needs no check, since landing moves the
+    base too. Failed, cancelled and gave-up tickets (the check ceiling, a vanished process) are
+    no longer queued or running and release it. A queued one that cannot start for its own
+    reason (`hold_reason`: a lane, a dependency) holds nothing, so two tickets never wait for
+    each other. The ticket that is itself landing never waits. Waiters go in queue order: a
+    ticket that has just passed its verifier waits behind an older one already waiting.
     Pushes from outside the queue still move the base; that is what the base check guards."""
-    if _base_check_pending(t) or _checkout_held(t):
+    if _landing(conn, t):
         return None
-    for o in conn.execute("SELECT * FROM tickets WHERE repo=? AND base_branch=? AND id<>?"
-                          " AND status IN ('running','queued') AND stage='check' ORDER BY priority, id",
-                          (t["repo"], t["base_branch"], t["id"])).fetchall():
-        if _base_check_pending(o) and not hold_reason(conn, o):
+    repo = Path(t["repo"]).expanduser().resolve()
+    for o in conn.execute("SELECT * FROM tickets WHERE base_branch=? AND id<>?"
+                          " AND status IN ('running','queued','blocked') ORDER BY priority, id",
+                          (t["base_branch"], t["id"])).fetchall():
+        if Path(o["repo"]).expanduser().resolve() != repo:
+            continue
+        queued = o["status"] == "queued"
+        landing = _landing(conn, o) and not (queued and o["stage"] != "merge" and hold_reason(conn, o))
+        ahead = queued and bool(landing_marker(conn, o)) and _queue_order(o) < _queue_order(t)
+        if landing or ahead:
             return f"waits for #{o['id']} to land"
     return None
 
@@ -5395,9 +5416,9 @@ def _finish_done(conn, t, cfg: dict, verdict: dict) -> None:
     allowed = ticket_allowed(cfg, json.loads(t["card"]))
     merge_line = ""
     if "merge" in allowed:
-        if _wait_for_landing(conn, t):
-            return
         try:
+            if _wait_for_landing(conn, t):
+                return
             outcome = _merge(conn, t, cfg, allowed)
         except Exception as e:  # noqa: BLE001
             outcome = f"merge failed: {e!r}"
@@ -8137,14 +8158,13 @@ def tick() -> None:
             return
         running = len(db.all_tickets(conn, ("running",))) + running_local_ci_count(conn, cfg)
         load = load1()              # once a pass: every start below is judged on the same number
-        held = []
+        held = [f"#{t['id']} {wait}" for t in db.all_tickets(conn, ("queued",))
+                if (wait := landing_marker(conn, t))]   # waiting in the merge stage, slots or not
         for t in db.all_tickets(conn, ("queued",)):
-            if t["stage"] == "merge":
-                if wait := landing_marker(conn, t):
-                    held.append(f"#{t['id']} {wait}")
-                continue            # _retry_merges' business, above
             if running >= cfg["slots"]:
                 break
+            if t["stage"] == "merge":
+                continue            # _retry_merges' business, above
             hold = hold_reason(conn, t)
             if not hold and t["stage"] == "check":
                 holder = check_lock_wait(conn, cfg, t)

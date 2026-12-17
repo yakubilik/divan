@@ -547,7 +547,7 @@ def cmd_note(a) -> None:
             print("note added; current run will be stopped and restarted on next tick")
         elif t["status"] in RED:
             db.update(conn, a.id, status="queued", stage="worker", escalation=None, ask=None, crashes=0, finished_at=None,
-                      checkout_held=None)
+                      checkout_held=None, base_check_round=0)
             print("note added; ticket re-queued for the worker")
         else:
             print("note added; picked up at the next stage boundary")
@@ -639,7 +639,7 @@ def cmd_restart(a) -> None:
         if t["status"] == "running":
             sys.exit(f"#{a.id} is running — `note --now` restarts the run it is in")
         db.update(conn, a.id, status="queued", stage="worker", escalation=None, ask=None,
-                  pid=None, crashes=0, finished_at=None, checkout_held=None)
+                  pid=None, crashes=0, finished_at=None, checkout_held=None, base_check_round=0)
         db.event(conn, a.id, "restarted", words.say("events.restarted"))
     print(f"#{a.id} back in the queue")
 

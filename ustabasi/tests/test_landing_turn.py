@@ -35,20 +35,25 @@ class LandingCase(LoopCase):
         super().setUp()
         self._cfg(slots=2, stale_minutes=60)    # a held worker is quiet, and 0 would call it stuck
         self.release = self.tmp / "release"
+        self.red = self.tmp / "red"             # exists once released: the blocked check then fails
+        self.red.unlink(missing_ok=True)
         self.hold_b = self.tmp / "hold-b"
+        self.hold_c = self.tmp / "hold-c"
 
     def tearDown(self):
         # a held worker or check is let go, so a failed case leaves nothing running
-        for f in (self.release, self.hold_b):
+        for f in (self.release, self.hold_b, self.hold_c):
             f.write_text("go\n")
         time.sleep(0.5)
         super().tearDown()
 
     def add(self, path: str, blocks: bool = False, hold: Path | None = None) -> int:
         """A ticket that adds `path`. With `blocks` its check is instant on the branch as cut
-        and waits for `release` once OTHER.md is in the tree, which only its base check sees."""
+        and waits for `release` once OTHER.md is in the tree, which only its base check sees,
+        then fails if `red` exists."""
         check = (f"test -f {path} && {{ test ! -f OTHER.md || "
-                 f"{{ while [ ! -f {self.release} ]; do sleep 0.2; done; }}; }}") if blocks else f"test -f {path}"
+                 f"{{ while [ ! -f {self.release} ]; do sleep 0.2; done; test ! -f {self.red}; }}; }}") if blocks \
+            else f"test -f {path}"
         return self.ticket(goal=f"add {path} FAKE_FILE={path}" + (f" FAKE_HOLD={hold}" if hold else ""),
                            done_criteria=[f"{path} exists"], verify_cmd=check)
 
@@ -148,6 +153,39 @@ class LandingTurnTest(LandingCase):
         self.assertNotIn("⏳", done[0]["text"])
 
 
+    def test_a_base_check_that_goes_red_hands_the_turn_to_the_waiting_ticket(self):
+        a, b = self.add("a.txt", blocks=True), self.add("b.txt", hold=self.hold_b)
+        self.in_base_check(a)
+        self.hold_b.write_text("go\n")
+        self.tick_until("#b waiting", lambda: self.ticket_row(b)["stage"] == "merge")
+        self.assertIn(f"waits for #{a} to land", self.ls_line(b))
+        self.red.write_text("red\n")
+        self.release.write_text("go\n")
+        self.tick_until("#b landed", lambda: self.ticket_row(b)["status"] == "done")
+        self.assertIn("broke the check", self.cli("show", str(a), "--events", "100"))
+        self.assertNotEqual(self.ticket_row(a)["status"], "done")
+        self.assertFalse((self.repo / "a.txt").exists())
+
+    def test_waiting_tickets_go_oldest_first_one_at_a_time(self):
+        self._cfg(slots=3, stale_minutes=60)
+        a, b = self.add("a.txt", blocks=True), self.add("b.txt", blocks=True, hold=self.hold_b)
+        c = self.add("c.txt", hold=self.hold_c)
+        self.in_base_check(a)
+        self.hold_b.write_text("go\n")
+        self.hold_c.write_text("go\n")
+        self.tick_until("#b and #c waiting", lambda: all(self.ticket_row(t)["stage"] == "merge" for t in (b, c)))
+        self.cli("cancel", str(a))
+        # the older one takes the turn and its base check blocks; the other waits for it, not for #a
+        self.tick_until("#b in its base check", lambda: self.base_checking(b))
+        self.cli("tick")
+        self.assertEqual(self.ticket_row(c)["stage"], "merge")
+        self.assertIn(f"waits for #{b} to land", self.ls_line(c))
+        self.release.write_text("go\n")
+        self.tick_until("#c landed", lambda: self.ticket_row(c)["status"] == "done")
+        self.assertEqual(self.ticket_row(b)["status"], "done")
+        self.assertLess(self.event_ids(b, "merged into main (%")[0], self.event_ids(c, "merged into main (%")[0])
+
+
 class LandingMatrixTest(LandingCase):
     """Who holds the turn, asked of rows built by hand: nothing runs."""
 
@@ -194,10 +232,74 @@ class LandingMatrixTest(LandingCase):
                  self.holder, self.waiter)
         self.assertIsNone(self.wait_of(self.waiter))
 
+    def test_a_ticket_whose_landing_is_deferred_still_holds_the_turn_and_never_waits(self):
+        """Its base check passed (base_check_round is 0 again) and the checkout was busy, or the
+        network gone: it lands before anybody starts a check that its landing would invalidate."""
+        self.sql("UPDATE tickets SET stage='merge', base_check_round=0, merge_wait_since=? WHERE id=?",
+                 time.time(), self.holder)
+        self.assertEqual(self.wait_of(self.waiter), f"waits for #{self.holder} to land")
+        self.assertIsNone(self.wait_of(self.holder))
+        self.sql("UPDATE tickets SET merge_wait_since=NULL WHERE id=?", self.holder)     # the network
+        self.assertIsNotNone(self.wait_of(self.waiter))
+        self.sql("UPDATE tickets SET status='blocked', checkout_held=1, escalation=? WHERE id=?",
+                 supervisor.MERGE_ESCALATION_HEAD + ", the checkout is busy", self.holder)
+        self.assertIsNotNone(self.wait_of(self.waiter))
+        self.assertIsNone(self.wait_of(self.holder))
+        self.sql("UPDATE tickets SET status='blocked', checkout_held=NULL WHERE id=?", self.holder)
+        self.assertIsNone(self.wait_of(self.waiter), "blocked for any other reason holds nothing")
+
+    def test_a_ticket_in_its_merge_only_round_holds_the_turn(self):
+        """The round that resolves a conflict is followed by a check on the resolution, and a
+        landing under it undoes both: #228 on 17 Dec lost its merge-only round that way."""
+        for status, stage in (("running", "worker"), ("queued", "worker"), ("queued", "check"), ("running", "check")):
+            self.sql("UPDATE tickets SET status=?, stage=?, round=3, merge_round=3, base_check_round=0 WHERE id=?",
+                     status, stage, self.holder)
+            self.assertEqual(self.wait_of(self.waiter), f"waits for #{self.holder} to land", (status, stage))
+            self.assertIsNone(self.wait_of(self.holder), (status, stage))
+        self.sql("UPDATE tickets SET merge_round=0 WHERE id=?", self.holder)
+        self.assertIsNone(self.wait_of(self.waiter))
+
+    def test_only_a_queued_holder_is_discounted_for_what_stops_it_starting(self):
+        self.sql("UPDATE tickets SET lane='ios' WHERE id IN (?,?)", self.waiter, self.holder)
+        self.sql("UPDATE tickets SET status='running', started_at=1 WHERE id IN (?,?)", self.waiter, self.holder)
+        self.assertEqual(self.wait_of(self.waiter), f"waits for #{self.holder} to land",
+                         "a running base check is under way whatever its lane says")
+        self.sql("UPDATE tickets SET status='queued' WHERE id=?", self.holder)
+        self.assertIsNone(self.wait_of(self.waiter), "queued behind a lane mate that runs: it cannot start")
+
+    def test_waiters_go_in_queue_order_and_a_fresh_ticket_does_not_overtake_an_older_one(self):
+        old, fresh = self.waiter, self.holder
+        self.sql("UPDATE tickets SET status='failed' WHERE id=?", fresh)        # nobody is landing
+        self.sql("UPDATE tickets SET status='queued', stage='merge', started_at=1 WHERE id=?", old)
+        self.mark_waiting(old)
+        self.sql("UPDATE tickets SET status='queued', stage='verifier', base_check_round=0 WHERE id=?", fresh)
+        self.assertEqual(self.wait_of(fresh), f"waits for #{old} to land")
+        self.assertIsNone(self.wait_of(old), "the older one is first in line")
+        # by priority, as the queue orders them: a ticket ahead in the queue is not held back
+        self.sql("UPDATE tickets SET priority=1 WHERE id=?", fresh)
+        self.assertIsNone(self.wait_of(fresh))
+        self.sql("UPDATE tickets SET stage='merge' WHERE id=?", fresh)
+        self.mark_waiting(fresh)
+        self.assertEqual(self.wait_of(old), f"waits for #{fresh} to land")
+        # a waiter that was cancelled is not in line
+        self.sql("UPDATE tickets SET status='cancelled' WHERE id=?", fresh)
+        self.assertIsNone(self.wait_of(old))
+
+    def test_a_restarted_ticket_is_not_in_a_base_check_any_more(self):
+        self.sql("UPDATE tickets SET status='cancelled' WHERE id=?", self.holder)
+        self.cli("restart", str(self.holder))
+        row = self.ticket_row(self.holder)
+        self.assertEqual((row["stage"], row["base_check_round"]), ("worker", 0))
+
+    def mark_waiting(self, tid: int) -> None:
+        self.sql("INSERT OR REPLACE INTO meta (key, value) VALUES (?,?)",
+                 f"landing_wait:{tid}", "waits for #99 to land")
+
     def test_a_holder_that_cannot_start_holds_nothing_so_two_tickets_never_wait_for_each_other(self):
         """The holder's lane is in flight with an earlier ticket, which is the one waiting."""
         self.sql("UPDATE tickets SET lane='ios' WHERE id IN (?,?)", self.waiter, self.holder)
         self.sql("UPDATE tickets SET status='queued', stage='merge', started_at=1 WHERE id=?", self.waiter)
+        self.mark_waiting(self.waiter)
         self.assertIsNone(self.wait_of(self.waiter))
         self.sql("UPDATE tickets SET lane=NULL WHERE id=?", self.holder)
         self.assertIsNotNone(self.wait_of(self.waiter))
