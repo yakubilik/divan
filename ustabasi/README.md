@@ -671,7 +671,8 @@ minutes, and a ticket that landed meanwhile threw away #228's three passes and #
 While a ticket of the repo is landing, any other ticket whose verifier passed waits in the
 `merge` stage, even one that needs no base check, since landing moves the base under the check.
 Landing means its base check queued or running, its merge-only round, or a landing deferred
-for a busy checkout or the network. `ls` shows `waits for #N to land`, the tick's `waiting:`
+for a moment by a busy checkout (inside its wait) or the network; a ticket blocked by a checkout
+that stayed busy holds nothing. `ls` shows `waits for #N to land`, the tick's `waiting:`
 line says it, and its events say it once. When that ticket has landed, failed, been cancelled
 or given up (the check ceiling and the vanished-process reaping free it like any other check),
 the next one waiting goes, in queue order (priority, then id), and a ticket that has just

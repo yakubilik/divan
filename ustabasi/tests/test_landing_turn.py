@@ -241,9 +241,11 @@ class LandingMatrixTest(LandingCase):
         self.assertIsNone(self.wait_of(self.holder))
         self.sql("UPDATE tickets SET merge_wait_since=NULL WHERE id=?", self.holder)     # the network
         self.assertIsNotNone(self.wait_of(self.waiter))
+        # a checkout that stays busy past its window blocks the ticket, and it can stay so for
+        # days (test_held_checkout): the tickets behind it do not wait for it
         self.sql("UPDATE tickets SET status='blocked', checkout_held=1, escalation=? WHERE id=?",
                  supervisor.MERGE_ESCALATION_HEAD + ", the checkout is busy", self.holder)
-        self.assertIsNotNone(self.wait_of(self.waiter))
+        self.assertIsNone(self.wait_of(self.waiter))
         self.assertIsNone(self.wait_of(self.holder))
         self.sql("UPDATE tickets SET status='blocked', checkout_held=NULL WHERE id=?", self.holder)
         self.assertIsNone(self.wait_of(self.waiter), "blocked for any other reason holds nothing")

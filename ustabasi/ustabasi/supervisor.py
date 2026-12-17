@@ -5207,12 +5207,12 @@ def landing_marker(conn, t) -> str | None:
 
 def _landing(conn, t) -> bool:
     """Is this ticket the one landing, or on its way to it: in its base check or its merge-only
-    round, or past them with the landing deferred (the main checkout busy, the network gone,
-    `_wait_for_checkout`, `_merge_offline`, `_hold_for_checkout`)?"""
-    if t["status"] == "blocked":
-        return _checkout_held(t)
+    round, or past them with the landing deferred for a moment (the main checkout busy inside
+    its wait, the network gone: `_wait_for_checkout`, `_merge_offline`)? A ticket blocked by a
+    checkout that stayed busy (`_hold_for_checkout`) is not: that can last for days, and the
+    tickets behind it must not wait for it (night watch A17, 8 Oct 2026)."""
     if t["status"] not in ("queued", "running"):
-        return False                    # failed, cancelled or done: nothing is landing
+        return False                    # failed, cancelled, done or blocked: nothing is landing
     if t["stage"] == "merge":
         return t["status"] == "queued" and not landing_marker(conn, t)
     return in_merge_round(t) or (t["stage"] == "check" and _base_check_pending(t))
@@ -5234,7 +5234,7 @@ def landing_wait(conn, t) -> str | None:
     each other. The ticket that is itself landing never waits. Waiters go in queue order: a
     ticket that has just passed its verifier waits behind an older one already waiting.
     Pushes from outside the queue still move the base; that is what the base check guards."""
-    if _landing(conn, t):
+    if _landing(conn, t) or _checkout_held(t):      # held by the checkout: retried on its own
         return None
     repo = Path(t["repo"]).expanduser().resolve()
     for o in conn.execute("SELECT * FROM tickets WHERE base_branch=? AND id<>?"
