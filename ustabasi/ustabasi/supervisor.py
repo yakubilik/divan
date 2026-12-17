@@ -5238,10 +5238,10 @@ def landing_wait(conn, t) -> str | None:
         return None
     repo = Path(t["repo"]).expanduser().resolve()
     for o in conn.execute("SELECT * FROM tickets WHERE base_branch=? AND id<>?"
-                          " AND status IN ('running','queued','blocked') ORDER BY priority, id",
+                          " AND status IN ('running','queued') ORDER BY priority, id",
                           (t["base_branch"], t["id"])).fetchall():
-        if Path(o["repo"]).expanduser().resolve() != repo:
-            continue
+        if not o["worktree"] or Path(o["repo"]).expanduser().resolve() != repo:
+            continue                    # no worktree (`ustabasi clean`): its landing cannot run
         queued = o["status"] == "queued"
         landing = _landing(conn, o) and not (queued and o["stage"] != "merge" and hold_reason(conn, o))
         ahead = queued and bool(landing_marker(conn, o)) and _queue_order(o) < _queue_order(t)

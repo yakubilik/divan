@@ -16,6 +16,7 @@ Run: python3 -m unittest discover -s tests -v
 from __future__ import annotations
 
 import sqlite3
+import subprocess
 import sys
 import time
 import unittest
@@ -195,6 +196,7 @@ class LandingMatrixTest(LandingCase):
         self.holder = self.ticket()
         self.sql("UPDATE tickets SET status='queued', stage='check', round=2, base_check_round=2 WHERE id=?",
                  self.holder)
+        self.sql("UPDATE tickets SET worktree='/somewhere/wt' WHERE id IN (?,?)", self.waiter, self.holder)
 
     def sql(self, q: str, *args) -> None:
         conn = sqlite3.connect(self.state / "ustabasi.db")
@@ -292,6 +294,26 @@ class LandingMatrixTest(LandingCase):
         self.cli("restart", str(self.holder))
         row = self.ticket_row(self.holder)
         self.assertEqual((row["stage"], row["base_check_round"]), ("worker", 0))
+
+    def test_a_ticket_without_a_worktree_cannot_land_so_nobody_waits_for_it(self):
+        """`ustabasi clean` empties the column; its merge then fails every tick for good."""
+        self.assertIsNotNone(self.wait_of(self.waiter))
+        self.sql("UPDATE tickets SET worktree=NULL WHERE id=?", self.holder)
+        self.assertIsNone(self.wait_of(self.waiter))
+        # not as a deferred landing, and not as a waiter ahead in line either
+        self.sql("UPDATE tickets SET stage='merge', merge_wait_since=1 WHERE id=?", self.holder)
+        self.assertIsNone(self.wait_of(self.waiter))
+        self.mark_waiting(self.holder)
+        self.sql("UPDATE tickets SET priority=0 WHERE id=?", self.holder)
+        self.assertIsNone(self.wait_of(self.waiter))
+
+    def test_a_ticket_waiting_to_land_is_not_cleaned_away_under_its_merge(self):
+        self.sql("UPDATE tickets SET status='queued', stage='merge' WHERE id=?", self.waiter)
+        r = subprocess.run([sys.executable, "-m", "ustabasi.cli", "clean", str(self.waiter)], cwd=ROOT,
+                           env=self.env, capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("merge stage", r.stderr)
+        self.assertEqual(self.ticket_row(self.waiter)["worktree"], "/somewhere/wt")
 
     def mark_waiting(self, tid: int) -> None:
         self.sql("INSERT OR REPLACE INTO meta (key, value) VALUES (?,?)",
