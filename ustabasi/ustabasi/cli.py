@@ -307,7 +307,8 @@ def cmd_ls(a) -> None:
         told = {t["id"]: _told(conn, t["id"]) for t in rows if t["status"] in RED}
         # why a queued ticket is sitting there: an unfinished dependency is not a block and
         # nothing else would ever say it out loud
-        waits = {t["id"]: supervisor.dependency_wait(conn, t) for t in rows if t["status"] == "queued"}
+        waits = {t["id"]: supervisor.dependency_wait(conn, t) or supervisor.landing_marker(conn, t)
+                 for t in rows if t["status"] == "queued"}
         # a check queued behind another ticket's check is waiting its turn, not stuck
         cfg = config.load()
         checks = {t["id"]: supervisor.check_lock_wait(conn, cfg, t) for t in rows
@@ -546,7 +547,7 @@ def cmd_note(a) -> None:
             print("note added; current run will be stopped and restarted on next tick")
         elif t["status"] in RED:
             db.update(conn, a.id, status="queued", stage="worker", escalation=None, ask=None, crashes=0, finished_at=None,
-                      checkout_held=None)
+                      checkout_held=None, base_check_round=0)
             print("note added; ticket re-queued for the worker")
         else:
             print("note added; picked up at the next stage boundary")
@@ -638,7 +639,7 @@ def cmd_restart(a) -> None:
         if t["status"] == "running":
             sys.exit(f"#{a.id} is running — `note --now` restarts the run it is in")
         db.update(conn, a.id, status="queued", stage="worker", escalation=None, ask=None,
-                  pid=None, crashes=0, finished_at=None, checkout_held=None)
+                  pid=None, crashes=0, finished_at=None, checkout_held=None, base_check_round=0)
         db.event(conn, a.id, "restarted", words.say("events.restarted"))
     print(f"#{a.id} back in the queue")
 
@@ -815,6 +816,9 @@ def cmd_log(a) -> None:
 def cmd_clean(a) -> None:
     with db.tx() as conn:
         t = db.get(conn, a.id)
+        if t and t["status"] == "queued" and t["stage"] == "merge":
+            sys.exit(f"#{a.id} is waiting in the merge stage; its worktree is what lands "
+                     f"(`ustabasi cancel {a.id}` first to drop it)")
         scratch = bool(t) and supervisor.scratch_dir(t).exists()
         if not t or not (t["worktree"] or scratch or (a.branch and t["branch"])):
             sys.exit("nothing to clean")
