@@ -307,7 +307,8 @@ def cmd_ls(a) -> None:
         told = {t["id"]: _told(conn, t["id"]) for t in rows if t["status"] in RED}
         # why a queued ticket is sitting there: an unfinished dependency is not a block and
         # nothing else would ever say it out loud
-        waits = {t["id"]: supervisor.dependency_wait(conn, t) for t in rows if t["status"] == "queued"}
+        waits = {t["id"]: supervisor.dependency_wait(conn, t) or supervisor.landing_marker(conn, t)
+                 for t in rows if t["status"] == "queued"}
         # a check queued behind another ticket's check is waiting its turn, not stuck
         cfg = config.load()
         checks = {t["id"]: supervisor.check_lock_wait(conn, cfg, t) for t in rows
