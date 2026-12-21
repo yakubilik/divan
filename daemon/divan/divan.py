@@ -230,7 +230,7 @@ MAX_MILESTONE_NOTE = 240
 #: first is the key two machines match a product by and the second is what marks
 #: the row that is not a product at all.
 PROJECT_FIELDS = frozenset({"name", "summary", "purpose", "kind", "started_at",
-                            "stage", "sort", "archived", "repos", "key"})
+                            "stage", "sort", "archived", "repos", "key", "admins_only"})
 
 # ── the company board ────────────────────────────────────────────────────────
 # What a small company needs on top of the board above to run its work from it:
@@ -342,7 +342,10 @@ CREATE TABLE IF NOT EXISTS projects (
   -- 1 on a person's daemon of a shared Mac for the company's product, copied
   -- from the admin's board (`Board.adopt_company`): read-only here, and kept
   -- as the admin's says it is.
-  company INTEGER DEFAULT 0
+  company INTEGER DEFAULT 0,
+  -- 1 on the admin's daemon for a product only admins may know exists: to
+  -- everybody else on the company board it is not there (`sees`).
+  admins_only INTEGER DEFAULT 0
 );
 -- A product may be several repositories, and a repository belongs to one
 -- product. Kept beside the project rather than on it so that "which project is
@@ -549,7 +552,8 @@ ADDED_COLUMNS = {
     "projects": (("summary", "TEXT DEFAULT ''"), ("kind", "TEXT DEFAULT ''"),
                  ("started_at", "REAL"), ("hidden", "INTEGER DEFAULT 0"),
                  ("stage", "TEXT DEFAULT ''"), ("key", "TEXT DEFAULT ''"),
-                 ("next_seq", "INTEGER DEFAULT 1"), ("company", "INTEGER DEFAULT 0")),
+                 ("next_seq", "INTEGER DEFAULT 1"), ("company", "INTEGER DEFAULT 0"),
+                 ("admins_only", "INTEGER DEFAULT 0")),
 }
 
 
@@ -926,6 +930,18 @@ def may(actor: dict, action: str, card: dict | None) -> bool:
     return False
 
 
+def sees(actor: dict, project: dict | None) -> bool:
+    """Whether `actor` may know `project` is on the company board at all.
+
+    A product set for admins only is, to anybody else, a product that is not
+    there: not listed, nothing under it read or written, and every request that
+    names it or anything in it is answered as for an id nobody has. `may` is
+    about what is done to a card somebody can see; this is asked first, and a
+    "no" must read exactly as "no such" to the caller. Pure, like `may`.
+    """
+    return project is not None and (not project.get("admins_only") or bool(actor.get("admin")))
+
+
 def item_view(card: dict, names: dict | None = None, request: dict | None = None) -> dict:
     """A card as the company board draws it.
 
@@ -1275,6 +1291,9 @@ class Board:
         the key two machines fold the same product under, so a rename moves the
         name and leaves the key — which is exactly how a product can be called
         Atlas while every computer still knows it as `backend-v2`.
+
+        `admins_only` is the product's audience on the company board: set, the
+        board tells nobody but an admin it exists (`sees`).
         """
         project = self.get_project(project_id)
         if project is None:
@@ -1307,6 +1326,8 @@ class Board:
                 raise ValueError("sort is a number")
         if "archived" in fields:
             out["archived"] = 1 if fields["archived"] else 0
+        if "admins_only" in fields:
+            out["admins_only"] = 1 if fields["admins_only"] else 0
         if "key" in fields:
             # Every card's number is said with it, so a new key renames them
             # all at once (DIV-12 becomes DVN-12); the numbers themselves stay.
@@ -2745,6 +2766,7 @@ class Board:
                 "sort": r["sort"],
                 "archived": bool(r["archived"]), "hidden": bool(r["hidden"]),
                 "company": bool(r["company"]),
+                "admins_only": bool(r["admins_only"]),
                 "repos": repos,
                 "created_at": r["created_at"], "updated_at": r["updated_at"]}
 
@@ -2928,8 +2950,10 @@ class Board:
             "pulls": pulls_of(repos),
         }
 
-    def company(self, under: str = "") -> tuple[list[dict], list[dict]]:
+    def company(self, under: str = "", *, admin: bool) -> tuple[list[dict], list[dict]]:
         """What the company board draws: every product, and the cards on them.
+        Without `admin`, not the products that are for admins only (`sees`):
+        the cards come from the products listed, so nothing under one is left.
 
         The holding place comes last, flagged `hidden`: a production request
         whose repository no product owns waits there, and it has to be
@@ -2943,7 +2967,8 @@ class Board:
         product's (`adopt_company`).
         """
         with self._lock:
-            shown = self.list_projects() + [self.unfiled_project()]
+            shown = [p for p in self.list_projects() if admin or not p["admins_only"]]
+            shown.append(self.unfiled_project())
             ids = {p["id"] for p in shown}
             recent = time.time() - DONE_WINDOW_S
             # …and further back, what is done in a sprint that is still running,
@@ -2968,8 +2993,11 @@ class Board:
         every chat here names the product the company board does. Their
         folders are this person's own clones of the product's repositories:
         `clones` is repository name -> paths here. A product the admin no
-        longer has is archived rather than deleted, so a chat filed under it
-        keeps its name. One that would take the slug of a product of this
+        longer says (archived, or for admins only now) is archived here rather
+        than deleted and is nobody's folder any more: nothing lists it, files a
+        chat under it (`project_repos`), or names it on a chat (`db._CHATS`);
+        it comes back as it was when the admin says it again. One that would
+        take the slug of a product of this
         daemon's own is left out, and that product stays as it is; one that
         would only take its key comes without a key here (the person's own
         product got it first, and the company board numbers the cards).
@@ -3009,11 +3037,17 @@ class Board:
                     self._c.executemany("INSERT OR IGNORE INTO project_repos (project_id, path)"
                                         " VALUES (?,?)", [(p["id"], x) for x in paths])
                     changed = True
-            for row in self._all(
-                    "SELECT id FROM projects WHERE company=1 AND archived=0"):
-                if row["id"] not in seen:
+            for row in self._all("SELECT id, archived FROM projects WHERE company=1"):
+                if row["id"] in seen:
+                    continue
+                if not row["archived"]:
                     self._c.execute("UPDATE projects SET archived=1, updated_at=? WHERE id=?",
                                     (time.time(), row["id"]))
+                    changed = True
+                # Its clones too, or a chat opened in one would still be filed
+                # under a product this person is no longer told of.
+                if self._c.execute("DELETE FROM project_repos WHERE project_id=?",
+                                   (row["id"],)).rowcount:
                     changed = True
             if changed:
                 self._commit()

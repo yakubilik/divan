@@ -583,6 +583,9 @@ const en = {
   // A product's page (HANDOVER §4.2).
   pjChats: 'Chats', pjOpen: 'Open', pjInProgressNow: 'In progress now',
   pjSince: '{stage} since {date}', pjRunsOn: 'runs on {machines}',
+  pjWhoSees: 'Who sees it', pjAdminsOnly: 'Admins only',
+  pjAdminsOnlyOn: 'Only admins are told it is there. For everybody else it is not on the board, and their computers drop it within a minute.',
+  pjAdminsOnlyOff: 'Everybody on this computer who uses the company board is told this product is there.',
   plNone: 'No board yet', plNoneBody: 'This computer has no Plane. Add a [plane] url and workspace to its config.toml.',
   plDown: 'Plane did not answer', plDownBody: 'Is the phone on Tailscale, and is the Plane computer awake?',
   plRetry: 'Try again',

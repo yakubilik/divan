@@ -593,6 +593,12 @@ export interface DivanProject {
   /** The one row in that table that is not a product: the holding place for
    *  cards no product has claimed. Never in `snapshot.projects`. */
   hidden?: boolean;
+  /** Only admins are told of it on the company board; for everybody else it is
+   *  not there. Missing on a daemon from before it. */
+  admins_only?: boolean;
+  /** On a person's computer of a shared Mac: a read-only copy of the company's
+   *  product, which is changed on the admin's computer. */
+  company?: boolean;
   branches: DivanBranch[];
   counts: Partial<Record<DivanColumn, number>>;
   running: number;
@@ -753,6 +759,10 @@ export interface DivanSnapshot {
    *  it has. Empty where it has no Plane, absent on a daemon older than the
    *  field. */
   plane?: string;
+  /** Whether this computer keeps a door for the people of a shared Mac: the
+   *  one place a product's audience (`admins_only`) means anything. Absent on a
+   *  daemon from before it. */
+  door?: boolean;
   os?: string;
   os_version?: string;
   daemon_version?: string;
