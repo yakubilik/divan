@@ -222,11 +222,12 @@ def _number(v, top: float) -> float | None:
 def _text(v) -> str:
     """Somebody else's summary or decisions, cut to size. Where the note an
     agent reads ends is this computer's to say, never the text's."""
-    text, was = _clean(v), None
+    # Cut first: what is left to search stays small.
+    text, was = _clean(v)[:MAX_SHARED_TEXT * 2], None
     # Until nothing is left to take out: a tag hidden inside another comes
     # back whole once the inner one goes.
     while text != was:
-        was, text = text, re.sub(r"</?\s*since-your-last-turn\s*>", "", text, flags=re.I)
+        was, text = text, re.sub(r"<\s*/?\s*since-your-last-turn\s*>", "", text, flags=re.I)
     return text.strip()[:MAX_SHARED_TEXT]
 
 
@@ -241,7 +242,8 @@ def minutes_shape(raw) -> dict:
            # A time a computer can write down: from 1970 to a day ahead.
            "started_at": _number(raw.get("started_at"), now + 86400) or now,
            "seconds": _number(raw.get("seconds"), 7 * 86400) or 0,
-           "language": lang if re.fullmatch(r"[A-Za-z-]{2,16}", lang := str(raw.get("language") or "")) else "",
+           "language": lang if isinstance(lang := raw.get("language"), str) and re.fullmatch(r"[A-Za-z_-]{2,16}", lang)
+           else "",
            "participants": people(raw.get("participants")),
            "summary": _text(raw.get("summary")),
            "decisions": None if raw.get("decisions") is None else _text(raw["decisions"])}
