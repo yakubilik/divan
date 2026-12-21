@@ -2757,25 +2757,27 @@ class Server:
                 self._unposted.add(m["id"])
             since = max(since, item["seq"])
             await asyncio.to_thread(meetingmod._write_json, mark, {"since": since})
-        for mid in sorted(self._unposted):
-            if await self._post_shared(mid):
-                self._unposted.discard(mid)
+        # The order they came in; at the first that cannot be posted the round
+        # stops, as the rest would most likely fail the same way.
+        waiting = [m for m in map(self.meetings.store.get, self._unposted) if m and m.get("shared_by")]
+        self._unposted = {m["id"] for m in waiting}
+        for m in sorted(waiting, key=lambda m: m.get("shared_at") or 0):
+            if not await self._post_shared(m):
+                break
+            self._unposted.discard(m["id"])
 
-    async def _post_shared(self, mid: str) -> bool:
+    async def _post_shared(self, m: dict) -> bool:
         """Minutes from somebody else, posted in their own chat here."""
-        m = self.meetings.store.get(mid)
-        if m is None or not m.get("shared_by"):
-            return True
-        said = meeting_pdf.words(self.meetings.language_of(m))
-        title = m["title"] or time.strftime(said["date_format"], time.localtime(m["started_at"]))
-        text = f"**{title}**\n\n{said['shared_note'].format(name=m['shared_by']['name'])}\n\n{m['summary']}"
         try:
+            said = meeting_pdf.words(self.meetings.language_of(m))
+            title = m["title"] or time.strftime(said["date_format"], time.localtime(m["started_at"]))
+            text = f"**{title}**\n\n{said['shared_note'].format(name=m['shared_by']['name'])}\n\n{m['summary']}"
             chat_id = await self._meeting_deliver({**m, "title": title}, text, None)
-        except Exception:
-            log.exception("shared meeting %s: not posted", mid)
+        except Exception as exc:
+            log.warning("shared meeting %s: not posted yet: %s", m["id"], exc)
             return False
         if chat_id is not None:
-            await asyncio.to_thread(self.meetings.posted, mid, chat_id)
+            await asyncio.to_thread(self.meetings.posted, m["id"], chat_id)
         return chat_id is not None
 
     async def _meeting_ask(self, text: str, system: str) -> str | None:

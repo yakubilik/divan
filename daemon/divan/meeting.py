@@ -203,10 +203,15 @@ def people(raw) -> list[dict]:
     return list(out.values())
 
 
+def _clean(v) -> str:
+    """Text as text: what cannot be written as UTF-8 (a lone surrogate) is a `?`."""
+    return str(v or "").encode("utf-8", "replace").decode()
+
+
 def _plain(v, cap: int) -> str:
-    """One line of somebody else's text: no quotes or brackets to pass for
-    this computer's own words where an agent reads it."""
-    return " ".join(re.sub(r"[\"<>\[\]{}`]", " ", str(v or "")).split())[:cap]
+    """One line of somebody else's text: no quotes or angle brackets to pass
+    for this computer's own words where an agent reads it."""
+    return " ".join(re.sub(r"[\"<>`]", " ", _clean(v)).split())[:cap]
 
 
 def _number(v, top: float) -> float | None:
@@ -217,7 +222,12 @@ def _number(v, top: float) -> float | None:
 def _text(v) -> str:
     """Somebody else's summary or decisions, cut to size. Where the note an
     agent reads ends is this computer's to say, never the text's."""
-    return re.sub(r"</?\s*since-your-last-turn\s*>", "", str(v or ""), flags=re.I).strip()[:MAX_SHARED_TEXT]
+    text, was = _clean(v), None
+    # Until nothing is left to take out: a tag hidden inside another comes
+    # back whole once the inner one goes.
+    while text != was:
+        was, text = text, re.sub(r"</?\s*since-your-last-turn\s*>", "", text, flags=re.I)
+    return text.strip()[:MAX_SHARED_TEXT]
 
 
 def minutes_shape(raw) -> dict:
@@ -231,7 +241,8 @@ def minutes_shape(raw) -> dict:
            # A time a computer can write down: from 1970 to a day ahead.
            "started_at": _number(raw.get("started_at"), now + 86400) or now,
            "seconds": _number(raw.get("seconds"), 7 * 86400) or 0,
-           "language": _plain(raw.get("language"), 16), "participants": people(raw.get("participants")),
+           "language": lang if re.fullmatch(r"[A-Za-z-]{2,16}", lang := str(raw.get("language") or "")) else "",
+           "participants": people(raw.get("participants")),
            "summary": _text(raw.get("summary")),
            "decisions": None if raw.get("decisions") is None else _text(raw["decisions"])}
     if not out["summary"]:
