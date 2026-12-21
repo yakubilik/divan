@@ -2997,10 +2997,10 @@ class Board:
         than deleted and is nobody's folder any more: nothing lists it, files a
         chat under it (`project_repos`), or names it on a chat (`db._CHATS`);
         it comes back as it was when the admin says it again. One that would
-        take the slug of a product of this
-        daemon's own is left out, and that product stays as it is; one that
-        would only take its key comes without a key here (the person's own
-        product got it first, and the company board numbers the cards).
+        take the slug of a product of this daemon's own is left out, and that
+        product stays as it is; one that would only take its key comes without
+        a key here (the person's own product got it first, and the company
+        board numbers the cards).
         """
         changed, seen = False, set()
         with self._lock:

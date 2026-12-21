@@ -302,7 +302,7 @@ function Audience({ project: p }: { project: MergedProject }) {
           label={tl('projectWhoSeesIt')} value={where.adminsOnly ? 'admins' : 'everyone'}
           options={[{ key: 'everyone', label: tl('projectEveryone') }, { key: 'admins', label: tl('projectAdminsOnly') }]}
           onChange={(v) => { if (!busy) void set(v === 'admins'); }}
-          style={{ alignSelf: 'flex-start', opacity: busy ? 0.6 : 1 }}
+          style={{ alignSelf: 'flex-start' }}
         />
         <p className="dv-meta" data-audience-note="" style={{ margin: 0 }}>
           {where.adminsOnly ? tl('projectAdminsOnlyNote') : tl('projectEveryoneNote')}

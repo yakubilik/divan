@@ -177,6 +177,18 @@ def test_a_persons_daemon_cannot_set_it(world):                                 
     run(main())
 
 
+def test_the_log_says_once_what_the_board_tells_each_person_of(world, products, caplog):   # noqa: F811
+    """The one line that shows, in the admin's log, who is told of what."""
+    async def main():
+        caplog.set_level("INFO")
+        for who in (person("mira"), person("mira"), BOARD_ADMIN):
+            await world.call("board.snapshot", {}, who)
+        told = [r.getMessage() for r in caplog.records if "the company board tells" in r.getMessage()]
+        assert told == ["the company board tells mira of: grikoc",
+                        "the company board tells bedirhan of: divan, grikoc"]
+    run(main())
+
+
 def test_the_snapshot_says_whether_this_computer_keeps_a_door(world):               # noqa: F811
     """The clients draw the switch only where the setting reaches somebody."""
     async def main():

@@ -620,6 +620,9 @@ class Server:
         self._board_clock = time.monotonic
         self._board_mirrored_at: float | None = None
         self._board_said: str | None = None
+        # who -> the products the board last told them of, so a change in it
+        # is one line in the log (`h_board_snapshot`).
+        self._board_told: dict[str, tuple[str, ...]] = {}
         # person's key -> when each of their recent writes arrived, same clock.
         self._board_writes: dict[str, list[float]] = {}
         # The people who reach this board through a socket of their own
@@ -6151,6 +6154,10 @@ class Server:
                                    for o in board.open_items(p["id"], include_done=False)]}
 
         built = await asyncio.to_thread(build)
+        told = tuple(p["slug"] for p in built["projects"] if not p["hidden"])
+        if self._board_told.get(actor["key"]) != told:
+            self._board_told[actor["key"]] = told
+            log.info("the company board tells %s of: %s", actor["key"], ", ".join(told) or "no product")
         return {"rev": rev, "home": self.cfg.host_name, "you": actor,
                 "admin": self._board_admin(), "people": people, **built}
 
