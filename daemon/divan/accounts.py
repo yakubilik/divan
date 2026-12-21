@@ -429,7 +429,10 @@ class _WinPty:
         from winpty import PtyProcess
         if cmd[0].lower().endswith((".cmd", ".bat")):
             cmd = ["cmd.exe", "/c", *cmd]
-        self.proc = PtyProcess.spawn(cmd, env=env, dimensions=(40, 160))
+        # Wide enough that the sign-in link (about 400 characters) stays on one
+        # line: at 160 columns ConPTY wrapped it and the phone got a link cut
+        # before its scope ("Missing scope parameter", 21 Dec 2026).
+        self.proc = PtyProcess.spawn(cmd, env=env, dimensions=(40, 2000))
 
     def read(self) -> bytes | None:
         """b"" at EOF, None when there is nothing to read yet."""
