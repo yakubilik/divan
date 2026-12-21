@@ -774,11 +774,89 @@ def _import(provider: str, f: Path) -> tuple[str | None, bool]:
     return (m.group(1) if m else None), (out[0] != 0 and _NOTHING_TO_IMPORT in out[1])
 
 
+#: The commands that write Hermes's session store. Hermes lets only its
+#: gateway write there, so each is a client of one.
+_WRITES = (("sessions", "import"), ("sessions", "delete"))
+#: How long a gateway this daemon started is waited for, and how long the last
+#: answer about one is believed: a start that failed is not tried again within
+#: it, so an hour's sync does not wait for the gateway once per session.
+GATEWAY_START_S = 60
+GATEWAY_TRUST_S = 300
+_gateway_lock = threading.Lock()
+_gateway_seen: tuple[float, bool] = (0.0, False)
+
+
+def _gateway_ensure(cmd: list[str]) -> int | None:
+    """What Hermes's own `gateway ensure` makes of this home, as its exit code:
+    0 a gateway is ready, 5 one is starting, 7 there is none and it cannot
+    start one. None when it could not be asked."""
+    try:
+        return subprocess.run([*cmd, "gateway", "ensure", "--timeout", "3"], capture_output=True,
+                              timeout=30, stdin=subprocess.DEVNULL, cwd=str(Path.home())).returncode
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _gateway_up(cmd: list[str]) -> bool:
+    """A gateway for this home: the one that is running or starting, or one
+    started the way Hermes's own clients start theirs, `gateway run
+    --idle-exit`, which ends itself once nothing has used it for ten minutes."""
+    child = None
+    deadline = time.monotonic() + GATEWAY_START_S
+    while True:
+        code = _gateway_ensure(cmd)
+        if code == 0:
+            return True
+        if child is None and code != 5:
+            home = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
+            try:
+                (home / "logs").mkdir(parents=True, exist_ok=True)
+                with (home / "logs" / "gateway-stdio.log").open("ab") as out:
+                    # Its own session, so that it outlives this daemon's restart and is found again.
+                    child = subprocess.Popen([*cmd, "gateway", "run", "--quiet", "--idle-exit"],
+                                             stdin=subprocess.DEVNULL, stdout=out, stderr=out,
+                                             cwd=str(Path.home()), start_new_session=True)
+            except OSError as exc:
+                log.warning("hermes: its gateway could not be started: %s", exc)
+                return False
+            log.info("hermes: its gateway was started")
+        elif time.monotonic() >= deadline or (code != 5 and child.poll() is not None):
+            # A start that lost the race to another one has exited, and the other is still starting (5).
+            log.warning("hermes: its gateway did not come up (%s)", code)
+            if child is not None and child.poll() is None:
+                child.terminate()       # a wedged one would hold the lock the next start needs
+            return False
+        time.sleep(1)
+
+
+def _gateway(cmd: list[str]) -> bool:
+    """Whether the commands that write the session store have a gateway to go
+    through. On a computer where each person's daemon is a launchd daemon of
+    its own there is no GUI session, so no `gui/<uid>` domain: launchctl
+    answers 125 where Hermes's discovery of a gateway service accepts only 113
+    (not found), and every command that needs a gateway stops at
+    `service_manager_unavailable` instead of starting an unmanaged one, as it
+    does on the owner's own session. Hermes would use a gateway it found
+    running, so this daemon starts one."""
+    global _gateway_seen
+    with _gateway_lock:
+        at, ok = _gateway_seen
+        if at and time.monotonic() - at < GATEWAY_TRUST_S:
+            return ok
+        ok = _gateway_up(cmd)
+        _gateway_seen = (time.monotonic(), ok)
+        return ok
+
+
 def _hermes(*args: str) -> tuple[int, str] | None:
     """One `hermes` command: its exit code and what it printed; None when it
-    could not be run or ran out of time."""
+    could not be run or ran out of time, or had no gateway to write through."""
     cmd = cli()
     if not cmd:
+        return None
+    # Only on a shared install, which is where the daemons are people's: the
+    # owner's own Hermes starts its gateway itself.
+    if args[:2] in _WRITES and shared_root() is not None and not _gateway(cmd):
         return None
     try:
         r = subprocess.run([*cmd, *args], capture_output=True, text=True, timeout=IMPORT_TIMEOUT_S,
