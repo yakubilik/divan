@@ -249,7 +249,12 @@ the middle of a turn waits for the next hour. Which Hermes sessions each chat
 became is kept in `hermes-sessions.json` in this app's home, so that a search
 from a chat leaves that chat out, as Hermes's own does. Hermes's importer
 writes through Hermes's gateway, which it starts itself and which exits when
-it has been idle.
+it has been idle. A person's daemon is a launchd daemon with no GUI session, so
+Hermes cannot find a service manager there and refuses to start one
+(`service_manager_unavailable`); on a shared install the daemon starts the
+gateway itself (`gateway run --idle-exit`, which Hermes then finds running)
+before the first import or delete of an hour, and tries again at the next one
+when that fails.
 
 What a search sees is what Hermes's importer takes from a session: what was
 said, and which tools ran, not their input or output. Two things to know:
