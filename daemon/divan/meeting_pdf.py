@@ -47,8 +47,9 @@ def words(code: str) -> dict:
 def file_name(title: str, kind: str, said: dict) -> str:
     """`<document> - <title>.pdf`, safe as a file name anywhere: the
     document first, so the two still differ where a long name is cut short."""
-    base = re.sub(r"[\x00-\x1f/\\:*?\"<>|]+", " ", f"{said[kind]} - {title}")
-    return " ".join(base.split())[:100].strip(" .") + ".pdf"
+    base = " ".join(re.sub(r"[\x00-\x1f/\\:*?\"<>|]+", " ", f"{said[kind]} - {title}").split())
+    # At most 200 bytes: what every file system takes, whatever the script.
+    return base.encode()[:200].decode(errors="ignore").strip(" .") + ".pdf"
 
 
 def _fonts() -> None:

@@ -525,18 +525,24 @@ export function bootMeetings(): void {
 
 /* ── the computer's side ────────────────────────────────────────────────── */
 
+/** A computer from before participants, decisions and sharing leaves them out. */
+function filled<T extends MeetingView>(m: T): T {
+  return { ...m, decisions: m.decisions ?? null, participants: m.participants ?? [],
+    shared_with: m.shared_with ?? [], shared_by: m.shared_by ?? null };
+}
+
 export const listMeetings = (host: string) =>
-  meetingRequest<{ meetings: MeetingView[] }>(host, 'list', {}).then((r) => r.meetings);
-export const getMeeting = (host: string, id: string) => meetingRequest<MeetingFull>(host, 'get', { id });
+  meetingRequest<{ meetings: MeetingView[] }>(host, 'list', {}).then((r) => r.meetings.map(filled));
+export const getMeeting = (host: string, id: string) => meetingRequest<MeetingFull>(host, 'get', { id }).then(filled);
 export const nameSpeaker = (host: string, id: string, speaker: number, name: string) =>
-  meetingRequest<MeetingView>(host, 'speaker', { id }, { speaker, name });
+  meetingRequest<MeetingView>(host, 'speaker', { id }, { speaker, name }).then(filled);
 /** Try again what failed at the end: the summary, or posting it. */
-export const retryMeeting = (host: string, id: string) => meetingRequest<MeetingView>(host, 'end', { id }, {});
+export const retryMeeting = (host: string, id: string) => meetingRequest<MeetingView>(host, 'end', { id }, {}).then(filled);
 /** The people of the Divan, from the company board: `you` is this computer's owner. */
 export const meetingPeople = (host: string) => meetingRequest<{ you: string; people: Person[] }>(host, 'people', {});
 /** Send a written-up meeting's summary and decisions to these people's Divans. */
 export const shareMeeting = (host: string, id: string, people: string[]) =>
-  meetingRequest<MeetingView>(host, 'share', { id }, { people });
+  meetingRequest<MeetingView>(host, 'share', { id }, { people }).then(filled);
 
 /** The summary or the decisions as a PDF, saved by the browser as `name`. */
 export async function saveMeetingPdf(host: string, id: string, kind: 'summary' | 'decisions', name: string): Promise<void> {

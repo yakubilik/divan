@@ -569,6 +569,8 @@ class Server:
         self.app.get("/meeting/list")(self.meeting_list)
         self.app.get("/meeting/get")(self.meeting_get)
         self.app.get("/meeting/people")(self.meeting_people)
+        # Minutes from somebody else kept here but not yet in a chat (`sync_minutes`).
+        self._unposted: set[str] | None = None
         self.app.post("/meeting/share")(self.meeting_share)
         self.app.get("/meeting/pdf")(self.meeting_pdf)
         self.app.get("/files")(self.files)
@@ -2728,34 +2730,53 @@ class Server:
         """Minutes the people of this Divan shared with its owner, brought in
         from the company board in the order they were shared: each kept as a
         meeting here (`Meetings.receive`) and posted, PDFs and all, in its
-        own chat. Where it got to is kept beside the meetings."""
+        own chat. Where it got to is kept beside the meetings, and it moves on
+        past whatever cannot be read; minutes kept but not posted are tried
+        again on the next round, and after a restart."""
+        if getattr(self, "_unposted", None) is None:
+            self._unposted = {m["id"] for m in await asyncio.to_thread(self.meetings.unposted)}
         mark = self.meetings.store.root / "inbox.json"
-        try:
-            since = int((meetingmod._read_json(mark) or {}).get("since") or 0)
-        except (TypeError, ValueError):
-            since = 0
+        held = await asyncio.to_thread(meetingmod._read_json, mark)
+        since = held.get("since") if isinstance(held, dict) else 0
+        since = since if isinstance(since, int) and since >= 0 else 0
         home = self._board_home()
         try:
             answer = (await boarddoor.forward(home, "board.minutes.inbox", {"since": since}) if home
                       else await self.h_board_minutes_inbox(None, {"since": since}))
         except Err as exc:
             log.info("shared meetings: %s", exc)
-            return
+            answer = {}
         for item in answer.get("minutes") or []:
-            m = await asyncio.to_thread(self.meetings.receive, item.get("minutes"), item.get("from") or {})
-            if m is not None:
-                said = meeting_pdf.words(self.meetings.language_of(m))
-                who = m["shared_by"]["name"]
-                title = m["title"] or time.strftime(said["date_format"], time.localtime(m["started_at"]))
-                text = f"**{title}**\n\n{said['shared_note'].format(name=who)}\n\n{m['summary']}"
-                try:
-                    await self._meeting_deliver({**m, "title": title}, text, None)
-                except Exception:
-                    log.exception("shared meeting %s: not posted", m["id"])
+            if not isinstance(item, dict) or not isinstance(item.get("seq"), int):
+                continue
+            m = await asyncio.to_thread(self.meetings.receive, item.get("minutes"), item.get("from"))
+            if m is None:
+                log.warning("shared meetings: #%s is not the minutes of a meeting; left out", item["seq"])
+            else:
                 log.info("meeting shared by %s brought in as %s", m["shared_by"]["key"], m["id"])
-            if isinstance(item.get("seq"), int):
-                since = max(since, item["seq"])
-                await asyncio.to_thread(meetingmod._write_json, mark, {"since": since})
+                self._unposted.add(m["id"])
+            since = max(since, item["seq"])
+            await asyncio.to_thread(meetingmod._write_json, mark, {"since": since})
+        for mid in sorted(self._unposted):
+            if await self._post_shared(mid):
+                self._unposted.discard(mid)
+
+    async def _post_shared(self, mid: str) -> bool:
+        """Minutes from somebody else, posted in their own chat here."""
+        m = self.meetings.store.get(mid)
+        if m is None or not m.get("shared_by"):
+            return True
+        said = meeting_pdf.words(self.meetings.language_of(m))
+        title = m["title"] or time.strftime(said["date_format"], time.localtime(m["started_at"]))
+        text = f"**{title}**\n\n{said['shared_note'].format(name=m['shared_by']['name'])}\n\n{m['summary']}"
+        try:
+            chat_id = await self._meeting_deliver({**m, "title": title}, text, None)
+        except Exception:
+            log.exception("shared meeting %s: not posted", mid)
+            return False
+        if chat_id is not None:
+            await asyncio.to_thread(self.meetings.posted, mid, chat_id)
+        return chat_id is not None
 
     async def _meeting_ask(self, text: str, system: str) -> str | None:
         """A meeting's notes and summary, on the best Claude sign-in with room:
@@ -2778,7 +2799,13 @@ class Server:
             self.db.update_chat(chat["id"], title_by="user")
             self.meetings.chat_opened(m["id"], chat["id"])
         doc = await asyncio.to_thread(self.meetings.document, m["id"])
-        files = await asyncio.to_thread(self._meeting_files, {**doc, "title": m["title"]}, chat["id"])
+        try:
+            files = await asyncio.to_thread(self._meeting_files, {**doc, "title": m["title"]}, chat["id"])
+        except Exception:
+            # The words are what matter: posted without their PDFs, which
+            # the meeting's page still makes.
+            log.exception("meeting %s: no PDFs", m["id"])
+            files = []
         if files:
             text += "\n\n" + "\n".join(f"[{name}](<{path}>)" for name, path in files)
         note = {"kind": "meeting", "title": m["title"], "files": [str(p) for _, p in files]}
@@ -6548,9 +6575,10 @@ class Server:
         return {}
 
     def _divan_people(self) -> list[dict]:
-        """The people of this Divan, admin first: config.people and everyone
-        with a socket to the board. Not whoever a card names (`_board_people`)."""
-        known = {self._board_admin()["key"], *self.cfg.person_names(), *self.door_people}
+        """The people of this Divan who have one of their own to read what is
+        shared with them: the admin, and everyone with a socket to the board.
+        Not whoever a card names (`_board_people`)."""
+        known = {self._board_admin()["key"], *self.door_people}
         return [p for p in self._board_people() if p["key"] in known]
 
     async def h_board_people(self, dev: Device | None, d: dict) -> dict:
@@ -6561,16 +6589,19 @@ class Server:
         """A meeting's minutes, from whoever asks, for some of the people; each
         one's Divan reads them (`h_board_minutes_inbox`)."""
         actor = self._board_actor(dev)
-        to, minutes = d.get("to"), d.get("minutes")
-        if not isinstance(to, list) or not 0 < len(to) <= meetingmod.MAX_PEOPLE or not isinstance(minutes, dict):
+        to = d.get("to")
+        if not isinstance(to, list) or not 0 < len(to) <= meetingmod.MAX_PEOPLE:
             raise Err("bad_minutes", "minutes are shared with a list of people")
         to = list(dict.fromkeys(str(k) for k in to))
         if actor["key"] in to:
             raise Err("bad_minutes", "minutes are not shared with the one who sends them")
-        for key in to:
-            self._board_known(key)
-        if len(json.dumps(minutes)) > boarddoor.MAX_BODY:
-            raise Err("too_large", "these minutes are too long to share")
+        known = {p["key"] for p in self._divan_people()}
+        if any(k not in known for k in to):
+            raise Err("no_person", "nobody by that name has a Divan here")
+        try:
+            minutes = meetingmod.minutes_shape(d.get("minutes"))
+        except ValueError as exc:
+            raise Err("bad_minutes", str(exc))
         self._board_write(actor)
         await asyncio.to_thread(self.db.divan.share_minutes, actor["key"], to, minutes)
         log.info("minutes shared: from=%s with=%s", actor["key"], to)

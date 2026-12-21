@@ -193,19 +193,50 @@ def clock(seconds: float) -> str:
 
 def people(raw) -> list[dict]:
     """`[{key, name}]` as sent: each key once, a name cut to size, at most
-    `MAX_PEOPLE`. Whether they are people of this Divan is the server's to say."""
-    if not isinstance(raw, list):
-        raise ValueError("participants are a list of people")
+    `MAX_PEOPLE`. Anything else is left out rather than refused: a meeting
+    the panel recorded must never be turned away over who was in it."""
     out: dict[str, dict] = {}
-    for p in raw:
+    for p in raw if isinstance(raw, list) else []:
         key = str(p.get("key") or "") if isinstance(p, dict) else ""
-        if not PERSON.fullmatch(key):
-            raise ValueError("a participant is {key, name}")
-        name = " ".join(str(p.get("name") or "").split())[:MAX_NAME] or key
-        out.setdefault(key, {"key": key, "name": name})
-    if len(out) > MAX_PEOPLE:
-        raise ValueError(f"a meeting has at most {MAX_PEOPLE} participants")
+        if PERSON.fullmatch(key) and len(out) < MAX_PEOPLE:
+            out.setdefault(key, {"key": key, "name": _plain(p.get("name"), MAX_NAME) or key})
     return list(out.values())
+
+
+def _plain(v, cap: int) -> str:
+    """One line of somebody else's text: no quotes or brackets to pass for
+    this computer's own words where an agent reads it."""
+    return " ".join(re.sub(r"[\"<>\[\]{}`]", " ", str(v or "")).split())[:cap]
+
+
+def _number(v, top: float) -> float | None:
+    """A finite number from 0 to `top`, or None."""
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= top else None
+
+
+def _text(v) -> str:
+    """Somebody else's summary or decisions, cut to size. Where the note an
+    agent reads ends is this computer's to say, never the text's."""
+    return re.sub(r"</?\s*since-your-last-turn\s*>", "", str(v or ""), flags=re.I).strip()[:MAX_SHARED_TEXT]
+
+
+def minutes_shape(raw) -> dict:
+    """Minutes as they travel between Divans (`Meetings.minutes`): every field
+    checked and cut to size, whoever sent them. ValueError for anything that
+    is not the minutes of a meeting."""
+    if not isinstance(raw, dict) or not ID.fullmatch(str(raw.get("id") or "")):
+        raise ValueError("minutes carry the id of a meeting")
+    now = time.time()
+    out = {"id": raw["id"], "title": _plain(raw.get("title"), MAX_TITLE),
+           # A time a computer can write down: from 1970 to a day ahead.
+           "started_at": _number(raw.get("started_at"), now + 86400) or now,
+           "seconds": _number(raw.get("seconds"), 7 * 86400) or 0,
+           "language": _plain(raw.get("language"), 16), "participants": people(raw.get("participants")),
+           "summary": _text(raw.get("summary")),
+           "decisions": None if raw.get("decisions") is None else _text(raw["decisions"])}
+    if not out["summary"]:
+        raise ValueError("minutes carry a summary")
+    return out
 
 
 def named(text: str, speakers: dict) -> str:
@@ -542,37 +573,33 @@ class Meetings:
         """Minutes somebody shared with this Divan, kept as a meeting of its
         own that is already over (`shared_by`). The same meeting shared again
         replaces the one here. None for anything that is not minutes."""
-        if not isinstance(item, dict) or not ID.fullmatch(str(item.get("id") or "")):
+        key = str((sender if isinstance(sender, dict) else {}).get("key") or "")
+        try:
+            shape = minutes_shape(item)
+        except ValueError:
             return None
-        key = str((sender or {}).get("key") or "")
         if not PERSON.fullmatch(key):
             return None
         # Under an id of its own: another Divan's meeting ids are not to be
         # trusted to miss this one's.
-        mid = "shared-" + hashlib.sha256(f"{key}:{item['id']}".encode()).hexdigest()[:32]
-        try:
-            participants = people(item.get("participants") or [])
-        except ValueError:
-            participants = []
-
-        def number(v) -> float | None:
-            return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 else None
-
-        def text(v, cap: int) -> str:
-            return str(v or "").strip()[:cap]
-
+        mid = "shared-" + hashlib.sha256(f"{key}:{shape.pop('id')}".encode()).hexdigest()[:32]
         m = self.store.get(mid) or {"id": mid, "created_at": time.time()}
-        m.update({
-            "title": " ".join(text(item.get("title"), MAX_TITLE * 2).split())[:MAX_TITLE],
-            "started_at": number(item.get("started_at")) or time.time(), "ended_at": None,
-            "seconds": number(item.get("seconds")) or 0, "pieces": 0, "status": "done", "speakers": {},
-            "language": text(item.get("language"), 16), "participants": participants,
-            "summary": text(item.get("summary"), MAX_SHARED_TEXT),
-            "decisions": None if item.get("decisions") is None else text(item["decisions"], MAX_SHARED_TEXT),
-            "shared_by": {"key": key, "name": " ".join(text(sender.get("name"), MAX_NAME * 2).split())[:MAX_NAME]
-                          or key},
-            "shared_at": time.time(), "failed": False})
+        m.update({**shape, "ended_at": None, "pieces": 0, "status": "done", "speakers": {},
+                  "shared_by": {"key": key, "name": _plain(sender.get("name"), MAX_NAME) or key},
+                  "shared_at": time.time(), "failed": False, "posted": False})
         return self.store.save(m)
+
+    def posted(self, mid: str, chat_id: str) -> None:
+        """Minutes from somebody else are in their chat here."""
+        m = self.store.get(mid)
+        if m is not None:
+            m["chat_id"], m["posted"] = chat_id, True
+            self.store.save(m)
+
+    def unposted(self) -> list[dict]:
+        """Minutes from somebody else that are not in a chat yet. Reads every
+        meeting: a thread's work."""
+        return [m for m in self.store.all() if m.get("shared_by") and m.get("posted") is False]
 
     def name(self, mid: str, speaker: int, name: str) -> dict:
         m = self._own(mid)
