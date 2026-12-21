@@ -285,7 +285,15 @@ board comes to them through a socket each, and nothing else of the admin's does.
   `origin` ends in such a name, a clone of `/opt/repos/<name>.git` included. A
   product changes only on the admin's daemon: a rename there reaches everybody
   within the half minute, and while the admin's daemon is stopped the products
-  stay as last seen.
+  stay as last seen. A product the admin sets to admins only
+  (`divan project update NAME --admins-only`, or the switch on its page) is left
+  out of what every other person is told, and everything under it with it: within
+  the half minute their daemon stops listing it, files nothing under it and no
+  longer names it on their chats, and the board socket answers for it as for an
+  id nobody has. `board_admins` keep seeing it, and `--everyone` gives it back.
+  The admin's log says, once per change, what each person is told of
+  (`the company board tells NAME of: divan, grikoc`), and theirs the products
+  they keep (`the company's products: grikoc`).
 
 A socket is served by the same process as the admin's phones and agents, so what
 one person can take of it is fixed, whatever their processes send. Every limit is

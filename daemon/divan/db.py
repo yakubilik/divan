@@ -691,8 +691,12 @@ class DB:
     # A chat carries the product it is filed under by id, and is handed out
     # with that product's name beside it: the name is what a list draws, and a
     # product renamed on the board is renamed in every list without a write.
+    # Not the name of a company product this daemon has stopped being told of
+    # (`Board.adopt_company` archives it): its chats keep the id, so they come
+    # back under it if the admin says it again, and meanwhile read as unfiled.
     _CHATS = ("SELECT chats.*, projects.name AS project FROM chats "
-              "LEFT JOIN projects ON projects.id = chats.project_id")
+              "LEFT JOIN projects ON projects.id = chats.project_id "
+              "AND NOT (projects.company = 1 AND projects.archived = 1)")
 
     def list_chats(self, include_archived: bool = False,
                    archived_limit: int | None = None) -> list[dict]:

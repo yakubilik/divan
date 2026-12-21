@@ -273,3 +273,18 @@ export function blank(p: MergedProject): boolean {
 export function blankBody(): Said {
   return { key: 'prNewBodyBare' };
 }
+
+// ── who may see it ──────────────────────────────────────────────────────────
+
+/** Where a product's audience can be set, and what it is now: the computers
+ *  that keep a door for the people of a shared Mac and have the product as
+ *  their own (`MergedProject.audience`). Null where there is none, because
+ *  nowhere else would the switch change anything. It reads "admins only" only
+ *  when every one of them says so: a switch that read on while one door still
+ *  told everybody would be saying a product is hidden that is not.
+ *
+ *  The panel's own (`web/src/lib/project.ts`), word for word. */
+export function audience(p: MergedProject): { hosts: string[]; adminsOnly: boolean } | null {
+  const hosts = p.hosts.filter((k) => p.audience?.[k] !== undefined);
+  return hosts.length ? { hosts, adminsOnly: hosts.every((k) => p.audience[k]) } : null;
+}

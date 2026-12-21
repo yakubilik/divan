@@ -5,7 +5,7 @@ import { ScrollView, View } from 'react-native';
 import { Redirect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useStore, useT } from '../src/store';
 import { useNavGuard } from '../src/nav';
-import { type Key } from '../src/i18n';
+import { errText, type Key } from '../src/i18n';
 import { useDivanView, useQueueBadge } from '../src/queue';
 import {
   project as projectIn, stuck, type DivanView, type MergedCard, type MergedProject,
@@ -18,7 +18,7 @@ import {
   type Ago, type Said,
 } from '../src/dashboard';
 import {
-  blank, blankBody, meta, nowWords, oldWords, quiet, subtitle, waitingWords,
+  audience, blank, blankBody, meta, nowWords, oldWords, quiet, subtitle, waitingWords,
   type Line,
 } from '../src/project';
 import {
@@ -33,7 +33,7 @@ import {
   lowQuota, mention, modelOptions, modelValue, readModel, short, summary, writer, type Mode,
 } from '../src/compose';
 import { WARN_AT } from '../src/machine';
-import { EmptyState, ListRow, SectionHeader, Segments, Tap } from '../src/components/divan';
+import { EmptyState, ListRow, SectionHeader, Segments, Switch, Tap } from '../src/components/divan';
 import { AgentOrb } from '../src/components/orb';
 import { orbOfCount } from '../src/orb';
 import {
@@ -587,6 +587,7 @@ function Overview({ project: p, view, now, ago, onBoard, onOpen }: {
         <QuietNote title={T(asleep.title.key, asleep.title.params)} body={T(asleep.body.key, asleep.body.params)} />
       )}
       <Waiting view={view} only={p.key} />
+      <Audience project={p} />
       <View style={{ gap: 12 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center' }}>
           <SectionHeader title={T('bdBoard')} style={{ flex: 1 }} />
@@ -619,6 +620,38 @@ function Overview({ project: p, view, now, ago, onBoard, onOpen }: {
           </Rows>
         )}
       </View>
+    </View>
+  );
+}
+
+/** Who the company board tells the product is there: one row, a switch.
+ *  Drawn only where it can change something (`audience`), and written to every
+ *  computer that keeps a door, which the daemon takes from the admin's own
+ *  phone and from nobody else. */
+function Audience({ project: p }: { project: MergedProject }) {
+  const T = useT();
+  const setAdminsOnly = useStore((s) => s.setAdminsOnly);
+  const [busy, setBusy] = React.useState(false);
+  const [failed, setFailed] = React.useState<string | null>(null);
+  const where = audience(p);
+  if (!where) return null;
+  const change = async (next: boolean) => {
+    setBusy(true);
+    setFailed(null);
+    try {
+      await Promise.all(where.hosts.map((host) => setAdminsOnly({ host, project: p.ids[host] }, next)));
+    } catch (e: any) {
+      setFailed(errText(e?.code, e?.message));
+    }
+    setBusy(false);
+  };
+  return (
+    <View style={{ gap: 12 }}>
+      <SectionHeader title={T('pjWhoSees')} />
+      <ListRow boxed first chevron={false} title={T('pjAdminsOnly')}
+        note={failed ?? T(where.adminsOnly ? 'pjAdminsOnlyOn' : 'pjAdminsOnlyOff')} noteLines={3}
+        right={<Switch label={T('pjAdminsOnly')} value={where.adminsOnly} disabled={busy}
+          onChange={(next) => void change(next)} />} />
     </View>
   );
 }

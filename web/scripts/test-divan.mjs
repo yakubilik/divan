@@ -1284,6 +1284,10 @@ group('every carried screen asks its computer for exactly what it did');
     // The phone's menu on the Board page's top line closes when focus leaves it
     // (`Blur`); it asks the computer nothing.
     'src/components/Shell.tsx': ['Blur'],
+    // A product's page has one switch, who the company board tells the product
+    // is there (`Audience`): its two answers are a radio group's `onChange`.
+    // The write is `divan.project.update`, below.
+    'src/screens/Project.tsx': ['Change'],
   };
   /** …and the requests gained on purpose. The folder a new chat opens in
    *  became the computer's (ustabasi #299): Settings sets it with
@@ -1291,7 +1295,9 @@ group('every carried screen asks its computer for exactly what it did');
    *  to remember, once. The fleet also takes `limits.changed`, the computer
    *  saying a sign-in's plan moved without a turn on it. */
   const ASKS = {
-    'src/lib/actions.ts': ['host.default_cwd'],
+    // …and `divan.project.update`, which the panel's one product setting
+    // (the audience of a product, `setAdminsOnly`) is written with.
+    'src/lib/actions.ts': ['host.default_cwd', 'divan.project.update'],
     // The fleet asks each computer, with its roster, for the looks its agents
     // are drawn in (`agent.looks`, docs/AGENT-ART.md): the pictures moved
     // from the panel to the daemon, where a computer's own pack overrides them.

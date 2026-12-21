@@ -117,6 +117,7 @@ export function answered(snap: Partial<DivanSnapshot> | null | undefined, at: nu
     snapshot: {
       machine: snap?.machine ?? '',
       plane: snap?.plane ?? '',
+      door: snap?.door,
       os: snap?.os, os_version: snap?.os_version, daemon_version: snap?.daemon_version,
       at: typeof snap?.at === 'number' ? snap.at : at,
       projects: snap?.projects ?? [],
@@ -258,6 +259,11 @@ export interface MergedProject {
    *  computer's row — a card is created on a machine — and two machines give the
    *  same product two ids, so the merged key cannot be sent anywhere. */
   ids: Record<string, string>;
+  /** Whether each computer keeps it for admins only, by host key — for the
+   *  computers that keep a door for the people of a shared Mac and have it as
+   *  their own, which are the only ones where that means anything. Empty
+   *  everywhere else, and `audience` (`lib/project.ts`) reads it. */
+  audience: Record<string, boolean>;
   /** Its faces beside the code, in the order the computer keeps them. */
   branches: MergedBranch[];
   /** Its board: everything outside `done`, and of `done` only the last month,
@@ -519,6 +525,7 @@ export function merge(list: HostEntry[], now: number): DivanView {
           hosts: [h.key],
           machines: [h.machine],
           ids: { [h.key]: p.id },
+          audience: p.company || !e.state.snapshot?.door ? {} : { [h.key]: !!p.admins_only },
           branches: (p.branches || []).map((b) => ({
             ...b, cards: { ...(b.cards || {}) }, machines: work(b) ? [h.machine] : [] })),
           cards: [],
@@ -560,6 +567,7 @@ export function merge(list: HostEntry[], now: number): DivanView {
       found.hosts = [...new Set([...found.hosts, h.key])];
       found.machines = [...new Set([...found.machines, h.machine])];
       found.ids[h.key] = p.id;
+      if (!p.company && e.state.snapshot?.door) found.audience[h.key] = !!p.admins_only;
       mergeBranches(found, p, h.machine);
       found.repos = [...new Set([...found.repos, ...(p.repos || [])])].sort();
       found.running += p.running || 0;

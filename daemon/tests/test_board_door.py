@@ -202,7 +202,7 @@ def test_a_persons_daemon_answers_from_the_admins_board_in_their_name(
             snap = await ask("board.snapshot")
             assert snap["you"] == {"key": ME, "name": ME.capitalize(), "admin": False}
             assert [i["title"] for i in snap["items"]] == ["Mine"]
-            assert not srv.db.divan.company()[1]
+            assert not srv.db.divan.company(admin=True)[1]
             # `divan-person board` writes the file under a running daemon: it is
             # followed, and a save keeps it.
             monkeypatch.setattr(config, "CONFIG_PATH", tmp_path / "config.toml")
@@ -824,7 +824,7 @@ def test_board_admins_can_answer_and_keep_non_board_rpcs_closed(world, door, mon
             assert await rpc(other_sock, {"type": "board.answer",
                                           "data": {"item_id": item["id"], "text": "No"}}) == {"error": "not_allowed"}
             # Non-board RPCs stay refused even for a board admin.
-            for typ in ("chat.send", "ustabasi.list", "divan.snapshot"):
+            for typ in ("chat.send", "ustabasi.list", "divan.snapshot", "divan.project.update"):
                 assert await rpc(admin_sock, {"type": typ, "data": {}}) == {"error": "not_allowed"}, typ
             # The board admin's answer reaches the queue under their own name.
             got = await rpc(admin_sock, {"type": "board.answer",
@@ -840,4 +840,107 @@ def test_board_admins_can_answer_and_keep_non_board_rpcs_closed(world, door, mon
             door.srv.cfg.save()
             again = Config.load()
             assert again.board_admins == sorted([ME, OTHER])
+    run(main())
+
+
+# ── 13: a product for admins only ────────────────────────────────────────────
+
+def test_a_product_for_admins_only_is_not_on_the_socket_of_anybody_else(
+        world, door, products):                                       # noqa: F811
+    divan, gri = products
+    secret = world.board.create_card(divan["id"], title="Secret plan", created_by="mira")
+    world.board.update_project(divan["id"], admins_only=True)
+    snapshot = {"type": "board.snapshot", "data": {}}
+
+    async def main():
+        door.srv.cfg.board_admins = [ME]
+        async with opened(door) as folder:
+            admin, other = folder / f"{ME}.sock", folder / f"{OTHER}.sock"
+            mine, theirs = await rpc(admin, snapshot), await rpc(other, snapshot)
+            assert {p["slug"] for p in mine["projects"]} == {"divan", "grikoc", "unfiled"}
+            assert {p["slug"] for p in theirs["projects"]} == {"grikoc", "unfiled"}
+            assert "Secret plan" not in json.dumps(theirs) and "Secret plan" in json.dumps(mine)
+            ask = lambda sock, typ, data: rpc(sock, {"type": typ, "data": data})      # noqa: E731
+            made_up = "0123456789ab"
+            for typ, hidden, missing in (
+                    ("board.item.get", {"item_id": secret["id"]}, {"item_id": made_up}),
+                    ("board.comment", {"item_id": secret["id"], "text": "hm"}, {"item_id": made_up, "text": "hm"}),
+                    ("board.item.create", {"project_id": divan["id"], "title": "x"},
+                     {"project_id": made_up, "title": "x"})):
+                got = await ask(other, typ, hidden)
+                assert "error" in got and got == await ask(other, typ, missing), typ
+                assert "error" not in await ask(admin, typ, hidden), typ
+            # Said by the admin, a person's own door has no way to change it.
+            assert await ask(other, "divan.project.update", {"project": "divan", "admins_only": False}) == {
+                "error": "not_allowed"}
+            assert world.board.get_project(divan["id"])["admins_only"]
+    run(main())
+
+
+def test_a_product_that_leaves_the_snapshot_leaves_a_persons_daemon_and_comes_back(
+        world, door, products, persons_daemon, tmp_path):             # noqa: F811
+    divan, gri = products
+
+    async def main():
+        async with opened(door) as folder:
+            srv, ask = persons_daemon(folder / f"{ME}.sock")
+            mine = tmp_path / "mine"
+            clone(mine / "divan-dark", "/opt/repos/divan.git")
+            clone(mine / "grikoc-dark", "/opt/repos/grikoc.git")
+            srv.cfg.allowed_roots = [str(mine)]
+            db = srv.db
+            await srv.sync_company()
+            assert set(await listed(ask)) == {divan["id"], gri["id"]}
+            guessed = db.create_chat(cwd=str(mine / "divan-dark"))["id"]
+            filed = db.create_chat(cwd=str(mine))["id"]
+            db.set_project(filed, divan["id"])
+            assert db.get_chat(guessed)["project_id"] == db.get_chat(filed)["project_id"] == divan["id"]
+            assert db.get_chat(filed)["project"] == "Divan"
+
+            # The admin sets it. This person is no admin, so the next look
+            # at the board leaves it out.
+            world.board.update_project(divan["id"], admins_only=True)
+            await srv.sync_company()
+            assert set(await listed(ask)) == {gri["id"]}, "the project list"
+            assert {p["id"] for p in (await ask("divan.snapshot"))["projects"]} == {gri["id"]}, "home"
+            assert db.divan.get_project(divan["id"])["archived"]
+            assert db.divan.get_project(divan["id"])["repos"] == [], "no clone is its folder any more"
+            # Chat filing: a chat only its folder filed, old or new, is filed
+            # under nothing. One a person filed keeps the product's id and
+            # not its name.
+            fresh = db.create_chat(cwd=str(mine / "divan-dark"))["id"]
+            assert db.get_chat(fresh)["project_id"] == db.get_chat(guessed)["project_id"] == ""
+            assert db.get_chat(filed)["project_id"] == divan["id"] and not db.get_chat(filed)["project"]
+            assert (await ask("divan.project.update", {"project": divan["id"], "name": "Mine"})) == {
+                "error": "company_project"}
+            # Still there for Gri Koc's own filing.
+            assert db.get_chat(db.create_chat(cwd=str(mine / "grikoc-dark"))["id"])["project"] == "Gri Koc Navigasyon"
+
+            # Said the other way, it is all back as it was.
+            world.board.update_project(divan["id"], admins_only=False)
+            await srv.sync_company()
+            assert set(await listed(ask)) == {divan["id"], gri["id"]}
+            assert db.divan.get_project(divan["id"])["repos"] == [str(mine / "divan-dark")]
+            assert db.get_chat(filed)["project"] == "Divan"
+            assert db.get_chat(guessed)["project_id"] == db.get_chat(fresh)["project_id"] == divan["id"]
+    run(main())
+
+
+def test_a_person_who_is_a_board_admin_keeps_the_product_on_their_daemon(
+        world, door, products, persons_daemon, tmp_path):             # noqa: F811
+    divan, gri = products
+    world.board.update_project(divan["id"], admins_only=True)
+
+    async def main():
+        door.srv.cfg.board_admins = [ME]
+        async with opened(door) as folder:
+            srv, ask = persons_daemon(folder / f"{ME}.sock")
+            srv.cfg.allowed_roots = [str(tmp_path)]
+            await srv.sync_company()
+            assert set(await listed(ask)) == {divan["id"], gri["id"]}
+            # …until they are taken out of the list, and the next look says so.
+            door.srv.cfg.board_admins = []
+            world.board.touch()
+            await srv.sync_company()
+            assert set(await listed(ask)) == {gri["id"]}
     run(main())
