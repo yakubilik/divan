@@ -253,8 +253,9 @@ it has been idle. A person's daemon is a launchd daemon with no GUI session, so
 Hermes cannot find a service manager there and refuses to start one
 (`service_manager_unavailable`); on a shared install the daemon starts the
 gateway itself (`gateway run --idle-exit`, which Hermes then finds running)
-before the first import or delete of an hour, and tries again at the next one
-when that fails.
+before the first import or delete of an hour; when that fails it goes without
+for five minutes, and the sessions it could not take in are offered again at the
+next sync.
 
 What a search sees is what Hermes's importer takes from a session: what was
 said, and which tools ran, not their input or output. Two things to know:

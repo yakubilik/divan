@@ -721,21 +721,21 @@ def test_a_persons_hermes_has_a_gateway_to_write_sessions_through(monkeypatch, t
     """On a computer where each person's daemon is a launchd daemon there is no
     GUI session, Hermes's own start of a gateway refuses there, and its
     importer and deleter, which write through one, fail. So a person's daemon
-    starts the gateway (once, then it is believed for a while) before the first
-    of them, waits until Hermes finds it, and goes without when it cannot be
+    starts the gateway before the first of them (once, then it is believed for
+    a while), waits until Hermes finds it, and goes without when it cannot be
     had; the owner's daemon, and the commands that only read, are left alone."""
     import subprocess as real
+    import time as real_time
     from types import SimpleNamespace
     ran, started = [], []
-    state = {"up": False, "polls": 0, "exits": None}
+    state = {"codes": [], "child": None, "terminated": False}
 
     class Child:
         def __init__(self, argv, **kw):
             started.append((argv, kw))
-            state["polls"] = 0
 
         def poll(self):
-            return state["exits"]
+            return state["child"]
 
         def terminate(self):
             state["terminated"] = True
@@ -743,36 +743,42 @@ def test_a_persons_hermes_has_a_gateway_to_write_sessions_through(monkeypatch, t
     def run(argv, **kw):
         ran.append(tuple(argv[1:]))
         if argv[1:3] == ["gateway", "ensure"]:
-            state["polls"] += bool(started)
-            return SimpleNamespace(returncode=0 if state["up"] or state["polls"] > 1 else 7,
-                                   stdout="", stderr="")
+            codes = state["codes"]
+            return SimpleNamespace(returncode=codes.pop(0) if len(codes) > 1 else codes[0])
         return SimpleNamespace(returncode=0, stdout="Deleted.", stderr="")
 
+    def fresh(*codes, child=None):
+        """No answer believed yet; `gateway ensure` answers these in turn, the last for good."""
+        monkeypatch.setattr(hermes, "_gateway_seen", (0.0, False))
+        state.update(codes=list(codes), child=child, terminated=False)
+        started.clear()
+        ran.clear()
+
+    delete = ("sessions", "delete", "a", "--yes")
     monkeypatch.setattr(hermes, "subprocess", SimpleNamespace(
         run=run, Popen=Child, DEVNULL=real.DEVNULL, SubprocessError=real.SubprocessError))
-    monkeypatch.setattr(hermes.time, "sleep", lambda s: None)
+    monkeypatch.setattr(hermes, "time", SimpleNamespace(monotonic=real_time.monotonic, sleep=lambda s: None))
     monkeypatch.setattr(hermes, "cli", lambda: ["hermes"])
-    monkeypatch.setattr(hermes, "_gateway_seen", (0.0, False), raising=False)
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
     monkeypatch.delenv(hermes.ROOT_ENV, raising=False)
 
     # the owner's own Hermes starts its gateway itself
-    assert hermes._hermes("sessions", "delete", "a", "--yes") == (0, "Deleted.")
-    assert ran == [("sessions", "delete", "a", "--yes")] and not started
+    fresh(7)
+    assert hermes._hermes(*delete) == (0, "Deleted.")
+    assert ran == [delete] and not started
 
-    monkeypatch.setenv(hermes.ROOT_ENV, str(tmp_path))
     # a command that only reads needs none
+    monkeypatch.setenv(hermes.ROOT_ENV, str(tmp_path))
     hermes._hermes("sessions", "list")
-    assert not started
+    assert ran[-1] == ("sessions", "list") and not started
 
     # a person's: none is running, so one is started and waited for, then the command runs
-    ran.clear()
-    assert hermes._hermes("sessions", "delete", "a", "--yes") == (0, "Deleted.")
+    fresh(7, 5, 0)
+    assert hermes._hermes(*delete) == (0, "Deleted.")
     assert len(started) == 1
     argv, kw = started[0]
     assert argv == ["hermes", "gateway", "run", "--quiet", "--idle-exit"] and kw["start_new_session"]
-    assert ran[0] == ("gateway", "ensure", "--timeout", "3") and ran[-1] == ("sessions", "delete", "a", "--yes")
-    assert ("gateway", "run") not in [r[:2] for r in ran]
+    assert [r[:2] for r in ran] == [("gateway", "ensure")] * 3 + [("sessions", "delete")]
     assert (tmp_path / "home" / "logs" / "gateway-stdio.log").is_file()
 
     # believed for a while: the next command does not ask again
@@ -780,21 +786,23 @@ def test_a_persons_hermes_has_a_gateway_to_write_sessions_through(monkeypatch, t
     hermes._hermes("sessions", "import", "--from", "claude", "f")
     assert ran == [("sessions", "import", "--from", "claude", "f")]
 
+    # one that is already running, or starting (by Hermes or an earlier start), is waited for, not doubled
+    fresh(5, 5, 0)
+    assert hermes._hermes(*delete) == (0, "Deleted.") and not started
+    # a start that lost the race to one that is starting has exited, and the other one is used
+    fresh(7, 5, 0, child=1)
+    assert hermes._hermes(*delete) == (0, "Deleted.") and len(started) == 1
+
     # one that cannot be had is not waited for again by each session of the same sync
-    monkeypatch.setattr(hermes, "_gateway_seen", (0.0, False), raising=False)
-    state.update(up=False, polls=-10 ** 6, exits=1)
-    started.clear()
-    ran.clear()
+    fresh(7, child=1)
     assert hermes._hermes("sessions", "import", "--from", "claude", "f") is None
-    assert hermes._hermes("sessions", "delete", "a", "--yes") is None
-    assert len(started) == 1 and not [r for r in ran if r[0] == "sessions"]
-    assert not state.get("terminated")                      # it had exited by itself
+    assert hermes._hermes(*delete) is None
+    assert len(started) == 1 and not [r for r in ran if r[0] == "sessions"] and not state["terminated"]
 
     # one that stays up and never answers is stopped, not left holding the lock
-    monkeypatch.setattr(hermes, "_gateway_seen", (0.0, False), raising=False)
-    monkeypatch.setattr(hermes, "GATEWAY_START_S", 0, raising=False)
-    state.update(exits=None, polls=-10 ** 6)
-    assert hermes._hermes("sessions", "delete", "a", "--yes") is None and state["terminated"]
+    monkeypatch.setattr(hermes, "GATEWAY_START_S", 0)
+    fresh(7)
+    assert hermes._hermes(*delete) is None and state["terminated"]
 
 
 def test_chats_are_kept_in_hermes_session_store(monkeypatch, tmp_path):

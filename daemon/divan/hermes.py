@@ -786,41 +786,44 @@ _gateway_lock = threading.Lock()
 _gateway_seen: tuple[float, bool] = (0.0, False)
 
 
-def _gateway_ready(cmd: list[str]) -> bool:
-    """Whether Hermes's own `gateway ensure` finds a gateway ready for this home."""
+def _gateway_ensure(cmd: list[str]) -> int | None:
+    """What Hermes's own `gateway ensure` makes of this home, as its exit code:
+    0 a gateway is ready, 5 one is starting, 7 there is none and it cannot
+    start one. None when it could not be asked."""
     try:
-        r = subprocess.run([*cmd, "gateway", "ensure", "--timeout", "3"], capture_output=True,
-                           timeout=IMPORT_TIMEOUT_S, stdin=subprocess.DEVNULL, cwd=str(Path.home()))
+        return subprocess.run([*cmd, "gateway", "ensure", "--timeout", "3"], capture_output=True,
+                              timeout=30, stdin=subprocess.DEVNULL, cwd=str(Path.home())).returncode
     except (OSError, subprocess.SubprocessError):
-        return False
-    return r.returncode == 0
+        return None
 
 
 def _gateway_up(cmd: list[str]) -> bool:
-    """A gateway for this home, started the way Hermes's own clients start
-    one: `gateway run --idle-exit`, which ends itself once nothing has used it
-    for ten minutes."""
-    if _gateway_ready(cmd):
-        return True
-    home = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
-    try:
-        (home / "logs").mkdir(parents=True, exist_ok=True)
-        with (home / "logs" / "gateway-stdio.log").open("ab") as out:
-            # Its own session, so that it outlives this daemon's restart and is found again.
-            child = subprocess.Popen([*cmd, "gateway", "run", "--quiet", "--idle-exit"],
-                                     stdin=subprocess.DEVNULL, stdout=out, stderr=out,
-                                     cwd=str(Path.home()), start_new_session=True)
-    except OSError as exc:
-        log.warning("hermes: its gateway could not be started: %s", exc)
-        return False
+    """A gateway for this home: the one that is running or starting, or one
+    started the way Hermes's own clients start theirs, `gateway run
+    --idle-exit`, which ends itself once nothing has used it for ten minutes."""
+    child = None
     deadline = time.monotonic() + GATEWAY_START_S
     while True:
-        if _gateway_ready(cmd):
-            log.info("hermes: its gateway is up")
+        code = _gateway_ensure(cmd)
+        if code == 0:
             return True
-        if child.poll() is not None or time.monotonic() >= deadline:
-            log.warning("hermes: its gateway did not come up (exit %s)", child.poll())
-            if child.poll() is None:
+        if child is None and code != 5:
+            home = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
+            try:
+                (home / "logs").mkdir(parents=True, exist_ok=True)
+                with (home / "logs" / "gateway-stdio.log").open("ab") as out:
+                    # Its own session, so that it outlives this daemon's restart and is found again.
+                    child = subprocess.Popen([*cmd, "gateway", "run", "--quiet", "--idle-exit"],
+                                             stdin=subprocess.DEVNULL, stdout=out, stderr=out,
+                                             cwd=str(Path.home()), start_new_session=True)
+            except OSError as exc:
+                log.warning("hermes: its gateway could not be started: %s", exc)
+                return False
+            log.info("hermes: its gateway was started")
+        elif time.monotonic() >= deadline or (code != 5 and child.poll() is not None):
+            # A start that lost the race to another one has exited, and the other is still starting (5).
+            log.warning("hermes: its gateway did not come up (%s)", code)
+            if child is not None and child.poll() is None:
                 child.terminate()       # a wedged one would hold the lock the next start needs
             return False
         time.sleep(1)
