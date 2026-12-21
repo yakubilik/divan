@@ -26,6 +26,16 @@ say() { echo "$(stamp) $*" >> "$LOG"; }
 NOTES=()
 while IFS= read -r -d '' f; do NOTES+=("$f"); done \
   < <(find "$INBOX" -mindepth 2 -maxdepth 2 -type f -name '*.md' -size -200 -print0 2>/dev/null)
+# True when a word outside code starts with @: fenced blocks (``` or ~~~, to a
+# closing fence of the same kind or the end of the file) and inline code spans
+# (a run of backticks to the next run of the same length) do not count.
+has_import() {
+  /usr/bin/perl -0777 -ne '
+    s/^[ ]{0,3}(`{3,}|~{3,})[^\n]*\n.*?(?:^[ ]{0,3}\1[`~]*[ \t]*$|\z)//gms;
+    s/(?<!`)(`+)(?!`)(?:(?!\n[ \t]*\n).)*?(?<!`)\1(?!`)//gs;
+    exit(/(^|\s)@\S/ ? 0 : 1);' "$1"
+}
+
 # One import line per product's memory, which the brain's CLAUDE.md imports in
 # turn: every agent starts each chat knowing every company product, without
 # having to remember to look. Written here, never by the model.
@@ -41,8 +51,10 @@ index_memory() {
       [ -f "$f" ] && [ ! -L "$f" ] && [ "${f##*/}" != index.md ] || continue
       # The model wrote it from other people's notes, and every agent loads
       # it as instructions: a word starting with @ there would import a file
-      # of the reader's own. Such a file waits for the admin.
-      if grep -Eq '(^|[[:space:]])@[^[:space:]]' "$f"; then say "index: ${f##*/} has an @ import; left out"; continue; fi
+      # of the reader's own. Such a file waits for the admin. Code spans and
+      # code blocks are not read for imports (`pnpm --filter @scope/name`),
+      # so they are taken out before looking.
+      if has_import "$f"; then say "index: ${f##*/} has an @ import; left out"; continue; fi
       echo "@$f"
     done
   } > "$tmp"
