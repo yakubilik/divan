@@ -7,12 +7,12 @@ import { Doc } from '../components/Report';
 import { duration } from '../lib/format';
 import { locale, t } from '../lib/i18n';
 import {
-  getMeeting, listMeetings, nameSpeaker, renameMeeting, retryMeeting,
-  speakerName, startMeeting, stopMeeting, useMeetings, withNames,
-  type Line, type Local, type MeetingFull, type MeetingView, type Speaker,
+  getMeeting, listMeetings, meetingPeople, nameSpeaker, renameMeeting, retryMeeting, saveMeetingPdf,
+  shareMeeting, speakerName, startMeeting, stopMeeting, useMeetings, withNames,
+  type Line, type Local, type MeetingFull, type MeetingView, type Person, type Speaker,
 } from '../lib/meeting';
 import { T, type State } from '../lib/theme';
-import { Button, Card, EmptyState, Row, SectionHeader, StateMark, StatusDot, Tag } from '../ui/divan';
+import { Button, Card, EmptyState, Pill, Row, SectionHeader, StateMark, StatusDot, Tag } from '../ui/divan';
 import { Icon, P, Spinner, mono } from '../ui/kit';
 
 const LIST_POLL_MS = 15_000;
@@ -297,6 +297,89 @@ function TranscriptList({ lines, speakers, live }: {
   );
 }
 
+/** The people of the Divan as chips to pick: the picked ones filled. */
+function PeoplePicker({ people, picked, onToggle }: {
+  people: Person[]; picked: string[]; onToggle: (key: string) => void;
+}) {
+  return (
+    <div className="dv-meet-people">
+      {people.map((p) => (
+        <Pill
+          key={p.key}
+          label={p.name}
+          face={picked.includes(p.key) ? 'ink' : 'surface'}
+          onClick={() => onToggle(p.key)}
+        />
+      ))}
+    </div>
+  );
+}
+
+function names(keys: string[], people: Person[]): string {
+  return keys.map((k) => people.find((p) => p.key === k)?.name ?? k).join(', ');
+}
+
+function toggled(list: string[], key: string): string[] {
+  return list.includes(key) ? list.filter((k) => k !== key) : [...list, key];
+}
+
+/** Before the microphone opens: who of the Divan is in the room. */
+function StartSection({ people, starting, onStart, onCancel }: {
+  people: Person[];
+  starting: boolean;
+  onStart: (picked: string[]) => void;
+  onCancel: () => void;
+}) {
+  const [picked, setPicked] = useState<string[]>([]);
+  return (
+    <section className="dv-meet-section">
+      <Card>
+        <SectionHeader title={t('meetingWho')} />
+        <PeoplePicker people={people} picked={picked} onToggle={(k) => setPicked((cur) => toggled(cur, k))} />
+        <div className="dv-meet-actions">
+          <Button
+            face="ink"
+            icon={P.mic}
+            label={starting ? t('meetingStarting') : t('meetingStartRecording')}
+            disabled={starting}
+            onClick={() => onStart(picked)}
+          />
+          <Button face="outline" label={t('cancel')} disabled={starting} onClick={onCancel} />
+        </div>
+      </Card>
+    </section>
+  );
+}
+
+/** Who a written-up meeting goes to: the people in it are picked to begin with. */
+function ShareSection({ meeting, people, sharing, onShare, onCancel }: {
+  meeting: MeetingView;
+  people: Person[];
+  sharing: boolean;
+  onShare: (keys: string[]) => void;
+  onCancel: () => void;
+}) {
+  const [picked, setPicked] = useState<string[]>(() => meeting.participants
+    .map((p) => p.key)
+    .filter((k) => people.some((p) => p.key === k) && !meeting.shared_with.includes(k)));
+  return (
+    <Card>
+      <SectionHeader title={t('meetingShareWith')} />
+      <PeoplePicker people={people} picked={picked} onToggle={(k) => setPicked((cur) => toggled(cur, k))} />
+      <div className="dv-meet-actions">
+        <Button
+          face="ink"
+          icon={P.users}
+          label={sharing ? t('meetingSharing') : t('meetingShare')}
+          disabled={sharing || picked.length === 0}
+          onClick={() => onShare(picked)}
+        />
+        <Button face="outline" label={t('cancel')} disabled={sharing} onClick={onCancel} />
+      </div>
+    </Card>
+  );
+}
+
 function LiveSection({
   recTitle, recLocal, waiting, problem, stopping, liveFull, onRename, onStop,
 }: {
@@ -332,6 +415,9 @@ function LiveSection({
             <Icon path={P.pencil} size={13} color={T.ink3} />
           </div>
         </div>
+        {!!recLocal?.participants?.length && (
+          <div className="dv-meet-live-people">{recLocal.participants.map((p) => p.name).join(', ')}</div>
+        )}
 
         <div className="dv-meet-live-main">
           <LiveTelemetry />
@@ -410,8 +496,8 @@ function UnsentSection({ items, waiting, problem }: {
 }
 
 function MeetingDetail({
-  hostKey, meeting, full, loading, error, actionError, retrying, recId,
-  onBack, onRename, onNameSpeaker, onRetry, onOpenChat,
+  hostKey, meeting, full, loading, error, actionError, retrying, recId, others, everyone, sharing,
+  onBack, onRename, onNameSpeaker, onRetry, onOpenChat, onPdf, onShare,
 }: {
   hostKey: string;
   meeting: MeetingView | null;
@@ -421,12 +507,20 @@ function MeetingDetail({
   actionError: string | null;
   retrying: boolean;
   recId: string | null;
+  /** The people it can be shared with: everyone of the Divan but its owner. */
+  others: Person[];
+  everyone: Person[];
+  sharing: boolean;
   onBack: () => void;
   onRename: (title: string) => Promise<void>;
   onNameSpeaker: (speaker: number, name: string) => Promise<void>;
   onRetry: () => void;
   onOpenChat: (hostKey: string, chatId: string) => void;
+  onPdf: (kind: 'summary' | 'decisions') => void;
+  onShare: (keys: string[]) => Promise<boolean>;
 }) {
+  const [shareOpen, setShareOpen] = useState(false);
+  useEffect(() => { setShareOpen(false); }, [meeting?.id]);
   const ids = useMemo(
     () => (meeting ? speakerIds(meeting.speakers, full?.lines ?? []) : []),
     [meeting, full?.lines],
@@ -475,23 +569,66 @@ function MeetingDetail({
       ) : (
         <>
           <div className="dv-meet-detail-head">
-            <div className="dv-meet-detail-title">
-              <InlineField
-                value={meeting.title}
-                placeholder={formatDateTime(meeting.started_at)}
-                label={t('meetingTitleLabel')}
-                maxLength={MAX_TITLE}
-                className="dv-meet-inline--detail"
-                onSave={onRename}
-              />
-              <Icon path={P.pencil} size={14} color={T.ink3} />
-            </div>
+            {meeting.shared_by ? (
+              <h2 className="dv-meet-detail-title dv-meet-detail-title--read">
+                {meeting.title || formatDateTime(meeting.started_at)}
+              </h2>
+            ) : (
+              <div className="dv-meet-detail-title">
+                <InlineField
+                  value={meeting.title}
+                  placeholder={formatDateTime(meeting.started_at)}
+                  label={t('meetingTitleLabel')}
+                  maxLength={MAX_TITLE}
+                  className="dv-meet-inline--detail"
+                  onSave={onRename}
+                />
+                <Icon path={P.pencil} size={14} color={T.ink3} />
+              </div>
+            )}
             <div className="dv-meet-detail-meta">
-              {status && <StateMark state={status.state} label={status.label} />}
+              {meeting.shared_by
+                ? <Tag label={t('meetingSharedBy', { name: meeting.shared_by.name })} tone="ink2" />
+                : status && <StateMark state={status.state} label={status.label} />}
               <span>{formatDateTime(meeting.started_at)}</span>
               {meeting.seconds > 0 && <span>· {duration(meeting.seconds * 1000)}</span>}
             </div>
+            {meeting.participants.length > 0 && (
+              <div className="dv-meet-detail-meta">
+                <span>{t('meetingParticipants', { names: meeting.participants.map((p) => p.name).join(', ') })}</span>
+              </div>
+            )}
+            {meeting.shared_with.length > 0 && (
+              <div className="dv-meet-detail-meta">
+                <span>{t('meetingSharedWith', { names: names(meeting.shared_with, everyone) })}</span>
+              </div>
+            )}
           </div>
+
+          {!!meeting.summary.trim() && (
+            <div className="dv-meet-actions">
+              <Button small face="outline" icon={P.download} label={t('meetingSummaryPdf')}
+                onClick={() => onPdf('summary')} />
+              {meeting.decisions !== null && (
+                <Button small face="outline" icon={P.download} label={t('meetingDecisionsPdf')}
+                  onClick={() => onPdf('decisions')} />
+              )}
+              {!meeting.shared_by && meeting.status === 'done' && others.length > 0 && !shareOpen && (
+                <Button small face="outline" icon={P.users} label={t('meetingShare')}
+                  onClick={() => setShareOpen(true)} />
+              )}
+            </div>
+          )}
+
+          {shareOpen && (
+            <ShareSection
+              meeting={meeting}
+              people={others}
+              sharing={sharing}
+              onShare={(keys) => void onShare(keys).then((ok) => { if (ok) setShareOpen(false); })}
+              onCancel={() => setShareOpen(false)}
+            />
+          )}
 
           {meeting.failed && (
             <Card ring="red">
@@ -539,7 +676,20 @@ function MeetingDetail({
             </Card>
           )}
 
-          {ids.length > 0 && (
+          {meeting.decisions !== null && meeting.status === 'done' && (
+            <Card>
+              <SectionHeader title={t('meetingDecisions')} />
+              {meeting.decisions.trim() ? (
+                <div className="dv-meet-summary">
+                  <Doc text={withNames(meeting.decisions, meeting.speakers)} />
+                </div>
+              ) : (
+                <p className="dv-meet-quiet">{t('meetingNoDecisions')}</p>
+              )}
+            </Card>
+          )}
+
+          {ids.length > 0 && !meeting.shared_by && (
             <Card>
               <SectionHeader title={t('meetingSpeakers')} count={ids.length} />
               <div className="dv-meet-speakers">
@@ -572,7 +722,7 @@ function MeetingDetail({
             </Card>
           )}
 
-          {!full && loading ? (
+          {meeting.shared_by ? null : !full && loading ? (
             <div className="dv-meet-loading">
               <Spinner size={14} color={T.ink3} />
               <span>{t('meetingLoadingOne')}</span>
@@ -623,6 +773,21 @@ export function MeetingsScreen({ hostKey, onOpenChat }: {
   const [detailLoading, setDetailLoading] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
+  const [sharing, setSharing] = useState(false);
+
+  // The people of the Divan, read once a computer: nobody but its owner (or
+  // no board to ask) is nobody to pick or share with.
+  const [people, setPeople] = useState<{ you: string; people: Person[] } | null>(null);
+  const [picking, setPicking] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    setPeople(null);
+    setPicking(false);
+    meetingPeople(hostKey).then((r) => { if (alive) setPeople(r); }, () => undefined);
+    return () => { alive = false; };
+  }, [hostKey]);
+  const everyone = useMemo(() => people?.people ?? [], [people]);
+  const others = useMemo(() => everyone.filter((p) => p.key !== people?.you), [everyone, people?.you]);
 
   // Poll the computer's meeting list every 15 s while mounted.
   const listBusyFor = useRef<string | null>(null);
@@ -723,12 +888,21 @@ export function MeetingsScreen({ hostKey, onOpenChat }: {
     return () => clearInterval(timer);
   }, [openId, detailDone, loadDetail]);
 
-  const onStart = async () => {
+  const onStart = async (picked?: string[]) => {
     if (starting || recId) return;
+    if (picked === undefined && others.length > 0) {
+      setPicking(true);
+      return;
+    }
+    const me = everyone.find((p) => p.key === people?.you);
+    const participants = picked?.length
+      ? [...(me ? [me] : []), ...others.filter((p) => picked.includes(p.key))]
+      : [];
     setStarting(true);
     setStartError(null);
     try {
-      await startMeeting(hostKey, defaultTitle());
+      await startMeeting(hostKey, defaultTitle(), participants);
+      setPicking(false);
     } catch (e: unknown) {
       setStartError(micErrorMessage(e));
     } finally {
@@ -788,6 +962,36 @@ export function MeetingsScreen({ hostKey, onOpenChat }: {
     }
   };
 
+  const onPdf = async (kind: 'summary' | 'decisions') => {
+    const m = (detail?.id === openId ? detail : null) ?? meetings?.find((x) => x.id === openId);
+    if (!openId || !m) return;
+    setActionError(null);
+    try {
+      const title = m.title || formatDateTime(m.started_at);
+      await saveMeetingPdf(hostKey, openId, kind,
+        `${t(kind === 'summary' ? 'meetingSummary' : 'meetingDecisions')} - ${title}`);
+    } catch (e: unknown) {
+      setActionError(errMessage(e));
+    }
+  };
+
+  const onShare = async (keys: string[]): Promise<boolean> => {
+    if (!openId || sharing) return false;
+    setSharing(true);
+    setActionError(null);
+    try {
+      const updated = await shareMeeting(hostKey, openId, keys);
+      setDetail((cur) => (cur && cur.id === openId ? { ...cur, ...updated } : cur));
+      setMeetings((cur) => (cur ? cur.map((m) => (m.id === openId ? updated : m)) : cur));
+      return true;
+    } catch {
+      setActionError(t('meetingShareFailed'));
+      return false;
+    } finally {
+      setSharing(false);
+    }
+  };
+
   const onRetry = async () => {
     if (!openId || retrying) return;
     setRetrying(true);
@@ -830,6 +1034,11 @@ export function MeetingsScreen({ hostKey, onOpenChat }: {
             actionError={actionError}
             retrying={retrying}
             recId={recId}
+            others={others}
+            everyone={everyone}
+            sharing={sharing}
+            onPdf={(kind) => void onPdf(kind)}
+            onShare={onShare}
             onBack={() => setOpenId(null)}
             onRename={onRenameDetail}
             onNameSpeaker={onNameSpeaker}
@@ -840,7 +1049,7 @@ export function MeetingsScreen({ hostKey, onOpenChat }: {
           <>
             <div className="dv-meet-head">
               <SectionHeader kind="page" title={t('shellMeetings')} style={{ flex: 1 }}>
-                {!recId && (
+                {!recId && !picking && (
                   <Button
                     face="ink"
                     icon={P.mic}
@@ -855,6 +1064,15 @@ export function MeetingsScreen({ hostKey, onOpenChat }: {
 
             {!!startError && <p className="dv-meet-error" role="status">{startError}</p>}
             {!!notice && !recId && <p className="dv-meet-error" role="status">{notice}</p>}
+
+            {picking && !recId && (
+              <StartSection
+                people={others}
+                starting={starting}
+                onStart={(picked) => void onStart(picked)}
+                onCancel={() => setPicking(false)}
+              />
+            )}
 
             {recId && (
               <LiveSection
@@ -905,7 +1123,11 @@ export function MeetingsScreen({ hostKey, onOpenChat }: {
                           <span className="dv-meet-row-title">
                             {m.title || formatDateTime(m.started_at)}
                           </span>
-                          <span className="dv-meet-row-sub">{formatDateTime(m.started_at)}</span>
+                          <span className="dv-meet-row-sub">
+                            {m.shared_by
+                              ? `${formatDateTime(m.started_at)} · ${t('meetingSharedBy', { name: m.shared_by.name })}`
+                              : formatDateTime(m.started_at)}
+                          </span>
                         </span>
                         <span className="dv-meet-row-end">
                           {m.seconds > 0 && (

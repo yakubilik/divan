@@ -16,7 +16,7 @@
  *  open sends what was kept, the open piece included, and the end with it.
  */
 import { create } from 'zustand';
-import { meetingRequest } from './actions';
+import { meetingFile, meetingRequest } from './actions';
 import { openMic, type Mic } from './dictate';
 import { useFleet } from './fleet';
 import { t } from './i18n';
@@ -40,6 +40,8 @@ const BACKOFF_MAX_MS = 60_000;
 
 export interface Line { speaker: number; start: number; end: number; text: string }
 export interface Speaker { name: string; by: string }
+/** One of the people of the Divan (`GET /meeting/people`). */
+export interface Person { key: string; name: string }
 
 /** A meeting as the computer has it. */
 export interface MeetingView {
@@ -52,6 +54,14 @@ export interface MeetingView {
   seconds: number;
   speakers: Record<string, Speaker>;
   summary: string;
+  /** Markdown; `""` when nothing was decided, null on a meeting from before decisions. */
+  decisions: string | null;
+  /** The people of the Divan in the room, picked when it started. */
+  participants: Person[];
+  /** The keys it was shared with. */
+  shared_with: string[];
+  /** Minutes somebody else shared: a meeting that is only read here. */
+  shared_by: Person | null;
   /** The summary could not be written or posted; `retryMeeting` tries again. */
   failed: boolean;
   /** The chat the summary was posted in. */
@@ -62,6 +72,7 @@ export interface MeetingFull extends MeetingView { lines: Line[]; notes: string[
 /** A meeting as this browser holds it, until the computer has all of it. */
 export interface Local {
   id: string; host: string; title: string; started_at: number; ended_at: number | null;
+  participants?: Person[];
   /** Pieces cut and kept here, and how many of them the computer has. */
   cut: number; sent: number;
   /** The piece being recorded is kept here as piece `cut`. */
@@ -330,7 +341,7 @@ function warnLeaving(e: BeforeUnloadEvent) {
 
 /** Start recording a meeting on computer `host`. Throws when the microphone
  *  or this browser's storage will not do it; nothing is left behind then. */
-export async function startMeeting(host: string, title: string): Promise<string> {
+export async function startMeeting(host: string, title: string, participants: Person[] = []): Promise<string> {
   if (useMeetings.getState().rec) throw new Error(t('meetingAlreadyRecording'));
   const id = newId();
   holdLock(id);
@@ -348,7 +359,7 @@ export async function startMeeting(host: string, title: string): Promise<string>
     // Then storage: a recording that could not be kept is worse than none.
     await one('meetings', 'readwrite', (s) => s.put({
       id, host, title, started_at: now / 1000, ended_at: null, cut: 0, sent: 0,
-      open: false, opened: false, beat: now,
+      open: false, opened: false, beat: now, participants,
     } satisfies Local));
   } catch (e) {
     opened.close();
@@ -454,7 +465,9 @@ async function push(m: Local): Promise<void> {
   try {
     if (!m.opened) {
       const title = m.title;
-      await meetingRequest(m.host, 'start', { id: m.id }, { title, started_at: m.started_at });
+      await meetingRequest(m.host, 'start', { id: m.id }, {
+        title, started_at: m.started_at, ...(m.participants?.length ? { participants: m.participants } : {}),
+      });
       // Renamed while that was on its way: the new name goes next time round.
       m = await change(m.id, (x) => { if (x.title === title) x.opened = true; }) ?? m;
     }
@@ -519,6 +532,24 @@ export const nameSpeaker = (host: string, id: string, speaker: number, name: str
   meetingRequest<MeetingView>(host, 'speaker', { id }, { speaker, name });
 /** Try again what failed at the end: the summary, or posting it. */
 export const retryMeeting = (host: string, id: string) => meetingRequest<MeetingView>(host, 'end', { id }, {});
+/** The people of the Divan, from the company board: `you` is this computer's owner. */
+export const meetingPeople = (host: string) => meetingRequest<{ you: string; people: Person[] }>(host, 'people', {});
+/** Send a written-up meeting's summary and decisions to these people's Divans. */
+export const shareMeeting = (host: string, id: string, people: string[]) =>
+  meetingRequest<MeetingView>(host, 'share', { id }, { people });
+
+/** The summary or the decisions as a PDF, saved by the browser as `name`. */
+export async function saveMeetingPdf(host: string, id: string, kind: 'summary' | 'decisions', name: string): Promise<void> {
+  const blob = await meetingFile(host, 'pdf', { id, kind });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${name.replace(/[\\/:*?"<>|]+/g, ' ').trim()}.pdf`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
 
 export async function renameMeeting(host: string, id: string, title: string): Promise<void> {
   const rec = useMeetings.getState().rec;

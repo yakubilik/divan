@@ -136,6 +136,9 @@ socket, not as the device connecting and disconnecting.
 | `board.meeting.entry` | `{meeting_id, list: points \| decisions, op: add \| update \| remove, entry_id?, text?, done?, who?}` | `{meeting}` — one talking point or decision added, changed or removed (`entry_id` names it for the last two). A point has `done` and `who` (a person's key); text is at most 300 characters and a meeting has at most 100 of each. Same rights as `board.meeting.update`. `no_such_meeting`, `bad_meeting`, `no_person` |
 | `board.meeting.card` | `{meeting_id, entry_id, ticket_title?}` | `{meeting, item}` — a decision becomes a person's item in `ice_box` on the meeting's product, its text the title, and the decision's `item_id` says which. Once per decision. Same rights as `board.meeting.update`. `no_such_meeting`, `bad_meeting`, `bad_card` |
 | `board.meeting.delete` | `{meeting_id}` | `{}` — same rights as `board.meeting.update`. `no_such_meeting` |
+| `board.people` | `{}` | `{you, people}` — the people of this Divan, `{key, name}`, admin first: config.toml's people and everyone with a socket through the door, not whoever a card names. `you` is the caller's key. Who can be in a meeting recorded in a panel and be sent its minutes (*HTTP: meetings*) |
+| `board.minutes.share` | `{to, minutes}` | `{shared}` — a meeting's minutes (`GET /meeting/get`'s `title`, `summary` and `decisions`, and `{id, started_at, seconds, language, participants}`) from the caller for each of `to`, people's keys (at most 32, never the caller), each kept for its person until their Divan reads it. At most 64 KB. `bad_minutes`, `no_person`, `too_large` |
+| `board.minutes.inbox` | `{since?}` | `{minutes}` — what was shared with the caller after `since` (a `seq` they hold, 0 for all), at most 20, oldest first: `{seq, from: {key, name}, minutes}` |
 
 A record in `ustabasi.run`'s `events` is one block of the stream, by `k`:
 
@@ -672,9 +675,10 @@ the socket does not answer, the products stay as they were last seen.
 On the socket it is HTTP: `POST /rpc` with `{type, data}`, at most 64 KB, answered
 with status 200 and `{type: "ok", data}` or `{type: "error", data: {message, code}}`,
 as on the WebSocket. `board.snapshot`, `board.item.get`, `board.item.create`,
-`board.item.update`, `board.item.move`, `board.comment`, `board.item.plan` and the
-`board.sprint.*` and `board.meeting.*` requests are answered there (the sprints still
-only for the admins the door names). Any
+`board.item.update`, `board.item.move`, `board.comment`, `board.item.plan`, the
+`board.sprint.*` and `board.meeting.*` requests, `board.people` and the
+`board.minutes.*` requests are answered there (the sprints still only for the
+admins the door names). Any
 other type, `board.answer` and `board.request.decide` included, and any other
 method or path, is `not_allowed` before the board is asked, and the rights rule
 refuses the admin's two on its own as well. A person makes at most 30 changes a
@@ -1219,18 +1223,27 @@ panel keeps what it recorded until the computer has said yes to it.
 
 | Route | Body | What it does |
 |---|---|---|
-| `POST /meeting/start?id=` | `{title?, started_at?}` | Opens the meeting (`id`: 8-64 letters, digits and dashes, made by the panel), or renames it. |
+| `POST /meeting/start?id=` | `{title?, started_at?, participants?}` | Opens the meeting (`id`: 8-64 letters, digits and dashes, made by the panel), or renames it. `participants`, `[{key, name}]` from `GET /meeting/people`, are who is in the room: their names go to the models with what was said. |
 | `POST /meeting/chunk?id=&seq=` | 16 kHz mono s16le PCM, at most five minutes | Piece `seq` (from 0). Pieces are written down in order, each once; a piece sent again is the same piece. An empty one stands for a piece the panel lost. |
 | `POST /meeting/end?id=&pieces=` | `{ended_at?}` | Over at `pieces` pieces (absent: the ones here); the summary follows the last. Sent again, it retries a summary that failed. |
 | `POST /meeting/speaker?id=` | `{speaker, name}` | Names a voice; a person's name is never written over by a guess. |
 | `GET /meeting/list` | | `{meetings: [meeting]}`, the latest first. |
 | `GET /meeting/get?id=` | | The meeting, with `lines` (`{speaker, start, end, text}`, seconds from its start) and `notes`. |
+| `GET /meeting/people` | | `board.people`'s answer, from the company board this daemon reads (502 when its socket does not answer). With nobody but `you` in it, there is nobody to pick or share with. |
+| `POST /meeting/share?id=` | `{people}` | Sends the minutes of a meeting that is written up and was recorded here to those people's keys (`board.minutes.share`); answers the meeting, `shared_with` grown. Never its audio or transcript. |
+| `GET /meeting/pdf?id=&kind=summary\|decisions` | | The summary or the decisions as a PDF, made now, with the voices' names and the title as they are: `application/pdf`. 404 for decisions on a meeting written before it had any. |
 
 A meeting is `{id, title, started_at, ended_at, status: recording | writing |
 done, pieces, received, written, seconds, speakers: {"<n>": {name, by: guess |
-person}}, summary, failed, chat_id}`. Once it is over and written down, the
-summary is posted in a chat of its own (`chat_id`), as a routine's report is,
-and that chat's agent is told where the whole transcript is.
+person}}, summary, decisions, participants, shared_with, shared_by, failed,
+chat_id}`. `decisions` is Markdown, `""` when nothing was decided and `null` on
+a meeting written before it had any; `shared_with` the keys it was shared with;
+`shared_by` `{key, name}` on minutes somebody else shared, which are a meeting
+that is only read. Once it is over and written down, the summary is posted in a
+chat of its own (`chat_id`), as a routine's report is, with the summary and the
+decisions as PDFs, and that chat's agent is told where the whole transcript is.
+Every daemon reads `board.minutes.inbox` every 30 seconds and brings what was
+shared with its owner in the same way.
 
 ## Codex mapping
 

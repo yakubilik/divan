@@ -397,6 +397,16 @@ export async function dictate(key: string, pcm: Int16Array, prompt: string, lang
  *  all), which is how the uploader tells "try again" from "never". */
 export async function meetingRequest<T = any>(key: string, path: string, query: Record<string, string | number>,
                                               body?: ArrayBuffer | object): Promise<T> {
+  return (await meetingFetch(key, path, query, body)).json();
+}
+
+/** A file a meeting route answers with (its PDFs). */
+export async function meetingFile(key: string, path: string, query: Record<string, string | number>): Promise<Blob> {
+  return (await meetingFetch(key, path, query)).blob();
+}
+
+async function meetingFetch(key: string, path: string, query: Record<string, string | number>,
+                            body?: ArrayBuffer | object): Promise<Response> {
   const { cfg } = slot(key);
   stillWelcome(cfg);
   const q = new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)]));
@@ -426,7 +436,7 @@ export async function meetingRequest<T = any>(key: string, path: string, query: 
     if (r.status === 503) throw Object.assign(new Error(t('errNoTranscriber')), { status: 503 });
     throw Object.assign(new Error(t('meetingRefused', { status: r.status })), { status: r.status });
   }
-  return r.json();
+  return r;
 }
 
 /** Where a computer is dictated to live (`lib/talk.ts`): the voice call's

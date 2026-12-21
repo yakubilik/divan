@@ -28,6 +28,7 @@ dependencies = [
   "qrcode>=7.4",
   "websockets>=13",
   "pillow>=13",
+  "reportlab>=4.2",                                      # a meeting's summary and decisions as PDFs
   "pillow-heif>=0.16; platform_system != 'Darwin'",
   "python-multipart>=0.0.9",
   "mlx-whisper>=0.4; sys_platform == 'darwin'",          # voice transcription on Apple silicon

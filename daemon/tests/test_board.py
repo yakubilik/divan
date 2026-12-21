@@ -361,7 +361,7 @@ def test_the_protocol_document_describes_every_board_request():
     server = (ROOT / "daemon" / "divan" / "server.py").read_text()
     requests = ["board." + name.replace("_", ".")
                 for name in re.findall(r"async def h_board_(\w+)\(", server)]
-    assert len(requests) == 19
+    assert len(requests) == 22
     missing = [r for r in requests if f"`{r}`" not in doc]
     assert not missing, missing
     start = server.index("# ── the company board")

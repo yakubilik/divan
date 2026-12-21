@@ -521,6 +521,17 @@ CREATE TABLE IF NOT EXISTS meetings (
   created_at REAL, updated_at REAL
 );
 CREATE INDEX IF NOT EXISTS idx_meetings_project ON meetings(project_id, at);
+-- The minutes of a meeting recorded in somebody's panel (meeting.py), shared
+-- with some of the people: a row for each, which their own Divan reads in
+-- order (`board.minutes.inbox`). `body` is the minutes as JSON.
+CREATE TABLE IF NOT EXISTS minutes (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  to_key TEXT NOT NULL,
+  from_key TEXT NOT NULL,
+  body TEXT NOT NULL,
+  at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_minutes_to ON minutes(to_key, seq);
 """
 
 #: Indexes on columns an older table only gains in the column pass, so they are
@@ -2394,6 +2405,22 @@ class Board:
                             (json.dumps(entries, ensure_ascii=False), time.time(), meeting_id))
             self._commit()
         return self.get_meeting(meeting_id)
+
+    def share_minutes(self, sender: str, to: list[str], minutes: dict) -> None:
+        """Minutes from `sender` for each of `to`."""
+        now, body = time.time(), json.dumps(minutes, ensure_ascii=False)
+        with self._lock:
+            self._c.executemany("INSERT INTO minutes (to_key, from_key, body, at) VALUES (?, ?, ?, ?)",
+                                [(person_key(k), person_key(sender), body, now) for k in to])
+            self._commit()
+
+    def minutes_for(self, key: str, since: int, limit: int = 20) -> list[dict]:
+        """The minutes shared with `key` after `since`, the oldest first."""
+        with self._lock:
+            rows = self._c.execute("SELECT seq, from_key, body, at FROM minutes WHERE to_key=? AND seq>?"
+                                   " ORDER BY seq LIMIT ?", (key, since, limit)).fetchall()
+        return [{"seq": r["seq"], "from": r["from_key"], "minutes": _json(r["body"], {}), "at": r["at"]}
+                for r in rows]
 
     def delete_meeting(self, meeting_id: str) -> None:
         with self._lock:
