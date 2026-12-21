@@ -371,7 +371,9 @@ def method_spec(provider: str, method: str) -> dict:
             return m
     raise Err("unknown_method", "that sign-in method is not available")
 # An OSC 8 hyperlink may carry parameters before its target (`8;id=x;https://…`).
-ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]|\x1b\]8;[^;\x07\x1b]*;[^\x07\x1b]*(\x07|\x1b\\)?")
+# The CLI's exit resets keyboard modes (`ESC[>4m`, `ESC[<u`), the charset (`ESC(B`) and
+# the cursor (`ESC 7`/`ESC 8`); unstripped they became the error shown (21 Dec 2026).
+ANSI_RE = re.compile(r"\x1b\[[0-9;?<>=]*[a-zA-Z]|\x1b[()][0-9A-Za-z]|\x1b[78]|\x1b\]8;[^;\x07\x1b]*;[^\x07\x1b]*(\x07|\x1b\\)?")
 # Cursor moves to a column, or forward: how an Ink screen spaces its words.
 CURSOR_RE = re.compile(r"\x1b\[[0-9]*[GC]")
 
@@ -1161,7 +1163,9 @@ class LoginSession:
 
     async def _type_code(self, code: str) -> None:
         if self.method != "token":
-            self.pty.write((code.strip() + "\n").encode())
+            # Enter is a carriage return: a ConPTY never submits on "\n", so on
+            # Windows the code sat typed and the sign-in timed out (21 Dec 2026).
+            self.pty.write((code.strip() + "\r").encode())
             return
         # `setup-token`'s paste box keeps an Enter that arrives with the code
         # as part of the paste; only one on its own submits it.

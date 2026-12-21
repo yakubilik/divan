@@ -65,3 +65,9 @@ def test_a_key_wrapped_over_two_lines_is_joined():
     assert A.clean_key(" sk-ant-oat01-ab_c\n  d-e \n") == "sk-ant-oat01-ab_cd-e"
     assert A.clean_key(None) == ""
     assert A.is_oauth_token(A.clean_key("sk-ant-oat01-x\r\n y"))
+
+
+def test_exit_escapes_are_not_the_error():
+    # What the CLI prints as it quits on Windows; it was shown as the error.
+    assert A.ANSI_RE.sub("", "\x1b[>4m\x1b[<u\x1b(B\x1b7\x1b8") == ""
+    assert A.ANSI_RE.sub("", "\x1b[31mOAuth error\x1b[0m") == "OAuth error"
