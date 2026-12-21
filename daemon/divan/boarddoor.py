@@ -53,12 +53,12 @@ from .security import safe_socket
 
 log = logging.getLogger("divan.boarddoor")
 
-READS = frozenset({"board.snapshot", "board.item.get"})
+READS = frozenset({"board.snapshot", "board.item.get", "board.people", "board.minutes.inbox"})
 WRITES = frozenset({"board.item.create", "board.item.update", "board.item.move", "board.comment",
                     "board.item.plan", "board.sprint.create", "board.sprint.update",
                     "board.sprint.start", "board.sprint.complete", "board.sprint.delete",
                     "board.meeting.create", "board.meeting.update", "board.meeting.entry",
-                    "board.meeting.card", "board.meeting.delete"})
+                    "board.meeting.card", "board.meeting.delete", "board.minutes.share"})
 #: Extra board requests answered only for people listed in `board_admins`.
 ADMIN_WRITES = frozenset({"board.answer", "board.request.decide"})
 #: All a non-admin person's socket answers. The admin's own (`board.answer`,

@@ -56,7 +56,8 @@ elsewhere is a question for Anthropic.
   the SIL Open Font License 1.1; their licence texts sit next to them
   (`OFL-Geist.txt`, `OFL-GeistMono.txt`). The web panel ships the same two
   families, in the weights it uses, in `web/public/fonts/` with the same
-  licence texts.
+  licence texts. The daemon draws a meeting's PDFs in Geist Regular and
+  SemiBold, kept with their licence text in `daemon/divan/fonts/`.
 - **Material Symbols Rounded** by Google is licensed under the Apache License
   2.0. The app does not ship the font: `app/scripts/gen-icons.py` cuts the
   glyphs it uses out of it and `app/src/icons.gen.ts` holds them as SVG paths.

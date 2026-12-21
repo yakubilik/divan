@@ -104,6 +104,8 @@ export function Doc({ text }: { text: string }) {
         i++;
       }
       const [head, ...body] = rows;
+      // Only a separator line: nothing to draw.
+      if (!head) continue;
       out.push(
         <table key={i} style={{ borderCollapse: 'collapse', fontSize: 12.5, lineHeight: '18px', margin: '6px 0' }}>
           <thead><tr>{head.map((c, k) => <th key={k} style={{ ...cell, fontWeight: 600, color: T.ink2 }}><Prose text={c} /></th>)}</tr></thead>

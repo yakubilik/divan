@@ -14,7 +14,10 @@
  *  What it checks: the meeting starts, the network goes away for a while in
  *  the middle and the recording carries on, the pieces recorded meanwhile are
  *  sent once it is back, the end is sent, this browser's copy is cleared, and
- *  the computer has every second of it written down and summed up. */
+ *  the computer has every second of it written down and summed up. Where the
+ *  computer has people of its Divan to pick, every one of them is picked as in
+ *  the room before it starts, and the summary and the decisions come as PDFs
+ *  (MEETING_PDFS=<dir> keeps them). */
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -100,6 +103,8 @@ const until = async (what, expr, ms) => {
 };
 // By where a button is, not what it says: the panel may be in any language.
 const NEW = '.dv-meet-head button';
+const PEOPLE = '.dv-meet-people button';
+const START = '.dv-meet-section .dv-meet-actions button';
 const END = '.dv-meet-live-main button';
 const has = (sel) => `!!document.querySelector(${JSON.stringify(sel)})`;
 const click = async (sel) => {
@@ -119,6 +124,13 @@ try {
   await until('the meetings page', has(NEW), 30000);
   const before = new Set((await api('list')).meetings.map((m) => m.id));
   await click(NEW);
+  await until('the recording or who is in it', `${has(END)} || ${has(PEOPLE)}`, 15000);
+  if (await js(has(PEOPLE))) {
+    const n = await js(`(() => { const b = [...document.querySelectorAll(${JSON.stringify(PEOPLE)})];
+      b.forEach((x) => x.click()); return b.length; })()`);
+    say(`${n} people picked as in the room`);
+    await click(START);
+  }
   await until('the recording', has(END), 15000);
   say(`recording ${seconds.toFixed(0)} s; offline from 20 s for ${offlineS} s`);
   await sleep(20000);
@@ -150,6 +162,16 @@ try {
     + `${full.lines.length} lines, ${Object.keys(full.speakers).length} voices, ${full.notes.length} notes, left in the browser: ${kept}`);
   for (const l of full.lines) console.log(`  ${l.start.toFixed(1).padStart(6)} S${l.speaker + 1}: ${l.text}`);
   console.log(full.summary || '(no summary)');
+  console.log(`participants: ${full.participants.map((p) => p.name).join(', ') || 'none'}`);
+  console.log(`decisions:\n${full.decisions ?? '(none written)'}`);
+  for (const kind of ['summary', 'decisions']) {
+    if (m.failed || (kind === 'decisions' && full.decisions === null)) continue;
+    const r = await fetch(`${url.origin}/meeting/pdf?id=${m.id}&kind=${kind}`, { headers: { Authorization: `Bearer ${token}` } });
+    const pdf = Buffer.from(await r.arrayBuffer());
+    if (!r.ok || pdf.subarray(0, 4).toString() !== '%PDF') { failed = true; console.error(`FAIL: no ${kind} PDF (${r.status})`); continue; }
+    if (process.env.MEETING_PDFS) writeFileSync(join(process.env.MEETING_PDFS, `${kind}.pdf`), pdf);
+    say(`${kind} PDF: ${pdf.length} bytes`);
+  }
   if (Math.abs(full.seconds - seconds) > 2) { failed = true; console.error('FAIL: seconds missing'); }
   if (kept) { failed = true; console.error('FAIL: the browser still holds the meeting'); }
   if (m.failed) console.error('NOTE: no summary (no Claude account on this daemon?)');

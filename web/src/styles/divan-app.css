@@ -1422,6 +1422,10 @@ button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(-
 .dv-meet-detail-title{display:flex;align-items:center;gap:8px;min-width:0}
 .dv-meet-detail-meta{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-family:var(--font-mono);font-size:12px;color:var(--ink-3)}
 .dv-meet-status-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.dv-meet-detail-title--read{margin:0;font-size:26px;line-height:32px;font-weight:600;letter-spacing:-.02em;color:var(--ink);overflow-wrap:anywhere}
+.dv-meet-people{display:flex;flex-wrap:wrap;gap:8px}
+.dv-meet-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.dv-meet-live-people{font-size:13px;line-height:19px;color:var(--ink-2)}
 .dv-meet-progress{display:flex;align-items:center;gap:8px;font-size:13px;line-height:19px;color:var(--ink-2)}
 .dv-meet-summary{font-size:14px;line-height:1.6;color:var(--ink)}
 .dv-meet-summary>:first-child{margin-top:0}
@@ -1441,7 +1445,7 @@ button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(-
 .dv-meet-line-text{color:var(--ink);min-width:0;overflow-wrap:anywhere}
 @media (max-width:720px){
   .dv-meet-inline{margin:0}
-  .dv-meet-inline--detail{font-size:22px;line-height:28px}
+  .dv-meet-inline--detail,.dv-meet-detail-title--read{font-size:22px;line-height:28px}
   .dv-meet-timer{font-size:28px}
   .dv-meet-row{flex-wrap:wrap;gap:6px 12px;padding:12px 14px}
   .dv-meet-row-info{flex:1 1 100%}

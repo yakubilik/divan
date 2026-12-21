@@ -277,6 +277,10 @@ PLAN_FIELDS = ("kind", "epic_id", "parent_id", "sprint_id", "start_at", "due_at"
 MAX_SPRINT_NAME = 60
 MAX_GOAL = 200
 MAX_MEETING_TITLE = 120
+#: Meeting minutes shared with somebody are kept for them this long, and at
+#: most this many each (`Board.share_minutes`).
+MINUTES_KEEP_S = 30 * 86400
+MINUTES_KEPT = 200
 #: Talking points and decisions on one meeting, each.
 MAX_ENTRIES = 100
 MAX_ENTRY = 300
@@ -524,6 +528,17 @@ CREATE TABLE IF NOT EXISTS meetings (
   created_at REAL, updated_at REAL
 );
 CREATE INDEX IF NOT EXISTS idx_meetings_project ON meetings(project_id, at);
+-- The minutes of a meeting recorded in somebody's panel (meeting.py), shared
+-- with some of the people: a row for each, which their own Divan reads in
+-- order (`board.minutes.inbox`). `body` is the minutes as JSON.
+CREATE TABLE IF NOT EXISTS minutes (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  to_key TEXT NOT NULL,
+  from_key TEXT NOT NULL,
+  body TEXT NOT NULL,
+  at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_minutes_to ON minutes(to_key, seq);
 """
 
 #: Indexes on columns an older table only gains in the column pass, so they are
@@ -2419,6 +2434,28 @@ class Board:
                             (json.dumps(entries, ensure_ascii=False), time.time(), meeting_id))
             self._commit()
         return self.get_meeting(meeting_id)
+
+    def share_minutes(self, sender: str, to: list[str], minutes: dict) -> None:
+        """Minutes from `sender` for each of `to`. What nobody read within
+        `MINUTES_KEEP_S`, and past the newest `MINUTES_KEPT` of a person, goes:
+        a Divan that stopped reading does not fill this one's disk."""
+        now, body = time.time(), json.dumps(minutes, ensure_ascii=False)
+        with self._lock:
+            self._c.executemany("INSERT INTO minutes (to_key, from_key, body, at) VALUES (?, ?, ?, ?)",
+                                [(person_key(k), person_key(sender), body, now) for k in to])
+            self._c.execute("DELETE FROM minutes WHERE at < ?", (now - MINUTES_KEEP_S,))
+            for key in to:
+                self._c.execute("DELETE FROM minutes WHERE to_key=? AND seq NOT IN (SELECT seq FROM minutes"
+                                " WHERE to_key=? ORDER BY seq DESC LIMIT ?)", (key, key, MINUTES_KEPT))
+            self._commit()
+
+    def minutes_for(self, key: str, since: int, limit: int = 20) -> list[dict]:
+        """The minutes shared with `key` after `since`, the oldest first."""
+        with self._lock:
+            rows = self._c.execute("SELECT seq, from_key, body, at FROM minutes WHERE to_key=? AND seq>?"
+                                   " ORDER BY seq LIMIT ?", (key, since, limit)).fetchall()
+        return [{"seq": r["seq"], "from": r["from_key"], "minutes": _json(r["body"], {}), "at": r["at"]}
+                for r in rows]
 
     def delete_meeting(self, meeting_id: str) -> None:
         with self._lock:

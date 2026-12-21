@@ -124,7 +124,10 @@ def test_every_other_request_answers_as_for_an_id_nobody_has(world, products):  
         before = (world.board.get_card(card)["title"], world.board.get_card(card)["column"],
                   len(world.board.events(card)), len(world.board.cards(divan["id"])))
         # Every type the door answers is here, so a new one is a decision made.
-        assert {typ for typ, _, _ in asked} | {"board.snapshot"} == boarddoor.TYPES | boarddoor.ADMIN_WRITES
+        # The people and the minutes of a meeting recorded in a panel name no
+        # product, nor anything on one.
+        unrelated = {"board.snapshot", "board.people", "board.minutes.share", "board.minutes.inbox"}
+        assert {typ for typ, _, _ in asked} | unrelated == boarddoor.TYPES | boarddoor.ADMIN_WRITES
         for who in (person("mira"), person("deniz"), {**BOARD_ADMIN, "admin": False}):
             for typ, hidden, missing in asked:
                 got = await world.call(typ, hidden, who)

@@ -15,10 +15,17 @@ Each piece, in order, on this computer:
   * a few lines of notes on what was new, and any name the talk makes certain,
     by the small model a chat's title is written with (`naming.call`).
 
-So when the meeting ends only its last piece is left, and the summary is
-written from the notes in seconds. It is posted into a chat of its own, which
-pushes like a routine's report, and that chat's agent is told where the whole
-transcript is for whatever is asked next.
+So when the meeting ends only its last piece is left, and the summary and the
+list of decisions are written from the notes in seconds. They are posted into
+a chat of its own, which pushes like a routine's report, each as a PDF too
+(`meeting_pdf`), and that chat's agent is told where the whole transcript is
+for whatever is asked next.
+
+The people of this Divan in the room are picked when it starts
+(`participants`); their names help tell the voices apart. A meeting that is
+over can be shared with any of them (`minutes`): its summary and decisions
+reach their own Divan through the company board and arrive there as a meeting
+of theirs that is already written (`receive`), with no audio or transcript.
 
 On disk, under `~/.divan/meetings/<id>/`: `meeting.json`, `audio/<seq>.pcm`,
 `parts/<seq>.json` (a piece's lines and notes) and, once it is over,
@@ -28,6 +35,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
 import json
 import logging
 import os
@@ -49,6 +57,11 @@ MAX_PIECES = 5000
 MAX_TITLE = 120
 MAX_NAME = 40
 ID = re.compile(r"[A-Za-z0-9-]{8,64}")
+#: A person's key, as the company board has them, and how many a meeting holds.
+PERSON = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
+MAX_PEOPLE = 32
+#: A summary or a list of decisions that arrives from somebody else, at most.
+MAX_SHARED_TEXT = 20_000
 DIARIZER = os.environ.get("DIVAN_DIARIZER_MODEL", "").strip() or "mlx-community/Nemotron-3-Diarization"
 #: A word this close to somebody's speech is theirs; further from anybody's,
 #: it is whisper writing something into a quiet stretch.
@@ -107,6 +120,21 @@ Call people by name where it is known, otherwise "Speaker 1", "Speaker 2" in tha
 language. Nothing before the summary and nothing after it; under 250 words. If \
 nothing was said at all, write one sentence saying the recording held no speech."""
 
+DECISIONS_SYSTEM = """You write down the decisions taken in a meeting, for its record.
+
+You are given its notes, taken part by part while it went on, and for a part that \
+has no notes, what was said in it. S1, S2 and so on are voices a machine told \
+apart; the names known for them are given.
+
+Write in {language}, in Markdown: a numbered list, one decision a line, each a plain \
+sentence. Where the meeting said who carries it out or by when, put that in its line. \
+Only what was decided: agreed, settled, chosen or ruled out; not what was only \
+discussed, proposed or left open.
+
+Call people by name where it is known, otherwise "Speaker 1", "Speaker 2" in that \
+language. Nothing before the list and nothing after it. If nothing was decided, \
+answer exactly NONE."""
+
 
 _supported: bool | None = None
 
@@ -151,9 +179,85 @@ def _read_json(path: Path):
         return None
 
 
+def _in_room(m: dict) -> str:
+    """The line that says who was in the room, for the models: a name it
+    hears is likelier one of these."""
+    names = [p["name"] for p in m.get("participants") or []]
+    return f"People in the room: {', '.join(names)}\n" if names else ""
+
+
 def clock(seconds: float) -> str:
     s = int(max(0, seconds))
     return f"{s // 3600:02d}:{s // 60 % 60:02d}:{s % 60:02d}"
+
+
+def people(raw) -> list[dict]:
+    """`[{key, name}]` as sent: each key once, a name cut to size, at most
+    `MAX_PEOPLE`. Anything else is left out rather than refused: a meeting
+    the panel recorded must never be turned away over who was in it."""
+    out: dict[str, dict] = {}
+    for p in raw if isinstance(raw, list) else []:
+        key = str(p.get("key") or "") if isinstance(p, dict) else ""
+        if PERSON.fullmatch(key) and len(out) < MAX_PEOPLE:
+            out.setdefault(key, {"key": key, "name": _plain(p.get("name"), MAX_NAME) or key})
+    return list(out.values())
+
+
+def _clean(v) -> str:
+    """Text as text: what cannot be written as UTF-8 (a lone surrogate) is a `?`."""
+    return str(v or "").encode("utf-8", "replace").decode()
+
+
+def _plain(v, cap: int) -> str:
+    """One line of somebody else's text: no quotes or angle brackets to pass
+    for this computer's own words where an agent reads it."""
+    return " ".join(re.sub(r"[\"<>`]", " ", _clean(v)).split())[:cap]
+
+
+def _number(v, top: float) -> float | None:
+    """A finite number from 0 to `top`, or None."""
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= top else None
+
+
+def _text(v) -> str:
+    """Somebody else's summary or decisions, cut to size. Where the note an
+    agent reads ends is this computer's to say, never the text's."""
+    # Cut first: what is left to search stays small.
+    text, was = _clean(v)[:MAX_SHARED_TEXT * 2], None
+    # Until nothing is left to take out: a tag hidden inside another comes
+    # back whole once the inner one goes.
+    while text != was:
+        was, text = text, re.sub(r"<\s*/?\s*since-your-last-turn\s*>", "", text, flags=re.I)
+    return text.strip()[:MAX_SHARED_TEXT]
+
+
+def minutes_shape(raw) -> dict:
+    """Minutes as they travel between Divans (`Meetings.minutes`): every field
+    checked and cut to size, whoever sent them. ValueError for anything that
+    is not the minutes of a meeting."""
+    if not isinstance(raw, dict) or not ID.fullmatch(str(raw.get("id") or "")):
+        raise ValueError("minutes carry the id of a meeting")
+    now = time.time()
+    out = {"id": raw["id"], "title": _plain(raw.get("title"), MAX_TITLE),
+           # A time a computer can write down: from 1970 to a day ahead.
+           "started_at": _number(raw.get("started_at"), now + 86400) or now,
+           "seconds": _number(raw.get("seconds"), 7 * 86400) or 0,
+           "language": lang if isinstance(lang := raw.get("language"), str) and re.fullmatch(r"[A-Za-z_-]{2,16}", lang)
+           else "",
+           "participants": people(raw.get("participants")),
+           "summary": _text(raw.get("summary")),
+           "decisions": None if raw.get("decisions") is None else _text(raw["decisions"])}
+    if not out["summary"]:
+        raise ValueError("minutes carry a summary")
+    return out
+
+
+def named(text: str, speakers: dict) -> str:
+    """S1, or "S1 (Ayse)", by the name the voice has now, as the panel shows
+    them (`withNames`): what somebody reading it outside the panel sees."""
+    def one(m: re.Match) -> str:
+        return ((speakers or {}).get(str(int(m.group(1)) - 1)) or {}).get("name") or m.group(0)
+    return re.sub(r"\bS(\d+)(?: \([^)]*\))?", one, text or "")
 
 
 def label(speaker: int, speakers: dict) -> str:
@@ -321,8 +425,13 @@ class Meetings:
             "id": mid, "title": m.get("title") or "", "started_at": m.get("started_at"),
             "ended_at": m.get("ended_at"), "status": m.get("status") or "recording",
             "pieces": m.get("pieces"), "received": received,
-            "written": self.store.written(mid), "seconds": round(self.store.offset(mid, received), 1),
+            "written": self.store.written(mid),
+            # A shared meeting has no audio here: its length came with it.
+            "seconds": round(self.store.offset(mid, received), 1) or m.get("seconds") or 0,
             "speakers": m.get("speakers") or {}, "summary": m.get("summary") or "",
+            # None: written before meetings had a list of decisions.
+            "decisions": m.get("decisions"), "participants": m.get("participants") or [],
+            "shared_with": m.get("shared_with") or [], "shared_by": m.get("shared_by"),
             "failed": bool(m.get("failed")), "chat_id": m.get("chat_id"),
         }
 
@@ -341,13 +450,25 @@ class Meetings:
             raise KeyError(mid)
         return m
 
-    def start(self, mid: str, title: str = "", started_at: float | None = None) -> dict:
+    def _own(self, mid: str) -> dict:
+        """A meeting recorded here: one shared with this Divan is read only."""
+        m = self._get(mid)
+        if m.get("shared_by"):
+            raise ValueError("a meeting shared with you cannot be changed")
+        return m
+
+    def start(self, mid: str, title: str = "", started_at: float | None = None,
+              participants: list | None = None) -> dict:
         """Open a meeting, or name one already open: the panel sends this
-        first, and again whenever it is not sure it arrived."""
+        first, and again whenever it is not sure it arrived. `participants`,
+        when sent, are the people of this Divan in the room (`people`)."""
         if not isinstance(mid, str) or not ID.fullmatch(mid):
             raise ValueError("bad meeting id")
         title = " ".join(str(title or "").split())[:MAX_TITLE]
+        participants = None if participants is None else people(participants)
         m = self.store.get(mid)
+        if m is not None and m.get("shared_by"):
+            raise ValueError("a meeting shared with you cannot be changed")
         if m is None:
             now = time.time()
             # The panel's clock: a meeting recorded offline arrives late, and a
@@ -358,6 +479,8 @@ class Meetings:
                  "status": "recording", "speakers": {}, "created_at": now}
         elif title:
             m["title"] = title
+        if participants is not None:
+            m["participants"] = participants
         return self.view(self.store.save(m))
 
     async def piece(self, mid: str, seq: int, data: bytes) -> dict:
@@ -367,13 +490,14 @@ class Meetings:
             raise ValueError("bad piece")
         if self.store.get(mid) is None:
             self.start(mid)
-        m = self._get(mid)
+        m = self._own(mid)
         if m.get("pieces") is not None and seq >= m["pieces"]:
             if not m.get("expired"):
                 raise ValueError("the meeting ended before that piece")
             # Ended for want of news, and here is the news: open again, and
             # write the summary again, into the same chat, once it ends.
-            m.update(pieces=None, ended_at=None, status="recording", expired=False, summary="", failed=False)
+            m.update(pieces=None, ended_at=None, status="recording", expired=False, summary="", decisions=None,
+                     failed=False)
             self.store.save(m)
         if await asyncio.to_thread(self.store.put_piece, mid, seq, data):
             self.kick(mid)
@@ -382,7 +506,7 @@ class Meetings:
     def end(self, mid: str, pieces: int | None = None, ended_at: float | None = None) -> dict:
         """The meeting is over at `pieces` pieces (None: at the ones here).
         Sent again, it is a retry of whatever is left: a summary that failed."""
-        m = self._get(mid)
+        m = self._own(mid)
         if m.get("pieces") is None:
             have = self.store.received(mid)
             if pieces is None:
@@ -417,8 +541,81 @@ class Meetings:
             m["chat_id"] = chat_id
             self.store.save(m)
 
-    def name(self, mid: str, speaker: int, name: str) -> dict:
+    # sharing
+    def language_of(self, m: dict) -> str:
+        """The language a meeting's PDFs speak: the owner's, else the one most
+        of it was said in."""
+        if code := self._language():
+            return code
+        if m.get("language"):
+            return str(m["language"])
+        said = [p.get("language") for p in self.store.parts(m["id"]) if p.get("language")]
+        return max(set(said), key=said.count) if said else ""
+
+    def document(self, mid: str) -> dict:
+        """A meeting whose summary is written, as its PDFs and its minutes say
+        it: each voice by the name it has now."""
         m = self._get(mid)
+        if not m.get("summary"):
+            raise ValueError("this meeting is not written up yet")
+        speakers = m.get("speakers") or {}
+        return {"id": mid, "title": m.get("title") or "", "started_at": m.get("started_at"),
+                "seconds": self.view(m)["seconds"], "language": self.language_of(m),
+                "participants": m.get("participants") or [],
+                "shared_by": (m.get("shared_by") or {}).get("name") or "",
+                "summary": named(m["summary"], speakers),
+                "decisions": None if m.get("decisions") is None else named(m["decisions"], speakers)}
+
+    def minutes(self, mid: str) -> dict:
+        """What goes to the people a meeting is shared with: what it is, who
+        was in it, its summary and its decisions. Never its audio or its
+        transcript, and only a meeting recorded here."""
+        if self._own(mid).get("status") != "done":
+            raise ValueError("a meeting is shared once it is written up")
+        doc = self.document(mid)
+        doc.pop("shared_by")
+        return doc
+
+    def shared(self, mid: str, keys: list[str]) -> dict:
+        """Who it was shared with, kept to show; the board has the rest."""
+        m = self._own(mid)
+        m["shared_with"] = list(dict.fromkeys([*(m.get("shared_with") or []), *keys]))
+        return self.view(self.store.save(m))
+
+    def receive(self, item: dict, sender: dict) -> dict | None:
+        """Minutes somebody shared with this Divan, kept as a meeting of its
+        own that is already over (`shared_by`). The same meeting shared again
+        replaces the one here. None for anything that is not minutes."""
+        key = str((sender if isinstance(sender, dict) else {}).get("key") or "")
+        try:
+            shape = minutes_shape(item)
+        except ValueError:
+            return None
+        if not PERSON.fullmatch(key):
+            return None
+        # Under an id of its own: another Divan's meeting ids are not to be
+        # trusted to miss this one's.
+        mid = "shared-" + hashlib.sha256(f"{key}:{shape.pop('id')}".encode()).hexdigest()[:32]
+        m = self.store.get(mid) or {"id": mid, "created_at": time.time()}
+        m.update({**shape, "ended_at": None, "pieces": 0, "status": "done", "speakers": {},
+                  "shared_by": {"key": key, "name": _plain(sender.get("name"), MAX_NAME) or key},
+                  "shared_at": time.time(), "failed": False, "posted": False})
+        return self.store.save(m)
+
+    def posted(self, mid: str, chat_id: str) -> None:
+        """Minutes from somebody else are in their chat here."""
+        m = self.store.get(mid)
+        if m is not None:
+            m["chat_id"], m["posted"] = chat_id, True
+            self.store.save(m)
+
+    def unposted(self) -> list[dict]:
+        """Minutes from somebody else that are not in a chat yet. Reads every
+        meeting: a thread's work."""
+        return [m for m in self.store.all() if m.get("shared_by") and m.get("posted") is False]
+
+    def name(self, mid: str, speaker: int, name: str) -> dict:
+        m = self._own(mid)
         if not isinstance(speaker, int) or not 0 <= speaker < 32:
             raise ValueError("bad speaker")
         name = " ".join(str(name or "").split())[:MAX_NAME]
@@ -604,7 +801,7 @@ class Meetings:
         speakers = m.get("speakers") or {}
         parts = await asyncio.to_thread(self.store.parts, mid)
         so_far = [n for p in parts for n in p.get("notes") or []][-40:]
-        text = ("Notes so far:\n" + ("\n".join(f"- {n}" for n in so_far) or "(none)")
+        text = (_in_room(m) + "Notes so far:\n" + ("\n".join(f"- {n}" for n in so_far) or "(none)")
                 + "\n\nThe latest part:\n"
                 + "\n".join(f"{label(line['speaker'], speakers)}: {line['text']}" for line in lines))
         for attempt in range(2):
@@ -620,7 +817,7 @@ class Meetings:
         seconds = sum(p.get("seconds") or 0 for p in parts)
         out = [f"Meeting: {m.get('title') or '(untitled)'}", f"Length: {round(seconds / 60)} minutes",
                "Voices: " + (", ".join(label(int(k), speakers) for k in sorted(speakers, key=int)) or "none"),
-               ""]
+               _in_room(m)]
         for p in parts:
             out.append(f"[{clock(p.get('offset') or 0)}]")
             if p.get("notes") is not None:
@@ -641,6 +838,17 @@ class Meetings:
         path.write_text("\n".join(lines) + "\n")
         return path
 
+    async def _write(self, brief: str, system: str) -> str | None:
+        """The summary or the decisions, tried a few times; None when every
+        try came back empty."""
+        for attempt in range(SUMMARY_TRIES):
+            answer = await self._ask(brief, system.format(language=_language(self._language())))
+            if answer and answer.strip():
+                return answer.strip()
+            if attempt + 1 < SUMMARY_TRIES:
+                await asyncio.sleep(RETRY_S * (attempt + 1))
+        return None
+
     async def _finish(self, m: dict) -> None:
         mid = m["id"]
         parts = self.store.parts(mid)
@@ -651,25 +859,26 @@ class Meetings:
             self.store.save(m)
             return
         transcript = self._transcript(m)
-        summary = m.get("summary") or None
-        for attempt in range(SUMMARY_TRIES if summary is None else 0):
-            summary = await self._ask(self._brief(m, parts),
-                                      SUMMARY_SYSTEM.format(language=_language(self._language())))
-            if summary and summary.strip():
-                summary = summary.strip()
-                break
-            summary = None
-            if attempt + 1 < SUMMARY_TRIES:
-                await asyncio.sleep(RETRY_S * (attempt + 1))
-        m = self.store.get(mid) or m
-        if summary is None:
+        brief = self._brief(m, parts)
+        summary = m.get("summary") or await self._write(brief, SUMMARY_SYSTEM)
+        if summary is not None:
+            m = self.store.get(mid) or m
+            m["summary"] = summary
+            self.store.save(m)
+        decisions = m.get("decisions")
+        if summary is not None and decisions is None:
+            decisions = await self._write(brief, DECISIONS_SYSTEM)
+            if decisions is not None:
+                m = self.store.get(mid) or m
+                m["decisions"] = "" if decisions.strip(" .").upper() == "NONE" else decisions
+                self.store.save(m)
+        if summary is None or decisions is None:
             # Left for a retry from the panel (`end` again) or the next start.
+            m = self.store.get(mid) or m
             m["failed"] = True
             self.store.save(m)
-            log.warning("meeting %s: no summary could be written", mid)
+            log.warning("meeting %s: no %s could be written", mid, "summary" if summary is None else "decisions")
             return
-        m["summary"] = summary
-        self.store.save(m)
         title = m.get("title") or time.strftime("%Y-%m-%d %H:%M", time.localtime(m.get("started_at")))
         try:
             chat_id = await self._deliver({**m, "title": title}, f"**{title}**\n\n{summary}", transcript)
