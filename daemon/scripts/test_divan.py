@@ -210,7 +210,7 @@ class Host:
         # machine's own, so this one answers "nothing changed"), and where a
         # product's board opens — the real Config's answer, on a config with
         # no Plane.
-        self.cfg = types.SimpleNamespace(host_name=host_name, plane={})
+        self.cfg = types.SimpleNamespace(host_name=host_name, plane={}, board_door="")
         self.cfg.refresh_tunnel = lambda: False
         self.cfg.plane_url = Config.plane_url.__get__(self.cfg)
         # The plan readings this machine has, keyed as the server keys them.

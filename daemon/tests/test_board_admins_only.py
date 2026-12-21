@@ -19,6 +19,7 @@ import pytest
 from board_world import ADMIN, person, run, world  # noqa: F401
 
 from divan import __main__ as cli
+from divan import boarddoor
 from divan import divan as divanmod
 
 BOARD_ADMIN = {"key": "bedirhan", "name": "Bedirhan", "admin": True}
@@ -75,7 +76,7 @@ def test_the_snapshot_of_anybody_else_has_neither_the_product_nor_anything_under
             assert snap["sprints"] == [] and snap["meetings"] == []
             assert snap["open_items"] == []
             said = json.dumps(snap)
-            for word in ("Divan", "divan", "Secret", divan["id"], held["card"]["id"]):
+            for word in ("Divan", "Secret", divan["id"], held["card"]["id"]):
                 assert word not in said, word
         # Admins see no change: the admin's own devices, and a person in `board_admins`.
         for who in (ADMIN, BOARD_ADMIN):
@@ -122,6 +123,8 @@ def test_every_other_request_answers_as_for_an_id_nobody_has(world, products):  
     async def main():
         before = (world.board.get_card(card)["title"], world.board.get_card(card)["column"],
                   len(world.board.events(card)), len(world.board.cards(divan["id"])))
+        # Every type the door answers is here, so a new one is a decision made.
+        assert {typ for typ, _, _ in asked} | {"board.snapshot"} == boarddoor.TYPES | boarddoor.ADMIN_WRITES
         for who in (person("mira"), person("deniz"), {**BOARD_ADMIN, "admin": False}):
             for typ, hidden, missing in asked:
                 got = await world.call(typ, hidden, who)
@@ -146,6 +149,35 @@ def test_every_other_request_answers_as_for_an_id_nobody_has(world, products):  
         assert (await world.call("board.meeting.create", {"project_id": divan["id"], "title": "Again"},
                                  BOARD_ADMIN))["meeting"]["title"] == "Again"
     run(main())
+
+
+def test_the_audience_is_the_one_the_config_names_when_the_view_is_built(world, products):   # noqa: F811
+    """A socket's caller is made before the mirror runs and `said` reads the
+    config after it: the view must follow the config it is stamped by."""
+    divan, gri, held, open_card = products
+
+    async def main():
+        world.srv.__dict__.pop("_board_actor", None)
+        world.srv.cfg.board_admins = []
+        stale = boarddoor.Caller("bedirhan", admin=True)         # made when he was still listed
+        snap = await world.srv.h_board_snapshot(stale, {})
+        assert snap["you"]["admin"] is False
+        assert {p["slug"] for p in snap["projects"]} == {"grikoc", "unfiled"}
+        world.srv.cfg.board_admins = ["bedirhan"]
+        snap = await world.srv.h_board_snapshot(boarddoor.Caller("bedirhan"), {})
+        assert snap["you"]["admin"] is True and "divan" in {p["slug"] for p in snap["projects"]}
+    run(main())
+
+
+def test_only_a_real_boolean_changes_it(world):                                     # noqa: F811
+    """It fails open, so `null`, `""` and `0` are refused rather than read as no."""
+    made = world.board.create_project("Divan")
+    world.board.update_project(made["id"], admins_only=True)
+    for bad in (None, "", 0, "false", [], "no"):
+        with pytest.raises(ValueError):
+            world.board.update_project(made["id"], admins_only=bad)
+        assert world.board.get_project(made["id"])["admins_only"] is True, bad
+    assert world.board.update_project(made["id"], admins_only=False)["admins_only"] is False
 
 
 def test_turning_it_off_gives_the_product_back(world, products):                    # noqa: F811

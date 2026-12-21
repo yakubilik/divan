@@ -23,6 +23,7 @@ const SOURCES = {
   overview: read('web/scripts/test-overview.mjs'),
   screen: read('web/scripts/test-screen.mjs'),
   share: read('web/scripts/test-account-share.mjs'),
+  audience: read('web/scripts/test-audience.mjs'),
   phone: app,
 };
 

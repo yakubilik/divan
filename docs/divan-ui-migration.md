@@ -66,6 +66,7 @@ The quoted words are the check's own name.
 | Switch a product's view | Tabs Overview / Board / Branches / Chat | Segment Overview / Board / Chats; Repositories in the side column | — | drive: "the head is monogram, name, one sentence and a meta line" |
 | Write a new ticket | Inline draft in Ice Box, N | Said to the agent in the product's Composer; there is no form | `chat.create` | drive: "no New ticket and no tabs on a product or its board" |
 | Still open: add, state, comment | Project page | Project side column; On your plate | `divan.project.open` | drive: "Still open sits in the side column and its thread still takes a comment" |
+| Say who a product is shown to (admins only) | — (new, 21 Dec 2026) | Project side column › Who sees it: Everyone / Admins only, drawn only on a computer with a board door | `divan.project.update` | audience: "the page draws the switch where there is a door" |
 | Ask about a product | Project command bar | Composer locked to the product | `chat.create`, `chat.send` | drive: "the Composer at the foot of a project carries that project" |
 | A product's chats | Chat tab | The list down the left of the product's page; one opens in the middle | `chat.create` | drive: "a chat started there starts in the product’s repository" |
 | Open a branch | Branch cards | The card's Branch label; a kept branch link opens its product (ustabasi #147) | — | drive: "a product with branches draws no Branches section, branch link or branch picker" |
@@ -141,6 +142,7 @@ The quoted words are the check's own name.
 | What the queue sent (inbox) | Inbox row on the dashboard (added on `main`, a50ee2c) | Inbox row on the Dashboard above the queue row; `/inbox` | `ustabasi.notifications` | phone: "the screens ask the computer for these and no more" — names the call only; the row itself is not pressed in a test |
 | A ticket's report | End of the ticket page (added on `main`, a50ee2c) | Same | `ustabasi.report` | phone: "the screens ask the computer for these and no more" — names the call only; the row itself is not pressed in a test |
 | Hand a card to someone | Card page | Ticket side rows › Executor | `divan.card.executor` | phone: "Executor sends divan.card.executor" |
+| Say who a product is shown to (admins only) | — (new, 21 Dec 2026) | Product page › Overview › Who sees it: a switch, drawn only on a computer with a board door | `divan.project.update` | phone: "a door, for admins only: the switch is on, with its note" |
 | Read a ticket cold | `/ticket/<n>`, `/card/<id>` | Same, one page; old run at `?run=1` | `divan.card.get`, `ustabasi.run` | phone: "a ticket link opened cold draws the ticket" |
 | Open a branch | Branch cards | The card's branch label; a kept branch link lands on its product (ustabasi #146) | — | phone: "a branch has no page of its own; a link kept to one lands on the project it named" |
 | Chat: send, stop, approve, picture, voice note | Conversation | Same | `chat.send`, `chat.send_now`, `chat.interrupt`, `approval.respond` | phone: "Allow sends approval.respond, Stop sends chat.interrupt" |

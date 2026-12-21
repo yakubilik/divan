@@ -81,7 +81,8 @@ for (const [name, hosts] of [
 /** Press the page's switch and let what it started finish. */
 async function pressed(page) {
   page.switches[0].press();
-  await new Promise((done) => setTimeout(done, 20));
+  // The writes are asked for in the press itself; this lets what follows them settle.
+  await new Promise((done) => setImmediate(done));
   return page.writes;
 }
 

@@ -1327,6 +1327,10 @@ class Board:
         if "archived" in fields:
             out["archived"] = 1 if fields["archived"] else 0
         if "admins_only" in fields:
+            # A real boolean: this one fails open, and `null` or `""` read as
+            # "no" would hand a hidden product to everybody.
+            if not isinstance(fields["admins_only"], bool):
+                raise ValueError("admins_only is true or false")
             out["admins_only"] = 1 if fields["admins_only"] else 0
         if "key" in fields:
             # Every card's number is said with it, so a new key renames them

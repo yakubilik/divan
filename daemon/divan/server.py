@@ -6119,6 +6119,13 @@ class Server:
         changed since the `since` the caller holds."""
         actor = self._board_actor(dev)
         await self._board_fresh()
+        if isinstance(dev, boarddoor.Caller):
+            # The audience is read again here, from the same config as `said`
+            # below, so the view built and the revision it is stamped with are
+            # one audience's: a person taken out of `board_admins` while the
+            # mirror ran would otherwise be handed the admin's view as the
+            # newest, and told `same` ever after.
+            actor = {**actor, "admin": dev.key in self.cfg.board_admins}
         board = self.db.divan
         people = self._board_people()
         # The people are not in the board's tables, so a change in them is a
