@@ -506,10 +506,12 @@ checks.push(
   // the agent in a chat. Two more writes came with the ticket page and Waiting
   // on you (HANDOVER §4.4, §4.6): who a card is handed to
   // (`divan.card.executor`) and a product's Still open item closed or
-  // commented on (`divan.project.open`), the panel's own two calls.
-  ['the board asks the computer for six things and no more',
+  // commented on (`divan.project.open`), the panel's own two calls. The last
+  // write is the one setting a product's page has, who the company board tells
+  // the product is there (`divan.project.update`, `setAdminsOnly`).
+  ['the board asks the computer for seven things and no more',
     [...store.matchAll(/'(divan\.[a-z.]+)'/g)].map((m) => m[1]).join(',')
-      === 'divan.snapshot,divan.snapshot,divan.card.get,divan.card.executor,divan.project.open,divan.card.move,divan.card.create'],
+      === 'divan.snapshot,divan.snapshot,divan.card.get,divan.card.executor,divan.project.open,divan.project.update,divan.card.move,divan.card.create'],
   // …and the write goes to the machine the card is on, which on a screen made
   // of four computers' boards is not the one this phone holds a socket to.
   ['a write goes to the computer the card is on, by name',
@@ -519,7 +521,7 @@ checks.push(
     && /onHost\(what\.host, 'ustabasi\.note'/.test(store)
     && /onHost(<[^>]+>)?\(what\.host, 'divan\.card\.move'/.test(store)],
   ['…and only that machine is re-read afterwards',
-    (store.match(/await get\(\)\.loadDivan\(what\.host\);/g) || []).length === 4],
+    (store.match(/await get\(\)\.loadDivan\(what\.host\);/g) || []).length === 5],
 );
 
 // ── and the rule every Divan screen after this one is held to ──────────────

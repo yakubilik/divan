@@ -620,6 +620,9 @@ class Server:
         self._board_clock = time.monotonic
         self._board_mirrored_at: float | None = None
         self._board_said: str | None = None
+        # who -> the products the board last told them of, so a change in it
+        # is one line in the log (`h_board_snapshot`).
+        self._board_told: dict[str, tuple[str, ...]] = {}
         # person's key -> when each of their recent writes arrived, same clock.
         self._board_writes: dict[str, list[float]] = {}
         # The people who reach this board through a socket of their own
@@ -5685,6 +5688,11 @@ class Server:
                 # workspace's page. A computer with a Plane and no product on
                 # it yet has a board all the same, and an empty one.
                 "plane": self.cfg.plane_url(""),
+                # Whether this computer keeps a door for the people of a shared
+                # Mac (config.toml `board_door`): the one place a product's
+                # audience (`admins_only`) means anything, so the one place a
+                # client offers to change it.
+                "door": bool(self.cfg.board_door),
                 "os": platform.system(), "os_version": _os_version(),
                 "daemon_version": __version__,
                 # Per machine, because the sign-ins are: this is the one number
@@ -5769,6 +5777,11 @@ class Server:
             raise Err("company_project", "this is the company's product: it is changed"
                                          " on the admin's computer")
         fields = {k: v for k, v in d.items() if k not in ("project_id", "project")}
+        if "admins_only" in fields and (self.cfg.board_home
+                                        or hermes.among_people(self.cfg.board_group)):
+            # Who may know a product is there is the admin's to say, on the
+            # admin's board; a person's daemon only holds copies of it.
+            raise Err("bad_project", "who may see a product is set on the admin's computer")
         if "repos" in fields:
             # Outside the `try`, as on the card handlers: `Err` is a `ValueError`
             # and a fence refusal raised in there would come back as
@@ -6066,7 +6079,9 @@ class Server:
     def _board_card(self, d: dict, actor: dict, action: str) -> dict:
         """The card a request names, once `action` on it is allowed."""
         card = self.db.divan.get_card(str(d.get("item_id") or ""), agent=True)
-        if card is None:
+        # An item of a product this caller may not know of is no item: said
+        # before `may`, so the two refusals cannot tell a hidden one from none.
+        if card is None or not divanmod.sees(actor, self.db.divan.get_project(card["project_id"])):
             raise Err("no_such_item", "no such item")
         if not divanmod.may(actor, action, card):
             raise Err("not_allowed", f"you may not {action} this item")
@@ -6104,6 +6119,13 @@ class Server:
         changed since the `since` the caller holds."""
         actor = self._board_actor(dev)
         await self._board_fresh()
+        if isinstance(dev, boarddoor.Caller):
+            # The audience is read again here, from the same config as `said`
+            # below, so the view built and the revision it is stamped with are
+            # one audience's: a person taken out of `board_admins` while the
+            # mirror ran would otherwise be handed the admin's view as the
+            # newest, and told `same` ever after.
+            actor = {**actor, "admin": dev.key in self.cfg.board_admins}
         board = self.db.divan
         people = self._board_people()
         # The people are not in the board's tables, so a change in them is a
@@ -6120,7 +6142,7 @@ class Server:
         names = {p["key"]: p["name"] for p in people}
 
         def build() -> dict:
-            projects, cards = board.company(self.golive.projects)
+            projects, cards = board.company(self.golive.projects, admin=bool(actor.get("admin")))
             states = board.request_states()
             progress = board.epic_progress()
             items = []
@@ -6139,6 +6161,10 @@ class Server:
                                    for o in board.open_items(p["id"], include_done=False)]}
 
         built = await asyncio.to_thread(build)
+        told = tuple(p["slug"] for p in built["projects"] if not p["hidden"])
+        if self._board_told.get(actor["key"]) != told:
+            self._board_told[actor["key"]] = told
+            log.info("the company board tells %s of: %s", actor["key"], ", ".join(told) or "no product")
         return {"rev": rev, "home": self.cfg.host_name, "you": actor,
                 "admin": self._board_admin(), "people": people, **built}
 
@@ -6177,9 +6203,7 @@ class Server:
         whatever column was asked for."""
         actor = self._board_actor(dev)
         board = self.db.divan
-        project = board.get_project(str(d.get("project_id") or ""))
-        if project is None or project["hidden"] or project["archived"]:
-            raise Err("no_such_project", "no such project")
+        project = self._board_project(d, actor)
         self._board_write(actor)
         try:
             executor, assignee = divanmod.item_assignee(d.get("assignee"))
@@ -6269,9 +6293,10 @@ class Server:
             raise Err("bad_card", str(exc))
         return {"item": self._board_item(card)}
 
-    def _board_project(self, d: dict) -> dict:
+    def _board_project(self, d: dict, actor: dict) -> dict:
         project = self.db.divan.get_project(str(d.get("project_id") or ""))
-        if project is None or project["hidden"] or project["archived"]:
+        if (project is None or project["hidden"] or project["archived"]
+                or not divanmod.sees(actor, project)):
             raise Err("no_such_project", "no such project")
         return project
 
@@ -6287,7 +6312,7 @@ class Server:
     async def h_board_sprint_create(self, dev: Device, d: dict) -> dict:
         """A planned sprint on a product. The admin's."""
         actor = self._board_actor(dev)
-        project = self._board_project(d)
+        project = self._board_project(d, actor)
         if not divanmod.may(actor, "plan", None):
             raise Err("not_allowed", "only the admin plans sprints")
         self._board_write(actor)
@@ -6343,7 +6368,7 @@ class Server:
 
     def _board_meeting(self, d: dict, actor: dict) -> dict:
         meeting = self.db.divan.get_meeting(str(d.get("meeting_id") or ""))
-        if meeting is None:
+        if meeting is None or not divanmod.sees(actor, self.db.divan.get_project(meeting["project_id"])):
             raise Err("no_such_meeting", "no such meeting")
         if not divanmod.may(actor, "meeting", meeting):
             raise Err("not_allowed", "you may not change this meeting")
@@ -6358,7 +6383,7 @@ class Server:
     async def h_board_meeting_create(self, dev: Device, d: dict) -> dict:
         """A meeting on a product: anyone may write one down."""
         actor = self._board_actor(dev)
-        project = self._board_project(d)
+        project = self._board_project(d, actor)
         self._board_write(actor)
         self._meeting_people(d)
         try:

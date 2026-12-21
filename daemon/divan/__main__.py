@@ -1015,6 +1015,10 @@ def _project_fields(args: argparse.Namespace) -> dict:
         out["archived"] = True
     if getattr(args, "unarchive", False):
         out["archived"] = False
+    if getattr(args, "admins_only", False):
+        out["admins_only"] = True
+    if getattr(args, "everyone", False):
+        out["admins_only"] = False
     return out
 
 
@@ -1022,6 +1026,7 @@ def _project_line(p: dict) -> str:
     """One product, on one line: what it is called, what it is, where it stands."""
     kind = f" ({p['kind']})" if p.get("kind") else ""
     stage = f" · {p['stage']}" if p.get("stage") else ""
+    stage += " · admins only" if p.get("admins_only") else ""
     since = (" since " + time.strftime("%Y-%m-%d", time.localtime(p["started_at"]))
              if p.get("started_at") else "")
     where = p.get("summary_line") or ""
@@ -1083,6 +1088,11 @@ def _project_parser(sub) -> None:
             sp.add_argument("--archive", action="store_true",
                             help="take it off the board without deleting it")
             sp.add_argument("--unarchive", action="store_true")
+            sp.add_argument("--admins-only", action="store_true",
+                            help="only admins see it on the company board; to"
+                                 " everybody else it is not there")
+            sp.add_argument("--everyone", action="store_true",
+                            help="the company board shows it to everybody again")
 
     ls = what.add_parser("list", help="every product, and what is unclaimed")
     ls.add_argument("--json", action="store_true")

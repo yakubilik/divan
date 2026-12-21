@@ -25,13 +25,15 @@
 import { uptime } from '../lib/format';
 import { counts, inProgress } from '../lib/board';
 import {
-  blank, blankBody, facts, metaLine, oldLine, quiet, standing, timeline, STAGES, type Step,
+  audience, blank, blankBody, facts, metaLine, oldLine, quiet, standing, timeline, STAGES, type Step,
 } from '../lib/project';
 import { useState } from 'react';
 import { TODAY_SHOWN, type Did } from '../lib/today';
+import { setAdminsOnly } from '../lib/actions';
+import { Choice } from '../ui/divan';
 import { figure, summaryOf } from '../lib/overview';
 import { sessions } from '../lib/sessions';
-import type { DivanView, MergedCard, MergedProject } from '../lib/divan';
+import { useDivanStore, type DivanView, type MergedCard, type MergedProject } from '../lib/divan';
 import { StillOpen } from '../components/StillOpen';
 import { Wait } from './Dashboard';
 import { t as tl } from '../lib/i18n';
@@ -107,6 +109,7 @@ export function Project({ view, project: p, today, onCard, onBoard, composer }: 
         <aside>
           <StillOpen project={p} now={view.now} />
           <Repositories project={p} now={view.now} />
+          <Audience project={p} />
         </aside>
       </div>
     </>
@@ -261,6 +264,50 @@ function Repositories({ project: p, now }: { project: MergedProject; now: number
         <p className="dv-meta" style={{ margin: '10px 0 0', paddingTop: 10, borderTop: '1px solid var(--hairline)' }}>
           {git ? `${git.value} ${git.label} · ${git.moved}` : tl('projectNoMachineCouldRead')}
         </p>
+      </div>
+    </section>
+  );
+}
+
+/** Who is told the product is there: everybody on the shared Mac, or admins
+ *  alone. The one setting a product has on this page, so it is not a form: a
+ *  switch, drawn only where it can change something (`audience`), written to
+ *  every computer that keeps a door and read back from them.
+ *
+ *  Said in the product's own page rather than in Settings, because it is about
+ *  this product and nothing else. The daemon refuses it from anybody but the
+ *  admin's own devices, so there is nothing here to hide from a person. */
+function Audience({ project: p }: { project: MergedProject }) {
+  const where = audience(p);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
+  if (!where) return null;
+  const set = async (adminsOnly: boolean) => {
+    setBusy(true);
+    setFailed(null);
+    try {
+      await Promise.all(where.hosts.map((k) => setAdminsOnly(k, p.ids[k], adminsOnly)));
+    } catch (e: any) {
+      setFailed(e?.message ?? tl('chatPaneThatDidNotReach'));
+    }
+    // Asked again either way, so the page shows what the computers now say.
+    await Promise.all(where.hosts.map((k) => useDivanStore.getState().load(k)));
+    setBusy(false);
+  };
+  return (
+    <section aria-labelledby="p-audience" data-audience="" style={{ display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0, marginTop: 24 }}>
+      <div className="dv-sec" style={{ margin: 0 }}><h3 id="p-audience">{tl('projectWhoSeesIt')}</h3></div>
+      <div className="dv-glass" style={{ borderRadius: 'var(--radius-md)', padding: '12px 16px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <Choice
+          label={tl('projectWhoSeesIt')} value={where.adminsOnly ? 'admins' : 'everyone'}
+          options={[{ key: 'everyone', label: tl('projectEveryone') }, { key: 'admins', label: tl('projectAdminsOnly') }]}
+          onChange={(v) => { if (!busy) void set(v === 'admins'); }}
+          style={{ alignSelf: 'flex-start' }}
+        />
+        <p className="dv-meta" data-audience-note="" style={{ margin: 0 }}>
+          {where.adminsOnly ? tl('projectAdminsOnlyNote') : tl('projectEveryoneNote')}
+        </p>
+        {!!failed && <div className="dv-meta" style={{ color: 'var(--red)' }}>{failed}</div>}
       </div>
     </section>
   );

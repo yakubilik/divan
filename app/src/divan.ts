@@ -91,6 +91,7 @@ export function answered(snap: Partial<DivanSnapshot> | null | undefined, at: nu
   return {
     snapshot: {
       machine: snap?.machine ?? '',
+      door: snap?.door,
       os: snap?.os, os_version: snap?.os_version, daemon_version: snap?.daemon_version,
       at: typeof snap?.at === 'number' ? snap.at : at,
       projects: snap?.projects ?? [],
@@ -276,6 +277,11 @@ export interface MergedProject {
    *  write to one of them — a card is created on one machine (`src/compose.ts`)
    *  and `project_id` there means nothing on the other. */
   ids: Record<string, string>;
+  /** Whether each computer keeps it for admins only, by host id — for the
+   *  computers that keep a door for the people of a shared Mac and have it as
+   *  their own, which are the only ones where that means anything. Empty
+   *  everywhere else, and `audience` (`src/project.ts`) reads it. */
+  audience: Record<string, boolean>;
   branches: MergedBranch[];
   counts: Partial<Record<DivanColumn, number>>;
   running: number;
@@ -526,6 +532,7 @@ export function merge(list: HostEntry[], now: number): DivanView {
           hosts: [h.id],
           machines: [h.machine],
           ids: { [h.id]: p.id },
+          audience: p.company || !e.state.snapshot?.door ? {} : { [h.id]: !!p.admins_only },
           branches: (p.branches || []).map((b) => ({
             ...b, cards: { ...(b.cards || {}) }, machines: work(b) ? [h.machine] : [] })),
           counts: { ...(p.counts || {}) },
@@ -564,6 +571,7 @@ export function merge(list: HostEntry[], now: number): DivanView {
       found.hosts = [...new Set([...found.hosts, h.id])];
       found.machines = [...new Set([...found.machines, h.machine])];
       found.ids[h.id] = p.id;
+      if (!p.company && e.state.snapshot?.door) found.audience[h.id] = !!p.admins_only;
       found.running += p.running || 0;
       found.waiting += p.waiting || 0;
       for (const col of COLUMNS) {

@@ -258,6 +258,9 @@ interface State {
    *  call on the panel). */
   openItem: (what: { host: string; project: string; item: string },
              d: { set?: Record<string, unknown>; comment?: string }) => Promise<void>;
+  /** Say who the company board tells a product is there, on the computer that
+   *  keeps it: everybody, or admins only (`divan.project.update`). */
+  setAdminsOnly: (what: { host: string; project: string }, adminsOnly: boolean) => Promise<void>;
   /** Move a card to a column, on whichever computer it is on, and to a place in
    *  that column where one was picked — position is priority on this board.
    *
@@ -2147,6 +2150,11 @@ export const useStore = create<State>((set, get) => {
         ...(d.set ? { set: d.set } : {}),
         ...(d.comment != null ? { comment: d.comment, who: 'you' } : {}),
       });
+      await get().loadDivan(what.host);
+    },
+
+    setAdminsOnly: async (what, adminsOnly) => {
+      await onHost(what.host, 'divan.project.update', { project_id: what.project, admins_only: adminsOnly });
       await get().loadDivan(what.host);
     },
 

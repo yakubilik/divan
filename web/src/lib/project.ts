@@ -585,3 +585,16 @@ export function openLine(rows: OpenRow[]): string {
  *  written anything down, which on a product with eight months behind it is
  *  almost certainly not the same thing. */
 export const nothingOpen = (): string => t('projNothingOpen');
+
+// ── who may see it ──────────────────────────────────────────────────────────
+
+/** Where a product's audience can be set, and what it is now: the computers
+ *  that keep a door for the people of a shared Mac and have the product as
+ *  their own (`MergedProject.audience`). Null where there is none, because
+ *  nowhere else would the switch change anything. It reads "admins only" only
+ *  when every one of them says so: a switch that read on while one door still
+ *  told everybody would be saying a product is hidden that is not. */
+export function audience(p: MergedProject): { hosts: string[]; adminsOnly: boolean } | null {
+  const hosts = p.hosts.filter((k) => p.audience?.[k] !== undefined);
+  return hosts.length ? { hosts, adminsOnly: hosts.every((k) => p.audience[k]) } : null;
+}

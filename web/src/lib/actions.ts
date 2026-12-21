@@ -200,6 +200,11 @@ export const moveBoardItem = (key: string, itemId: string, column: DivanColumn, 
   call<{ item: BoardItem; error: string | null }>(key, 'board.item.move',
     { item_id: itemId, column, ...(position != null ? { position } : {}) });
 
+/** Who may know a product is on the company board: everybody, or admins only
+ *  (`divan.project.update`). Only the admin's computer takes it. */
+export const setAdminsOnly = (key: string, projectId: string, adminsOnly: boolean) =>
+  call(key, 'divan.project.update', { project_id: projectId, admins_only: adminsOnly });
+
 /** What a product is still waiting on. Every one of these answers with the
  *  whole list in the board's own order, so nothing here has to work out what a
  *  change did to it — the caller replaces what it holds. */
