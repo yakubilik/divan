@@ -147,7 +147,7 @@ export function Sessions({ view }: { view: DivanView }) {
             padding: 'min(32px, 4vw)', boxSizing: 'border-box',
           }}
         >
-          {open.node}
+          <div data-corner-own="" style={{ display: 'contents' }}>{open.node}</div>
         </div>
       )}
       {(!!tabs.length || !!mine.tabs.length) && (

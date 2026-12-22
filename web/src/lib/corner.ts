@@ -17,7 +17,7 @@ export const CORNER = 'dv-corner';
 const GAP = 12;
 /** A box narrower than this has no room left to type beside its three discs;
  *  below it the box keeps its width and the corner wins, as on a phone. */
-const NARROWEST = 200;
+const NARROWEST = 180;
 
 type Rect = { left: number; right: number; top: number; bottom: number };
 
@@ -48,12 +48,16 @@ export function useCornerMoved(): void {
  *  corner, kept up to date as the window resizes and the corner changes. The
  *  element measured is the one the padding goes on, so its own rectangle does
  *  not move with the answer. A box inside the corner (a chat window's own) is
- *  never moved. */
+ *  never moved, nor one in a window opened out over the page
+ *  (`data-corner-own`), which the corner is not in front of. */
 export function useClearOfCorner(ref: RefObject<HTMLElement | null>): number {
   const [inset, setInset] = useState(0);
   useLayoutEffect(() => {
     const el = ref.current;
-    if (!el || el.closest('[data-corner]')) return;
+    if (!el || el.closest('[data-corner], [data-corner-own]')) return;
+    // Pages without frames to wait for (the tests' jsdom) measure on a timer.
+    const later = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (f: () => void) => window.setTimeout(f, 16);
+    const drop = typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : (n: number) => window.clearTimeout(n);
     let frame = 0;
     const measure = () => {
       frame = 0;
@@ -61,14 +65,14 @@ export function useClearOfCorner(ref: RefObject<HTMLElement | null>): number {
         .map((c) => c.getBoundingClientRect());
       setInset(clearance(el.getBoundingClientRect(), corner));
     };
-    const soon = () => { if (!frame) frame = requestAnimationFrame(measure); };
+    const soon = () => { if (!frame) frame = later(measure); };
     measure();
     const seen = typeof ResizeObserver === 'function' ? new ResizeObserver(soon) : null;
     seen?.observe(el);
     window.addEventListener('resize', soon);
     window.addEventListener(CORNER, soon);
     return () => {
-      if (frame) cancelAnimationFrame(frame);
+      if (frame) drop(frame);
       seen?.disconnect();
       window.removeEventListener('resize', soon);
       window.removeEventListener(CORNER, soon);
