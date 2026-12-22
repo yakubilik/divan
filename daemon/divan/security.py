@@ -900,6 +900,18 @@ def _prints_secret_reason() -> str:
     return PRINTS_SECRET.replace("-s NAME -w)", f"-s NAME -w{keychain.hint()})")
 
 
+# Divan's own config holds every account's sign-in token (`api_key`): a command that dumps
+# the file or walks its accounts prints them (20 and 21 Dec 2026, a repair chat twice).
+_DIVAN_CONFIG = re.compile(r"\.divan/config\.toml\b")
+_DUMPS_ACCOUNTS = re.compile(r"\bapi_key\b|\baccounts\b(?!/)|(?:^|[|;&(]\s*)(?:cat|less|more|bat|nl|head|tail|awk)\s|\bsed\s+-n\b")
+
+PRINTS_ACCOUNT_TOKENS = (
+    "Not run: Divan's config.toml holds every account's sign-in token, and whatever a command "
+    "prints goes into the transcript and to the model provider. Read the one setting you need "
+    "(`grep '^port' ~/.divan/config.toml`), or list accounts without their tokens "
+    "(mac-bekci `accounts.py --all`).")
+
+
 def prints_secret(cmd: str) -> str | None:
     """Why this command must not run: it would print a keychain value. Else None.
 
@@ -915,6 +927,8 @@ def prints_secret(cmd: str) -> str | None:
     """
     if askpass.reads_sudo_item(cmd):
         return askpass.REFUSED
+    if _DIVAN_CONFIG.search(cmd or "") and _DUMPS_ACCOUNTS.search(cmd):
+        return PRINTS_ACCOUNT_TOKENS
     if not cmd or "security" not in cmd:
         return None
     try:
