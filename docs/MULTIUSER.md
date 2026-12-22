@@ -279,10 +279,10 @@ board comes to them through a socket each, and nothing else of the admin's does.
 - **The company's products** come through the same socket. Every 30 seconds a
   person's daemon reads the board and keeps each product as its own read-only
   copy, with the admin's id, slug, key, name, summary, kind, stage and start day,
-  so their home page lists it and
-  their chats are filed under it. What crosses for each product is the names of
-  its repositories (`<projects>/<name>` on the admin's side is `name`), never a
-  path; on the person's side the product's folders are their clones whose
+  so their home page lists it and their chats are filed under it. What crosses
+  for each product is the names of its repositories (`<projects>/<name>` on the
+  admin's side is `name`), never a path; on the person's side the product's
+  folders are their clones whose
   `origin` ends in such a name, a clone of `/opt/repos/<name>.git` included. A
   product changes only on the admin's daemon: a rename there reaches everybody
   within the half minute, and while the admin's daemon is stopped the products
