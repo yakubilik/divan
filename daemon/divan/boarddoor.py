@@ -590,9 +590,14 @@ def products(answer: dict) -> list[dict]:
         except (TypeError, ValueError):
             sort = 0
         repos = p.get("repos") if isinstance(p.get("repos"), list) else []
+        # An older admin's board says neither: that is no stage and no start day.
+        stage = p.get("stage") if p.get("stage") in divanmod.STAGES else ""
+        began = p.get("started_at")
+        began = float(began) if isinstance(began, (int, float)) and not isinstance(began, bool) else None
         out.append({"id": p["id"], "name": name, "slug": slug, "key": key,
                     "summary": str(p.get("summary") or "")[:divanmod.MAX_SUMMARY],
                     "kind": divanmod.project_kind(p.get("kind")), "sort": sort,
+                    "stage": stage, "started_at": began,
                     "repos": [r for r in repos if isinstance(r, str) and divanmod.REPO_NAME.match(r)]})
     return out
 

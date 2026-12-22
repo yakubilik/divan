@@ -716,6 +716,17 @@ def test_a_persons_daemon_has_the_companys_products_and_files_chats_in_their_clo
             clone(mine / "grikoc-late", "https://github.com/yakubilik/grikoc")
             await srv.sync_company()
             assert db.get_chat(late["id"])["project"] == "Gri Koc Navigasyon"
+            # Where the product is, as the admin says it: its page there names the stage.
+            assert (got[gri["id"]]["stage"], got[gri["id"]]["started_at"]) == ("", None)
+            world.board.update_project(gri["id"], stage="beta", started_at="2026-12-06")
+            await srv.sync_company()
+            said = world.board.list_projects()
+            began = next(p["started_at"] for p in said if p["id"] == gri["id"])
+            got = await listed(ask)
+            assert (got[gri["id"]]["stage"], got[gri["id"]]["started_at"]) == ("beta", began)
+            world.board.update_project(gri["id"], stage="live")
+            await srv.sync_company()
+            assert (await listed(ask))[gri["id"]]["stage"] == "live"
             # Off: nothing is asked, and nothing more is written.
             srv.cfg.board_home = ""
             world.board.create_project("Later", repos=[])
@@ -737,6 +748,16 @@ def test_only_repository_names_cross_the_socket(world, door, products):     # no
         repos = {p["slug"]: p["repos"] for p in answer["projects"]}
         assert repos == {"divan": ["divan"], "grikoc": ["grikoc", "navi"], "unfiled": []}
     run(main())
+
+
+def test_a_products_stage_and_start_day_are_checked_as_they_come():
+    base = {"id": "p-" + "a" * 12, "name": "Shop", "slug": "shop"}
+    said = [{**base, "stage": "launched", "started_at": "2026-12-06"},
+            {**base, "stage": "beta", "started_at": True},
+            {**base, "stage": "live", "started_at": 1796504400},
+            base]
+    got = [(p["stage"], p["started_at"]) for p in boarddoor.products({"projects": said})]
+    assert got == [("", None), ("beta", None), ("live", 1796504400.0), ("", None)]
 
 
 def test_the_companys_products_are_read_only_on_a_persons_daemon(
