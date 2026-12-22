@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """The memory keeper (memory-keeper.sh) against a stand-in brain, inbox and
 model: a sign-in at its limit hands the night to the next one, the index
-imports every product's memory, and a memory file with an @ word is left out
-of it. Temp folders only; the model is a shell script."""
+imports every product's memory, and no @ is left in a memory file for it to
+import. Temp folders only; the model is a shell script."""
 import os, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
@@ -32,7 +32,7 @@ seen = TMP / "seen"
 model.write_text(f"""#!/bin/sh
 echo "${{CLAUDE_CONFIG_DIR-unset}}" >> "{seen}"
 case "${{CLAUDE_CONFIG_DIR:-}}" in
-  */claude-bbb) printf '# Gri Koc\\n- the demo is local\\n' > "{brain}/memory/grikoc.md"; echo "grikoc: added" ;;
+  */claude-bbb) printf '# Gri Koc\\n- the demo is local\\n- run `pnpm --filter @navi/web test`\\n' > "{brain}/memory/grikoc.md"; echo "grikoc: added" ;;
   *) echo half >> "{brain}/memory/divan.md"; echo stray > "{brain}/memory/stray.md"
      echo "You've hit your weekly limit"; exit 1 ;;
 esac
@@ -62,32 +62,33 @@ check(f"@{brain}/memory/divan.md" in index and f"@{brain}/memory/grikoc.md" in i
 check(not subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True).stdout,
       "and everything is committed", "")
 
-(brain / "memory/grikoc.md").write_text("# Gri Koc\nsee @~/.ssh/id_rsa\n")
+grikoc = (brain / "memory/grikoc.md").read_text()
+check("@" not in grikoc and "\uff20navi/web" in grikoc,
+      "an @ the model wrote, even inside code, is stored as a full-width one", grikoc)
+
+# One already in the brain (written by hand, or before this rule) goes on a
+# night with nothing in the inbox, and is committed.
+(brain / "memory/grikoc.md").write_text("# Gri Koc\nsee @~/.ssh/id_rsa\n- `x @~/.ssh/id_rsa y`\n")
+(brain / "memory/grikoc.md").chmod(0o644)
 subprocess.run(git + ["commit", "-qam", "bad"], check=True)
 r = keeper()
+grikoc = (brain / "memory/grikoc.md").read_text()
 index = (brain / "memory/index.md").read_text()
-check("grikoc.md" not in index and "divan.md" in index and "has an @ import" in (state / "memory-keeper.log").read_text(),
-      "a memory file with an @ word is left out of the index, and said so", index)
+log = (state / "memory-keeper.log").read_text()
+check(r.returncode == 0 and "@" not in grikoc and grikoc.count("\uff20") == 2 and "defused" in log,
+      "on a quiet night every @ left in a memory file is replaced too", grikoc + log + r.stderr)
+check(f"@{brain}/memory/grikoc.md" in index, "and the file is in the index again", index)
+check(not subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True).stdout
+      and oct((brain / "memory/grikoc.md").stat().st_mode & 0o777) == "0o644",
+      "committed, with its mode kept", oct((brain / "memory/grikoc.md").stat().st_mode))
 
-# Inside code an @ is not an import, so the file stays in: an inline span, a
-# span of two backticks, and fenced blocks of both kinds.
-(brain / "memory/grikoc.md").write_text(
-    "# Gri Koc\n- run `pnpm --filter @navi/web test`\n- ``a ` @b``\n"
-    "```sh\ndig @1.1.1.1\n```\n~~~\n@c\n~~~\n- mail a@b.example\n")
-subprocess.run(git + ["commit", "-qam", "code"], check=True)
+# A memory file grep cannot read stays out of the index rather than in.
+(brain / "memory/grikoc.md").chmod(0)
 r = keeper()
+(brain / "memory/grikoc.md").chmod(0o644)
 index = (brain / "memory/index.md").read_text()
-check(f"@{brain}/memory/grikoc.md" in index, "an @ inside code spans and code blocks is not an import", index)
-
-# Outside code it still is: after a span, after a block, and where a lone
-# backtick would reach a later one across a blank line.
-for i, text in enumerate(("`a` then @~/.ssh/id_rsa\n", "```\nx\n```\nthen @~/.ssh/id_rsa\n",
-                          "a ` b\n\n@~/.ssh/id_rsa\n\nc ` d\n")):
-    (brain / "memory/grikoc.md").write_text("# Gri Koc\n" + text)
-    subprocess.run(git + ["commit", "-qam", f"bad {i}"], check=True)
-    r = keeper()
-    index = (brain / "memory/index.md").read_text()
-    check("grikoc.md" not in index, f"an @ word outside code is still left out ({i})", index)
+check("grikoc.md" not in index and "divan.md" in index and "has an @; left out" in (state / "memory-keeper.log").read_text(),
+      "a memory file that cannot be checked is left out of the index, and said so", index)
 
 model.write_text("#!/bin/sh\necho \"You've hit your weekly limit\"; exit 1\n")
 (inbox / "grikoc").mkdir(exist_ok=True); (inbox / "grikoc/ann-2026-12-09-x.md").write_text("x\n")
