@@ -40,8 +40,15 @@ export function clearance(box: Rect, corner: Rect[]): number {
  *  again after every draw (it may have opened, closed or moved something),
  *  and once more when it goes. */
 export function useCornerMoved(): void {
-  useLayoutEffect(() => { window.dispatchEvent(new Event(CORNER)); });
-  useEffect(() => () => { window.dispatchEvent(new Event(CORNER)); }, []);
+  useLayoutEffect(moved);
+  useEffect(() => moved, []);
+}
+
+/** Made with the window's own Event: in the tests' jsdom the global one is
+ *  Node's, which that window refuses. */
+function moved(): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new window.Event(CORNER));
 }
 
 /** The pixels `ref`'s element should take in from its right to clear the
