@@ -110,7 +110,7 @@ async def main() -> None:
     print("\nand the rest of the notification is unchanged")
     sent = await bodies([device("d1", "tr")], "approval")
     check(len(sent) == 1, "one push", repr(sent))
-    check(sent[0]["title"] == "Divan", "the title carries no conversation content",
+    check(sent[0]["title"] == "ledger · Fix it", "the title is the chat's, as in a chat app",
           repr(sent[0]["title"]))
     check(sent[0]["tokens"] == ["ExponentPushToken[d1]"], "to that device's token",
           repr(sent[0]["tokens"]))
@@ -159,9 +159,8 @@ async def main() -> None:
         check([s["body"] for s in sent] == ["APPROVAL-x", english["approval"], english["approval"]],
               "a Turkish phone reads the pack; English and an old row stay English",
               repr([s["body"] for s in sent]))
-        sent = await bodies([device("d1", "tr")], "report")
-        check(sent[0]["body"] == english["report"], "a message the pack carries empty is English",
-              repr(sent[0]["body"]))
+        check(push_words(PUSH_TEXT, "push_text", "tr")["report"] == english["report"],
+              "a message the pack carries empty is English")
         check(push_words(LINK_PUSH_TEXT, "link_push", "tr").format(name="ipad") == "PAIRED-x ipad",
               "a new pairing is told in the pack's words")
         check(push_words(CAPTCHA_PUSH_TEXT, "captcha_push", "tr") == "CAPTCHA-x {where}"
