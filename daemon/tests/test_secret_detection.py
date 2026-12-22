@@ -66,3 +66,19 @@ def test_scrub_rereads_files_marked_clean_by_older_rules(tmp_path):
         {"rules": "older", "files": {str(log): [st.st_size, st.st_mtime_ns]}}))
     scrub.run(tmp_path, apply=True, keychain=_Keychain(), now=st.st_mtime + 3600)
     assert "asd1" not in log.read_text()
+
+
+def test_reading_account_tokens_from_divan_config_is_refused():
+    from divan import security
+    refused = [
+        "cat ~/.divan/config.toml",
+        "sed -n 820,880p ~/.divan/config.toml | grep -v token",
+        "grep -A6 api_key ~/.divan/config.toml",
+        "python3 - <<'EOF'\nimport tomllib,pathlib\nc=tomllib.loads((pathlib.Path.home()/\".divan/config.toml\").read_text())\n"
+        "for k,v in c['accounts'].items(): print(k, v)\nEOF",
+    ]
+    for cmd in refused:
+        assert security.prints_secret(cmd) == security.PRINTS_ACCOUNT_TOKENS, cmd
+    for cmd in ["grep '^port' ~/.divan/config.toml", "ls ~/.divan/accounts/claude-x ~/.divan/config.toml",
+                "cat ~/projects/x/config.toml"]:
+        assert security.prints_secret(cmd) is None, cmd
