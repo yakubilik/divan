@@ -755,9 +755,12 @@ def test_a_products_stage_and_start_day_are_checked_as_they_come():
     said = [{**base, "stage": "launched", "started_at": "2026-12-06"},
             {**base, "stage": "beta", "started_at": True},
             {**base, "stage": "live", "started_at": 1796504400},
+            {**base, "started_at": float("nan")},
+            {**base, "started_at": 10**400, "sort": float("inf")},
             base]
     got = [(p["stage"], p["started_at"]) for p in boarddoor.products({"projects": said})]
-    assert got == [("", None), ("beta", None), ("live", 1796504400.0), ("", None)]
+    assert got == [("", None), ("beta", None), ("live", 1796504400.0), ("", None), ("", None), ("", None)]
+    assert boarddoor.products({"projects": said})[4]["sort"] == 0, "one bad number does not stop the rest"
 
 
 def test_the_companys_products_are_read_only_on_a_persons_daemon(
