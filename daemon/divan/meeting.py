@@ -63,8 +63,9 @@ PERSON = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
 MAX_PEOPLE = 32
 #: A summary or a list of decisions that arrives from somebody else, at most.
 MAX_SHARED_TEXT = 20_000
-#: A shared meeting's transcript, at most: a three-hour meeting is about 200 KB.
-MAX_SHARED_TRANSCRIPT = 1_000_000
+#: A shared meeting's transcript, at most, in characters: a three-hour meeting
+#: is about 200,000. What travels stays inside `boarddoor.MAX_MINUTES_BODY`.
+MAX_SHARED_TRANSCRIPT = 300_000
 DIARIZER = os.environ.get("DIVAN_DIARIZER_MODEL", "").strip() or "mlx-community/Nemotron-3-Diarization"
 #: A word this close to somebody's speech is theirs; further from anybody's,
 #: it is whisper writing something into a quiet stretch.
@@ -580,7 +581,7 @@ class Meetings:
             raise ValueError("a meeting is shared once it is written up")
         doc = self.document(mid)
         doc.pop("shared_by")
-        doc["transcript"] = self._transcript(m).read_text()
+        doc["transcript"] = self._transcript(m).read_text(encoding="utf-8")
         return doc
 
     def shared(self, mid: str, keys: list[str]) -> dict:
@@ -848,7 +849,8 @@ class Meetings:
             lines += [f"[{clock(line['start'])}] {label(line['speaker'], speakers)}: {line['text']}"
                       for line in p.get("lines") or []]
         path = self.store.dir(m["id"]) / "transcript.md"
-        path.write_text("\n".join(lines) + "\n")
+        # Whole or not at all: the meeting's chat agent may be reading it.
+        _write(path, ("\n".join(lines) + "\n").encode())
         return path
 
     async def _write(self, brief: str, system: str) -> str | None:

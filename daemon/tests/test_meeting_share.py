@@ -217,3 +217,12 @@ def test_the_agent_of_a_shared_meeting_is_told_where_its_transcript_is():
     assert "no transcript here" in residents.notes_block([note])
     block = residents.notes_block([{**note, "transcript": "/m/shared-x/transcript.md"}])
     assert "recorded by Mira" in block and "transcript, a line per turn, is at /m/shared-x/transcript.md" in block
+
+
+def test_a_large_inbox_comes_a_few_at_a_time(world):  # noqa: F811
+    board = world.board
+    for n in range(3):
+        board.share_minutes("mira", ["deniz"], {"id": f"meeting-000{n}", "transcript": "x" * 1000})
+    assert [r["minutes"]["id"] for r in board.minutes_for("deniz", 0, size=1500)] == ["meeting-0000"]
+    assert len(board.minutes_for("deniz", 0, size=100)) == 1, "the first always comes"
+    assert len(board.minutes_for("deniz", 0)) == 3

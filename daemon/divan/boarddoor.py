@@ -66,6 +66,9 @@ ADMIN_WRITES = frozenset({"board.answer", "board.request.decide"})
 #: outside the board is ever answered here.
 TYPES = READS | WRITES
 MAX_BODY = 64 * 1024
+#: A meeting's minutes carry its transcript (`meeting.MAX_SHARED_TRANSCRIPT`):
+#: the one request allowed this much.
+MAX_MINUTES_BODY = 1024 * 1024
 #: The request line and the headers together.
 MAX_HEAD = 16 * 1024
 WRITES_PER_MIN = 30
@@ -322,7 +325,7 @@ class Rpc:
             log.warning("%s: a board request failed: %s", self.caller.key, exc)
             answer = {"type": "error", "data": {"message": "the board could not do that", "code": None}}
         # Known keychain values are blanked, as in everything the daemon sends.
-        body = json.dumps(secret_values.scrub_obj(answer), default=str).encode()
+        body = json.dumps(secret_values.scrub_obj(answer), default=str, ensure_ascii=False).encode()
         # One request and the connection is done: a person's daemon makes a new
         # one for each, and one kept open is one more to set limits for.
         await send({"type": "http.response.start", "status": 200, "headers": [
@@ -347,6 +350,8 @@ class Rpc:
         typ = req.get("type") if isinstance(req, dict) else None
         if not isinstance(typ, str):
             raise Err("bad_request", "a request is an object with a string type")
+        if len(body) > MAX_BODY and typ != "board.minutes.share":
+            raise Err("too_large", f"a request is at most {MAX_BODY} bytes")
         caller = self.door.caller(self.caller.key)
         allowed = TYPES | ADMIN_WRITES if caller.admin else TYPES
         if typ not in allowed:
@@ -368,8 +373,8 @@ class Rpc:
                         raise Err("bad_request", "the request was cut short")
                     body += part.get("body", b"")
                     more = part.get("more_body", False)
-                    if len(body) > MAX_BODY:
-                        raise Err("too_large", f"a request is at most {MAX_BODY} bytes")
+                    if len(body) > MAX_MINUTES_BODY:
+                        raise Err("too_large", f"a request is at most {MAX_MINUTES_BODY} bytes")
         except TimeoutError:
             raise Err("bad_request", "the request did not arrive in time") from None
         return body
@@ -532,9 +537,10 @@ class BoardDoor:
 
 async def forward(path: str, typ: str, data: dict) -> dict:
     """A `board.*` request answered by the board behind the socket at `path`."""
-    body = json.dumps({"type": typ, "data": data}).encode()
-    if len(body) > MAX_BODY:
-        raise Err("too_large", f"a request is at most {MAX_BODY} bytes")
+    body = json.dumps({"type": typ, "data": data}, ensure_ascii=False).encode()
+    top = MAX_MINUTES_BODY if typ == "board.minutes.share" else MAX_BODY
+    if len(body) > top:
+        raise Err("too_large", f"a request is at most {top} bytes")
     try:
         async with asyncio.timeout(TIMEOUT_S):
             why = await asyncio.to_thread(safe_socket, path)
