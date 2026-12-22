@@ -25,6 +25,7 @@
  *  and the sending.
  */
 import { useEffect, useMemo, useState } from 'react';
+import { useCornerMoved } from '../lib/corner';
 import { ticketNote } from '../lib/actions';
 import { useDivanStore, type DivanView } from '../lib/divan';
 import { useFleet } from '../lib/fleet';
@@ -115,6 +116,9 @@ export function Sessions({ view }: { view: DivanView }) {
     }
   }, [unplaced.map(idOfTold).join(' ')]);
 
+  // The chat's box under the corner measures itself again (`lib/corner.ts`).
+  useCornerMoved();
+
   // After the effect, not before it: the first chat opened on an empty corner
   // would otherwise run one more hook than the render before it did.
   if (!list.length && !started.length) return null;
@@ -124,7 +128,7 @@ export function Sessions({ view }: { view: DivanView }) {
   return (
     <>
       {windows.filter((w) => w.id !== big).map(({ id, place, node }) => (
-        <div key={id} style={{
+        <div key={id} data-corner="" style={{
           position: 'fixed', zIndex: 11, right: place.right, bottom: place.bottom,
         }}>
           {node}
@@ -147,7 +151,7 @@ export function Sessions({ view }: { view: DivanView }) {
         </div>
       )}
       {(!!tabs.length || !!mine.tabs.length) && (
-        <div style={{
+        <div data-corner="" style={{
           position: 'fixed', zIndex: 10, right: DOCK_RIGHT, bottom: DOCK_BOTTOM,
           display: 'flex', gap: 8,
         }}>

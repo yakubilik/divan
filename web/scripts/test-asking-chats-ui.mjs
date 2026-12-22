@@ -134,6 +134,26 @@ try {
       m.rows > 0 && !/Strix/.test(m.list), m.list.slice(0, 200));
     ok('neither the window nor its tab covers the composer’s send button, and the button takes a press',
       !m.covered && m.send.reachable, `${JSON.stringify(m.send)} win ${JSON.stringify(m.win)}`);
+    // Narrower than the width that keeps a column free for it, the window
+    // floats over the page; it covered the send disc there, which looked as if
+    // the button had gone. The chat's box now comes in from the right instead.
+    const narrower = [];
+    for (const width of [1024, 900]) {
+      await page('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 2, mobile: false });
+      await evaluate('await new Promise((r) => setTimeout(r, 400));');
+      narrower.push({ width, ...await evaluate(`
+        const send = document.querySelector('[data-chat-column] button[aria-label="Send"]');
+        const s = send.getBoundingClientRect();
+        const at = document.elementFromPoint(s.left + s.width / 2, s.top + s.height / 2);
+        const over = [...document.querySelectorAll('[data-asking-window] [data-panel], [data-asking-tab]')]
+          .map((x) => x.getBoundingClientRect())
+          .some((a) => a.left < s.right && a.right > s.left && a.top < s.bottom && a.bottom > s.top);
+        return { over, reachable: at === send || send.contains(at), send: [s.left, s.right] };`) });
+    }
+    await page('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 2, mobile: false });
+    await evaluate('await new Promise((r) => setTimeout(r, 400));');
+    ok('…nor at 1024 and 900 pixels wide, where the window floats over the page: the box comes in from the right',
+      narrower.every((n) => !n.over && n.reachable), JSON.stringify(narrower));
     if (process.env.USTABASI_SHOTS) {
       await evaluate('await new Promise((r) => setTimeout(r, 300));');
       const shot = await page('Page.captureScreenshot', { format: 'png' });

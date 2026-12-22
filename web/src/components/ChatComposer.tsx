@@ -25,6 +25,7 @@
  *  caller opens the chat, uploads the files to it and sends, in that order.
  */
 import { useEffect, useRef, useState } from 'react';
+import { useClearOfCorner } from '../lib/corner';
 import { appendAttachments, draftAttached, draftChoices, draftKey, draftText, missingAttachment, useDrafts } from '../lib/drafts';
 import { beginDelivery, releaseDelivery, delivery, saveDelivery, finishDelivery, newDeliveryId, requireFile, sendsOnEnter } from '../lib/delivery';
 import { t, sendError } from '../lib/i18n';
@@ -166,6 +167,10 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
     else if (fieldRef) (fieldRef as React.MutableRefObject<HTMLTextAreaElement | null>).current = el;
   };
   const file = useRef<HTMLInputElement>(null);
+  // The windows in the corner stand over the page: the box comes in from the
+  // right rather than have the send disc drawn under one of them.
+  const outer = useRef<HTMLDivElement>(null);
+  const clear = useClearOfCorner(outer);
   const photo = useRef<HTMLInputElement>(null);
 
   const mic = useMic({
@@ -305,7 +310,11 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
   const stops = busy && !ready && mic.state === 'idle';
   return (
     <div
-      style={{ padding: compact ? '6px 10px 10px' : '8px 20px 16px', flexShrink: 0 }}
+      ref={outer}
+      style={{
+        padding: compact ? '6px 10px 10px' : '8px 20px 16px', flexShrink: 0,
+        ...(clear > (compact ? 10 : 20) ? { paddingRight: clear } : null),
+      }}
       onDragEnter={(e) => {
         if (!e.dataTransfer?.types.includes('Files')) return;
         depth.current += 1;
