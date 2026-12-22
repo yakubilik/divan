@@ -757,10 +757,12 @@ def test_a_products_stage_and_start_day_are_checked_as_they_come():
             {**base, "stage": "live", "started_at": 1796504400},
             {**base, "started_at": float("nan")},
             {**base, "started_at": 10**400, "sort": float("inf")},
+            {**base, "started_at": 1e300, "sort": 1e30},
             base]
-    got = [(p["stage"], p["started_at"]) for p in boarddoor.products({"projects": said})]
-    assert got == [("", None), ("beta", None), ("live", 1796504400.0), ("", None), ("", None), ("", None)]
-    assert boarddoor.products({"projects": said})[4]["sort"] == 0, "one bad number does not stop the rest"
+    got = boarddoor.products({"projects": said})
+    assert [(p["stage"], p["started_at"]) for p in got] == [
+        ("", None), ("beta", None), ("live", 1796504400.0), ("", None), ("", None), ("", None), ("", None)]
+    assert [p["sort"] for p in got[4:6]] == [0, 0], "SQLite could store neither"
 
 
 def test_the_companys_products_are_read_only_on_a_persons_daemon(

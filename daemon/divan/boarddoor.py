@@ -570,17 +570,22 @@ async def forward(path: str, typ: str, data: dict) -> dict:
 _ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
+#: 10000-01-01 UTC: the first moment `time.localtime` cannot show.
+LAST_MOMENT = 253402300800.0
+
+
 def _moment(value) -> float | None:
     """A time as the admin's board keeps one, or None: never text or a bool,
     and never a number SQLite cannot store as itself (NaN comes back NULL and
-    would look changed on every round; a huge integer is no float at all)."""
+    would look changed on every round; a huge integer is no float at all),
+    nor one past the year 9999 that no clock can show."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     try:
         value = float(value)
     except OverflowError:
         return None
-    return value if math.isfinite(value) else None
+    return value if math.isfinite(value) and 0 <= value < LAST_MOMENT else None
 
 
 def products(answer: dict) -> list[dict]:
@@ -602,6 +607,8 @@ def products(answer: dict) -> list[dict]:
         try:
             sort = int(p.get("sort") or 0)
         except (TypeError, ValueError, OverflowError):
+            sort = 0
+        if not -2**63 <= sort < 2**63:                   # SQLite's integer, or no product is stored
             sort = 0
         repos = p.get("repos") if isinstance(p.get("repos"), list) else []
         # An older admin's board says neither: that is no stage and no start day.
