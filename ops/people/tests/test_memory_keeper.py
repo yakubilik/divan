@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """The memory keeper (memory-keeper.sh) against a stand-in brain, inbox and
 model: a sign-in at its limit hands the night to the next one, the index
-imports every product's memory, and a memory file with an @ word is left out
-of it. Temp folders only; the model is a shell script."""
+imports every product's memory, and no @ is left in a memory file for it to
+import. Temp folders only; the model is a shell script."""
 import os, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
@@ -32,17 +32,17 @@ seen = TMP / "seen"
 model.write_text(f"""#!/bin/sh
 echo "${{CLAUDE_CONFIG_DIR-unset}}" >> "{seen}"
 case "${{CLAUDE_CONFIG_DIR:-}}" in
-  */claude-bbb) printf '# Gri Koc\\n- the demo is local\\n' > "{brain}/memory/grikoc.md"; echo "grikoc: added" ;;
+  */claude-bbb) printf '# Gri Koc\\n- the demo is local\\n- run `pnpm --filter @navi/web test`\\n' > "{brain}/memory/grikoc.md"; echo "grikoc: added" ;;
   *) echo half >> "{brain}/memory/divan.md"; echo stray > "{brain}/memory/stray.md"
      echo "You've hit your weekly limit"; exit 1 ;;
 esac
 """)
 model.chmod(0o755)
 
-def keeper():
+def keeper(**extra):
     return subprocess.run(["/bin/bash", str(HERE / "memory-keeper.sh")], capture_output=True, text=True,
                           env={**os.environ, "DIVAN_PEOPLE_CONF": str(conf), "DIVAN_ACCOUNTS": str(accounts),
-                               "CLAUDE": str(model), "DIVAN_PEOPLE_STATE": str(state)})
+                               "CLAUDE": str(model), "DIVAN_PEOPLE_STATE": str(state), **extra})
 
 print("memory keeper")
 (inbox / "grikoc/ann-2026-12-08-demo.md").write_text("The demo is local.\n")
@@ -62,12 +62,78 @@ check(f"@{brain}/memory/divan.md" in index and f"@{brain}/memory/grikoc.md" in i
 check(not subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True).stdout,
       "and everything is committed", "")
 
-(brain / "memory/grikoc.md").write_text("# Gri Koc\nsee @~/.ssh/id_rsa\n")
+grikoc = (brain / "memory/grikoc.md").read_text()
+check("@" not in grikoc and "\uff20navi/web" in grikoc,
+      "an @ the model wrote, even inside code, is stored as a full-width one", grikoc)
+
+# One already in the brain (written by hand, or before this rule) goes on a
+# night with nothing in the inbox, and is committed.
+(brain / "memory/grikoc.md").write_text("# Gri Koc\nsee @~/.ssh/id_rsa\n- `x @~/.ssh/id_rsa y`\n")
+(brain / "memory/grikoc.md").chmod(0o644)
 subprocess.run(git + ["commit", "-qam", "bad"], check=True)
 r = keeper()
+grikoc = (brain / "memory/grikoc.md").read_text()
 index = (brain / "memory/index.md").read_text()
-check("grikoc.md" not in index and "divan.md" in index and "has an @ import" in (state / "memory-keeper.log").read_text(),
-      "a memory file with an @ word is left out of the index, and said so", index)
+log = (state / "memory-keeper.log").read_text()
+check(r.returncode == 0 and "@" not in grikoc and grikoc.count("\uff20") == 2 and "defused" in log,
+      "on a quiet night every @ left in a memory file is replaced too", grikoc + log + r.stderr)
+check(f"@{brain}/memory/grikoc.md" in index, "and the file is in the index again", index)
+check(not subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True).stdout
+      and oct((brain / "memory/grikoc.md").stat().st_mode & 0o777) == "0o644",
+      "committed, with its mode kept", oct((brain / "memory/grikoc.md").stat().st_mode))
+
+# In a UTF-8 locale grep skips a line that is not valid UTF-8; the keeper
+# looks at bytes, so its @ goes too.
+(brain / "memory/grikoc.md").write_bytes(b"# Gri Koc\n\xff run @~/.ssh/id_rsa\n")
+subprocess.run(git + ["commit", "-qam", "bytes"], check=True)
+r = keeper(LANG="en_US.UTF-8", LC_ALL="en_US.UTF-8")
+grikoc = (brain / "memory/grikoc.md").read_bytes()
+check(b"@" not in grikoc and f"@{brain}/memory/grikoc.md" in (brain / "memory/index.md").read_text(),
+      "an @ on a line that is not valid UTF-8 is replaced too", repr(grikoc))
+
+# A product file left uncommitted by a night whose commit failed (already
+# defused, so nothing to replace) is committed on the next quiet night.
+(brain / "memory/divan.md").write_text("# Divan\n- a fact\n- one more, never committed\n")
+r = keeper()
+check(not subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True).stdout,
+      "what an earlier night left uncommitted is committed", r.stderr)
+
+# A memory file grep cannot read stays out of the index rather than in.
+(brain / "memory/grikoc.md").chmod(0)
+r = keeper()
+(brain / "memory/grikoc.md").chmod(0o644)
+index = (brain / "memory/index.md").read_text()
+check("grikoc.md" not in index and "divan.md" in index and "has an @; left out" in (state / "memory-keeper.log").read_text(),
+      "a memory file that cannot be checked is left out of the index, and said so", index)
+
+# The model may not touch the index every agent imports: what it wrote there
+# is put back and the rest of the night goes on.
+model.write_text(f"#!/bin/sh\necho '@/etc/hosts' >> \"{brain}/memory/index.md\"\n"
+                 f"printf '# Divan\\n- a fact\\n- a new one\\n' > \"{brain}/memory/divan.md\"; echo ok\n")
+(inbox / "grikoc").mkdir(exist_ok=True); (inbox / "grikoc/ann-2026-12-09-i.md").write_text("i\n")
+r = keeper()
+check(r.returncode == 0 and "/etc/hosts" not in (brain / "memory/index.md").read_text()
+      and "a new one" in (brain / "memory/divan.md").read_text()
+      and not (inbox / "grikoc/ann-2026-12-09-i.md").exists() and "put back" in (state / "memory-keeper.log").read_text()
+      and not subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True).stdout,
+      "what the model wrote in the index is put back, and the night goes on", (brain / "memory/index.md").read_text() + r.stderr)
+
+# A quiet night commits only product files: an admin's staged work elsewhere
+# stays staged and uncommitted.
+(brain / "rules.md").write_text("half done\n"); subprocess.run(git + ["add", "rules.md"], check=True)
+(brain / "memory/divan.md").write_text("# Divan\n- a fact\n- a new one\n- and @x\n")
+r = keeper()
+staged = subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True).stdout
+check(staged.strip() == "A  rules.md" and "rules.md" not in subprocess.run(git + ["show", "--stat", "HEAD"], capture_output=True, text=True).stdout,
+      "a quiet night commits only product files", staged)
+subprocess.run(git + ["rm", "-q", "--cached", "rules.md"], check=True); (brain / "rules.md").unlink()
+
+# An index left uncommitted by a failed commit is committed the next night.
+subprocess.run(git + ["rm", "-q", "--cached", "memory/index.md"], check=True)
+subprocess.run(git + ["commit", "-qm", "index lost"], check=True)
+r = keeper()
+check(not subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True).stdout,
+      "an index left uncommitted is committed on the next night", r.stderr)
 
 model.write_text("#!/bin/sh\necho \"You've hit your weekly limit\"; exit 1\n")
 (inbox / "grikoc").mkdir(exist_ok=True); (inbox / "grikoc/ann-2026-12-09-x.md").write_text("x\n")
