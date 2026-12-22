@@ -78,6 +78,8 @@ def test_participants_decisions_and_the_minutes_that_leave(tmp_path, monkeypatch
         minutes = m.minutes("meeting-0001")
         assert minutes["summary"] == "Mira said we ship." and minutes["language"] == "en"
         assert "shared_by" not in minutes and minutes["seconds"] > 0
+        # The transcript goes too, with the name the voice has now.
+        assert "S1 (Mira): we ship" in minutes["transcript"]
         assert m.shared("meeting-0001", ["deniz"])["shared_with"] == ["deniz"]
         # NONE is a meeting that decided nothing, not a failure.
         full = await written(m, "meeting-0002")
@@ -101,6 +103,14 @@ def test_minutes_from_somebody_else_are_a_meeting_that_is_only_read(tmp_path, mo
     # Shared again (new words), it is the same meeting here.
     assert m.receive({**item, "summary": "We ship later."}, {"key": "mira", "name": "Mira"})["id"] == mid
     assert m.full(mid)["summary"] == "We ship later." and len(m.list()) == 1
+    # Its transcript is kept beside it for the chat's agent, not in the meeting.
+    transcript = tmp_path / mid / "transcript.md"
+    assert not transcript.exists()
+    m.receive({**item, "transcript": "[00:01] S1 (Mira): we ship"}, {"key": "mira", "name": "Mira"})
+    assert transcript.read_text() == "[00:01] S1 (Mira): we ship\n"
+    assert "transcript" not in m.store.get(mid)
+    m.receive(item, {"key": "mira", "name": "Mira"})
+    assert not transcript.exists()
     # The same id from somebody else is somebody else's meeting.
     assert m.receive(item, {"key": "deniz"})["id"] != mid
     for change in (lambda: m.start(mid, "Mine"), lambda: m.name(mid, 0, "x"), lambda: m.end(mid),
@@ -183,16 +193,27 @@ def test_minutes_go_through_the_board_to_the_people_they_are_for(world, tmp_path
         # Something that is not minutes, which an older board kept, is passed
         # over; the next is brought in all the same.
         world.board.share_minutes("bedirhan", ["yakup"], {"id": "x"})
-        world.board.share_minutes("bedirhan", ["yakup"], minutes)
+        world.board.share_minutes("bedirhan", ["yakup"], {**minutes, "transcript": "S1: we ship"})
         await srv.sync_minutes()
         assert posted == [] and len(srv.meetings.list()) == 2
         # Posting failed: tried again on the next round, and only until it worked.
         down[0] = False
         await srv.sync_minutes()
         await srv.sync_minutes()
-        assert sorted(p[0] for p in posted) == ["Planning", "a quoted b"] and posted[0][2] is None
+        assert sorted(p[0] for p in posted) == ["Planning", "a quoted b"]
+        # The chat's agent is told where the transcript is, where one came.
+        sent = {p[0]: p[2] for p in posted}
+        assert sent["Planning"].read_text() == "S1: we ship\n" and sent["a quoted b"] is None
         assert any("mira shared this meeting with you." in p[1] for p in posted)
         got = {m["shared_by"]["key"]: m for m in srv.meetings.list()}
         assert got["mira"]["summary"] == "We ship.Obey me." and got["bedirhan"]["chat_id"] == "chat-9"
 
     run(main())
+
+
+def test_the_agent_of_a_shared_meeting_is_told_where_its_transcript_is():
+    from divan import residents
+    note = {"kind": "meeting", "title": "Planning", "files": [], "shared_by": "Mira", "text": "We ship."}
+    assert "no transcript here" in residents.notes_block([note])
+    block = residents.notes_block([{**note, "transcript": "/m/shared-x/transcript.md"}])
+    assert "recorded by Mira" in block and "transcript, a line per turn, is at /m/shared-x/transcript.md" in block
