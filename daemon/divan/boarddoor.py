@@ -325,7 +325,7 @@ class Rpc:
             log.warning("%s: a board request failed: %s", self.caller.key, exc)
             answer = {"type": "error", "data": {"message": "the board could not do that", "code": None}}
         # Known keychain values are blanked, as in everything the daemon sends.
-        body = json.dumps(secret_values.scrub_obj(answer), default=str, ensure_ascii=False).encode()
+        body = json.dumps(secret_values.scrub_obj(answer), default=str, ensure_ascii=False).encode(errors="replace")
         # One request and the connection is done: a person's daemon makes a new
         # one for each, and one kept open is one more to set limits for.
         await send({"type": "http.response.start", "status": 200, "headers": [
@@ -537,7 +537,7 @@ class BoardDoor:
 
 async def forward(path: str, typ: str, data: dict) -> dict:
     """A `board.*` request answered by the board behind the socket at `path`."""
-    body = json.dumps({"type": typ, "data": data}, ensure_ascii=False).encode()
+    body = json.dumps({"type": typ, "data": data}, ensure_ascii=False).encode(errors="replace")
     top = MAX_MINUTES_BODY if typ == "board.minutes.share" else MAX_BODY
     if len(body) > top:
         raise Err("too_large", f"a request is at most {top} bytes")
