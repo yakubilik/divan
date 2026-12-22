@@ -25,7 +25,8 @@ The people of this Divan in the room are picked when it starts
 (`participants`); their names help tell the voices apart. A meeting that is
 over can be shared with any of them (`minutes`): its summary and decisions
 reach their own Divan through the company board and arrive there as a meeting
-of theirs that is already written (`receive`), with no audio or transcript.
+of theirs that is already written (`receive`), with its transcript beside it
+(`transcript.md`, for that chat's agent to read) but never its audio.
 
 On disk, under `~/.divan/meetings/<id>/`: `meeting.json`, `audio/<seq>.pcm`,
 `parts/<seq>.json` (a piece's lines and notes) and, once it is over,
@@ -62,6 +63,9 @@ PERSON = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
 MAX_PEOPLE = 32
 #: A summary or a list of decisions that arrives from somebody else, at most.
 MAX_SHARED_TEXT = 20_000
+#: A shared meeting's transcript, at most, in characters: a three-hour meeting
+#: is about 200,000. What travels stays inside `boarddoor.MAX_MINUTES_BODY`.
+MAX_SHARED_TRANSCRIPT = 300_000
 DIARIZER = os.environ.get("DIVAN_DIARIZER_MODEL", "").strip() or "mlx-community/Nemotron-3-Diarization"
 #: A word this close to somebody's speech is theirs; further from anybody's,
 #: it is whisper writing something into a quiet stretch.
@@ -219,16 +223,16 @@ def _number(v, top: float) -> float | None:
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= top else None
 
 
-def _text(v) -> str:
-    """Somebody else's summary or decisions, cut to size. Where the note an
-    agent reads ends is this computer's to say, never the text's."""
+def _text(v, top: int = MAX_SHARED_TEXT) -> str:
+    """Somebody else's summary, decisions or transcript, cut to `top`. Where
+    the note an agent reads ends is this computer's to say, never the text's."""
     # Cut first: what is left to search stays small.
-    text, was = _clean(v)[:MAX_SHARED_TEXT * 2], None
+    text, was = _clean(v)[:top * 2], None
     # Until nothing is left to take out: a tag hidden inside another comes
     # back whole once the inner one goes.
     while text != was:
         was, text = text, re.sub(r"<\s*/?\s*since-your-last-turn\s*>", "", text, flags=re.I)
-    return text.strip()[:MAX_SHARED_TEXT]
+    return text.strip()[:top]
 
 
 def minutes_shape(raw) -> dict:
@@ -246,7 +250,8 @@ def minutes_shape(raw) -> dict:
            else "",
            "participants": people(raw.get("participants")),
            "summary": _text(raw.get("summary")),
-           "decisions": None if raw.get("decisions") is None else _text(raw["decisions"])}
+           "decisions": None if raw.get("decisions") is None else _text(raw["decisions"]),
+           "transcript": _text(raw.get("transcript"), MAX_SHARED_TRANSCRIPT)}
     if not out["summary"]:
         raise ValueError("minutes carry a summary")
     return out
@@ -568,12 +573,15 @@ class Meetings:
 
     def minutes(self, mid: str) -> dict:
         """What goes to the people a meeting is shared with: what it is, who
-        was in it, its summary and its decisions. Never its audio or its
-        transcript, and only a meeting recorded here."""
-        if self._own(mid).get("status") != "done":
+        was in it, its summary, its decisions and its transcript, with the
+        names the voices have now. Never its audio, and only a meeting
+        recorded here."""
+        m = self._own(mid)
+        if m.get("status") != "done":
             raise ValueError("a meeting is shared once it is written up")
         doc = self.document(mid)
         doc.pop("shared_by")
+        doc["transcript"] = self._transcript(m).read_text(encoding="utf-8")
         return doc
 
     def shared(self, mid: str, keys: list[str]) -> dict:
@@ -596,6 +604,12 @@ class Meetings:
         # Under an id of its own: another Divan's meeting ids are not to be
         # trusted to miss this one's.
         mid = "shared-" + hashlib.sha256(f"{key}:{shape.pop('id')}".encode()).hexdigest()[:32]
+        transcript = self.store.dir(mid) / "transcript.md"
+        if text := shape.pop("transcript"):
+            _write(transcript, (text + "\n").encode())
+        else:
+            # Shared again without one (an older Divan): not the last one's.
+            transcript.unlink(missing_ok=True)
         m = self.store.get(mid) or {"id": mid, "created_at": time.time()}
         m.update({**shape, "ended_at": None, "pieces": 0, "status": "done", "speakers": {},
                   "shared_by": {"key": key, "name": _plain(sender.get("name"), MAX_NAME) or key},
@@ -835,7 +849,8 @@ class Meetings:
             lines += [f"[{clock(line['start'])}] {label(line['speaker'], speakers)}: {line['text']}"
                       for line in p.get("lines") or []]
         path = self.store.dir(m["id"]) / "transcript.md"
-        path.write_text("\n".join(lines) + "\n")
+        # Whole or not at all: the meeting's chat agent may be reading it.
+        _write(path, ("\n".join(lines) + "\n").encode())
         return path
 
     async def _write(self, brief: str, system: str) -> str | None:
