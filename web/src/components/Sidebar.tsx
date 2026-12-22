@@ -925,7 +925,6 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
       )}
       {asking?.what === 'delete-chat' && (
         <DeleteChatDialog
-          title={asking.name}
           onDelete={() => { deleteChat(asking.hostKey, asking.id).catch(() => {}); }}
           onClose={() => setAsking(null)}
         />

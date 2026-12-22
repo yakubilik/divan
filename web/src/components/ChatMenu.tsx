@@ -101,8 +101,7 @@ function Sheet({ entries, groups, people, chat, onMove, onOwner, onNewGroup, onC
 /** Deleting a chat takes its history off the computer, which is said before it
  *  happens. The chat's own menu and its row in the list both ask it, so it is
  *  one dialog rather than two that drift. */
-export function DeleteChatDialog({ title, onDelete, onClose }: {
-  title: string;
+export function DeleteChatDialog({ onDelete, onClose }: {
   onDelete: () => void;
   onClose: () => void;
 }) {
@@ -111,7 +110,7 @@ export function DeleteChatDialog({ title, onDelete, onClose }: {
       <div style={{ padding: 20 }}>
         <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 8 }}>{t('deleteChat')}</div>
         <div style={{ fontSize: 13, color: C.mute, lineHeight: '19px', marginBottom: 16 }}>
-          “{title || t('newChat')}{t('chatMenuAndItsWholeHistory')}
+          {t('chatDeleteWholeHistory')}
         </div>
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
           <Btn onClick={onClose}>{t('cancel')}</Btn>
@@ -181,7 +180,7 @@ export function ChatMenu({ chat, groups, people = [], onUpdate, onNewGroup, onDe
   }
 
   if (confirming) {
-    return <DeleteChatDialog title={chat.title} onDelete={onDelete} onClose={onClose} />;
+    return <DeleteChatDialog onDelete={onDelete} onClose={onClose} />;
   }
 
   if (grouping) {
