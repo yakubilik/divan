@@ -3021,6 +3021,7 @@ class Board:
                           or c["sprint_id"] in running)]
         return ([{"id": p["id"], "key": p["key"], "name": p["name"], "slug": p["slug"],
                   "summary": p["summary"], "kind": p["kind"], "sort": p["sort"],
+                  "stage": p["stage"], "started_at": p["started_at"],
                   "hidden": p["hidden"], "repos": repo_names(p["repos"], under)}
                  for p in shown], cards)
 
@@ -3051,6 +3052,7 @@ class Board:
                 if row is not None and not row["company"]:
                     continue
                 said = {k: p[k] for k in ("name", "slug", "key", "summary", "kind", "sort")}
+                said.update(stage=p.get("stage", ""), started_at=p.get("started_at"))
                 if said["key"] and self._one("SELECT 1 FROM projects WHERE key=? AND id!=?",
                                              (said["key"], p["id"])):
                     said["key"] = ""
@@ -3059,9 +3061,10 @@ class Board:
                         now = time.time()
                         self._c.execute(
                             "INSERT INTO projects (id, name, slug, key, summary, kind, sort,"
-                            " archived, hidden, company, created_at, updated_at)"
+                            " stage, started_at, archived, hidden, company, created_at, updated_at)"
                             " VALUES (:id, :name, :slug, :key, :summary, :kind, :sort,"
-                            " 0, 0, 1, :now, :now)", {**said, "id": p["id"], "now": now})
+                            " :stage, :started_at, 0, 0, 1, :now, :now)",
+                            {**said, "id": p["id"], "now": now})
                         changed = True
                     elif row["archived"] or any(row[k] != v for k, v in said.items()):
                         sets = ",".join(f"{k}=:{k}" for k in said)

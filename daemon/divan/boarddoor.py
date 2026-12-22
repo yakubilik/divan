@@ -32,6 +32,7 @@ import errno
 import functools
 import json
 import logging
+import math
 import os
 import re
 import socket
@@ -569,6 +570,24 @@ async def forward(path: str, typ: str, data: dict) -> dict:
 _ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
+#: 10000-01-01 UTC: the first moment `datetime` cannot hold.
+LAST_MOMENT = 253402300800.0
+
+
+def _moment(value) -> float | None:
+    """A time as the admin's board keeps one, or None: never text or a bool,
+    and never a number SQLite cannot store as itself (NaN comes back NULL and
+    would look changed on every round; a huge integer is no float at all),
+    nor one past the year 9999 that no date can hold."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        value = float(value)
+    except OverflowError:
+        return None
+    return value if math.isfinite(value) and 0 <= value < LAST_MOMENT else None
+
+
 def products(answer: dict) -> list[dict]:
     """The company's products out of a `board.snapshot` answer, every field
     checked as a product of this board's own would be, and the holding place
@@ -587,12 +606,17 @@ def products(answer: dict) -> list[dict]:
             key = ""
         try:
             sort = int(p.get("sort") or 0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
+            sort = 0
+        if not -2**63 <= sort < 2**63:                   # SQLite's integer, or no product is stored
             sort = 0
         repos = p.get("repos") if isinstance(p.get("repos"), list) else []
+        # An older admin's board says neither: that is no stage and no start day.
+        stage = p.get("stage") if p.get("stage") in divanmod.STAGES else ""
         out.append({"id": p["id"], "name": name, "slug": slug, "key": key,
                     "summary": str(p.get("summary") or "")[:divanmod.MAX_SUMMARY],
                     "kind": divanmod.project_kind(p.get("kind")), "sort": sort,
+                    "stage": stage, "started_at": _moment(p.get("started_at")),
                     "repos": [r for r in repos if isinstance(r, str) and divanmod.REPO_NAME.match(r)]})
     return out
 
