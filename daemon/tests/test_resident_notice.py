@@ -159,7 +159,7 @@ def test_a_routine_report_is_still_delivered_the_same_way(tmp_path, monkeypatch)
             srv.db.residents.set_run(run_id, chat_id="runchat")
             host = servermod.ResidentHost(srv)
             await host.deliver(srv.db.residents.resident("user:hermes"), routine,
-                               srv.db.residents.run(run_id), "Two new mails.", "reported")
+                               srv.db.residents.run(run_id), "[PUSH]\nTwo new mails.", "reported")
             return routine, run_id, _said(srv, home), residents.pop_notes(srv.db, home), pushes
         finally:
             await _close(srv)

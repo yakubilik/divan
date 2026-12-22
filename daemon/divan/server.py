@@ -2310,13 +2310,11 @@ class Server:
 
     async def notify(self, kind: str, chat: dict) -> None:
         """A push only for what waits on the owner: a reply to a chat he asked
-        in, an approval, a queue chat that needs him. Like the ChatGPT and
-        Claude apps, the banner is the chat's title over the start of what it
-        says (owner's call, 22 Dec 2026: "Task finished" alone, on every
-        routine report too, was noise he had learnt to ignore). A routine's
-        report needs nothing from him and lights its chat in the list instead."""
-        if kind == "report":
-            return
+        in, an approval, a queue chat that needs him, a notice, a routine's
+        report its run marked `[PUSH]` (`say_at_home` decides). Like the
+        ChatGPT and Claude apps, the banner is the chat's title over the start
+        of what it says (owner's call, 22 Dec 2026: "Task finished" alone, on
+        every routine report too, was noise he had learnt to ignore)."""
         if kind == "done" and chat.get("archived"):
             # Put out of the list while it worked (the publication repairs, 20 Nov 2026:
             # a chat that does not need the owner should not message them): its end is not news.
@@ -2327,7 +2325,7 @@ class Server:
             if kind == "approval" and d.push_approval:
                 said = " ".join(str(chat.get("preview") or "").split())
                 body = f"{words['approval']}: {said}" if said else words["approval"]
-            elif kind == "queue" or (kind == "done" and d.push_done):
+            elif kind == "queue" or (kind in ("done", "report") and d.push_done):
                 # `queue`: a hidden queue chat that needs him, pushed like the
                 # queue's own banner it stands in for, whatever push_done says.
                 # Sent to connected phones too. A phone that is looking at this
@@ -2345,7 +2343,9 @@ class Server:
             # guess whose it was, and opened it against whichever one it
             # happened to be connected to, which does not have it.
             await send_push([d.push_token], title, body, {
-                "chat_id": chat.get("id"), "kind": "done" if kind == "queue" else kind,
+                # A report opens its chat the way a finished turn does; a
+                # phone from before reports knows `done` and nothing else.
+                "chat_id": chat.get("id"), "kind": "done" if kind in ("report", "queue") else kind,
                 "device_id": d.id, "host_name": self.cfg.host_name,
             })
 
@@ -7694,7 +7694,7 @@ class Server:
             ev = await self.say_at_home(
                 home, text, residentsmod.NOTICE_SEGMENT + mark,
                 {"kind": "notice", "title": title, **({"key": key} if key else {})},
-                {"kind": "notice", "title": title})
+                {"kind": "notice", "title": title}, push=True)
         if ev is None:
             raise Err("no_chat", "the agent's home chat went away")
         self._presence_soon()
@@ -7712,11 +7712,11 @@ class Server:
             await asyncio.sleep(2.0)
 
     async def say_at_home(self, home: str, text: str, segment: int, origin: dict, note: dict,
-                          failed: bool = False) -> dict | None:
+                          failed: bool = False, push: bool = False) -> dict | None:
         """Something an agent says in its home chat without a turn: a routine's
         report, or a notice. A durable `message.assistant` carrying `origin`;
-        the home chat's "not seen" light (no push: a report needs nothing of
-        the owner, `notify`); and `note` (with the text) in front of the agent's
+        the home chat's "not seen" light; a push when `push` (a notice, a
+        report its run marked `[PUSH]`); and `note` (with the text) in front of the agent's
         next turn there. The event as written, or None when the chat is gone."""
         now = time.time()
         ev = await self.sessions.get(home).emit("message.assistant", {
@@ -7725,7 +7725,8 @@ class Server:
         chat = self.db.mark_chat(home, done_at=now, done_failed=1 if failed else 0)
         await self.broadcast({"seq": None, "chat_id": home, "event": "chat.updated", "data": chat, "ts": now})
         residentsmod.push_note(self.db, home, {"at": now, **note, "text": text})
-        await self.notify("report", chat)
+        if push and chat is not None:
+            await self.notify("report", {**chat, "title": note.get("title") or chat.get("title")})
         return ev
 
     # presence
@@ -8044,11 +8045,16 @@ class ResidentHost(residentsmod.Host):
         srv = self.s
         home = await srv.resident_home(srv.db.residents.resident(resident["agent_id"]) or resident)
         await srv.after_turn(home, self.DELIVER_WAIT_S)
+        # The run decides (`[PUSH]`); a routine that keeps failing is the
+        # owner's to fix, and is pushed whatever it said.
+        text, push = residentsmod.pushed(text)
+        push = push or status == "failed"
         await srv.say_at_home(
             home, text, residentsmod.DELIVERED_SEGMENT + int(run["id"]),
             {"kind": "routine", "routine_id": routine["id"], "run_id": run["id"],
              "title": routine["title"], "status": status, "chat_id": run.get("chat_id")},
-            {"title": routine["title"], "status": status, "run_id": run["id"]}, failed=status == "failed")
+            {"title": routine["title"], "status": status, "run_id": run["id"]}, failed=status == "failed",
+            push=push)
         log.info("routine %s run %s: delivered to %s (%s)", routine["id"], run["id"], home, status)
 
     def changed(self, agent_id: str) -> None:

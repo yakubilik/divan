@@ -22,9 +22,9 @@ from divan.talk import engine as engine_mod, models
 from test_talk_policy import GOOD, do, heard, make_call, read_back
 
 
-def test_push_reads_like_a_chat_app_and_skips_what_needs_nobody(monkeypatch):
+def test_push_reads_like_a_chat_app(monkeypatch):
     """Owner's call, 22 Dec 2026: the banner names the chat and starts its
-    reply; a routine's report sends none."""
+    reply."""
     send = AsyncMock()
     monkeypatch.setattr(server, "send_push", send)
     phone = SimpleNamespace(lang="en", id="phone", push_token="dummy", push_done=True, push_approval=True)
@@ -32,7 +32,7 @@ def test_push_reads_like_a_chat_app_and_skips_what_needs_nobody(monkeypatch):
     chat = {"id": "chat", "title": "Deploy  plan", "last_preview": "It is live.\nTwo services restarted.",
             "preview": "git push origin main"}
     async def run():
-        for kind in ("done", "approval", "report", "queue"):
+        for kind in ("done", "approval", "queue"):
             await server.Server.notify(srv, kind, chat)
         await server.Server.notify(srv, "done", {**chat, "last_preview": "x" * 500})
         await server.Server.notify(srv, "done", {"id": "bare"})
@@ -721,3 +721,30 @@ def test_voice_work_does_not_occupy_chat_workers(tmp_path, monkeypatch):
         # Dictation may be told the slots are full; nothing else may fail.
         assert all(r is None or isinstance(r, transcribe.Busy) for r in results)
     asyncio.run(run())
+
+
+def test_a_routine_report_pushes_only_when_its_run_says_so(monkeypatch):
+    """Owner's call, 22 Dec 2026: the routine decides; `[PUSH]` alone on the
+    first line is the run's word for it, and never reaches the chat."""
+    from divan import residents as residentsmod
+    assert residentsmod.pushed("[PUSH]\nThe price fell to 40.") == ("The price fell to 40.", True)
+    assert residentsmod.pushed("The price is 50.") == ("The price is 50.", False)
+    assert residentsmod.pushed("It said [PUSH] once.") == ("It said [PUSH] once.", False)
+    assert "[PUSH]" in residentsmod.run_prompt(
+        {"title": "Prices", "schedule": "daily 08:00", "kind": "check", "prompt": "x"}, "normal")
+    said = []
+
+    async def say_at_home(home, text, segment, origin, note, failed=False, push=False):
+        said.append((text, push))
+    srv = SimpleNamespace(resident_home=AsyncMock(return_value="home"), after_turn=AsyncMock(),
+                          say_at_home=say_at_home, db=SimpleNamespace(residents=SimpleNamespace(
+                              resident=lambda _a: None)))
+    host = server.ResidentHost.__new__(server.ResidentHost)
+    host.s = srv
+    routine = {"id": 1, "title": "Prices"}
+    async def run():
+        await host.deliver({"agent_id": "a"}, routine, {"id": 7}, "[PUSH]\nThe price fell to 40.", "reported")
+        await host.deliver({"agent_id": "a"}, routine, {"id": 8}, "The price is 50.", "reported")
+        await host.deliver({"agent_id": "a"}, routine, {"id": 9}, "It failed 3 times.", "failed")
+    asyncio.run(run())
+    assert said == [("The price fell to 40.", True), ("The price is 50.", False), ("It failed 3 times.", True)]
