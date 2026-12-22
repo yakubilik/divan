@@ -1212,8 +1212,10 @@ class Server:
         (owner, 7 Dec 2026), told to read the chat's Claude transcript first
         (`handoff_note`), so nothing it did or read is lost.
 
-        A chat of an agent the Codex sign-in cannot find stays, or it would
-        quietly stop being that agent; Gemini has none of those agents. Only
+        A chat of an agent goes only to a tool whose sign-in finds that agent,
+        or it would quietly stop being it; Hermes, which every sign-in finds,
+        goes on Gemini like any other chat (Yakup, 22 Dec 2026: a person's
+        Hermes waited a day for Claude while Gemini was free). Only
         a subscription is moved to, never a key that bills per call (Yakup,
         5 Dec 2026). And only off a sign-in recorded as spent: a refusal that
         nothing on record backs ("usage limit" text and no window behind it)
@@ -1228,20 +1230,19 @@ class Server:
         if provider != "claude" or (not signed_out and not self.pool.state(current, provider).blocked):
             return plan
         agent_id = chat.get("agent_id")
+        if agent_id == agents.CREATOR_ID:
+            return plan
         spoken = self.db.tail_events(chat["id"], self.SPOKEN, 1)
         for tool in ("gemini",) if spoken else ("codex", "gemini"):
-            if tool == "gemini" and agent_id:
-                continue
             aid = await self._pool_next(tool, set())
             if not aid:
+                continue
+            if agent_id and not agents.find(agent_id, self.accounts[aid].home, chat.get("cwd")):
                 continue
             if tool == "gemini":
                 return {"account_id": aid, "provider": "gemini", "model": geminimod._default_model(),
                         "effort": None, "handoff": self._handoff_note(chat),
                         "perm_mode": chat.get("perm_mode") if chat.get("perm_mode") in geminimod.PERM_MODES else "ask"}
-            if agent_id and (agent_id == agents.CREATOR_ID
-                             or not agents.find(agent_id, self.accounts[aid].home, chat.get("cwd"))):
-                return plan
             from .providers import codex
             return {"account_id": aid, "provider": "codex", "model": codex._default_model(),
                     "effort": chat.get("effort") if chat.get("effort") in codex.EFFORTS else None,
