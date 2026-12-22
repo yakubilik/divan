@@ -1306,6 +1306,23 @@ async def scenario_gemini_when_spent(db) -> None:
             check(str(copy) in prompt and prompt.endswith("hello") and copy.read_text() == transcript.read_text(),
                   "its first prompt points at a copy of the Claude transcript in the chat's own folder, "
                   "then the message", prompt[:200])
+
+            # An agent's chat (Hermes) goes on Gemini too, where Gemini finds the agent (22 Dec 2026).
+            real_find = server_mod.agents.find
+            try:
+                hermes = db.create_chat(title="h", provider="claude", model="opus", effort="high",
+                                        perm_mode="ask", cwd="/tmp", account_id="acct-2", agent_id="user:hermes")
+                db.append_event(hermes["id"], "turn.done", {})
+                server_mod.agents.find = lambda aid, home=None, cwd=None: {"id": aid} if home == f"{tmp}/gm" else None
+                plan = await host._pool_other_tool(db.get_chat(hermes["id"]), poolmod.Stop())
+                check(isinstance(plan, dict) and (plan["provider"], plan["account_id"]) == ("gemini", "gm"),
+                      "an agent's chat moves to Gemini when the Gemini sign-in finds its agent", str(plan))
+                server_mod.agents.find = lambda *a, **k: None
+                plan = await host._pool_other_tool(db.get_chat(hermes["id"]), poolmod.Stop())
+                check(isinstance(plan, poolmod.Stop),
+                      "an agent the Gemini sign-in cannot find keeps its chat where it is", str(plan))
+            finally:
+                server_mod.agents.find = real_find
     finally:
         server_mod.acct.refresh, server_mod.chat_scratch = real_refresh, real_scratch
 
