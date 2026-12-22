@@ -153,7 +153,7 @@ if [ "$worked" != 1 ]; then say "no sign-in could do it; notes left in the inbox
 # must not be able to hold every night's notes up).
 if [ -n "$(git status --porcelain -- memory/index.md)" ]; then
   say "the model changed memory/index.md; put back"
-  git checkout -q -- memory/index.md 2>/dev/null || rm -f memory/index.md
+  git checkout -q -- memory/index.md 2>/dev/null || rm -rf memory/index.md
 fi
 # Anything outside memory/*.md is not the keeper's to change.
 BAD=$(git status --porcelain -uall | awk '{print $2}' | grep -v -E '^memory/[A-Za-z0-9_-]+\.md$' || true)
