@@ -1400,6 +1400,14 @@ async def scenario_codex_edges(db) -> None:
         server_mod.agents.find = lambda *a, **k: {"id": "user:coach"}
         plan = await pick(agent_id="user:coach")
         check(isinstance(plan, dict), "an agent Codex has too moves with it", str(plan))
+        with_gemini = {**world(), "gm": Account(id="gm", provider="gemini", label="Gemini", home="/tmp/gm",
+                                                created_at=5)}
+        server_mod.agents.find = lambda aid, home=None, cwd=None: {"id": aid} if home == "/tmp/gm" else None
+        plan = await pick(accounts=with_gemini, agent_id="user:hermes")
+        check(isinstance(plan, dict) and plan["provider"] == "gemini",
+              "an agent Codex lacks goes on to Gemini when Gemini has it", str(plan))
+        check(stays(await pick(accounts=with_gemini, agent_id=server_mod.agents.CREATOR_ID)),
+              "the agent creator never leaves Claude")
     finally:
         server_mod.acct.refresh, server_mod.agents.find = real_refresh, real_find
 

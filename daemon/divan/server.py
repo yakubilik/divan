@@ -1230,13 +1230,14 @@ class Server:
         if provider != "claude" or (not signed_out and not self.pool.state(current, provider).blocked):
             return plan
         agent_id = chat.get("agent_id")
+        if agent_id == agents.CREATOR_ID:
+            return plan
         spoken = self.db.tail_events(chat["id"], self.SPOKEN, 1)
         for tool in ("gemini",) if spoken else ("codex", "gemini"):
             aid = await self._pool_next(tool, set())
             if not aid:
                 continue
-            if agent_id and (agent_id == agents.CREATOR_ID
-                             or not agents.find(agent_id, self.accounts[aid].home, chat.get("cwd"))):
+            if agent_id and not agents.find(agent_id, self.accounts[aid].home, chat.get("cwd")):
                 continue
             if tool == "gemini":
                 return {"account_id": aid, "provider": "gemini", "model": geminimod._default_model(),
