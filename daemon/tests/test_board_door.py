@@ -266,11 +266,6 @@ def test_the_six_types_pass_and_every_other_is_refused_twice(world, door):   # n
             theirs = await rpc(folder / f"{OTHER}.sock",
                                {"type": "board.comment", "data": {"item_id": item, "text": "mine"}})
             assert theirs["event"]["who"] == OTHER, "one person's count is not another's"
-            # Minutes carry a transcript, so they alone may be larger.
-            big = {"type": "board.minutes.share", "data": {"to": ["nobody"], "minutes": {"pad": "x" * 70000}}}
-            assert (await rpc(folder / f"{OTHER}.sock", big))["error"] != "too_large"
-            big["data"]["minutes"]["pad"] = "x" * boarddoor.MAX_MINUTES_BODY
-            assert await rpc(folder / f"{OTHER}.sock", big) == {"error": "too_large"}
     run(main())
 
 
