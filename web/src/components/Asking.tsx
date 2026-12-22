@@ -14,6 +14,7 @@
  *  the sending.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCornerMoved } from '../lib/corner';
 import { ticketNote } from '../lib/actions';
 import {
   PHASE_WORD, pending, phase, points, sync, useAsking, type Pending, type Phase, type Thread,
@@ -80,6 +81,9 @@ export function Asking({ view }: { view: DivanView }) {
   const asking = useMemo(() => pending(view, hosts), [view, hosts]);
   const state = useAsking();
   const vp = useViewport();
+  // Narrower than ROOMY the window floats over the page: the chat's box under
+  // it keeps its send disc clear (`lib/corner.ts`).
+  useCornerMoved();
 
   // What is asking now, folded into what is open. The same answer twice is the
   // same state (`sync`), so a poll that changed nothing does nothing.
@@ -105,7 +109,7 @@ export function Asking({ view }: { view: DivanView }) {
   return (
     <>
       {!!shown && (
-        <div data-asking-window={shown.id} style={{
+        <div data-asking-window={shown.id} data-corner="" style={{
           position: 'fixed', zIndex: 12, right: place.right, bottom: place.bottom,
           maxWidth: `calc(100vw - ${2 * GAP}px)`,
         }}>
@@ -121,7 +125,7 @@ export function Asking({ view }: { view: DivanView }) {
           )}
         </div>
       )}
-      <div role="tablist" aria-label={tl('askingQuestionsWaitingOnYou')} data-asking-tabs="" style={{
+      <div role="tablist" aria-label={tl('askingQuestionsWaitingOnYou')} data-asking-tabs="" data-corner="" style={{
         position: 'fixed', zIndex: 11, right: narrow ? GAP : 24, bottom: narrow ? GAP : 22,
         left: narrow ? GAP : undefined, display: 'flex', gap: GAP, justifyContent: 'flex-end',
         overflowX: 'auto', maxWidth: `calc(100vw - ${2 * GAP}px)`,

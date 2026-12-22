@@ -14,6 +14,7 @@
  *  off the newest snapshot of the queue, so it follows the card as it moves.
  */
 import { useEffect, useRef, useState } from 'react';
+import { useCornerMoved } from '../lib/corner';
 import { ticketNote } from '../lib/actions';
 import { clock } from '../lib/overview';
 import { RADIUS, SIZE, STATE_MARK, T } from '../lib/theme';
@@ -56,6 +57,7 @@ export function WorkChat({ f, machine, onClose, onSent }: {
   const t = f.ticket;
   const talk = talkOf(f);
   const vp = useViewport();
+  useCornerMoved();
   const [text, setText] = useState('');
   const [sent, setSent] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -98,7 +100,7 @@ export function WorkChat({ f, machine, onClose, onSent }: {
     : Math.max(300, Math.min(SIZE.panelTall + 40, vp.height - BOTTOM - 80));
 
   return (
-    <div data-work-chat={f.key} style={{
+    <div data-work-chat={f.key} data-corner="" style={{
       position: 'fixed', zIndex: 12, right: narrow ? GAP : RIGHT, bottom: narrow ? GAP : BOTTOM,
       maxWidth: `calc(100vw - ${2 * GAP}px)`,
     }}>
