@@ -412,7 +412,7 @@ const en = {
   chatMenuBack: 'Back',
   chatMenuMoveToGroup: 'Move to group…',
   chatMenuGiveTo: 'Give to {p}',
-  chatMenuAndItsWholeHistory: '” and its whole history are deleted from the computer. This cannot be undone.',
+  chatDeleteWholeHistory: 'Its whole history is deleted from the computer. This cannot be undone.',
   chatMenuRenameChat: 'Rename chat',
   chatMenuCreate: 'Create',
   // components/ChatPanel.tsx
