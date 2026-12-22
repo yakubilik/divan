@@ -100,7 +100,14 @@ export const KIND_WORD: Record<string, string> = {
 /** A browser notification, when the reader allowed them. A click brings the
  *  panel forward and opens the chat the notice was put in (the ticket, where
  *  there is none). */
+/** The kinds worth a browser notification: the queue needs the reader, or
+ *  stopped. Everything else (done, ci, a limit pause, a digest) stays in the
+ *  inbox list, unannounced; a banner for each of them was noise that taught
+ *  the reader to ignore the ones that mattered. */
+export const ANNOUNCED = new Set(['blocked', 'failed', 'deadman', 'auth']);
+
 export function announce(n: Notice, open: (n: Notice) => void): void {
+  if (!ANNOUNCED.has(n.kind)) return;
   if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
   const title = n.ticket ? `#${n.ticket} ${KIND_WORD[n.kind] ?? n.kind}` : (KIND_WORD[n.kind] ?? n.kind);
   const shown = new Notification(title, {

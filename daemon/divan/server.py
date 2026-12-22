@@ -105,6 +105,10 @@ STEP_PAIR_S = 600.0
 # Notification bodies, keyed by the UI language a device reported at `hello`.
 # Only English is written here; a device that asks for a language this table
 # does not carry is answered in English rather than refused.
+# A banner is the chat's title over the start of its reply; iOS shows about
+# two lines of it, and the rest is one tap away.
+PUSH_TITLE_MAX = 80
+PUSH_BODY_MAX = 180
 PUSH_TEXT = {
     "en": {"approval": "Approval pending", "done": "Task finished", "report": "New message"},
 }
@@ -2305,18 +2309,24 @@ class Server:
         return list(by_token.values())
 
     async def notify(self, kind: str, chat: dict) -> None:
-        title = "Divan"
+        """A push only for what waits on the owner: a reply to a chat he asked
+        in, an approval, a queue chat that needs him. Like the ChatGPT and
+        Claude apps, the banner is the chat's title over the start of what it
+        says (owner's call, 22 Dec 2026: "Task finished" alone, on every
+        routine report too, was noise he had learnt to ignore). A routine's
+        report needs nothing from him and lights its chat in the list instead."""
+        if kind == "report":
+            return
         if kind == "done" and chat.get("archived"):
             # Put out of the list while it worked (the publication repairs, 20 Nov 2026:
             # a chat that does not need the owner should not message them): its end is not news.
             return
+        title = " ".join(str(chat.get("title") or "").split())[:PUSH_TITLE_MAX] or "Divan"
         for d in self._phones():
+            words = push_words(PUSH_TEXT, "push_text", d.lang)
             if kind == "approval" and d.push_approval:
-                body = push_words(PUSH_TEXT, "push_text", d.lang)["approval"]
-            elif kind == "report" and d.push_done:
-                # Something an agent did on its own: a routine's result in
-                # its home chat. The banner carries no conversation content.
-                body = push_words(PUSH_TEXT, "push_text", d.lang)["report"]
+                said = " ".join(str(chat.get("preview") or "").split())
+                body = f"{words['approval']}: {said}" if said else words["approval"]
             elif kind == "queue" or (kind == "done" and d.push_done):
                 # `queue`: a hidden queue chat that needs him, pushed like the
                 # queue's own banner it stands in for, whatever push_done says.
@@ -2324,18 +2334,18 @@ class Server:
                 # very chat silences it itself — the computer cannot know what
                 # is on screen, and staying silent for every open app meant the
                 # notification never arrived at all.
-                body = push_words(PUSH_TEXT, "push_text", d.lang)["done"]
+                body = " ".join(str(chat.get("last_preview") or "").split()) or words["done"]
             else:
                 continue
+            if len(body) > PUSH_BODY_MAX:
+                body = body[:PUSH_BODY_MAX - 1].rstrip() + "…"
             # Which computer this came from, named by the pairing it was sent
             # to — the same id the phone files that computer under. A phone
             # paired to two computers was otherwise told a chat id and left to
             # guess whose it was, and opened it against whichever one it
             # happened to be connected to, which does not have it.
             await send_push([d.push_token], title, body, {
-                # A report opens its chat the way a finished turn does; a
-                # phone from before reports knows `done` and nothing else.
-                "chat_id": chat.get("id"), "kind": "done" if kind in ("report", "queue") else kind,
+                "chat_id": chat.get("id"), "kind": "done" if kind == "queue" else kind,
                 "device_id": d.id, "host_name": self.cfg.host_name,
             })
 
@@ -7703,8 +7713,8 @@ class Server:
                           failed: bool = False) -> dict | None:
         """Something an agent says in its home chat without a turn: a routine's
         report, or a notice. A durable `message.assistant` carrying `origin`;
-        the home chat's "not seen" light; a push that names the chat and holds
-        none of the words; and `note` (with the text) in front of the agent's
+        the home chat's "not seen" light (no push: a report needs nothing of
+        the owner, `notify`); and `note` (with the text) in front of the agent's
         next turn there. The event as written, or None when the chat is gone."""
         now = time.time()
         ev = await self.sessions.get(home).emit("message.assistant", {
