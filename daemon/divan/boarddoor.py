@@ -570,7 +570,7 @@ async def forward(path: str, typ: str, data: dict) -> dict:
 _ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
-#: 10000-01-01 UTC: the first moment `time.localtime` cannot show.
+#: 10000-01-01 UTC: the first moment `datetime` cannot hold.
 LAST_MOMENT = 253402300800.0
 
 
@@ -578,7 +578,7 @@ def _moment(value) -> float | None:
     """A time as the admin's board keeps one, or None: never text or a bool,
     and never a number SQLite cannot store as itself (NaN comes back NULL and
     would look changed on every round; a huge integer is no float at all),
-    nor one past the year 9999 that no clock can show."""
+    nor one past the year 9999 that no date can hold."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     try:
