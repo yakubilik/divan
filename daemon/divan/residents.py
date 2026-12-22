@@ -546,8 +546,10 @@ def notes_block(notes: list[dict]) -> str:
             # shared from somebody else's.
             files = ", ".join(n.get("files") or []) or "none"
             if n.get("shared_by"):
-                where = (f"recorded by {n.get('shared_by')} in their own Divan and shared with this one; there is "
-                         f"no transcript here. Its summary and decisions as PDFs: {files}")
+                kept = (f"the whole transcript, a line per turn, is at {n.get('transcript')}" if n.get("transcript")
+                        else "there is no transcript here")
+                where = (f"recorded by {n.get('shared_by')} in their own Divan and shared with this one; {kept}. "
+                         f"Its summary and decisions as PDFs: {files}")
             else:
                 where = (f"recorded in the panel and written down on this computer; the whole transcript, a line "
                          f"per turn, is at {n.get('transcript')}. Its summary and decisions as PDFs: {files}")
