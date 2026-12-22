@@ -2785,9 +2785,7 @@ class Server:
             said = meeting_pdf.words(self.meetings.language_of(m))
             title = m["title"] or time.strftime(said["date_format"], time.localtime(m["started_at"]))
             text = f"**{title}**\n\n{said['shared_note'].format(name=m['shared_by']['name'])}\n\n{m['summary']}"
-            transcript = self.meetings.store.dir(m["id"]) / "transcript.md"
-            chat_id = await self._meeting_deliver({**m, "title": title}, text,
-                                                  transcript if transcript.is_file() else None)
+            chat_id = await self._meeting_deliver({**m, "title": title}, text, None)
         except Exception as exc:
             log.warning("shared meeting %s: not posted yet: %s", m["id"], exc)
             return False

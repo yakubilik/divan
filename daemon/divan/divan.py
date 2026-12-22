@@ -2449,20 +2449,13 @@ class Board:
                                 " WHERE to_key=? ORDER BY seq DESC LIMIT ?)", (key, key, MINUTES_KEPT))
             self._commit()
 
-    def minutes_for(self, key: str, since: int, limit: int = 20, size: int = 2 * 1024 * 1024) -> list[dict]:
-        """The minutes shared with `key` after `since`, the oldest first: at
-        most `limit`, and no more than `size` characters of them past the
-        first, which a transcript makes large."""
+    def minutes_for(self, key: str, since: int, limit: int = 20) -> list[dict]:
+        """The minutes shared with `key` after `since`, the oldest first."""
         with self._lock:
             rows = self._c.execute("SELECT seq, from_key, body, at FROM minutes WHERE to_key=? AND seq>?"
                                    " ORDER BY seq LIMIT ?", (key, since, limit)).fetchall()
-        out, total = [], 0
-        for r in rows:
-            total += len(r["body"])
-            if out and total > size:
-                break
-            out.append({"seq": r["seq"], "from": r["from_key"], "minutes": _json(r["body"], {}), "at": r["at"]})
-        return out
+        return [{"seq": r["seq"], "from": r["from_key"], "minutes": _json(r["body"], {}), "at": r["at"]}
+                for r in rows]
 
     def delete_meeting(self, meeting_id: str) -> None:
         with self._lock:
