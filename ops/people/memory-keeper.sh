@@ -28,17 +28,16 @@ while IFS= read -r -d '' f; do NOTES+=("$f"); done \
   < <(find "$INBOX" -mindepth 2 -maxdepth 2 -type f -name '*.md' -size -200 -print0 2>/dev/null)
 # Every @ in a product's memory written as a full-width one (U+FF20). Claude
 # Code reads @path as an import even inside a code span in a list, and no
-# check of the markdown can be sure what it will read, so none is left. Sets
-# DEFUSED to the files it changed.
-DEFUSED=()
+# check of the markdown can be sure what it will read, so none is left.
 defuse_memory() {
   local f
-  DEFUSED=()
   for f in "$BRAIN"/memory/*.md; do
     [ -f "$f" ] && [ ! -L "$f" ] && [ "${f##*/}" != index.md ] || continue
-    grep -q '@' "$f" || continue
+    # Bytes, not characters: in a UTF-8 locale grep skips a line that is
+    # not valid UTF-8, @ and all.
+    LC_ALL=C grep -q '@' "$f" || continue
     /usr/bin/perl -CSD -pi -e 's/\@/\x{FF20}/g' "$f" || return 1
-    DEFUSED+=("memory/${f##*/}")
+    if LC_ALL=C grep -q '@' "$f"; then say "could not defuse ${f##*/}"; continue; fi
     say "defused: every @ in ${f##*/} is now a full-width one"
   done
 }
@@ -61,7 +60,7 @@ index_memory() {
       # it as instructions: an @ there could import a file of the reader's
       # own. `defuse_memory` has taken every one out; a file that still has
       # one (or that grep cannot read) waits for the admin.
-      rc=0; grep -q '@' "$f" || rc=$?
+      rc=0; LC_ALL=C grep -q '@' "$f" || rc=$?
       if [ "$rc" -ne 1 ]; then say "index: ${f##*/} has an @; left out"; continue; fi
       echo "@$f"
     done
@@ -75,10 +74,14 @@ index_memory() {
 }
 
 if [ "${#NOTES[@]}" -eq 0 ]; then
-  if defuse_memory && [ "${#DEFUSED[@]}" -gt 0 ]; then
-    git -C "$BRAIN" add -- "${DEFUSED[@]}" &&
+  # Whatever is left uncommitted in the product files, this night's or an
+  # earlier one's whose commit failed: left there, it would stop every night
+  # with notes ("brain has uncommitted changes").
+  defuse_memory || say "could not defuse every @"
+  if [ -n "$(git -C "$BRAIN" status --porcelain -- 'memory/*.md' ':!memory/index.md')" ]; then
+    git -C "$BRAIN" add -A -- 'memory/*.md' ':!memory/index.md' &&
       git -C "$BRAIN" -c user.name="$MEMORY_AUTHOR" -c user.email="$MEMORY_EMAIL" \
-        commit -q -m "Defuse the @ in the shared memory" -- "${DEFUSED[@]}" || say "defused files not committed"
+        commit -q -m "Defuse the @ in the shared memory" || say "defused files not committed"
   fi
   index_memory || say "index: not written"; say "nothing in the inbox"; exit 0
 fi
@@ -140,8 +143,10 @@ for home in "${SIGNINS[@]}"; do
 done
 if [ "$worked" != 1 ]; then say "no sign-in could do it; notes left in the inbox"; exit 1; fi
 
-# Anything outside memory/*.md is not the keeper's to change.
+# Anything outside memory/*.md is not the keeper's to change, and nor is the
+# index, which every agent imports.
 BAD=$(git status --porcelain -uall | awk '{print $2}' | grep -v -E '^memory/[A-Za-z0-9_-]+\.md$' || true)
+if [ -n "$(git status --porcelain -- memory/index.md)" ]; then BAD="$BAD memory/index.md"; fi
 if [ -n "$BAD" ]; then
   say "changed outside memory/: $(echo "$BAD" | tr '\n' ' ') — thrown away, notes left in the inbox"
   git checkout -q -- . ; git clean -qfd

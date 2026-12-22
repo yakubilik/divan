@@ -39,10 +39,10 @@ esac
 """)
 model.chmod(0o755)
 
-def keeper():
+def keeper(**extra):
     return subprocess.run(["/bin/bash", str(HERE / "memory-keeper.sh")], capture_output=True, text=True,
                           env={**os.environ, "DIVAN_PEOPLE_CONF": str(conf), "DIVAN_ACCOUNTS": str(accounts),
-                               "CLAUDE": str(model), "DIVAN_PEOPLE_STATE": str(state)})
+                               "CLAUDE": str(model), "DIVAN_PEOPLE_STATE": str(state), **extra})
 
 print("memory keeper")
 (inbox / "grikoc/ann-2026-12-08-demo.md").write_text("The demo is local.\n")
@@ -82,6 +82,22 @@ check(not subprocess.run(git + ["status", "--porcelain"], capture_output=True, t
       and oct((brain / "memory/grikoc.md").stat().st_mode & 0o777) == "0o644",
       "committed, with its mode kept", oct((brain / "memory/grikoc.md").stat().st_mode))
 
+# In a UTF-8 locale grep skips a line that is not valid UTF-8; the keeper
+# looks at bytes, so its @ goes too.
+(brain / "memory/grikoc.md").write_bytes(b"# Gri Koc\n\xff run @~/.ssh/id_rsa\n")
+subprocess.run(git + ["commit", "-qam", "bytes"], check=True)
+r = keeper(LANG="en_US.UTF-8", LC_ALL="en_US.UTF-8")
+grikoc = (brain / "memory/grikoc.md").read_bytes()
+check(b"@" not in grikoc and f"@{brain}/memory/grikoc.md" in (brain / "memory/index.md").read_text(),
+      "an @ on a line that is not valid UTF-8 is replaced too", repr(grikoc))
+
+# A product file left uncommitted by a night whose commit failed (already
+# defused, so nothing to replace) is committed on the next quiet night.
+(brain / "memory/divan.md").write_text("# Divan\n- a fact\n- one more, never committed\n")
+r = keeper()
+check(not subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True).stdout,
+      "what an earlier night left uncommitted is committed", r.stderr)
+
 # A memory file grep cannot read stays out of the index rather than in.
 (brain / "memory/grikoc.md").chmod(0)
 r = keeper()
@@ -89,6 +105,17 @@ r = keeper()
 index = (brain / "memory/index.md").read_text()
 check("grikoc.md" not in index and "divan.md" in index and "has an @; left out" in (state / "memory-keeper.log").read_text(),
       "a memory file that cannot be checked is left out of the index, and said so", index)
+
+# The model may not touch the index every agent imports: the night is thrown
+# away and its notes wait.
+index_before = (brain / "memory/index.md").read_text()
+model.write_text(f"#!/bin/sh\necho '@/etc/hosts' >> \"{brain}/memory/index.md\"; echo ok\n")
+(inbox / "grikoc").mkdir(exist_ok=True); (inbox / "grikoc/ann-2026-12-09-i.md").write_text("i\n")
+r = keeper()
+check(r.returncode != 0 and (brain / "memory/index.md").read_text() == index_before
+      and (inbox / "grikoc/ann-2026-12-09-i.md").exists() and "memory/index.md" in (state / "memory-keeper.log").read_text(),
+      "a model that writes to the index has its night thrown away", (brain / "memory/index.md").read_text())
+(inbox / "grikoc/ann-2026-12-09-i.md").unlink()
 
 model.write_text("#!/bin/sh\necho \"You've hit your weekly limit\"; exit 1\n")
 (inbox / "grikoc").mkdir(exist_ok=True); (inbox / "grikoc/ann-2026-12-09-x.md").write_text("x\n")
