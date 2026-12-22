@@ -418,6 +418,27 @@ class LoopTest(LoopCase):
         self.cli("resume")
         self.assertNotIn("PAUSED", self.cli("ls"))
 
+    def test_one_pause_of_every_account_is_told_once(self):
+        """Each refused ticket and each hourly retry used to send its own "all accounts
+        limited": 11 of 25 notices in two days, none of them news."""
+        cfg = json.loads(self.cfg.read_text())
+        cfg["limit_wait_minutes"] = 0          # as on the main Mac: never wait, pause
+        self.cfg.write_text(json.dumps(cfg))
+        first = self.ticket()
+        env = {**self.env, "FAKE_WORKER_MODE": "limit"}
+        self.cli("tick", env=env)
+        time.sleep(0.6)
+        self.cli("tick", env=env)
+        self.assertIn("PAUSED", self.cli("ls"))
+        self.cli("resume")
+        second = self.ticket()
+        for _ in range(2):
+            self.cli("tick", env=env)
+            time.sleep(0.6)
+        self.cli("tick", env=env)
+        told = self.notifications(first, ("limit",)) + self.notifications(second, ("limit",))
+        self.assertEqual(len(told), 1, told)
+
     def test_real_rate_limit_event_pauses_until_reset(self):
         tid = self.ticket()
         reset = int(time.time()) + 40 * 60

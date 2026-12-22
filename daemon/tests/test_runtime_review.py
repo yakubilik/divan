@@ -22,17 +22,30 @@ from divan.talk import engine as engine_mod, models
 from test_talk_policy import GOOD, do, heard, make_call, read_back
 
 
-def test_push_never_contains_the_chat_title(monkeypatch):
+def test_push_reads_like_a_chat_app_and_skips_what_needs_nobody(monkeypatch):
+    """Owner's call, 22 Dec 2026: the banner names the chat and starts its
+    reply; a routine's report sends none."""
     send = AsyncMock()
     monkeypatch.setattr(server, "send_push", send)
     phone = SimpleNamespace(lang="en", id="phone", push_token="dummy", push_done=True, push_approval=True)
     srv = SimpleNamespace(_phones=lambda: [phone], cfg=SimpleNamespace(host_name="computer"))
+    chat = {"id": "chat", "title": "Deploy  plan", "last_preview": "It is live.\nTwo services restarted.",
+            "preview": "git push origin main"}
     async def run():
-        for kind in ("done", "approval", "report"):
-            await server.Server.notify(srv, kind, {"id": "chat", "title": "private-sentinel"})
+        for kind in ("done", "approval", "report", "queue"):
+            await server.Server.notify(srv, kind, chat)
+        await server.Server.notify(srv, "done", {**chat, "last_preview": "x" * 500})
+        await server.Server.notify(srv, "done", {"id": "bare"})
     asyncio.run(run())
-    assert len(send.call_args_list) == 3
-    assert all(c.args[1] == "Divan" and "private-sentinel" not in repr(c) for c in send.call_args_list)
+    sent = [(c.args[1], c.args[2], c.args[3]["kind"]) for c in send.call_args_list]
+    assert sent[:3] == [
+        ("Deploy plan", "It is live. Two services restarted.", "done"),
+        ("Deploy plan", "Approval pending: git push origin main", "approval"),
+        ("Deploy plan", "It is live. Two services restarted.", "done"),
+    ]
+    assert len(sent[3][1]) == server.PUSH_BODY_MAX and sent[3][1].endswith("…")
+    assert sent[4][:2] == ("Divan", "Task finished")
+    assert len(sent) == 5
 
 
 @pytest.mark.parametrize("port,ws,http", [(8790, "ws://[::1]:8790/ws", "http://[::1]:8790"),

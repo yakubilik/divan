@@ -34,6 +34,8 @@ LIMIT_RE = re.compile(
 
 #: How long a Gemini account counts as spent when its refusal says nothing a reset time can be
 #: read from and `agy usage` cannot be asked either (`gemini_spent_until` is asked first).
+# How long a sent "all accounts limited" notice covers the pauses after it.
+LIMIT_ALL_QUIET_S = 12 * 3600
 GEMINI_LIMIT_HOLD_S = 3600
 #: How long one `agy usage` answer stands for an account: the queue asks on every tick.
 GEMINI_USAGE_TTL_S = 180
@@ -5767,9 +5769,16 @@ def handle_finished(conn, t, cfg: dict) -> None:
         limits = [v for v in account_limits(conn, cfg).values() if v]
         until = min(limits) if limits else until
         hhmm = notify.when(until)
+        # One pause is one notice: every ticket the pause catches, and every hourly retry
+        # that is refused again, used to send its own "all accounts limited", which says
+        # nothing new and needs no answer (11 of 25 notices in two days, 21 Dec 2026).
+        told = db.meta_get(conn, "limit_all_told")
         db.meta_set(conn, "paused_until", until)
         db.event(conn, t["id"], "limit", words.say("events.limit_all", used=used, what=what, until=hhmm))
         log(f"#{t['id']} all accounts limited; paused until {hhmm}")
+        if told and db.now() < float(told) + LIMIT_ALL_QUIET_S:
+            return
+        db.meta_set(conn, "limit_all_told", db.now())
         notify.send(f"#{t['id']} " + words.say("notify.limit_all", used=used, what=what_phone, until=hhmm,
                                                stage=stage),
                     conn=conn, ticket_id=t["id"], kind="limit", title=t["title"])
