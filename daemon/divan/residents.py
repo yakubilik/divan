@@ -186,6 +186,9 @@ OWN_PREFIX = "divan:"
 SILENT_MARKER = "[SILENT]"
 TOLD_KEEP = 3   # earlier reports a check run is shown, so it does not repeat them
 FAILED_MARKER = "[FAILED]"
+#: A report's first line, alone, when the run judges it worth the owner's
+#: phone; without it the report waits in the chat (owner's call, 22 Dec 2026).
+PUSH_MARKER = "[PUSH]"
 
 
 class ResidentError(ValueError):
@@ -261,6 +264,15 @@ def is_silent(text: str | None) -> bool:
     if _unwrap(t).casefold().startswith(("[silent]", "[no_reply]")):
         return True
     return _is_damaged(t) or any(_is_word(c) for c in (t, lines[0], lines[-1]))
+
+
+def pushed(text: str) -> tuple[str, bool]:
+    """A report without its `[PUSH]` line, and whether it had one. Strict like
+    `failure_of`: the marker counts only alone on the first line."""
+    lines = text.strip().splitlines()
+    if lines and lines[0].strip() == PUSH_MARKER:
+        return "\n".join(lines[1:]).strip(), True
+    return text.strip(), False
 
 
 def failure_of(text: str | None) -> str | None:
@@ -492,9 +504,12 @@ def run_prompt(routine: dict, proactivity: str, now: float | None = None,
     lines = [
         f"[This is a scheduled run of your routine \"{routine['title']}\" "
         f"({routine['schedule']}). It is {when}, local time.",
-        "Your last message is delivered to the owner as a message from you in your home chat, "
-        "and their phone is notified. Write it as that message: one or two short sentences, the news "
-        "only, in the language of the instructions below, no preamble, no account of how you did it.",
+        "Your last message is delivered to the owner as a message from you in your home chat. Write "
+        "it as that message: one or two short sentences, the news only, in the language of the "
+        "instructions below, no preamble, no account of how you did it.",
+        f"Their phone is not notified unless {PUSH_MARKER} stands alone on the first line of your last "
+        "message. Put it there only when something changed that they should see now or act on; "
+        f"anything else waits in the chat. {PUSH_MARKER} is a literal control token: never translate it.",
     ]
     if routine.get("kind", "check") == "check":
         lines.append(
@@ -507,7 +522,7 @@ def run_prompt(routine: dict, proactivity: str, now: float | None = None,
             lines.append("What earlier runs of this routine already told the owner, oldest first. "
                          "They know it: do not say it again. Report only what changed since; if "
                          "nothing did, stay silent.")
-            lines += [f"- {t.strip()[:600]}" for t in told]
+            lines += [f"- {pushed(t)[0][:600]}" for t in told]
     lines += [
         f"If you could not do the job, put {FAILED_MARKER} alone on the first line of your last "
         "message, then say why in a sentence.",
