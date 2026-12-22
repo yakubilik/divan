@@ -65,7 +65,11 @@ index_memory() {
       echo "@$f"
     done
   } > "$tmp"
-  if cmp -s "$tmp" "$out"; then rm -f "$tmp"; return 0; fi
+  # Unchanged and committed: nothing to do. Unchanged but uncommitted (a
+  # commit that failed on an earlier night) is committed now.
+  if cmp -s "$tmp" "$out" && [ -z "$(git -C "$BRAIN" status --porcelain -- memory/index.md)" ]; then
+    rm -f "$tmp"; return 0
+  fi
   mv "$tmp" "$out" && chmod 644 "$out" || return 1
   git -C "$BRAIN" add memory/index.md || return 1
   git -C "$BRAIN" -c user.name="$MEMORY_AUTHOR" -c user.email="$MEMORY_EMAIL" \
@@ -78,10 +82,11 @@ if [ "${#NOTES[@]}" -eq 0 ]; then
   # earlier one's whose commit failed: left there, it would stop every night
   # with notes ("brain has uncommitted changes").
   defuse_memory || say "could not defuse every @"
-  if [ -n "$(git -C "$BRAIN" status --porcelain -- 'memory/*.md' ':!memory/index.md')" ]; then
-    git -C "$BRAIN" add -A -- 'memory/*.md' ':!memory/index.md' &&
+  if [ -n "$(git -C "$BRAIN" status --porcelain -- ':(glob)memory/*.md' ':!memory/index.md')" ]; then
+    git -C "$BRAIN" add -A -- ':(glob)memory/*.md' ':!memory/index.md' &&
       git -C "$BRAIN" -c user.name="$MEMORY_AUTHOR" -c user.email="$MEMORY_EMAIL" \
-        commit -q -m "Defuse the @ in the shared memory" || say "defused files not committed"
+        commit -q -m "Defuse the @ in the shared memory" -- ':(glob)memory/*.md' ':!memory/index.md' \
+      || say "defused files not committed"
   fi
   index_memory || say "index: not written"; say "nothing in the inbox"; exit 0
 fi
@@ -143,10 +148,15 @@ for home in "${SIGNINS[@]}"; do
 done
 if [ "$worked" != 1 ]; then say "no sign-in could do it; notes left in the inbox"; exit 1; fi
 
-# Anything outside memory/*.md is not the keeper's to change, and nor is the
-# index, which every agent imports.
+# The index every agent imports is written below, never by the model: what
+# it did there is put back, and the night goes on (a note that asks for it
+# must not be able to hold every night's notes up).
+if [ -n "$(git status --porcelain -- memory/index.md)" ]; then
+  say "the model changed memory/index.md; put back"
+  git checkout -q -- memory/index.md 2>/dev/null || rm -f memory/index.md
+fi
+# Anything outside memory/*.md is not the keeper's to change.
 BAD=$(git status --porcelain -uall | awk '{print $2}' | grep -v -E '^memory/[A-Za-z0-9_-]+\.md$' || true)
-if [ -n "$(git status --porcelain -- memory/index.md)" ]; then BAD="$BAD memory/index.md"; fi
 if [ -n "$BAD" ]; then
   say "changed outside memory/: $(echo "$BAD" | tr '\n' ' ') — thrown away, notes left in the inbox"
   git checkout -q -- . ; git clean -qfd

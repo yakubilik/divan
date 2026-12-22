@@ -106,16 +106,34 @@ index = (brain / "memory/index.md").read_text()
 check("grikoc.md" not in index and "divan.md" in index and "has an @; left out" in (state / "memory-keeper.log").read_text(),
       "a memory file that cannot be checked is left out of the index, and said so", index)
 
-# The model may not touch the index every agent imports: the night is thrown
-# away and its notes wait.
-index_before = (brain / "memory/index.md").read_text()
-model.write_text(f"#!/bin/sh\necho '@/etc/hosts' >> \"{brain}/memory/index.md\"; echo ok\n")
+# The model may not touch the index every agent imports: what it wrote there
+# is put back and the rest of the night goes on.
+model.write_text(f"#!/bin/sh\necho '@/etc/hosts' >> \"{brain}/memory/index.md\"\n"
+                 f"printf '# Divan\\n- a fact\\n- a new one\\n' > \"{brain}/memory/divan.md\"; echo ok\n")
 (inbox / "grikoc").mkdir(exist_ok=True); (inbox / "grikoc/ann-2026-12-09-i.md").write_text("i\n")
 r = keeper()
-check(r.returncode != 0 and (brain / "memory/index.md").read_text() == index_before
-      and (inbox / "grikoc/ann-2026-12-09-i.md").exists() and "memory/index.md" in (state / "memory-keeper.log").read_text(),
-      "a model that writes to the index has its night thrown away", (brain / "memory/index.md").read_text())
-(inbox / "grikoc/ann-2026-12-09-i.md").unlink()
+check(r.returncode == 0 and "/etc/hosts" not in (brain / "memory/index.md").read_text()
+      and "a new one" in (brain / "memory/divan.md").read_text()
+      and not (inbox / "grikoc/ann-2026-12-09-i.md").exists() and "put back" in (state / "memory-keeper.log").read_text()
+      and not subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True).stdout,
+      "what the model wrote in the index is put back, and the night goes on", (brain / "memory/index.md").read_text() + r.stderr)
+
+# A quiet night commits only product files: an admin's staged work elsewhere
+# stays staged and uncommitted.
+(brain / "rules.md").write_text("half done\n"); subprocess.run(git + ["add", "rules.md"], check=True)
+(brain / "memory/divan.md").write_text("# Divan\n- a fact\n- a new one\n- and @x\n")
+r = keeper()
+staged = subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True).stdout
+check(staged.strip() == "A  rules.md" and "rules.md" not in subprocess.run(git + ["show", "--stat", "HEAD"], capture_output=True, text=True).stdout,
+      "a quiet night commits only product files", staged)
+subprocess.run(git + ["rm", "-q", "--cached", "rules.md"], check=True); (brain / "rules.md").unlink()
+
+# An index left uncommitted by a failed commit is committed the next night.
+subprocess.run(git + ["rm", "-q", "--cached", "memory/index.md"], check=True)
+subprocess.run(git + ["commit", "-qm", "index lost"], check=True)
+r = keeper()
+check(not subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True).stdout,
+      "an index left uncommitted is committed on the next night", r.stderr)
 
 model.write_text("#!/bin/sh\necho \"You've hit your weekly limit\"; exit 1\n")
 (inbox / "grikoc").mkdir(exist_ok=True); (inbox / "grikoc/ann-2026-12-09-x.md").write_text("x\n")
