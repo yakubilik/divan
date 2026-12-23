@@ -302,6 +302,12 @@ planning is the order of `queued`, top to bottom, and it is an order somebody
 arranged by hand rather than a sort. Positions are contiguous, and every request
 that moves a card closes the gap behind it and opens one where it goes.
 
+**The backlog holds a ticket.** A card whose ticket is not finished, moved into
+`ice_box`, holds the ticket for as long as it stays there (`ustabasi hold`; a
+running one is stopped, its branch and session kept). Moved to `queued` or
+`in_progress`, the ticket goes on where it was. A held ticket is `held: true`
+with `status: "queued"` in `ustabasi.list`.
+
 **A card has two faces.** The human face is `title` — one line — and `summary`,
 two or three sentences. The agent face is `goal`, `done_criteria`, `verify_cmd`,
 `constraints`, `paths` and `notes`, as long as it needs to be. A card made out of

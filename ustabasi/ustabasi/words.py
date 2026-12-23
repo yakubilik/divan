@@ -244,6 +244,8 @@ EVENTS = {
     "last_call": "reminders over ({why}); said so and stopped",
     "cancelled": "by user",
     "restarted": "by user",
+    "held": "by user",
+    "released": "by user",
     "escalated": "handed to the owner",
     "escalated_unsent": " (no path took it)",
 }

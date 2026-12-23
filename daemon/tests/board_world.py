@@ -5,9 +5,10 @@ the same world `scripts/test_divan.py` builds — the queue as a SQLite file and
 stub CLI, because that database belongs to another program — with a real
 `Server` on a database of its own, so every test starts from an empty board.
 
-The stub CLI takes the three things the daemon and `divan-people requests` ask
+The stub CLI takes the things the daemon and `divan-people requests` ask
 of the real one: `add --json -` (filing a card), `add --repo ... --base ...`
-(filing an approved request) and `note ID TEXT` (answering a ticket).
+(filing an approved request), `note ID TEXT` (answering a ticket), and `hold`,
+`release` and `priority` (a filed card into the backlog and out of it).
 """
 from __future__ import annotations
 
@@ -70,8 +71,14 @@ elif args[:1] == ["note"]:
     conn.commit()
     print("#%d noted" % tid)
     sys.exit(0)
+elif args[:1] in (["hold"], ["release"], ["priority"]):
+    status = {{"hold": "held", "release": "queued"}}.get(args[0])
+    if status:
+        conn.execute("UPDATE tickets SET status=? WHERE id=?", (status, int(args[1])))
+        conn.commit()
+    sys.exit(0)
 else:
-    sys.exit("usage: add | note")
+    sys.exit("usage: add | note | hold | release | priority")
 tid = conn.execute("SELECT COALESCE(MAX(id), 0) FROM tickets").fetchone()[0] + 1
 conn.execute("INSERT INTO tickets (id,title,status,stage,round,repo,branch,base_branch,worktree,"
              "run_dir,created_at,updated_at,started_at,finished_at,card,escalation,verdict,notes)"

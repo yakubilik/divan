@@ -244,6 +244,8 @@ bin/ustabasi note 3 "..."                  # on a blocked/failed ticket: answers
 bin/ustabasi note 3 "..." --criterion      # also a done criterion: appended to the card, even mid-run
 bin/ustabasi escalate 3 "why"              # a chat hands #3's question to the owner now (push + Telegram)
 bin/ustabasi log 3                         # tail the current run
+bin/ustabasi hold 3                        # put #3 aside, however long; a running one is stopped
+bin/ustabasi release 3                     # let it go on, same session, stage and branch
 bin/ustabasi cancel 3 · resume · clean 3 · tick
 bin/ustabasi orphans                       # branches with unmerged work and no live ticket, and leftover processes
 bin/ustabasi orphans --kill                # ...and stop those processes
