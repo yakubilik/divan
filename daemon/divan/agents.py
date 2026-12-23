@@ -266,6 +266,8 @@ def stock_about(description: str | None) -> str | None:
     if text == CREATOR_ABOUT:
         return "creator"
     return next((s["id"] for s in SOURCES if s.get("about") == text), None) if text else None
+
+
 _TREES: dict[str, tuple[float, list[str]]] = {}
 _TREE_TTL = 24 * 3600.0
 MAX_AGENT_BYTES = 200_000
