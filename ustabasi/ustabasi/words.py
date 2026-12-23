@@ -144,6 +144,11 @@ NOTIFY = {
     "ci_cancelled": "cancelled",
     "ci_timed_out": "timed out",
     "ci_startup_failure": "could not start",
+    # a local CI run that covered only commits pushed to main outside the queue
+    "ci_red_outside": "{branch} of {repo} is red after commits pushed outside the queue ({range}): local "
+                      "`{cmd}` {word} (ran locally: {reason}). No ticket of the queue landed them; CI needs "
+                      "a look.\nlog: {log}",
+    "ci_outside_commits": "Pushed outside the queue:",
     # the reminders that stop, the daily digest and a deadline
     "last_call": "{why}, no more reminders.",
     "last_call_how": "When ready: ustabasi note {id} \"...\"  ·  to drop it: ustabasi cancel {id}",

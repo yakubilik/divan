@@ -780,6 +780,39 @@ main checkout like `default_verify_cmd`:
   core — before ringing a red bell. A real test failure, or a second failure on the retry,
   rings red at once.
 
+Commits pushed to the same main **outside the queue** (a Divan chat, the owner's own
+session, another Mac) go through the same local CI. On 22 Dec 2026 navi's last local run
+was on 8057056 and the 19 commits chats pushed after it never ran `make ci`, because only a
+ticket's landing ever queued one.
+
+- Every repository with a `local_ci` entry (and not in `ci_watch_skip`) has its remote main
+  looked at by the tick at most every `outside_push_check_minutes` (default 10; negative
+  turns it off): one `git ls-remote` of `refs/heads/main` where this queue's own landings are
+  pushed (`git remote get-url --push origin`). The live checkout is only read: when the new
+  commit is not in its object store yet, only `origin`'s main is fetched into
+  `refs/remotes/origin/main`, never its HEAD, index, branches or files, and never `--prune`.
+- Nothing is queued when that commit is the last tested one, the one a local run is on, a
+  pending one, the commit of a ticket whose own CI watch is still open (the ticket covers
+  it), behind any of those (main was rewound), or when every commit since the last tested or
+  queued one was landed by a ticket of this queue. The very first look at a repository
+  that was never tested only records where counting starts.
+- Otherwise, once main has stayed on the same commit for `outside_push_quiet_minutes`
+  (default 10), its newest commit is queued — a chat pushing five commits in a row gets one
+  run. A local-only repository (or one with no `gh` or no GitHub remote) queues it then; a
+  repository whose CI GitHub runs queues it only when GitHub could not run it, by the same
+  detection as a ticket's watch: no run within `ci_watch_minutes`, `startup_failure`, or a
+  billing or spending-limit refusal. When GitHub ran it, green or red, nothing runs here.
+- The commit becomes one ticketless pending item (`"ticket": null`, `"source": "push"`,
+  `"why": "pushed outside the queue"`), at most one per repository, the newest, and from there
+  it is an ordinary local CI run: the same coalescing with the tickets landing meanwhile, the
+  same gates, `nice`, throwaway worktree, infra retry and `max_runtime_minutes.local_ci`.
+- Green: recorded in the repository's local CI state and the log line, and `ustabasi ls`
+  shows `local CI: <repo> last tested <sha>: ok`. Red: one red `ci` bell with no ticket
+  naming the repository, the range `<last tested>..<sha>`, the commits pushed outside the
+  queue (`<short sha> <author> <subject>`, the newest ten, then how many more), the command
+  and the log. A run that also covered a landed ticket rings that ticket's bell as before,
+  which then lists the commits pushed outside the queue it covered too.
+
 ### Delivery and builds
 
 Putting an app on the phone is the supervisor's job, not a worker's. On 9 Oct 2026 two

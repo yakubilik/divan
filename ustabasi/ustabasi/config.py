@@ -221,6 +221,15 @@ DEFAULTS = {
     # repos (by main checkout) whose pushed merges always run `local_ci` here without asking
     # GitHub Actions first; equivalent to `"only": true` on the repo's `local_ci` entry
     "local_ci_only": [],
+    # how often the remote main (`git ls-remote origin refs/heads/main`) of each repo with
+    # `local_ci` is looked at for commits pushed outside the queue (Divan chats, a local
+    # session, another machine); negative turns the look off. On 22 Dec 2026 nineteen commits
+    # chats pushed to navi's main never ran `make ci`: only a ticket's landing queued it.
+    "outside_push_check_minutes": 10,
+    # how long that main must stay unchanged before its newest commit is queued for local CI,
+    # so a chat pushing five commits in a row gets one run. A repo whose CI GitHub runs gets
+    # the run only when GitHub could not run it (as for a ticket, within `ci_watch_minutes`).
+    "outside_push_quiet_minutes": 10,
     # what simulators are listed and deleted with when a worktree goes (#268, 14 Oct 2026: the
     # simulators iOS tickets left behind took the disk from 6 to 17 GB in a day). Missing or
     # failing, it is logged once and the cleanup carries on without it.

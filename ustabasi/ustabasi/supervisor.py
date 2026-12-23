@@ -4156,6 +4156,11 @@ def _local_ci_state(conn, repo: str) -> dict:
         "wait_quiet": False,
         "quiet_since": None,
         "infra_retried": False,
+        # what the last finished run tested and how it ended (`ustabasi ls` shows it)
+        "last_run": None,
+        # the look at the remote main for pushes outside the queue (`_check_outside_pushes`):
+        # when it last looked, the sha it saw and since when, the sha it settled, the baseline
+        "outside": {},
         **raw,
     }
 
@@ -4245,10 +4250,10 @@ def _gh_api_json(gh: str, endpoint: str, cwd: str):
         return None
 
 
-def _github_billing_refusal(cfg: dict, t, runs: list[dict]) -> str | None:
+def _github_billing_refusal(cfg: dict, repo: str, runs: list[dict]) -> str | None:
     """Inspect failed runs via `gh api` to tell a GitHub billing/spending-limit refusal
     (failed jobs with zero steps and a billing annotation) from a real workflow failure."""
-    gh, slug = _gh(cfg), _github_slug(t["repo"])
+    gh, slug = _gh(cfg), _github_slug(repo)
     if not (gh and slug):
         return None
     for run in runs:
@@ -4257,7 +4262,7 @@ def _github_billing_refusal(cfg: dict, t, runs: list[dict]) -> str | None:
         rid = run.get("databaseId")
         if not rid:
             continue
-        data = _gh_api_json(gh, f"repos/{slug}/actions/runs/{rid}/jobs", t["repo"])
+        data = _gh_api_json(gh, f"repos/{slug}/actions/runs/{rid}/jobs", repo)
         jobs = (data.get("jobs") if isinstance(data, dict) else None) or []
         if any(j.get("conclusion") == "startup_failure" for j in jobs if isinstance(j, dict)):
             return "GitHub Actions ended with startup_failure"
@@ -4270,7 +4275,7 @@ def _github_billing_refusal(cfg: dict, t, runs: list[dict]) -> str | None:
             jid = job.get("id") or job.get("databaseId")
             if not jid:
                 continue
-            anns = _gh_api_json(gh, f"repos/{slug}/check-runs/{jid}/annotations", t["repo"])
+            anns = _gh_api_json(gh, f"repos/{slug}/check-runs/{jid}/annotations", repo)
             for ann in anns if isinstance(anns, list) else ():
                 if not isinstance(ann, dict):
                     continue
@@ -4280,32 +4285,48 @@ def _github_billing_refusal(cfg: dict, t, runs: list[dict]) -> str | None:
     return None
 
 
-def _github_cannot_run(cfg: dict, t, runs: list[dict], mins: int, gh_failed: bool) -> str | None:
-    """Why GitHub Actions could not run CI for `t`, or None when GitHub actually ran it."""
+def _github_cannot_run(cfg: dict, repo: str, runs: list[dict], mins: int, gh_failed: bool) -> str | None:
+    """Why GitHub Actions could not run the CI of a commit of `repo` whose runs (from
+    `_ci_runs`) are `runs`, or None when GitHub actually ran it."""
     if not runs:
         return (f"no GitHub Actions run seen in {mins} min"
                 + (" (gh could not list the runs)" if gh_failed else ""))
     if any(r.get("conclusion") == "startup_failure" for r in runs):
         return "GitHub Actions ended with startup_failure"
     if any(r.get("conclusion") == "failure" for r in runs):
-        return _github_billing_refusal(cfg, t, runs)
+        return _github_billing_refusal(cfg, repo, runs)
     return None
 
 
-def _queue_local_ci(conn, cfg: dict, lci: dict, t, sha: str, why: str) -> None:
+def _queue_local_ci(conn, cfg: dict, lci: dict, t, sha: str, why: str, **extra) -> bool:
     """Hand a pushed commit to the repo's local CI queue; coalesces with any other pending
-    merges of the same repo while a run is under way or gates hold."""
+    merges of the same repo while a run is under way or gates hold. `t` is None for a commit
+    pushed outside the queue: a ticketless item (`"source": "push"`, plus `extra`), of which
+    a repo keeps one, the newest. True when something was queued."""
     st = _local_ci_state(conn, lci["repo"])
+    if t is None:
+        running = st.get("running") or {}
+        if running.get("sha") == sha or any(it.get("sha") == sha for it in st["pending"]):
+            return False
+        # the newest push covers an older one still waiting: one ticketless item per repo, last
+        st["pending"] = [it for it in st["pending"] if it.get("ticket")]
+        st["pending"].append({"ticket": None, "sha": sha, "why": why, "source": "push", **extra})
+        _save_local_ci_state(conn, lci["repo"], st)
+        behind = f" behind running {running['sha'][:10]}" if running.get("sha") else ""
+        reason = f" (ran locally: {extra['reason']})" if extra.get("reason") else ""
+        log(f"local CI of {lci['name']}: {sha[:10]} {why}{reason}; queued (`{lci['label']}`){behind}")
+        return True
     already = {int(it["ticket"]) for it in st["pending"] if it.get("ticket")}
     already |= {int(i) for i in (st.get("running") or {}).get("tickets") or []}
     if int(t["id"]) in already:
-        return
+        return False
     st["pending"].append({"ticket": int(t["id"]), "sha": sha, "why": why})
     _save_local_ci_state(conn, lci["repo"], st)
     behind = (f" behind running {st['running']['sha'][:10]}"
               if st.get("running") else "")
     db.event(conn, t["id"], "ci", f"{why}; queued for local CI (`{lci['label']}`){behind}")
     log(f"#{t['id']} {why}; queued for local CI (`{lci['label']}`) on {sha[:10]}{behind}")
+    return True
 
 
 def _start_ci_watch(conn, t, cfg: dict, sha: str) -> None:
@@ -4332,20 +4353,22 @@ def _start_ci_watch(conn, t, cfg: dict, sha: str) -> None:
         log(f"#{t['id']} could not start the CI watch: {e!r}")
 
 
-def _ci_runs(cfg: dict, t) -> list[dict] | None:
-    """The runs of the watched commit, newest run per workflow; None when gh could not say."""
-    gh, slug = _gh(cfg), _github_slug(t["repo"])
+def _ci_runs(cfg: dict, repo: str, sha: str, who: str = "") -> list[dict] | None:
+    """The GitHub runs of commit `sha` of `repo`, newest run per workflow; None when gh could
+    not say. `who` starts the log line (`#12` for a ticket's watch)."""
+    gh, slug = _gh(cfg), _github_slug(repo)
     if not (gh and slug):
         return None
+    who = f"{who} " if who else ""
     try:
-        r = subprocess.run([gh, "run", "list", "--repo", slug, "--commit", t["ci_sha"], "--limit", "100",
+        r = subprocess.run([gh, "run", "list", "--repo", slug, "--commit", sha, "--limit", "100",
                             "--json", "databaseId,workflowName,name,status,conclusion,url"],
-                           capture_output=True, text=True, timeout=60, cwd=t["repo"])
+                           capture_output=True, text=True, timeout=60, cwd=repo)
     except (OSError, subprocess.TimeoutExpired) as e:
-        log(f"#{t['id']} gh run list: {e!r}")
+        log(f"{who}gh run list: {e!r}")
         return None
     if r.returncode != 0:
-        log(f"#{t['id']} gh run list failed ({r.returncode}): {(r.stderr or r.stdout).strip()[:200]}")
+        log(f"{who}gh run list failed ({r.returncode}): {(r.stderr or r.stdout).strip()[:200]}")
         return None
     try:
         runs = json.loads(r.stdout or "[]")
@@ -4403,14 +4426,19 @@ def _cleanup_local_ci_run(repo: str, run: dict) -> None:
 def _record_local_ci_outcome(conn, repo: str, st: dict, run: dict, conclusion: str,
                              out_log: Path) -> None:
     """Write `ci_result` and `ci` events on every covered ticket and ring one red CI bell
-    when `conclusion` is red."""
+    when `conclusion` is red: the ticket bell when the run covered a ticket (listing the
+    commits pushed outside the queue it covered too), else one ticketless bell for the
+    commits pushed outside the queue."""
     tids = [int(i) for i in (run.get("tickets") or [])]
+    pushes = list(run.get("pushes") or [])
     cmd = run.get("cmd") or "local"
     why = run.get("why") or "local fallback"
     sha = run.get("sha") or ""
     commit_range = run.get("range")
     st["running"] = None
     st["last_sha"] = sha or st.get("last_sha")
+    st["last_run"] = {"sha": sha, "conclusion": conclusion, "at": db.now(), "tickets": tids,
+                      "pushed": bool(pushes), "range": commit_range, "log": str(out_log)}
     _save_local_ci_state(conn, repo, st)
 
     entry = {
@@ -4429,9 +4457,17 @@ def _record_local_ci_outcome(conn, repo: str, st: dict, run: dict, conclusion: s
         db.update(conn, tid, ci_result=[entry])
         db.event(conn, tid, "ci",
                  f"local ({cmd}): {conclusion} (ran locally: {why}; tested {sha[:10]}{range_note})")
-    log(f"local CI ({cmd}) of {Path(repo).name} at {sha[:10]} ({', '.join(f'#{i}' for i in tids)}): {conclusion}")
+    covers = [f"#{i}" for i in tids] + ([OUTSIDE_PUSH_WHY] if pushes else [])
+    log(f"local CI ({cmd}) of {Path(repo).name} at {sha[:10]} ({', '.join(covers)}): {conclusion}")
 
-    if conclusion not in CI_RED or not tids:
+    if conclusion not in CI_RED:
+        return
+    # the commits since the last tested one that no ticket of the queue landed: a ticket's
+    # landing can bring in what a chat pushed just before it, and that is named too
+    outside = _outside_commit_lines(conn, repo, run.get("from_sha"), sha) if sha else ""
+    if not tids:
+        if pushes:
+            _ring_outside_red(conn, repo, run, conclusion, out_log, outside)
         return
     newest = db.get(conn, tids[-1])
     if newest is None:
@@ -4446,8 +4482,29 @@ def _record_local_ci_outcome(conn, repo: str, st: dict, run: dict, conclusion: s
     notify.send(
         f"#{newest['id']} 🔴 {newest['title']}{covered} — "
         + words.say("notify.ci_red_local", base=newest["base_branch"], cmd=cmd, word=word, why=why, log=out_log)
+        + (f"\n{outside}" if outside else "")
         + f"\n\n{notify.detail_line(newest['id'])}",
         conn=conn, ticket_id=newest["id"], kind="ci", title=newest["title"],
+    )
+
+
+def _ring_outside_red(conn, repo: str, run: dict, conclusion: str, out_log: Path, outside: str) -> None:
+    """The one red `ci` bell of a local run that covered only commits pushed outside the
+    queue: no ticket to name, so it names the repo, the range, those commits, the command
+    and the log."""
+    name = Path(repo).name
+    sha = run.get("sha") or ""
+    from_sha = run.get("from_sha")
+    commit_range = (f"{from_sha[:10]}..{sha[:10]}" if from_sha and from_sha != sha
+                    else run.get("range") or sha[:10])
+    reason = next((it.get("reason") for it in reversed(run.get("pushes") or []) if it.get("reason")),
+                  None) or run.get("why") or OUTSIDE_PUSH_WHY
+    notify.send(
+        f"🔴 {name} — "
+        + words.say("notify.ci_red_outside", branch=OUTSIDE_PUSH_BRANCH, repo=name, range=commit_range,
+                    cmd=run.get("cmd") or "local", word=_ci_word(conclusion), reason=reason, log=out_log)
+        + (f"\n{outside}" if outside else ""),
+        conn=conn, ticket_id=None, kind="ci", title=f"{name}: {OUTSIDE_PUSH_BRANCH}",
     )
 
 
@@ -4498,6 +4555,10 @@ def _reap_local_ci(conn, cfg: dict) -> None:
                     db.event(conn, int(tid), "ci",
                              f"local ({run['cmd']}) hit a stack/infra start failure ({infra_why}); "
                              "retrying once when the machine is quiet")
+                # a push outside the queue the run covered goes back too, unless a newer one
+                # is already waiting (it covers this one)
+                if not any(not it.get("ticket") for it in (st.get("pending") or [])):
+                    requeued += [dict(it) for it in (run.get("pushes") or [])][-1:]
                 st["pending"] = requeued + list(st.get("pending") or [])
                 st["running"] = None
                 st["wait_quiet"] = True
@@ -4547,18 +4608,33 @@ def _ensure_commit_present(repo: str, sha: str) -> None:
 
 def _start_local_ci(conn, cfg: dict, lci: dict, st: dict) -> bool:
     """Detach a throwaway worktree at the newest pending commit of `lci['repo']` and spawn
-    `lci['cmd']` under `nice` and `ustabasi.wrap`. Coalesces all pending merges of this repo."""
+    `lci['cmd']` under `nice` and `ustabasi.wrap`. Coalesces all pending merges of this repo,
+    and the commits pushed outside the queue (a ticketless item) with them."""
     items = list(st.get("pending") or [])
     if not items:
         return False
     repo = lci["repo"]
-    tids = [int(it["ticket"]) for it in items]
+    tickets = [it for it in items if it.get("ticket")]
+    pushes = [it for it in items if not it.get("ticket")]
+    tids = [int(it["ticket"]) for it in tickets]
     sha = items[-1]["sha"]
-    why = items[-1]["why"]
+    if pushes and tickets:
+        # a ticket whose GitHub watch gave up can be handed over after a push outside the
+        # queue that already sits on top of it: the run is on the commit that has them all
+        top = next((it["sha"] for it in reversed(items)
+                    if all(o["sha"] == it["sha"] or _is_ancestor(repo, o["sha"], it["sha"]) for o in items)),
+                   None)
+        sha = top or sha
+    # a run covering a ticket says why the ticket's CI ran here, not why a push did
+    why = (tickets or items)[-1]["why"]
     first_sha = items[0]["sha"]
     parent_first = _git(repo, "rev-parse", "--verify", "--quiet", f"{first_sha}^1", check=False).strip()
-    from_sha = st.get("last_sha") or parent_first or None
-    if len(items) > 1 or (from_sha and from_sha != sha and first_sha != sha):
+    from_sha = (st.get("last_sha") or next((it["from"] for it in pushes if it.get("from")), None)
+                or parent_first or None)
+    # a push outside the queue always names the range since the last tested commit: those
+    # are the commits nobody else tested
+    if (len(items) > 1 or (from_sha and from_sha != sha and first_sha != sha)
+            or (pushes and from_sha and from_sha != sha)):
         base_for_range = from_sha if (from_sha and from_sha != sha) else first_sha
         commit_range: str | None = f"{base_for_range[:10]}..{sha[:10]}"
     else:
@@ -4615,7 +4691,8 @@ def _start_local_ci(conn, cfg: dict, lci: dict, st: dict) -> bool:
         st["quiet_since"] = None
         st["infra_retried"] = False
         _record_local_ci_outcome(conn, repo, st, {
-            "tickets": tids, "cmd": lci["label"], "why": why, "sha": sha, "range": commit_range,
+            "tickets": tids, "pushes": pushes, "cmd": lci["label"], "why": why, "sha": sha,
+            "from_sha": from_sha, "range": commit_range,
         }, "failure", err_log)
         return False
 
@@ -4625,6 +4702,7 @@ def _start_local_ci(conn, cfg: dict, lci: dict, st: dict) -> bool:
         "worktree": str(wt),
         "scratch": str(scratch),
         "tickets": tids,
+        "pushes": pushes,
         "sha": sha,
         "from_sha": from_sha,
         "range": commit_range,
@@ -4642,6 +4720,8 @@ def _start_local_ci(conn, cfg: dict, lci: dict, st: dict) -> bool:
         extra.append("covers " + ", ".join(f"#{i}" for i in tids))
     if commit_range:
         extra.append(f"commits {commit_range}")
+    if pushes:
+        extra.append(OUTSIDE_PUSH_WHY)
     if was_infra_retry:
         extra.append("quiet-machine retry")
     note = f" ({'; '.join(extra)})" if extra else ""
@@ -4684,6 +4764,255 @@ def _start_pending_local_ci(conn, cfg: dict, *, running: int, load: float,
     return running
 
 
+# ---------------------------------------------------------------- pushes outside the queue
+#
+# On 22 Dec 2026 navi's last local CI ran on 8057056 (#267, green at 11:35); the 19 commits
+# chats pushed to the same main after it, up to 963f6ead, never ran `make ci`: local CI was
+# only ever queued from a ticket's own landing. Now every tick may also look at the remote
+# main of each repo with `local_ci` (`git ls-remote`, at most every
+# `outside_push_check_minutes`), and once main has stayed put for `outside_push_quiet_minutes`
+# with commits on it that no ticket of this queue landed and nothing has tested or queued,
+# hands its newest commit to the same local CI queue as a ticketless item. A repo whose CI
+# GitHub runs gets that only when GitHub could not run it, by the same detection as a
+# ticket's watch. The live checkout is only read: its remote ref is fetched, nothing else.
+
+#: Why a ticketless local CI item is there.
+OUTSIDE_PUSH_WHY = "pushed outside the queue"
+
+#: The remote and branch whose pushes are looked at.
+OUTSIDE_PUSH_REMOTE = "origin"
+OUTSIDE_PUSH_BRANCH = "main"
+
+#: How long the look at the remote may take before it counts as failed (it runs inside a tick).
+OUTSIDE_PUSH_GIT_TIMEOUT = 60
+
+#: How many commits pushed outside the queue a red bell lists by name; the rest are counted.
+OUTSIDE_PUSH_LIST = 10
+
+
+def _push_url(repo: str) -> str:
+    """Where this queue's landings on `origin` are pushed (`git remote get-url --push`: the
+    fetch URL unless a push URL is set). The remote main is read there, because that is
+    where the commits it is compared with landed. "" when there is no such remote."""
+    return _git(repo, "remote", "get-url", "--push", OUTSIDE_PUSH_REMOTE, check=False).strip()
+
+
+def _remote_main_sha(repo: str, url: str) -> str | None:
+    """The sha the remote main at `url` points at, by `git ls-remote`: nothing local is
+    written. None when it cannot be read (no such branch, no network, a hung remote)."""
+    ref = f"refs/heads/{OUTSIDE_PUSH_BRANCH}"
+    try:
+        r = subprocess.run(["git", "-C", repo, "ls-remote", "--quiet", url, ref],
+                           capture_output=True, text=True, timeout=OUTSIDE_PUSH_GIT_TIMEOUT,
+                           env={**os.environ, "LC_ALL": "C", "GIT_TERMINAL_PROMPT": "0"})
+    except (OSError, subprocess.TimeoutExpired) as e:
+        log(f"local CI of {Path(repo).name}: could not read {OUTSIDE_PUSH_REMOTE}/{OUTSIDE_PUSH_BRANCH}: {e!r}")
+        return None
+    if r.returncode != 0:
+        log(f"local CI of {Path(repo).name}: could not read {OUTSIDE_PUSH_REMOTE}/{OUTSIDE_PUSH_BRANCH}: "
+            f"{' '.join((r.stderr or r.stdout).split())[:200]}")
+        return None
+    for line in r.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1] == ref and re.fullmatch(r"[0-9a-f]{40,64}", parts[0]):
+            return parts[0]
+    return None
+
+
+def _has_commit(repo: str, sha: str) -> bool:
+    return subprocess.run(["git", "-C", repo, "cat-file", "-e", f"{sha}^{{commit}}"],
+                          capture_output=True).returncode == 0
+
+
+def _is_ancestor(repo: str, older: str, newer: str) -> bool:
+    return subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", older, newer],
+                          capture_output=True).returncode == 0
+
+
+def _ticket_commits(repo: str, t, floor: str | None) -> set[str]:
+    """The commits ticket `t`'s landing at `t['ci_sha']` brought into its base: the branch's
+    own commits and the merge commits the queue made. A local base is landed by
+    `git merge --no-ff` in the checkout, so the base before it is the merge's first parent. A
+    remote base is landed by pushing the branch head, so the base before it is the second
+    parent of the newest merge of the base into the branch on its first-parent line; with no
+    such merge, the branch's first-parent line down to `floor` (which may count a commit the
+    base already had before the branch started as the ticket's)."""
+    head = t["ci_sha"]
+    if remote_base(repo, t["base_branch"]) is None:
+        parents = _git(repo, "rev-list", "--parents", "-n", "1", head, check=False).split()
+        if len(parents) >= 3:
+            return set(_git(repo, "rev-list", head, f"^{parents[1]}", check=False).split())
+        return {head}
+    chain = _git(repo, "rev-list", "--first-parent", "--parents", head,
+                 *([f"^{floor}"] if floor else ["-n", "200"]), check=False).splitlines()
+    for line in chain:
+        parts = line.split()
+        if len(parts) >= 3:
+            return set(_git(repo, "rev-list", head, f"^{parts[2]}", check=False).split())
+    return {line.split()[0] for line in chain if line.strip()} or {head}
+
+
+def _outside_commits(conn, repo: str, base: str | None, sha: str) -> list[str]:
+    """The commits of `base..sha` (newest first) that no ticket of this queue landed: the ones
+    pushed to the base from anywhere else. `sha` alone when there is no `base` (or it is not
+    in the object store any more)."""
+    if base and not _has_commit(repo, base):
+        base = None
+    listed = (_git(repo, "rev-list", sha, f"^{base}", check=False).split() if base
+              else [sha] if _has_commit(repo, sha) else [])
+    if not listed:
+        return []
+    in_range = set(listed)
+    want = Path(repo).expanduser().resolve()
+    landed: set[str] = set()
+    for t in conn.execute("SELECT * FROM tickets WHERE ci_sha IS NOT NULL").fetchall():
+        if t["ci_sha"] not in in_range:
+            continue
+        try:
+            if Path(t["repo"]).expanduser().resolve() != want:
+                continue
+        except OSError:
+            continue
+        landed |= _ticket_commits(repo, t, base)
+    return [c for c in listed if c not in landed]
+
+
+def _outside_commit_lines(conn, repo: str, base: str | None, sha: str) -> str:
+    """The commits pushed outside the queue in `base..sha`, for a red bell: a heading, one
+    `<short sha> <author> <subject>` line each for the newest OUTSIDE_PUSH_LIST, then how many
+    more. "" when there are none."""
+    try:
+        shas = _outside_commits(conn, repo, base, sha)
+    except Exception as e:  # noqa: BLE001  — a bell without the list beats no bell
+        log(f"local CI of {Path(repo).name}: could not list the commits pushed outside the queue: {e!r}")
+        return ""
+    if not shas:
+        return ""
+    shown = _git(repo, "log", "--no-walk=unsorted", "--format=%h %an %s", *shas[:OUTSIDE_PUSH_LIST],
+                 check=False).strip().splitlines()
+    lines = [words.say("notify.ci_outside_commits"), *shown]
+    if len(shas) > len(shown):
+        lines.append(words.say("notify.more", n=len(shas) - len(shown)))
+    return "\n".join(lines)
+
+
+def _open_watch_shas(conn, repo: str) -> set[str]:
+    """The shas whose own ticket CI watch is still open in `repo`: the ticket path covers them."""
+    want = Path(repo).expanduser().resolve()
+    out = set()
+    for t in conn.execute("SELECT repo, ci_sha FROM tickets WHERE ci_sha IS NOT NULL "
+                          "AND ci_since IS NOT NULL AND ci_result IS NULL").fetchall():
+        try:
+            if Path(t["repo"]).expanduser().resolve() == want:
+                out.add(t["ci_sha"])
+        except OSError:
+            continue
+    return out
+
+
+def _check_outside_pushes(conn, cfg: dict) -> None:
+    """Hand the newest commit pushed to a `local_ci` repo's remote main outside the queue to
+    that repo's local CI queue (see the section comment above). At most one look per repo
+    every `outside_push_check_minutes` (negative: never)."""
+    every = float(cfg.get("outside_push_check_minutes", 10))
+    if every < 0:
+        return
+    quiet = max(0.0, float(cfg.get("outside_push_quiet_minutes", 10))) * 60
+    skip = set()
+    for p in cfg.get("ci_watch_skip") or []:
+        try:
+            skip.add(Path(p).expanduser().resolve())
+        except OSError:
+            continue
+    for lci in local_cis(cfg):
+        if Path(lci["repo"]) in skip:
+            continue
+        try:
+            _look_for_outside_push(conn, cfg, lci, every * 60, quiet)
+        except Exception as e:  # noqa: BLE001
+            log(f"local CI of {lci['name']}: error while looking for pushes outside the queue: {e!r}")
+
+
+def _look_for_outside_push(conn, cfg: dict, lci: dict, every: float, quiet: float) -> None:
+    repo = lci["repo"]
+    st = _local_ci_state(conn, repo)
+    seen = dict(st.get("outside") or {})
+    now = db.now()
+    if now - float(seen.get("looked") or 0) < every:
+        return
+    url = _push_url(repo)
+    if not url:
+        return                                  # no remote main to look at
+    sha = _remote_main_sha(repo, url)
+    seen["looked"] = now
+    if sha and sha != seen.get("sha"):
+        seen.update(sha=sha, since=now)
+
+    def keep(**more) -> None:
+        latest = _local_ci_state(conn, repo)
+        latest["outside"] = {**seen, **more}
+        _save_local_ci_state(conn, repo, latest)
+
+    keep()
+    if not sha or sha == seen.get("done"):
+        return
+    running = st.get("running") or {}
+    pending = [it["sha"] for it in st.get("pending") or [] if it.get("sha")]
+    tested = [x for x in (st.get("last_sha"), running.get("sha"), *pending) if x]
+    if sha in tested or sha in _open_watch_shas(conn, repo):
+        keep(done=sha)                          # tested, under way, queued, or a ticket's own watch
+        return
+    if any(_is_ancestor(repo, sha, x) for x in tested if _has_commit(repo, sha)):
+        log(f"local CI of {lci['name']}: {OUTSIDE_PUSH_REMOTE}/{OUTSIDE_PUSH_BRANCH} went back to "
+            f"{sha[:10]}, which is already covered; nothing to run")
+        keep(done=sha)
+        return
+    base = (pending[-1] if pending else None) or running.get("sha") or st.get("last_sha") or seen.get("base")
+    if not base:
+        # nothing has ever been tested here: the first look is where the count starts from
+        log(f"local CI of {lci['name']}: {OUTSIDE_PUSH_REMOTE}/{OUTSIDE_PUSH_BRANCH} is at {sha[:10]}; "
+            f"pushes outside the queue after it run `{lci['label']}`")
+        keep(done=sha, base=sha)
+        return
+    if seen["looked"] - float(seen.get("since") or now) < quiet:
+        if seen.get("since") == now:            # still moving, or not seen standing still long enough
+            log(f"local CI of {lci['name']}: {OUTSIDE_PUSH_REMOTE}/{OUTSIDE_PUSH_BRANCH} moved to {sha[:10]}; "
+                f"queued for local CI once it stays there {quiet / 60:g} min, unless it is covered")
+        return
+    if not _has_commit(repo, sha):
+        # the remote ref only, into its remote-tracking ref and the shared object store: never
+        # the checkout's HEAD, index, branches or files, and no --prune
+        code, said = _remote_git(repo, "fetch", "--quiet", "--no-tags", url,
+                                 f"+refs/heads/{OUTSIDE_PUSH_BRANCH}:"
+                                 f"refs/remotes/{OUTSIDE_PUSH_REMOTE}/{OUTSIDE_PUSH_BRANCH}")
+        err = None if code == 0 else (said or f"exit {code}")
+        if err or not _has_commit(repo, sha):
+            log(f"local CI of {lci['name']}: could not fetch {sha[:10]} to look at it: {err or 'not there'}")
+            return
+    outside = _outside_commits(conn, repo, base, sha)
+    if not outside:
+        keep(done=sha)                          # every commit since `base` came from a ticket of the queue
+        return
+    if lci["only"] or not (_gh(cfg) and _github_slug(repo)):
+        reason = "configured local-only" if lci["only"] else "GitHub Actions unavailable here"
+    else:
+        since = float(seen.get("since") or now)
+        runs = _ci_runs(cfg, repo, sha, f"local CI of {lci['name']}:")
+        watch = float(cfg.get("ci_watch_minutes", 45)) * 60
+        if not ((runs and all(r.get("status") == "completed" for r in runs)) or now - since >= watch):
+            return                              # GitHub still has time to run it
+        reason = _github_cannot_run(cfg, repo, runs or [], int((now - since) // 60), runs is None)
+        if not reason:
+            log(f"local CI of {lci['name']}: GitHub ran CI of {sha[:10]} ({len(outside)} commit(s) "
+                f"{OUTSIDE_PUSH_WHY}): "
+                + ", ".join(f"{r['workflow']} {r.get('conclusion') or r.get('status')}" for r in runs or []))
+            keep(done=sha)
+            return
+    _queue_local_ci(conn, cfg, lci, None, sha, OUTSIDE_PUSH_WHY, reason=reason,
+                    commits=len(outside), **{"from": st.get("last_sha") or seen.get("base")})
+    keep(done=sha)
+
+
 def _check_ci(conn, cfg: dict) -> None:
     """One look per open watch, per tick. Reaps any running local CI first; for GitHub watches,
     over when every run is completed (and there is at least one) or when ci_watch_minutes has
@@ -4695,7 +5024,7 @@ def _check_ci(conn, cfg: dict) -> None:
         if int(t["id"]) in in_local:
             continue
         try:
-            runs = _ci_runs(cfg, t)
+            runs = _ci_runs(cfg, t["repo"], t["ci_sha"], f"#{t['id']}")
             timed_out = db.now() - t["ci_since"] >= float(cfg.get("ci_watch_minutes", 45)) * 60
             done = bool(runs) and all(r.get("status") == "completed" for r in runs)
             if not (done or timed_out):
@@ -4704,7 +5033,7 @@ def _check_ci(conn, cfg: dict) -> None:
             mins = int((db.now() - t["ci_since"]) // 60)
             lci = local_ci_for(cfg, t["repo"])
             if lci:
-                cannot_why = _github_cannot_run(cfg, t, runs, mins, gh_failed)
+                cannot_why = _github_cannot_run(cfg, t["repo"], runs, mins, gh_failed)
                 if cannot_why:
                     _queue_local_ci(conn, cfg, lci, t, t["ci_sha"], cannot_why)
                     continue
@@ -4727,6 +5056,8 @@ def _check_ci(conn, cfg: dict) -> None:
                             conn=conn, ticket_id=t["id"], kind="ci", title=t["title"])
         except Exception as e:  # noqa: BLE001
             log(f"#{t['id']} error while watching CI: {e!r}")
+    # after the watches, so a commit one of them just handed to local CI counts as queued
+    _check_outside_pushes(conn, cfg)
 
 
 def _ci_word(conclusion: str) -> str:
@@ -4790,19 +5121,33 @@ def ci_summary(t, conn=None) -> str | None:
 
 
 def local_ci_status_lines(conn, cfg: dict) -> list[str]:
-    """Lines for `ustabasi ls`: active or queued per-repo local CI runs."""
+    """Lines for `ustabasi ls`: active or queued per-repo local CI runs, and what the last
+    finished run of each repo tested."""
     lines = []
     for lci in local_cis(cfg):
         st = _local_ci_state(conn, lci["repo"])
         run = st.get("running")
         if run:
-            tids = ", ".join(f"#{i}" for i in (run.get("tickets") or []))
+            covers = [f"#{i}" for i in (run.get("tickets") or [])]
+            covers += [OUTSIDE_PUSH_WHY] if run.get("pushes") else []
             lines.append(f"local CI: {lci['name']} running `{run['cmd']}` on {run['sha'][:10]}"
-                         + (f" ({tids})" if tids else ""))
+                         + (f" ({', '.join(covers)})" if covers else ""))
         if st.get("pending"):
-            tids = ", ".join(f"#{it['ticket']}" for it in st["pending"])
+            what = ", ".join(f"#{it['ticket']}" if it.get("ticket")
+                             else f"{it['sha'][:10]} {it.get('why') or OUTSIDE_PUSH_WHY}"
+                             for it in st["pending"])
             kind = "waiting for quiet machine" if st.get("wait_quiet") else "queued"
-            lines.append(f"local CI: {lci['name']} {kind} (`{lci['label']}` for {tids})")
+            lines.append(f"local CI: {lci['name']} {kind} (`{lci['label']}` for {what})")
+        last = st.get("last_run")
+        if not run and isinstance(last, dict) and last.get("sha"):
+            verdict = "RED" if last.get("conclusion") in CI_RED else "ok"
+            covers = [f"#{i}" for i in (last.get("tickets") or [])]
+            covers += [OUTSIDE_PUSH_WHY] if last.get("pushed") else []
+            detail = "; ".join(x for x in (", ".join(covers),
+                                            f"commits {last['range']}" if last.get("range") else "",
+                                            notify.when(float(last.get("at") or db.now()))) if x)
+            lines.append(f"local CI: {lci['name']} last tested {last['sha'][:10]}: {verdict}"
+                         + (f" ({detail})" if detail else ""))
     return lines
 
 
