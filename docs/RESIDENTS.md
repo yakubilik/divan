@@ -120,7 +120,7 @@ flowchart LR
 | Resident state: home chat, proactivity, quiet hours, paused | `residents.py`, `residents` table | `chat.create`, the account pool |
 | Routines and their runs | `residents.py`, `routines` + `routine_runs` tables | the session layer, held CLIs |
 | Silence matcher | `residents.is_silent` | a port of Hermes Agent's matcher (MIT) |
-| Delivery | durable `message.assistant` in the home chat with an `origin`, content-free push | `push.py`, the list's lights |
+| Delivery | durable `message.assistant` in the home chat with an `origin`; a push only when the run marks its report `[PUSH]`, the chat's title over the start of the report | `push.py`, the list's lights |
 | What the agent knows of its own reports | a block put in front of its next message | `session._turn` |
 | Presence | `residents.presence`, `agent.presence` event | chat status, `bg`, run rows |
 | The agent's hands | `divan routine` from the chat's shell | the CLI's `_protocol`, `DIVAN_CHAT_ID` |

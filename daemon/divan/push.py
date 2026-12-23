@@ -1,4 +1,5 @@
-"""Expo push notifications. Content-free by design: no message text leaves the Mac."""
+"""Expo push notifications. A banner is the chat's title over the start of its reply
+(server.notify); every known secret value is blanked out of it before it goes."""
 from __future__ import annotations
 
 import asyncio

@@ -25,6 +25,7 @@ the next chat rather than the next restart.
 from __future__ import annotations
 
 import logging
+import shutil
 import sys
 from pathlib import Path
 
@@ -62,14 +63,24 @@ def house_style() -> str:
 
 
 def secret_line() -> str:
-    """How an agent hands a key to the person without it entering the transcript."""
+    """How an agent uses a key without it becoming a program's argument, and hands
+    one to the person. Another user of the computer reads every running program's
+    arguments with `ps -axww`: a key passed as `-H "Bearer $(security …)"` was in
+    the clear there the moment the command ran (23 Dec 2026)."""
+    find = f"security find-generic-password -s NAME -w{keychain.hint()}"
     return (
-        "To give the person a key or password, never print it. Keep it in the keychain "
+        "Never pass a key or password as an argument to a program (also not through `$(…)`): anyone "
+        "on this computer reads a program's arguments with `ps`. Hand it to the program on stdin: "
+        f"`{find} | program --password-stdin`; for a header, "
+        f"`{find} | sed 's/^/Authorization: Bearer /' | curl -H @- URL`; or through a mode-600 file "
+        f"the same command writes and deletes: `f=$(mktemp) && {find} >\"$f\" && program "
+        "--password-file \"$f\"; rm -f \"$f\"`. Never print it; a command that prints one is refused. "
+        "Where this computer is set to ask, a call that sends a key waits for the person's approval: "
+        "an unattended run should not depend on one. "
+        "To give the person a key or password, keep it in the keychain "
         f"(`… | {sys.executable} -m divan secret put NAME --label 'OpenAI key'`, value on stdin) "
         "or use an existing `rac-secret-…` item, and write `[secret-share rac-secret-NAME label]` "
-        "in your reply: the app shows a chip that copies the value on a tap, for one hour. "
-        f"Use a key in a command as `$(security find-generic-password -s NAME -w{keychain.hint()})`; a command "
-        "that prints one is refused."
+        "in your reply: the app shows a chip that copies the value on a tap, for one hour."
     )
 
 
@@ -100,31 +111,84 @@ def mail_line(cfg) -> str:
 
 def captcha_line() -> str:
     """What an agent does when a browser it drives meets a sign-in page, a
-    two-factor code or a captcha: sign in itself first, hand over only what it
-    cannot pass, never ask. The owner's rule: agents come to the person only
-    when truly stuck."""
+    two-factor code or a captcha: sign in itself first; with no credential, ask
+    the person once which of two safe ways they want; hand the page over only
+    to somebody who is there. The owner's rule: agents come to the person only
+    when truly stuck. A card opened for nobody timed out unseen, and one on a
+    headed window of a sleeping screen showed nothing at all. How a password is
+    taken and kept off a command line is the two secret lines' to say."""
     return (
-        "A sign-in in a browser you drive is yours first. Look before handing it over: your own "
-        "browser profiles already signed in, \"Continue with Google\" through a Google account "
-        f"signed in there, your own keychain (`security dump-keychain{keychain.hint()} | grep svce` "
-        "lists its items; pipe a password from "
-        f"`security find-generic-password -s NAME -w{keychain.hint()}` into the program that types "
-        "it, on stdin, never as an argument, without printing it), a "
-        "mailed code from an inbox you can open. Never retry a password a site refused (it locks "
-        "the account), and signing in is not signing up: no new account, password reset or new app "
-        "grant unless the person asked. Hand the page to the person only when you truly cannot "
-        "pass it: a captcha (never solve one or use a solving service), a code or device "
-        "confirmation you cannot reach, or no credential for the site here (then you may first "
-        "ask for the password the safe way, as the line on taking a password says, and sign in "
-        "yourself); never ask for a password in plain text or for a code in the chat. Run "
-        f"`{sys.executable} -m divan handover --reason "
-        "captcha|login|code` (`--port N` for the browser's DevTools port, `--url-match` part of the "
-        "tab's address if several are open, `--until url:/home` or `--until selector:CSS` for what "
-        "the page shows once it is done) and wait: the chat shows them the page as a card and they "
-        "tap and type into it themselves. You get back only `outcome: done`, `cancelled` or "
-        "`timeout`, never what they typed; exit 0 means done, carry on; anything else, say so and "
-        "stop. The browser needs a DevTools port."
+        "A sign-in in a browser you drive is yours first: try your own signed-in browser profiles, "
+        "\"Continue with Google\" through an account signed in there, your keychain "
+        f"(`security dump-keychain{keychain.hint()} | grep svce`), a mailed code from "
+        "an inbox you can open. Never retry a password a site refused (it locks the account), and "
+        "signing in is not signing up: no new account, password reset or new app grant unless the "
+        "person asked. With no credential, ask the person in one message: the password the safe way, "
+        "or shall you open the page in a window for them to sign in; open that card only on a yes. "
+        "A captcha (never solve one or use a solving service) or a code or device confirmation you "
+        "cannot reach goes to them unasked: say you are opening the window. Open a card only when "
+        "the person's own message started this turn, or the work whose result woke you (a card waits "
+        "10 minutes), say \"the window is just below\", and offer it again after a timeout; otherwise "
+        "open none: say what is needed, and offer the window when they next write. First check with "
+        "a DevTools screenshot that the page shows the sign-in form, and drive the browser headless "
+        "at phone size (`--headless=new --window-size=430,900`): a headed one on a sleeping screen "
+        "streams nothing. Run "
+        f"`{sys.executable} -m divan handover --reason captcha|login|code` (`--port N` the DevTools "
+        "port, `--url-match` part of the tab's address, `--until url:/home` or `selector:CSS` once "
+        "done) and wait: they tap and type into the card themselves. You get back only "
+        "`outcome: done`, `cancelled` or `timeout`, never what they typed; exit 0 means done, carry "
+        "on; else say so and stop."
     )
+
+
+def server_line() -> str:
+    """A link the person was given closes by itself (`divan-share`: 60 minutes)
+    and nobody wakes the idle chat then, so the server behind it must outlive the
+    turn and stop by itself. A background task of the agent's tool dies with the
+    idle chat, and `nohup` fails on a person's daemon (a LaunchDaemon, no console:
+    "can't detach from console"). Checked on the shared Mac, 23 Dec 2026: the perl
+    leader has parent 1 and a session of its own, SIGHUP is ignored down the group,
+    the alarm ends the whole group (a wrapper's child too, which an alarm before
+    `exec` missed), and `kill -- -PID` ends it sooner. Not said on Windows: no setsid."""
+    if sys.platform == "win32":
+        return ""
+    link = "a `divan-share` link" if shutil.which("divan-share") else "a public link"
+    return (
+        f"A server behind a link you gave the person ({link}, a preview) must outlive your turn and "
+        "stop by itself: bind it to 127.0.0.1 and start it detached from the chat with a deadline, "
+        "`perl -e '$SIG{HUP}=\"IGNORE\"; use POSIX; setsid(); $SIG{ALRM}=sub{kill \"TERM\", -$$}; "
+        "alarm 3900; system(@ARGV)==-1 and die \"cannot start $ARGV[0]: $!\\n\"' CMD </dev/null >LOG "
+        "2>&1 & echo $! >\"$TMPDIR/NAME.pid\"` (3900 s is a 60-minute link and a margin: match a "
+        "longer link; `nohup` can fail here with \"can't detach from console\"). CMD is a program and "
+        "its arguments, so variables go through `env` (`env PORT=3000 npm start`); LOG says when it "
+        "could not start. To stop it sooner, `kill -- -$(cat \"$TMPDIR/NAME.pid\")`. Never as "
+        "a background task of your tool: that dies with the idle chat."
+    )
+
+
+# Spending money has its own rule above (claude only, its approval card). What the
+# person already asked to have sent is not asked about again: a routine that mails
+# their weekly report still mails it. That a push is not a draft is no leave to push.
+OUTGOING_LINE = (
+    "A message or mail to another person, a post, or an upload to an outside service is shown to "
+    "the person as a draft first and goes only after they say to send it, unless they already asked "
+    "for that very sending (a routine they set up to mail a weekly report mails it); once sent, "
+    "check it the way the recipient sees it. With nobody in the chat (a routine, a queue chat) and "
+    "no such request, prepare the draft and report it instead of sending. Not drafts: notes to the "
+    "person's own chats or agents (`divan chat send`), a link you give the person, and pushing their "
+    "work where they already asked for it to go; that is no leave to push to a company repository's "
+    "main branch or to production."
+)
+
+
+def phone_line(cfg) -> str:
+    """How the person puts this computer on their phone; only where the link door
+    is on (`link`), which is what pairing a phone needs (`pair.phone`)."""
+    if not getattr(cfg, "link", False):
+        return ""
+    return ("The person connects the Divan iPhone app (\"Divan AI\" on the App Store) by scanning "
+            "the QR code from the \"Connect your phone\" chat or Settings > Connect phone in the "
+            "web panel.")
 
 
 def agent_note_line() -> str:
@@ -254,8 +318,11 @@ def build(cfg, pc, tool: str = "claude") -> str:
         f"- {secret_line()}",
         f"- {take_secret_line()}",
         *([f"- {mail_line(cfg)}"] if mail_line(cfg) else []),
+        *([f"- {phone_line(cfg)}"] if phone_line(cfg) else []),
         *([f"- {askpass.guidance(cfg)}"] if askpass.guidance(cfg) else []),
         f"- {captcha_line()}",
+        f"- {OUTGOING_LINE}",
+        *([f"- {server_line()}"] if server_line() else []),
         *([f"- {language_line(cfg)}"] if language_line(cfg) else []),
         f"- {agent_note_line()}",
         f"- {residents.skill_line(sys.executable)}",
