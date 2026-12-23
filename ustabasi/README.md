@@ -928,6 +928,24 @@ a person can settle it.
   hermes agent in the account) falls back to the old behaviour: the worker's own questions
   go straight to you. A block waits for nothing.
 - A crash and a usage limit never go through triage. They are not questions.
+- **A red check nobody can place** goes through triage too (`triage_kind = red`, prompt
+  `red_prompt`, `ustabasi/red.py`). A repository's check may end its output with one line per red
+  test file, `RED own|main|unknown <kind> <name>` (`own`: green without the ticket's change;
+  `main`: red without it too), and one `FLAKY <kind> <name>` per file that failed and then passed
+  alone. Any `own` goes to the worker as always, with every red file and the path of the whole
+  output. With none, Hermes reads the failure and the machine and gives one of four verdicts:
+  `ticket` (the worker), `flaky` or `environment` (the check runs again, uncounted; Hermes may
+  first start a stopped test container, remove unused Docker networks or clear old build
+  cache), `main` (taken as passed for this ticket, one `ci` bell to the queue chat gets the base
+  repaired, and for six hours the same file asks nobody again). At most twice a round; no
+  account, no answer or a crash: the worker gets it, as before. The reason is a note on the
+  ticket. A file flaky three times over two tickets in fourteen days is put up for repair once
+  (`flaky` notice). A check that prints no such line is judged by its exit code alone.
+- **Waiting is not working.** A check that waits for its turn on the machine keeps `<from> <until>`
+  in `$USTABASI_RUN_DIR/turn-<pid>`; that time counts neither toward the stage's ceiling nor
+  toward a command's.
+- **Nothing moves.** When a ticket could run, nothing holds it, and no ticket has moved for
+  `jam_minutes` (120), the queue chat's Hermes is woken, once until something moves (`jam` notice).
 - **Out of rounds** goes through triage too, as the lead (`triage_kind = ceiling`, prompt
   `ceiling_prompt`). Three outcomes: `accept` — the criteria hold in substance and the
   verifier's last objection is a test the card never asked for or a scope it kept widening
