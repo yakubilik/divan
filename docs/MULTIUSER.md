@@ -16,6 +16,7 @@ way a brand pack is ([BRANDING.md](BRANDING.md)).
 | A person | a macOS user in the people's group (`people.group`), uid in `firewall.uid_min..uid_max` | theirs; home closed (700) |
 | Their daemon | LaunchDaemon `com.divan.person.NAME`, run as them by `divan-serve` | theirs |
 | Its ports | `PORT` (the daemon) and `PORT + 1` (its board gateway) | theirs alone, by the firewall |
+| Its link door | on a site with `people.link_domain`: a door and its tunnel's carrier in `firewall.link_ports`, the tunnel `<NAME>-link.<link_domain>` ([below](#a-phone-from-anywhere)) | theirs alone, by the firewall |
 | Their browser ports | a span of `firewall.browser_span` from `browser_base + (uid - 500) * span` | theirs alone |
 | Their secrets | `~/Library/Keychains/divan.keychain-db`, opened by `divan-serve`, named to the daemon as `DIVAN_KEYCHAIN` | theirs |
 | The shared code | `paths.code` (`/opt/divan`): the admin's checkout, mirrored on the admin's commit | the admin's; people read |
@@ -104,7 +105,8 @@ Every field but `admin.user` is optional; the defaults are shown.
 {
   "admin":    { "user": "ada", "checkout": "",
                 "daemon_port": 8790, "loopback_ports": [], "browser_ports": [9222] },
-  "people":   { "group": "divanpeople", "first_port": 8801, "last_port": 8899 },
+  "people":   { "group": "divanpeople", "first_port": 8801, "last_port": 8899,
+                "default_lang": "", "link_domain": "" },
   "paths":    { "code": "/opt/divan", "hermes": "/opt/hermes", "brain": "/opt/brain",
                 "browsers": "/opt/browsers", "chrome_app": "",
                 "repos": "/opt/repos", "requests": "/opt/divan-requests",
@@ -114,7 +116,7 @@ Every field but `admin.user` is optional; the defaults are shown.
                 "state": "~/.divan/people", "hermes_source": "~/.hermes/hermes-agent" },
   "firewall": { "guard_ports": "8790:8899", "devtools_ports": "9222:9229",
                 "browser_base": 20000, "browser_span": 100, "browser_ports": "20000:29999",
-                "uid_min": 502, "uid_max": 599,
+                "link_ports": "8900:8999", "uid_min": 502, "uid_max": 599,
                 "tailnet_probe_ports": [22, 80, 443, 445, 3389, 5900, 8790] },
   "door":     { "port": 8895 },
   "requests": { "branch_prefix": "request/", "projects": "~/projects",
@@ -139,6 +141,12 @@ Every field but `admin.user` is optional; the defaults are shown.
 - `people.default_lang` (`en`, `tr`, empty by default) is written as
   `default_lang` into a new person's `config.toml`: the language their panel and
   app open in until they pick one. People already set up keep their own file.
+- `people.link_domain` gives every person's daemon a link door of its own, so
+  that their phone reaches it from anywhere ([below](#a-phone-from-anywhere));
+  empty, the default, gives nobody one. `firewall.link_ports` is where those
+  doors are: it must lie outside the other guarded ranges, hold none of the
+  admin's ports and hold one port more than `people.first_port..last_port`.
+  Neither is read on a site without a link domain.
 - `paths.board_door` is the folder of the board door, the same path the admin's
   daemon has in its own `config.toml`; `""` is a computer where people do not see
   the company board: nobody is given a socket's path and nothing is probed.
@@ -349,6 +357,59 @@ refused; `reach the daemon of ADMIN on this computer` must still be refused
 beside them. While the admin's daemon is stopped the first one fails, and the
 person's board says it cannot be reached until that daemon is back.
 
+## A phone from anywhere
+
+The people of a shared Mac reach their Divan from a browser, through the team
+door, and Cloudflare Access is in front of that: a phone's socket cannot sign
+in to it. Their phones come in through a link door instead
+([LINK.md](LINK.md)), pinned at pairing, through a tunnel of the admin's that
+has no Access in front of it. The admin's own door does not serve them: every
+person needs a door of their own, since a door leads to one daemon.
+
+- **Ports.** Every person's daemon gets two ports in `firewall.link_ports`: the
+  door, as far into that range as their daemon's port is into
+  `people.first_port..last_port`, and the tunnel's carrier, one above it.
+  Daemons are two ports apart at least, so no two people share either, and
+  nothing has to be allocated or kept in step: with the defaults the daemon on
+  8803 has its door on 8902 and its carrier on 8903. `divan-firewall` lets only
+  that person listen on them and connect to them, as it does their daemon's
+  own ports; every other port of the range is the admin's.
+- **The daemon.** `divan-person` writes both into the person's launchd job, as
+  `DIVAN_LINK_PORT` (the door) and `DIVAN_LINK_TUNNEL`
+  (`<NAME>-link.<people.link_domain>`). The daemon opens its door from them as
+  if config.toml said `link = true` with that port and tunnel, and writes none
+  of it into the file ([LINK.md](LINK.md#on-a-shared-mac)). The link lines of
+  config.toml stay the person's own, and only root writes the job.
+- **When.** `add` gives a new person their door; `restart` gives one to a
+  person who has none, moves it with their port, and takes it away when the
+  site no longer has a link domain, loading the firewall's rules again first
+  whenever the door changed.
+- **The tunnel.** The admin's cloudflared carries each person's name to their
+  carrier, with no Access application in front of the name.
+- **The phone.** Their daemon opens a chat by itself, once, that says how to
+  connect the Divan AI app; the code it shows is the panel's QR code, renewed
+  while it is open. Settings, **Connect phone**, beside the paired devices,
+  shows it again for a second phone ([PROTOCOL.md](PROTOCOL.md#the-link-door)).
+
+To turn it on:
+
+```bash
+# 1. in the site pack's site.json, under "people":   "link_domain": "example.org"
+sudo python3 ops/people/divan-people install       # site.conf, divan-person, divan-firewall
+# 2. once the update job has put the shared code on a version that reads it
+sudo divan-person restart NAME                     # every person; `list` names them
+# 3. in the admin's cloudflared config, one ingress line per person, above the 404:
+#      - hostname: NAME-link.example.org
+#        service: http://127.0.0.1:CARRIER         # 8900 + (their port - 8801) + 1
+cloudflared tunnel route dns <tunnel-id> NAME-link.example.org
+# and cloudflared started again; then the proof, as that person:
+sudo divan-person check NAME                       # reach their own link door and its carrier
+```
+
+`check` has the probe `reach their own link door and its carrier on this
+computer`, and every other person's door and carrier among the ports it must
+not reach.
+
 ## Shared project memory
 
 Every agent on the computer reads the brain's memory of each product,
@@ -422,7 +483,8 @@ fact noted twice is folded into one by the keeper.
 ## Testing
 
 `sh scripts/check.sh people` runs `ops/people/tests/run.sh`: port allocation
-and firewall rules (a daemon's port and port + 1), `DIVAN_KEYCHAIN`, the
+and firewall rules (a daemon's port and port + 1, and a person's link door and
+its carrier), the launchd job that carries the door, `DIVAN_KEYCHAIN`, the
 browser wrapper, the site pack's checks, the whole request flow against a
 `file://` remote, a new request's notice against a real daemon of its own, the
 team door against stand-in daemons and Access keys, the board door's probes
