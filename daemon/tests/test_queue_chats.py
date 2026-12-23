@@ -524,6 +524,32 @@ def test_the_queue_push_carries_the_chat_id_and_nothing_more(monkeypatch):
     assert posted[0]["data"] == data
 
 
+def test_a_notice_a_restart_is_still_taking_back_stays_hidden(world):
+    # The daemon updated a second after the notice went in: every chat reads
+    # idle at start, and before its turn was taken back the notice looked
+    # like one nobody answered.
+    srv, conn, calls = spy(world["srv"], world["calls"]), world["conn"], world["calls"]
+    pushed = []
+
+    async def notify_(kind, chat):
+        pushed.append(kind)
+    srv.notify = notify_
+    cid = hidden_chat(srv, calls, conn)
+    srv.db.append_event(cid, "message.user", {"text": "notice", "quiet": True})
+
+    async def restart():
+        back = asyncio.Event()
+        srv._recovery_chats = {cid: asyncio.create_task(back.wait())}
+        await srv._surface_notices()
+        assert srv.db.get_chat(cid)["archived"] == 1 and pushed == []
+        finish(srv, cid, "[SILENT]")
+        back.set()
+        await srv._recovery_chats[cid]
+        await srv._surface_notices()
+    asyncio.run(restart())
+    assert srv.db.get_chat(cid)["archived"] == 1 and pushed == []
+
+
 def test_a_notice_left_unanswered_is_shown(world):
     # Every account out: the turn ends with neither turn.done nor turn.error.
     srv, conn, calls = spy(world["srv"], world["calls"]), world["conn"], world["calls"]
