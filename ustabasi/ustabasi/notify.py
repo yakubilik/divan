@@ -111,13 +111,16 @@ def push_body(subject: str, line: str, limit: int = PUSH_BODY_MAX) -> str:
     return f"{subject[:room].rstrip()}… — {line}" if room > 0 else line[:limit]
 
 
-def _rac_payload(ticket_id: int | None, title: str | None, kind: str) -> str:
+def _rac_payload(ticket_id: int | None, title: str | None, kind: str, handed: bool = False) -> str:
     """The push, built from the ticket id, its title and what happened — and nothing else.
 
     Deliberately not from the message text: an escalation quotes the worker, the worker
     quotes the repository, and none of that belongs in a banner that travels through
     Expo's servers. `data` is what the app routes on; the panel opens the ticket and
     `ustabasi show N` has the detail.
+
+    `handed` marks a question handed to the owner (`ustabasi escalate`): the daemon holds
+    back the banner of a fresh question while Hermes has it, and must not hold back this one.
     """
     head = f"ustabasi #{ticket_id}" if ticket_id else "ustabasi"
     first_line = ((title or "").strip().splitlines() or [""])[0].strip()
@@ -126,18 +129,20 @@ def _rac_payload(ticket_id: int | None, title: str | None, kind: str) -> str:
     # phone's own language in their place (divan_push.py).
     # A long title is shortened rather than the line cut off: the line is what
     # a phone in another language reads in its own words.
+    data = {"source": "ustabasi", "ticket": ticket_id, "kind": kind, "screen": "ustabasi"}
+    if handed:
+        data["handed"] = True
     return json.dumps({"title": f"{ICONS.get(kind, '•')} {head}", "body": push_body(first_line, line),
-                       "line": line,
-                       "data": {"source": "ustabasi", "ticket": ticket_id, "kind": kind,
-                                "screen": "ustabasi"}},
+                       "line": line, "data": data},
                       ensure_ascii=False)
 
 
-def _deliver(text: str, ticket_id: int | None, title: str | None, kind: str) -> tuple[bool, dict, bool]:
+def _deliver(text: str, ticket_id: int | None, title: str | None, kind: str,
+             handed: bool = False) -> tuple[bool, dict, bool]:
     """Every configured path, once. Returns (ok, per-path outcomes, whether any was tried)."""
     cfg = config.load()
     paths = {
-        "rac": _run(list(cfg.get("divan_push_cmd") or []), _rac_payload(ticket_id, title, kind),
+        "rac": _run(list(cfg.get("divan_push_cmd") or []), _rac_payload(ticket_id, title, kind, handed),
                     "rac", absent=PUSH_ABSENT),
         "telegram": _run(list(cfg.get("notify_cmd") or []), text, "telegram"),
     }
@@ -176,15 +181,17 @@ def chat_first(conn, ticket_id: int | None, kind: str) -> bool:
 
     The owner, 25 Oct 2026: a question asked from a chat goes to that chat first; only when the
     chat cannot answer it does it come to him. So the first `blocked` of a ticket with an
-    `origin_chat` is recorded (the daemon wakes the chat from that row) and sent nowhere
-    else; the reminder ladder (`chat_first_minutes`) or `ustabasi escalate` reaches him.
-    Every other kind — done, failed, leftover, reminder — goes out as it always has.
+    `origin_chat` is recorded (the daemon puts it in a Hermes queue chat from that row) and
+    sent nowhere else; the reminder ladder (`chat_first_minutes`) or `ustabasi escalate`
+    reaches him. Every other kind — done, failed, leftover, reminder — goes out as it always
+    has. A ticket without one sends its push, whose banner the daemon holds back the same way
+    while Hermes has the question.
     """
     return kind == "blocked" and bool(origin_chat(conn, ticket_id))
 
 
 def send(text: str, *, conn=None, ticket_id: int | None = None, kind: str = "notify",
-         title: str | None = None, phone: bool | None = None) -> bool:
+         title: str | None = None, phone: bool | None = None, handed: bool = False) -> bool:
     """Push `text` down every configured path. True when at least one of them took it.
 
     `text` is the full message and goes to Telegram; the Divan push is built
@@ -196,6 +203,7 @@ def send(text: str, *, conn=None, ticket_id: int | None = None, kind: str = "not
 
     `phone` forces the external paths on (True) or leaves the choice to `chat_first`
     (None): `ustabasi escalate` is the chat handing a question over, and must reach him.
+    `handed` says so on the push too (`_rac_payload`), so the daemon lets that banner through.
     """
     if phone is None and ticket_id and kind == "blocked":
         try:
@@ -219,7 +227,7 @@ def send(text: str, *, conn=None, ticket_id: int | None = None, kind: str = "not
             _warn(f"could not record the chat-first {kind} for #{ticket_id}: {e!r}; sending it out")
             return send(text, conn=conn, ticket_id=ticket_id, kind=kind, title=title, phone=True)
         return True
-    ok, paths, tried = _deliver(text, ticket_id, title, kind)
+    ok, paths, tried = _deliver(text, ticket_id, title, kind, handed)
     if not tried:                      # nothing configured (tests, a bare checkout)
         print(f"[notify] {text}")
         ok = True

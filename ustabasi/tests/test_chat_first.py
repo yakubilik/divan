@@ -1,11 +1,13 @@
-"""A question asked from a chat goes to that chat first, and to the phone only after.
+"""A question goes to a Hermes chat first, and to the phone only after.
 
 The owner, 25 Oct 2026: "if you cannot answer the message that came to you either, then let it come to me." A
 ticket filed from a chat (card.origin_chat) that blocks used to reach him three ways at
 once: the Divan daemon's post into the chat, the push and Telegram. Now the `blocked` row
 is recorded for the chat alone; the first reminder, `chat_first_minutes` later, or the
-chat's own `ustabasi escalate` is what reaches the phone. Both external paths are the fake
-in tests/fakebin/notify, so "not invoked" is read off what it wrote down.
+chat's own `ustabasi escalate` is what reaches the phone. 23 Dec 2026: every question goes
+to a Hermes queue chat in Divan, filed from a chat or not, so the same `chat_first_minutes`
+(45 by default) is the first reminder of both. Both external paths are the fake in
+tests/fakebin/notify, so "not invoked" is read off what it wrote down.
 
 Run: python3 -m unittest discover -s tests -v
 """
@@ -84,6 +86,8 @@ class ChatFirstBlockTest(ChatFirstBase):
         sent = self.sent_for(tid)
         self.assertEqual([s["path"] for s in sent], ["rac", "telegram"])
         self.assertEqual(json.loads(sent[0]["text"])["data"]["kind"], "blocked")
+        self.assertNotIn("handed", json.loads(sent[0]["text"])["data"],
+                         "a fresh question is Hermes's first; the daemon holds its banner back")
         self.assertIn(ASK, sent[1]["text"])
 
     def test_failed_and_done_of_a_chat_ticket_are_delivered_as_today(self):
@@ -105,10 +109,10 @@ class ChatFirstReminderTest(ChatFirstBase):
     def test_the_first_reminder_comes_after_chat_first_minutes_to_the_phone(self):
         tid = self.chat_ticket()
         self.escalate(tid)
-        self.rewind(tid, 19 * 60)
+        self.rewind(tid, 44 * 60)
         self.cli("tick")
         self.assertEqual(self.rows(tid, "reminder"), [], "the chat still has a minute")
-        self.rewind(tid, 2 * 60)                       # 21 minutes: past the default 20
+        self.rewind(tid, 2 * 60)                       # 46 minutes: past the default 45
         self.cli("tick")
         rem = self.rows(tid, "reminder")
         self.assertEqual(len(rem), 1, rem)
@@ -134,13 +138,37 @@ class ChatFirstReminderTest(ChatFirstBase):
         self.cli("tick")
         self.assertEqual(len(self.rows(tid, "reminder")), 1)
 
-    def test_a_ticket_without_a_chat_keeps_reminder_first_minutes(self):
+    def test_a_ticket_without_a_chat_waits_chat_first_minutes_too(self):
+        # its question goes to a Hermes queue chat in Divan all the same, and the board shows
+        # it to the owner only at the cap: no reminder may reach him before the panel does
         tid = self.chat_ticket(chat=None)
         self.escalate(tid)
-        self.rewind(tid, 21 * 60)
+        self.rewind(tid, 44 * 60)
         self.cli("tick")
-        self.assertEqual(self.rows(tid, "reminder"), [], "30 minutes still holds without a chat")
-        self.rewind(tid, 10 * 60)
+        self.assertEqual(self.rows(tid, "reminder"), [], "reminder_first_minutes (30) no longer applies")
+        self.rewind(tid, 2 * 60)
+        self.cli("tick")
+        self.assertEqual(len(self.rows(tid, "reminder")), 1)
+
+    def test_without_a_divan_push_path_a_question_keeps_reminder_first_minutes(self):
+        # no Divan to put the question in a chat: nobody holds it, the owner has it at once
+        self.write_cfg(divan_push_cmd=[])
+        tid = self.chat_ticket(chat=None)
+        self.escalate(tid)
+        self.rewind(tid, 31 * 60)
+        self.cli("tick")
+        self.assertEqual(len(self.rows(tid, "reminder")), 1)
+
+    def test_an_escalated_question_is_reminded_after_reminder_first_minutes(self):
+        # `ustabasi escalate` handed it to the owner; from there it is reminded like any
+        # question already on his phone, not after another chat-first wait
+        tid = self.chat_ticket()
+        self.escalate(tid)
+        self.cli("escalate", str(tid), "why: not mine to answer")
+        self.rewind(tid, 29 * 60)
+        self.cli("tick")
+        self.assertEqual(self.rows(tid, "reminder"), [])
+        self.rewind(tid, 2 * 60)
         self.cli("tick")
         self.assertEqual(len(self.rows(tid, "reminder")), 1)
 
@@ -156,6 +184,7 @@ class EscalateCommandTest(ChatFirstBase):
         self.assertEqual([s["path"] for s in sent], ["rac", "telegram"], sent)
         push = json.loads(sent[0]["text"])
         self.assertEqual(push["data"]["kind"], "blocked")
+        self.assertIs(push["data"]["handed"], True, "the daemon must not hold this banner back")
         self.assertNotIn("account details", json.dumps(push, ensure_ascii=False), "the banner carries no detail")
         self.assertIn(ASK, sent[1]["text"])
         self.assertIn("why: I do not have the account details", sent[1]["text"])

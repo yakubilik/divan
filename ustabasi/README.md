@@ -186,8 +186,8 @@ hourly, six reminders at most, and never between 02:00 and 08:00 (`quiet_hours`)
 `ustabasi note N "..."` or a `cancel` ends the reminders on the next pass — the ticket
 stops being red, which is the whole condition. Every one of those knobs
 (`reminder_first_minutes`, `reminder_every_minutes`, `reminder_max`, `quiet_hours`,
-`reminder_max_age_hours`, and `chat_first_minutes` for a ticket filed from a chat — see
-"Running it") lives in the config.
+`reminder_max_age_hours`, and `chat_first_minutes` for a question that went to a Hermes chat
+in Divan — see "Running it") lives in the config.
 
 That run ends, and its ending is said out loud: one `last_call` message — "no more
 reminders", why it stopped, and the `note` / `cancel` to get back in — rather than
@@ -364,22 +364,30 @@ puts in every agent's environment, into `card.origin_chat`. When the ticket is d
 or failed, the daemon sends the result into that chat and the agent there tells the person —
 the chat that said "I'll tell you when it's done" is the one that does.
 
-**A question asked from a chat goes to that chat first** (the owner, 25 Oct 2026: "if you
-cannot answer the message that came to you either, then let it come to me"). The first
-`blocked` of a ticket with `card.origin_chat` is recorded — the daemon wakes the chat from
-that notifications row, paths `{"chat": {"ok": true}}` — and sent down neither the push nor
-Telegram. The phone hears of it only when the chat does not answer or hands it over:
+**A question goes to a Hermes chat first** (the owner, 25 Oct 2026: "if you cannot answer
+the message that came to you either, then let it come to me"; and 23 Dec 2026: "if I am not
+really needed, I do not want to see it"). The Divan daemon puts every `blocked` with a ticket
+in a hidden Hermes chat of its own, where Hermes settles what he can with
+`ustabasi note N "…" --from hermes`. The first `blocked` of a ticket with `card.origin_chat`
+is recorded for that chat alone — paths `{"chat": {"ok": true}}` — and sent down neither the
+push nor Telegram; one without it sends its push, whose banner the daemon holds back while
+Hermes has the question. The owner hears of it only when Hermes does not settle it or hands
+it over:
 
-- the reminder run starts `chat_first_minutes` (default 20) after the block instead of
-  `reminder_first_minutes`, and its first reminder is the first push and Telegram he gets;
-  after that the usual `reminder_every_minutes` gap, `reminder_max` and quiet hours hold;
+- the reminder run starts `chat_first_minutes` (default 45) after the block instead of
+  `reminder_first_minutes`, for every question that went to a Hermes chat — filed from a
+  chat or not — and its first reminder is the first push and Telegram he gets; after that
+  the usual `reminder_every_minutes` gap, `reminder_max` and quiet hours hold. The Divan
+  board shows the question to him at that same moment if Hermes has not handed it over
+  before; a device question keeps its one evening reminder (`device_reminder_hour`), and a
+  Mac with no Divan push path (`divan_push_cmd`) keeps `reminder_first_minutes`;
 - `ustabasi escalate N "why"` is the chat saying it cannot answer: the question (the
   ticket's `ask`, else its escalation) plus the chat's one-line why goes out at once as a
-  `blocked` push + Telegram, is recorded with its paths, leaves an `escalated` event, and
-  the ticket stays blocked. A ticket that is not blocked is refused (exit 1).
+  `blocked` push marked `handed` + Telegram, is recorded with its paths, leaves an
+  `escalated` event (what the Divan board shows the question by), and the ticket stays
+  blocked. A ticket that is not blocked is refused (exit 1).
 
-`done`, `failed`, `leftover` and every other kind are delivered as before, and a ticket
-without `origin_chat` is untouched.
+`done`, `failed`, `leftover` and every other kind are delivered as before.
 
 ### What a run's environment holds
 

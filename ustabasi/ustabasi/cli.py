@@ -583,10 +583,12 @@ def cmd_priority(a) -> None:
 def cmd_escalate(a) -> None:
     """Hand a blocked ticket's question to the owner now: push and Telegram, kind `blocked`.
 
-    A ticket filed from a chat asks that chat first (notify.chat_first) and reaches the
-    phone only when the chat has not answered within `chat_first_minutes`. This is the chat
-    saying it cannot answer: the question goes out at once, with the chat's own words on
-    why. The ticket stays blocked; his answer comes back the usual way, `ustabasi note`.
+    A question goes to a Hermes chat in Divan first (notify.chat_first, the daemon's queue
+    chat) and reaches the owner only when that chat hands it over, or `chat_first_minutes`
+    after the block. This is the handing over: the question goes out at once, with the
+    chat's own words on why, its push marked `handed` so the daemon does not hold its
+    banner back, and the `escalated` event is what the Divan board shows the question to
+    him by. The ticket stays blocked; his answer comes back the usual way, `ustabasi note`.
     """
     with db.tx() as conn:
         t = db.get(conn, a.id)
@@ -601,7 +603,7 @@ def cmd_escalate(a) -> None:
             head, _, rest = msg.partition("\n")
             msg = f"{head}\n💬 {why}\n{rest}"
         ok = notify.send(msg, conn=conn, ticket_id=t["id"], kind="blocked", title=t["title"],
-                         phone=True)
+                         phone=True, handed=True)
         db.event(conn, t["id"], "escalated", words.say("events.escalated") + (f": {why}" if why else "")
                  + ("" if ok else words.say("events.escalated_unsent")))
     print(f"#{a.id} escalated" + ("" if ok else " — no path took it, see supervisor.log"))

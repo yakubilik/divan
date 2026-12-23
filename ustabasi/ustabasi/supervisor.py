@@ -6827,16 +6827,36 @@ def reminders_for(t, cfg: dict) -> int:
 def _first_gap(conn, t, cfg: dict) -> float:
     """Minutes from the block to the first reminder.
 
-    A question that went only to the chat it was filed from (notify.chat_first) gives that
-    chat `chat_first_minutes` to answer it; the first reminder is then the first time the owner
-    hears of it. A question that already reached his phone — every other ticket, or one the
-    chat handed over with `ustabasi escalate` — keeps `reminder_first_minutes`.
+    A question goes to a Hermes chat in Divan before it goes to the owner: the daemon puts
+    every `blocked` with a ticket in a queue chat of its own, filed from a chat or not, and
+    shows it to him only once Hermes hands it over, or `chat_first_minutes` after the block
+    with the ticket still blocked. The first reminder comes at that same moment, so neither
+    a reminder nor a banner reaches him before the panel does (23 Dec 2026: "if I am not
+    really needed, I do not want to see it"). A question handed over with `ustabasi
+    escalate` already reached his phone; it, a failed ticket, and a question on a Mac with
+    no Divan to go to keep `reminder_first_minutes`.
     """
     first = db.last_notification(conn, t["id"], ("blocked", "failed"))
-    paths = json.loads(first["paths"] or "{}") if first else {}
-    if set(paths) == set(notify.CHAT_ONLY):
-        return cfg.get("chat_first_minutes", 20)
+    if first is not None and first["kind"] == "blocked" and _went_to_hermes(conn, t, first, cfg):
+        return cfg.get("chat_first_minutes", 45)
     return cfg["reminder_first_minutes"]
+
+
+def _went_to_hermes(conn, t, row, cfg: dict) -> bool:
+    """Whether this `blocked` went to a Divan chat for Hermes rather than to the owner.
+
+    Every one does where Divan follows this queue: recorded for a chat alone
+    (notify.chat_first), or sent with a Divan push path configured, whose banner the daemon
+    holds back while Hermes has the question. Not one `ustabasi escalate` sent: that is the
+    question handed to the owner, after the block it belongs to.
+    """
+    paths = json.loads(row["paths"] or "{}")
+    if set(paths) != set(notify.CHAT_ONLY) and not cfg.get("divan_push_cmd"):
+        return False
+    handed = conn.execute(
+        "SELECT 1 FROM events WHERE ticket_id=? AND kind='escalated' AND ts>=? LIMIT 1",
+        (t["id"], t["finished_at"] or 0)).fetchone()
+    return handed is None
 
 
 def reminder_due(conn, t, cfg: dict, now: float) -> int | None:

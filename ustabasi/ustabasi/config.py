@@ -399,10 +399,14 @@ DEFAULTS = {
     # then every reminder_every_minutes, at most reminder_max times. A note or a cancel ends it.
     # A question that needs a device in the owner's hand follows device_reminder_hour instead.
     "reminder_first_minutes": 30,
-    # a ticket filed from a chat (card.origin_chat) asks that chat first: its `blocked` goes to
-    # the chat only, and the first reminder — the first push and Telegram the owner gets — comes
-    # this many minutes later unless the chat answered or handed it over (`ustabasi escalate`).
-    "chat_first_minutes": 20,
+    # a question goes to a Hermes chat in Divan first (the daemon's queue chat, for every ticket,
+    # filed from a chat or not): Hermes settles what he can and the owner hears of it only when
+    # it is handed to him. This many minutes after the block is the cap on that: the first
+    # reminder — the first push and Telegram he gets — comes then unless the question was answered
+    # or handed over sooner (`ustabasi escalate`), and the Divan board shows the question to him at
+    # the same moment. A device question keeps device_reminder_hour; a failed ticket, or a Mac with
+    # no Divan push path (`divan_push_cmd`), keeps reminder_first_minutes.
+    "chat_first_minutes": 45,
     "reminder_every_minutes": 60,
     "reminder_max": 6,
     # a question only a device in the owner's hand answers (unlock the iPad, hold the phone, be at
