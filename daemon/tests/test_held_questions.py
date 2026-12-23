@@ -165,11 +165,13 @@ class Harness:
         wall = run(self.srv.h_ustabasi_list(None, {}))
         ticket = next(t for t in wall["tickets"] if t["id"] == TID)
         card = self.srv.db.divan.card_by_ustabasi(TID)
-        bell = run(self.srv.h_ustabasi_notifications(None, {}))
+        bell = run(self.srv.h_ustabasi_notifications(None, {"held": True}))     # the panel
+        phone = run(self.srv.h_ustabasi_notifications(None, {}))               # the app as installed
         return {"status": card["agent_status"], "detail": card["agent_detail"],
                 "ticket": ticket["status"], "held": bool(ticket.get("held")),
                 "banner": [i for i in bell["items"] if i["ticket"] == TID and i["kind"] == "blocked"
-                           and not i.get("held")]}
+                           and not i.get("held")],
+                "phone": [i for i in phone["items"] if i["ticket"] == TID and i["kind"] == "blocked"]}
 
     def banner_held_back(self, kind: str = "blocked", **extra) -> bool:
         """Whether the queue's own push for this notification is held back by the daemon."""
@@ -197,6 +199,7 @@ def test_a_question_hermes_settles_is_never_asking_and_pushes_nothing(held):
     assert [s["status"] for s in seen] == ["running", "running", "running", "running", "queued"]
     assert all(s["ticket"] != "blocked" for s in seen), "the wall's red count stays as it was"
     assert all(s["banner"] == [] for s in seen), "the bell announces nothing"
+    assert all(s["phone"] == [] for s in seen), "the phone's inbox lists nothing that asks him"
     assert all(s["held"] for s in seen[1:4])
     assert held.chat()["archived"] == 1 and held.pushes == []
 
@@ -220,6 +223,21 @@ def test_a_turn_that_needs_the_owner_hands_the_question_over_with_one_push(held,
     held.surface()
     held.follow()
     assert held.pushes == [held.chat()["title"]], "one push, not two"
+
+
+def test_the_phone_is_given_a_held_question_only_once_it_is_handed_over(held):
+    # The installed app reads no `held` and would draw the notification "asks
+    # you": it is not given it, and its cursor stays below it meanwhile.
+    held.q.block(TID)
+    held.follow()
+    nid = held.q.newest()
+    first = run(held.srv.h_ustabasi_notifications(None, {}))
+    assert [i for i in first["items"] if i["id"] == nid] == [] and first["last"] < nid
+    held.turn("Yakup has to pick: lid open, headphones, or a virtual output.")
+    held.surface()
+    then = run(held.srv.h_ustabasi_notifications(None, {"after": first["last"]}))
+    assert [i["id"] for i in then["items"] if i["ticket"] == TID] == [nid]
+    assert then["last"] >= nid
 
 
 def test_in_a_chat_he_has_in_his_list_the_question_is_his_once_the_turn_ends(held):

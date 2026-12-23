@@ -506,7 +506,8 @@ def test_notice_chat_call_and_inbox_carry_the_chat(world):
     asyncio.run(srv._follow_pass(start))
     assert len([c for c in named(calls, "chat.create") if "#1" in c["title"]]) == 1
     assert named(calls, "chat.send")[0]["chat_id"] == cid
-    inbox = asyncio.run(srv.h_ustabasi_notifications(None, {}))
+    # The panel's read (`held: true`): the question is still Hermes's.
+    inbox = asyncio.run(srv.h_ustabasi_notifications(None, {"held": True}))
     assert [i["chat"] for i in inbox["items"] if i["id"] == nid] == [cid]
 
 

@@ -6001,17 +6001,23 @@ class Server:
 
     async def h_ustabasi_notifications(self, dev: Device, d: dict) -> dict:
         """The queue's messages, kept: the inbox behind the bell on both clients.
-        `after` is the newest id the asker has; only what is newer comes back."""
+        `after` is the newest id the asker has; only what is newer comes back.
+
+        A question is announced only while it is asked of the owner: one Hermes
+        still has, or settled, or that has moved on, is `held`. A client that
+        says it reads `held` (`held: true`, the panel) gets it marked, and
+        raises no banner and counts nothing for it (inbox.ts). Any other — the
+        phone app as installed, which would draw it as "asks you" — does not
+        get it at all; while its question is still open, `last` stays below it,
+        so the phone fetches it once it is handed over."""
         try:
             after = int(d.get("after") or 0)
         except (TypeError, ValueError):
             after = 0
         got = await asyncio.to_thread(ustabasimod.notifications, after,
                                       ustabasimod.INBOX_LIMIT, self.policy.project_for)
-        # A question is announced only while it is asked of the owner: one
-        # Hermes still has, or settled, or that has moved on, is `held`, and
-        # the panel raises no banner and counts nothing for it (inbox.ts).
         asking = [i for i in got.get("items") or [] if i["kind"] == "blocked" and i["ticket"]]
+        pending: list[int] = []              # held, and may yet be handed over
         if asking:
             try:
                 questions = await asyncio.to_thread(ustabasimod.asks)
@@ -6021,10 +6027,16 @@ class Server:
             asks = self._notices()["asks"]
             for item in asking if questions is not None else []:
                 q = questions.get(int(item["ticket"]))
-                handed = (q is not None and item["id"] >= (q.get("nid") or 0)
-                          and not self._is_held(q, asks.get(str(item["ticket"]))))
+                current = q is not None and item["id"] >= (q.get("nid") or 0)
+                handed = current and not self._is_held(q, asks.get(str(item["ticket"])))
                 if not handed:
                     item["held"] = True
+                    if current:
+                        pending.append(item["id"])
+        if not d.get("held"):
+            got["items"] = [i for i in got.get("items") or [] if not i.get("held")]
+            if pending:
+                got["last"] = min(int(got.get("last") or 0), min(pending) - 1)
         # Each one carries the chat it was put in, so pressing it opens the
         # conversation about it rather than the wall.
         for item in got.get("items") or []:

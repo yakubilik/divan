@@ -82,8 +82,10 @@ export interface QueueNotice {
    *  was settled or moved on. No banner and no count for it (inbox.ts). */
   held?: boolean;
 }
+// `held: true`: this panel reads `QueueNotice.held`; a client that does not
+// say so is not given a held question at all (server.h_ustabasi_notifications).
 export const queueNotices = (key: string, after = 0) =>
-  call<{ available: boolean; items: QueueNotice[]; last: number }>(key, 'ustabasi.notifications', { after });
+  call<{ available: boolean; items: QueueNotice[]; last: number }>(key, 'ustabasi.notifications', { after, held: true });
 
 export const ticketNote = (key: string, id: number, text: string) =>
   call<{ message?: string }>(key, 'ustabasi.note', { id, text });
