@@ -247,6 +247,9 @@ class Config:
     # connection that passes is handed to the port above. Off until somebody
     # turns it on by hand: it is a listener the tailnet does not guard.
     # `link_port` 0 means two above `port` (one above is the board's).
+    # DIVAN_LINK_PORT and DIVAN_LINK_TUNNEL open it for one process without a
+    # line in the file (`_link_from_env`): how a shared Mac gives each
+    # person's daemon a door of its own (docs/MULTIUSER.md).
     link: bool = False
     link_port: int = 0
     # A relay for the link door, `host:port` (relay/divan_relay.py, on a server
@@ -458,6 +461,7 @@ class Config:
             if os.environ.get("DIVAN_PORT"):
                 cfg.port = int(os.environ["DIVAN_PORT"])
             cfg.save()
+            cfg._link_from_env()
             return cfg
         return cls._read()
 
@@ -483,6 +487,7 @@ class Config:
             cfg.link_relay = ""
         if not isinstance(cfg.link_tunnel, str):
             cfg.link_tunnel = ""
+        cfg._link_from_env()
         if not isinstance(cfg.owner_name, str):
             cfg.owner_name = ""
         if not isinstance(cfg.default_lang, str):
@@ -566,14 +571,17 @@ class Config:
         # saves every few seconds, and each save wrote its old device list back,
         # so a peer pairing link was dead before the other computer could use it.
         self.reload_devices()
+        # What the file says of the door, not what the environment opened.
+        link, link_port, link_relay, link_tunnel = getattr(self, "_link_file", None) or (
+            self.link, self.link_port, self.link_relay, self.link_tunnel)
         data = {
             "host_name": self.host_name,
             "port": self.port,
             "bind": self.bind,
-            "link": self.link,
-            "link_port": self.link_port,
-            "link_relay": self.link_relay,
-            "link_tunnel": self.link_tunnel,
+            "link": link,
+            "link_port": link_port,
+            "link_relay": link_relay,
+            "link_tunnel": link_tunnel,
             "tunnel_allow_ips": self.tunnel_allow_ips,
             "tunnel_access_team": self.tunnel_access_team,
             "tunnel_access_aud": self.tunnel_access_aud,
@@ -843,6 +851,24 @@ class Config:
         self.link_relay = relay if isinstance(relay, str) else ""
         tunnel = raw.get("link_tunnel")
         self.link_tunnel = tunnel if isinstance(tunnel, str) else ""
+        self._link_from_env()
+
+    def _link_from_env(self) -> None:
+        """`DIVAN_LINK_PORT`, a port, opens the link door there for this
+        process, and `DIVAN_LINK_TUNNEL` names its tunnel; neither is ever
+        written into config.toml, which keeps what it said (`_link_file`, what
+        a save writes back). On a shared Mac `divan-person` puts both in a
+        person's launchd job, which only root writes, and gives every person a
+        door and carrier port of their own (docs/MULTIUSER.md): the link
+        settings stay the person's to set by hand, and a restart without the
+        variables is the door the file describes again. Anything that is not
+        a port is ignored, as is a tunnel without a port."""
+        self._link_file = (self.link, self.link_port, self.link_relay, self.link_tunnel)
+        port = os.environ.get("DIVAN_LINK_PORT", "").strip()
+        if not port.isdigit() or not 1024 <= int(port) <= 65535:
+            return
+        self.link, self.link_port = True, int(port)
+        self.link_tunnel = os.environ.get("DIVAN_LINK_TUNNEL", "").strip() or self.link_tunnel
 
     def refresh_preview_host(self) -> None:
         """Re-read `preview_host` alone if config.toml changed: asked on every

@@ -73,6 +73,18 @@ on, is told when another one pairs here.
 The path is `link`, not `pair`, so an app from before this door says it does
 not recognise the code.
 
+A link with no address of this computer in it, only a relay or a tunnel, is
+good too: the phone goes that way. A computer with none of the three has no
+code to give.
+
+The panel shows the same code as a QR code: Settings, **Connect phone**, beside
+a computer's paired devices (`pair.phone`, [PROTOCOL.md](PROTOCOL.md#the-link-door)).
+It asks for a new code a minute before the one shown runs out, for as long as
+it is open, and says so when the phone has paired. A computer whose door is
+open and that no phone is paired with also opens a chat by itself, once, that
+says step by step how to install the app and pair it, with a button that
+shows that code.
+
 ## On the wire
 
 TLS 1.3, nothing older, no session resumption. The daemon presents its identity
@@ -280,6 +292,25 @@ and the size and timing of what went by. Not the pin: that is inside.
 
 `daemon/scripts/test_link_tunnel.py` runs a real door and a real carrier
 against the phone's side of both. The tunnel itself is not in the test.
+
+## On a shared Mac
+
+Every person on a shared Mac has a daemon of their own, and a door leads to
+one daemon, so each of them has a door of their own too: its port and its
+tunnel's name come from their launchd job, not from their config.toml.
+
+```
+DIVAN_LINK_PORT=8902                     # the door; its carrier is 8903
+DIVAN_LINK_TUNNEL=mira-link.example.org
+```
+
+With `DIVAN_LINK_PORT` set to a port, the daemon runs as if config.toml said
+`link = true`, `link_port` that port and `link_tunnel` that name (the file's own
+`link_tunnel` when the variable is empty); a value that is not a port is
+ignored, and so is a tunnel without a port. Neither is written into the file,
+whose link lines stay what the person wrote. `divan-person` writes both,
+`docs/MULTIUSER.md` says which ports and names, and the admin's tunnel carries
+each name to its carrier.
 
 ## Handing a ticket to a paired computer
 
