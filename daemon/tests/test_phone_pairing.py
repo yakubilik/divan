@@ -25,12 +25,14 @@ def device(did: str, **kw) -> Device:
 
 
 @pytest.fixture
-def srv(monkeypatch):
+def srv(monkeypatch, tmp_path):
     # No network is needed for a route: the tunnel is one, the addresses none.
     monkeypatch.setattr(config, "lan_ip", lambda: None)
     monkeypatch.setattr(config, "tailscale_ip", lambda: None)
     cfg = Config.load()
     cfg.demo = True
+    # A folder of its own for the chat, whatever earlier tests left in the file.
+    cfg.allowed_roots, cfg.default_cwd = [str(tmp_path)], ""
     cfg.link, cfg.link_tunnel = True, "phone.example.org"
     cfg.devices.clear()
     s = Server(cfg)
