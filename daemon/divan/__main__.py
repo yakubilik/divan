@@ -184,6 +184,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
                           file=sys.stderr)
                     logging.getLogger("rac.link").error("tunnel carrier not opened: %s", exc)
                     carrier = None
+        srv.link_door = door
         linked = asyncio.create_task(srv.link_peers.run())
         reaper = asyncio.create_task(srv.reaper())
         # A device revoked from the CLI loses its open sockets within a second.
@@ -211,6 +212,8 @@ def cmd_serve(args: argparse.Namespace) -> None:
         # Meetings a restart cut off carry on from the piece they were on.
         meetings = asyncio.create_task(srv.meetings.recover())
         srv.install_starters()
+        # Once, ever: a chat that says how to put this computer on a phone.
+        phone = asyncio.create_task(srv.offer_phone())
 
         async def stopper() -> None:
             """Stand down once an update has been staged.
@@ -250,6 +253,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
             watch.cancel()
             learner.cancel()
             meetings.cancel()
+            phone.cancel()
             await srv.meetings.close()
             stop.cancel()
             if relayer is not None:
@@ -512,18 +516,12 @@ def _pair_link(cfg: Config, name: str) -> None:
     phone could be talked into trusting another computer with. The token is
     made when the phone spends the code, and never appears here.
     """
-    if not cfg.link:
-        raise SystemExit("The link door is off. Set `link = true` in "
-                         f"{CONFIG_PATH} and restart the daemon, then pair again.")
     from . import link
-    from .config import tailscale_ip
-    port = cfg.resolve_link_port()
-    addrs = [f"{ip}:{port}" for ip in dict.fromkeys([lan_ip(), tailscale_ip()]) if ip]
-    if not addrs:
-        raise SystemExit("No address a phone could reach this computer on (no network?).")
-    relay = cfg.link_relay if link.parse_relay(cfg.link_relay) else ""
-    tunnel = link.parse_tunnel(cfg.link_tunnel) or ""
-    text = link.pair_link(link.Identity.load().fp, link.mint_code(name), addrs, cfg.host_name, relay, tunnel)
+    from .errors import Err
+    try:
+        text, addrs = link.phone_pairing(cfg, name)
+    except Err as exc:
+        raise SystemExit(str(exc))
     try:
         import qrcode
         qr = qrcode.QRCode(border=1)

@@ -1063,6 +1063,12 @@ class Config:
             return str(ipaddress.ip_network(f"{addr}/64", strict=False))
         return str(addr)
 
+    def has_phone(self) -> bool:
+        """Whether a phone is paired here: a device the app said hello from,
+        or one with a push token (`Device.app`). A browser, a helper script and
+        a link pairing whose phone never connected are not one."""
+        return any(d.app or d.push_token for d in self.devices.values())
+
     def resolve_link_port(self) -> int:
         return self.link_port or self.port + 2
 
