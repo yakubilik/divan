@@ -5,8 +5,10 @@
  *
  *  A pairing code is good once and for ten minutes, so the dialog must never
  *  hold one for long: it asks for the next a minute before the last runs out,
- *  on its own clock; a refused ask is tried again ten seconds later, except a
- *  door that is off, which is said once and left; a `phone.paired` from its
+ *  on its own clock; a refused ask is tried again ten seconds later, then twice
+ *  as long each time, except a refusal that asking again cannot change (the door
+ *  is off, nothing leads to it, the computer does not know the request), which
+ *  is said once and left; a `phone.paired` from its
  *  computer (and from no other) turns it into "connected" and closes it; and
  *  closing it stops the asking. The chat message a computer leaves to say how
  *  (origin `pair_phone`) carries the button that opens it, and no other
@@ -54,7 +56,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const load = (p) => import(pathToFileURL(join(out, p)).href);
 const { createElement: h, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
-const { PhonePairDialog, RENEW_EARLY_S, RETRY_S, DONE_MS } = await load('src/components/PhonePair.js');
+const { PhonePairDialog, RENEW_EARLY_S, RETRY_S, RETRY_MAX_S, DONE_MS } = await load('src/components/PhonePair.js');
 const { Timeline } = await load('src/components/Timeline.js');
 const { apply } = await load('src/lib/timeline.js');
 const { useFleet, clientFor, hostKey } = await load('src/lib/fleet.js');
@@ -96,6 +98,7 @@ useFleet.setState({
   call: async (key, type) => {
     asked.push({ key, type });
     const next = answers.shift() ?? { svg: 'last' };
+    if (next.old) throw new Error('unknown type: pair.phone');
     if (next.refuse) throw Object.assign(new Error('no'), { code: next.refuse });
     return { link: 'divan://link?v=2', svg: `<svg>${next.svg}</svg>`, expires_in: 600, expires_at: 0 };
   },
@@ -108,7 +111,8 @@ const words = () => document.querySelector('[data-phone-pair]')?.textContent ?? 
 const RENEW = (600 - RENEW_EARLY_S) * 1000;
 
 let closed = 0;
-answers.push({ svg: 'one' }, { svg: 'two' }, { refuse: 'offline' }, { svg: 'three' });
+answers.push({ svg: 'one' }, { svg: 'two' }, { refuse: 'offline' }, { refuse: 'offline' }, { refuse: 'offline' },
+  { svg: 'three' });
 await act(async () => root.render(h(PhonePairDialog, { hostKey: KEY, onClose: () => { closed++; } })));
 await settle();
 assert.equal(shown(), 'code');
@@ -124,8 +128,13 @@ await fire(RENEW);
 assert.equal(shown(), 'failed', 'a refused ask is said');
 assert.match(words(), /trying again/);
 await fire(RETRY_S * 1000);
-assert.ok(qr().endsWith('<svg>three</svg>'), 'and asked again ten seconds later');
-assert.equal(asked.length, 4);
+assert.equal(shown(), 'failed', 'asked again ten seconds later, and refused again');
+await fire(RETRY_S * 2000);
+await fire(RETRY_S * 4000);
+assert.ok(qr().endsWith('<svg>three</svg>'), 'each wait twice the last, until it is answered');
+assert.equal(asked.length, 6);
+assert.ok(waiting().some((t) => t.ms === RENEW), 'and then it goes on renewing');
+assert.ok(RETRY_MAX_S * 1000 >= RETRY_S * 4000 && RETRY_MAX_S <= 600, 'the wait has a ceiling');
 
 await tell(hostKey(other), 'phone.paired');
 assert.equal(shown(), 'code', 'a phone paired with another computer is not this one');
@@ -142,16 +151,21 @@ await act(async () => root.render(h('div')));
 await settle();
 assert.equal(waiting().length, 0, 'nothing is left waiting once it is closed');
 
-// A door that is off: said once, not asked again.
-answers.length = 0;
-asked.length = 0;
-answers.push({ refuse: 'link_off' });
-await act(async () => root.render(h(PhonePairDialog, { hostKey: KEY, onClose: () => {} })));
-await settle();
-assert.equal(shown(), 'off');
-assert.match(words(), /off on this computer/);
-assert.equal(waiting().length, 0, 'nothing more is asked of a door that is off');
-await act(async () => root.render(h('div')));
+// A door that is off, one nothing leads to, or a computer from before the
+// request: said once, not asked again.
+for (const [why, answer] of [['off', { refuse: 'link_off' }], ['unreachable', { refuse: 'link_unreachable' }],
+                             ['an older computer', { old: true }]]) {
+  answers.length = 0;
+  asked.length = 0;
+  answers.push(answer);
+  await act(async () => root.render(h(PhonePairDialog, { hostKey: KEY, onClose: () => {} })));
+  await settle();
+  assert.equal(shown(), 'off', why);
+  assert.match(words(), /off on this computer/);
+  assert.equal(waiting().length, 0, `nothing more is asked: ${why}`);
+  assert.equal(asked.length, 1);
+  await act(async () => root.render(h('div')));
+}
 
 // The chat a computer opens to say how: its message carries the button.
 let seq = 0;

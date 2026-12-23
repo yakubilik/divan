@@ -17,12 +17,23 @@ import { t } from '../lib/i18n';
 export const APP_STORE = 'https://apps.apple.com/app/id6815430115';
 /** How long before a code runs out the next one is asked for. */
 export const RENEW_EARLY_S = 60;
-/** How long a refused ask waits before asking again. */
+/** How long a refused ask waits before asking again: twice as long after each
+ *  refusal in a row, up to RETRY_MAX_S, and from the start once one is answered. */
 export const RETRY_S = 10;
+export const RETRY_MAX_S = 300;
 /** How long "your phone is connected" stays before the dialog closes. */
 export const DONE_MS = 3000;
 
 type Code = { link: string; svg: string; expires_in: number };
+
+/** A refusal asking again would not change: the door is off or nothing leads
+ *  to it until the computer is set up and restarted, or the computer is from
+ *  before `pair.phone` (a peer that answers "unknown type"). Said once, and the
+ *  dialog stops asking. */
+export function settled(e: any): boolean {
+  return e?.code === 'link_off' || e?.code === 'link_unreachable'
+    || /unknown (type|request)|no such type/i.test(String(e?.message ?? ''));
+}
 type State = { kind: 'wait' } | { kind: 'code'; code: Code } | { kind: 'off' } | { kind: 'failed' } | { kind: 'done' };
 
 export function PhonePairDialog({ hostKey, onClose }: { hostKey: string; onClose: () => void }) {
@@ -36,21 +47,22 @@ export function PhonePairDialog({ hostKey, onClose }: { hostKey: string; onClose
     let live = true;
     let paired = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let retry = RETRY_S;
     const later = (s: number, then: () => void) => { clearTimeout(timer); timer = setTimeout(then, s * 1000); };
     const ask = () => {
       useFleet.getState().call<Code>(hostKey, 'pair.phone', {})
         .then((code) => {
           if (!live || paired) return;
+          retry = RETRY_S;
           setState({ kind: 'code', code });
           later(Math.max(RETRY_S, (Number(code.expires_in) || 600) - RENEW_EARLY_S), ask);
         })
         .catch((e: any) => {
           if (!live || paired) return;
-          // A door that is off stays off until the computer restarts: asking
-          // again every few seconds would only say so again.
-          if (e?.code === 'link_off') { setState({ kind: 'off' }); return; }
+          if (settled(e)) { setState({ kind: 'off' }); return; }
           setState({ kind: 'failed' });
-          later(RETRY_S, ask);
+          later(retry, ask);
+          retry = Math.min(retry * 2, RETRY_MAX_S);
         });
     };
     ask();
