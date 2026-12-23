@@ -79,9 +79,6 @@ CHILD_GRACE_S = 2
 # publishing never reaches every computer at once.
 REFRESHED = ("claude-agent-sdk",)
 REFRESH_EVERY_S = 24 * 3600
-# What `apply` refuses for a moment only; any other failure spends the day.
-PASSING = ("a turn is running", "uncommitted changes", "this checkout has commits",
-           "the checkout changed", "could not read the update revisions")
 RELEASE_AGE_S = 24 * 3600
 PYPI_TIMEOUT_S = 15
 PLAIN_RELEASE = re.compile(r"\d+(?:\.\d+)*")
@@ -402,13 +399,7 @@ async def release(root: Path | None = None) -> dict:
 
 
 class CandidateError(Exception):
-    """The staged revision failed installation or its import check. `lasting`
-    when trying the same again would fail the same way (not a dropped
-    download)."""
-
-    def __init__(self, message: str, lasting: bool = True):
-        super().__init__(message)
-        self.lasting = lasting
+    """The staged revision failed installation or its import check."""
 
 
 class Updater:
@@ -572,36 +563,43 @@ class Updater:
         behind = self.state.get("behind", 0)
         web_todo = panel_needs_build(self.state.get("web") or {})
         if local.get("dirty"):
-            return {"ok": False, "error": "uncommitted changes — refusing to touch this checkout"}
+            return {"ok": False, "passing": True,
+                    "error": "uncommitted changes — refusing to touch this checkout"}
         if self.state.get("ahead", 0) > 0:
-            return {"ok": False, "error": "this checkout has commits that were never pushed"}
+            return {"ok": False, "passing": True,
+                    "error": "this checkout has commits that were never pushed"}
         if not force:
             if behind <= 0 and not web_todo and not pins:
                 return {"ok": False, "error": "already up to date"}
             if not self.is_idle():
-                return {"ok": False, "error": "a turn is running"}
+                return {"ok": False, "error": "a turn is running", "passing": True}
 
         async with self._lock:
             self.state["busy"] = True
             try:
                 local_now = await revision(self.root)
                 if local_now.get("dirty"):
-                    return {"ok": False, "error": "uncommitted changes — refusing to touch this checkout"}
+                    return {"ok": False, "passing": True,
+                            "error": "uncommitted changes — refusing to touch this checkout"}
                 if any(local_now.get(k) != local.get(k) for k in ("sha", "branch")):
-                    return {"ok": False, "error": "the checkout changed since the update check; check again"}
+                    return {"ok": False, "passing": True,
+                            "error": "the checkout changed since the update check; check again"}
                 before = local_now.get("sha")
                 rc, target = await _git(self.root, "rev-parse", "origin/main")
                 if rc or not before:
-                    return {"ok": False, "error": "could not read the update revisions"}
+                    return {"ok": False, "passing": True,
+                            "error": "could not read the update revisions"}
                 rc, _ = await _git(self.root, "merge-base", "--is-ancestor", before, target)
                 if rc:
-                    return {"ok": False, "error": "this checkout has commits that were never pushed"}
+                    return {"ok": False, "passing": True,
+                            "error": "this checkout has commits that were never pushed"}
                 pulled = target != before
                 if pulled and pins:
                     # origin/main moved while the releases were looked up: the
                     # commit goes first, on its own, so a release's failure
                     # can never hold it.
-                    return {"ok": False, "error": "the checkout changed since the update check; check again"}
+                    return {"ok": False, "passing": True,
+                            "error": "the checkout changed since the update check; check again"}
                 if pulled or pins:
                     result = await self._advance(local_now, target, pins)
                     if not result["ok"]:
@@ -961,7 +959,7 @@ class Updater:
                     python = str(staged_env / interpreter.relative_to(interpreter.parent.parent))
                     ok, detail = await self._install_deps(candidate, python, pins=pins)
                     if not ok:
-                        raise CandidateError(f"dependency install failed: {detail}", lasting=False)
+                        raise CandidateError(f"dependency install failed: {detail}")
                     if pins:
                         names = tuple(p.split("==")[0] for p in pins)
                         wanted = " ".join(p.split("==")[1] for p in pins)
@@ -979,7 +977,8 @@ class Updater:
                 # merge itself also refuses conflicting edits made afterwards.
                 now = await revision(self.root)
                 if now.get("dirty") or any(now.get(k) != before.get(k) for k in ("sha", "branch")):
-                    return {"ok": False, "error": "the checkout changed while preparing the update"}
+                    return {"ok": False, "error": "the checkout changed while preparing the update",
+                            "passing": True}
                 # Cancellation or a timed-out hook can arrive after git has
                 # moved HEAD but before its caller receives the exit status.
                 merged = True
@@ -992,8 +991,7 @@ class Updater:
                     # source; no dependency resolver touches the live venv.
                     ok, detail = await self._install_deps(self.root, python, no_deps=True)
                     if not ok:
-                        raise CandidateError(f"could not activate the editable install: {detail}",
-                                             lasting=False)
+                        raise CandidateError(f"could not activate the editable install: {detail}")
                     ok, detail = await self._smoke(self.root, python)
                     if not ok:
                         raise CandidateError(f"activated code failed to import: {detail}")
@@ -1025,8 +1023,7 @@ class Updater:
             if isinstance(exc, CandidateError):
                 if target == before["sha"]:
                     # A release, not a commit, failed: the commit is fine.
-                    return {"ok": False, "error": detail, "candidate": True,
-                            "lasting": exc.lasting}
+                    return {"ok": False, "error": detail, "candidate": True}
                 return await self._fail_commit(after, detail)
             return {"ok": False, "error": detail}
         finally:
@@ -1108,11 +1105,12 @@ class Updater:
         """Move REFRESHED to their newest day-old releases, at most once a day.
 
         The day is spent by any attempt: nothing newer, a switch (its restart
-        does not start another), a failure (tried again tomorrow), or a release
-        that cannot run here (written down, and not tried again). Only what
-        passes by itself leaves it unspent, so the next interval tries again:
-        PyPI unreachable, the versions unreadable, a turn that began, somebody
-        working in the checkout (PASSING).
+        does not start another), or a failure, tried again tomorrow. A release
+        that fails in the copy two days running (a dropped download fails
+        once) is written down and not tried again. Only what passes by itself
+        leaves the day unspent, so the next interval tries again: PyPI
+        unreachable, the versions unreadable, a turn that began, somebody
+        working in the checkout (`apply`'s `passing`).
         """
         stamp = self._refresh_stamp()
         if stamp is None:
@@ -1120,9 +1118,10 @@ class Updater:
         try:
             if time.time() - stamp.stat().st_mtime < REFRESH_EVERY_S:
                 return {"ok": False, "error": "refreshed today"}
-            failed = set(stamp.read_text(encoding="utf-8").split())
+            # "name==v" will not run here; "name==v?" failed once.
+            marks = set(stamp.read_text(encoding="utf-8").split())
         except (OSError, ValueError):
-            failed = set()
+            marks = set()
         installed = (await self._versions(self.python, REFRESHED) or "").split()
         if len(installed) != len(REFRESHED):
             return {"ok": False, "error": "could not read the installed versions"}
@@ -1132,20 +1131,25 @@ class Updater:
             if newest is None:
                 return {"ok": False, "error": "PyPI could not be reached"}
             pin = f"{name}=={newest}"
-            if newest and release_key(newest) > release_key(have) and pin not in failed:
+            if newest and release_key(newest) > release_key(have) and pin not in marks:
                 pins.append(pin)
         res = {"ok": False, "error": "already up to date"}
         if pins:
             log.info("updater: installing %s", ", ".join(pins))
             res = await self.apply(pins=tuple(pins))
-            if res.get("lasting"):
-                failed.update(pins)
-                log.warning("updater: %s will not run here, not tried again: %s",
-                            ", ".join(pins), res.get("error"))
+            if res.get("passing"):
+                return res
+            if res.get("candidate"):
+                again = {p for p in pins if f"{p}?" in marks}
+                marks |= again | {f"{p}?" for p in pins}
+                log.warning("updater: %s failed in the copy%s: %s", ", ".join(pins),
+                            ", not tried again" if again else ", trying again tomorrow",
+                            res.get("error"))
             elif not res.get("ok"):
-                if str(res.get("error") or "").startswith(PASSING):
-                    return res
                 log.warning("updater: could not install %s, trying again tomorrow: %s",
                             ", ".join(pins), res.get("error"))
-        stamp.write_text(" ".join(sorted(failed)), encoding="utf-8")
+        if not res.get("candidate"):
+            # A strike counts only in a row.
+            marks = {m for m in marks if not m.endswith("?")}
+        stamp.write_text(" ".join(sorted(marks)), encoding="utf-8")
         return res

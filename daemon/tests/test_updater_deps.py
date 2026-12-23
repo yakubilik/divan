@@ -761,21 +761,26 @@ def test_an_sdk_already_newest_costs_no_copy_and_no_restart(env, repos, monkeypa
     assert (env.bin / ".venv-refreshed").exists()
 
 
-@pytest.mark.parametrize("failure", ["install", "cli"])
-def test_a_release_that_will_not_run_here_is_written_down_not_retried(env, repos, monkeypatch, failure):
-    py = _fake_sdk_python(env.bin, env.log, installs=failure != "install", cli_ok=failure != "cli")
+@pytest.mark.parametrize("failure", ["pip", "install", "cli"])
+def test_a_release_that_fails_two_days_running_is_written_down(env, repos, monkeypatch, failure):
+    py = _fake_sdk_python(env.bin, env.log, installs=failure != "install", cli_ok=failure != "cli",
+                          pip_rc=int(failure == "pip"))
     newest = ["2.0"]
     u, restarts, asked = _refreshing(repos, py, monkeypatch, lambda: newest[0])
-    asyncio.run(u.tick())
-    venv = py.parent.parent
-    assert restarts == [] and not venv.is_symlink() and (venv / "sdk-version").read_text().strip() == "1.0"
-    assert not list(env.bin.glob(".venv-update-*")) and u._environment_lock is None
-    assert u.failed is None and not any("failed" in b for b in u.blockers())
     stamp = env.bin / ".venv-refreshed"
-    assert stamp.read_text().split() == ["claude-agent-sdk==2.0"]
-    _age(stamp)
+    venv = py.parent.parent
+    for day, marks in ((1, ["claude-agent-sdk==2.0?"]),
+                       (2, ["claude-agent-sdk==2.0", "claude-agent-sdk==2.0?"])):
+        asyncio.run(u.tick())
+        assert restarts == [] and not venv.is_symlink()
+        assert (venv / "sdk-version").read_text().strip() == "1.0"
+        assert not list(env.bin.glob(".venv-update-*")) and u._environment_lock is None
+        assert u.failed is None and not any("failed" in b for b in u.blockers())
+        assert sorted(stamp.read_text().split()) == marks
+        assert len(_calls(env.log, "claude-agent-sdk==2.0")) == day
+        _age(stamp)
     asyncio.run(u.tick())
-    assert len(_calls(env.log, "claude-agent-sdk==")) == 1
+    assert len(_calls(env.log, "claude-agent-sdk==2.0")) == 2
     # A newer release gets its own try.
     newest[0] = "3.0"
     _age(stamp)
@@ -783,12 +788,12 @@ def test_a_release_that_will_not_run_here_is_written_down_not_retried(env, repos
     assert _calls(env.log, "claude-agent-sdk==3.0")
 
 
-def test_a_failure_that_may_pass_spends_the_day_but_writes_nothing_down(env, repos, monkeypatch):
+def test_a_failure_that_may_pass_spends_the_day_and_one_strike(env, repos, monkeypatch):
     py = _fake_sdk_python(env.bin, env.log, pip_rc=1)
     u, restarts, asked = _refreshing(repos, py, monkeypatch, "2.0")
     asyncio.run(u.tick())
     stamp = env.bin / ".venv-refreshed"
-    assert restarts == [] and stamp.exists() and stamp.read_text().split() == []
+    assert restarts == [] and stamp.read_text().split() == ["claude-agent-sdk==2.0?"]
     assert u.failed is None and not list(env.bin.glob(".venv-update-*"))
     asyncio.run(u.tick())
     assert len(_calls(env.log, "claude-agent-sdk==2.0")) == 1
@@ -798,6 +803,7 @@ def test_a_failure_that_may_pass_spends_the_day_but_writes_nothing_down(env, rep
     try:
         asyncio.run(u.tick())
         assert restarts == [1] and len(_calls(env.log, "claude-agent-sdk==2.0")) == 2
+        assert stamp.read_text().split() == []
     finally:
         _release_lock(u)
 
@@ -821,9 +827,27 @@ def test_a_commit_that_arrives_meanwhile_goes_first_and_alone(env, repos):
     _commit_dep(repos.other, "b")
     asyncio.run(u.check())
     res = asyncio.run(u.apply(pins=("claude-agent-sdk==2.0",)))
-    assert not res["ok"] and res["error"].startswith(upd.PASSING)
+    assert not res["ok"] and res["passing"]
     assert _git(repos.work, "rev-parse", "HEAD") == repos.start
     assert u.failed is None and not _calls(env.log, "pip install")
+
+
+def test_a_pypi_answer_without_releases_is_said_and_counts_as_nothing_newer(monkeypatch, caplog):
+    class Answer:
+        def raise_for_status(self): pass
+        def json(self): return {"info": {"version": "9.9"}}
+
+    class Client:
+        def __init__(self, **kw): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def get(self, url): return Answer()
+    import httpx
+    monkeypatch.setattr(httpx, "AsyncClient", Client)
+    u = upd.Updater(SimpleNamespace(auto_update=True), lambda: True, None, lambda: None)
+    with caplog.at_level("WARNING", logger="rac.updater"):
+        assert asyncio.run(u._newest("claude-agent-sdk")) == ""
+    assert "no longer lists the releases" in caplog.text
 
 
 def test_the_sdk_check_starts_the_bundled_cli_for_real(tmp_path):
