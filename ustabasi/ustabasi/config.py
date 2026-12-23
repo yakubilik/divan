@@ -119,6 +119,9 @@ DEFAULTS = {
     # week's red checks were suites timing out under it, each costing a worker round. Verifier
     # and triage runs are not held. 0 turns it off.
     "max_load_per_core": 2.0,
+    # work that could run, nothing holding it, and nothing moved for this long: Hermes is woken,
+    # once until something moves again (supervisor._check_jam). 0 turns it off.
+    "jam_minutes": 120,
     # a check killed at its ceiling with no failing test in its output while the one-minute load
     # per core was over `max_load_per_core` is the machine's problem, not the work's: it goes
     # back to the check stage without counting toward max_crashes, any number of times, and
