@@ -792,6 +792,10 @@ def verifier_owner_rule(owner_language: str) -> str:
             "commands as they are.")
 
 
+#: a red check reaches the verifier only when the queue has settled that it is not the ticket's
+RED_ON_THE_BASE = " (every red file is red on the base branch too, see the notes: not a finding against this ticket)"
+
+
 def verifier_prompt(ticket, card: dict, notes: list[dict], report: dict | None, diff: str, check_output: str, check_exit: int | None, previous: dict | None = None,
                     delivery: dict | None = None, skipped: list[str] | None = None,
                     owner_language: str = "en") -> str:
@@ -809,7 +813,7 @@ Be skeptical. The worker's own report is a claim, not evidence. A criterion coun
 
 === MECHANICAL CHECK ===
 command: {card.get('verify_cmd') or '(none configured)'}
-exit code: {check_exit if check_exit is not None else '(not run)'}
+exit code: {check_exit if check_exit is not None else '(not run)'}{RED_ON_THE_BASE if check_exit else ''}
 output tail:
 {check_output}
 
@@ -900,3 +904,56 @@ def ceiling_prompt(ticket, card: dict, notes: list[dict], report: dict | None, v
              + ", what you decided and why.",
              ]
     return "\n".join(lines)
+
+
+def red_schema(owner_language: str = "en") -> dict:
+    tongue = owner_tongue(owner_language)
+    return {
+        "type": "object",
+        "properties": {
+            "verdict": {"type": "string", "enum": ["ticket", "flaky", "main", "environment"],
+                        "description": "ticket: this change is why, the worker fixes it. flaky: the test fails now "
+                                       "and then whatever the change. main: it is red on the base branch without "
+                                       "this change. environment: the machine is why (Docker, disk, memory, network, "
+                                       "a dead service)."},
+            "reason": {"type": "string", "description": "What you saw that settles it, in one plain sentence"
+                                                        + (f", in {tongue}" if tongue else "") + "."},
+        },
+        "required": ["verdict", "reason"],
+    }
+
+
+def red_prompt(ticket, card: dict, notes: list[dict], code: int, reds: dict[str, str], excerpt: str, log_file,
+               merged: bool, owner_language: str = "en") -> str:
+    """Whose is this red? Asked only when the check could not tell by itself: a worker sent
+    after a red that is not the ticket's spends a round finding that out."""
+    base = ticket["base_branch"]
+    return "\n".join([
+        "RED CHECK. The mechanical check of the ticket below failed, and it is not clear that this ticket's change "
+        "is why. Find out why before a worker is sent after it. You decide; you do not repair the code.",
+        "",
+        "=== TICKET ===",
+        _card_block(ticket, card, for_worker=False),
+        _notes_block(notes),
+        "",
+        f"=== THE CHECK (exit {code}{f', with {base} merged into the branch' if merged else ''}) ===",
+        "Red files, as the check itself told them apart (`main`: also red without this ticket's change, on the same "
+        "machine, so the base branch or the machine; `unknown`: it could not tell):",
+        *(f"- {what}: {whose}" for what, whose in reds.items()),
+        f"The whole output: {log_file}",
+        "Where it first went wrong:",
+        excerpt,
+        "",
+        "=== HOW ===",
+        f"- Read the failure and the diff (`git diff {base}...HEAD`), then look at the machine: `docker ps -a`, "
+        "`df -h`, `memory_pressure`, `sysctl vm.loadavg`, the logs of the service that did not answer.",
+        "- Run a red file again only by itself, never the whole check.",
+        "- When the machine is why, put it right if that is one of these, then say `environment`: start a shared "
+        "test container that has stopped; remove Docker networks no container uses; `docker builder prune -f "
+        "--filter until=3h` when Docker's own disk is full; stop, by its pid, a process a finished ticket left "
+        "behind. Never `docker system prune`, never `pkill` or `killall`, never a process of a running ticket or "
+        "of a chat.",
+        "- Do not edit, commit, merge, push, change a setting, or skip or weaken a test. Do not file a ticket: "
+        "what is red on the base branch is passed on for you.",
+        "- `ticket` when you cannot tell: the worker then looks at it.",
+    ])

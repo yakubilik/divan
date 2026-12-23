@@ -50,6 +50,8 @@ Role comes from USTABASI_ROLE (set by the supervisor). Behaviour knobs via env:
                        skip_once covers it once the prompt names the skipped criteria
   FAKE_CEILING_MODE  = accept | retry | ask | crash, what triage decides when a ticket is
                        out of rounds (default accept)
+  FAKE_RED_VERDICT   = ticket | flaky | main | environment | crash, whose Hermes says a red
+                       check is (default ticket)
   FAKE_BLOCKED_ON    = JSON list of questions a blocked worker asks
   FAKE_SECRET        = the credential triage "finds" on this machine
   FAKE_DETACH_PIDFILE = any role: first start `python -m http.server` in the run's cwd in a
@@ -612,6 +614,13 @@ if role == "triage" and prompt.startswith("RAN OUT OF ROUNDS"):
                        "ask": "Keeping the old screen or replacing it is a product call."}.get(cmode, "?"),
             "note": "Add the README line about the flag; nothing else is in scope." if cmode == "retry" else "",
             "question": "keep the old chat screen, or bring in the new one?" if cmode == "ask" else ""})
+    sys.exit(0)
+
+if role == "triage" and prompt.startswith("RED CHECK."):
+    verdict = os.environ.get("FAKE_RED_VERDICT", "ticket")
+    if verdict == "crash":
+        sys.exit(1)
+    result({"verdict": verdict, "reason": f"seen on the machine: {verdict}"})
     sys.exit(0)
 
 if role == "triage":

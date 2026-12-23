@@ -1503,6 +1503,20 @@ CI_RED = ("CI is red, and making it green is your job, whether or not this ticke
           "what needs him: money, a key, a sign-in or a product choice. ")
 
 
+#: What a queue chat is told to do about the notices that come from no ticket's end.
+NOTICE_JOB = {
+    "ci": CI_RED,
+    "flaky": ("Getting this test repaired is your job. When no open ticket is about it yet, file exactly one "
+              "with `ustabasi add` that finds why it fails now and then and repairs that, never by a retry, a "
+              "skip or a longer timeout alone. "),
+    "jam": ("The queue is stuck and its own clean-up did not free it: finding out why and getting it moving is "
+            "your job. Look at `ustabasi ls`, the queue's supervisor.log, the running tickets' processes, Docker "
+            "and the disk. You may restart a stuck ticket, start a stopped test container, and stop by its pid a "
+            "process a finished ticket left behind; never cancel a ticket, change the queue's settings, or touch "
+            "a ticket that is held on purpose. "),
+}
+
+
 def follow_message(f: dict) -> str:
     """What the filing chat is told. It reads as a note from the queue, and it
     tells the agent what to do with it: the person is waiting in this chat."""
@@ -1562,7 +1576,7 @@ def notice_message(f: dict, lang: str = "", hidden: bool = False) -> str:
               "weakening the ticket's check. When you settled it, nothing is needed from him. "
               if asks and tid else "")
     tail = ("The ticket queue (ustabasi) sent this to Yakup; this chat is where he reads "
-            "it and answers it. " + settle + (CI_RED if f["kind"] == "ci" else "")
+            "it and answers it. " + settle + NOTICE_JOB.get(f["kind"], "")
             + (HIDDEN_RULE + "Open that reply with what Yakup has to do now, in one line, "
                "and only then what happened." if hidden else LEAD_WITH)
             + f" Then say what happened in a few plain lines, in {language}"

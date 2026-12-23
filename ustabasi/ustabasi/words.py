@@ -148,6 +148,10 @@ NOTIFY = {
     "ci_red_outside": "{branch} of {repo} is red after commits pushed outside the queue ({range}): local "
                       "`{cmd}` {word} (ran locally: {reason}). No ticket of the queue landed them; CI needs "
                       "a look.\nlog: {log}",
+    # what the queue's Hermes is asked to look at when no ticket is the reason
+    "base_red": "{base} is red by itself, not through a ticket (seen by the check of #{id}): {what}\nrepo: {repo}",
+    "flaky": "failed and then passed alone, again and again in the last {days} days: {what}\nrepo: {repo}",
+    "jam": "nothing has moved for {minutes} minutes and {n} ticket(s) could run: {ids}",
     "ci_outside_commits": "Pushed outside the queue:",
     # the reminders that stop, the daily digest and a deadline
     "last_call": "{why}, no more reminders.",
