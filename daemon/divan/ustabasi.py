@@ -168,7 +168,11 @@ def _ticket(row: sqlite3.Row, last_event: dict | None,
     return {
         "id": row["id"],
         "title": row["title"],
-        "status": row["status"],
+        # A ticket put aside (`ustabasi hold`) is, for every reader that only
+        # knows the older statuses, a queued one that does not start: `held`
+        # says why, and puts its card in the backlog (`divan.column_for`).
+        "status": "queued" if row["status"] == "held" else row["status"],
+        "held": row["status"] == "held",
         "stage": row["stage"],
         "round": row["round"],
         "repo": row["repo"],
@@ -453,6 +457,16 @@ async def note(ticket_id: int, text: str) -> dict:
 async def cancel(ticket_id: int) -> dict:
     """Stop a ticket. A running one is killed with its process group."""
     return {"ok": True, "message": await _cli("cancel", str(int(ticket_id)))}
+
+
+async def hold(ticket_id: int) -> dict:
+    """Put a ticket aside until `release`. A running one is stopped."""
+    return {"ok": True, "message": await _cli("hold", str(int(ticket_id)))}
+
+
+async def release(ticket_id: int) -> dict:
+    """Let a held ticket go on where it was. One that is not held stays as it is."""
+    return {"ok": True, "message": await _cli("release", str(int(ticket_id)))}
 
 
 async def restart(ticket_id: int) -> dict:
