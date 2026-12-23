@@ -14,6 +14,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { aboutOf } from '../src/roster';
 import { useStore, useT } from '../src/store';
 import { useColors } from '../src/theme';
 import { Button, Icon, Label, Rule, Segmented, Skeleton, Text, TextInput } from '../src/components/ui';
@@ -227,7 +228,7 @@ function Body() {
                   id: a.id,
                   label: `${a.glyph ? `${a.glyph}  ` : ''}${a.label || a.name}`
                     + (a.scope === 'project' ? ` · ${T('ncProjectAgent')}` : ''),
-                  hint: a.description || a.name,
+                  hint: aboutOf(a, T) || a.name,
                 })),
               ]}
               value={agentId ?? ''}

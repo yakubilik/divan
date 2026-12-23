@@ -18,6 +18,15 @@ export function stateOf(r: Resident): PresenceState {
   return (r.presence?.state ?? 'idle') as PresenceState;
 }
 
+/** The descriptions this app wrote itself (`about_id`), by key: shown in the
+ *  reader's language. One the owner changed has no id and is shown as written. */
+const ABOUT: Record<string, Key> = { hermes: 'agentAboutHermes', creator: 'agentAboutCreator' };
+
+export function aboutOf(a: { description?: string | null; about_id?: string | null }, T: (key: Key) => string): string {
+  const key = a.about_id ? ABOUT[a.about_id] : undefined;
+  return key ? T(key) : (a.description || '');
+}
+
 export function nameOf(r: Resident): string {
   return r.label || r.agent_id;
 }

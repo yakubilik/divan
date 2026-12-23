@@ -22,7 +22,7 @@ import { useFleet } from '../lib/fleet';
 import { useAnswered } from '../lib/first-pass';
 import { AgentFigure } from './Roster';
 import type { PresenceState, Resident } from '../lib/protocol';
-import { t } from '../lib/i18n';
+import { aboutOf, t } from '../lib/i18n';
 
 /** The chat's name, which is also where it is renamed: pressed, it becomes a
  *  field in the same place. Save and Discard appear only once the text says
@@ -511,7 +511,7 @@ export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, 
               <AgentFigure hostKey={hostKey ?? ''} r={resident} height={128} state="idle" />
               <div style={{ fontSize: 17, fontWeight: 600, color: C.text }}>{resident.label}</div>
               <div style={{ fontSize: 13, color: C.text2, maxWidth: 440 }}>
-                {resident.description ? `${resident.description}. ` : ''}
+                {aboutOf(resident) ? `${aboutOf(resident).replace(/\.$/, '')}. ` : ''}
                 {t('chatViewThisChatNeverResets', { label: resident.label })}
               </div>
               <div style={{ fontSize: 13, color: C.mute, maxWidth: 440 }}>
