@@ -341,9 +341,27 @@ def one_question(text: str, width: int = 160) -> str:
 
 
 def bullets(items, width: int = 160) -> str:
-    """A list of questions the way it is asked: one per line, nothing around them."""
+    """A list the way a phone gets it: one line per item, each cut to `width` by `one_question`."""
     lines = [ln for ln in (one_question(i, width) for i in (items or [])) if ln]
     return "\n".join(f"- {ln}" for ln in lines)
+
+
+def listed(items) -> str:
+    """A list of questions the way the record keeps them: one line per question, each whole.
+
+    `bullets` is the phone's version and drops the context in front of a long question.
+    The record is not a phone: the board, the panel's question window, the ticket pages and
+    the chat a question is handed to all read it, and there the context is what says what
+    the question is about. 23 Dec 2026, #276: the record held "…will you leave the lid open
+    until the tests end, plug in headphones or a speaker, or shall we install a virtual sound
+    output?" and the owner, reading it in an almost empty window, could not tell what it was
+    asking: the closed lid and the app closing at the first tap were the part cut off.
+
+    A question written over several lines is joined into one, so each question stays one
+    line of the list. The phone's shortening happens on the way out (`for_phone`).
+    """
+    lines = [" ".join(str(i or "").split()) for i in (items or [])]
+    return "\n".join(f"- {ln}" for ln in lines if ln)
 
 
 #: How many lines of *why* a phone gets. Three plus the head is four sentences, which is
@@ -372,6 +390,17 @@ def _tidy(why: str) -> str:
         if line and _HAS_CONTENT.search(line):
             out.append(f"- {line}" if bullet else line)
     return "\n".join(out)
+
+
+def for_phone(why: str) -> str:
+    """A record as a phone gets it: one sentence or one question per line (`_tidy`).
+
+    The record keeps every question whole (`listed`); this is where a long one loses the
+    context in front of it, on its way into a push or a Telegram line and nowhere else.
+    `escalation_message` and the last call both go through here, so a question reads the
+    same in the first message, every reminder and the last one.
+    """
+    return _tidy(why)
 
 
 def _first_lines(body: str, keep: int = MAX_BODY_LINES) -> str:
@@ -443,7 +472,7 @@ def escalation_message(tid: int, title: str, status: str, why: str, *, reminder:
     if waiting:
         head += " · " + words.say("notify.unanswered", waiting=waiting)
     tail = f"\n\n{answer_line(tid)}\n{detail_line(tid)}"
-    body = _first_lines(_tidy(why)) or words.say("notify.no_detail")
+    body = _first_lines(for_phone(why)) or words.say("notify.no_detail")
     body = _fit_body(body, max(limit - len(head) - len(tail) - 2, 40))
     return f"{head}\n{body}{tail}"
 

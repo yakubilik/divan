@@ -3354,9 +3354,15 @@ def _triageable(questions: list[str]) -> list[str]:
 
 
 def _questions_body(questions: list[str]) -> str:
-    """What the owner reads: one line per question, nothing else. The worker's essay stays in
-    the report column, where the next worker and the verifier still read it."""
-    return notify.bullets(questions) or words.say("notify.no_questions")
+    """What the owner is asked: one line per question, each whole, nothing else. The worker's
+    essay stays in the report column, where the next worker and the verifier still read it.
+
+    This is the record (`tickets.escalation`), and the board, the panel, the phone app and the
+    chat a question is handed to read it as it is; the push and its reminders shorten it on the
+    way out (`notify.for_phone`). Until 23 Dec 2026 the phone's 160-character cut was what got
+    stored, and every one of those surfaces showed half a question (#270, #276, #278).
+    """
+    return notify.listed(questions) or words.say("notify.no_questions")
 
 
 def _triage_note(resolved: list[dict], partial: bool = False, fixed: str | None = None,
@@ -6926,7 +6932,7 @@ def _check_last_call(conn, cfg: dict) -> None:
             continue
         notify.send(
             f"#{t['id']} 🔕 {t['title']} — {words.say('notify.last_call', why=why)}\n"
-            f"{notify.one_line(t['escalation'] or words.say('notify.no_detail'), 220)}\n\n"
+            f"{notify.one_line(notify.for_phone(t['escalation'] or words.say('notify.no_detail')), 220)}\n\n"
             f"{words.say('notify.last_call_how', id=t['id'])}",
             conn=conn, ticket_id=t["id"], kind="last_call", title=t["title"])
         db.event(conn, t["id"], "last_call", words.say("events.last_call", why=why))

@@ -511,18 +511,17 @@ class HumanSurfaceTest(NotifyBase):
         self.run_to_red(tid, env)
         row = self.ticket_row(tid)
         esc = row["escalation"]
-        self.assert_one_sentence_per_line(esc, "escalation")
         self.assertIn("Which Stripe account should the beta use", esc)
         self.assertIn("Should an expired share link answer 404 or 410?", esc)
         # the summary is the agent surface and stays in the report column, not in the block
         self.assertNotIn("staging bucket", esc, f"the summary leaked into the escalation:\n{esc}")
         self.assertNotIn("resume token", esc)
         self.assertNotIn("Wired the upload path", esc)
-        # ...and the background of the question goes with it
-        self.assertNotIn("deploy script", esc)
-        self.assertNotIn("The RFC prefers", esc)
-        # nothing was lost: the next worker and the verifier still read the whole report
+        # the record keeps each question whole, one line each: the board, the panel and the
+        # chat it is handed to read it, and a question cut there is half a question (#276)
         report = json.loads(row["report"])
+        self.assertEqual(esc.splitlines(), [f"- {' '.join(q.split())}" for q in report["blocked_on"]])
+        # nothing was lost: the next worker and the verifier still read the whole report
         self.assertIn("staging bucket", report["summary"])
         self.assertIn("every deploy script", report["blocked_on"][0])
         # and the message itself is the same short thing, plus how to answer it
@@ -531,6 +530,9 @@ class HumanSurfaceTest(NotifyBase):
         self.assertLess(len(msg), 900)
         self.assertIn("Which Stripe account should the beta use", msg)
         self.assertNotIn("staging bucket", msg)
+        # ...and on the phone the background of the question goes with it
+        self.assertNotIn("deploy script", msg)
+        self.assertNotIn("The RFC prefers", msg)
         self.assertIn(f'ustabasi note {tid} "..."', msg)
         self.assert_one_sentence_per_line(msg.split("\n\nAnswer:")[0].split("\n", 1)[1], "message body")
 
