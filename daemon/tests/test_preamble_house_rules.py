@@ -49,6 +49,8 @@ def test_a_key_goes_on_stdin_never_as_a_program_s_argument(tmp_path, monkeypatch
                  "anyone on this computer reads a program's arguments with `ps`", "Hand it to the program on stdin",
                  "a mode-600 file the same command writes and deletes", "Never print it",
                  "a command that prints one is refused",
+                 "Where this computer is set to ask, a call that sends a key waits for the person's approval: an "
+                 "unattended run should not depend on one",
                  # the person's side is unchanged
                  "`[secret-share rac-secret-NAME label]`", "value on stdin", "for one hour"):
         assert rule in line, rule
@@ -73,9 +75,27 @@ def test_a_key_goes_on_stdin_never_as_a_program_s_argument(tmp_path, monkeypatch
     url = "https://api.example.com/v1/x"
     exposed = f"{security.EXPOSURE}: sends secrets off the machine"
     for cmd in (header.replace("URL", url), f'curl -H "Authorization: Bearer $({find})" {url}',
-                f'KEY=$({find}); curl -H "Authorization: Bearer $KEY" {url}'):
+                f'KEY=$({find}); curl -H "Authorization: Bearer $KEY" {url}',
+                # as easily written: through a second variable, on a here-string, the answer kept
+                f'A=$({find}); B="Bearer $A"; curl -H "$B" {url}',
+                f'curl -H @- {url} <<< "Authorization: Bearer $({find})"',
+                f'curl -H @- <<< "Authorization: Bearer $({find})" {url}',
+                f"sed 's/^/Bearer /' <<< \"$({find})\" | curl -H @- {url}",
+                f'A=$({find}); echo "Authorization: Bearer $A" | curl -H @- {url}',
+                f'R=$(curl -s -H "Authorization: Bearer $({find})" {url}); echo "$R"',
+                f'A=$({find}); R=$(curl -s -H "Authorization: Bearer $A" {url})',
+                f"bash -lc 'A=$({find}); B=\"Bearer $A\"; curl -H \"$B\" {url}'"):
         assert security.prints_secret(cmd) is None, cmd
         assert security.destructive_reason(cmd, cwd=str(tmp_path)) == exposed, cmd
+    # Everyday commands stay quiet, beside a key that goes nowhere too.
+    for cmd in (f"curl -s {url}", f'curl -H "Authorization: Bearer $TOKEN" {url}',
+                f'A=$(git rev-parse HEAD); B="sha $A"; curl -d "$B" {url}',
+                f"curl -d @- {url} <<< '{{\"a\": 1}}'", f'R=$(curl -s -H "X-Date: $(date +%s)" {url}); echo "$R"',
+                "npm install && npm test", "git push origin $(git branch --show-current)",
+                f'A=$({find}); git commit -m "a note"; npm run build; curl -s {url}',
+                f'A=$({find}); echo "$A" | program --password-stdin',
+                f"git commit -m 'no more curl -H \"$({find})\" {url}'"):
+        assert security.destructive_reason(cmd, cwd=str(tmp_path)) is None, cmd
     # Nowhere in what an agent reads is a key put in a program's arguments any more.
     doc = " ".join((ROOT / preamble.DEEP_DOC).read_text(encoding="utf-8").split())
     assert "a key is never passed as an argument to a program, also not through `$(…)`" in doc
@@ -91,12 +111,14 @@ def test_a_server_behind_a_link_outlives_the_turn_and_stops_by_itself(tmp_path, 
     # The link closes by itself (divan-share: 60 minutes) and nobody wakes the idle
     # chat then: the server must end on its own deadline, its whole group with it.
     recipe = ("`perl -e '$SIG{HUP}=\"IGNORE\"; use POSIX; setsid(); $SIG{ALRM}=sub{kill \"TERM\", -$$}; "
-              "alarm 3900; system @ARGV' CMD </dev/null >LOG 2>&1 & echo $! >\"$TMPDIR/NAME.pid\"`")
+              "alarm 3900; system(@ARGV)==-1 and die \"cannot start $ARGV[0]: $!\\n\"' CMD </dev/null >LOG 2>&1 "
+              "& echo $! >\"$TMPDIR/NAME.pid\"`")
     monkeypatch.setattr(preamble.shutil, "which", lambda name: None)
     line = preamble.server_line()
     for rule in ("A server behind a link you gave the person (a public link, a preview) must outlive your "
                  "turn and stop by itself", "bind it to 127.0.0.1", "start it detached from the chat with a "
                  "deadline", recipe, "3900 s is a 60-minute link and a margin: match a longer link",
+                 "variables go through `env` (`env PORT=3000 npm start`); LOG says when it could not start",
                  "\"can't detach from console\"", "To stop it sooner, `kill -- -$(cat \"$TMPDIR/NAME.pid\")`",
                  "Never as a background task of your tool: that dies with the idle chat"):
         assert rule in line, rule
@@ -106,7 +128,8 @@ def test_a_server_behind_a_link_outlives_the_turn_and_stops_by_itself(tmp_path, 
                         if name == "divan-share" else None)
     assert "(a `divan-share` link, a preview)" in preamble.server_line()
     for cmd in ("perl -e '$SIG{HUP}=\"IGNORE\"; use POSIX; setsid(); $SIG{ALRM}=sub{kill \"TERM\", -$$}; "
-                "alarm 3900; system @ARGV' python3 -m http.server 8123 --bind 127.0.0.1 </dev/null "
+                "alarm 3900; system(@ARGV)==-1 and die \"cannot start $ARGV[0]: $!\\n\"' "
+                "env PORT=8123 python3 -m http.server 8123 --bind 127.0.0.1 </dev/null "
                 ">\"$TMPDIR/site.log\" 2>&1 & echo $! >\"$TMPDIR/site.pid\"",
                 'kill -- -$(cat "$TMPDIR/site.pid")', "divan-share 8123"):
         assert security.prints_secret(cmd) is None, cmd
@@ -121,15 +144,19 @@ def test_the_recipe_for_a_shared_server_ends_it_and_its_children(tmp_path):
     # child, as `npm run` does: an alarm before `exec` ended the wrapper alone.
     recipe = re.search(r"`(perl .*?NAME\.pid\")`", preamble.server_line()).group(1)
     child = tmp_path / "child.pid"
-    cmd = f"sh -c 'sleep 60 & echo $! >\"{child}\"; wait'"
+    wrapper = f"env PORT=3000 sh -c 'echo port $PORT; sleep 60 & echo $! >\"{child}\"; wait'"
 
-    def start(deadline):
-        child.unlink(missing_ok=True)
+    def run_it(cmd, deadline):
         run = (recipe.replace("alarm 3900", f"alarm {deadline}").replace("CMD", cmd)
                .replace("LOG", f'"{tmp_path}/log"'))
         subprocess.run(["sh", "-c", run], env={**os.environ, "TMPDIR": str(tmp_path)}, check=True, timeout=20)
+        return int((tmp_path / "NAME.pid").read_text())
+
+    def start(deadline):
+        child.unlink(missing_ok=True)
+        leader = run_it(wrapper, deadline)
         until(lambda: child.exists() and child.read_text().strip())
-        return int((tmp_path / "NAME.pid").read_text()), int(child.read_text())
+        return leader, int(child.read_text())
 
     def until(true, limit=15.0):
         end = time.monotonic() + limit
@@ -142,7 +169,13 @@ def test_the_recipe_for_a_shared_server_ends_it_and_its_children(tmp_path):
         stat = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
         return bool(stat) and not stat.startswith("Z")
 
+    # A CMD that cannot start says so in LOG and is gone: `PORT=3000 npm start` is no program,
+    # and used to leave an empty log behind.
+    leader = run_it("PORT=3000 sleep 60", 60)
+    until(lambda: not alive(leader))
+    assert "cannot start PORT=3000: No such file" in (tmp_path / "log").read_text()
     leader, kid = start(60)
+    assert "port 3000" in (tmp_path / "log").read_text()    # through `env` it gets its variable
     assert os.getpgid(kid) == leader != os.getpgid(0)       # a group of its own, not this one's
     os.killpg(leader, signal.SIGHUP)                        # the terminal going away ends nothing
     time.sleep(0.2)
@@ -157,14 +190,18 @@ def test_the_recipe_for_a_shared_server_ends_it_and_its_children(tmp_path):
 def test_what_leaves_for_other_people_is_a_draft_until_the_person_says_send(tmp_path):
     line = preamble.OUTGOING_LINE
     for rule in ("A message or mail to another person, a post, or an upload to an outside service",
-                 "is shown to the person as a draft first", "goes only after they say to send it",
+                 "is shown to the person as a draft first",
+                 # a routine set up to send still sends
+                 "goes only after they say to send it, unless they already asked for that very sending "
+                 "(a routine they set up to mail a weekly report mails it)",
                  "once sent, check it the way the recipient sees it",
                  # nobody there to say send: the draft is the report
-                 "With nobody in the chat (a routine, a queue chat), prepare the draft and report it "
-                 "instead of sending",
+                 "With nobody in the chat (a routine, a queue chat) and no such request, prepare the draft "
+                 "and report it instead of sending",
                  # what is the person's own already is not a draft
                  "Not drafts: notes to the person's own chats or agents (`divan chat send`)",
-                 "pushing their own work to their repositories", "a link you give the person"):
+                 "a link you give the person", "pushing their work where they already asked for it to go",
+                 "that is no leave to push to a company repository's main branch or to production"):
         assert rule in line, rule
     for tool in TOOLS:
         assert line in _built(tmp_path, tool), tool

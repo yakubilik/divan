@@ -454,9 +454,10 @@ def test_the_preamble_sends_sign_ins_and_codes_to_a_handover(tmp_path):
     computer holds; with no credential it asks the person once, for the password
     the safe way or a window to sign in themselves, and opens that card only on
     a yes; a captcha or a code it cannot reach goes to them unasked. A card is
-    opened only when the person's own message started the turn (never in a
-    routine), said where it is, offered again after a timeout, checked first and
-    driven headless at phone size. How a password is taken is the secret lines'
+    opened only when the person's own message started the turn or the work whose
+    result woke it (never in a routine: there the window is offered when they
+    next write), said where it is, offered again after a timeout, checked first
+    and driven headless at phone size. How a password is taken is the secret lines'
     to say, and the flags it names are the command's own."""
     import subprocess
     import sys
@@ -474,9 +475,10 @@ def test_the_preamble_sends_sign_ins_and_codes_to_a_handover(tmp_path):
                  "or shall you open the page in a window for them to sign in; open that card only on a yes",
                  "goes to them unasked: say you are opening the window",
                  # only for somebody who is there, said where it is, and again after a timeout
-                 "Open a card only when the person's own message started this turn", "a card waits 10 minutes",
+                 "Open a card only when the person's own message started this turn, or the work whose result "
+                 "woke you", "a card waits 10 minutes",
                  "say \"the window is just below\"", "offer it again after a timeout",
-                 "in a routine, with nobody there, open none and report what was needed",
+                 "otherwise open none: say what is needed, and offer the window when they next write",
                  # a card that shows something
                  "First check with a DevTools screenshot that the page shows the sign-in form",
                  "headless at phone size (`--headless=new --window-size=430,900`)",

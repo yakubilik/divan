@@ -12,6 +12,7 @@ import stat
 import sys
 import tempfile
 import time
+from collections.abc import Set
 from contextvars import ContextVar
 from pathlib import Path
 from typing import NamedTuple
@@ -653,11 +654,17 @@ def _reads_secret(name: str, args: list[str], words: list[str]) -> bool:
 _SECRET_WORD = "__divan_secret_value__"
 
 
+def _live(cmd: str, pos: int) -> bool:
+    """Whether a substitution at `pos` runs, or is text inside single quotes."""
+    return "\0" in _code(cmd[:pos] + "$(\0)")
+
+
 def _mark_secrets(cmd: str) -> str:
     """`cmd` with each innermost substitution that reads a secret replaced by _SECRET_WORD."""
     def one(m: re.Match) -> str:
-        inner = m.group(1) if m.group(1) is not None else m.group(2)
-        for words, _op in _segments(_tokens(inner)):
+        if not _live(cmd, m.start()):
+            return m.group(0)
+        for words, _op in _segments(_tokens(m.group(1) or m.group(2) or "")):
             name, args, _sudo = _command(words)
             if _reads_secret(name, args, words):
                 return _SECRET_WORD
@@ -665,10 +672,22 @@ def _mark_secrets(cmd: str) -> str:
     return _SUBSTITUTION.sub(one, cmd)
 
 
-def _holds_secret(args: list[str], secret_vars: set[str]) -> bool:
-    """An argument with a marked secret in it, or a variable one was put in."""
-    return any(_SECRET_WORD in a or any((v[0] or v[1]) in secret_vars for v in _VAR.findall(a))
-               for a in args)
+def _holds_secret(texts: list[str], secret_vars: Set[str]) -> bool:
+    """A marked secret in one of `texts`, or a variable one was put in."""
+    return any(_SECRET_WORD in t or any((v[0] or v[1]) in secret_vars for v in _VAR.findall(t))
+               for t in texts)
+
+
+def _secret_vars(marked: str, held: Set[str]) -> set[str]:
+    """`held`, and the variables `marked` puts a secret in: `A=$(security … -w)`, and
+    `B="Bearer $A"` after it."""
+    found = set(held)
+    for words, _op in _segments(_tokens(marked)):
+        if _ASSIGNMENT.match(words[0]) or words[0] in ("export", "local", "readonly", "declare", "typeset"):
+            for name, _, value in (w.partition("=") for w in words if _ASSIGNMENT.match(w)):
+                if _holds_secret([value], found):
+                    found.add(name)
+    return found
 
 
 def _script_reason(script: str) -> str | None:
@@ -819,7 +838,9 @@ def _expand(arg: str, known: dict[str, str]) -> str | None:
 
 
 def _parsed_reason(cmd: str, root: Path, here: Path | None, depth: int = 0,
-                   tmpdir: str | None = None, git_bash: bool = False) -> str | None:
+                   tmpdir: str | None = None, git_bash: bool = False,
+                   held: Set[str] = frozenset()) -> str | None:
+    """`held`: the variables that already hold a secret where this command runs."""
     if depth > 4:
         return None
     cmd = _inline_heredocs(cmd)
@@ -827,16 +848,23 @@ def _parsed_reason(cmd: str, root: Path, here: Path | None, depth: int = 0,
     for rule in RULES:
         if rule.pattern.search(code):
             return rule.reason()
-    for inner in _SUBSTITUTION.findall(code):
-        reason = _parsed_reason(inner[0] or inner[1], root, here, depth + 1, tmpdir, git_bash)
+    marked = _mark_secrets(cmd)
+    secret_vars = _secret_vars(marked, held)
+    inners = [a or b for a, b in _SUBSTITUTION.findall(code)]
+    # A sender whose answer is kept: `R=$(curl -H "Bearer $(security … -w)" URL)`. Read
+    # from the marked text: `code` has no quoted arguments, and the secret is in one.
+    inners += [inner for m in _SUBSTITUTION.finditer(marked)
+               if _holds_secret([inner := m.group(1) or m.group(2) or ""], secret_vars)
+               and _live(marked, m.start())]
+    for inner in inners:
+        reason = _parsed_reason(inner, root, here, depth + 1, tmpdir, git_bash, secret_vars)
         if reason:
             return reason
     downloading = fed_secret = False
-    # Variables a secret was put in (`KEY=$(security … -w)`), for `_holds_secret`.
-    secret_vars: set[str] = set()
+    name, args = "", []
     # The chat's TMPDIR is known; the shell has it from the daemon.
     known: dict[str, str] = {"TMPDIR": tmpdir} if tmpdir else {}
-    for words, op in _segments(_tokens(_mark_secrets(cmd))):
+    for words, op in _segments(_tokens(marked)):
         redirect = op.rstrip("|&")[-1:]
         if redirect in ("<", ">"):
             # The far side of a redirect: a file, not a command.
@@ -844,6 +872,12 @@ def _parsed_reason(cmd: str, root: Path, here: Path | None, depth: int = 0,
             if "<" in op:
                 if _CREDENTIALS.pattern.search(target):
                     return _CREDENTIALS.reason()
+                if op.endswith("<<<") and _holds_secret([target], secret_vars):
+                    # A here-string feeds the command in front of it, as a pipe would.
+                    reason = _send_secret_reason(name, args, True)
+                    if reason:
+                        return reason
+                    fed_secret = True
             elif not (target.isdigit() or target == "-" or target.startswith("/dev/")) \
                     and _daemon_write(target, here, git_bash):
                 return f"{DESTRUCTION}: writes the daemon's own files: {target}"
@@ -853,8 +887,6 @@ def _parsed_reason(cmd: str, root: Path, here: Path | None, depth: int = 0,
         if words and (_ASSIGNMENT.match(words[0])
                       or words[0] in ("export", "local", "readonly", "declare", "typeset")):
             _assignments(words, known, tmpdir)
-            secret_vars |= {w.split("=", 1)[0] for w in words
-                            if _ASSIGNMENT.match(w) and _SECRET_WORD in w}
         if piped and downloading and name in _SHELLS:
             return f"{EXPOSURE}: a download piped into a shell"
         if not piped:
@@ -895,7 +927,7 @@ def _parsed_reason(cmd: str, root: Path, here: Path | None, depth: int = 0,
             # Which shell an explicit `bash -c` starts is not known (on
             # Windows it may be WSL's, where /c is no drive): read natively.
             if script:
-                reason = _parsed_reason(script, root, here, depth + 1, tmpdir)
+                reason = _parsed_reason(script, root, here, depth + 1, tmpdir, held=secret_vars)
         elif _INTERPRETERS.match(name):
             script = next((args[n + 1] for n, a in enumerate(args[:-1])
                            if a in ("-c", "-e", "--eval", "-p", "--print")), None)
@@ -910,7 +942,8 @@ def _parsed_reason(cmd: str, root: Path, here: Path | None, depth: int = 0,
         if reason:
             return reason
         downloading = name in ("curl", "wget")
-        fed_secret = fed_secret or _reads_secret(name, args, words)
+        fed_secret = (fed_secret or _reads_secret(name, args, words)
+                      or name in ("echo", "printf") and _holds_secret(args, secret_vars))
     return None
 
 

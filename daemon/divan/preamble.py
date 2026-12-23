@@ -75,6 +75,8 @@ def secret_line() -> str:
         f"`{find} | sed 's/^/Authorization: Bearer /' | curl -H @- URL`; or through a mode-600 file "
         f"the same command writes and deletes: `f=$(mktemp) && {find} >\"$f\" && program "
         "--password-file \"$f\"; rm -f \"$f\"`. Never print it; a command that prints one is refused. "
+        "Where this computer is set to ask, a call that sends a key waits for the person's approval: "
+        "an unattended run should not depend on one. "
         "To give the person a key or password, keep it in the keychain "
         f"(`… | {sys.executable} -m divan secret put NAME --label 'OpenAI key'`, value on stdin) "
         "or use an existing `rac-secret-…` item, and write `[secret-share rac-secret-NAME label]` "
@@ -125,11 +127,11 @@ def captcha_line() -> str:
         "or shall you open the page in a window for them to sign in; open that card only on a yes. "
         "A captcha (never solve one or use a solving service) or a code or device confirmation you "
         "cannot reach goes to them unasked: say you are opening the window. Open a card only when "
-        "the person's own message started this turn (a card waits 10 minutes), say \"the window is "
-        "just below\", and offer it again after a timeout; in a routine, with nobody there, open none "
-        "and report what was needed. First check with a DevTools screenshot that the page shows the "
-        "sign-in form, and drive the browser headless at phone size (`--headless=new "
-        "--window-size=430,900`): a headed one on a sleeping screen streams nothing. Run "
+        "the person's own message started this turn, or the work whose result woke you (a card waits "
+        "10 minutes), say \"the window is just below\", and offer it again after a timeout; otherwise "
+        "open none: say what is needed, and offer the window when they next write. First check with a DevTools screenshot that the page shows the sign-in form, and drive the browser "
+        "headless at phone size (`--headless=new --window-size=430,900`): a headed one on a sleeping "
+        "screen streams nothing. Run "
         f"`{sys.executable} -m divan handover --reason captcha|login|code` (`--port N` the DevTools "
         "port, `--url-match` part of the tab's address, `--until url:/home` or `selector:CSS` once "
         "done) and wait: they tap and type into the card themselves. You get back only "
@@ -154,22 +156,27 @@ def server_line() -> str:
         f"A server behind a link you gave the person ({link}, a preview) must outlive your turn and "
         "stop by itself: bind it to 127.0.0.1 and start it detached from the chat with a deadline, "
         "`perl -e '$SIG{HUP}=\"IGNORE\"; use POSIX; setsid(); $SIG{ALRM}=sub{kill \"TERM\", -$$}; "
-        "alarm 3900; system @ARGV' CMD </dev/null >LOG 2>&1 & echo $! >\"$TMPDIR/NAME.pid\"` (3900 s "
-        "is a 60-minute link and a margin: match a longer link; `nohup` can fail here with \"can't "
-        "detach from console\"). To stop it sooner, `kill -- -$(cat \"$TMPDIR/NAME.pid\")`. Never as "
+        "alarm 3900; system(@ARGV)==-1 and die \"cannot start $ARGV[0]: $!\\n\"' CMD </dev/null >LOG "
+        "2>&1 & echo $! >\"$TMPDIR/NAME.pid\"` (3900 s is a 60-minute link and a margin: match a "
+        "longer link; `nohup` can fail here with \"can't detach from console\"). CMD is a program and "
+        "its arguments, so variables go through `env` (`env PORT=3000 npm start`); LOG says when it "
+        "could not start. To stop it sooner, `kill -- -$(cat \"$TMPDIR/NAME.pid\")`. Never as "
         "a background task of your tool: that dies with the idle chat."
     )
 
 
-# Spending money has its own rule above (claude only, its approval card). Notes to
-# the person's own chats, their own repositories and a link for the person are
-# theirs already, so they are not drafts.
+# Spending money has its own rule above (claude only, its approval card). What the
+# person already asked to have sent is not asked about again: a routine that mails
+# their weekly report still mails it. That a push is not a draft is no leave to push.
 OUTGOING_LINE = (
     "A message or mail to another person, a post, or an upload to an outside service is shown to "
-    "the person as a draft first and goes only after they say to send it; once sent, check it the "
-    "way the recipient sees it. With nobody in the chat (a routine, a queue chat), prepare the draft "
-    "and report it instead of sending. Not drafts: notes to the person's own chats or agents "
-    "(`divan chat send`), pushing their own work to their repositories, a link you give the person."
+    "the person as a draft first and goes only after they say to send it, unless they already asked "
+    "for that very sending (a routine they set up to mail a weekly report mails it); once sent, "
+    "check it the way the recipient sees it. With nobody in the chat (a routine, a queue chat) and "
+    "no such request, prepare the draft and report it instead of sending. Not drafts: notes to the "
+    "person's own chats or agents (`divan chat send`), a link you give the person, and pushing their "
+    "work where they already asked for it to go; that is no leave to push to a company repository's "
+    "main branch or to production."
 )
 
 
