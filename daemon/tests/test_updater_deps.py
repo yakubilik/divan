@@ -76,6 +76,10 @@ def env(tmp_path, monkeypatch):
         monkeypatch.setenv(k, v)
     # The panel is somebody else's test; no npm build may start from here.
     monkeypatch.setattr(upd, "panel_needs_build", lambda panel: False)
+    # Nor may any test ask PyPI anything.
+    async def no_pypi(self, name):
+        return None
+    monkeypatch.setattr(upd.Updater, "_newest", no_pypi)
     return SimpleNamespace(tmp=tmp_path, bin=bin_dir, log=log)
 
 
@@ -256,7 +260,7 @@ def test_preparation_failure_preserves_edits_and_environment(env, repos, monkeyp
     _commit_dep(repos.other, "b")
     u = _updater(repos.work, py, [])
     edited = repos.work / "daemon" / "pyproject.toml"
-    async def install(root=None, python=None, no_deps=False):
+    async def install(root=None, python=None, no_deps=False, upgrade=()):
         assert root != repos.work
         assert Path(python).parent.parent != original_env
         (Path(python).parent.parent / package.name).write_bytes(b"candidate package")
@@ -300,7 +304,7 @@ def test_activation_failure_rolls_back_without_overwriting_edits(env, repos, mon
     target = _commit_dep(repos.other, "b")
     u = _updater(repos.work, py, [])
     edit = repos.work / ("daemon/pyproject.toml" if conflict else "note.txt")
-    async def install(root=None, python=None, no_deps=False):
+    async def install(root=None, python=None, no_deps=False, upgrade=()):
         if no_deps:
             edit.write_bytes(b"concurrent edit\n")
             return False, "dummy activation failure"
@@ -400,7 +404,7 @@ u = updater.Updater(SimpleNamespace(auto_update=True), lambda: True, announce, l
 u.root, u.python = pathlib.Path(root), python
 assert u._runtime_environment == pathlib.Path(python).parent.parent.resolve()
 updater.panel_needs_build = lambda panel: False
-async def install(root=None, python=None, no_deps=False):
+async def install(root=None, python=None, no_deps=False, upgrade=()):
     staged = pathlib.Path(python).parent.parent
     if no_deps:
         return failure != "fail", "dummy editable install failure"
@@ -649,6 +653,109 @@ def test_cancel_during_environment_switch_keeps_code_and_environment_together(
         if u._environment_lock is not None:
             os.close(u._environment_lock)
             u._environment_lock = None
+
+
+def _fake_sdk_python(bin_dir: Path, log: Path, installs: bool = True) -> Path:
+    """A venv interpreter that reports its SDK version from a file in its own
+    venv, and writes a newer one there on `pip install ... --upgrade` (when
+    `installs`): a copy of the venv answers for itself."""
+    venv = bin_dir / ".venv"
+    (venv / "bin").mkdir(parents=True, exist_ok=True)
+    (venv / "pyvenv.cfg").write_text("home = dummy\n")
+    (venv / "sdk-version").write_text("1.0\n")
+    newer = 'echo 2.0 > "$here/sdk-version"' if installs else ":"
+    return _script(venv / "bin" / "python", f"""here=$(cd "$(dirname "$0")/.." && pwd)
+echo "python $*" >> "{log}"
+if [ "$1" = "-m" ] && [ "$2" = "pip" ]; then
+  case " $* " in *" install "*" --upgrade "*) {newer} ;; esac
+  exit 0
+fi
+case "$*" in *importlib.metadata*) cat "$here/sdk-version" ;; esac
+exit 0
+""")
+
+
+def _refreshing(repos, py: Path, monkeypatch, newest: str | None):
+    restarts: list = []
+    asked: list = []
+    u = _updater(repos.work, py, [])
+    u.request_restart = lambda: restarts.append(1)
+
+    async def pypi(name):
+        asked.append(name)
+        return newest
+    monkeypatch.setattr(u, "_newest", pypi)
+    return u, restarts, asked
+
+
+def _release_lock(u: upd.Updater) -> None:
+    if u._environment_lock is not None:
+        os.close(u._environment_lock)
+        u._environment_lock = None
+
+
+def test_uv_moves_only_the_named_dependency(env, tmp_path):
+    py = _fake_python(env.bin, env.log, pip=False)
+    _fake_uv(env.bin, env.log)
+    u = _updater(tmp_path, py, [])
+    asyncio.run(u._install_deps(upgrade=upd.REFRESHED))
+    assert _calls(env.log, "uv ") == [
+        f"uv pip install --quiet --python {py} --upgrade-package claude-agent-sdk "
+        f"-e {tmp_path / 'daemon'}"]
+
+
+def test_a_newer_sdk_is_installed_in_a_copy_switched_to_and_restarted(env, repos, monkeypatch):
+    py = _fake_sdk_python(env.bin, env.log)
+    u, restarts, asked = _refreshing(repos, py, monkeypatch, "2.0")
+    try:
+        asyncio.run(u.tick())
+        venv = py.parent.parent
+        assert venv.is_symlink() and (venv / "sdk-version").read_text().strip() == "2.0"
+        assert len(_calls(env.log, "install --quiet -e")) == 1
+        assert _calls(env.log, "--upgrade claude-agent-sdk")
+        assert restarts == [1] and asked == ["claude-agent-sdk"]
+        assert _git(repos.work, "rev-parse", "HEAD") == repos.start
+        assert u.failed is None and u.state["last_update"]["upgraded"] == ["claude-agent-sdk"]
+        # Once a day: the next interval, or the restarted process, only looks at the stamp.
+        asyncio.run(u.tick())
+        assert asked == ["claude-agent-sdk"] and len(_calls(env.log, "--upgrade")) == 1
+    finally:
+        _release_lock(u)
+
+
+def test_an_sdk_already_newest_costs_no_copy_and_no_restart(env, repos, monkeypatch):
+    py = _fake_sdk_python(env.bin, env.log)
+    u, restarts, asked = _refreshing(repos, py, monkeypatch, "1.0")
+    asyncio.run(u.tick())
+    assert asked == ["claude-agent-sdk"] and restarts == []
+    assert not _calls(env.log, "pip install")
+    assert not list(env.bin.glob(".venv-update-*"))
+    assert (env.bin / ".venv-refreshed").exists()
+
+
+def test_a_release_this_computer_cannot_install_is_dropped_until_tomorrow(env, repos, monkeypatch):
+    py = _fake_sdk_python(env.bin, env.log, installs=False)
+    u, restarts, asked = _refreshing(repos, py, monkeypatch, "2.0")
+    asyncio.run(u.tick())
+    assert restarts == [] and not py.parent.parent.is_symlink()
+    assert not list(env.bin.glob(".venv-update-*")) and u._environment_lock is None
+    asyncio.run(u.tick())
+    assert len(_calls(env.log, "--upgrade")) == 1
+
+
+def test_an_unreachable_pypi_or_a_busy_daemon_leave_the_day_unspent(env, repos, monkeypatch):
+    py = _fake_sdk_python(env.bin, env.log)
+    u, restarts, asked = _refreshing(repos, py, monkeypatch, None)
+    asyncio.run(u.tick())
+    asyncio.run(u.tick())
+    assert asked == ["claude-agent-sdk"] * 2 and not (env.bin / ".venv-refreshed").exists()
+    # A turn began between the look and the install.
+    u2, restarts, asked = _refreshing(repos, py, monkeypatch, "2.0")
+    idle = iter([True, False])
+    u2.is_idle = lambda: next(idle, False)
+    asyncio.run(u2.tick())
+    assert asked == ["claude-agent-sdk"] and restarts == [] and not _calls(env.log, "pip install")
+    assert not (env.bin / ".venv-refreshed").exists()
 
 
 def test_failed_switch_with_cancel_pending_rolls_back(env, repos, monkeypatch):

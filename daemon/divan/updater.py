@@ -68,6 +68,16 @@ GIT_TIMEOUT_S = 90
 NPM_TIMEOUT_S = 900
 CHILD_GRACE_S = 2
 
+# The agent SDK carries the Claude Code CLI every Claude chat runs, and with it
+# the model each alias ("opus", "sonnet") resolves to. pyproject only sets a
+# floor, and an install that meets it is never moved by a pull: computers went
+# on answering "opus" with a model a release old. So once a day the newest
+# release is installed the way a dependency change is: into a copy of the venv,
+# import-checked, switched to, then a restart.
+REFRESHED = ("claude-agent-sdk",)
+REFRESH_EVERY_S = 24 * 3600
+PYPI_TIMEOUT_S = 15
+
 
 async def _run_child(*args: str, timeout: float, **kwargs) -> tuple[int, str]:
     """Own the entire command, including children, until it has stopped."""
@@ -498,7 +508,7 @@ class Updater:
         return {"ok": False, "error": error}
 
     # ── changing the world ─────────────────────────────────────────────────
-    async def apply(self, force: bool = False) -> dict:
+    async def apply(self, force: bool = False, upgrade: tuple[str, ...] = ()) -> dict:
         """Fast-forward onto `origin/main`, rebuild the panel, hand over to the
         supervisor.
 
@@ -511,6 +521,9 @@ class Updater:
         `force` waives only *waiting* — being behind, and being idle. It never
         waives a dirty tree or unpushed commits, because those are somebody's
         work and this function is not entitled to decide they are expendable.
+
+        `upgrade` names dependencies to move to their newest releases as well
+        (`refresh`); that alone is work enough, on the current commit.
         """
         if self.root is None:
             return {"ok": False, "error": "not a git checkout"}
@@ -525,7 +538,7 @@ class Updater:
         if self.state.get("ahead", 0) > 0:
             return {"ok": False, "error": "this checkout has commits that were never pushed"}
         if not force:
-            if behind <= 0 and not web_todo:
+            if behind <= 0 and not web_todo and not upgrade:
                 return {"ok": False, "error": "already up to date"}
             if not self.is_idle():
                 return {"ok": False, "error": "a turn is running"}
@@ -546,11 +559,11 @@ class Updater:
                 if rc:
                     return {"ok": False, "error": "this checkout has commits that were never pushed"}
                 pulled = target != before
-                if pulled:
-                    result = await self._advance(local_now, target)
+                if pulled or upgrade:
+                    result = await self._advance(local_now, target, upgrade)
                     if not result["ok"]:
                         return result
-                    if self.failed:
+                    if pulled and self.failed:
                         self.failed = None
                         self.state["error"] = None
                 after = await revision(self.root)
@@ -560,7 +573,7 @@ class Updater:
                 # the merge is the wrong one.
                 panel = await panel_state(self.root, after.get("sha"))
                 web: dict = {"rebuilt": False, "error": None}
-                restart = pulled
+                restart = pulled or bool(upgrade)
                 if panel_needs_build(panel):
                     # Nothing is mounted at "/" when the daemon started without
                     # a panel, so building one is not enough to serve it.
@@ -575,7 +588,7 @@ class Updater:
                 self.state["behind"] = 0
                 self.state["web"] = await panel_state(self.root, after.get("sha"))
                 self.state["release"] = rel = await release(self.root)
-                if not pulled and not web["rebuilt"] and not web["error"]:
+                if not pulled and not upgrade and not web["rebuilt"] and not web["error"]:
                     return {"ok": False, "error": "already up to date"}
 
                 # A panel that would not build is not a reason to undo a daemon
@@ -596,6 +609,7 @@ class Updater:
                     "from": (before or "")[:7] or None, "to": after.get("commit"),
                     "version": rel.get("version"), "subject": after.get("subject"),
                     "pulled": pulled, "web": bool(web["rebuilt"]), "error": error,
+                    "upgraded": list(upgrade),
                 }
                 self.state["last_update"] = entry
                 try:
@@ -631,21 +645,27 @@ class Updater:
             return False
 
     async def _install_command(self, root: Path | None = None, python: str | None = None,
-                               no_deps: bool = False) -> list[str] | None:
+                               no_deps: bool = False,
+                               upgrade: tuple[str, ...] = ()) -> list[str] | None:
+        """`upgrade` names dependencies to move to their newest releases;
+        every other one stays where it is unless the code needs it moved."""
         python = python or self.python
         daemon_dir = str((root or self.root) / "daemon")
         flags = ["--no-deps"] if no_deps else []
         if await self._has_pip(python):
-            return [python, "-m", "pip", "install", "--quiet", *flags, "-e", daemon_dir]
+            return [python, "-m", "pip", "install", "--quiet", *flags, "-e", daemon_dir,
+                    *(["--upgrade", *upgrade] if upgrade else [])]
         uv = shutil.which("uv")
         if uv:
-            return [uv, "pip", "install", "--quiet", "--python", python,
-                    *flags, "-e", daemon_dir]
+            return [uv, "pip", "install", "--quiet", "--python", python, *flags,
+                    *(arg for name in upgrade for arg in ("--upgrade-package", name)),
+                    "-e", daemon_dir]
         return None
 
     async def _install_deps(self, root: Path | None = None, python: str | None = None,
-                            no_deps: bool = False) -> tuple[bool, str]:
-        cmd = await self._install_command(root, python, no_deps)
+                            no_deps: bool = False,
+                            upgrade: tuple[str, ...] = ()) -> tuple[bool, str]:
+        cmd = await self._install_command(root, python, no_deps, upgrade)
         if cmd is None:
             return False, "neither pip nor uv is available to install with"
         try:
@@ -665,6 +685,31 @@ class Updater:
             return rc == 0, out[-300:]
         except Exception as exc:
             return False, str(exc)[:300] or type(exc).__name__
+
+    async def _versions(self, python: str, names: tuple[str, ...]) -> str | None:
+        """The installed versions of `names` in that interpreter's venv, as one
+        line; None when it could not say."""
+        try:
+            rc, out = await _run_child(
+                python, "-c", "import importlib.metadata as m, sys; "
+                "print(' '.join(m.version(n) for n in sys.argv[1:]))", *names, timeout=60)
+        except Exception:
+            return None
+        lines = out.splitlines()
+        return lines[-1].strip() if rc == 0 and lines else None
+
+    async def _newest(self, name: str) -> str | None:
+        """The newest release of `name` on PyPI; None when PyPI cannot be asked."""
+        import httpx
+        try:
+            async with httpx.AsyncClient(timeout=PYPI_TIMEOUT_S) as client:
+                r = await client.get(f"https://pypi.org/pypi/{name}/json")
+                r.raise_for_status()
+                version = r.json()["info"]["version"]
+        except Exception as exc:
+            log.info("updater: could not ask PyPI about %s: %s", name, exc)
+            return None
+        return version if isinstance(version, str) and version else None
 
     def _environment(self) -> Path:
         env = Path(self.python).absolute().parent.parent
@@ -813,7 +858,8 @@ class Updater:
             # before copying, so a filesystem error cannot grow the backlog.
             log.warning("could not prune the retired environment", exc_info=True)
 
-    async def _advance(self, before: dict, target: str) -> dict:
+    async def _advance(self, before: dict, target: str,
+                       upgrade: tuple[str, ...] = ()) -> dict:
         staged_env = None
         environment_locked = False
         activated = False
@@ -830,7 +876,7 @@ class Updater:
                 if rc:
                     raise RuntimeError(f"could not stage the revision: {detail[:300]}")
                 python = self.python
-                if await self._deps_changed(before["sha"], target):
+                if upgrade or await self._deps_changed(before["sha"], target):
                     try:
                         self._lock_environment()
                     except (OSError, RuntimeError) as exc:
@@ -849,9 +895,16 @@ class Updater:
                     # mixing an aliased parent with the canonical copy path.
                     interpreter = Path(self.python).absolute()
                     python = str(staged_env / interpreter.relative_to(interpreter.parent.parent))
-                    ok, detail = await self._install_deps(candidate, python)
+                    ok, detail = await self._install_deps(candidate, python, upgrade=upgrade)
                     if not ok:
                         raise CandidateError(f"dependency install failed: {detail}")
+                    if upgrade and target == before["sha"]:
+                        # Nothing newer could be installed here (the newest
+                        # release may have nothing for this platform): no
+                        # reason to switch environments or restart.
+                        moved = await self._versions(python, upgrade)
+                        if moved is None or moved == await self._versions(self.python, upgrade):
+                            return {"ok": False, "error": "already up to date"}
                 ok, detail = await self._smoke(candidate, python)
                 if not ok:
                     raise CandidateError(f"new code failed to import: {detail}")
@@ -902,7 +955,7 @@ class Updater:
                 raise
             if not isinstance(exc, Exception):
                 raise
-            if isinstance(exc, CandidateError):
+            if isinstance(exc, CandidateError) and target != before["sha"]:
                 return await self._fail_commit(after, detail)
             return {"ok": False, "error": detail}
         finally:
@@ -967,3 +1020,49 @@ class Updater:
                     res = await self.apply()
                     if not res.get("ok"):
                         log.warning("update failed: %s", res.get("error"))
+        elif self.state["auto"] and self.root is not None and self.is_idle():
+            await self.refresh()
+
+    def _refresh_stamp(self) -> Path | None:
+        """The file whose age says when REFRESHED were last looked at: beside
+        the venvs, so every restart in between reads the same day."""
+        try:
+            return self._environment().parent / ".venv-refreshed"
+        except (OSError, RuntimeError):
+            return None
+
+    async def refresh(self) -> dict:
+        """Move REFRESHED to their newest releases, at most once a day.
+
+        The day is spent by looking, whatever was found: a failed install is
+        not retried every interval, and the restart a good one ends in does
+        not start another. Only an unreachable PyPI, or a turn that began in
+        between, leaves the day unspent, so the next interval tries again.
+        """
+        stamp = self._refresh_stamp()
+        if stamp is None:
+            return {"ok": False, "error": "no virtual environment to refresh"}
+        try:
+            if time.time() - stamp.stat().st_mtime < REFRESH_EVERY_S:
+                return {"ok": False, "error": "refreshed today"}
+        except FileNotFoundError:
+            pass
+        installed = (await self._versions(self.python, REFRESHED) or "").split()
+        newer = []
+        if len(installed) == len(REFRESHED):
+            for name, have in zip(REFRESHED, installed):
+                newest = await self._newest(name)
+                if newest is None:
+                    return {"ok": False, "error": "PyPI could not be reached"}
+                if newest != have:
+                    newer.append(name)
+        res = {"ok": False, "error": "already up to date"}
+        if newer:
+            log.info("updater: newer %s on PyPI — installing", ", ".join(newer))
+            res = await self.apply(upgrade=tuple(newer))
+            if not res.get("ok") and res.get("error") not in ("already up to date",
+                                                              "a turn is running"):
+                log.warning("updater: could not install %s: %s", ", ".join(newer), res.get("error"))
+        if res.get("error") != "a turn is running":
+            stamp.touch()
+        return res

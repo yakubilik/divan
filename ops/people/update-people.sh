@@ -144,6 +144,30 @@ if [ "$old" != "$new" ]; then
   divan_moved=1
 fi
 
+# The agent SDK carries the Claude CLI every chat runs, and with it the model
+# each alias resolves to. The admin's daemon moves it to the newest release once
+# a day (updater.py, REFRESHED), outside any commit; people follow the version
+# the admin runs, never one ahead. A version that would not install is tried
+# again after six hours, or as soon as the admin's moves on.
+sdk_version() { "$1/daemon/.venv/bin/python" -c 'import importlib.metadata as m; print(m.version("claude-agent-sdk"))' 2>/dev/null || true; }
+want=$(sdk_version "$SRC")
+have=$(sdk_version "$DST")
+HELD_SDK="$STATE/update-people.sdk-failed"
+held_v="" held_at=0 now=$(date +%s)
+if [ -f "$HELD_SDK" ]; then read -r held_v held_at < "$HELD_SDK" || true; fi
+[[ "${held_at:-}" =~ ^[0-9]+$ ]] || held_at=0
+if [[ "$want" =~ ^[0-9A-Za-z.+!-]+$ ]] && [ "$want" != "$have" ] \
+   && { [ "$held_v" != "$want" ] || [ $((now - held_at)) -ge 21600 ]; }; then
+  if daemon/.venv/bin/pip install -q "claude-agent-sdk==$want" >>"$LOG" 2>&1; then
+    rm -f "$HELD_SDK" || true
+    say "claude-agent-sdk ${have:-none} -> $want"
+    divan_moved=1
+  else
+    echo "$want $now" > "$HELD_SDK" 2>/dev/null || true
+    say "claude-agent-sdk $want did not install; people keep ${have:-none}; next try in six hours"
+  fi
+fi
+
 # Hermes Agent: the shared install follows the admin's own install, pinned to its
 # commit, so people run the Hermes the admin runs (never one ahead of it). The
 # installer is run with HOME elsewhere: its shell-rc and ~/.local/bin steps are
