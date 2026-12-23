@@ -99,7 +99,8 @@ DEFAULTS: dict = {
         "browser_ports": "20000:29999",
         # People's link doors and their carriers, a door at link_ports' first
         # port + (daemon port - people.first_port): only with people.link_domain.
-        "link_ports": "8900:8999",
+        # It starts past people.last_port + 1, the last daemon's board gateway.
+        "link_ports": "8901:9000",
         "uid_min": 502,
         "uid_max": 599,
         "tailnet_probe_ports": [22, 80, 443, 445, 3389, 5900, 8790],
@@ -362,6 +363,11 @@ def check(s: dict) -> None:
         if not isinstance(domain, str) or not DOMAIN_RE.match(domain):
             raise SiteError("people.link_domain: a domain name in lowercase (example.org), or empty")
         llo, lhi = _range(f["link_ports"], "firewall.link_ports")
+        # The daemon on people.last_port has its board gateway on the port after
+        # it: a range that starts there gives somebody's door to that gateway.
+        if llo <= last + 1:
+            raise SiteError("firewall.link_ports must start above people.last_port + 1, the last "
+                            "daemon's board gateway")
         if lhi - llo < last - first + 1:
             raise SiteError("firewall.link_ports must hold a door and a carrier for every port of "
                             "people.first_port..last_port")

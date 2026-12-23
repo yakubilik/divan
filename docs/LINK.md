@@ -300,7 +300,7 @@ one daemon, so each of them has a door of their own too: its port and its
 tunnel's name come from their launchd job, not from their config.toml.
 
 ```
-DIVAN_LINK_PORT=8902                     # the door; its carrier is 8903
+DIVAN_LINK_PORT=8903                     # the door; its carrier is 8904
 DIVAN_LINK_TUNNEL=mira-link.example.org
 ```
 

@@ -116,7 +116,7 @@ Every field but `admin.user` is optional; the defaults are shown.
                 "state": "~/.divan/people", "hermes_source": "~/.hermes/hermes-agent" },
   "firewall": { "guard_ports": "8790:8899", "devtools_ports": "9222:9229",
                 "browser_base": 20000, "browser_span": 100, "browser_ports": "20000:29999",
-                "link_ports": "8900:8999", "uid_min": 502, "uid_max": 599,
+                "link_ports": "8901:9000", "uid_min": 502, "uid_max": 599,
                 "tailnet_probe_ports": [22, 80, 443, 445, 3389, 5900, 8790] },
   "door":     { "port": 8895 },
   "requests": { "branch_prefix": "request/", "projects": "~/projects",
@@ -145,7 +145,8 @@ Every field but `admin.user` is optional; the defaults are shown.
   that their phone reaches it from anywhere ([below](#a-phone-from-anywhere));
   empty, the default, gives nobody one. `firewall.link_ports` is where those
   doors are: it must lie outside the other guarded ranges, hold none of the
-  admin's ports and hold one port more than `people.first_port..last_port`.
+  admin's ports, start above `people.last_port + 1` (the last daemon's board
+  gateway) and hold one port more than `people.first_port..last_port`.
   Neither is read on a site without a link domain.
 - `paths.board_door` is the folder of the board door, the same path the admin's
   daemon has in its own `config.toml`; `""` is a computer where people do not see
@@ -371,7 +372,7 @@ person needs a door of their own, since a door leads to one daemon.
   `people.first_port..last_port`, and the tunnel's carrier, one above it.
   Daemons are two ports apart at least, so no two people share either, and
   nothing has to be allocated or kept in step: with the defaults the daemon on
-  8803 has its door on 8902 and its carrier on 8903. `divan-firewall` lets only
+  8803 has its door on 8903 and its carrier on 8904. `divan-firewall` lets only
   that person listen on them and connect to them, as it does their daemon's
   own ports; every other port of the range is the admin's.
 - **The daemon.** `divan-person` writes both into the person's launchd job, as
@@ -400,7 +401,7 @@ sudo python3 ops/people/divan-people install       # site.conf, divan-person, di
 sudo divan-person restart NAME                     # every person; `list` names them
 # 3. in the admin's cloudflared config, one ingress line per person, above the 404:
 #      - hostname: NAME-link.example.org
-#        service: http://127.0.0.1:CARRIER         # 8900 + (their port - 8801) + 1
+#        service: http://127.0.0.1:CARRIER         # 8901 + (their port - 8801) + 1
 cloudflared tunnel route dns <tunnel-id> NAME-link.example.org
 # and cloudflared started again; then the proof, as that person:
 sudo divan-person check NAME                       # reach their own link door and its carrier

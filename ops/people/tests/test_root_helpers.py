@@ -56,12 +56,12 @@ for port, clash in ((8801, True), (8802, True), (8800, True), (8803, False), (87
 
 # A link door each, on a site with a link domain: as far into the link range as
 # the daemon's port is into the people's, so that neighbours never share one.
-LINKS = "LINK_PORTS=8900:8999; LINK_DOMAIN=example.org; FIRST_PORT=8801\n"
-for port, door in ((8801, "8900"), (8803, "8902"), (8806, "8905"), (8808, "8907"), (8899, "8998"),
+LINKS = "LINK_PORTS=8901:9000; LINK_DOMAIN=example.org; FIRST_PORT=8801\n"
+for port, door in ((8801, "8901"), (8803, "8903"), (8806, "8906"), (8808, "8908"), (8899, "8999"),
                    (8901, ""), (8800, ""), ("x", "")):
     r = bash(LIB + LINKS + f"link_port_for {port}")
     check(r.stdout.strip() == door, f"the link door of a daemon on {port}: {door or 'none'}", r.stdout + r.stderr)
-r = bash(LIB + "LINK_PORTS=8900:8999; LINK_DOMAIN=; FIRST_PORT=8801\nlink_port_for 8801")
+r = bash(LIB + "LINK_PORTS=8901:9000; LINK_DOMAIN=; FIRST_PORT=8801\nlink_port_for 8801")
 check(r.stdout.strip() == "", "no link domain, no link door", r.stdout)
 plists = TMP / "plists"; plists.mkdir()
 def plist(name, port, links):
@@ -71,11 +71,11 @@ def plist(name, port, links):
                                      capture_output=True, text=True).stdout.strip()
     return r, get
 r, get = plist("mira", 8803, LINKS)
-check(r.returncode == 0 and get("DIVAN_PORT") == "8803" and get("DIVAN_LINK_PORT") == "8902"
+check(r.returncode == 0 and get("DIVAN_PORT") == "8803" and get("DIVAN_LINK_PORT") == "8903"
       and get("DIVAN_LINK_TUNNEL") == "mira-link.example.org",
       "the launchd job carries the door and the tunnel's name to the daemon", r.stderr + get("DIVAN_LINK_PORT"))
 r = bash(LIB + f'PLISTS="{plists}"\nlink_of mira')
-check(r.stdout.strip() == "8902", "and divan-person reads the door back from it", r.stdout + r.stderr)
+check(r.stdout.strip() == "8903", "and divan-person reads the door back from it", r.stdout + r.stderr)
 r, get = plist("theo", 8805, "LINK_PORTS=; LINK_DOMAIN=; FIRST_PORT=8801\n")
 check(r.returncode == 0 and get("DIVAN_PORT") == "8805" and not get("DIVAN_LINK_PORT") and not get("DIVAN_LINK_TUNNEL"),
       "a site without a link domain writes the job as before", r.stderr)
@@ -114,26 +114,26 @@ r = bash(f'source "{ROOT_HELPERS / "divan-firewall"}"; person_rules 503 "" "{out
 check(not any("port 88" in ln and "8790:8899" not in ln for ln in out.read_text().splitlines()),
       "a person with no daemon yet gets no daemon port", out.read_text())
 out.unlink(); inn.unlink()
-r = bash(f'source "{ROOT_HELPERS / "divan-firewall"}"; person_rules 503 8803 "{out}" "{inn}" 8902; admin_rules')
+r = bash(f'source "{ROOT_HELPERS / "divan-firewall"}"; person_rules 503 8803 "{out}" "{inn}" 8903; admin_rules')
 o, i = out.read_text().splitlines(), inn.read_text().splitlines()
-check(not any("89" in ln.split("port ")[1][:2] for ln in o + i if "port " in ln) and "8900:8999" not in r.stdout,
+check(not any("89" in ln.split("port ")[1][:2] for ln in o + i if "port " in ln) and "8901:9000" not in r.stdout,
       "on a site without link ports a link door is nobody's in particular", o + i)
 out.unlink(); inn.unlink()
-r = bash(f'source "{ROOT_HELPERS / "divan-firewall"}"; LINK_PORTS=8900:8999\n'
-         f'person_rules 503 8803 "{out}" "{inn}" 8902; person_rules 504 8805 "{out}.b" "{inn}.b" 8999; admin_rules')
+r = bash(f'source "{ROOT_HELPERS / "divan-firewall"}"; LINK_PORTS=8901:9000\n'
+         f'person_rules 503 8803 "{out}" "{inn}" 8903; person_rules 504 8805 "{out}.b" "{inn}.b" 9000; admin_rules')
 o, i = out.read_text().splitlines(), inn.read_text().splitlines()
-for p in (8902, 8903):
+for p in (8903, 8904):
     check(o.index(f"pass out quick on lo0 proto tcp from any to any port {p} user 503 flags S/SA no state")
-          < o.index("block return out quick on lo0 proto tcp from any to any port 8900:8999 user 503 flags S/SA"),
+          < o.index("block return out quick on lo0 proto tcp from any to any port 8901:9000 user 503 flags S/SA"),
           f"the person may reach their own link door's port {p}, and no other in the range", o)
     check(f"pass in quick on lo0 proto tcp from any to any port {p} user 503 flags S/SA no state" in i
           and f"block return in quick on lo0 proto tcp from any to any port {p} flags S/SA" in i,
           f"and only they may listen on {p}", i)
-check("pass in quick on lo0 proto tcp from any to any port 8900:8999 user 501 flags S/SA no state" in r.stdout
-      and "block return in quick on lo0 proto tcp from any to any port 8900:8999 flags S/SA" in r.stdout,
+check("pass in quick on lo0 proto tcp from any to any port 8901:9000 user 501 flags S/SA no state" in r.stdout
+      and "block return in quick on lo0 proto tcp from any to any port 8901:9000 flags S/SA" in r.stdout,
       "the rest of the link range is the admin's", r.stdout)
 b = (TMP / "out.rules.b").read_text() + (TMP / "in.rules.b").read_text()
-check("port 8999 " not in b and "port 9000 " not in b, "a door whose carrier would fall outside the range is nobody's", b)
+check("port 9000 " not in b and "port 9001 " not in b, "a door whose carrier would fall outside the range is nobody's", b)
 for f in (out, inn, TMP / "out.rules.b", TMP / "in.rules.b"):
     f.unlink()
 
@@ -156,7 +156,7 @@ check(r.stdout.strip() == f"{ME} 8801 request/", "and sources in a shell to the 
 check(sitepack.conf_values(site({"people": {"default_lang": "tr"}}), pack)["PEOPLE_DEFAULT_LANG"] == "tr"
       and v["PEOPLE_DEFAULT_LANG"] == "", "a new person's default language reaches site.conf, empty unless set")
 lv = sitepack.conf_values(site({"people": {"link_domain": "example.org"}}), pack)
-check(lv["LINK_DOMAIN"] == "example.org" and lv["LINK_PORTS"] == "8900:8999" and v["LINK_DOMAIN"] == ""
+check(lv["LINK_DOMAIN"] == "example.org" and lv["LINK_PORTS"] == "8901:9000" and v["LINK_DOMAIN"] == ""
       and v["LINK_PORTS"] == "", "people's link doors reach site.conf only with a link domain", (lv, v))
 for label, over, words in [
         ("an unknown field", {"colour": "red"}, "not a field"),
@@ -173,9 +173,11 @@ for label, over, words in [
         ("a language no client speaks", {"people": {"default_lang": "de"}}, "people.default_lang"),
         ("a link domain with a scheme", {"people": {"link_domain": "https://example.org"}}, "people.link_domain"),
         ("link ports inside the guarded ports", {"people": {"link_domain": "example.org"},
-                                                 "firewall": {"link_ports": "8850:8950"}}, "guard_ports"),
+                                                 "firewall": {"guard_ports": "8790:8950"}}, "guard_ports"),
         ("link ports too few for the people's", {"people": {"link_domain": "example.org"},
-                                                 "firewall": {"link_ports": "8900:8950"}}, "every port"),
+                                                 "firewall": {"link_ports": "8901:8999"}}, "every port"),
+        ("link ports on the last daemon's board gateway", {"people": {"link_domain": "example.org", "last_port": 8897},
+                                                          "firewall": {"link_ports": "8898:8997"}}, "last_port + 1"),
         ("link ports over an admin door", {"people": {"link_domain": "example.org"},
                                            "admin": {"user": ME, "loopback_ports": [8950]}}, "admin's")]:
     try:
