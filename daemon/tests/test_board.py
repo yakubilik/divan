@@ -292,7 +292,7 @@ def test_the_admins_answer_reaches_the_queue_and_the_activity(world):
 
 # ── 7 ────────────────────────────────────────────────────────────────────────
 
-def test_the_backlog_holds_a_cards_ticket_until_it_leaves(world):
+def test_the_backlog_holds_a_cards_ticket_until_it_leaves(world, monkeypatch):
     def queue_status():
         conn = sqlite3.connect(world.queue_db)
         status = conn.execute("SELECT status FROM tickets WHERE id=1").fetchone()[0]
@@ -321,6 +321,12 @@ def test_the_backlog_holds_a_cards_ticket_until_it_leaves(world):
         await asyncio.gather(*(world.call("board.item.move", {"item_id": item["id"], "column": c})
                                for c in ("ice_box", "queued")))
         assert queue_status() == "queued"
+        # A queue in the middle of a long pass: the move is answered, the hold comes after.
+        monkeypatch.setattr(divanmod, "ANSWER_S", 0)
+        await world.call("board.item.move", {"item_id": item["id"], "column": "ice_box"})
+        assert queue_status() == "queued"
+        await asyncio.gather(*divanmod._following)
+        assert queue_status() == "held"
         # What is finished is not held: the card moves and the ticket is left alone.
         world.status(1, "done")
         await world.call("board.snapshot")
