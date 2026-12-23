@@ -73,6 +73,31 @@ def secret_line() -> str:
     )
 
 
+def take_secret_line() -> str:
+    """How the person hands a password or key to an agent without the agent seeing it:
+    Divan's detector (secrets.py) keeps a value written after the word for password in the
+    keychain before the message reaches the model. Agents that were not told offered no safe
+    way at all and asked for passwords in the open."""
+    return (
+        "To take a password or key from the person, ask them to send it in a message of its own: "
+        "the word for password in their language, a colon and the value (`password: <value>` in "
+        "English), in quotes if it ends in a full stop or a comma. Divan keeps it in your keychain "
+        "before the message reaches you, and you see only `[secret password rac-secret-… — read "
+        "with: …]`: read it from there, on stdin, never printing it or saying it back. A message "
+        "that still shows the value in the open was not caught: say so, and do not use or repeat it."
+    )
+
+
+def mail_line(cfg) -> str:
+    """The person's own address, from the door they sign in through, so an agent setting
+    up their mail or an account does not ask them which one it is."""
+    mails = [m for m in (getattr(cfg, "tunnel_access_emails", None) or []) if isinstance(m, str) and m]
+    if not mails:
+        return ""
+    return (f"The person signs in to this computer's door as {', '.join(mails)}: that is their own "
+            "e-mail address, for their mail, calendar and accounts; do not ask them which one it is.")
+
+
 def captcha_line() -> str:
     """What an agent does when a browser it drives meets a sign-in page, a
     two-factor code or a captcha: sign in itself first, hand over only what it
@@ -89,8 +114,10 @@ def captcha_line() -> str:
         "the account), and signing in is not signing up: no new account, password reset or new app "
         "grant unless the person asked. Hand the page to the person only when you truly cannot "
         "pass it: a captcha (never solve one or use a solving service), a code or device "
-        "confirmation you cannot reach, or no credential for the site here; never ask for a "
-        f"password or a code in the chat. Run `{sys.executable} -m divan handover --reason "
+        "confirmation you cannot reach, or no credential for the site here (then you may first "
+        "ask for the password the safe way, as the line on taking a password says, and sign in "
+        "yourself); never ask for a password in plain text or for a code in the chat. Run "
+        f"`{sys.executable} -m divan handover --reason "
         "captcha|login|code` (`--port N` for the browser's DevTools port, `--url-match` part of the "
         "tab's address if several are open, `--until url:/home` or `--until selector:CSS` for what "
         "the page shows once it is done) and wait: the chat shows them the page as a card and they "
@@ -225,6 +252,8 @@ def build(cfg, pc, tool: str = "claude") -> str:
         # Gemini is not given the widgets (providers/gemini.py).
         *([f"- {WIDGETS_LINE}"] if tool != "gemini" else []),
         f"- {secret_line()}",
+        f"- {take_secret_line()}",
+        *([f"- {mail_line(cfg)}"] if mail_line(cfg) else []),
         *([f"- {askpass.guidance(cfg)}"] if askpass.guidance(cfg) else []),
         f"- {captcha_line()}",
         *([f"- {language_line(cfg)}"] if language_line(cfg) else []),
