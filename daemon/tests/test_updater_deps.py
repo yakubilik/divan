@@ -655,11 +655,12 @@ def test_cancel_during_environment_switch_keeps_code_and_environment_together(
             u._environment_lock = None
 
 
-def _fake_sdk_python(bin_dir: Path, log: Path, installs: bool = True, cli_ok: bool = True) -> Path:
+def _fake_sdk_python(bin_dir: Path, log: Path, installs: bool = True, cli_ok: bool = True,
+                     pip_rc: int = 0) -> Path:
     """A venv interpreter that reports its SDK version from a file in its own
     venv and writes the pinned one there on `pip install ...
     claude-agent-sdk==X` (when `installs`): a copy of the venv answers for
-    itself. The bundled-CLI check passes when `cli_ok`."""
+    itself. The bundled-CLI check passes when `cli_ok`; pip exits `pip_rc`."""
     venv = bin_dir / ".venv"
     (venv / "bin").mkdir(parents=True, exist_ok=True)
     (venv / "pyvenv.cfg").write_text("home = dummy\n")
@@ -669,6 +670,7 @@ def _fake_sdk_python(bin_dir: Path, log: Path, installs: bool = True, cli_ok: bo
 echo "python $*" >> "{log}"
 if [ "$1" = "-m" ] && [ "$2" = "pip" ]; then
   for a in "$@"; do case "$a" in claude-agent-sdk==*) {pinned} ;; esac; done
+  case " $* " in *" install "*) exit {pip_rc} ;; esac
   exit 0
 fi
 case "$*" in
@@ -779,6 +781,69 @@ def test_a_release_that_will_not_run_here_is_written_down_not_retried(env, repos
     _age(stamp)
     asyncio.run(u.tick())
     assert _calls(env.log, "claude-agent-sdk==3.0")
+
+
+def test_a_failure_that_may_pass_spends_the_day_but_writes_nothing_down(env, repos, monkeypatch):
+    py = _fake_sdk_python(env.bin, env.log, pip_rc=1)
+    u, restarts, asked = _refreshing(repos, py, monkeypatch, "2.0")
+    asyncio.run(u.tick())
+    stamp = env.bin / ".venv-refreshed"
+    assert restarts == [] and stamp.exists() and stamp.read_text().split() == []
+    assert u.failed is None and not list(env.bin.glob(".venv-update-*"))
+    asyncio.run(u.tick())
+    assert len(_calls(env.log, "claude-agent-sdk==2.0")) == 1
+    # Tomorrow the same release is tried again; this time the download holds.
+    _fake_sdk_python(env.bin, env.log)
+    _age(stamp)
+    try:
+        asyncio.run(u.tick())
+        assert restarts == [1] and len(_calls(env.log, "claude-agent-sdk==2.0")) == 2
+    finally:
+        _release_lock(u)
+
+
+def test_a_failure_outside_the_install_spends_the_day_too(env, repos, monkeypatch):
+    py = _fake_sdk_python(env.bin, env.log)
+    u, restarts, asked = _refreshing(repos, py, monkeypatch, "2.0")
+
+    def full(*a, **k):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(upd.shutil, "copytree", full)
+    asyncio.run(u.tick())
+    asyncio.run(u.tick())
+    assert asked == ["claude-agent-sdk"] and restarts == [] and u._environment_lock is None
+    assert (env.bin / ".venv-refreshed").read_text().split() == []
+
+
+def test_a_commit_that_arrives_meanwhile_goes_first_and_alone(env, repos):
+    py = _fake_sdk_python(env.bin, env.log)
+    u = _updater(repos.work, py, [])
+    _commit_dep(repos.other, "b")
+    asyncio.run(u.check())
+    res = asyncio.run(u.apply(pins=("claude-agent-sdk==2.0",)))
+    assert not res["ok"] and res["error"].startswith(upd.PASSING)
+    assert _git(repos.work, "rev-parse", "HEAD") == repos.start
+    assert u.failed is None and not _calls(env.log, "pip install")
+
+
+def test_the_sdk_check_starts_the_bundled_cli_for_real(tmp_path):
+    """The command `_sdk_works` runs, in a real interpreter, against an SDK
+    whose bundled CLI answers the way Claude Code does, and one whose does not."""
+    root = tmp_path / "root"
+    (root / "daemon").mkdir(parents=True)
+    (root / "daemon" / "divan").symlink_to(DAEMON / "divan", target_is_directory=True)
+    bundled = root / "daemon" / "claude_agent_sdk" / "_bundled"
+    bundled.mkdir(parents=True)
+    (bundled.parent / "__init__.py").write_text("")
+    answer = json.dumps({"type": "control_response", "response": {"request_id": "models", "response": {
+        "models": [{"value": "opus", "resolvedModel": "claude-opus-9", "displayName": "Opus 9",
+                    "description": "Opus 9 · the newest"}]}}})
+    cli = _script(bundled / "claude", f"read line\nprintf '%s\\n' '{answer}'\n")
+    u = upd.Updater(SimpleNamespace(auto_update=True), lambda: True, None, lambda: None)
+    assert asyncio.run(u._sdk_works(root, sys.executable)) == (True, "")
+    _script(cli, "exit 1\n")
+    ok, _ = asyncio.run(u._sdk_works(root, sys.executable))
+    assert not ok
 
 
 def test_what_only_stands_in_the_way_leaves_the_day_unspent(env, repos, monkeypatch):

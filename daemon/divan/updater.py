@@ -79,6 +79,9 @@ CHILD_GRACE_S = 2
 # publishing never reaches every computer at once.
 REFRESHED = ("claude-agent-sdk",)
 REFRESH_EVERY_S = 24 * 3600
+# What `apply` refuses for a moment only; any other failure spends the day.
+PASSING = ("a turn is running", "uncommitted changes", "this checkout has commits",
+           "the checkout changed", "could not read the update revisions")
 RELEASE_AGE_S = 24 * 3600
 PYPI_TIMEOUT_S = 15
 PLAIN_RELEASE = re.compile(r"\d+(?:\.\d+)*")
@@ -399,7 +402,13 @@ async def release(root: Path | None = None) -> dict:
 
 
 class CandidateError(Exception):
-    """The staged revision failed installation or its import check."""
+    """The staged revision failed installation or its import check. `lasting`
+    when trying the same again would fail the same way (not a dropped
+    download)."""
+
+    def __init__(self, message: str, lasting: bool = True):
+        super().__init__(message)
+        self.lasting = lasting
 
 
 class Updater:
@@ -588,6 +597,11 @@ class Updater:
                 if rc:
                     return {"ok": False, "error": "this checkout has commits that were never pushed"}
                 pulled = target != before
+                if pulled and pins:
+                    # origin/main moved while the releases were looked up: the
+                    # commit goes first, on its own, so a release's failure
+                    # can never hold it.
+                    return {"ok": False, "error": "the checkout changed since the update check; check again"}
                 if pulled or pins:
                     result = await self._advance(local_now, target, pins)
                     if not result["ok"]:
@@ -734,7 +748,12 @@ class Updater:
             async with httpx.AsyncClient(timeout=PYPI_TIMEOUT_S) as client:
                 r = await client.get(f"https://pypi.org/pypi/{name}/json")
                 r.raise_for_status()
-                releases = r.json()["releases"]
+                releases = r.json().get("releases")
+            if not isinstance(releases, dict):
+                # PyPI calls the field deprecated; were it gone, say so once a
+                # day instead of retrying in silence every interval.
+                log.warning("updater: PyPI no longer lists the releases of %s", name)
+                return ""
             return newest_release(releases, time.time() - RELEASE_AGE_S)
         except Exception as exc:
             log.info("updater: could not ask PyPI about %s: %s", name, exc)
@@ -744,8 +763,10 @@ class Updater:
         """The staged SDK's bundled CLI starts and lists its models, the way
         the daemon asks it (`claude_models`): an import check alone passes an
         SDK whose CLI cannot run."""
+        # Asked twice: the first start of a binary macOS has not seen can
+        # outlast `_asked`'s ten seconds on a loaded computer.
         code = ("import sys; from divan.providers import claude_models as c; "
-                "p = c.cli_path(); sys.exit(0 if p and c._asked(p) else 1)")
+                "p = c.cli_path(); sys.exit(0 if p and (c._asked(p) or c._asked(p)) else 1)")
         try:
             rc, out = await _run_child(
                 python, "-c", code, cwd=str(root / "daemon"),
@@ -940,7 +961,7 @@ class Updater:
                     python = str(staged_env / interpreter.relative_to(interpreter.parent.parent))
                     ok, detail = await self._install_deps(candidate, python, pins=pins)
                     if not ok:
-                        raise CandidateError(f"dependency install failed: {detail}")
+                        raise CandidateError(f"dependency install failed: {detail}", lasting=False)
                     if pins:
                         names = tuple(p.split("==")[0] for p in pins)
                         wanted = " ".join(p.split("==")[1] for p in pins)
@@ -971,7 +992,8 @@ class Updater:
                     # source; no dependency resolver touches the live venv.
                     ok, detail = await self._install_deps(self.root, python, no_deps=True)
                     if not ok:
-                        raise CandidateError(f"could not activate the editable install: {detail}")
+                        raise CandidateError(f"could not activate the editable install: {detail}",
+                                             lasting=False)
                     ok, detail = await self._smoke(self.root, python)
                     if not ok:
                         raise CandidateError(f"activated code failed to import: {detail}")
@@ -1003,7 +1025,8 @@ class Updater:
             if isinstance(exc, CandidateError):
                 if target == before["sha"]:
                     # A release, not a commit, failed: the commit is fine.
-                    return {"ok": False, "error": detail, "candidate": True}
+                    return {"ok": False, "error": detail, "candidate": True,
+                            "lasting": exc.lasting}
                 return await self._fail_commit(after, detail)
             return {"ok": False, "error": detail}
         finally:
@@ -1084,11 +1107,12 @@ class Updater:
     async def refresh(self) -> dict:
         """Move REFRESHED to their newest day-old releases, at most once a day.
 
-        The day is spent by an outcome: nothing newer, a switch (its restart
-        does not start another), or a release that would not install (written
-        down, and not tried again). Anything that only stood in the way (PyPI
-        unreachable, a turn that began, a checkout busy) leaves it unspent, so
-        the next interval tries again.
+        The day is spent by any attempt: nothing newer, a switch (its restart
+        does not start another), a failure (tried again tomorrow), or a release
+        that cannot run here (written down, and not tried again). Only what
+        passes by itself leaves it unspent, so the next interval tries again:
+        PyPI unreachable, the versions unreadable, a turn that began, somebody
+        working in the checkout (PASSING).
         """
         stamp = self._refresh_stamp()
         if stamp is None:
@@ -1101,7 +1125,6 @@ class Updater:
             failed = set()
         installed = (await self._versions(self.python, REFRESHED) or "").split()
         if len(installed) != len(REFRESHED):
-            stamp.write_text(" ".join(sorted(failed)), encoding="utf-8")
             return {"ok": False, "error": "could not read the installed versions"}
         pins = []
         for name, have in zip(REFRESHED, installed):
@@ -1115,10 +1138,14 @@ class Updater:
         if pins:
             log.info("updater: installing %s", ", ".join(pins))
             res = await self.apply(pins=tuple(pins))
-            if res.get("candidate"):
+            if res.get("lasting"):
                 failed.update(pins)
-                log.warning("updater: %s would not install: %s", ", ".join(pins), res.get("error"))
+                log.warning("updater: %s will not run here, not tried again: %s",
+                            ", ".join(pins), res.get("error"))
             elif not res.get("ok"):
-                return res
+                if str(res.get("error") or "").startswith(PASSING):
+                    return res
+                log.warning("updater: could not install %s, trying again tomorrow: %s",
+                            ", ".join(pins), res.get("error"))
         stamp.write_text(" ".join(sorted(failed)), encoding="utf-8")
         return res
