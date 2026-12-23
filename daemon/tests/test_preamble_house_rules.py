@@ -7,7 +7,13 @@ tells an agent to run what the guard would refuse.
 """
 from __future__ import annotations
 
+import os
+import re
+import shutil
+import signal
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -107,6 +113,45 @@ def test_a_server_behind_a_link_outlives_the_turn_and_stops_by_itself(tmp_path, 
         assert security.destructive_reason(cmd, cwd=str(tmp_path), tmpdir=str(tmp_path / "scratch")) is None, cmd
     for tool in TOOLS:
         assert preamble.server_line() in _built(tmp_path, tool), tool
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("perl"), reason="the recipe is perl and setsid")
+def test_the_recipe_for_a_shared_server_ends_it_and_its_children(tmp_path):
+    # The line's own commands, with a shorter deadline. CMD is a wrapper that keeps a
+    # child, as `npm run` does: an alarm before `exec` ended the wrapper alone.
+    recipe = re.search(r"`(perl .*?NAME\.pid\")`", preamble.server_line()).group(1)
+    child = tmp_path / "child.pid"
+    cmd = f"sh -c 'sleep 60 & echo $! >\"{child}\"; wait'"
+
+    def start(deadline):
+        child.unlink(missing_ok=True)
+        run = (recipe.replace("alarm 3900", f"alarm {deadline}").replace("CMD", cmd)
+               .replace("LOG", f'"{tmp_path}/log"'))
+        subprocess.run(["sh", "-c", run], env={**os.environ, "TMPDIR": str(tmp_path)}, check=True, timeout=20)
+        until(lambda: child.exists() and child.read_text().strip())
+        return int((tmp_path / "NAME.pid").read_text()), int(child.read_text())
+
+    def until(true, limit=15.0):
+        end = time.monotonic() + limit
+        while not true():
+            assert time.monotonic() < end, "still waiting"
+            time.sleep(0.05)
+
+    def alive(pid):
+        # A zombie (a container whose init does not reap) is over too.
+        stat = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+        return bool(stat) and not stat.startswith("Z")
+
+    leader, kid = start(60)
+    assert os.getpgid(kid) == leader != os.getpgid(0)       # a group of its own, not this one's
+    os.killpg(leader, signal.SIGHUP)                        # the terminal going away ends nothing
+    time.sleep(0.2)
+    assert alive(leader) and alive(kid)
+    stop = re.search(r"To stop it sooner, `(.+?)`", preamble.server_line()).group(1)
+    subprocess.run(["sh", "-c", stop], env={**os.environ, "TMPDIR": str(tmp_path)}, check=True, timeout=20)
+    until(lambda: not alive(leader) and not alive(kid))
+    leader, kid = start(3)
+    until(lambda: not alive(leader) and not alive(kid))     # nobody stops it: the deadline ends both
 
 
 def test_what_leaves_for_other_people_is_a_draft_until_the_person_says_send(tmp_path):
