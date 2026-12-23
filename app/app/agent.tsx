@@ -18,7 +18,7 @@ import { AgentOrb } from '../src/components/orb';
 import { alert, measure, openMenu, prompt } from '../src/components/overlay';
 import { AgentLine, AgentPicture, useOpenAgent } from '../src/components/agents';
 import type { Routine, RoutineRun } from '../src/protocol';
-import { nameOf, parseQuiet, PROACTIVITY, routineLine, runningRoutines, SPEAKS, stateOf, when } from '../src/roster';
+import { aboutOf, nameOf, parseQuiet, PROACTIVITY, routineLine, runningRoutines, SPEAKS, stateOf, when } from '../src/roster';
 
 const RUN_WORD = { quiet: 'agRunQuiet', reported: 'agRunReported', failed: 'agRunFailed', running: 'agRunRunning', skipped: 'agRunSkipped' } as const;
 
@@ -125,7 +125,7 @@ export default function AgentPage() {
           </View>
           <View style={{ flex: 1, minWidth: 0, gap: 6 }}>
             <Text numberOfLines={2} style={{ fontSize: 28, fontWeight: '600', letterSpacing: em(28, -0.02) }}>{name}</Text>
-            {!!r.description && <Text style={{ fontSize: 15, lineHeight: 15 * 1.4, color: t.ink2 }}>{r.description}</Text>}
+            {!!aboutOf(r, T) && <Text style={{ fontSize: 15, lineHeight: 15 * 1.4, color: t.ink2 }}>{aboutOf(r, T)}</Text>}
             <AgentLine r={r} size={14} lines={2} />
             {!!lastReport && (
               <Text mono style={{ fontSize: 12, color: t.ink3 }}>{T('agLastReport', { when: when(lastReport.ended_at, T) })}</Text>

@@ -329,6 +329,8 @@ export interface Agent {
   name: string;
   label: string;
   description: string;
+  /** Set when the description is one this app wrote (`hermes`, `creator`): shown in the reader's language. */
+  about_id?: string | null;
   color: string;
   glyph: string;
   model: string | null;
@@ -828,6 +830,7 @@ export interface Resident {
   routines: number;
   label?: string;
   description?: string;
+  about_id?: string | null;
   /** The id of the look it is drawn as (`agent.looks`); absent draws the first. */
   character?: string | null;
   color?: string | null;
