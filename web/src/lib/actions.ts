@@ -78,6 +78,9 @@ export interface QueueNotice {
   /** The chat this notification was put in, where it is read and answered;
    *  null for one that opens no chat, and absent from an older daemon. */
   chat?: string | null;
+  /** A question that is not asked of the owner: Hermes still has it, or it
+   *  was settled or moved on. No banner and no count for it (inbox.ts). */
+  held?: boolean;
 }
 export const queueNotices = (key: string, after = 0) =>
   call<{ available: boolean; items: QueueNotice[]; last: number }>(key, 'ustabasi.notifications', { after });

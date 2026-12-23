@@ -329,9 +329,17 @@ function line(turn: Turn, now: boolean): Step {
 /** What the agent is asking, and the answers its question offers in its own
  *  words. Null where nobody is asking. The question is the queue's plain-words
  *  `ask` where it kept one, then its escalation, then what the mirror wrote on
- *  the card — the same order the wall reads it in. */
+ *  the card — the same order the wall reads it in.
+ *
+ *  A question Hermes still has (`held` on the ticket) is not asking the owner
+ *  and the card says `running`, but it is still there for whoever opens the
+ *  card on purpose, with `held` set so the page says Hermes is on it. */
 export function question(card: Pick<MergedCard, 'agent_status' | 'agent_detail' | 'title' | 'ustabasi_id'>, ticket: Ticket | null):
-  { text: string; answers: string[]; stuck: boolean } | null {
+  { text: string; answers: string[]; stuck: boolean; held?: boolean } | null {
+  const ask = ((ticket?.ask || '').trim() || (ticket?.escalation || '').trim());
+  if (ticket?.held && ask && card.agent_status !== 'asking') {
+    return { text: ask, answers: card.ustabasi_id == null ? [] : answers(ask), stuck: false, held: true };
+  }
   const down = stuck(card) || ticket?.status === 'failed';
   const asking = card.agent_status === 'asking' || (!down && ticket?.status === 'blocked');
   if (!asking && !down) return null;

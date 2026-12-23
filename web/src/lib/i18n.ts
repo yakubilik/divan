@@ -1785,6 +1785,7 @@ const en = {
   ticketNotSaved: 'not saved · {failed}',
   ticketTheAgentStopped: 'The agent stopped',
   ticketTheAgentIsAsking: 'The agent is asking',
+  ticketHermesIsOnIt: 'Hermes is looking at this question; you can answer it here too.',
   ticketLive: 'Live',
   ticketNow: ' · now',
   ticketNothingRunsOnThis: 'Nothing runs on this card yet. Moving it into In Progress with a coding agent on it is what starts a worker.',

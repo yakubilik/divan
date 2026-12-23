@@ -240,8 +240,10 @@ export function TicketPage({
         {asking && ask && (
           <article className={`dv-glass dv-wait dv-ask${ask.stuck ? ' dv-ask--stuck' : ''}`} data-asking="">
             <div className="dv-wait-head">
-              <span style={{ fontSize: 12.5, fontWeight: 500, color: ask.stuck ? 'var(--red)' : 'var(--amber)' }}>
-                {ask.stuck ? t('ticketTheAgentStopped') : t('ticketTheAgentIsAsking')}
+              <span data-held={ask.held ? '' : undefined}
+                style={{ fontSize: 12.5, fontWeight: 500,
+                         color: ask.held ? 'var(--ink-2)' : ask.stuck ? 'var(--red)' : 'var(--amber)' }}>
+                {ask.held ? t('ticketHermesIsOnIt') : ask.stuck ? t('ticketTheAgentStopped') : t('ticketTheAgentIsAsking')}
               </span>
               {card.agent_status_at != null && (
                 <span className="dv-meta" style={{ marginLeft: 'auto' }}>{short(now - card.agent_status_at)}</span>

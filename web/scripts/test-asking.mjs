@@ -351,12 +351,15 @@ group('a chat holding a structured question and an approval answers through its 
 group('it closes by itself only when the agent says the exchange is over');
 {
   await click(tab('studio:k2').firstElementChild);
+  // He answers the last question (a window he never wrote in closes as soon
+  // as its question is no longer asked of him: section 8).
+  await typeAndSend('Weekly');
   miniCard = { agent_status: 'cancelled', agent_status_at: NOW - 2, agent_detail: '' };
   studioCard = { agent_status: 'running', agent_status_at: NOW - 2, agent_detail: '' };
   await board();
   ok('a withdrawn request clears its asking state and says so, and is left for the reader to close',
     !row('mini:m1') && tab('mini:m1')?.getAttribute('data-phase') === 'withdrawn', tab('mini:m1')?.getAttribute('data-phase'));
-  ok('the studio ticket back at work still has its window', winId() === 'studio:k2');
+  ok('the studio ticket back at work, where he answered, still has its window', winId() === 'studio:k2');
   studioCard = { agent_status: 'verified', agent_status_at: NOW - 1, agent_detail: '', column: 'done' };
   await board();
   ok('the ticket finished and verified — the agent’s own word that it has what it needed — and the window closes',
@@ -468,6 +471,149 @@ group('the rules');
   const noDoneAt = syncChats(openState, hostsFor([other, { ...ask, status: 'idle', done_at: null, seen_at: NOW }]));
   ok('sync: a chat that is awaiting_approval, running, has a background task, or has no done_at stays even when seen',
     hasQ9(awaitingSeen) && hasQ9(runningSeen) && hasQ9(bgSeen) && hasQ9(noDoneAt));
+}
+
+// ── 8 · a question Hermes still has (23 Dec 2026) ───────────────────────────
+// The owner: "if I am not really needed, I do not want to see it." A ticket
+// that blocks goes to a hidden queue chat first; until Hermes hands the
+// question over, the daemon writes the card `running` and the bell's
+// notification `held` (daemon/divan/server.py `_holds`).
+
+const { announce, unread } = await load('src/lib/inbox.js');
+const { TicketPage } = await load('src/screens/Ticket.js');
+const { TicketChat } = await load('src/components/TicketChat.js');
+const { setLangPref } = await load('src/lib/i18n.js');
+const { resetPacks } = await load('src/lib/lang.js');
+
+group('a question Hermes still has opens no window and raises no banner');
+{
+  await act(async () => { useAsking.setState({ ...NO_ASK }); });
+  studioCard = { agent_status: 'running', agent_status_at: NOW, agent_detail: '' };
+  miniCard = { agent_status: 'running', agent_status_at: NOW, agent_detail: '' };
+  await board();
+  ok('no window, no tab and no row under Needs you for it',
+    !win() && !tabs().length && !row('studio:k2'), `${winId()} ${tabs().length}`);
+  const raised = [];
+  globalThis.Notification = class { constructor(title, o) { raised.push(title); } static permission = 'granted'; };
+  const notice = { id: 9, ticket: 42, ts: NOW, kind: 'blocked', headline: '#42 ⛔', body: Q276, title: 'Sound in tests',
+                   status: 'blocked', project: null, host: 'studio' };
+  announce({ ...notice, held: true }, () => {});
+  ok('the bell’s notification of it raises no browser banner and is not counted',
+    raised.length === 0 && unread([{ ...notice, held: true }], {}) === 0, JSON.stringify(raised));
+  announce(notice, () => {});
+  ok('…and once it is handed over, it does',
+    raised.length === 1 && unread([notice], {}) === 1, JSON.stringify(raised));
+  delete globalThis.Notification;
+}
+
+group('a window he never wrote in closes once its question is no longer asked of him; one he wrote in stays');
+{
+  studioCard = { agent_status: 'asking', agent_status_at: NOW + 1, agent_detail: STRIX };
+  miniCard = { agent_status: 'asking', agent_status_at: NOW + 1, agent_detail: 'Which region should the API deploy to?' };
+  await board();
+  if (winId() !== 'mini:m1') await click(tab('mini:m1').firstElementChild);
+  await typeAndSend('eu-west-1');
+  ok('(both windows are open, and he answered the mini’s)',
+    !!tab('studio:k2') && !!tab('mini:m1') && lines().join(',') === 'agent,you', `${tabs().length} ${lines()}`);
+  // Hermes settled the studio's; the mini's goes back to work with his answer.
+  studioCard = { agent_status: 'running', agent_status_at: NOW + 2, agent_detail: '' };
+  miniCard = { agent_status: 'running', agent_status_at: NOW + 2, agent_detail: '' };
+  await board();
+  ok('the studio’s window closes by itself, and is not remembered as closed',
+    !tab('studio:k2') && useAsking.getState().closed['studio:k2'] === undefined,
+    `${!!tab('studio:k2')} ${JSON.stringify(useAsking.getState().closed)}`);
+  ok('the mini’s, where he wrote, stays open on its conversation',
+    winId() === 'mini:m1' && tab('mini:m1')?.getAttribute('data-phase') === 'working' && lines().join(',') === 'agent,you',
+    `${winId()} ${lines()}`);
+  studioCard = { agent_status: 'asking', agent_status_at: NOW + 3, agent_detail: FOLLOW };
+  await board();
+  ok('a question handed to him later opens the studio’s window again', !!tab('studio:k2'));
+}
+
+group('a held question is on the card and the ticket for whoever opens them, and an answer reaches the ticket');
+{
+  const view = (await load('src/lib/divan.js')).merge(
+    Object.entries(snaps()).map(([key, state]) => ({ key, name: key, state })), NOW);
+  const card = { ...view.cards.find((c) => c.host === 'studio' && c.id === 'k2'),
+                 agent_status: 'running', agent_detail: '' };
+  const held = { id: 42, title: 'Sound in tests', status: 'running', held: true, stage: 'worker', round: 1,
+                 repo: '/x/quire', project: 'quire', branch: null, created_at: NOW - 900, updated_at: NOW,
+                 started_at: NOW - 800, round_started_at: NOW - 800, finished_at: NOW - 60, git: null,
+                 goal: 'g', done_criteria: [], escalation: `- ${Q276}`, ask: Q276, verdict: null, notes: [],
+                 note_count: 0, last_event: null };
+  const box = doc.createElement('div');
+  doc.body.appendChild(box);
+  const page = createRoot(box);
+  await act(async () => {
+    page.render(React.createElement(TicketPage, {
+      card, project: null, index: 0, now: NOW, onProject: () => {},
+      opened: { full: null, ticket: held, error: null },
+    }));
+  });
+  await settle();
+  const ENGLISH = 'Hermes is looking at this question; you can answer it here too.';
+  ok('the card page shows the question whole, under a line saying Hermes is on it',
+    box.querySelector('[data-held]')?.textContent === ENGLISH
+      && box.querySelector('.dv-wait-q')?.textContent === Q276, box.querySelector('[data-asking]')?.textContent);
+  asked.length = 0;
+  const say = box.querySelector('#t-say');
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype, 'value').set.call(say, 'Install the virtual output');
+    say.dispatchEvent(new w.Event('input', { bubbles: true }));
+  });
+  await act(async () => { say.form.dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true })); });
+  await settle();
+  ok('an answer typed there is a note on that ticket',
+    notes().length === 1 && notes()[0].key === 'studio' && notes()[0].data.id === 42
+      && notes()[0].data.text === 'Install the virtual output', JSON.stringify(notes()));
+  await act(async () => { page.unmount(); });
+
+  const noted = [];
+  const chatAt = async () => {
+    const box2 = doc.createElement('div');
+    doc.body.appendChild(box2);
+    const r = createRoot(box2);
+    await act(async () => {
+      r.render(React.createElement(TicketChat, {
+        t: held, tone: { color: '#888', wash: '#222', edge: '#333' }, hostKey: 'studio', onClose: () => {},
+        onNote: async (text) => { noted.push(text); return 'noted'; },
+      }));
+    });
+    await settle();
+    return { box2, r };
+  };
+  const { box2, r } = await chatAt();
+  ok('the ticket view shows it too, with the same line, and says an answer goes straight back',
+    box2.querySelector('[data-held]')?.textContent === ENGLISH && box2.textContent.includes(Q276)
+      && box2.textContent.includes('straight away'), box2.textContent.slice(0, 300));
+  const input = box2.querySelector('textarea');
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype, 'value').set.call(input, 'Lid open');
+    input.dispatchEvent(new w.Event('input', { bubbles: true }));
+  });
+  await act(async () => {
+    input.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  });
+  await settle();
+  ok('…and its answer goes out as a note', noted.join() === 'Lid open', JSON.stringify(noted));
+  await act(async () => { r.unmount(); });
+
+  // In Turkish, from the machine's own pack where it has one (the words are
+  // never in this repository).
+  const require = (await import('node:module')).createRequire(import.meta.url);
+  const real = require('../../scripts/lang.cjs').load('tr', 'web/i18n');
+  if (real?.strings?.ticketHermesIsOnIt) {
+    setLangPref('tr');
+    resetPacks({ tr: { 'web/i18n': real } });
+    const tr = await chatAt();
+    ok('…and in Turkish, the pack’s line', tr.box2.querySelector('[data-held]')?.textContent === real.strings.ticketHermesIsOnIt,
+      tr.box2.querySelector('[data-held]')?.textContent);
+    await act(async () => { tr.r.unmount(); });
+    setLangPref('en');
+    resetPacks({});
+  } else {
+    console.log('  · (no Turkish pack on this machine: the Turkish line is not checked)');
+  }
 }
 
 console.log(failures ? `\n${failures} failed` : '\nall good');

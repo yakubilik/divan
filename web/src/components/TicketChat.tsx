@@ -187,7 +187,7 @@ function Composer({ t, hostKey, busy, error, onSend }: {
       </div>
       <MicNote mic={mic} />
       <div style={{ ...mono, fontSize: 11, color: C.faint, marginTop: 6 }}>
-        {noteHint(t.status)}
+        {noteHint(t.status, t.held)}
       </div>
     </div>
   );
@@ -580,6 +580,13 @@ export function TicketChat({ t, tone, hostKey, onClose, onNote, onChanged }: {
                 padding: '12px 14px', borderRadius: R.card, marginRight: 32,
                 color: C.text, background: tone.wash, border: `1px solid ${tone.edge}`,
               }}>
+                {/* Held: Hermes has it and the owner is not needed yet, but
+                    whoever opened the ticket may read it, and answer it. */}
+                {!!t.held && (
+                  <div data-held="" style={{ ...mono, fontSize: 11.5, color: C.mute, marginBottom: 6 }}>
+                    {tl('ticketHermesIsOnIt')}
+                  </div>
+                )}
                 <Prose text={asked} />
                 {!!record && (
                   <details style={{ marginTop: 8 }}>
@@ -604,7 +611,7 @@ export function TicketChat({ t, tone, hostKey, onClose, onNote, onChanged }: {
             {/* …and on a ticket that stopped on a question, that question is
                 already drawn above in its own colour: the tail would be the
                 same sentence twice. */}
-            {!!tail && !answerable(t.status) && (
+            {!!tail && !answerable(t.status) && !t.held && (
               <div>
                 <Who from={tail.from} ts={tail.ts} right={tail.from === 'you'} />
                 <Bubble><Prose text={tail.text} /></Bubble>

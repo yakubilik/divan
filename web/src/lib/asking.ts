@@ -18,12 +18,18 @@
  *     its approvals and forms answer through `approval.respond` and anything
  *     typed is `chat.send`, as everywhere else in the panel.
  *
- *  **When it closes.** Never merely because something went quiet: an answer
- *  being sent, the question clearing off the card, the ticket going back to
- *  work or a turn ending unread are all part of the conversation, not the end
- *  of it. What a queue says for "I have what I need and I have finished" is a
- *  ticket the verifier passed — `verified` on the card — so that is the one
- *  thing that closes a ticket's window by itself. A chat's window closes by
+ *  **When it closes.** Never merely because something went quiet once the
+ *  person is in the conversation: in a ticket's window he has written in, an
+ *  answer being sent, the question clearing off the card, the ticket going back
+ *  to work or a turn ending unread are all part of it, not the end of it. What
+ *  a queue says for "I have what I need and I have finished" is a ticket the
+ *  verifier passed — `verified` on the card — so that closes it by itself. A
+ *  ticket's window he never wrote in closes by itself as soon as its question
+ *  is no longer asked of him (the card is not `asking`): Hermes settled it, or
+ *  it was answered somewhere else, and a window left open over the page for a
+ *  question nobody needs him for is the owner shown what he did not have to
+ *  see (23 Dec 2026: "if I am not really needed, I do not want to see it"). A
+ *  chat's window closes by
  *  itself when the chat is archived, when it is gone from the chat list of an
  *  online computer that has answered with its list, or when it is quiet and its
  *  last turn has been read (`done_at` set and `chatLight` null — not awaiting,
@@ -178,7 +184,8 @@ function follow(t: Thread, p: Pending): Thread {
 export type ChatHosts = Record<string, { status?: string; chats?: Chat[] } | undefined>;
 
 /** Whether a thread has reached an end that closes its window by itself: for a
- *  ticket, the verifier passed it; for a chat, it is archived, gone from an
+ *  ticket, the verifier passed it, or — when the person never wrote in it — its
+ *  question is no longer asked of him; for a chat, it is archived, gone from an
  *  online computer's loaded list, or quiet with its last turn read. */
 export function complete(t: Thread, view: DivanView, hosts: ChatHosts = {}): boolean {
   if (t.kind === 'chat') {
@@ -188,7 +195,8 @@ export function complete(t: Thread, view: DivanView, hosts: ChatHosts = {}): boo
     return !!chat.archived || (!!chat.done_at && chatLight(chat) === null);
   }
   const card = cardAt(view, t.host, t.cardId);
-  return card?.agent_status === 'verified';
+  if (card?.agent_status === 'verified') return true;
+  return !!card && card.agent_status !== 'asking' && !t.lines.some((l) => l.from === 'you');
 }
 
 /** Everything the page knows, folded into what the reader has open.

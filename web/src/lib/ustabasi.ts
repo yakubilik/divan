@@ -53,6 +53,11 @@ export interface Ticket {
    *  escalation; the escalation is then the technical record behind it. Empty
    *  (or absent, from an older daemon) means the escalation is the question. */
   ask?: string;
+  /** A question Hermes still has: the ticket is blocked on it in the queue,
+   *  and the daemon hands it out as `running` until the question is handed to
+   *  the owner (`server._held_for_clients`). The question stays on it, for
+   *  whoever opens the ticket on purpose, and a note still answers it. */
+  held?: boolean;
   verdict: Verdict | null;
   notes: Note[];
   note_count: number;
@@ -142,9 +147,10 @@ export function answerable(s: Status): boolean {
 }
 
 /** The one line under the box, saying what sending will actually do. The three
- *  answers are the queue's own three answers to `note`. */
-export function noteHint(s: Status): string {
-  if (answerable(s)) return tl('ustabasiThisGoesBackIn');
+ *  answers are the queue's own three answers to `note`. A held question
+ *  (`Ticket.held`) is a stopped ticket in the queue, whatever the wall calls it. */
+export function noteHint(s: Status, held = false): string {
+  if (answerable(s) || held) return tl('ustabasiThisGoesBackIn');
   if (s === 'done' || s === 'cancelled') return tl('ustabasiThisTicketIsClosed');
   return tl('ustabasiItIsWorkingThe');
 }

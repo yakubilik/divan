@@ -79,9 +79,16 @@ export const useInbox = create<Inbox>((set, get) => ({
   },
 }));
 
+/** How many the reader has not seen. A question Hermes has (`held`) is not
+ *  counted: the owner, 23 Dec 2026, "if I am not really needed, I do not want
+ *  to see it". */
 export function unread(items: Notice[], seen: Record<string, number>): number {
-  return items.filter((n) => n.id > (seen[n.host] ?? 0)).length;
+  return items.filter((n) => n.id > (seen[n.host] ?? 0) && !quiet(n)).length;
 }
+
+/** A question that is not asked of the owner (`held`): kept in the list for
+ *  whoever opens it, never announced or counted. */
+const quiet = (n: Notice): boolean => n.kind === 'blocked' && !!n.held;
 
 /** The chat a ticket's notifications were put in, on that computer: the newest
  *  notice that names one. Null when none of what the inbox holds does. */
@@ -107,7 +114,7 @@ export const KIND_WORD: Record<string, string> = {
 export const ANNOUNCED = new Set(['blocked', 'failed', 'deadman', 'auth']);
 
 export function announce(n: Notice, open: (n: Notice) => void): void {
-  if (!ANNOUNCED.has(n.kind)) return;
+  if (!ANNOUNCED.has(n.kind) || quiet(n)) return;
   if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
   const title = n.ticket ? `#${n.ticket} ${KIND_WORD[n.kind] ?? n.kind}` : (KIND_WORD[n.kind] ?? n.kind);
   const shown = new Notification(title, {
