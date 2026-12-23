@@ -306,6 +306,21 @@ def test_the_cap_hands_a_question_over_that_a_silent_turn_left_open(held):
     assert held.pushes == [] and not held.banner_held_back("reminder")
 
 
+def test_a_turn_that_needs_him_after_the_reminder_adds_no_second_push(held):
+    held.world.tmp.joinpath("ustabasi.json").write_text(json.dumps({"chat_first_minutes": 1 / 60}))
+    held.q.block(TID)
+    held.follow()
+    time.sleep(1.1)
+    # The cap passed: the queue's first reminder went out, its banner let through.
+    held.q.sql("INSERT INTO notifications (ticket_id, ts, kind, text) VALUES (?,?,?,?)",
+               (TID, time.time(), "reminder", f"#{TID} ⏰ Sound in tests — still waiting"))
+    assert held.poll()["status"] == "asking"
+    held.turn("Yakup has to pick: lid open, headphones, or a virtual output.")
+    held.surface()
+    assert held.chat()["archived"] == 0, "the chat is in his list, with what Hermes said"
+    assert held.pushes == [], "the reminder was the push"
+
+
 def test_a_second_question_on_a_handed_ticket_is_held_again(held):
     held.q.block(TID, "Lid open or headphones?")
     held.follow()

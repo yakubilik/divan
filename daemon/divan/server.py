@@ -1881,7 +1881,8 @@ class Server:
         """A hidden queue chat whose turn needs the owner hands him the question
         it holds, if that turn came after the question went in. Whether that
         takes a push: not for a question somebody handed him with
-        `ustabasi escalate`, whose own push he has had."""
+        `ustabasi escalate`, nor for one the queue has reminded him of (the
+        cap passed first), whose own push he has had."""
         found = self._record_in(cid, questions)
         if found is None:
             return True
@@ -1889,7 +1890,7 @@ class Server:
         if needed_at <= int(rec.get("since") or 0):
             return True
         self._hand_over(ticket, "chat")
-        return not q.get("escalated")
+        return not (q.get("escalated") or q.get("reminded"))
 
     async def _hand_over_in_sight(self, cid: str, chat: dict, s, questions: dict) -> None:
         """A question in a queue chat the owner already has in his list.

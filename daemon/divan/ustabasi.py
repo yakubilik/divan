@@ -1486,8 +1486,10 @@ def asks() -> dict[int, dict]:
     what tells one question from the next on the same ticket; `nid` and `at`
     the first `blocked` notification sent since, the one the daemon puts in a
     queue chat; `escalated` when somebody handed it to the owner with
-    `ustabasi escalate`, None while nobody has; `cap_s` how long Hermes has it
-    at most (`chat_first_minutes`), read here, off the daemon's event loop.
+    `ustabasi escalate`, None while nobody has; `reminded` when the queue's
+    first reminder about it went out (the push the owner gets at the cap),
+    None before; `cap_s` how long Hermes has it at most (`chat_first_minutes`),
+    read here, off the daemon's event loop.
     """
     if not available():
         return {}
@@ -1513,8 +1515,11 @@ def asks() -> dict[int, dict]:
             escalated = conn.execute(
                 "SELECT MAX(ts) FROM events WHERE ticket_id=? AND kind='escalated' AND ts>=?",
                 (r["id"], since)).fetchone()[0] if "events" in tables else None
+            reminded = conn.execute(
+                "SELECT MIN(ts) FROM notifications WHERE ticket_id=? AND kind='reminder' AND ts>=?",
+                (r["id"], since)).fetchone()[0] if "notifications" in tables else None
             out[int(r["id"])] = {"block": since, "nid": nid, "at": at, "escalated": escalated,
-                                 "cap_s": cap_s}
+                                 "reminded": reminded, "cap_s": cap_s}
     return out
 
 
