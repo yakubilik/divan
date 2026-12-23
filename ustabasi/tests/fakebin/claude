@@ -44,7 +44,7 @@ Role comes from USTABASI_ROLE (set by the supervisor). Behaviour knobs via env:
                        from_notes: answers Q1 from the note mentioning TestFlight and drops
                        the card's TestFlight criterion, whoever wrote the note
   FAKE_TRIAGE_FIX    = the verify_cmd triage puts on the card in the fix_* modes
-  FAKE_VERIFIER_MODE = ok | fail | verbose_fail | advisory_only
+  FAKE_VERIFIER_MODE = ok | fail | verbose_fail | advisory_only | pass_with_defect
                        | skip_once | skip_always                             (default ok)
                        skip_*: pass, but with no finding for the card's last done criterion;
                        skip_once covers it once the prompt names the skipped criteria
@@ -786,6 +786,15 @@ if role == "verifier":
             "defects": ["ustabasi/upload.py:42 — the resume token is never cleared. " + detail],
             "summary": "Two criteria are unmet and there is one defect.",
         })
+        sys.exit(0)
+    if os.environ.get("FAKE_VERIFIER_MODE") == "pass_with_defect":
+        # a `pass` that still lists a bug, in round 1 only: the round after is clean
+        first = "YOUR VERDICT LAST ROUND" not in prompt
+        result({"verdict": "pass",
+                "findings": covering([{"criterion": "feature.txt exists", "status": "met", "detail": "present"}]),
+                "missing_tests": [],
+                "defects": ["feature.txt:1 - an empty upload overwrites the saved file"] if first else [],
+                "summary": "criteria met"})
         sys.exit(0)
     if os.environ.get("FAKE_VERIFIER_MODE") == "advisory_only":
         # every criterion met, no defect, and a `fail` carried by nothing but a test the
