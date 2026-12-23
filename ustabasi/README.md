@@ -991,7 +991,10 @@ also replaces a card's plain whole-suite runner (`python3 -m pytest -q`, `pytest
 `edit --verify`, with one warning line naming both commands (night watch, 18 Oct 2026:
 #327's serial `python3 -m pytest -q` was killed at the ceiling nine times). A narrower
 command — test files named, `-k`, or anything chained with `&&` — is kept as written, and
-tickets already in the queue keep the check they have. A check that
+tickets already in the queue keep the check they have. A script told to run everything
+(`--full`, `make ci`) is replaced the same way: a ticket tests what it changed, and `local_ci`
+runs the rest after the merge. `add` and `edit` refuse a done criterion that asks for either,
+or for a reviewer subagent, which no worker can start (the verifier is the review). A check that
 does run out of clock with no failing test in its output is run once more in that round
 without counting as stuck. One whose output already names a failing test is a failed
 check, not a stuck one: the worker gets its next round with that output in the note, and
