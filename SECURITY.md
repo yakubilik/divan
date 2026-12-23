@@ -169,8 +169,11 @@ That is the product. What the design does is bound it.
   daemon fast-forwards its own checkout to `origin/main` and restarts, with no
   signature check. Whoever can push to the origin it follows can change what
   runs on your machine. It will not touch a checkout with uncommitted work and
-  will not do anything but a fast-forward — but if you do not trust that remote,
-  set `auto_update = false`.
+  will not do anything but a fast-forward. Once a day it also installs the
+  newest release of the agent SDK (`claude-agent-sdk`, which carries the Claude
+  CLI) from PyPI that is at least a day old, so whoever can publish that package
+  can change what runs too. If you do not trust either, set
+  `auto_update = false`, which stops both.
 
 ## Who holds which token
 

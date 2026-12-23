@@ -54,6 +54,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Awaitable, Callable
 
@@ -73,10 +74,38 @@ CHILD_GRACE_S = 2
 # floor, and an install that meets it is never moved by a pull: computers went
 # on answering "opus" with a model a release old. So once a day the newest
 # release is installed the way a dependency change is: into a copy of the venv,
-# import-checked, switched to, then a restart.
+# checked (the bundled CLI must start and list its models), switched to, then a
+# restart. Only a release a day old: one pulled for a fault within hours of
+# publishing never reaches every computer at once.
 REFRESHED = ("claude-agent-sdk",)
 REFRESH_EVERY_S = 24 * 3600
+RELEASE_AGE_S = 24 * 3600
 PYPI_TIMEOUT_S = 15
+PLAIN_RELEASE = re.compile(r"\d+(?:\.\d+)*")
+
+
+def release_key(version: str) -> tuple[int, ...]:
+    """A version's leading numbers, to order plain releases ("0.2.10" after
+    "0.2.9"); a local or pre-release suffix is ignored."""
+    m = PLAIN_RELEASE.match(version or "")
+    return tuple(int(x) for x in m.group().split(".")) if m else ()
+
+
+def newest_release(releases: dict, cutoff: float) -> str:
+    """Of PyPI's `releases` map, the newest plain release whose every file was
+    uploaded before `cutoff` and none yanked; "" when there is none."""
+    best = ""
+    for version, files in (releases or {}).items():
+        if not PLAIN_RELEASE.fullmatch(version) or not files or any(f.get("yanked") for f in files):
+            continue
+        try:
+            uploaded = max(datetime.fromisoformat(str(f["upload_time_iso_8601"]).replace("Z", "+00:00"))
+                           .timestamp() for f in files)
+        except (KeyError, TypeError, ValueError):
+            continue
+        if uploaded <= cutoff and release_key(version) > release_key(best):
+            best = version
+    return best
 
 
 async def _run_child(*args: str, timeout: float, **kwargs) -> tuple[int, str]:
@@ -508,7 +537,7 @@ class Updater:
         return {"ok": False, "error": error}
 
     # ── changing the world ─────────────────────────────────────────────────
-    async def apply(self, force: bool = False, upgrade: tuple[str, ...] = ()) -> dict:
+    async def apply(self, force: bool = False, pins: tuple[str, ...] = ()) -> dict:
         """Fast-forward onto `origin/main`, rebuild the panel, hand over to the
         supervisor.
 
@@ -522,7 +551,7 @@ class Updater:
         waives a dirty tree or unpushed commits, because those are somebody's
         work and this function is not entitled to decide they are expendable.
 
-        `upgrade` names dependencies to move to their newest releases as well
+        `pins` (`name==version`) move dependencies to those releases as well
         (`refresh`); that alone is work enough, on the current commit.
         """
         if self.root is None:
@@ -538,7 +567,7 @@ class Updater:
         if self.state.get("ahead", 0) > 0:
             return {"ok": False, "error": "this checkout has commits that were never pushed"}
         if not force:
-            if behind <= 0 and not web_todo and not upgrade:
+            if behind <= 0 and not web_todo and not pins:
                 return {"ok": False, "error": "already up to date"}
             if not self.is_idle():
                 return {"ok": False, "error": "a turn is running"}
@@ -559,8 +588,8 @@ class Updater:
                 if rc:
                     return {"ok": False, "error": "this checkout has commits that were never pushed"}
                 pulled = target != before
-                if pulled or upgrade:
-                    result = await self._advance(local_now, target, upgrade)
+                if pulled or pins:
+                    result = await self._advance(local_now, target, pins)
                     if not result["ok"]:
                         return result
                     if pulled and self.failed:
@@ -573,7 +602,7 @@ class Updater:
                 # the merge is the wrong one.
                 panel = await panel_state(self.root, after.get("sha"))
                 web: dict = {"rebuilt": False, "error": None}
-                restart = pulled or bool(upgrade)
+                restart = pulled or bool(pins)
                 if panel_needs_build(panel):
                     # Nothing is mounted at "/" when the daemon started without
                     # a panel, so building one is not enough to serve it.
@@ -588,7 +617,7 @@ class Updater:
                 self.state["behind"] = 0
                 self.state["web"] = await panel_state(self.root, after.get("sha"))
                 self.state["release"] = rel = await release(self.root)
-                if not pulled and not upgrade and not web["rebuilt"] and not web["error"]:
+                if not pulled and not pins and not web["rebuilt"] and not web["error"]:
                     return {"ok": False, "error": "already up to date"}
 
                 # A panel that would not build is not a reason to undo a daemon
@@ -609,7 +638,7 @@ class Updater:
                     "from": (before or "")[:7] or None, "to": after.get("commit"),
                     "version": rel.get("version"), "subject": after.get("subject"),
                     "pulled": pulled, "web": bool(web["rebuilt"]), "error": error,
-                    "upgraded": list(upgrade),
+                    "upgraded": list(pins),
                 }
                 self.state["last_update"] = entry
                 try:
@@ -646,26 +675,25 @@ class Updater:
 
     async def _install_command(self, root: Path | None = None, python: str | None = None,
                                no_deps: bool = False,
-                               upgrade: tuple[str, ...] = ()) -> list[str] | None:
-        """`upgrade` names dependencies to move to their newest releases;
-        every other one stays where it is unless the code needs it moved."""
+                               pins: tuple[str, ...] = ()) -> list[str] | None:
+        """`pins` (`name==version`) move those dependencies to exactly that
+        release; every other one stays where it is unless the code needs it
+        moved."""
         python = python or self.python
         daemon_dir = str((root or self.root) / "daemon")
         flags = ["--no-deps"] if no_deps else []
         if await self._has_pip(python):
-            return [python, "-m", "pip", "install", "--quiet", *flags, "-e", daemon_dir,
-                    *(["--upgrade", *upgrade] if upgrade else [])]
+            return [python, "-m", "pip", "install", "--quiet", *flags, "-e", daemon_dir, *pins]
         uv = shutil.which("uv")
         if uv:
-            return [uv, "pip", "install", "--quiet", "--python", python, *flags,
-                    *(arg for name in upgrade for arg in ("--upgrade-package", name)),
-                    "-e", daemon_dir]
+            return [uv, "pip", "install", "--quiet", "--python", python,
+                    *flags, "-e", daemon_dir, *pins]
         return None
 
     async def _install_deps(self, root: Path | None = None, python: str | None = None,
                             no_deps: bool = False,
-                            upgrade: tuple[str, ...] = ()) -> tuple[bool, str]:
-        cmd = await self._install_command(root, python, no_deps, upgrade)
+                            pins: tuple[str, ...] = ()) -> tuple[bool, str]:
+        cmd = await self._install_command(root, python, no_deps, pins)
         if cmd is None:
             return False, "neither pip nor uv is available to install with"
         try:
@@ -699,17 +727,32 @@ class Updater:
         return lines[-1].strip() if rc == 0 and lines else None
 
     async def _newest(self, name: str) -> str | None:
-        """The newest release of `name` on PyPI; None when PyPI cannot be asked."""
+        """The newest plain release of `name` on PyPI that is a day old and not
+        yanked; "" when there is none, None when PyPI cannot be asked."""
         import httpx
         try:
             async with httpx.AsyncClient(timeout=PYPI_TIMEOUT_S) as client:
                 r = await client.get(f"https://pypi.org/pypi/{name}/json")
                 r.raise_for_status()
-                version = r.json()["info"]["version"]
+                releases = r.json()["releases"]
+            return newest_release(releases, time.time() - RELEASE_AGE_S)
         except Exception as exc:
             log.info("updater: could not ask PyPI about %s: %s", name, exc)
             return None
-        return version if isinstance(version, str) and version else None
+
+    async def _sdk_works(self, root: Path, python: str) -> tuple[bool, str]:
+        """The staged SDK's bundled CLI starts and lists its models, the way
+        the daemon asks it (`claude_models`): an import check alone passes an
+        SDK whose CLI cannot run."""
+        code = ("import sys; from divan.providers import claude_models as c; "
+                "p = c.cli_path(); sys.exit(0 if p and c._asked(p) else 1)")
+        try:
+            rc, out = await _run_child(
+                python, "-c", code, cwd=str(root / "daemon"),
+                env={**os.environ, "PYTHONPATH": str(root / "daemon")}, timeout=120)
+            return rc == 0, out[-300:]
+        except Exception as exc:
+            return False, str(exc)[:300] or type(exc).__name__
 
     def _environment(self) -> Path:
         env = Path(self.python).absolute().parent.parent
@@ -859,7 +902,7 @@ class Updater:
             log.warning("could not prune the retired environment", exc_info=True)
 
     async def _advance(self, before: dict, target: str,
-                       upgrade: tuple[str, ...] = ()) -> dict:
+                       pins: tuple[str, ...] = ()) -> dict:
         staged_env = None
         environment_locked = False
         activated = False
@@ -876,7 +919,7 @@ class Updater:
                 if rc:
                     raise RuntimeError(f"could not stage the revision: {detail[:300]}")
                 python = self.python
-                if upgrade or await self._deps_changed(before["sha"], target):
+                if pins or await self._deps_changed(before["sha"], target):
                     try:
                         self._lock_environment()
                     except (OSError, RuntimeError) as exc:
@@ -895,16 +938,18 @@ class Updater:
                     # mixing an aliased parent with the canonical copy path.
                     interpreter = Path(self.python).absolute()
                     python = str(staged_env / interpreter.relative_to(interpreter.parent.parent))
-                    ok, detail = await self._install_deps(candidate, python, upgrade=upgrade)
+                    ok, detail = await self._install_deps(candidate, python, pins=pins)
                     if not ok:
                         raise CandidateError(f"dependency install failed: {detail}")
-                    if upgrade and target == before["sha"]:
-                        # Nothing newer could be installed here (the newest
-                        # release may have nothing for this platform): no
-                        # reason to switch environments or restart.
-                        moved = await self._versions(python, upgrade)
-                        if moved is None or moved == await self._versions(self.python, upgrade):
-                            return {"ok": False, "error": "already up to date"}
+                    if pins:
+                        names = tuple(p.split("==")[0] for p in pins)
+                        wanted = " ".join(p.split("==")[1] for p in pins)
+                        got = await self._versions(python, names)
+                        if got != wanted:
+                            raise CandidateError(f"installed {got or 'nothing'}, not {wanted}")
+                        ok, detail = await self._sdk_works(candidate, python)
+                        if not ok:
+                            raise CandidateError(f"the new SDK's CLI did not start: {detail}")
                 ok, detail = await self._smoke(candidate, python)
                 if not ok:
                     raise CandidateError(f"new code failed to import: {detail}")
@@ -955,7 +1000,10 @@ class Updater:
                 raise
             if not isinstance(exc, Exception):
                 raise
-            if isinstance(exc, CandidateError) and target != before["sha"]:
+            if isinstance(exc, CandidateError):
+                if target == before["sha"]:
+                    # A release, not a commit, failed: the commit is fine.
+                    return {"ok": False, "error": detail, "candidate": True}
                 return await self._fail_commit(after, detail)
             return {"ok": False, "error": detail}
         finally:
@@ -1020,24 +1068,27 @@ class Updater:
                     res = await self.apply()
                     if not res.get("ok"):
                         log.warning("update failed: %s", res.get("error"))
-        elif self.state["auto"] and self.root is not None and self.is_idle():
+        elif (self.state["auto"] and self.root is not None and self.is_idle()
+              and not (self.state.get("local") or {}).get("dirty") and not self.state.get("ahead")):
             await self.refresh()
 
     def _refresh_stamp(self) -> Path | None:
         """The file whose age says when REFRESHED were last looked at: beside
-        the venvs, so every restart in between reads the same day."""
+        the venvs, so every restart in between reads the same day. It holds
+        the releases that would not install, so they are not tried again."""
         try:
             return self._environment().parent / ".venv-refreshed"
         except (OSError, RuntimeError):
             return None
 
     async def refresh(self) -> dict:
-        """Move REFRESHED to their newest releases, at most once a day.
+        """Move REFRESHED to their newest day-old releases, at most once a day.
 
-        The day is spent by looking, whatever was found: a failed install is
-        not retried every interval, and the restart a good one ends in does
-        not start another. Only an unreachable PyPI, or a turn that began in
-        between, leaves the day unspent, so the next interval tries again.
+        The day is spent by an outcome: nothing newer, a switch (its restart
+        does not start another), or a release that would not install (written
+        down, and not tried again). Anything that only stood in the way (PyPI
+        unreachable, a turn that began, a checkout busy) leaves it unspent, so
+        the next interval tries again.
         """
         stamp = self._refresh_stamp()
         if stamp is None:
@@ -1045,24 +1096,29 @@ class Updater:
         try:
             if time.time() - stamp.stat().st_mtime < REFRESH_EVERY_S:
                 return {"ok": False, "error": "refreshed today"}
-        except FileNotFoundError:
-            pass
+            failed = set(stamp.read_text(encoding="utf-8").split())
+        except (OSError, ValueError):
+            failed = set()
         installed = (await self._versions(self.python, REFRESHED) or "").split()
-        newer = []
-        if len(installed) == len(REFRESHED):
-            for name, have in zip(REFRESHED, installed):
-                newest = await self._newest(name)
-                if newest is None:
-                    return {"ok": False, "error": "PyPI could not be reached"}
-                if newest != have:
-                    newer.append(name)
+        if len(installed) != len(REFRESHED):
+            stamp.write_text(" ".join(sorted(failed)), encoding="utf-8")
+            return {"ok": False, "error": "could not read the installed versions"}
+        pins = []
+        for name, have in zip(REFRESHED, installed):
+            newest = await self._newest(name)
+            if newest is None:
+                return {"ok": False, "error": "PyPI could not be reached"}
+            pin = f"{name}=={newest}"
+            if newest and release_key(newest) > release_key(have) and pin not in failed:
+                pins.append(pin)
         res = {"ok": False, "error": "already up to date"}
-        if newer:
-            log.info("updater: newer %s on PyPI — installing", ", ".join(newer))
-            res = await self.apply(upgrade=tuple(newer))
-            if not res.get("ok") and res.get("error") not in ("already up to date",
-                                                              "a turn is running"):
-                log.warning("updater: could not install %s: %s", ", ".join(newer), res.get("error"))
-        if res.get("error") != "a turn is running":
-            stamp.touch()
+        if pins:
+            log.info("updater: installing %s", ", ".join(pins))
+            res = await self.apply(pins=tuple(pins))
+            if res.get("candidate"):
+                failed.update(pins)
+                log.warning("updater: %s would not install: %s", ", ".join(pins), res.get("error"))
+            elif not res.get("ok"):
+                return res
+        stamp.write_text(" ".join(sorted(failed)), encoding="utf-8")
         return res
