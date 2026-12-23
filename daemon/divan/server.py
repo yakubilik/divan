@@ -7283,7 +7283,7 @@ class Server:
                                     res.get("provider") or "claude").home, res.get("cwd")) or {}
             except Exception:
                 found = {}
-            look = {k: found.get(k) for k in ("label", "description", "character", "color", "glyph")}
+            look = {k: found.get(k) for k in ("label", "description", "about_id", "character", "color", "glyph")}
         # The roster's own choice, for an agent whose file is not ours.
         for k in ("label", "character"):
             if res.get(k):

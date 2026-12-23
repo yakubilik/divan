@@ -445,6 +445,8 @@ const en = {
   chatViewPickAChatOr: 'Pick a chat, or open a new one',
   chatViewClickAChatIn: 'Click a chat in the list, or press ⌘N to start one. The panel is connected to every paired computer at once.',
   chatViewThisChatNeverResets: 'This chat never resets; what {label} finds on its own arrives here.',
+  agentAboutHermes: 'One agent with many abilities: it reads the right skill for the job instead of improvising.',
+  agentAboutCreator: 'Asks what you want, then writes an agent for you.',
   chatViewTryEveryMorningAt: 'Try: “every morning at 8, tell me what changed in my projects” or “keep an eye on my CI and tell me only if it breaks”.',
   chatViewMessage: 'Message {label}…',
   // components/Composer.tsx
@@ -2300,6 +2302,15 @@ export function t(key: Key, params?: Record<string, string | number | boolean | 
   let s = (lang !== 'en' ? packText(lang, key) : undefined) ?? en[key] ?? key;
   if (params) for (const [k, v] of Object.entries(params)) s = s.split(`{${k}}`).join(String(v));
   return s;
+}
+
+/** The descriptions this app wrote itself (`about_id`), by key: shown in the
+ *  reader's language. One the owner changed has no id and is shown as written. */
+const ABOUT: Record<string, Key> = { hermes: 'agentAboutHermes', creator: 'agentAboutCreator' };
+
+export function aboutOf(a: { description?: string | null; about_id?: string | null }): string {
+  const key = a.about_id ? ABOUT[a.about_id] : undefined;
+  return key ? t(key) : (a.description || '');
 }
 
 /** Every key of the English table: what a language pack has to carry. */

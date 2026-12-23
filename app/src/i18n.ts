@@ -81,6 +81,8 @@ const en = {
   newChat: 'New chat', tool: 'Tool', model: 'Model', effort: 'Effort', permMode: 'Permission mode', folder: 'Folder', group: 'Group',
   startChat: 'Start chat', couldNotStart: "Couldn't start", noFolders: 'No folders under the allowed roots.',
   ncAgent: 'Agent', ncNoAgent: 'No agent', ncNoAgentHint: "A plain chat, with this computer's usual instructions",
+  agentAboutHermes: 'One agent with many abilities: it reads the right skill for the job instead of improvising.',
+  agentAboutCreator: 'Asks what you want, then writes an agent for you.',
   ncReadingAgents: 'Reading agents…', ncChatWith: 'Chat with {name}', ncProjectAgent: 'project',
   ncSearchFolders: 'Search folders…', ncRecent: 'Recent', ncAdvanced: 'Advanced', ncChooseSettings: 'Choose settings', ncCapsPerChat: 'caps apply to each request',
   ncUnlimited: 'unlimited', ncBypassWarn: 'bypass skips the permission questions. The dangerous-command list still asks, even here.',
