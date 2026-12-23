@@ -38,6 +38,30 @@ class RoundsTest(LoopCase):
         self.assertIn("advisory", show)
         self.assertIn("survives a reboot", show)
 
+    def test_a_defect_fails_the_round_even_beside_a_pass(self):
+        """23 Dec 2026: the verifier is the code review, and a bug it lists next to `pass` merged
+        with the finding dropped unread."""
+        tid = self.ticket()
+        env = {**self.env, "FAKE_VERIFIER_MODE": "pass_with_defect"}
+        self.run_until(tid, ["[done", "[blocked", "[failed"], ticks=60, env=env)
+        show = self.cli("show", str(tid), "--events", "100")
+        self.assertIn("[done", self.status(tid), show)
+        self.assertEqual(self.ticket_row(tid)["round"], 2, show)
+        worker = (self.state / "runs" / f"{tid}-r2-worker.prompt").read_text()
+        self.assertIn("an empty upload overwrites the saved file", worker)
+
+    def test_a_diff_past_the_cut_waits_whole_in_a_file_the_verifier_is_pointed_at(self):
+        cfg = json.loads(self.cfg.read_text())
+        cfg["verifier_diff_chars"] = 40
+        self.cfg.write_text(json.dumps(cfg))
+        tid = self.ticket()
+        self.run_until(tid, ["[done", "[blocked", "[failed"], ticks=40)
+        prompt = (self.state / "runs" / f"{tid}-r1-verifier.prompt").read_text()
+        full = self.state / "runs" / f"{tid}-r1-verifier.diff"
+        self.assertIn(f"The whole diff is in {full}", prompt)
+        self.assertIn("+feature v1", full.read_text())
+        self.assertNotIn("+feature v1", prompt.split("=== DIFF", 1)[1].split("diff truncated")[0])
+
     def test_out_of_rounds_the_lead_accepts_and_it_merges(self):
         self.cfg_rounds(1)
         tid = self.ticket()
@@ -186,18 +210,23 @@ class VerifierPromptTest(unittest.TestCase):
         p = prompts.verifier_prompt(t, {"goal": "g", "done_criteria": ["c"]}, [], None, "", "", None)
         self.assertIn("=== CODE REVIEW ===", p)
         self.assertLess(p.index("=== DIFF"), p.index("=== CODE REVIEW ==="))
-        self.assertIn("grep the callers", p)
+        self.assertIn("search the repository for the callers", p)
         for area in ("correctness:", "concurrency and lifecycle:", "security:", "data loss:", "the codebase:"):
             self.assertIn(area, p)
         # the bar that keeps it from bouncing work on taste
-        self.assertIn("only when you can state the concrete input or sequence that goes wrong", p)
+        self.assertIn("A finding is a defect when you can state the concrete input or sequence that goes wrong", p)
         self.assertIn("neither is taste", p)
+        self.assertIn("a problem that was there before, which the diff neither causes nor makes reachable, "
+                      "is not a defect", p)
+        # the lead out of rounds never waves a real bug through
+        ceiling = prompts.ceiling_prompt(t, {"goal": "g", "done_criteria": ["c"]}, [], None, None, 3, False)
+        self.assertIn("It is never the answer to a defect that shows a concrete case going wrong", ceiling)
         # a later round may still fail on a real bug the earlier review missed, but not on advice
         previous = {"findings": [{"criterion": "1. c", "status": "met", "detail": "ok"}], "defects": [],
                     "missing_tests": []}
         p2 = prompts.verifier_prompt({**t, "round": 2}, {"goal": "g", "done_criteria": ["c"]}, [], None,
                                      "", "", None, previous)
-        self.assertIn("meets the code review's bar for a defect", p2)
+        self.assertIn("is a concrete case that goes wrong (a bug, a race, a security hole, lost data)", p2)
         self.assertIn("anything weaker goes under `missing_tests`", p2)
 
 
