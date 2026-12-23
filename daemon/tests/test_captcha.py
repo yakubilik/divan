@@ -451,27 +451,54 @@ def test_a_restart_closes_an_open_handover_as_dropped(tmp_path):
 
 def test_the_preamble_sends_sign_ins_and_codes_to_a_handover(tmp_path):
     """Every agent is told: a sign-in is its own to try first with what the
-    computer holds; only a captcha, or a sign-in or code it cannot pass, goes
-    through `divan handover`, never through a password asked for in the chat,
-    and the flags it names are the command's own."""
+    computer holds; with no credential it asks the person once, for the password
+    the safe way or a window to sign in themselves, and opens that card only on
+    a yes; a captcha or a code it cannot reach goes to them unasked. A card is
+    opened only for somebody who is there, said where it is, offered again after
+    a timeout, checked first and driven headless at phone size. Never a password
+    asked for in the chat, and the flags it names are the command's own."""
     import subprocess
     import sys
 
-    from divan import preamble
+    from divan import preamble, security
     from divan.config import Config
     from divan.providers.base import ProviderConfig
 
     line = preamble.captcha_line()
     assert f"{sys.executable} -m divan handover --reason captcha|login|code" in line
-    assert "never ask for a password in plain text or for a code in the chat" in line
-    assert "A sign-in in a browser you drive is yours first" in line
-    assert "only when you truly cannot pass it" in line and "never solve one" in line
+    assert "Never ask for a password in plain text or for a code in the chat" in line
+    assert "A sign-in in a browser you drive is yours first" in line and "never solve one" in line
     for rule in ("on stdin, never as an argument, without printing it", "Never retry a password a site refused",
-                 "signing in is not signing up", "or use a solving service"):
+                 "signing in is not signing up", "or use a solving service",
+                 # no credential: one message, two safe ways, a card only on a yes
+                 "ask the person in one message", "send the password the safe way",
+                 "open the page for them in a window so they sign in there themselves",
+                 "open that card only when they say yes",
+                 "goes to them without asking: say you are opening the window",
+                 # only for somebody who is there, said where it is, and again after a timeout
+                 "only while the person is in the chat", "their last message is recent",
+                 "a card waits 10 minutes", "\"the window is just below\"",
+                 "if it timed out, offer it again when they are back",
+                 # a card that shows something
+                 "with a screenshot over the browser's DevTools port that the page really shows the sign-in form",
+                 "headless at phone size (`--headless=new --window-size=430,900`)",
+                 "a headed one on a sleeping screen streams nothing"):
         assert rule in line, rule
     assert "`outcome: done`" in line and "never what they typed" in line
+    # The numbers and words it names are the card's own.
+    assert captcha.DEFAULT_TIMEOUT_S == 10 * 60
+    i18n = (Path(__file__).parents[2] / "web/src/lib/i18n.ts").read_text(encoding="utf-8")
+    assert "capWaiting: 'Waiting for the page" in i18n and '"Waiting for the page"' in line
+    # The commands it suggests are not refused, nor put to the person.
+    for cmd in ("security dump-keychain | grep svce",
+                "/opt/browsers/chrome-bin --headless=new --window-size=430,900 --remote-debugging-port=0 "
+                "--user-data-dir=\"$HOME/.divan/browser/site\" https://site.example/login",
+                f"{sys.executable} -m divan handover --reason login --port 9222 --url-match site.example "
+                "--until url:/home"):
+        assert security.prints_secret(cmd) is None, cmd
+        assert security.destructive_reason(cmd, cwd=str(tmp_path)) is None, cmd
     pc = ProviderConfig(model="opus", effort=None, perm_mode="ask", cwd=str(tmp_path), session_id=None)
-    for tool in ("claude", "codex"):
+    for tool in ("claude", "codex", "gemini"):
         assert line in preamble.build(Config(), pc, tool), tool
     helped = subprocess.run([sys.executable, "-m", "divan", "handover", "--help"], cwd=Path(__file__).parents[1],
                             capture_output=True, text=True, timeout=60)

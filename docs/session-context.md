@@ -37,8 +37,11 @@ Two things this is **not**, both of which sessions have confused it with:
   `accounts/`, `agent-store/`.
 * Devices are paired by token; only the hash is stored. Each has its own push
   token and language.
-* Push goes through Expo (`exp.host`) and is **content-free by design** — no
-  message text leaves the computer.
+* Push goes through Expo (`exp.host`) and only for what waits on the person.
+  Like the ChatGPT and Claude apps, a banner is the chat's title over the start
+  of its reply (180 characters at most); an approval says what is asked
+  (`Approval pending: …`). So that text does leave the computer, through Expo
+  and Apple, with known secret values blanked out of it (below).
 * Files go both ways. The phone uploads to `uploads/`. A session shows a file
   by naming its absolute path in Markdown — `![caption](/abs/x.png)` or
   `[name](/abs/x.pdf)` — and the daemon lifts it into the message's
@@ -114,12 +117,21 @@ With `bypass_asks = false` in `config.toml`, `bypass` asks nothing at all.
 
 ## sudo and keychain values
 
+Any user of this computer can read every running command's arguments
+(`ps -axww`), and the full text of a command an agent runs is one of them: the
+shell that runs it has it as its argument. So a key never goes into a
+command's text, not even as `$(security find-generic-password … -w)`, whose
+value is in the clear in the program's arguments the moment it runs. It goes
+to the program on stdin (`security … -w | program --password-stdin`; a header
+as `security … -w | sed 's/^/Authorization: Bearer /' | curl -H @- …`) or
+through a mode-600 file from `mktemp` that the same command writes and deletes.
+
 When you need root, use `sudo -A …` (`sudo -A -v` to check it works). With
 `sudo_secret` set in `config.toml` (`sudo_secret = "password-eda746de"` names
 the keychain item `rac-secret-password-eda746de`), the daemon writes an askpass
 script into its home and gives every chat `SUDO_ASKPASS` pointing at it: sudo
 reads its password from there and you never see it (`daemon/divan/askpass.py`).
-Never use `sudo -S`, never pipe a password into anything, never read the
+Never use `sudo -S`, never pipe the sudo password into anything, never read the
 sudo item yourself and never run `$SUDO_ASKPASS` by hand: the command guard
 refuses all of these. Unset, there is no `SUDO_ASKPASS` and nothing changes.
 

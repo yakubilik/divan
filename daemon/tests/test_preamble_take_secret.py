@@ -18,7 +18,7 @@ def test_every_agent_is_told_the_safe_way_to_take_a_password(tmp_path):
         assert rule in line, rule
     for tool in ("claude", "codex", "gemini"):
         assert line in _build(tmp_path, Config(), tool), tool
-    assert "never ask for a password in plain text" in preamble.captcha_line()
+    assert "Never ask for a password in plain text" in preamble.captcha_line()
 
 
 def test_the_advice_is_what_the_detector_does():

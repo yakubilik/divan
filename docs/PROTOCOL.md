@@ -819,8 +819,10 @@ gateway's device is listed under.
 
 ## Push notifications
 
-Content-free: no message text leaves the computer. The `data` of a notification
-says what it is *about*, and the phone routes on that:
+A chat's banner is its title over the start of its reply (180 characters at
+most), and an approval's says what is asked (`Approval pending: …`); known
+secret values are blanked out of both. The `data` of a notification says
+what it is *about*, and the phone routes on that:
 
 | key | what a tap opens |
 |---|---|

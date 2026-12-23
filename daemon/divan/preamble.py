@@ -62,14 +62,22 @@ def house_style() -> str:
 
 
 def secret_line() -> str:
-    """How an agent hands a key to the person without it entering the transcript."""
+    """How an agent uses a key without it entering a command line or the transcript,
+    and hands one to the person. Another user of the computer reads every running
+    command's arguments with `ps -axww`, the shell wrapper's included, so a key in
+    `$(security …)` is in the clear the moment the command runs (23 Dec 2026)."""
+    find = f"security find-generic-password -s NAME -w{keychain.hint()}"
     return (
-        "To give the person a key or password, never print it. Keep it in the keychain "
+        "Never put a key or password in a command's text or arguments, not even as `$(security …)`: "
+        "anyone on this computer can read a running command's text with `ps`. Hand it to the program "
+        f"on stdin: `{find} | program --password-stdin`; for a header, "
+        f"`{find} | sed 's/^/Authorization: Bearer /' | curl -H @- URL`; or through a mode-600 file "
+        f"the same command writes and deletes: `f=$(mktemp) && {find} >\"$f\" && program "
+        "--password-file \"$f\"; rm -f \"$f\"`. Never print it; a command that prints one is refused. "
+        "To give the person a key or password, keep it in the keychain "
         f"(`… | {sys.executable} -m divan secret put NAME --label 'OpenAI key'`, value on stdin) "
         "or use an existing `rac-secret-…` item, and write `[secret-share rac-secret-NAME label]` "
-        "in your reply: the app shows a chip that copies the value on a tap, for one hour. "
-        f"Use a key in a command as `$(security find-generic-password -s NAME -w{keychain.hint()})`; a command "
-        "that prints one is refused."
+        "in your reply: the app shows a chip that copies the value on a tap, for one hour."
     )
 
 
@@ -100,31 +108,75 @@ def mail_line(cfg) -> str:
 
 def captcha_line() -> str:
     """What an agent does when a browser it drives meets a sign-in page, a
-    two-factor code or a captcha: sign in itself first, hand over only what it
-    cannot pass, never ask. The owner's rule: agents come to the person only
-    when truly stuck."""
+    two-factor code or a captcha: sign in itself first; with no credential, ask
+    the person once which of two safe ways they want; hand the page over only
+    while they are there to take it. The owner's rule: agents come to the
+    person only when truly stuck. A card opened for nobody timed out unseen,
+    and one on a headed window of a sleeping screen showed nothing at all."""
     return (
-        "A sign-in in a browser you drive is yours first. Look before handing it over: your own "
-        "browser profiles already signed in, \"Continue with Google\" through a Google account "
-        f"signed in there, your own keychain (`security dump-keychain{keychain.hint()} | grep svce` "
-        "lists its items; pipe a password from "
-        f"`security find-generic-password -s NAME -w{keychain.hint()}` into the program that types "
-        "it, on stdin, never as an argument, without printing it), a "
-        "mailed code from an inbox you can open. Never retry a password a site refused (it locks "
-        "the account), and signing in is not signing up: no new account, password reset or new app "
-        "grant unless the person asked. Hand the page to the person only when you truly cannot "
-        "pass it: a captcha (never solve one or use a solving service), a code or device "
-        "confirmation you cannot reach, or no credential for the site here (then you may first "
-        "ask for the password the safe way, as the line on taking a password says, and sign in "
-        "yourself); never ask for a password in plain text or for a code in the chat. Run "
+        "A sign-in in a browser you drive is yours first. Try what you have: your own browser "
+        "profiles already signed in, \"Continue with Google\" through a Google account signed in "
+        f"there, your own keychain (`security dump-keychain{keychain.hint()} | grep svce` lists its "
+        "items; pipe a password into the program that types it, on stdin, never as an argument, "
+        "without printing it), a mailed code from an inbox you can open. Never retry a password a "
+        "site refused (it locks the account), and signing in is not signing up: no new account, "
+        "password reset or new app grant unless the person asked. With no credential for the site, "
+        "ask the person in one message whether they will send the password the safe way (as the "
+        "line on taking a password says) or want you to open the page for them in a window so they "
+        "sign in there themselves; open that card only when they say yes. A captcha (never solve "
+        "one or use a solving service) or a code or device confirmation you cannot reach goes to "
+        "them without asking: say you are opening the window. Never ask for a password in plain "
+        "text or for a code in the chat. Open a card only while the person is in the chat (their "
+        "last message is recent; a card waits 10 minutes), say where it is (\"the window is just "
+        "below\"), and if it timed out, offer it again when they are back. Before opening one, check "
+        "with a screenshot over the browser's DevTools port that the page really shows the sign-in "
+        "form, and drive a browser meant for a card headless at phone size (`--headless=new "
+        "--window-size=430,900`): a headed one on a sleeping screen streams nothing and the card "
+        "stays on \"Waiting for the page\". Run "
         f"`{sys.executable} -m divan handover --reason "
         "captcha|login|code` (`--port N` for the browser's DevTools port, `--url-match` part of the "
         "tab's address if several are open, `--until url:/home` or `--until selector:CSS` for what "
         "the page shows once it is done) and wait: the chat shows them the page as a card and they "
         "tap and type into it themselves. You get back only `outcome: done`, `cancelled` or "
         "`timeout`, never what they typed; exit 0 means done, carry on; anything else, say so and "
-        "stop. The browser needs a DevTools port."
+        "stop."
     )
+
+
+def server_line() -> str:
+    """A link the person was given outlives the turn that made it, so the server
+    behind it must too: a background task of the agent's tool is killed with the
+    idle chat, and `nohup` fails on a person's daemon (a LaunchDaemon, no console:
+    "can't detach from console"). A new session with SIGHUP ignored survives both
+    (checked on the shared Mac, 23 Dec 2026: parent 1, its own group, alive after
+    the group that started it was killed). Not said on Windows: no setsid there."""
+    if sys.platform == "win32":
+        return ""
+    return (
+        "A server behind a link you gave the person (`divan-share`, a preview) must outlive your "
+        "turn: start it detached from the chat, `perl -e '$SIG{HUP}=\"IGNORE\"; use POSIX; "
+        "POSIX::setsid(); exec @ARGV' CMD </dev/null >LOG 2>&1 & echo $!` (`nohup` can fail here "
+        "with \"can't detach from console\"), note the PID it prints, and stop it with `kill PID` "
+        "when the link closes. Never as a background task of your tool: that dies with the idle chat."
+    )
+
+
+# Spending money has its own rule above (claude only, its approval card).
+OUTGOING_LINE = (
+    "Anything that goes out of this chat to someone else (a mail or message to another person, a "
+    "post, an upload, a share, a print) is shown to the person as a draft first and goes only "
+    "after they say to send it; once it is sent, check it the way the recipient sees it."
+)
+
+
+def phone_line(cfg) -> str:
+    """How the person puts this computer on their phone; only where the link door
+    is on (`link`), which is what pairing a phone needs (`pair.phone`)."""
+    if not getattr(cfg, "link", False):
+        return ""
+    return ("The person connects the Divan iPhone app (\"Divan AI\" on the App Store) by scanning "
+            "the QR code from the \"Connect your phone\" chat or Settings > Connect phone in the "
+            "web panel.")
 
 
 def agent_note_line() -> str:
@@ -254,8 +306,11 @@ def build(cfg, pc, tool: str = "claude") -> str:
         f"- {secret_line()}",
         f"- {take_secret_line()}",
         *([f"- {mail_line(cfg)}"] if mail_line(cfg) else []),
+        *([f"- {phone_line(cfg)}"] if phone_line(cfg) else []),
         *([f"- {askpass.guidance(cfg)}"] if askpass.guidance(cfg) else []),
         f"- {captcha_line()}",
+        f"- {OUTGOING_LINE}",
+        *([f"- {server_line()}"] if server_line() else []),
         *([f"- {language_line(cfg)}"] if language_line(cfg) else []),
         f"- {agent_note_line()}",
         f"- {residents.skill_line(sys.executable)}",

@@ -127,7 +127,7 @@ def test_accounts_name_the_file_last(named, calls, monkeypatch, tmp_path):
 
 def test_agent_guidance_names_the_file_and_is_still_guarded(named):
     line = preamble.secret_line()
-    assert f"$(security find-generic-password -s NAME -w {KC})" in line
+    assert f"`security find-generic-password -s NAME -w {KC} | program --password-stdin`" in line
     # the command an agent is told to use is still refused when it would print the key
     assert security.prints_secret(f"security find-generic-password -s rac-secret-x -w {KC}")
     assert security.prints_secret(f"security find-generic-password -s rac-secret-x -g {KC}")
@@ -137,7 +137,7 @@ def test_agent_guidance_names_the_file_and_is_still_guarded(named):
 
 def test_agent_guidance_unset_is_unchanged(monkeypatch):
     monkeypatch.delenv("DIVAN_KEYCHAIN", raising=False)
-    assert "`$(security find-generic-password -s NAME -w)`" in preamble.secret_line()
+    assert "`security find-generic-password -s NAME -w | program --password-stdin`" in preamble.secret_line()
 
 
 SVC = "rac-secret-openai-0123abcd"
