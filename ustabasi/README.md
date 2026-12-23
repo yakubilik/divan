@@ -46,11 +46,13 @@ you ──▶ chat ──▶ ticket in SQLite ◀── ustabasi ls / show / not
 - **Check**: the ticket's `verify_cmd` (tests) run by the supervisor. Red → straight back
   to the worker, no LLM spent.
 - **Verifier**: a fresh read-only `claude -p` that sees only the ticket, the diff and the
-  test output, never the worker's chat. "Done" is its call, not the worker's — and the
-  call is about the card's own criteria: a criterion not met or a defect fails the ticket,
-  a test the card never asked for is `missing_tests`, advisory, recorded as an event and
-  never a reason to send the work back. From round two it also sees its own previous
-  verdict and is held to it: no fresh objections each round.
+  test output, never the worker's chat. "Done" is its call, not the worker's. It judges
+  the card's own criteria and is also the change's code review (bugs, races, security,
+  data loss, a helper reimplemented): a criterion not met or a defect fails the ticket,
+  whatever its verdict field says; a test the card never asked for is `missing_tests`,
+  advisory, recorded as an event and never a reason to send the work back. A defect needs
+  a concrete case that goes wrong. From round two it also sees its own previous verdict
+  and is held to it: a new objection fails a round only as a concrete bug.
 - **Lead**: a ticket that runs out of rounds does not go to your phone as a finding list.
   The triage session (Hermes) reads the card, the last report, the last verdict and the
   diff and decides: accept (merges as it stands), one narrowed retry, or a single one-line
@@ -895,10 +897,11 @@ a person can settle it.
 - A crash and a usage limit never go through triage. They are not questions.
 - **Out of rounds** goes through triage too, as the lead (`triage_kind = ceiling`, prompt
   `ceiling_prompt`). Three outcomes: `accept` — the criteria hold in substance and the
-  verifier's last objection is a test the card never asked for or a scope it kept widening;
-  the ticket is done and merges. `retry` — one concrete thing is missing; one more round
-  with the lead's brief as a `[triage]` note, once per ticket. `ask` — only you can settle
-  it; you get the worker's own sentence, where it is stuck, and the lead's one-line
+  verifier's last objection is a test the card never asked for or a scope it kept widening
+  (never a real bug); the ticket is done and merges. `retry` — one concrete thing is
+  missing, or a real bug is still there; one more round with the lead's brief as a
+  `[triage]` note, once per ticket. `ask` — only you can settle it, which includes a real
+  bug left after the retry; you get the worker's own sentence, where it is stuck, and the lead's one-line
   question. If the lead crashes or cannot start, the old message goes out instead.
 - Notes carry who wrote them. `ustabasi note N "…"` is you; a chat assistant writing on
   your behalf uses `--from hermes`, so the verifier and the lead do not read its words as

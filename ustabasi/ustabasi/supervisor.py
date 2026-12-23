@@ -5927,6 +5927,9 @@ def handle_finished(conn, t, cfg: dict) -> None:
         # a defect fails the ticket whatever the verdict field says: the code review lists bugs
         # there, and a `pass` beside one would merge the bug and drop the finding unread
         passing = not defects and (out.get("verdict") == "pass" or not unmet)
+        if not passing:
+            # stored as what happened: `show`, the panel and the lead out of rounds read it
+            out = {**out, "verdict": "fail"}
         # No unmet finding is not the same as every criterion met: a verdict that never
         # mentions a criterion has not checked it. Night watch A5 (10 Oct 2026) found passes
         # accepted on findings that covered only part of the card. Only a pass is held to

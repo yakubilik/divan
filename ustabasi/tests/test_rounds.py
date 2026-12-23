@@ -50,6 +50,17 @@ class RoundsTest(LoopCase):
         worker = (self.state / "runs" / f"{tid}-r2-worker.prompt").read_text()
         self.assertIn("an empty upload overwrites the saved file", worker)
 
+    def test_a_pass_sent_back_over_a_defect_is_stored_as_a_fail(self):
+        # `show`, the panel and the lead out of rounds read the stored verdict
+        self.cfg_rounds(1)
+        tid = self.ticket()
+        env = {**self.env, "FAKE_VERIFIER_MODE": "pass_with_defect", "FAKE_CEILING_MODE": "ask"}
+        self.run_until(tid, ["[done", "[blocked", "[failed"], ticks=40, env=env)
+        verdict = json.loads(self.ticket_row(tid)["verdict"])
+        self.assertEqual(verdict["verdict"], "fail")
+        self.assertEqual(verdict["defects"], ["feature.txt:1 - an empty upload overwrites the saved file"])
+        self.assertNotIn("[done", self.status(tid))
+
     def test_a_diff_past_the_cut_waits_whole_in_a_file_the_verifier_is_pointed_at(self):
         cfg = json.loads(self.cfg.read_text())
         cfg["verifier_diff_chars"] = 40
@@ -221,6 +232,8 @@ class VerifierPromptTest(unittest.TestCase):
         # the lead out of rounds never waves a real bug through
         ceiling = prompts.ceiling_prompt(t, {"goal": "g", "done_criteria": ["c"]}, [], None, None, 3, False)
         self.assertIn("It is never the answer to a defect that shows a concrete case going wrong", ceiling)
+        spent = prompts.ceiling_prompt(t, {"goal": "g", "done_criteria": ["c"]}, [], None, None, 3, True)
+        self.assertIn("a real bug still in the code is an ask", spent)
         # a later round may still fail on a real bug the earlier review missed, but not on advice
         previous = {"findings": [{"criterion": "1. c", "status": "met", "detail": "ok"}], "defects": [],
                     "missing_tests": []}
