@@ -1417,7 +1417,8 @@ def followed(after: int) -> tuple[list[dict], int]:
         body = "\n".join([said] * bool(said) + [ln for ln in lines[1:] if not _points_at_queue(ln)])
         # The question as the ticket keeps it. The notification's text is the
         # phone's copy, which drops the context in front of a long question
-        # (`notify.for_phone` in the queue): handed on as it is, the chat got
+        # (`notify.escalation_message` in the queue, through its `_tidy`):
+        # handed on as it is, the chat got
         # half a question (#276, 23 Dec 2026). Without a plain-words `ask`
         # the record is the question, the order the board reads them in.
         asked = (r["ask"] or r["escalation"] or "").strip() if r["kind"] == "blocked" else ""
@@ -1454,6 +1455,93 @@ def _first_line_news(first: str, title: str) -> str:
     rest = first.split(cut, 1)[1]
     said = rest.split(" — ", 1)[1].strip() if " — " in rest else ""
     return "" if said.lower() in ("done", "blocked", "failed") else said
+
+
+#: How long a question stays with Hermes at most before the board shows it to
+#: the owner, whatever Hermes did with it: the queue's `chat_first_minutes`,
+#: whose first reminder comes at the same moment (ustabasi/ustabasi/config.py
+#: keeps the same default). A question can never be lost behind a `[SILENT]`
+#: that answered nothing.
+CHAT_FIRST_MINUTES = 45
+
+
+def chat_first_minutes() -> float:
+    """The queue's `chat_first_minutes`, from the config it runs on: the one
+    USTABASI_CONFIG names, the one in its state folder, or the one beside its
+    CLI, in that order; CHAT_FIRST_MINUTES where none sets it."""
+    for path in (os.environ.get("USTABASI_CONFIG"), STATE_DIR / "config.json", None):
+        if path is not None and not str(path).strip():
+            continue
+        v = _queue_config(str(path) if path is not None else None).get("chat_first_minutes")
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0:
+            return float(v)
+    return float(CHAT_FIRST_MINUTES)
+
+
+def asks() -> dict[int, dict]:
+    """Every blocked ticket's open question, as the daemon needs it to tell
+    whether Hermes still has it (`held`).
+
+    `block` is when the ticket blocked on it (`finished_at`), which is also
+    what tells one question from the next on the same ticket; `nid` and `at`
+    the first `blocked` notification sent since, the one the daemon puts in a
+    queue chat; `escalated` when somebody handed it to the owner with
+    `ustabasi escalate`, None while nobody has; `cap_s` how long Hermes has it
+    at most (`chat_first_minutes`), read here, off the daemon's event loop.
+    """
+    if not available():
+        return {}
+    cap_s = chat_first_minutes() * 60
+    with _connect() as conn:
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(tickets)")}
+        ask = "ask" if "ask" in cols else "NULL AS ask"
+        escalation = "escalation" if "escalation" in cols else "NULL AS escalation"
+        block = "finished_at" if "finished_at" in cols else "NULL AS finished_at"
+        rows = conn.execute(f"SELECT id, {block}, {ask}, {escalation} FROM tickets"
+                            " WHERE status='blocked'").fetchall()
+        out: dict[int, dict] = {}
+        for r in rows:
+            if not (r["ask"] or r["escalation"] or "").strip():
+                continue
+            # The block and its notification are written in one transaction,
+            # the notification after: nothing sent about this question is older.
+            since = float(r["finished_at"] or 0)
+            nid, at = conn.execute(
+                "SELECT MIN(id), MIN(ts) FROM notifications WHERE ticket_id=? AND kind='blocked'"
+                " AND ts>=?", (r["id"], since)).fetchone() if "notifications" in tables else (None, None)
+            escalated = conn.execute(
+                "SELECT MAX(ts) FROM events WHERE ticket_id=? AND kind='escalated' AND ts>=?",
+                (r["id"], since)).fetchone()[0] if "events" in tables else None
+            out[int(r["id"])] = {"block": since, "nid": nid, "at": at, "escalated": escalated,
+                                 "cap_s": cap_s}
+    return out
+
+
+def held(question: dict | None, record: dict | None, followed_upto: float,
+         now: float) -> bool:
+    """Whether a blocked ticket's question is still Hermes's, not yet the owner's.
+
+    The owner, 23 Dec 2026: "if I am not really needed, I do not want to see
+    it." A question goes to a hidden queue chat first, where Hermes settles
+    what he can, and the board shows it to the owner only once it is handed
+    over: `ustabasi escalate` (`escalated`), the cap passed (`cap_s` after its
+    notification, when the queue's first reminder goes), or the daemon said so
+    in its record of the question (`record`, written by `server._follow_pass`
+    and `_surface_notices`). A question the follower has gone past with no record
+    of it (a daemon from before this, or one that started at the end of the
+    queue) is not known to be anybody's, and is handed over: whenever it is
+    unclear whether Hermes is still on it, the owner has it.
+    """
+    if not question or question.get("escalated"):
+        return False
+    cap_s = float(question.get("cap_s", CHAT_FIRST_MINUTES * 60))
+    if now >= float(question.get("at") or question.get("block") or 0) + cap_s:
+        return False
+    if record and record.get("block") == question.get("block"):
+        return not record.get("handed")
+    nid = question.get("nid")
+    return nid is not None and nid > followed_upto
 
 
 def newest_notification() -> int:

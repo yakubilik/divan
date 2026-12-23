@@ -38,8 +38,11 @@ async def queue_chat(data: dict) -> dict:
         # and a SystemExit out of a task leaves the event loop altogether, so
         # the push process died instead of sending the banner without a chat.
         try:
+            # `handed`: a question the queue handed to the owner (`ustabasi
+            # escalate`), whose banner the daemon must not hold back.
             return await _protocol(Config.load(), "ustabasi.notice_chat", {
-                "ticket": data.get("ticket"), "kind": data.get("kind") or ""})
+                "ticket": data.get("ticket"), "kind": data.get("kind") or "",
+                **({"handed": True} if data.get("handed") else {})})
         except SystemExit as exc:
             raise RuntimeError(str(exc)) from None
 

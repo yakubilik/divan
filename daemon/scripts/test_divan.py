@@ -221,9 +221,14 @@ class Host:
         self._mirror_lock = asyncio.Lock()
         self.pool = Pool(PoolSettings.from_dict({"enabled": True}),
                          lambda: ACCOUNTS, lambda k: self.limits.get(k, []))
+        # The mirror asks, before it writes, which questions Hermes still has
+        # (`_holds`): it reads the queue chats' record and the follower's place,
+        # which here are files of the throwaway home that nobody wrote.
+        self.NOTICE_STATE, self.FOLLOW_STATE = Server.NOTICE_STATE, Server.FOLLOW_STATE
         for attr in dir(Server):
             if (attr.startswith("h_divan_") or attr == "h_ustabasi_list"
-                    or attr in ("_checked_repo", "_mirrored_queue")):
+                    or attr in ("_checked_repo", "_mirrored_queue", "_holds", "_held_for_clients",
+                                "_is_held", "_follow_cursor", "_notices")):
                 setattr(self, attr, getattr(Server, attr).__get__(self))
 
 

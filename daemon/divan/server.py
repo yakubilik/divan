@@ -494,6 +494,8 @@ class Server:
         self._send_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self.accounts: dict[str, acct.Account] = {}
         self._notice_state: dict | None = None
+        #: The newest queue notification the follower has gone past (`follow_tickets`).
+        self._followed_upto: int | None = None
         self._notice_lock = asyncio.Lock()
         self.logins: dict[str, acct.LoginSession] = {}
         self._installing: str | None = None
@@ -1608,6 +1610,7 @@ class Server:
                 if after < 0:
                     after = await asyncio.to_thread(ustabasimod.newest_notification)
                     self.FOLLOW_STATE.write_text(json.dumps({"after": after}))
+                self._followed_upto = after
                 # A daemon on its way out starts no turns; what ended meanwhile
                 # is still there for the next one, which reads from the same place.
                 if self.draining:
@@ -1616,13 +1619,22 @@ class Server:
                 if last != after:
                     after = last
                     self.FOLLOW_STATE.write_text(json.dumps({"after": after}))
+                self._followed_upto = after
             except Exception:
                 log.exception("ticket follow pass failed")
             await asyncio.sleep(self.FOLLOW_EVERY_S)
 
     async def _follow_pass(self, after: int) -> int:
-        """Deliver every notification newer than `after` once; the newest id read."""
+        """Deliver every notification newer than `after` once; the newest id read.
+
+        A question (`blocked`) is put in its ticket's queue chat with a record
+        of it (`_ask_record`): from then on it is Hermes's until it is handed to
+        the owner (`ustabasimod.held`). One that cannot be put in a chat at all
+        is handed to him at once, with one push.
+        """
         got, last = await asyncio.to_thread(ustabasimod.followed, after)
+        questions = (await asyncio.to_thread(ustabasimod.asks)
+                     if any(f["kind"] == "blocked" and f["ticket"] for f in got) else {})
         for f in got:
             asks = f["kind"] == "blocked" and bool(f["ticket"])
             if f["chat"] and not asks and f["kind"] in ustabasimod.FOLLOW_KINDS \
@@ -1639,6 +1651,12 @@ class Server:
             # disk before a restart — is posted once.
             if str(f["id"]) in self._notices()["sent"]:
                 continue
+            question = questions.get(int(f["ticket"])) if asks else None
+            if question and f["id"] < (question.get("nid") or 0):
+                question = None        # an earlier question's notice, read late
+            if await self._handed_again(f, question):
+                continue
+            cid, shown = None, False
             try:
                 cid = await self._queue_chat(f["ticket"], f["title"], f["repo"], own=asks)
                 lang = await asyncio.to_thread(ustabasimod.owner_language) or self.cfg.language
@@ -1654,6 +1672,8 @@ class Server:
                     self.db.update_chat(cid, background=1)
                     if s := self.sessions.peek(cid):
                         s.out_of_sight(True)
+                if question:
+                    self._ask_record(f, question, cid)
                 try:
                     await self.h_chat_send(None, {"chat_id": cid, "quiet": hidden,
                                                   "text": ustabasimod.notice_message(f, lang, hidden)})
@@ -1661,14 +1681,93 @@ class Server:
                     # A notice that could not start is not one to lose out of sight.
                     if hidden:
                         await self._show_notice_chat(cid)
+                        shown = True
                     raise
                 self._notice_sent(f["id"], cid)
                 log.info("notification %s (#%s %s): told queue chat %s",
                          f["id"], f["ticket"], f["kind"], cid)
             except Exception:
                 log.exception("could not put notification %s in a chat", f["id"])
+                if question:
+                    await self._no_chat_for(f, question, cid, shown)
         await self._surface_notices()
         return last
+
+    def _ask_record(self, f: dict, question: dict, cid: str) -> None:
+        """Write down that this question is in this chat now, Hermes's to settle.
+
+        `since` is where the chat stood before the notice went in: a turn that
+        ends after it is the turn about this question (`_surface_notices`). A
+        second question on the ticket (a new `block`) starts held again; the
+        same one posted again keeps what was decided about it.
+        """
+        state = self._notices()
+        key = str(int(f["ticket"]))
+        rec = state["asks"].get(key)
+        if rec and rec.get("block") == question["block"]:
+            return
+        last = self.db.tail_events(cid, self.TURN_EVENTS, 1)
+        state["asks"][key] = {"block": question["block"], "nid": f["id"], "chat": cid,
+                              "since": last[0]["seq"] if last else 0, "handed": ""}
+        self._notices_save()
+
+    def _hand_over(self, ticket, how: str) -> None:
+        """Mark a ticket's question as the owner's now; `how` says what handed it."""
+        rec = self._notices()["asks"].get(str(int(ticket)))
+        if rec is not None and not rec.get("handed"):
+            rec["handed"] = how
+            self._notices_save()
+            log.info("ticket #%s: question handed to the owner (%s)", ticket, how)
+
+    async def _no_chat_for(self, f: dict, question: dict, cid: str | None, shown: bool) -> None:
+        """A question that could not be put in a chat is the owner's at once, with one push.
+
+        Nobody is on it: the board shows it to him from now on. A hidden chat
+        the notice failed in was put in his list with its push already; a chat
+        he can see gets the push; with no chat at all, the push stands alone.
+        """
+        state = self._notices()
+        key = str(int(f["ticket"]))
+        rec = state["asks"].get(key)
+        if not rec or rec.get("block") != question["block"]:
+            state["asks"][key] = rec = {"block": question["block"], "nid": f["id"], "chat": cid,
+                                        "since": 0, "handed": ""}
+        if rec.get("handed"):
+            return
+        self._hand_over(f["ticket"], "no_chat")
+        if shown:
+            return
+        chat = self.db.get_chat(cid) if cid else None
+        try:
+            await self.notify("queue", chat or {
+                "id": None, "title": f"#{f['ticket']} {f.get('title') or ''}".strip(),
+                "last_preview": f.get("ask") or f.get("body") or ""})
+        except Exception:
+            log.exception("could not push ticket #%s's question", f["ticket"])
+
+    async def _handed_again(self, f: dict, question: dict | None) -> bool:
+        """Whether this `blocked` is a question already handed to the owner sent again.
+
+        `ustabasi escalate` sends the question a second time, as the owner's,
+        with a push of its own the daemon lets through. Hermes, who has it in
+        his chat already (it is usually he who escalated it), is not told it a
+        second time; the chat is put in the owner's list without another push,
+        so what Hermes said about it is there when he opens it.
+        """
+        if not question or not question.get("escalated") or f["id"] == question.get("nid"):
+            return False
+        rec = self._notices()["asks"].get(str(int(f["ticket"])))
+        if not rec or rec.get("block") != question["block"] or not rec.get("chat"):
+            return False
+        self._hand_over(f["ticket"], "escalated")
+        cid = rec["chat"]
+        chat = self.db.get_chat(cid)
+        if chat and chat.get("archived"):
+            await self._show_notice_chat(cid, push=False)
+        self._notice_sent(f["id"], cid)
+        log.info("notification %s (#%s): handed over already, not told to the chat again",
+                 f["id"], f["ticket"])
+        return True
 
     async def _surface_notices(self) -> None:
         """Bring a hidden queue chat to the person once its agent needs them.
@@ -1684,11 +1783,15 @@ class Server:
         """
         state = self._notices()
         checked = state["checked"]
+        questions = await self._open_questions()
         for cid in set(state["chats"].values()):
             chat = self.db.get_chat(cid)
-            if not chat or not chat.get("background"):
+            if not chat:
                 continue
             s = self.sessions.peek(cid)
+            if not chat.get("background"):
+                await self._hand_over_in_sight(cid, chat, s, questions)
+                continue
             if not chat.get("archived"):
                 # Back already: he wrote in it, or it asked him for approval.
                 self.db.update_chat(cid, background=0)
@@ -1705,10 +1808,9 @@ class Server:
                 # unanswered (#271, 23 Dec 2026: shown a second after an update).
                 continue
             since = int(checked.get(cid) or 0)
-            events = sorted((e for e in self.db.tail_events(
-                cid, ("message.user", "message.assistant", "turn.done", "turn.error", "pool.exhausted"),
-                limit=200) if e["seq"] > since), key=lambda e: e["seq"])
-            reply, needed, upto, asked = None, False, since, None
+            events = sorted((e for e in self.db.tail_events(cid, self.TURN_EVENTS, limit=200)
+                             if e["seq"] > since), key=lambda e: e["seq"])
+            reply, needed, upto, asked, needed_at = None, False, since, None, since
             for e in events:
                 if e["event"] == "message.user":
                     asked = e["seq"]
@@ -1716,23 +1818,25 @@ class Server:
                 if e["event"] == "message.assistant":
                     reply = str((e["data"] or {}).get("text") or "")
                     continue
-                needed = needed or e["event"] != "turn.done" or not _silent_reply(reply)
+                if e["event"] != "turn.done" or not _silent_reply(reply):
+                    needed, needed_at = True, e["seq"]
                 reply, upto, asked = None, e["seq"], None
             if asked is not None:
                 # Idle with a notice nothing answered: a turn that stopped at a
                 # usage limit or with every account out ends without either event.
-                needed, upto = True, asked
+                needed, upto, needed_at = True, asked, asked
             if upto == since:
                 continue
             if needed:
-                await self._show_notice_chat(cid)
+                await self._show_notice_chat(cid, push=self._hands_over(cid, needed_at, questions))
             else:
                 log.info("queue chat %s: handled, nothing for the owner", cid)
             checked[cid] = upto
             self._notices_save()
 
-    async def _show_notice_chat(self, cid: str) -> None:
-        """Put a hidden queue chat in the owner's list, with a push."""
+    async def _show_notice_chat(self, cid: str, push: bool = True) -> None:
+        """Put a hidden queue chat in the owner's list, with a push unless the
+        question in it reached him with one already (`_hands_over`)."""
         chat = self.db.update_chat(cid, archived=0)
         if chat is None:
             return
@@ -1740,8 +1844,138 @@ class Server:
             s.out_of_sight(False)
         await self.broadcast({"seq": None, "chat_id": cid, "event": "chat.updated",
                               "data": chat, "ts": time.time()})
-        await self.notify("queue", chat)
+        if push:
+            await self.notify("queue", chat)
         log.info("queue chat %s: needs the owner, shown", cid)
+
+    #: What a queue chat's turns are read off: the notice, the reply, the end.
+    TURN_EVENTS = ("message.user", "message.assistant", "turn.done", "turn.error", "pool.exhausted")
+
+    async def _open_questions(self) -> dict[int, dict]:
+        """The queue's open questions (`ustabasimod.asks`), with every record of
+        a question no longer open dropped. Empty, dropping nothing, when the
+        queue cannot be read."""
+        state = self._notices()
+        try:
+            questions = await asyncio.to_thread(ustabasimod.asks)
+        except Exception:
+            log.exception("could not read the queue's open questions")
+            return {}
+        stale = [k for k, rec in state["asks"].items()
+                 if (q := questions.get(int(k))) is None or q["block"] != rec.get("block")]
+        for k in stale:
+            del state["asks"][k]
+        if stale:
+            self._notices_save()
+        return questions
+
+    def _record_in(self, cid: str, questions: dict) -> tuple[int, dict, dict] | None:
+        """The open question this chat holds: (ticket, record, question)."""
+        for key, rec in self._notices()["asks"].items():
+            q = questions.get(int(key))
+            if rec.get("chat") == cid and q and q["block"] == rec.get("block"):
+                return int(key), rec, q
+        return None
+
+    def _hands_over(self, cid: str, needed_at: int, questions: dict) -> bool:
+        """A hidden queue chat whose turn needs the owner hands him the question
+        it holds, if that turn came after the question went in. Whether that
+        takes a push: not for a question somebody handed him with
+        `ustabasi escalate`, whose own push he has had."""
+        found = self._record_in(cid, questions)
+        if found is None:
+            return True
+        ticket, rec, q = found
+        if needed_at <= int(rec.get("since") or 0):
+            return True
+        self._hand_over(ticket, "chat")
+        return not q.get("escalated")
+
+    async def _hand_over_in_sight(self, cid: str, chat: dict, s, questions: dict) -> None:
+        """A question in a queue chat the owner already has in his list.
+
+        No `[SILENT]` there: once the agent's turn about it has ended (or it
+        was left unanswered) with the ticket still blocked on it, it is his,
+        and he hears so with one push. Read every pass from the chat's events,
+        like the hidden ones.
+        """
+        found = self._record_in(cid, questions)
+        if found is None:
+            return
+        ticket, rec, q = found
+        if not self._is_held(q, rec):
+            return
+        if chat.get("status") != "idle" or (s and s.is_busy()):
+            return
+        recovering = getattr(self, "_recovery_chats", {}).get(cid)
+        if recovering is not None and not recovering.done():
+            return
+        since = int(rec.get("since") or 0)
+        events = sorted((e for e in self.db.tail_events(cid, self.TURN_EVENTS, limit=200)
+                         if e["seq"] > since), key=lambda e: e["seq"])
+        ended = any(e["event"] in ("turn.done", "turn.error", "pool.exhausted") for e in events)
+        left = bool(events) and events[-1]["event"] == "message.user"
+        if not (ended or left):
+            return
+        # Asked again now: the note that answered it comes before the turn's end.
+        try:
+            now_open = (await asyncio.to_thread(ustabasimod.asks)).get(ticket)
+        except Exception:
+            now_open = q
+        if not now_open or now_open["block"] != q["block"]:
+            return
+        self._hand_over(ticket, "turn")
+        try:
+            await self.notify("queue", chat)
+        except Exception:
+            log.exception("could not push ticket #%s's question", ticket)
+
+    def _follow_cursor(self) -> float:
+        """The newest notification the follower has gone past; everything, while
+        it has not started (a first run starts at the end of the queue)."""
+        upto = getattr(self, "_followed_upto", None)
+        if upto is None:
+            try:
+                upto = int(json.loads(self.FOLLOW_STATE.read_text()).get("after", -1))
+            except Exception:
+                upto = -1
+        return float("inf") if upto is None or upto < 0 else float(upto)
+
+    def _is_held(self, question: dict | None, rec: dict | None = None) -> bool:
+        """Whether this open question is still Hermes's (`ustabasimod.held`)."""
+        return ustabasimod.held(question, rec, self._follow_cursor(), time.time())
+
+    async def _holds(self, snap: dict) -> set[int]:
+        """Mark each blocked ticket of a queue snapshot whose question Hermes
+        still has: `held`. The board reads it (`divan._status_of`); the ids are
+        returned so the answer can be put in the clients' words after the
+        mirror (`_held_for_clients`)."""
+        tickets = [t for t in snap.get("tickets") or []
+                   if t.get("status") == "blocked" and (t.get("ask") or t.get("escalation") or "").strip()]
+        if not tickets:
+            return set()
+        try:
+            questions = await asyncio.to_thread(ustabasimod.asks)
+        except Exception:
+            log.exception("could not read the queue's open questions")
+            return set()
+        asks = self._notices()["asks"]
+        held = set()
+        for t in tickets:
+            if self._is_held(questions.get(int(t["id"])), asks.get(str(int(t["id"])))):
+                t["held"] = True
+                held.add(int(t["id"]))
+        return held
+
+    def _held_for_clients(self, snap: dict, held: set[int]) -> None:
+        """A held ticket, in the words every installed panel and phone already
+        knows: `running`, which none of them draws as waiting on the owner nor
+        counts red, with `held` for a build that can say Hermes is on it. Its
+        question stays on it for whoever opens the ticket on purpose."""
+        for t in snap.get("tickets") or []:
+            if int(t.get("id") or 0) in held:
+                t["status"] = "running"
+                t["held"] = True
 
     def _notices(self) -> dict:
         if getattr(self, "_notice_state", None) is None:
@@ -1751,7 +1985,9 @@ class Server:
                 raw = {}
             self._notice_state = {"chats": dict(raw.get("chats") or {}),
                                   "sent": dict(raw.get("sent") or {}),
-                                  "checked": dict(raw.get("checked") or {})}
+                                  "checked": dict(raw.get("checked") or {}),
+                                  # each open question put in a queue chat: whose it is
+                                  "asks": dict(raw.get("asks") or {})}
         return self._notice_state
 
     def _notices_save(self) -> None:
@@ -1845,12 +2081,27 @@ class Server:
         by the panel for a notification it holds no chat for. `{ticket, kind}`
         or `{id}` (a notification already recorded). `chat_id` is null for a
         kind that opens no chat."""
+        kind = str(d.get("kind") or "")
+        if kind == "blocked" and d.get("ticket") not in (None, "") and not d.get("handed"):
+            # A fresh question is Hermes's first, in a queue chat out of sight
+            # or not: its banner is held back, and the owner hears of it from
+            # the daemon only once it is handed to him (`_surface_notices`,
+            # `_no_chat_for`), or from the queue's first reminder at the cap.
+            # Held back even when no chat could be opened here: the follower
+            # tries again, and pushes when it cannot either.
+            try:
+                found = await self._notice_chat_id(d)
+            except Exception as exc:
+                log.warning("no chat for ticket %s's question yet: %s", d.get("ticket"), exc)
+                found = None
+            return {"chat_id": found, "hidden": True}
         found = await self._notice_chat_id(d)
         # A queue chat out of the list takes the notice out of sight
         # (`_follow_pass`), and its banner is held back with it; a reminder or
-        # a pause never reaches the chat, so its banner still goes.
+        # a pause never reaches the chat, so its banner still goes. A question
+        # handed to the owner (`ustabasi escalate`) is his: its banner goes.
         hidden = bool(found and found in self._notices()["chats"].values()
-                      and ustabasimod.wants_chat(str(d.get("kind") or ""))
+                      and ustabasimod.wants_chat(kind) and not d.get("handed")
                       and (self.db.get_chat(found) or {}).get("archived"))
         return {"chat_id": found, "hidden": hidden}
 
@@ -5733,6 +5984,9 @@ class Server:
         # somebody polls again.
         async with self._mirror_lock:
             snap = await asyncio.to_thread(ustabasimod.snapshot, self.policy.project_for, git)
+            # A question Hermes still has is no question to the owner yet: the
+            # board writes it as work in progress, and the clients get it so.
+            held = await self._holds(snap)
             try:
                 await asyncio.to_thread(self.db.divan.sync_ustabasi, snap,
                                         self.cfg.host_name, self.policy.project_for)
@@ -5742,6 +5996,7 @@ class Server:
                 # a terminal tab that has stopped showing what the workers are
                 # doing.
                 log.warning("divan mirror: %s", exc)
+            self._held_for_clients(snap, held)
             return snap
 
     async def h_ustabasi_notifications(self, dev: Device, d: dict) -> dict:
@@ -5753,6 +6008,23 @@ class Server:
             after = 0
         got = await asyncio.to_thread(ustabasimod.notifications, after,
                                       ustabasimod.INBOX_LIMIT, self.policy.project_for)
+        # A question is announced only while it is asked of the owner: one
+        # Hermes still has, or settled, or that has moved on, is `held`, and
+        # the panel raises no banner and counts nothing for it (inbox.ts).
+        asking = [i for i in got.get("items") or [] if i["kind"] == "blocked" and i["ticket"]]
+        if asking:
+            try:
+                questions = await asyncio.to_thread(ustabasimod.asks)
+            except Exception:
+                log.exception("could not read the queue's open questions")
+                questions = None             # unknown: every one is announced
+            asks = self._notices()["asks"]
+            for item in asking if questions is not None else []:
+                q = questions.get(int(item["ticket"]))
+                handed = (q is not None and item["id"] >= (q.get("nid") or 0)
+                          and not self._is_held(q, asks.get(str(item["ticket"]))))
+                if not handed:
+                    item["held"] = True
         # Each one carries the chat it was put in, so pressing it opens the
         # conversation about it rather than the wall.
         for item in got.get("items") or []:
@@ -6215,6 +6487,7 @@ class Server:
                "run": None, "ticket": None, "usage": None}
         if card["ustabasi_id"]:
             snap = await asyncio.to_thread(ustabasimod.snapshot, self.policy.project_for)
+            self._held_for_clients(snap, await self._holds(snap))
             out["ticket"] = next((t for t in snap["tickets"]
                                   if t["id"] == card["ustabasi_id"]), None)
             out["run"] = await asyncio.to_thread(

@@ -442,7 +442,8 @@ def test_the_banner_for_a_hidden_chat_is_held_back(world, monkeypatch):
 
 #: Triage's question on #276 (23 Dec 2026), translated into English, the way the queue's
 #: record keeps it — and the push it sent, which drops the context in front of a long
-#: question (`notify.for_phone` in the queue). The chat used to be handed the push.
+#: question (`notify.escalation_message` in the queue, through its `_tidy`). The chat used to
+#: be handed the push.
 Q276 = ("The Mac's lid is closed and it has nowhere to play sound, so the phone app closes at the "
         "first tap in the test; will you leave the lid open until the tests end, plug in headphones "
         "or a speaker, or shall we install a virtual sound output?")

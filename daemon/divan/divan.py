@@ -2787,9 +2787,18 @@ class Board:
         `blocked` splits: a blocked ticket carrying an escalation is *asking*,
         and that is the whole of "waiting on you". One without is stopped and
         nobody has said why yet.
+
+        A question Hermes still has (`held`, put on the ticket by the daemon
+        from its record of the queue chat, `server._holds`) is not asking yet:
+        the owner, 23 Dec 2026, "if I am not really needed, I do not want to
+        see it". Its card reads as work in progress, `running` — the word every
+        installed panel and phone already draws as such and counts as nobody's
+        wait — until the question is handed to him.
         """
         raw = (ticket.get("status") or "").strip()
         question = (ticket.get("ask") or ticket.get("escalation") or "").strip()
+        if raw == "blocked" and question and ticket.get("held"):
+            return AGENT_STATUS["running"], ""
         if raw == "blocked":
             return (ASKING if question else BLOCKED), question
         return AGENT_STATUS.get(raw, raw or "queued"), question
