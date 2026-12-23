@@ -162,8 +162,11 @@ def column_for(ticket: dict) -> str:
     The status says most of it; the stage says the rest. A running ticket is In
     Progress while somebody is writing it and in Review while it is being
     checked — a board where "it is being verified" looked exactly like "it is
-    being written" could not answer the one question a board is for.
+    being written" could not answer the one question a board is for. A held
+    ticket is in the backlog: that is what holds it (`after_move`).
     """
+    if ticket.get("held"):
+        return "ice_box"
     status = (ticket.get("status") or "").strip()
     if status == "running" and (ticket.get("stage") or "").strip() in REVIEW_STAGES:
         return "review"
@@ -3587,12 +3590,48 @@ async def file_with_ustabasi(board: Board, card_id: str,
         return board.attach_ustabasi(card_id, ticket_id)
 
 
+#: One hold or release at a time, so the last drag of a card wins; and the ones still waiting
+#: for the queue after their move was answered, which nothing else keeps alive.
+_holding = asyncio.Lock()
+_following: set[asyncio.Task] = set()
+ANSWER_S = 5
+
+
+async def _follow_backlog(board: Board, card: dict,
+                          warn: Callable[..., None] | None) -> tuple[dict, str | None]:
+    """Hold the ticket of a card that is now in the backlog, release that of one that left."""
+    async with _holding:
+        # Read under the lock: a hold waits for the queue's tick, and the card may have been
+        # dragged on by then.
+        card = board.get_card(card["id"]) or card
+        column, placed = card["column"], card["agent_column"]
+        held = placed == "ice_box"
+        if (card["executor"] != "coding_agent" or card["agent_status"] in ("verified", "cancelled")
+                or not (column == "ice_box" and not held
+                        or column in ("queued", "in_progress") and held)):
+            return card, None
+        try:
+            await (ustabasimod.release if held else ustabasimod.hold)(int(card["ustabasi_id"]))
+            card = board.get_card(card["id"]) or card
+            if card["agent_column"] == placed:      # else the mirror moved it, and will again
+                card = board.placed_by_hand(card["id"], column) or card
+            return card, None
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            if warn:
+                warn("divan: %s %s: %s", "releasing" if held else "holding", card["id"], exc)
+            return board.get_card(card["id"]) or card, str(exc)
+
+
 async def after_move(board: Board, card: dict,
                      is_allowed: Callable[[str], bool] | None = None,
                      warn: Callable[..., None] | None = None,
                      ) -> tuple[dict, str | None, str | None]:
     """What a move starts, once the card is where the finger put it: the one
     filing rule, shared by `divan.card.move` and `board.item.move`.
+
+    Into the backlog, a card with an unfinished ticket holds that ticket, however
+    long it stays there (a running one is stopped); out of it to Queued or In
+    Progress, the ticket goes on where it was. `agent_column` says it is held.
 
     Into In Progress on the coding executor, a card the queue already holds asks
     for it next (`wants_bumping`), and one it does not hold is filed
@@ -3604,6 +3643,16 @@ async def after_move(board: Board, card: dict,
     third value is the refusal's code where it has one.
     """
     error = code = None
+    if card["ustabasi_id"]:
+        task = asyncio.create_task(_follow_backlog(board, card, warn))
+        _following.add(task)
+        task.add_done_callback(_following.discard)
+        done, _ = await asyncio.wait({task}, timeout=ANSWER_S)
+        if not done:
+            return card, None, None             # it goes on; the phone stops listening at 8 s
+        card, error = task.result()
+        if error or card["agent_column"] == "ice_box":
+            return card, error, None
     if wants_bumping(card):
         # The queue already holds this one, so the drag cannot start it —
         # there are only so many slots, and what runs is the queue's decision.

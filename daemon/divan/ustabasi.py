@@ -168,7 +168,11 @@ def _ticket(row: sqlite3.Row, last_event: dict | None,
     return {
         "id": row["id"],
         "title": row["title"],
-        "status": row["status"],
+        # A ticket put aside (`ustabasi hold`) is, for every reader that only
+        # knows the older statuses, a queued one that does not start: `held`
+        # says why, and puts its card in the backlog (`divan.column_for`).
+        "status": "queued" if row["status"] == "held" else row["status"],
+        "held": row["status"] == "held",
         "stage": row["stage"],
         "round": row["round"],
         "repo": row["repo"],
@@ -391,9 +395,11 @@ def snapshot(project_for: Callable[[str], str | None] | None = None,
 #: How long the CLI is given to answer. `add` writes one row and prints a line;
 #: anything slower than this is a database somebody else is holding open.
 CLI_TIMEOUT = 20
+#: …and for `hold` and `release`, which wait for the supervisor's pass to end.
+HOLD_TIMEOUT = 150
 
 
-async def _cli(*args: str, stdin: str | None = None) -> str:
+async def _cli(*args: str, stdin: str | None = None, timeout: float = CLI_TIMEOUT) -> str:
     """Run the queue's CLI and hand back what it said, or raise what it said."""
     if not CLI.exists():
         raise ValueError("ustabasi is not installed on this machine")
@@ -405,7 +411,7 @@ async def _cli(*args: str, stdin: str | None = None) -> str:
         try:
             out, _ = await asyncio.wait_for(
                 proc.communicate((stdin or "").encode() if stdin is not None else None),
-                timeout=CLI_TIMEOUT)
+                timeout=timeout)
         except asyncio.TimeoutError:
             raise ValueError("ustabasi did not answer")
         msg = (out or b"").decode(errors="replace").strip()
@@ -453,6 +459,16 @@ async def note(ticket_id: int, text: str) -> dict:
 async def cancel(ticket_id: int) -> dict:
     """Stop a ticket. A running one is killed with its process group."""
     return {"ok": True, "message": await _cli("cancel", str(int(ticket_id)))}
+
+
+async def hold(ticket_id: int) -> dict:
+    """Put a ticket aside until `release`. A running one is stopped."""
+    return {"ok": True, "message": await _cli("hold", str(int(ticket_id)), timeout=HOLD_TIMEOUT)}
+
+
+async def release(ticket_id: int) -> dict:
+    """Let a held ticket go on where it was. One that is not held stays as it is."""
+    return {"ok": True, "message": await _cli("release", str(int(ticket_id)), timeout=HOLD_TIMEOUT)}
 
 
 async def restart(ticket_id: int) -> dict:
