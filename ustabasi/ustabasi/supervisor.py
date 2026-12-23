@@ -3121,7 +3121,7 @@ def _count_check_criteria(conn, t) -> None:
     cmd = json.loads(t["card"]).get("verify_cmd")
     for it in report.get("criteria") or []:
         if isinstance(it, dict) and str(it.get("criterion", "?")) in covered:
-            it["evidence"] = (f"the supervisor's mechanical check `{cmd}` exited 0 "
+            it["evidence"] = (f"the supervisor's mechanical check `{cmd}` found nothing against it "
                               f"(the report had it {it.get('status')})")
             it["status"] = "met"
     db.update(conn, t["id"], report=report)
@@ -5658,6 +5658,10 @@ def _check_passed(conn, t, cfg: dict) -> None:
     db.update(conn, t["id"], status="queued", stage="verifier", pid=None)
 
 
+def _check_tail(run_dir: Path) -> str:
+    return _tail(run_dir / "stdout.log", 3000) + _tail(run_dir / "stderr.log", 2000)
+
+
 def _red_check(t) -> tuple[int, str, Path | None]:
     """This round's last check: its exit code, its output and where the output is."""
     d = _latest_run_dir(t, "check")
@@ -5672,11 +5676,12 @@ def _red_is_the_tickets(conn, t, cfg: dict) -> None:
     """A red check that goes back to the worker (or, in a merge round, to a person). A check
     that names its reds hands over all of them at once, and where to read them."""
     code, out, log_file = _red_check(t)
-    tail = out[-5000:]
-    if red.read(out)[0]:
-        tail = (out[-2000:] + f"\n\nIn the RED lines: `own` is red only with this change, `main` is red on "
-                f"{t['base_branch']} without it too (leave those), `unknown` could not be told. "
-                f"Every red file is named there: fix all of yours in one go. The whole output: {log_file}")
+    tail = _check_tail(log_file.parent) if log_file else ""
+    if reds := red.read(out)[0]:
+        tail = (tail[-1200:] + "\n\nEvery red file of this run, fix all of yours in one go (own: green without "
+                f"this change; main: red on {t['base_branch']} without it too, leave it; unknown: could not be told):\n"
+                + "\n".join(f"RED {whose} {what}" for what, whose in list(reds.items())[:10])
+                + f"\nThe whole output: {log_file}")
     if _base_check_pending(t):
         _finish_base_check(conn, t, cfg, code, tail)
         return
@@ -5688,6 +5693,14 @@ RED_LOOKS = 2
 RED_LOOK = "Hermes looks at a red check no code could explain"
 
 
+def _only_the_bases(t, reds: dict[str, str]) -> bool:
+    """May this red check count as passed once its reds are the base's? Only when the check itself
+    saw every one of them red without the change, and got to its end: a step that never ran
+    (`unknown`: an install, a suite that stopped) or a command after this one is not green."""
+    cmd = json.loads(t["card"]).get("verify_cmd") or ""
+    return set(reds.values()) == {"main"} and not re.search(r"[;&|\n]", cmd)
+
+
 def _judge_red(conn, t, cfg: dict) -> bool:
     """A red check that says of itself that the ticket's change may not be why. True when it
     was handled here: it is the base's (known), or Hermes looks at it before a worker is sent
@@ -5696,7 +5709,7 @@ def _judge_red(conn, t, cfg: dict) -> bool:
     reds, _ = red.read(_red_check(t)[1])
     if not reds or "own" in reds.values():
         return False
-    if all(red.of_the_base(conn, w) for w in reds):
+    if _only_the_bases(t, reds) and all(red.of_the_base(conn, t, w) for w in reds):
         _red_is_the_bases(conn, t, cfg, list(reds), "")
         return True
     tag = f"{RED_LOOK} (round {t['round']})"
@@ -5722,9 +5735,14 @@ def _finish_red(conn, t, cfg: dict, out: dict) -> None:
     log(f"#{t['id']} red check: {verdict}")
     reds, _ = red.read(_red_check(t)[1])
     if verdict == "main":
-        _red_is_the_bases(conn, t, cfg, list(reds), reason)
-        return
-    db.add_note(conn, t["id"], f"Hermes on the red check: {verdict} — {reason}", "triage")
+        _ring_the_base(conn, t, list(reds))
+        if _only_the_bases(t, reds):
+            for what in reds:
+                db.event(conn, t["id"], "red-main", red.key(t, what))
+            _red_is_the_bases(conn, t, cfg, list(reds), reason)
+            return
+        verdict = "ticket"      # part of the check did not run: nobody knows that part is green
+    db.add_note(conn, t["id"], f"Hermes on the red check: {out['verdict']} — {reason}", "triage")
     if verdict == "ticket":
         _red_is_the_tickets(conn, db.get(conn, t["id"]), cfg)
         return
@@ -5734,18 +5752,19 @@ def _finish_red(conn, t, cfg: dict, out: dict) -> None:
     _requeue(conn, t, "check", next_round=False, note=None, source="triage")
 
 
+def _ring_the_base(conn, t, reds: list[str]) -> None:
+    """One bell gets the base repaired; the same base rings again only hours later."""
+    told, name = f"base_red_told:{t['repo']}:{t['base_branch']}", Path(t["repo"]).name
+    if db.now() - float(db.meta_get(conn, told) or 0) < red.MAIN_FOR:
+        return
+    db.meta_set(conn, told, db.now())
+    notify.send(f"🔴 {name} — " + words.say("notify.base_red", what=", ".join(reds[:6]), repo=t["repo"],
+                                            base=t["base_branch"], id=t["id"]),
+                conn=conn, kind="ci", title=f"{name}: {t['base_branch']}", phone=False)
+
+
 def _red_is_the_bases(conn, t, cfg: dict, reds: list[str], reason: str) -> None:
-    """The files that are red are red on the base too: nothing against this ticket. One bell
-    gets the base repaired, unless its CI has rung in the last hours: then somebody is on it."""
-    for what in reds:
-        if not red.of_the_base(conn, what):
-            db.event(conn, t["id"], "red-main", what)
-    if not conn.execute("SELECT 1 FROM notifications WHERE kind='ci' AND ts>?",
-                        (db.now() - red.MAIN_FOR,)).fetchone():
-        name = Path(t["repo"]).name
-        notify.send(f"🔴 {name} — " + words.say("notify.base_red", what=", ".join(reds[:6]), repo=t["repo"],
-                                                base=t["base_branch"], id=t["id"]),
-                    conn=conn, kind="ci", title=f"{name}: {t['base_branch']}", phone=False)
+    """The files that are red are red on the base too: nothing against this ticket."""
     db.add_note(conn, t["id"], f"The red check is not this ticket's: {', '.join(reds)} "
                                f"{'is' if len(reds) == 1 else 'are'} red on {t['base_branch']} too, and that is "
                                f"being repaired apart from it.{' ' + reason if reason else ''}", "triage")
@@ -6382,8 +6401,9 @@ def handle_finished(conn, t, cfg: dict) -> None:
         if code == 0:
             _check_passed(conn, t, cfg)
             return
-        tail = _tail(run_dir / "stdout.log", 3000) + _tail(run_dir / "stderr.log", 2000)
-        if _check_red_on_load(conn, t, cfg, tail) or _judge_red(conn, t, cfg):
+        # a check that names its reds has run them again already, alone and without the change
+        if (not red.read(_red_check(t)[1])[0] and _check_red_on_load(conn, t, cfg, _check_tail(run_dir))
+                or _judge_red(conn, t, cfg)):
             return
         _red_is_the_tickets(conn, t, cfg)
         return
@@ -8564,13 +8584,23 @@ def network_gate(conn) -> float | None:
 PROGRESS = ("created", "note", "start", "report", "check", "verdict", "requeue", "merge", "done", "ci")
 
 
+def _at_work(t, cfg: dict) -> bool:
+    """Is a session of this ticket still printing? A long worker run is no jam."""
+    if t["status"] != "running" or t["stage"] == "check" or not t["run_dir"]:
+        return False
+    try:
+        return db.now() - (Path(t["run_dir"]) / "stdout.log").stat().st_mtime < cfg["stale_minutes"] * 60
+    except OSError:
+        return False
+
+
 def _check_jam(conn, cfg: dict) -> None:
     """Work is there, nothing holds it, and nothing has moved for `jam_minutes`: wake Hermes,
     once until something moves again."""
     minutes = float(cfg.get("jam_minutes") or 0)
     stuck = [t for t in db.all_tickets(conn, ("running", "queued"))
              if t["status"] == "running" or not hold_reason(conn, t)]
-    if minutes <= 0 or not stuck:
+    if minutes <= 0 or not stuck or any(_at_work(t, cfg) for t in stuck):
         return
     last = conn.execute(f"SELECT MAX(ts) FROM events WHERE kind IN ({','.join('?' * len(PROGRESS))})",
                         PROGRESS).fetchone()[0] or 0

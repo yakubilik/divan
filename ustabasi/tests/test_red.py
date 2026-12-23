@@ -18,10 +18,12 @@ from ustabasi import red
 class RedTest(LoopCase):
     def red_ticket(self, *lines: str, then_green: bool = False) -> int:
         """A ticket whose check prints those lines and fails; `then_green`: only the first time."""
-        out = self.tmp / f"red-{len(list(self.tmp.glob('red-*')))}"
+        out = self.tmp / f"red-{len(list(self.tmp.glob('red-*.sh')))}"
         out.write_text("\n".join(lines) + "\n")
         once = f"test -e {out}.seen && exit 0; touch {out}.seen; " if then_green else ""
-        return self.ticket(verify_cmd=f"{once}cat {out}; exit 1")
+        check = self.tmp / f"{out.name}.sh"
+        check.write_text(f"{once}cat {out}; echo noise >&2; exit 1\n")
+        return self.ticket(verify_cmd=f"sh {check}")
 
     def runs(self, tid: int, stage: str) -> int:
         return len(list((self.state / "runs").glob(f"{tid}-*/r*-{stage}-*/exit.code")))
@@ -51,7 +53,7 @@ class RedTest(LoopCase):
         self.until(tid, "worker", 2)
         self.assertEqual(self.runs(tid, "triage"), 0, "nothing to ask: the change is why")
         said = self.last_prompt(tid, "worker")
-        self.assertIn("RED main api tests/a.py", said)
+        self.assertIn("RED main api tests/a.py\nRED own api tests/b.py\n", said)
         self.assertIn("The whole output: ", said)
 
     def test_a_red_of_the_base_costs_the_ticket_nothing_and_rings_once(self):
@@ -63,10 +65,19 @@ class RedTest(LoopCase):
         self.assertEqual(len(self.sql(bells)), 1)
         self.assertIn("api tests/a.py", self.sql(bells)[0][0])
         # the next ticket that meets it asks nobody and rings nobody
-        other = self.red_ticket("RED unknown api tests/a.py")
+        other = self.red_ticket("RED main api tests/a.py")
         self.until(other, "verifier")
         self.assertEqual(self.runs(other, "triage"), 0)
         self.assertEqual(len(self.sql(bells)), 1)
+
+    def test_a_check_that_did_not_get_to_its_end_never_counts_as_passed(self):
+        stopped = self.red_ticket("RED main api tests/a.py", "RED unknown pnpm install")
+        out = self.tmp / "chained"
+        out.write_text("RED main api tests/a.py\n")
+        chained = self.ticket(verify_cmd=f"(cat {out}; exit 1) && test -e never")
+        for tid in (stopped, chained):
+            self.until(tid, "worker", 2, FAKE_RED_VERDICT="main")
+            self.assertEqual(self.runs(tid, "verifier"), 0)
 
     def test_the_machines_red_is_checked_again_and_not_worked_on(self):
         tid = self.red_ticket("RED unknown e2e web", then_green=True)

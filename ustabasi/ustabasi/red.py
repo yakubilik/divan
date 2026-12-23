@@ -38,10 +38,15 @@ def read(output: str) -> tuple[dict[str, str], list[str]]:
     return red, flaky
 
 
-def of_the_base(conn, what: str) -> bool:
-    """Was this file's red put down to the base in the last hours?"""
+def key(t, what: str) -> str:
+    """The file in its repository and on its base: every repository has a tests/test_layout.py."""
+    return f"{what} ({t['base_branch']} of {t['repo']})"
+
+
+def of_the_base(conn, t, what: str) -> bool:
+    """Was this file's red put down to this ticket's base in the last hours?"""
     return conn.execute("SELECT 1 FROM events WHERE kind='red-main' AND msg=? AND ts>?",
-                        (what, db.now() - MAIN_FOR)).fetchone() is not None
+                        (key(t, what), db.now() - MAIN_FOR)).fetchone() is not None
 
 
 def needs_repair(conn, what: str) -> bool:

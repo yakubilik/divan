@@ -936,8 +936,10 @@ a person can settle it.
   output. With none, Hermes reads the failure and the machine and gives one of four verdicts:
   `ticket` (the worker), `flaky` or `environment` (the check runs again, uncounted; Hermes may
   first start a stopped test container, remove unused Docker networks or clear old build
-  cache), `main` (taken as passed for this ticket, one `ci` bell to the queue chat gets the base
-  repaired, and for six hours the same file asks nobody again). At most twice a round; no
+  cache), `main` (one `ci` bell to the queue chat gets the base
+  repaired; the check counts as passed for this ticket, but only when it saw every red file red
+  without the change itself and nothing of it was left unrun, else the worker gets it; for six
+  hours the same files on the same base ask nobody again). At most twice a round; no
   account, no answer or a crash: the worker gets it, as before. The reason is a note on the
   ticket. A file flaky three times over two tickets in fourteen days is put up for repair once
   (`flaky` notice). A check that prints no such line is judged by its exit code alone.

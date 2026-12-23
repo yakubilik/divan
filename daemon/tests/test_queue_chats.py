@@ -332,6 +332,13 @@ def test_a_red_ci_is_for_the_chat_to_fix_not_to_report():
     assert u.CI_RED not in u.notice_message(done, "tr") + u.follow_message(done)
 
 
+def test_what_no_ticket_is_the_reason_of_comes_with_what_to_do_about_it():
+    for kind in ("flaky", "jam"):
+        assert u.wants_chat(kind) and kind not in u.FOLLOW_KINDS
+        said = u.notice_message({"ticket": None, "kind": kind, "title": "t", "body": "b", "ask": ""}, "tr")
+        assert u.NOTICE_JOB[kind] in said
+
+
 def hidden_chat(srv, calls, conn) -> str:
     start = u.newest_notification()
     notify(conn, 1, "blocked", "#1 ⛔ Fix the login\nWhich provider?")

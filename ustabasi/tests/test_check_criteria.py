@@ -105,7 +105,7 @@ class VerifyCmdLoopTest(LoopCase):
         report = json.loads(self.ticket_row(tid)["report"])
         self.assertNotIn("check_covers", report)
         self.assertEqual({c["status"] for c in report["criteria"]}, {"met"}, report)
-        self.assertIn("mechanical check `" + VERIFY_484 + "` exited 0", report["criteria"][1]["evidence"])
+        self.assertIn("mechanical check `" + VERIFY_484 + "` found nothing against it", report["criteria"][1]["evidence"])
 
     def test_a_criterion_the_check_does_not_cover_still_bounces(self):
         tid = self.ticket_484()
