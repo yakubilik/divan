@@ -177,6 +177,29 @@ class VerifierPromptTest(unittest.TestCase):
         self.assertIn("unless the card names that test or asks for that change", p)
         self.assertIn("20 Oct 2026", p)
 
+    def test_the_verifier_is_the_code_review_and_runs_on_opus(self):
+        """23 Dec 2026: nothing reviewed a ticket's code before it merged; the verifier (sonnet)
+        judged only the card's list and was told to leave everything else alone."""
+        from ustabasi import config
+        self.assertEqual(config.DEFAULTS["models"]["verifier"], "opus")
+        t = {"round": 1, "title": "t", "worktree": "/w", "branch": "b", "base_branch": "main"}
+        p = prompts.verifier_prompt(t, {"goal": "g", "done_criteria": ["c"]}, [], None, "", "", None)
+        self.assertIn("=== CODE REVIEW ===", p)
+        self.assertLess(p.index("=== DIFF"), p.index("=== CODE REVIEW ==="))
+        self.assertIn("grep the callers", p)
+        for area in ("correctness:", "concurrency and lifecycle:", "security:", "data loss:", "the codebase:"):
+            self.assertIn(area, p)
+        # the bar that keeps it from bouncing work on taste
+        self.assertIn("only when you can state the concrete input or sequence that goes wrong", p)
+        self.assertIn("neither is taste", p)
+        # a later round may still fail on a real bug the earlier review missed, but not on advice
+        previous = {"findings": [{"criterion": "1. c", "status": "met", "detail": "ok"}], "defects": [],
+                    "missing_tests": []}
+        p2 = prompts.verifier_prompt({**t, "round": 2}, {"goal": "g", "done_criteria": ["c"]}, [], None,
+                                     "", "", None, previous)
+        self.assertIn("meets the code review's bar for a defect", p2)
+        self.assertIn("anything weaker goes under `missing_tests`", p2)
+
 
 if __name__ == "__main__":
     unittest.main()

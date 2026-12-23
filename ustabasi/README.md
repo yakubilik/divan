@@ -276,8 +276,8 @@ Python three nights running, and nothing on the ticket said so.
 
 ### Models
 
-Defaults are `opus` for the worker and the triage/lead session and `sonnet` for the
-verifier (`config.json` → `models`); `opus` is `claude-opus-5-5`, `sonnet` is
+Defaults are `opus` for the worker, the verifier (it is also the change's code review) and
+the triage/lead session (`config.json` → `models`); `opus` is `claude-opus-5-5`, `sonnet` is
 `claude-sonnet-5-5`. A ticket overrides per role with
 `"models": {"worker": "sonnet", "verifier": "sonnet"}` in the JSON, or `--model` /
 `--verifier-model` on the CLI. Aliases `opus`, `sonnet`, `haiku` expand via

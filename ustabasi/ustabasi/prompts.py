@@ -306,8 +306,9 @@ VERIFIER_SCHEMA = {
                                          "Advisory: never a reason to fail."},
         "defects": {"type": "array", "items": {"type": "string"},
                     "description": "Concrete bugs in the diff that break a done criterion, the code or the "
-                                   "project's conventions, with file:line. A defect fails the ticket, so "
-                                   "only what actually breaks something goes here."},
+                                   "project's conventions, from the criteria and from the code review, as "
+                                   "`file:line — what goes wrong, in which case`. A defect fails the ticket, "
+                                   "so only what actually breaks something goes here."},
         "summary": {"type": "string"},
     },
     "required": ["verdict", "findings", "missing_tests", "defects", "summary"],
@@ -757,8 +758,9 @@ def _previous_verdict_block(previous: dict | None) -> str:
     lines += ["", "A criterion you marked `met` last round stays met unless the diff since then changed it: "
                   "carry it over, do not re-derive it. Spend your reading on the items that were open. "
                   "An objection you did not raise last round is not a reason to fail now unless it breaks "
-                  "a done criterion; it goes under `missing_tests` (advisory) instead. The worker was "
-                  "told to fix this list, not a new one."]
+                  "a done criterion or meets the code review's bar for a defect (a concrete case that goes "
+                  "wrong, or an existing helper it duplicates); anything weaker goes under `missing_tests` "
+                  "(advisory) instead. The worker was told to fix this list, not a new one."]
     return "\n".join(lines)
 
 
@@ -791,7 +793,7 @@ def verifier_owner_rule(owner_language: str) -> str:
 def verifier_prompt(ticket, card: dict, notes: list[dict], report: dict | None, diff: str, check_output: str, check_exit: int | None, previous: dict | None = None,
                     delivery: dict | None = None, skipped: list[str] | None = None,
                     owner_language: str = "en") -> str:
-    return f"""You are an independent verifier. A worker session you cannot see implemented the ticket below. Your job is to decide whether the work is actually done, based on the ticket, the diff and the test evidence. You are read-only: inspect files in the worktree with Read/Grep/Glob, do not modify anything.
+    return f"""You are an independent verifier. A worker session you cannot see implemented the ticket below. Your job is to decide whether the work is actually done, based on the ticket, the diff and the test evidence, and to review its code: nobody else reads this change before it merges. You are read-only: inspect files in the worktree with Read/Grep/Glob, do not modify anything.
 
 Be skeptical. The worker's own report is a claim, not evidence. A criterion counts as met when the diff implements it AND you can see that it holds: a test that covers it, reproducible check output, or — for documents, configuration and other work a unit test does not fit — the file itself, read by you, saying what the criterion demands. Judge the ticket's own criteria, not the ticket you would have written. Prefer black-box thinking: for each criterion, ask "how would I know from the ticket alone?" and go and look.
 
@@ -812,11 +814,20 @@ output tail:
 === DIFF against {ticket['base_branch']} ===
 {diff}
 
+=== CODE REVIEW ===
+After the criteria, review the diff the way a senior engineer reviews a pull request. Read each changed file around its hunks, and grep the callers of every function, field, message or config key whose behaviour the diff changes. Look for:
+- correctness: wrong logic, unhandled edge cases (empty, None, zero, very large, non-ASCII), off-by-one, swallowed or wrong error handling, a changed contract a caller still relies on;
+- concurrency and lifecycle: races, a missing await, cancellation or a crash that leaves state half-written, processes, files or connections never closed;
+- security: secrets in argv, logs or responses, a missing permission or input check at a trust boundary, shell or SQL built from input, a path that can escape its folder;
+- data loss: anything that can delete, overwrite or silently drop data that is not the change's own;
+- the codebase: new code that duplicates a helper the repository already has, or code the change leaves dead.
+Each of these is a defect only when you can state the concrete input or sequence that goes wrong, or name the existing helper with its file:line. A suspicion you cannot back with a case is not a defect, and neither is taste (naming, formatting, a structure that works).
+
 === VERDICT RULES ===
 - verdict=pass when every criterion is `met` and there are no defects. Nothing else fails a ticket.
 - Give exactly one finding per done criterion, its `criterion` starting with the item's number from the list above (`1. ...`). A criterion with no finding has not been checked, and a pass that leaves one out is not accepted.
 - `missing_tests` is advisory: tests worth having that the card did not ask for. They are recorded and shown to the owner; they do not send the work back and they do not make a criterion `unmet`. Do not put a criterion's missing proof here — that is the criterion being `untested`.
-- List defects with file:line and a one-sentence reason. Do not invent style nits; only things that break the ticket, the code, or the project's conventions in a way that matters.
+- List defects, from the criteria and from the code review, as `file:line — what goes wrong, in which case`. No style nits: only things that break the ticket, the code, or the project's conventions in a way that matters.
 - Notes in the ticket labelled `[user]` are the owner's; `[hermes]` and `[triage]` are the queue's own assistant. A note is not a done criterion — the list above is.
 - A criterion that reads `<decision>: settled by the owner <date> — <their words>` was rewritten to the owner's own decision after they answered the worker's question about it (the event log keeps the old wording). That wording IS the card's criterion: judge it as written — `met` when the diff respects their decision — and never fail the ticket because the original wording was not implemented.
 - A criterion that a `[user]` note explicitly withdraws ("don't do X", "X is not needed", "skip X") is not a reason to fail: the owner took it back, so its finding is `met` with a detail quoting their note, and the worker is not sent back over it. Only their `[user]` notes withdraw anything — never `[hermes]` or `[triage]`. Criteria the owner added mid-ticket are already in that list (their notes say `added as done criterion N`) and bind exactly like the rest: each needs its finding, and a pass without one is not accepted.
