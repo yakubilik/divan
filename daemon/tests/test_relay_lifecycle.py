@@ -4,6 +4,7 @@ import base64
 import datetime
 import hashlib
 import importlib.util
+import selectors
 from pathlib import Path
 
 import pytest
@@ -81,6 +82,23 @@ def test_both_drains_are_bounded_by_shared_idle_deadline():
     asyncio.run(run())
 
 
+class SkippedWaits(selectors.DefaultSelector):
+    """The loop's clock moves by exactly what it would have waited, so a loaded machine
+    cannot stretch a 10 ms read past a 40 ms idle limit."""
+    now = 0.0
+
+    def select(self, timeout=None):
+        self.now += timeout or 0
+        return super().select(0)
+
+
+def _loop_on_its_own_clock():
+    waits = SkippedWaits()
+    loop = asyncio.SelectorEventLoop(waits)
+    loop.time = lambda: waits.now
+    return loop
+
+
 def test_progressing_one_way_transfer_outlives_idle_interval():
     async def run():
         idle = .04
@@ -100,4 +118,5 @@ def test_progressing_one_way_transfer_outlives_idle_interval():
         destination = Writer()
         await asyncio.wait_for(relay.splice(Download(), Writer(), silent, destination, idle), 1)
         assert destination.data == b"dummy" * 20
-    asyncio.run(run())
+    with asyncio.Runner(loop_factory=_loop_on_its_own_clock) as runner:
+        runner.run(run())

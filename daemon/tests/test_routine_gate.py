@@ -31,14 +31,12 @@ class RecordingHost(residents.Host):
         self.delivered.append((status, text))
 
 
-def _world(tmp_path, gate_timeout: float | None = None):
+def _world(tmp_path):
     now = [1_700_000_000.0]
     db = DB(tmp_path / "db.sqlite")
     db.residents.put_resident("user:ops", home_chat_id="home-1", cwd=str(tmp_path), settle_at=now[0])
     host = RecordingHost()
-    sched = residents.Scheduler(
-        db.residents, host, clock=lambda: now[0], settles=False, gate_timeout=gate_timeout
-    )
+    sched = residents.Scheduler(db.residents, host, clock=lambda: now[0], settles=False)
     return db, host, sched, now
 
 
@@ -151,7 +149,7 @@ def test_gate_caps_stdout_at_8kb_without_blocking_pipe(tmp_path):
 
 
 def test_gate_failure_timeout_and_bad_cwd_start_model_with_error_and_keep_last(tmp_path):
-    db, host, sched, now = _world(tmp_path, gate_timeout=0.15)
+    db, host, sched, now = _world(tmp_path)
     mode_file = tmp_path / "mode.txt"
     mode_file.write_text("ok", encoding="utf-8")
     script = tmp_path / "gate.py"
@@ -190,7 +188,10 @@ def test_gate_failure_timeout_and_bad_cwd_start_model_with_error_and_keep_last(t
     assert db.residents.routine(r["id"])["gate_last"] == "baseline-value"
 
     # Timeout starts the model without blocking the event loop and leaves gate_last unchanged.
+    # Only this run has the short limit: a loaded machine can need longer than that just to
+    # start the gate that answers.
     mode_file.write_text("hang", encoding="utf-8")
+    sched.gate_timeout = 0.15
     ticks = 0
 
     async def run_with_ticker():
@@ -213,6 +214,7 @@ def test_gate_failure_timeout_and_bad_cwd_start_model_with_error_and_keep_last(t
     assert db.residents.routine(r["id"])["gate_last"] == "baseline-value"
 
     # Recovering back to the same baseline output silences the next run because gate_last was preserved.
+    sched.gate_timeout = None
     mode_file.write_text("ok", encoding="utf-8")
     recovered = asyncio.run(_fire_next(db, sched, r["id"], now))
     assert len(host.started) == 3
