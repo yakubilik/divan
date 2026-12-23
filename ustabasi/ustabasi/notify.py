@@ -358,7 +358,7 @@ def listed(items) -> str:
     asking: the closed lid and the app closing at the first tap were the part cut off.
 
     A question written over several lines is joined into one, so each question stays one
-    line of the list. The phone's shortening happens on the way out (`for_phone`).
+    line of the list. The phone's shortening happens on the way out (`_tidy`).
     """
     lines = [" ".join(str(i or "").split()) for i in (items or [])]
     return "\n".join(f"- {ln}" for ln in lines if ln)
@@ -392,15 +392,27 @@ def _tidy(why: str) -> str:
     return "\n".join(out)
 
 
-def for_phone(why: str) -> str:
-    """A record as a phone gets it: one sentence or one question per line (`_tidy`).
+def questions_cut(record: str) -> str:
+    """A record with each question line cut the way `bullets` cuts it for a phone; every
+    other line exactly as it is.
 
-    The record keeps every question whole (`listed`); this is where a long one loses the
-    context in front of it, on its way into a push or a Telegram line and nowhere else.
-    `escalation_message` and the last call both go through here, so a question reads the
-    same in the first message, every reminder and the last one.
+    The record keeps every question whole (`listed`), and `escalation_message` shortens it
+    on its way out through `_tidy`. The last call is the other phone message that quotes the
+    record, and it has its own width (`one_line`, 220), so it takes only this half of the
+    phone's shape: a long question loses the context in front of it, never its choices
+    (#507), and a line that asks nothing is left for `one_line`, which ends it at its first
+    sentence. Running such a line through `_tidy` first cut it at 160 and `one_line` then
+    marked that cut again: a merge that never reached main lost the file it conflicted in
+    and ended in two ellipses.
     """
-    return _tidy(why)
+    out = []
+    for raw in (record or "").splitlines():
+        stripped = raw.strip()
+        if stripped[:2] in ("- ", "* ", "• ") and asks(stripped):
+            out.append(f"{stripped[:2]}{one_question(stripped[2:])}")
+        else:
+            out.append(raw)
+    return "\n".join(out)
 
 
 def _first_lines(body: str, keep: int = MAX_BODY_LINES) -> str:
@@ -472,7 +484,7 @@ def escalation_message(tid: int, title: str, status: str, why: str, *, reminder:
     if waiting:
         head += " · " + words.say("notify.unanswered", waiting=waiting)
     tail = f"\n\n{answer_line(tid)}\n{detail_line(tid)}"
-    body = _first_lines(for_phone(why)) or words.say("notify.no_detail")
+    body = _first_lines(_tidy(why)) or words.say("notify.no_detail")
     body = _fit_body(body, max(limit - len(head) - len(tail) - 2, 40))
     return f"{head}\n{body}{tail}"
 

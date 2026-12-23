@@ -455,6 +455,9 @@ for (const scheme of ['dark', 'light']) {
       && whole(B.line(c)) && whole(D.latest(v.cards))],
     ['…and the Waiting on you card draws it, context first, with no ellipsis in front',
       drawn.includes(Q276.replace(/'/g, '&#x27;')) && !drawn.includes('…will you')],
+    // three choices: no pair of buttons, whole as now or cut as the record used to hold it
+    ['…and it offers no answer buttons, the same as the cut it replaced',
+      eq(W.items(v)[0].answers, []) && eq(W.answers(`…${Q276.split('; ')[1]}`), [])],
   );
 }
 

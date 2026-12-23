@@ -461,6 +461,18 @@ group('what needs a person arrives as a chat session');
     && eq(S.answers('Postgres, or MySQL, or SQLite?'), [])
     && eq(S.answers(`${'x'.repeat(220)}, or the other one?`), []));
   {
+    // #276 (23 Dec 2026): the record now keeps a long question whole, context
+    // first, where it used to keep the push's cut. Neither offers a pair: three
+    // choices, and a first half that would carry the whole context onto a button.
+    const whole = "The Mac's lid is closed and it has nowhere to play sound, so the phone app closes at the "
+      + 'first tap in the test; will you leave the lid open until the tests end, plug in headphones '
+      + 'or a speaker, or shall we install a virtual sound output?';
+    const cut = '…will you leave the lid open until the tests end, plug in headphones or a speaker, or '
+      + 'shall we install a virtual sound output?';
+    ok('…and a long question with its context in front offers none, whole as it is kept now or cut as it was',
+      eq(S.answers(whole), []) && eq(S.answers(cut), []), JSON.stringify([S.answers(whole), S.answers(cut)]));
+  }
+  {
     // Turkish questions are read by their grammar, which the computer's
     // language pack describes (lib/lang.ts); the cases are pack data too.
     const packs = createRequire(import.meta.url)('../../scripts/lang.cjs');

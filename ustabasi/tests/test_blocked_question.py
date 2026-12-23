@@ -227,6 +227,39 @@ class PhoneShapeTest(unittest.TestCase):
                 self.assertIn(f"\n- {Q276_PHONE}\n", text)
                 self.assertNotIn("lid is closed", text)
 
+    #: What origin/main's last call quoted for each record; a merge that never reached main is
+    #: the record that asks nothing and runs past 160 characters on its first line.
+    MERGE_BRANCH = "ustabasi/287-biletin-sorusu-panelde-ve-telefonda-bast"
+    LAST_CALL = {
+        "question": f"- {Q276_PHONE}",
+        "merge": (f"The work is finished and the verifier passed it — 3 commit(s) on {MERGE_BRANCH} — but "
+                  "it never reached main: merge failed (aborted, main untouched): conflicts in AGENTS.md.…"),
+    }
+
+    def test_the_last_call_quotes_the_record_as_it_did(self):
+        with db.tx() as conn:
+            tids = {}
+            for name in self.LAST_CALL:
+                tid = db.add_ticket(conn, title=TITLE_276, repo="/tmp", card={"goal": "g", "done_criteria": ["a"]})
+                db.update(conn, tid, branch=self.MERGE_BRANCH, base_branch="main")
+                t = db.get(conn, tid)
+                with mock.patch.object(supervisor, "remote_base", return_value=None):
+                    record = (supervisor._questions_body([Q276]) if name == "question" else
+                              supervisor._merge_escalation(t, "merge failed (aborted, main untouched): "
+                                                              "conflicts in AGENTS.md", 3))
+                supervisor._escalate(conn, t, record)
+                tids[name] = tid
+        cfg = {**config.load(), "reminder_max_age_hours": 1}
+        with db.tx() as conn, mock.patch.object(db, "now", return_value=time.time() + 7200):
+            supervisor._check_last_call(conn, cfg)
+        with db.tx() as conn:
+            for name, tid in tids.items():
+                texts = [r["text"] for r in conn.execute(
+                    "SELECT text FROM notifications WHERE ticket_id=? AND kind='last_call'", (tid,))]
+                with self.subTest(name):
+                    self.assertEqual(len(texts), 1, texts)
+                    self.assertEqual(texts[0].split("\n")[1], self.LAST_CALL[name])
+
 
 class BlockCriterionTest(unittest.TestCase):
     """3. A settled_by_owner entry naming no criterion falls back to the one the block was about."""
