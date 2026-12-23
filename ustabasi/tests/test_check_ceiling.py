@@ -265,6 +265,32 @@ class DefaultReplacesWholeSuiteTest(LoopCase):
             self.assertEqual(self.card(tid)["verify_cmd"], cmd + " ")
             self.assertEqual(self.warnings(err), [])
 
+    def test_a_script_told_to_run_everything_is_replaced_too(self):
+        self._cfg(default_verify_cmd={str(self.repo): self.DEFAULT})
+        for cmd in ("sh scripts/test.sh --full", "make ci", "ruff check . && sh scripts/test.sh --full"):
+            tid, err = self.add(cmd)
+            self.assertEqual(self.card(tid)["verify_cmd"], self.DEFAULT, cmd)
+            self.assertEqual(len(self.warnings(err)), 1, err)
+
+    def test_a_criterion_no_worker_can_meet_is_refused(self):
+        tid = self.ticket()
+        for criterion, why in (
+            ("An independent code review ran: a reviewer subagent (model opus) read the diff", "no other agent"),
+            ("`sh scripts/test.sh --full` passes in the worktree", "after the merge"),
+            ("the existing tests pass, and `make ci` stays green", "after the merge"),
+        ):
+            for args in (["add", "--repo", str(self.repo), "--title", "Fake", "--goal", "x", "--done", criterion],
+                         ["edit", str(tid), "--criteria", criterion]):
+                r = subprocess.run([sys.executable, "-m", "ustabasi.cli", *args],
+                                   cwd=ROOT, env=self.env, capture_output=True, text=True)
+                self.assertNotEqual(r.returncode, 0, criterion)
+                self.assertIn(why, r.stderr)
+
+    def test_a_criterion_about_agents_or_a_flag_is_kept(self):
+        for criterion in ("The panel lists the chat's subagents", "--full, as before, runs every module",
+                          "the tests of what this ticket changed pass"):
+            self.assertIsNone(cli.impossible_criterion([criterion]), criterion)
+
     def test_a_repo_without_a_default_is_untouched(self):
         self._cfg(default_verify_cmd={str(self.tmp / "elsewhere"): self.DEFAULT})
         tid, err = self.add("python3 -m pytest -q")
