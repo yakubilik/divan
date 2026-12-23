@@ -163,8 +163,11 @@ before the repository's first tag, and on a copied install with no git.
 both "which commit" and "which version".
 
 `last_update` is the last time this computer actually moved:
-`{at, from, to, version, subject, pulled, web, error}`, read off disk because
-the process that did it has since been restarted. `null` on a computer that has
+`{at, from, to, version, subject, pulled, web, upgraded, error}`, read off disk
+because the process that did it has since been restarted. `upgraded` lists the
+dependencies moved to newer releases on the same commit (`name==version`): once
+a day the agent SDK, which carries the Claude CLI, goes to its newest release
+that is a day old. `null` on a computer that has
 never updated itself.
 
 Updates validate an isolated source checkout before fast-forwarding. Dependency

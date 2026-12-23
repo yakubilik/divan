@@ -157,6 +157,8 @@ export interface LastUpdate {
   subject?: string | null;
   pulled?: boolean;
   web?: boolean;
+  /** Dependencies moved to newer releases on the same commit (`name==version`). */
+  upgraded?: string[];
   error?: string | null;
 }
 

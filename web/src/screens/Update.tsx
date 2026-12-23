@@ -279,7 +279,8 @@ function HostCard({ hostKey, slot }: { hostKey: string; slot: HostSlot }) {
         tone={!last ? 'ink3' : last.error ? 'amber' : 'run'}
         note={last
           ? detail(stamp(last.at), last.pulled && last.from && `${last.from} → ${last.to}`,
-            [last.pulled ? 'daemon' : null, last.web ? 'panel' : null].filter(Boolean).join(' + ')
+            [last.pulled ? 'daemon' : null, last.web ? 'panel' : null, ...(last.upgraded ?? [])]
+              .filter(Boolean).join(' + ')
               || t('updateNothingMoved'),
             last.version, last.error)
           : t('updateNothingHasBeenPulled')}

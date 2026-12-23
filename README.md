@@ -313,9 +313,12 @@ running turn, and never waits on a credential prompt. When a pull changes the
 daemon's dependencies and they cannot be installed (with pip, or uv in a venv
 that has no pip), it rolls back to the commit it was on and holds there, saying
 why in the app, until `origin/main` moves on or you ask for the update by hand.
-If you do
+Once a day it also moves the agent SDK, which carries the Claude CLI and so
+decides which model "opus" means, to its newest PyPI release that is a day old:
+installed into a copy of the venv, checked by starting that CLI, then switched to
+with a restart. If you do
 not trust that remote, or run a fork you do not control, set
-`auto_update = false` in `~/.divan/config.toml` and it never touches git at all.
+`auto_update = false` in `~/.divan/config.toml` and it never touches git or PyPI.
 
 It does not defend against someone who already has your unlocked phone, or
 against the model being wrong in a way you approve. Read what you approve.
