@@ -1401,8 +1401,9 @@ def followed(after: int) -> tuple[list[dict], int]:
     with _connect() as conn:
         cols = {r[1] for r in conn.execute("PRAGMA table_info(tickets)")}
         ask = "t.ask" if "ask" in cols else "NULL AS ask"
+        escalation = "t.escalation" if "escalation" in cols else "NULL AS escalation"
         rows = conn.execute(
-            f"SELECT n.id, n.ticket_id, n.kind, n.text, t.title, t.card, t.repo, {ask}"
+            f"SELECT n.id, n.ticket_id, n.kind, n.text, t.title, t.card, t.repo, {ask}, {escalation}"
             " FROM notifications n LEFT JOIN tickets t ON t.id = n.ticket_id"
             " WHERE n.id > ? ORDER BY n.id", (int(after),)).fetchall()
         last = conn.execute("SELECT COALESCE(MAX(id), 0) FROM notifications").fetchone()[0]
@@ -1414,10 +1415,16 @@ def followed(after: int) -> tuple[list[dict], int]:
         lines = [ln for ln in secrets.mask(r["text"] or "").splitlines() if ln.strip()]
         said = _first_line_news(lines[0] if lines else "", r["title"] or "")
         body = "\n".join([said] * bool(said) + [ln for ln in lines[1:] if not _points_at_queue(ln)])
+        # The question as the ticket keeps it. The notification's text is the
+        # phone's copy, which drops the context in front of a long question
+        # (`notify.for_phone` in the queue): handed on as it is, the chat got
+        # half a question (#276, 23 Dec 2026). Without a plain-words `ask`
+        # the record is the question, the order the board reads them in.
+        asked = (r["ask"] or r["escalation"] or "").strip() if r["kind"] == "blocked" else ""
         out.append({"id": r["id"], "chat": chat, "ticket": r["ticket_id"], "kind": r["kind"],
                     "title": r["title"] or (lines[0] if lines else ""), "body": body.strip(),
                     "repo": r["repo"] or "",
-                    "ask": secrets.mask(r["ask"] or "") if r["kind"] == "blocked" else ""})
+                    "ask": secrets.mask(asked)})
     return out, max(last, after)
 
 

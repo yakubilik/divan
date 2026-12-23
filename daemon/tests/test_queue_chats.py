@@ -440,6 +440,40 @@ def test_the_banner_for_a_hidden_chat_is_held_back(world, monkeypatch):
         "hidden"] is False
 
 
+#: Triage's question on #276 (23 Dec 2026), translated into English, the way the queue's
+#: record keeps it — and the push it sent, which drops the context in front of a long
+#: question (`notify.for_phone` in the queue). The chat used to be handed the push.
+Q276 = ("The Mac's lid is closed and it has nowhere to play sound, so the phone app closes at the "
+        "first tap in the test; will you leave the lid open until the tests end, plug in headphones "
+        "or a speaker, or shall we install a virtual sound output?")
+PUSH_276 = ("#4 ⛔ Phone app: tests on the simulator — BLOCKED\n"
+            "- …will you leave the lid open until the tests end, plug in headphones or a speaker, or "
+            "shall we install a virtual sound output?\n\n"
+            'Answer: ustabasi note 4 "..."\nDetail: ustabasi show 4')
+
+
+def test_a_question_reaches_its_chat_whole_not_as_the_push_cut_it(world):
+    srv, conn, calls = spy(world["srv"], world["calls"]), world["conn"], world["calls"]
+    origin = srv.db.create_chat(provider="claude", model="opus", effort="high", perm_mode="bypass",
+                                cwd=str(world["root"]), title="where it was filed")["id"]
+    # The queue's own column, which this hand-made table had not needed until now.
+    conn.execute("ALTER TABLE tickets ADD COLUMN escalation TEXT")
+    conn.execute("INSERT INTO tickets (id, title, card, repo, status, ask, escalation) VALUES (?,?,?,?,?,?,?)",
+                 (4, "Phone app: tests on the simulator", json.dumps({"goal": "g", "origin_chat": origin}),
+                  str(world["root"] / "ledger"), "blocked", None, f"- {Q276}"))
+    conn.commit()
+    start = u.newest_notification()
+    notify(conn, 4, "blocked", PUSH_276)
+    asyncio.run(srv._follow_pass(start))
+    told = named(calls, "chat.send")
+    assert len(told) == 1 and told[0]["chat_id"] != origin
+    assert f"- {Q276}" in told[0]["text"], told[0]["text"]
+    assert "- …will you" not in told[0]["text"]
+    # …and the chat it was filed from, were it the one told, would get the same whole question
+    got, _ = u.followed(start)
+    assert f"- {Q276}" in u.follow_message(got[0])
+
+
 def test_a_question_is_settled_in_the_chat_before_it_is_put_to_yakup(world):
     srv, conn, calls = spy(world["srv"], world["calls"]), world["conn"], world["calls"]
     start = u.newest_notification()
