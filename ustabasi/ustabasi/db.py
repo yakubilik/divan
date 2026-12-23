@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS tickets (
   priority    INTEGER NOT NULL DEFAULT 5,
   lane        TEXT,                           -- at most one ticket of a lane is ever in flight
   depends_on  INTEGER,                        -- never started before that ticket is done
-  status      TEXT NOT NULL DEFAULT 'queued',  -- queued running done blocked failed cancelled
+  status      TEXT NOT NULL DEFAULT 'queued',  -- queued running done blocked failed cancelled held
   stage       TEXT NOT NULL DEFAULT 'worker',  -- worker triage check verifier
   round       INTEGER NOT NULL DEFAULT 1,
   crashes     INTEGER NOT NULL DEFAULT 0,
@@ -188,6 +188,8 @@ MIGRATIONS = [
     # merge_retry_minutes (night watch A57, 25 Oct 2026, #558): its merge is still retried on
     # every tick and the owner hears of it once per repo, not per ticket. NULL = not held.
     ("tickets", "checkout_held", "REAL"),
+    # The status `ustabasi release` gives back to a `held` ticket. Read only while it is held.
+    ("tickets", "held_from", "TEXT"),
 ]
 
 

@@ -13,6 +13,7 @@ The queue is a SQLite file and a stub CLI (`board_world.py`), as in
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import sqlite3
@@ -290,6 +291,51 @@ def test_the_admins_answer_reaches_the_queue_and_the_activity(world):
 
 
 # ── 7 ────────────────────────────────────────────────────────────────────────
+
+def test_the_backlog_holds_a_cards_ticket_until_it_leaves(world, monkeypatch):
+    def queue_status():
+        conn = sqlite3.connect(world.queue_db)
+        status = conn.execute("SELECT status FROM tickets WHERE id=1").fetchone()[0]
+        conn.close()
+        return status
+
+    async def main():
+        world.srv._board_clock = lambda: next(ticks)            # every read mirrors the queue
+        ticks = iter(range(0, 10_000, 100))
+        world.board.create_project("Divan", repos=[str(world.root / "divan")])
+        world.ticket(1, "Agent work", str(world.root / "divan"), "running")
+        item = (await world.call("board.snapshot"))["items"][0]
+
+        async def moved(request, id_field, column):
+            got = await world.call(request, {id_field: item["id"], "column": column})
+            assert got["error"] is None
+            seen = (await world.call("board.snapshot"))["items"][0]["column"]
+            return queue_status(), seen
+
+        for request, id_field in (("board.item.move", "item_id"), ("divan.card.move", "card_id")):
+            assert await moved(request, id_field, "ice_box") == ("held", "ice_box")
+            assert await moved(request, id_field, "queued") == ("queued", "queued")
+            assert await moved(request, id_field, "ice_box") == ("held", "ice_box")
+            assert await moved(request, id_field, "in_progress") == ("queued", "queued")  # until a worker takes it
+        # Dragged back out while the hold still waits for the queue: the last drag wins.
+        await asyncio.gather(*(world.call("board.item.move", {"item_id": item["id"], "column": c})
+                               for c in ("ice_box", "queued")))
+        assert queue_status() == "queued"
+        # A queue in the middle of a long pass: the move is answered, the hold comes after.
+        monkeypatch.setattr(divanmod, "ANSWER_S", 0)
+        await world.call("board.item.move", {"item_id": item["id"], "column": "ice_box"})
+        assert queue_status() == "queued"
+        await asyncio.gather(*divanmod._following)
+        assert queue_status() == "held"
+        # What is finished is not held: the card moves and the ticket is left alone.
+        world.status(1, "done")
+        await world.call("board.snapshot")
+        assert await moved("board.item.move", "item_id", "ice_box") == ("done", "ice_box")
+
+    run(main())
+
+
+# ── 7b ───────────────────────────────────────────────────────────────────────
 
 def test_board_reads_keep_it_current_at_a_bounded_cost(world, caplog):
     clock = [1000.0]

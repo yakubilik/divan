@@ -101,7 +101,7 @@ export interface FlightGroup { key: string; title: string; rows: Flight[] }
 /** The columns this page reads that the queue keeps and an older daemon may
  *  not send. Read when they are there; the last event says the same thing
  *  when they are not. */
-type Extra = { depends_on?: number | null; wake_at?: number | null; lane?: string | null };
+type Extra = { held?: boolean; depends_on?: number | null; wake_at?: number | null; lane?: string | null };
 
 /** Why a queued ticket is not starting, in a word or two — or null when it is
  *  only waiting for a free slot.
@@ -115,6 +115,7 @@ export function parked(t: Ticket, snap: QueueSnap, now: number): string | null {
   if (t.status !== 'queued') return null;
   const x = t as Ticket & Extra;
   const kind = t.last_event?.kind;
+  if (x.held) return tl('workHeld');
   if ((x.wake_at && x.wake_at > now) || kind === 'waiting') return tl('workWorkerWaiting');
   if (kind === 'limit' || (snap.queue?.paused_until && snap.queue.paused_until > now)) return tl('inboxUsageLimit');
   if (x.depends_on) {
@@ -141,6 +142,7 @@ export function startBlock(t: Ticket, snap: QueueSnap, now: number): string | nu
   // The first clock time the queue wrote, with its date when it is not today's. Read without the
   // word before it, since the queue words these lines in the owner's language (ustabasi/words.py).
   const until = (msg: string | undefined) => /(?:^|[^\d.:])((?:\d{2}\.\d{2} )?\d{1,2}:\d{2})(?!\d)/.exec(msg || '')?.[1];
+  if (x.held) return tl('workHeld');
   if (x.wake_at && x.wake_at > now) return tl('workTheWorkerAskedTo', { hm: hm(x.wake_at) });
   if (ev?.kind === 'waiting') {
     const u = until(ev.msg);

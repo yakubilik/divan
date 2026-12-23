@@ -1255,6 +1255,7 @@ const en = {
   ustabasiBranchKept: 'branch kept, not merged',
   // lib/work.ts
   workWorkerWaiting: 'worker waiting',
+  workHeld: 'held in the backlog',
   workWaitsFor: 'waits for #{v1}',
   workWaitsFor2: 'waits for #{n}',
   workWaitsForAnotherTicket: 'waits for another ticket',

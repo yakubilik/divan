@@ -329,7 +329,7 @@ def _model_line(cfg: dict, card: dict, role: str) -> str:
 
 def cmd_ls(a) -> None:
     with db.tx() as conn:
-        rows = db.all_tickets(conn) if a.all else db.all_tickets(conn, ("queued", "running", *RED))
+        rows = db.all_tickets(conn) if a.all else db.all_tickets(conn, ("queued", "running", "held", *RED))
         paused = db.meta_get(conn, "paused_until")
         last_tick = db.meta_get(conn, "last_tick")
         # a red ticket is only half the news; the other half is whether it ever reached the owner
@@ -374,7 +374,8 @@ def cmd_ls(a) -> None:
         print("queue empty")
         return
     for t in rows:
-        flag = {"running": "▶", "queued": "·", "done": "✅", "blocked": "⛔", "failed": "✖", "cancelled": "–"}.get(t["status"], "?")
+        flag = {"running": "▶", "queued": "·", "done": "✅", "blocked": "⛔", "failed": "✖", "cancelled": "–",
+                "held": "⏸"}.get(t["status"], "?")
         extra = f"{t['stage']} r{t['round']}"
         if t["status"] == "running":
             extra += f" · {_fmt_age(t['started_at'])} running"
@@ -574,10 +575,13 @@ def cmd_note(a) -> None:
         if a.now and t["status"] == "running":
             db.update(conn, a.id, restart_requested=1)
             print("note added; current run will be stopped and restarted on next tick")
-        elif t["status"] in RED:
-            db.update(conn, a.id, status="queued", stage="worker", escalation=None, ask=None, crashes=0, finished_at=None,
+        elif t["status"] in RED or (t["status"] == "held" and t["held_from"] in RED):
+            # a held one is answered too, and stays held: `release` then queues it
+            back = {"held_from": "queued"} if t["status"] == "held" else {"status": "queued"}
+            db.update(conn, a.id, **back, stage="worker", escalation=None, ask=None, crashes=0, finished_at=None,
                       checkout_held=None, base_check_round=0)
-            print("note added; ticket re-queued for the worker")
+            print("note added; ticket " + (f"stays held until `ustabasi release {a.id}`" if t["status"] == "held"
+                                           else "re-queued for the worker"))
         else:
             print("note added; picked up at the next stage boundary")
 
@@ -649,6 +653,53 @@ def cmd_cancel(a) -> None:
         db.update(conn, a.id, status="cancelled", pid=None, finished_at=db.now())
         db.event(conn, a.id, "cancelled", words.say("events.cancelled"))
     print(f"#{a.id} cancelled")
+
+
+def _after_tick(conn) -> None:
+    """Wait for a running tick and keep the next one out until this command is done. A tick
+    writes in one go at its end: a run it is just starting would be missed, and one stopped
+    beside it would look to it like a crash. A busy one takes more than the usual 30 s."""
+    conn.execute("PRAGMA busy_timeout=120000")
+    conn.execute("BEGIN IMMEDIATE")
+
+
+def cmd_hold(a) -> None:
+    """Put a ticket aside until `release`: nothing starts, merges or reminds about it.
+
+    `held` is a status of its own, so every pass over queued, running or red tickets leaves
+    it alone, and it keeps no lane, landing turn or delivery waiting. A running one is
+    stopped; its worktree, branch and session stay, and `release` runs that stage again.
+    """
+    with db.tx() as conn:
+        _after_tick(conn)
+        t = db.get(conn, a.id)
+        if not t:
+            sys.exit("no such ticket")
+        if t["status"] in ("done", "cancelled"):
+            sys.exit(f"#{a.id} is {t['status']} — there is nothing left to hold")
+        if t["status"] != "held":
+            if t["status"] == "running" and t["pid"]:
+                supervisor._kill_group(t["pid"])
+                supervisor.reap_run(conn, t, "ticket held")
+            back = "queued" if t["status"] == "running" else t["status"]
+            db.update(conn, a.id, status="held", held_from=back, pid=None,
+                      restart_requested=0, grace_at=None)
+            db.event(conn, a.id, "held", words.say("events.held"))
+    print(f"#{a.id} held; `ustabasi release {a.id}` lets it go on")
+
+
+def cmd_release(a) -> None:
+    """Let a held ticket go on from the status and stage it was held in."""
+    with db.tx() as conn:
+        _after_tick(conn)
+        t = db.get(conn, a.id)
+        if not t:
+            sys.exit("no such ticket")
+        if t["status"] == "held":
+            db.update(conn, a.id, status=t["held_from"])
+            db.event(conn, a.id, "released", words.say("events.released"))
+            t = db.get(conn, a.id)
+    print(f"#{a.id} is {t['status']}")
 
 
 def cmd_restart(a) -> None:
@@ -849,7 +900,7 @@ def cmd_log(a) -> None:
 def cmd_clean(a) -> None:
     with db.tx() as conn:
         t = db.get(conn, a.id)
-        if t and t["status"] == "queued" and t["stage"] == "merge":
+        if t and t["status"] in ("queued", "held") and t["stage"] == "merge":
             sys.exit(f"#{a.id} is waiting in the merge stage; its worktree is what lands "
                      f"(`ustabasi cancel {a.id}` first to drop it)")
         scratch = bool(t) and supervisor.scratch_dir(t).exists()
@@ -1124,6 +1175,10 @@ def main(argv=None) -> None:
     p.add_argument("id", type=int); p.add_argument("text", nargs="?", default="")
     p.set_defaults(fn=cmd_escalate)
     p = sp.add_parser("cancel"); p.add_argument("id", type=int); p.set_defaults(fn=cmd_cancel)
+    p = sp.add_parser("hold", help="put a ticket aside until `release`; a running one is stopped")
+    p.add_argument("id", type=int); p.set_defaults(fn=cmd_hold)
+    p = sp.add_parser("release", help="let a held ticket go on where it was")
+    p.add_argument("id", type=int); p.set_defaults(fn=cmd_release)
     p = sp.add_parser("restart", help="put a stopped or finished ticket back in the queue")
     p.add_argument("id", type=int); p.set_defaults(fn=cmd_restart)
     p = sp.add_parser("edit", help="rewrite a ticket's card before somebody works on it")
