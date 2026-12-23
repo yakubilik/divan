@@ -169,7 +169,7 @@ def test_prints_secret_refusal_unset_is_unchanged(monkeypatch):
     monkeypatch.delenv("DIVAN_KEYCHAIN", raising=False)
     reason = security.prints_secret("security find-generic-password -s x -w")
     assert reason == security.PRINTS_SECRET
-    assert "`KEY=$(security find-generic-password -s NAME -w) your-command`" in reason
+    assert "`security find-generic-password -s NAME -w | program --password-stdin`" in reason
 
 
 def test_prints_secret_refusal_names_the_file(named):
@@ -177,9 +177,10 @@ def test_prints_secret_refusal_names_the_file(named):
                 "security find-generic-password -s x -w 2>/dev/null",
                 f"security find-generic-password -s x -w {KC} | cat"):
         reason = security.prints_secret(cmd)
-        assert f"`KEY=$(security find-generic-password -s NAME -w {KC}) your-command`" in reason
+        assert f"`security find-generic-password -s NAME -w {KC} | program --password-stdin`" in reason
+        assert f"`security find-generic-password -s NAME -w {KC} | sed " in reason
     # the example it gives is itself allowed
-    assert not security.prints_secret(f"KEY=$(security find-generic-password -s NAME -w {KC}) your-command")
+    assert not security.prints_secret(f"security find-generic-password -s NAME -w {KC} | program --password-stdin")
 
 
 def test_scrub_report_names_the_file(named):

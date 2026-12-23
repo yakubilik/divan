@@ -644,6 +644,33 @@ def _reads_secret(name: str, args: list[str], words: list[str]) -> bool:
         any(_SECRET_FILE.search(a) for a in args)
 
 
+# What a substitution that reads a secret stands for once marked: a key put into
+# a command's text (`curl -H "Bearer $(security … -w)"`) becomes the program's
+# argument, which any user of the computer reads with `ps`. It goes off the
+# machine as surely as a key piped in, and in the open on the way, so a sender
+# given one is judged the same as one fed one (23 Dec 2026: the pipe asked and
+# the argument, the worse of the two, passed).
+_SECRET_WORD = "__divan_secret_value__"
+
+
+def _mark_secrets(cmd: str) -> str:
+    """`cmd` with each innermost substitution that reads a secret replaced by _SECRET_WORD."""
+    def one(m: re.Match) -> str:
+        inner = m.group(1) if m.group(1) is not None else m.group(2)
+        for words, _op in _segments(_tokens(inner)):
+            name, args, _sudo = _command(words)
+            if _reads_secret(name, args, words):
+                return _SECRET_WORD
+        return m.group(0)
+    return _SUBSTITUTION.sub(one, cmd)
+
+
+def _holds_secret(args: list[str], secret_vars: set[str]) -> bool:
+    """An argument with a marked secret in it, or a variable one was put in."""
+    return any(_SECRET_WORD in a or any((v[0] or v[1]) in secret_vars for v in _VAR.findall(a))
+               for a in args)
+
+
 def _script_reason(script: str) -> str | None:
     """A python/node/perl script given inline: what it deletes or reads.
 
@@ -805,9 +832,11 @@ def _parsed_reason(cmd: str, root: Path, here: Path | None, depth: int = 0,
         if reason:
             return reason
     downloading = fed_secret = False
+    # Variables a secret was put in (`KEY=$(security … -w)`), for `_holds_secret`.
+    secret_vars: set[str] = set()
     # The chat's TMPDIR is known; the shell has it from the daemon.
     known: dict[str, str] = {"TMPDIR": tmpdir} if tmpdir else {}
-    for words, op in _segments(_tokens(cmd)):
+    for words, op in _segments(_tokens(_mark_secrets(cmd))):
         redirect = op.rstrip("|&")[-1:]
         if redirect in ("<", ">"):
             # The far side of a redirect: a file, not a command.
@@ -824,6 +853,8 @@ def _parsed_reason(cmd: str, root: Path, here: Path | None, depth: int = 0,
         if words and (_ASSIGNMENT.match(words[0])
                       or words[0] in ("export", "local", "readonly", "declare", "typeset")):
             _assignments(words, known, tmpdir)
+            secret_vars |= {w.split("=", 1)[0] for w in words
+                            if _ASSIGNMENT.match(w) and _SECRET_WORD in w}
         if piped and downloading and name in _SHELLS:
             return f"{EXPOSURE}: a download piped into a shell"
         if not piped:
@@ -871,7 +902,8 @@ def _parsed_reason(cmd: str, root: Path, here: Path | None, depth: int = 0,
             if script:
                 reason = _script_reason(script)
         reason = (reason or _money_reason(name, args)
-                  or _send_secret_reason(name, args, fed_secret and piped)
+                  or _send_secret_reason(name, args, (fed_secret and piped)
+                                         or _holds_secret(args, secret_vars))
                   or _daemon_write_reason(name, args, here, git_bash))
         if not reason and any(" " not in a and _CREDENTIALS.pattern.search(a) for a in args):
             reason = _CREDENTIALS.reason()
@@ -888,16 +920,19 @@ _SHOWS = {"cat", "head", "tail", "tee", "less", "more", "xxd", "od", "hexdump", 
 
 PRINTS_SECRET = (
     "Not run: this prints a keychain value, and whatever a command prints goes into the "
-    "transcript and to the model provider. Use the value without printing it, e.g. "
-    "`KEY=$(security find-generic-password -s NAME -w) your-command`. To hand a key to the "
-    "person, write `[secret-share NAME label]` in your reply instead — the app turns it into a "
-    "chip that copies the value on a tap.")
+    "transcript and to the model provider. Hand the value to the program on stdin instead: "
+    "`security find-generic-password -s NAME -w | program --password-stdin`, or for a header "
+    "`security find-generic-password -s NAME -w | sed 's/^/Authorization: Bearer /' | curl -H @- URL`. "
+    "Never pass it as an argument to a program (also not through `$(…)`): anyone on this computer "
+    "reads a program's arguments with `ps`. To hand a key to the person, write "
+    "`[secret-share NAME label]` in your reply instead — the app turns it into a chip that copies "
+    "the value on a tap.")
 
 
 def _prints_secret_reason() -> str:
     """PRINTS_SECRET, its example naming the keychain file when DIVAN_KEYCHAIN is set:
     in a person's daemon the bare command exits 44 and the agent gets no key."""
-    return PRINTS_SECRET.replace("-s NAME -w)", f"-s NAME -w{keychain.hint()})")
+    return PRINTS_SECRET.replace("-s NAME -w |", f"-s NAME -w{keychain.hint()} |")
 
 
 # Divan's own config holds every account's sign-in token (`api_key`): a command that dumps

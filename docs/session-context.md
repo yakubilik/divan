@@ -117,14 +117,16 @@ With `bypass_asks = false` in `config.toml`, `bypass` asks nothing at all.
 
 ## sudo and keychain values
 
-Any user of this computer can read every running command's arguments
-(`ps -axww`), and the full text of a command an agent runs is one of them: the
-shell that runs it has it as its argument. So a key never goes into a
-command's text, not even as `$(security find-generic-password … -w)`, whose
-value is in the clear in the program's arguments the moment it runs. It goes
-to the program on stdin (`security … -w | program --password-stdin`; a header
-as `security … -w | sed 's/^/Authorization: Bearer /' | curl -H @- …`) or
-through a mode-600 file from `mktemp` that the same command writes and deletes.
+Any user of this computer can read every running program's arguments
+(`ps -axww`). So a key is never passed as an argument to a program, also not
+through `$(…)`: in `--password "$(security … -w)"` or
+`-H "Authorization: Bearer $(…)"` the shell puts the value itself into the
+program's arguments. It goes to the program on stdin
+(`security … -w | program --password-stdin`; a header as
+`security … -w | sed 's/^/Authorization: Bearer /' | curl -H @- …`) or through
+a mode-600 file from `mktemp` that the same command writes and deletes. The
+command guard judges a keychain value going into a network client the same
+way, piped or as an argument: it exposes a secret (`security.destructive_reason`).
 
 When you need root, use `sudo -A …` (`sudo -A -v` to check it works). With
 `sudo_secret` set in `config.toml` (`sudo_secret = "password-eda746de"` names

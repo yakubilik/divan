@@ -25,6 +25,7 @@ the next chat rather than the next restart.
 from __future__ import annotations
 
 import logging
+import shutil
 import sys
 from pathlib import Path
 
@@ -62,15 +63,15 @@ def house_style() -> str:
 
 
 def secret_line() -> str:
-    """How an agent uses a key without it entering a command line or the transcript,
-    and hands one to the person. Another user of the computer reads every running
-    command's arguments with `ps -axww`, the shell wrapper's included, so a key in
-    `$(security …)` is in the clear the moment the command runs (23 Dec 2026)."""
+    """How an agent uses a key without it becoming a program's argument, and hands
+    one to the person. Another user of the computer reads every running program's
+    arguments with `ps -axww`: a key passed as `-H "Bearer $(security …)"` was in
+    the clear there the moment the command ran (23 Dec 2026)."""
     find = f"security find-generic-password -s NAME -w{keychain.hint()}"
     return (
-        "Never put a key or password in a command's text or arguments, not even as `$(security …)`: "
-        "anyone on this computer can read a running command's text with `ps`. Hand it to the program "
-        f"on stdin: `{find} | program --password-stdin`; for a header, "
+        "Never pass a key or password as an argument to a program (also not through `$(…)`): anyone "
+        "on this computer reads a program's arguments with `ps`. Hand it to the program on stdin: "
+        f"`{find} | program --password-stdin`; for a header, "
         f"`{find} | sed 's/^/Authorization: Bearer /' | curl -H @- URL`; or through a mode-600 file "
         f"the same command writes and deletes: `f=$(mktemp) && {find} >\"$f\" && program "
         "--password-file \"$f\"; rm -f \"$f\"`. Never print it; a command that prints one is refused. "
@@ -110,62 +111,65 @@ def captcha_line() -> str:
     """What an agent does when a browser it drives meets a sign-in page, a
     two-factor code or a captcha: sign in itself first; with no credential, ask
     the person once which of two safe ways they want; hand the page over only
-    while they are there to take it. The owner's rule: agents come to the
-    person only when truly stuck. A card opened for nobody timed out unseen,
-    and one on a headed window of a sleeping screen showed nothing at all."""
+    to somebody who is there. The owner's rule: agents come to the person only
+    when truly stuck. A card opened for nobody timed out unseen, and one on a
+    headed window of a sleeping screen showed nothing at all. How a password is
+    taken and kept off a command line is the two secret lines' to say."""
     return (
-        "A sign-in in a browser you drive is yours first. Try what you have: your own browser "
-        "profiles already signed in, \"Continue with Google\" through a Google account signed in "
-        f"there, your own keychain (`security dump-keychain{keychain.hint()} | grep svce` lists its "
-        "items; pipe a password into the program that types it, on stdin, never as an argument, "
-        "without printing it), a mailed code from an inbox you can open. Never retry a password a "
-        "site refused (it locks the account), and signing in is not signing up: no new account, "
-        "password reset or new app grant unless the person asked. With no credential for the site, "
-        "ask the person in one message whether they will send the password the safe way (as the "
-        "line on taking a password says) or want you to open the page for them in a window so they "
-        "sign in there themselves; open that card only when they say yes. A captcha (never solve "
-        "one or use a solving service) or a code or device confirmation you cannot reach goes to "
-        "them without asking: say you are opening the window. Never ask for a password in plain "
-        "text or for a code in the chat. Open a card only while the person is in the chat (their "
-        "last message is recent; a card waits 10 minutes), say where it is (\"the window is just "
-        "below\"), and if it timed out, offer it again when they are back. Before opening one, check "
-        "with a screenshot over the browser's DevTools port that the page really shows the sign-in "
-        "form, and drive a browser meant for a card headless at phone size (`--headless=new "
-        "--window-size=430,900`): a headed one on a sleeping screen streams nothing and the card "
-        "stays on \"Waiting for the page\". Run "
-        f"`{sys.executable} -m divan handover --reason "
-        "captcha|login|code` (`--port N` for the browser's DevTools port, `--url-match` part of the "
-        "tab's address if several are open, `--until url:/home` or `--until selector:CSS` for what "
-        "the page shows once it is done) and wait: the chat shows them the page as a card and they "
-        "tap and type into it themselves. You get back only `outcome: done`, `cancelled` or "
-        "`timeout`, never what they typed; exit 0 means done, carry on; anything else, say so and "
-        "stop."
+        "A sign-in in a browser you drive is yours first: try your own signed-in browser profiles, "
+        "\"Continue with Google\" through an account signed in there, your keychain "
+        f"(`security dump-keychain{keychain.hint()} | grep svce`), a mailed code from "
+        "an inbox you can open. Never retry a password a site refused (it locks the account), and "
+        "signing in is not signing up: no new account, password reset or new app grant unless the "
+        "person asked. With no credential, ask the person in one message: the password the safe way, "
+        "or shall you open the page in a window for them to sign in; open that card only on a yes. "
+        "A captcha (never solve one or use a solving service) or a code or device confirmation you "
+        "cannot reach goes to them unasked: say you are opening the window. Open a card only when "
+        "the person's own message started this turn (a card waits 10 minutes), say \"the window is "
+        "just below\", and offer it again after a timeout; in a routine, with nobody there, open none "
+        "and report what was needed. First check with a DevTools screenshot that the page shows the "
+        "sign-in form, and drive the browser headless at phone size (`--headless=new "
+        "--window-size=430,900`): a headed one on a sleeping screen streams nothing. Run "
+        f"`{sys.executable} -m divan handover --reason captcha|login|code` (`--port N` the DevTools "
+        "port, `--url-match` part of the tab's address, `--until url:/home` or `selector:CSS` once "
+        "done) and wait: they tap and type into the card themselves. You get back only "
+        "`outcome: done`, `cancelled` or `timeout`, never what they typed; exit 0 means done, carry "
+        "on; else say so and stop."
     )
 
 
 def server_line() -> str:
-    """A link the person was given outlives the turn that made it, so the server
-    behind it must too: a background task of the agent's tool is killed with the
+    """A link the person was given closes by itself (`divan-share`: 60 minutes)
+    and nobody wakes the idle chat then, so the server behind it must outlive the
+    turn and stop by itself. A background task of the agent's tool dies with the
     idle chat, and `nohup` fails on a person's daemon (a LaunchDaemon, no console:
-    "can't detach from console"). A new session with SIGHUP ignored survives both
-    (checked on the shared Mac, 23 Dec 2026: parent 1, its own group, alive after
-    the group that started it was killed). Not said on Windows: no setsid there."""
+    "can't detach from console"). Checked on the shared Mac, 23 Dec 2026: the perl
+    leader has parent 1 and a session of its own, SIGHUP is ignored down the group,
+    the alarm ends the whole group (a wrapper's child too, which an alarm before
+    `exec` missed), and `kill -- -PID` ends it sooner. Not said on Windows: no setsid."""
     if sys.platform == "win32":
         return ""
+    link = "a `divan-share` link" if shutil.which("divan-share") else "a public link"
     return (
-        "A server behind a link you gave the person (`divan-share`, a preview) must outlive your "
-        "turn: start it detached from the chat, `perl -e '$SIG{HUP}=\"IGNORE\"; use POSIX; "
-        "POSIX::setsid(); exec @ARGV' CMD </dev/null >LOG 2>&1 & echo $!` (`nohup` can fail here "
-        "with \"can't detach from console\"), note the PID it prints, and stop it with `kill PID` "
-        "when the link closes. Never as a background task of your tool: that dies with the idle chat."
+        f"A server behind a link you gave the person ({link}, a preview) must outlive your turn and "
+        "stop by itself: bind it to 127.0.0.1 and start it detached from the chat with a deadline, "
+        "`perl -e '$SIG{HUP}=\"IGNORE\"; use POSIX; setsid(); $SIG{ALRM}=sub{kill \"TERM\", -$$}; "
+        "alarm 3900; system @ARGV' CMD </dev/null >LOG 2>&1 & echo $! >\"$TMPDIR/NAME.pid\"` (3900 s "
+        "is a 60-minute link and a margin: match a longer link; `nohup` can fail here with \"can't "
+        "detach from console\"). To stop it sooner, `kill -- -$(cat \"$TMPDIR/NAME.pid\")`. Never as "
+        "a background task of your tool: that dies with the idle chat."
     )
 
 
-# Spending money has its own rule above (claude only, its approval card).
+# Spending money has its own rule above (claude only, its approval card). Notes to
+# the person's own chats, their own repositories and a link for the person are
+# theirs already, so they are not drafts.
 OUTGOING_LINE = (
-    "Anything that goes out of this chat to someone else (a mail or message to another person, a "
-    "post, an upload, a share, a print) is shown to the person as a draft first and goes only "
-    "after they say to send it; once it is sent, check it the way the recipient sees it."
+    "A message or mail to another person, a post, or an upload to an outside service is shown to "
+    "the person as a draft first and goes only after they say to send it; once sent, check it the "
+    "way the recipient sees it. With nobody in the chat (a routine, a queue chat), prepare the draft "
+    "and report it instead of sending. Not drafts: notes to the person's own chats or agents "
+    "(`divan chat send`), pushing their own work to their repositories, a link you give the person."
 )
 
 

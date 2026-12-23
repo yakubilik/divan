@@ -454,9 +454,10 @@ def test_the_preamble_sends_sign_ins_and_codes_to_a_handover(tmp_path):
     computer holds; with no credential it asks the person once, for the password
     the safe way or a window to sign in themselves, and opens that card only on
     a yes; a captcha or a code it cannot reach goes to them unasked. A card is
-    opened only for somebody who is there, said where it is, offered again after
-    a timeout, checked first and driven headless at phone size. Never a password
-    asked for in the chat, and the flags it names are the command's own."""
+    opened only when the person's own message started the turn (never in a
+    routine), said where it is, offered again after a timeout, checked first and
+    driven headless at phone size. How a password is taken is the secret lines'
+    to say, and the flags it names are the command's own."""
     import subprocess
     import sys
 
@@ -466,29 +467,26 @@ def test_the_preamble_sends_sign_ins_and_codes_to_a_handover(tmp_path):
 
     line = preamble.captcha_line()
     assert f"{sys.executable} -m divan handover --reason captcha|login|code" in line
-    assert "Never ask for a password in plain text or for a code in the chat" in line
     assert "A sign-in in a browser you drive is yours first" in line and "never solve one" in line
-    for rule in ("on stdin, never as an argument, without printing it", "Never retry a password a site refused",
-                 "signing in is not signing up", "or use a solving service",
+    for rule in ("Never retry a password a site refused", "signing in is not signing up", "or use a solving service",
                  # no credential: one message, two safe ways, a card only on a yes
-                 "ask the person in one message", "send the password the safe way",
-                 "open the page for them in a window so they sign in there themselves",
-                 "open that card only when they say yes",
-                 "goes to them without asking: say you are opening the window",
+                 "With no credential, ask the person in one message: the password the safe way",
+                 "or shall you open the page in a window for them to sign in; open that card only on a yes",
+                 "goes to them unasked: say you are opening the window",
                  # only for somebody who is there, said where it is, and again after a timeout
-                 "only while the person is in the chat", "their last message is recent",
-                 "a card waits 10 minutes", "\"the window is just below\"",
-                 "if it timed out, offer it again when they are back",
+                 "Open a card only when the person's own message started this turn", "a card waits 10 minutes",
+                 "say \"the window is just below\"", "offer it again after a timeout",
+                 "in a routine, with nobody there, open none and report what was needed",
                  # a card that shows something
-                 "with a screenshot over the browser's DevTools port that the page really shows the sign-in form",
+                 "First check with a DevTools screenshot that the page shows the sign-in form",
                  "headless at phone size (`--headless=new --window-size=430,900`)",
                  "a headed one on a sleeping screen streams nothing"):
         assert rule in line, rule
+    # Taking a password and keeping it off a command line are the secret lines' (kept short).
+    assert "stdin" not in line and "plain text" not in line and len(line) - len(sys.executable) < 1600
     assert "`outcome: done`" in line and "never what they typed" in line
     # The numbers and words it names are the card's own.
     assert captcha.DEFAULT_TIMEOUT_S == 10 * 60
-    i18n = (Path(__file__).parents[2] / "web/src/lib/i18n.ts").read_text(encoding="utf-8")
-    assert "capWaiting: 'Waiting for the page" in i18n and '"Waiting for the page"' in line
     # The commands it suggests are not refused, nor put to the person.
     for cmd in ("security dump-keychain | grep svce",
                 "/opt/browsers/chrome-bin --headless=new --window-size=430,900 --remote-debugging-port=0 "

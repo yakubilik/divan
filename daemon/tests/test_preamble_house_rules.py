@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from divan import preamble, security, server
+from divan import preamble, secrets, security, server
 from divan.config import Config
 from divan.providers.base import ProviderConfig
 
@@ -26,75 +26,100 @@ def _built(tmp_path, tool, cfg=None):
     return preamble.build(cfg or Config(), pc, tool)
 
 
-def _guarded(cmd, tmp_path):
-    """Neither refused (prints_secret) nor put to the person (destructive_reason)."""
-    assert security.prints_secret(cmd) is None, cmd
-    return security.destructive_reason(cmd, cwd=str(tmp_path), tmpdir=str(tmp_path / "scratch"))
-
-
 @pytest.mark.parametrize("keychain_file", [None, KC])
-def test_a_key_goes_on_stdin_never_into_a_command_s_text(tmp_path, monkeypatch, keychain_file):
-    # Another user reads every running command's arguments with `ps -axww`: a key
-    # in `$(security …)` was in the clear there (23 Dec 2026).
+def test_a_key_goes_on_stdin_never_as_a_program_s_argument(tmp_path, monkeypatch, keychain_file):
+    # Another user reads every running program's arguments with `ps -axww`: a key
+    # passed as `-H "Bearer $(security …)"` was in the clear there (23 Dec 2026).
     if keychain_file:
         monkeypatch.setenv("DIVAN_KEYCHAIN", keychain_file)
     else:
         monkeypatch.delenv("DIVAN_KEYCHAIN", raising=False)
     find = "security find-generic-password -s NAME -w" + (f" {keychain_file}" if keychain_file else "")
+    stdin = f"{find} | program --password-stdin"
+    header = f"{find} | sed 's/^/Authorization: Bearer /' | curl -H @- URL"
+    in_file = f'f=$(mktemp) && {find} >"$f" && program --password-file "$f"; rm -f "$f"'
     line = preamble.secret_line()
-    for rule in ("Never put a key or password in a command's text or arguments, not even as `$(security …)`",
-                 "can read a running command's text with `ps`", "Hand it to the program on stdin",
+    for rule in ("Never pass a key or password as an argument to a program (also not through `$(…)`)",
+                 "anyone on this computer reads a program's arguments with `ps`", "Hand it to the program on stdin",
                  "a mode-600 file the same command writes and deletes", "Never print it",
                  "a command that prints one is refused",
                  # the person's side is unchanged
                  "`[secret-share rac-secret-NAME label]`", "value on stdin", "for one hour"):
         assert rule in line, rule
-    stdin = f"{find} | program --password-stdin"
-    header = f"{find} | sed 's/^/Authorization: Bearer /' | curl -H @- URL"
-    in_file = f'f=$(mktemp) && {find} >"$f" && program --password-file "$f"; rm -f "$f"'
     for cmd in (stdin, header, in_file):
         assert f"`{cmd}`" in line, cmd
-    assert _guarded(stdin, tmp_path) is None
-    assert _guarded(in_file, tmp_path) is None
-    # Never refused; a key piped into curl still leaves the machine, so where
-    # exposure asks, the guard puts it to the person (security._send_secret_reason).
-    assert _guarded(header.replace("URL", "https://api.example.com/v1/x"), tmp_path) in (
-        None, f"{security.EXPOSURE}: sends secrets off the machine")
-    # Nowhere in what an agent reads is a key put in a command's text any more.
-    doc = (ROOT / preamble.DEEP_DOC).read_text(encoding="utf-8")
+    # The guard's refusal, read exactly when an agent was refused, teaches the same.
+    refusal = security.prints_secret("security find-generic-password -s x -w")
+    for cmd in (stdin, header):
+        assert f"`{cmd}`" in refusal, cmd
+    assert "Never pass it as an argument to a program (also not through `$(…)`)" in refusal
+    assert "KEY=$(" not in refusal and "your-command" not in refusal
+    # What the person's pasted key is replaced by says only how to read it.
+    assert secrets.placeholder("openai", "rac-secret-openai-0123abcd").endswith(
+        f"read with: security find-generic-password -s rac-secret-openai-0123abcd -w"
+        + (f" {keychain_file}" if keychain_file else "") + "]")
+    # Nothing it suggests is refused; the stdin and file forms are not even put to the person.
+    for cmd in (stdin, in_file):
+        assert security.prints_secret(cmd) is None, cmd
+        assert security.destructive_reason(cmd, cwd=str(tmp_path)) is None, cmd
+    # A keychain value going into a network client is the same exposure piped in or
+    # put in its arguments (the worse of the two): judged alike, never refused.
+    url = "https://api.example.com/v1/x"
+    exposed = f"{security.EXPOSURE}: sends secrets off the machine"
+    for cmd in (header.replace("URL", url), f'curl -H "Authorization: Bearer $({find})" {url}',
+                f'KEY=$({find}); curl -H "Authorization: Bearer $KEY" {url}'):
+        assert security.prints_secret(cmd) is None, cmd
+        assert security.destructive_reason(cmd, cwd=str(tmp_path)) == exposed, cmd
+    # Nowhere in what an agent reads is a key put in a program's arguments any more.
+    doc = " ".join((ROOT / preamble.DEEP_DOC).read_text(encoding="utf-8").split())
+    assert "a key is never passed as an argument to a program, also not through `$(…)`" in doc
+    assert doc.count("$(security") == 1 and "in `--password \"$(security … -w)\"`" in doc
+    assert "never pipe the sudo password into anything" in doc
     for tool in TOOLS:
         text = _built(tmp_path, tool)
-        assert line in text, tool
-        for where in (text, doc):
-            assert where.count("$(security") == where.count("not even as `$(security"), tool
-    assert "never pipe the sudo password into anything" in " ".join(doc.split())
+        assert line in text and "$(security" not in text, tool
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="no setsid on Windows: the line is not said there")
-def test_a_server_behind_a_link_outlives_the_turn(tmp_path):
+def test_a_server_behind_a_link_outlives_the_turn_and_stops_by_itself(tmp_path, monkeypatch):
+    # The link closes by itself (divan-share: 60 minutes) and nobody wakes the idle
+    # chat then: the server must end on its own deadline, its whole group with it.
+    recipe = ("`perl -e '$SIG{HUP}=\"IGNORE\"; use POSIX; setsid(); $SIG{ALRM}=sub{kill \"TERM\", -$$}; "
+              "alarm 3900; system @ARGV' CMD </dev/null >LOG 2>&1 & echo $! >\"$TMPDIR/NAME.pid\"`")
+    monkeypatch.setattr(preamble.shutil, "which", lambda name: None)
     line = preamble.server_line()
-    for rule in ("A server behind a link you gave the person (`divan-share`, a preview) must outlive your turn",
-                 "start it detached from the chat",
-                 "`perl -e '$SIG{HUP}=\"IGNORE\"; use POSIX; POSIX::setsid(); exec @ARGV' CMD </dev/null "
-                 ">LOG 2>&1 & echo $!`",
-                 "\"can't detach from console\"", "note the PID it prints",
-                 "stop it with `kill PID` when the link closes",
+    for rule in ("A server behind a link you gave the person (a public link, a preview) must outlive your "
+                 "turn and stop by itself", "bind it to 127.0.0.1", "start it detached from the chat with a "
+                 "deadline", recipe, "3900 s is a 60-minute link and a margin: match a longer link",
+                 "\"can't detach from console\"", "To stop it sooner, `kill -- -$(cat \"$TMPDIR/NAME.pid\")`",
                  "Never as a background task of your tool: that dies with the idle chat"):
         assert rule in line, rule
-    for cmd in ("perl -e '$SIG{HUP}=\"IGNORE\"; use POSIX; POSIX::setsid(); exec @ARGV' python3 -m http.server "
-                "8123 --bind 127.0.0.1 </dev/null >\"$TMPDIR/server.log\" 2>&1 & echo $!",
-                "divan-share 8123", "kill 4242"):
-        assert _guarded(cmd, tmp_path) is None, cmd
+    assert "divan-share" not in line
+    # `divan-share` is this Mac's own command, outside the repository: named only where it is.
+    monkeypatch.setattr(preamble.shutil, "which", lambda name: "/usr/local/bin/divan-share"
+                        if name == "divan-share" else None)
+    assert "(a `divan-share` link, a preview)" in preamble.server_line()
+    for cmd in ("perl -e '$SIG{HUP}=\"IGNORE\"; use POSIX; setsid(); $SIG{ALRM}=sub{kill \"TERM\", -$$}; "
+                "alarm 3900; system @ARGV' python3 -m http.server 8123 --bind 127.0.0.1 </dev/null "
+                ">\"$TMPDIR/site.log\" 2>&1 & echo $! >\"$TMPDIR/site.pid\"",
+                'kill -- -$(cat "$TMPDIR/site.pid")', "divan-share 8123"):
+        assert security.prints_secret(cmd) is None, cmd
+        assert security.destructive_reason(cmd, cwd=str(tmp_path), tmpdir=str(tmp_path / "scratch")) is None, cmd
     for tool in TOOLS:
-        assert line in _built(tmp_path, tool), tool
+        assert preamble.server_line() in _built(tmp_path, tool), tool
 
 
-def test_what_leaves_the_chat_is_a_draft_until_the_person_says_send(tmp_path):
+def test_what_leaves_for_other_people_is_a_draft_until_the_person_says_send(tmp_path):
     line = preamble.OUTGOING_LINE
-    for rule in ("Anything that goes out of this chat to someone else",
-                 "a mail or message to another person, a post, an upload, a share, a print",
+    for rule in ("A message or mail to another person, a post, or an upload to an outside service",
                  "is shown to the person as a draft first", "goes only after they say to send it",
-                 "once it is sent, check it the way the recipient sees it"):
+                 "once sent, check it the way the recipient sees it",
+                 # nobody there to say send: the draft is the report
+                 "With nobody in the chat (a routine, a queue chat), prepare the draft and report it "
+                 "instead of sending",
+                 # what is the person's own already is not a draft
+                 "Not drafts: notes to the person's own chats or agents (`divan chat send`)",
+                 "pushing their own work to their repositories", "a link you give the person"):
         assert rule in line, rule
     for tool in TOOLS:
         assert line in _built(tmp_path, tool), tool
@@ -131,3 +156,6 @@ def test_the_doc_says_what_a_push_carries():
     assert "a banner is the chat's title over the start of its reply (180 characters at most)" in doc
     assert "an approval says what is asked (`Approval pending: …`)" in doc
     assert server.PUSH_BODY_MAX == 180 and server.PUSH_TEXT["en"]["approval"] == "Approval pending"
+    residents = (ROOT / "docs/RESIDENTS.md").read_text(encoding="utf-8")
+    assert "content-free" not in residents.lower()
+    assert "a push only when the run marks its report `[PUSH]`" in residents
