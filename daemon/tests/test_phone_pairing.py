@@ -190,3 +190,22 @@ def test_serve_hands_its_doors_over_and_the_chat_is_offered(srv):
     door, carrier = object(), object()
     cid = asyncio.run(go(door, carrier))
     assert (srv.link_door, srv.link_carrier) == (door, carrier) and srv.db.get_chat(cid)
+
+
+def test_the_cli_names_the_tunnel_only_while_its_carrier_answers(srv, monkeypatch, capsys):
+    import socket
+    monkeypatch.setattr(config, "lan_ip", lambda: "192.168.1.5")
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        carrier = probe.getsockname()[1]
+    srv.cfg.link_port = carrier - 1
+
+    def printed() -> dict:
+        cli._pair_link(srv.cfg, "iPhone")
+        text = next(ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("divan://link?"))
+        return parse_qs(urlsplit(text).query)
+    assert "w" not in printed(), "nothing on the carrier's port: its port was taken, or no daemon runs"
+    with socket.socket() as up:
+        up.bind(("127.0.0.1", carrier))
+        up.listen()
+        assert printed()["w"] == ["phone.example.org"]

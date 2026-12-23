@@ -36,6 +36,15 @@ def _already_serving(port: int) -> bool:
         return False
 
 
+def _answers(port: int) -> bool:
+    """Whether anything takes a connection on this loopback port."""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1):
+            return True
+    except OSError:
+        return False
+
+
 async def _serve_board(server) -> None:
     # Binding here keeps a collision on the optional board port from making
     # uvicorn exit the process that also serves chats.
@@ -520,7 +529,9 @@ def _pair_link(cfg: Config, name: str) -> None:
     from . import link
     from .errors import Err
     try:
-        text, addrs = link.phone_pairing(cfg, name)
+        # The tunnel's carrier is the running daemon's: one whose port was
+        # taken never opened, and its name would lead the phone nowhere.
+        text, addrs = link.phone_pairing(cfg, name, _answers(cfg.resolve_link_carrier_port()))
     except Err as exc:
         raise SystemExit(str(exc))
     try:

@@ -26,13 +26,13 @@ export const DONE_MS = 3000;
 
 type Code = { link: string; svg: string; expires_in: number };
 
-/** A refusal asking again would not change: the door is off or nothing leads
- *  to it until the computer is set up and restarted, or the computer is from
- *  before `pair.phone` (a peer that answers "unknown type"). Said once, and the
- *  dialog stops asking. */
+/** A refusal asking again would not change: the door is off until the
+ *  computer is set up and restarted, or the computer is from before
+ *  `pair.phone` (a peer that answers "unknown type"). Said once, and the dialog
+ *  stops asking. `link_unreachable` is not one: a computer that started before
+ *  its network has an address once the network comes. */
 export function settled(e: any): boolean {
-  return e?.code === 'link_off' || e?.code === 'link_unreachable'
-    || /unknown (type|request)|no such type/i.test(String(e?.message ?? ''));
+  return e?.code === 'link_off' || /unknown (type|request)|no such type/i.test(String(e?.message ?? ''));
 }
 type State = { kind: 'wait' } | { kind: 'code'; code: Code } | { kind: 'off' } | { kind: 'failed' } | { kind: 'done' };
 

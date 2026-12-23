@@ -6,9 +6,10 @@
  *  A pairing code is good once and for ten minutes, so the dialog must never
  *  hold one for long: it asks for the next a minute before the last runs out,
  *  on its own clock; a refused ask is tried again ten seconds later, then twice
- *  as long each time, except a refusal that asking again cannot change (the door
- *  is off, nothing leads to it, the computer does not know the request), which
- *  is said once and left; a `phone.paired` from its
+ *  as long each time (no way to the door yet among them: the network may come),
+ *  except a refusal that asking again cannot change (the door is off, the
+ *  computer does not know the request), which is said once and left; a
+ *  `phone.paired` from its
  *  computer (and from no other) turns it into "connected" and closes it; and
  *  closing it stops the asking. The chat message a computer leaves to say how
  *  (origin `pair_phone`) carries the button that opens it, and no other
@@ -151,10 +152,20 @@ await act(async () => root.render(h('div')));
 await settle();
 assert.equal(waiting().length, 0, 'nothing is left waiting once it is closed');
 
-// A door that is off, one nothing leads to, or a computer from before the
-// request: said once, not asked again.
-for (const [why, answer] of [['off', { refuse: 'link_off' }], ['unreachable', { refuse: 'link_unreachable' }],
-                             ['an older computer', { old: true }]]) {
+// No way to the door yet is asked again, as the network may come.
+answers.length = 0;
+asked.length = 0;
+answers.push({ refuse: 'link_unreachable' }, { svg: 'networked' });
+await act(async () => root.render(h(PhonePairDialog, { hostKey: KEY, onClose: () => {} })));
+await settle();
+assert.equal(shown(), 'failed', 'no way to the door yet is said, and asked again');
+await fire(RETRY_S * 1000);
+assert.ok(qr().endsWith('<svg>networked</svg>'));
+await act(async () => root.render(h('div')));
+
+// A door that is off, or a computer from before the request: said once, not
+// asked again.
+for (const [why, answer] of [['off', { refuse: 'link_off' }], ['an older computer', { old: true }]]) {
   answers.length = 0;
   asked.length = 0;
   answers.push(answer);

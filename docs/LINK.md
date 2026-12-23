@@ -234,8 +234,10 @@ link = true
 link_tunnel = "link.example.org"
 ```
 
-and `divan pair --link` adds `&w=link.example.org` to the link. The name is a
-host name and nothing else: the phone dials it on 443. Setting the tunnel up,
+and `divan pair --link` adds `&w=link.example.org` to the link, as long as the
+carrier answers on loopback: one whose port was taken never opened, and its name
+would lead nowhere. The name is a host name and nothing else: the phone dials
+it on 443. Setting the tunnel up,
 with the daemon on its default port:
 
 ```bash
