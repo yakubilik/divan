@@ -246,9 +246,10 @@ DEFAULTS = {
     "net_probe_host": "api.anthropic.com",
     "net_probe_port": 443,
     # defaults; a ticket may override per role via card.models = {"worker": "sonnet", ...}
-    # the verifier reads and judges against a fixed list; that is sonnet work, at a
-    # fraction of the price of the session that wrote the code
-    "models": {"worker": "opus", "verifier": "sonnet", "triage": "opus"},
+    # the verifier is also the change's only code review before it merges (nobody else reads
+    # the diff), so it runs on the same model as the session that wrote the code (23 Dec 2026,
+    # the owner's call; it was sonnet, judging only the card's list)
+    "models": {"worker": "opus", "verifier": "opus", "triage": "opus"},
     # Claude Code's --effort for every run (low, medium, high, xhigh, max). Empty leaves the
     # flag out and Claude Code's own default applies, which put every ticket on medium while
     # the owner's chats ran xhigh (6 Dec 2026). A model without effort levels ignores it.

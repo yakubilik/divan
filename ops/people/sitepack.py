@@ -54,6 +54,7 @@ COMMAND_RE = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
 LABEL_RE = re.compile(r"^com\.divan\.[a-z0-9][a-z0-9.-]{0,60}$")
 CLOCK_RE = re.compile(r"^([01][0-9]|2[0-3]):([0-5][0-9])$")
 RANGE_RE = re.compile(r"^([0-9]{1,5}):([0-9]{1,5})$")
+DOMAIN_RE = re.compile(r"^(?=.{4,200}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 
 # Every field, with the value a site that leaves it out gets. "~" is the
 # admin's home; "@checkout" the admin's own Divan checkout.
@@ -68,7 +69,11 @@ DEFAULTS: dict = {
     },
     # default_lang: the language a new person's panel and app open in
     # (config.toml `default_lang`, `en` or `tr`); empty, their device's.
-    "people": {"group": "divanpeople", "first_port": 8801, "last_port": 8899, "default_lang": ""},
+    # link_domain: each person's daemon gets a link door of its own, for their
+    # phone from anywhere, its tunnel at <name>-link.<link_domain>
+    # (firewall.link_ports, docs/MULTIUSER.md); empty, nobody does.
+    "people": {"group": "divanpeople", "first_port": 8801, "last_port": 8899, "default_lang": "",
+               "link_domain": ""},
     "paths": {
         "code": "/opt/divan",
         "hermes": "/opt/hermes",
@@ -92,6 +97,10 @@ DEFAULTS: dict = {
         "browser_base": 20000,
         "browser_span": 100,
         "browser_ports": "20000:29999",
+        # People's link doors and their carriers, a door at link_ports' first
+        # port + (daemon port - people.first_port): only with people.link_domain.
+        # It starts past people.last_port + 1, the last daemon's board gateway.
+        "link_ports": "8901:9000",
         "uid_min": 502,
         "uid_max": 599,
         "tailnet_probe_ports": [22, 80, 443, 445, 3389, 5900, 8790],
@@ -349,6 +358,25 @@ def check(s: dict) -> None:
     door = _port(s["door"]["port"], "door.port")
     if not glo <= door <= ghi:
         raise SiteError("door.port must lie inside firewall.guard_ports, which keeps other users off it")
+    domain = p["link_domain"]
+    if domain:
+        if not isinstance(domain, str) or not DOMAIN_RE.match(domain):
+            raise SiteError("people.link_domain: a domain name in lowercase (example.org), or empty")
+        llo, lhi = _range(f["link_ports"], "firewall.link_ports")
+        # The daemon on people.last_port has its board gateway on the port after
+        # it: a range that starts there gives somebody's door to that gateway.
+        if llo <= last + 1:
+            raise SiteError("firewall.link_ports must start above people.last_port + 1, the last "
+                            "daemon's board gateway")
+        if lhi - llo < last - first + 1:
+            raise SiteError("firewall.link_ports must hold a door and a carrier for every port of "
+                            "people.first_port..last_port")
+        dlo, dhi = _range(f["devtools_ports"], "firewall.devtools_ports")
+        for lo, hi, what in ((glo, ghi, "guard_ports"), (dlo, dhi, "devtools_ports"), (blo, bhi, "browser_ports")):
+            if llo <= hi and lo <= lhi:
+                raise SiteError(f"firewall.link_ports must not overlap firewall.{what}")
+        if any(llo <= x <= lhi for x in a["loopback_ports"] + a["browser_ports"]):
+            raise SiteError("firewall.link_ports must not hold a port of the admin's (admin.loopback_ports, browser_ports)")
     r = s["requests"]
     if not PREFIX_RE.match(str(r["branch_prefix"])):
         raise SiteError("requests.branch_prefix: lowercase letters, digits, - and _, ending in /")
@@ -416,6 +444,8 @@ def conf_values(s: dict, pack: Path) -> Dict[str, str]:
         "GROUP": s["people"]["group"],
         "FIRST_PORT": str(s["people"]["first_port"]), "LAST_PORT": str(s["people"]["last_port"]),
         "PEOPLE_DEFAULT_LANG": s["people"]["default_lang"],
+        "LINK_DOMAIN": s["people"]["link_domain"],
+        "LINK_PORTS": f["link_ports"] if s["people"]["link_domain"] else "",
         "CODE": p["code"], "HERMES": p["hermes"], "BRAIN": p["brain"], "BROWSERS": p["browsers"],
         "CHROME": p["browsers"] + "/chrome-bin", "CHROME_APP": p["chrome_app"],
         "REPOS": p["repos"], "SPOOL": p["requests"], "DOCUMENTS": p["documents"],

@@ -120,10 +120,10 @@ def main() -> int:
 
     # settings.tsx (the language labels), terminal.tsx (the key bar's names),
     # login-method.tsx twice, limits.tsx, chat/[id].tsx (the usage windows'
-    # names) and one more. ERR_KEYS lives in i18n.ts, which is read separately
-    # below.
-    check(tables == 8, f"{tables} lookup tables of keys, read as well",
-          "`grep -rn 'Record<string, Key>' app` should list nine, one of them in i18n.ts")
+    # names), roster.ts (the descriptions the app wrote itself) and one more.
+    # ERR_KEYS lives in i18n.ts, which is read separately below.
+    check(tables == 9, f"{tables} lookup tables of keys, read as well",
+          "`grep -rn 'Record<string, Key>' app` should list ten, one of them in i18n.ts")
     check(len(seen) > 300, f"{len(seen)} distinct keys are asked for by name")
     check(not missing, "every one of them is in the table", "\n        " + "\n        ".join(missing))
 

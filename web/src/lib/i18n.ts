@@ -445,6 +445,8 @@ const en = {
   chatViewPickAChatOr: 'Pick a chat, or open a new one',
   chatViewClickAChatIn: 'Click a chat in the list, or press ⌘N to start one. The panel is connected to every paired computer at once.',
   chatViewThisChatNeverResets: 'This chat never resets; what {label} finds on its own arrives here.',
+  agentAboutHermes: 'One agent with many abilities: it reads the right skill for the job instead of improvising.',
+  agentAboutCreator: 'Asks what you want, then writes an agent for you.',
   chatViewTryEveryMorningAt: 'Try: “every morning at 8, tell me what changed in my projects” or “keep an eye on my CI and tell me only if it breaks”.',
   chatViewMessage: 'Message {label}…',
   // components/Composer.tsx
@@ -1539,6 +1541,17 @@ const en = {
   prefsArchiveIdle: 'Archive idle chats',
   prefsAgentsMayOpen: 'Agents may open',
   prefsPairedDevices: 'Paired devices',
+  // a phone, paired from the panel (components/PhonePair.tsx)
+  phonePairButton: 'Connect phone',
+  phonePairShow: 'Show QR code',
+  phonePairTitle: 'Connect your phone',
+  phonePairLine: 'Open the Divan AI app on your iPhone and scan this code.',
+  phonePairQr: 'Pairing QR code',
+  phonePairRenews: 'The code renews itself every few minutes.',
+  phonePairAppStore: 'No app yet? Get it on the App Store',
+  phonePairOff: 'Phone pairing is off on this computer.',
+  phonePairFailed: 'Could not get a code; trying again shortly.',
+  phonePairDone: 'Your phone is connected.',
   prefsThisOne: 'this one',
   prefsUseThisMachine: 'Use this machine',
   prefsDefault: 'default',
@@ -2302,6 +2315,15 @@ export function t(key: Key, params?: Record<string, string | number | boolean | 
   return s;
 }
 
+/** The descriptions this app wrote itself (`about_id`), by key: shown in the
+ *  reader's language. One the owner changed has no id and is shown as written. */
+const ABOUT: Record<string, Key> = { hermes: 'agentAboutHermes', creator: 'agentAboutCreator' };
+
+export function aboutOf(a: { description?: string | null; about_id?: string | null }): string {
+  const key = a.about_id ? ABOUT[a.about_id] : undefined;
+  return key ? t(key) : (a.description || '');
+}
+
 /** Every key of the English table: what a language pack has to carry. */
 export function keys(): Key[] {
   return Object.keys(en) as Key[];
@@ -2332,6 +2354,7 @@ const ERR_KEYS: Record<string, Key> = {
   empty_message: 'errEmptyMessage', no_pending_approval: 'errNoPendingApproval',
   approval_expired: 'errApprovalExpired', approval_dropped: 'errApprovalDropped', approval_answered: 'errApprovalAnswered',
   terminal_disabled: 'errTerminalDisabled',
+  link_off: 'phonePairOff',
   held: 'timelineHeld',
   vault_not_set_up: 'errVaultNotSetUp', vault_unreachable: 'errVaultUnreachable', vault_auth: 'errVaultAuth',
   vault_no_password: 'errVaultNoPassword', vault_kdf: 'errVaultKdf', vault_missing: 'errVaultMissing',

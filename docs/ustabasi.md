@@ -31,8 +31,9 @@ an agent.
 **Agents merge code.** `default_allowed` is `["merge"]`: when the verifier passes a ticket,
 the supervisor merges its branch into the base branch of your main checkout with plain git,
 no person in between. The verifier is a model judging a model's work against the card's
-criteria; it can be wrong, and a card's criteria can be wrong. A card that also says
-`"allowed": ["push"]` gets pushed to `origin`. If that is not what you want:
+criteria and reviewing its code (bugs, races, security, data loss, duplicated helpers); it
+is the only review the change gets. It can be wrong, and a card's criteria can be wrong. A
+card that also says `"allowed": ["push"]` gets pushed to `origin`. If that is not what you want:
 
 - `"default_allowed": []` in your config: nothing merges by itself, finished tickets wait
   with their branch for you;
@@ -40,7 +41,7 @@ criteria; it can be wrong, and a card's criteria can be wrong. A card that also 
 - and keep branch protection on any remote that matters, so a push still needs a review.
 
 **It spends your plan.** Every round is up to three sessions on your Claude account: the
-worker (`opus` by default), the verifier (`sonnet`) and, when a worker blocks or a ticket
+worker (`opus` by default), the verifier (`opus`) and, when a worker blocks or a ticket
 runs out of rounds, triage (`opus`). A ticket gets `max_rounds` (3) rounds before it comes to
 you. On a subscription that is quota out of the same five-hour and weekly windows your own
 chats use; with an API key it is money. The queue reads usage limits from the runs, pauses

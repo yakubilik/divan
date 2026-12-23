@@ -2912,7 +2912,15 @@ def start_stage(conn, t, cfg: dict) -> None:
         fork = _git(wt, "merge-base", t["base_branch"], "HEAD", check=False).strip()
         diff = _git(wt, "diff", fork or t["base_branch"], check=False)
         if len(diff) > cfg["verifier_diff_chars"]:
-            diff = diff[: cfg["verifier_diff_chars"]] + f"\n... [diff truncated at {cfg['verifier_diff_chars']} chars; inspect files directly]"
+            # the verifier cannot run git, and it is the code review too: without the rest of the
+            # diff it never learns which files past the cut changed (most navi tickets ran into
+            # the cut, 23 Dec 2026), so the whole diff waits in a file it reads in parts
+            full = config.paths()["runs"] / f"{t['id']}-r{t['round']}-verifier.diff"
+            full.parent.mkdir(parents=True, exist_ok=True)
+            full.write_text(diff)
+            diff = (diff[: cfg["verifier_diff_chars"]]
+                    + f"\n... [diff truncated at {cfg['verifier_diff_chars']} chars. The whole diff is in {full}:"
+                      " Read the rest of it, in parts, before you judge; every file in it is part of this change]")
         check_dir = _latest_run_dir(t, "check")
         check_out = _tail(check_dir / "stdout.log", cfg["verifier_check_tail_chars"]) + _tail(check_dir / "stderr.log", 2000) if check_dir else ""
         check_exit = int((check_dir / "exit.code").read_text()) if check_dir and (check_dir / "exit.code").exists() else None
@@ -6261,7 +6269,12 @@ def handle_finished(conn, t, cfg: dict) -> None:
         unmet = [f for f in out.get("findings", []) if f.get("status") != "met"]
         defects = [str(d) for d in out.get("defects", []) if str(d).strip()]
         advisory = [str(m) for m in out.get("missing_tests", []) if str(m).strip()]
-        passing = out.get("verdict") == "pass" or not (unmet or defects)
+        # a defect fails the ticket whatever the verdict field says: the code review lists bugs
+        # there, and a `pass` beside one would merge the bug and drop the finding unread
+        passing = not defects and (out.get("verdict") == "pass" or not unmet)
+        if not passing:
+            # stored as what happened: `show`, the panel and the lead out of rounds read it
+            out = {**out, "verdict": "fail"}
         # No unmet finding is not the same as every criterion met: a verdict that never
         # mentions a criterion has not checked it. Night watch A5 (10 Oct 2026) found passes
         # accepted on findings that covered only part of the card. Only a pass is held to

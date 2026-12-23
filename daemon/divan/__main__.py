@@ -36,6 +36,15 @@ def _already_serving(port: int) -> bool:
         return False
 
 
+def _answers(port: int) -> bool:
+    """Whether anything takes a connection on this loopback port."""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1):
+            return True
+    except OSError:
+        return False
+
+
 async def _serve_board(server) -> None:
     # Binding here keeps a collision on the optional board port from making
     # uvicorn exit the process that also serves chats.
@@ -211,6 +220,9 @@ def cmd_serve(args: argparse.Namespace) -> None:
         # Meetings a restart cut off carry on from the piece they were on.
         meetings = asyncio.create_task(srv.meetings.recover())
         srv.install_starters()
+        # Which doors are open, and once, ever, a chat that says how to put this
+        # computer on a phone.
+        phone = srv.link_opened(door, carrier)
 
         async def stopper() -> None:
             """Stand down once an update has been staged.
@@ -250,6 +262,8 @@ def cmd_serve(args: argparse.Namespace) -> None:
             watch.cancel()
             learner.cancel()
             meetings.cancel()
+            if phone is not None:
+                phone.cancel()
             await srv.meetings.close()
             stop.cancel()
             if relayer is not None:
@@ -512,18 +526,14 @@ def _pair_link(cfg: Config, name: str) -> None:
     phone could be talked into trusting another computer with. The token is
     made when the phone spends the code, and never appears here.
     """
-    if not cfg.link:
-        raise SystemExit("The link door is off. Set `link = true` in "
-                         f"{CONFIG_PATH} and restart the daemon, then pair again.")
     from . import link
-    from .config import tailscale_ip
-    port = cfg.resolve_link_port()
-    addrs = [f"{ip}:{port}" for ip in dict.fromkeys([lan_ip(), tailscale_ip()]) if ip]
-    if not addrs:
-        raise SystemExit("No address a phone could reach this computer on (no network?).")
-    relay = cfg.link_relay if link.parse_relay(cfg.link_relay) else ""
-    tunnel = link.parse_tunnel(cfg.link_tunnel) or ""
-    text = link.pair_link(link.Identity.load().fp, link.mint_code(name), addrs, cfg.host_name, relay, tunnel)
+    from .errors import Err
+    try:
+        # The tunnel's carrier is the running daemon's: one whose port was
+        # taken never opened, and its name would lead the phone nowhere.
+        text, addrs = link.phone_pairing(cfg, name, _answers(cfg.resolve_link_carrier_port()))
+    except Err as exc:
+        raise SystemExit(str(exc))
     try:
         import qrcode
         qr = qrcode.QRCode(border=1)

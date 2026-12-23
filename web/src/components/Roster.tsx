@@ -18,7 +18,7 @@ import { useFleet } from '../lib/fleet';
 import { modelEfforts } from '../lib/model-settings';
 import { agentArt } from '../lib/actions';
 import type { AgentLook, Presence, PresenceState, Provider, ProviderCatalog, Resident, Routine, RoutineRun } from '../lib/protocol';
-import { locale as uiLocale, t as tl } from '../lib/i18n';
+import { aboutOf, locale as uiLocale, t as tl } from '../lib/i18n';
 
 const NO_LOOKS: AgentLook[] = [];
 
@@ -494,7 +494,7 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat, onOpenRun }: {
           <AgentFigure hostKey={hostKey} r={r} height={128} state={st} ring={C.surface} />
           <div style={{ flex: 1, minWidth: 0, paddingBottom: 4 }}>
             <div style={{ fontSize: 17, fontWeight: 600, color: C.text }}>{name}</div>
-            {r.description && <div style={{ fontSize: 13, color: C.text2, marginTop: 2 }}>{r.description}</div>}
+            {aboutOf(r) && <div style={{ fontSize: 13, color: C.text2, marginTop: 2 }}>{aboutOf(r)}</div>}
             <div style={{ fontSize: 12, color: lineColour(st), marginTop: 6 }}>
               {st === 'idle' || st === 'news' ? SAYS[st] : lineOf(r)}
               {lastReport ? tl('rosterLastReport', { when: when(lastReport.ended_at) }) : ''}

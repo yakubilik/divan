@@ -92,21 +92,21 @@ class OwnModelTest(GeminiModelCase):
         self.assertTrue(verifiers)
         for v in verifiers:
             self.assertEqual(v["argv"][0], str(Path(json.loads(self.cfg.read_text())["claude_bin"])))
-            self.assertEqual(v["argv"][v["argv"].index("--model") + 1], "claude-sonnet-5-5")
+            self.assertEqual(v["argv"][v["argv"].index("--model") + 1], "claude-opus-5-5")
             self.assertEqual(v["env"]["USTABASI_ACCOUNT"], "a")
             self.assertNotIn("USTABASI_PROVIDER", v["env"])
 
         # `show` names the engine and model of every run
         show = self.cli("show", str(tid))
         self.assertIn("models: worker gemini-4-neon-xhigh (Gemini) · triage claude-opus-5-5 (Claude) · "
-                      "verifier claude-sonnet-5-5 (Claude)", show)
+                      "verifier claude-opus-5-5 (Claude)", show)
         runs = show.split("\nRuns:\n", 1)[1].split("\n\n", 1)[0].splitlines()
         self.assertEqual(len([r for r in runs if " worker " in r]), len(workers))
         for line in runs:
             if " worker " in line:
                 self.assertIn("Gemini gemini-4-neon-xhigh  (g)", line)
             elif " verifier " in line:
-                self.assertIn("Claude claude-sonnet-5-5  (a)", line)
+                self.assertIn("Claude claude-opus-5-5  (a)", line)
             else:
                 self.assertIn("check    shell, no model", line)
         # the queue's own start line carries the engine (the board reads it there)
@@ -114,7 +114,7 @@ class OwnModelTest(GeminiModelCase):
         starts = [m for (m,) in conn.execute("SELECT msg FROM events WHERE ticket_id=? AND kind='start'", (tid,))]
         conn.close()
         self.assertTrue(any(m.endswith("model gemini-4-neon-xhigh account g engine gemini") for m in starts), starts)
-        self.assertTrue(any(m.endswith("model claude-sonnet-5-5 account a engine claude") for m in starts), starts)
+        self.assertTrue(any(m.endswith("model claude-opus-5-5 account a engine claude") for m in starts), starts)
 
     def test_a_gemini_verifier_model_leaves_the_worker_on_claude(self):
         tid = self.filed("--verifier-model", "gemini-4-neon-high")
@@ -336,7 +336,7 @@ class PiecesTest(unittest.TestCase):
         self.assertEqual(argv[argv.index("--model") + 1], "gemini-4-neon-high")
         # and the Claude run of a Claude role its Claude model
         argv, _ = supervisor._claude_argv(self.cfg, "verifier", {}, card, supervisor.accounts(self.cfg)[0])
-        self.assertEqual(argv[argv.index("--model") + 1], "claude-sonnet-5-5")
+        self.assertEqual(argv[argv.index("--model") + 1], "claude-opus-5-5")
 
     def test_a_pinned_gemini_account_is_the_one_a_gemini_role_gets(self):
         self.cfg["gemini_accounts"].append({"name": "g2", "dir": str(google_home(self.tmp / "g2"))})

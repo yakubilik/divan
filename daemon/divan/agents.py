@@ -156,6 +156,7 @@ def _one(path: Path, scope: str) -> dict | None:
         "name": name,
         "label": h.get("label") or name.replace("-", " ").replace("_", " "),
         "description": (h.get("description") or "").strip()[:200],
+        "about_id": stock_about(h.get("description")),
         "color": _hex(h.get("color")) or COLORS[seed % len(COLORS)],
         "glyph": h.get("glyph") or GLYPHS[seed % len(GLYPHS)],
         "model": h.get("model") or None,
@@ -255,6 +256,18 @@ SOURCES: list[dict] = [
      "about": "One agent with many abilities: it reads the right skill for the job instead of improvising."},
 ]
 _BY_ID = {s["id"]: s for s in SOURCES}
+
+
+def stock_about(description: str | None) -> str | None:
+    """Which description this app wrote itself, by id: a store agent's `about`
+    (written into its file on install) or the creator's. The clients show those
+    in the reader's language; one the owner changed is theirs, shown as written."""
+    text = (description or "").strip()
+    if text == CREATOR_ABOUT:
+        return "creator"
+    return next((s["id"] for s in SOURCES if s.get("about") == text), None) if text else None
+
+
 _TREES: dict[str, tuple[float, list[str]]] = {}
 _TREE_TTL = 24 * 3600.0
 MAX_AGENT_BYTES = 200_000
@@ -812,6 +825,7 @@ def uninstall(name: str, account_home: str | None) -> bool:
 # ── the built-in agent that writes other agents ───────────────────────────
 
 CREATOR_ID = "builtin:agent-creator"
+CREATOR_ABOUT = "Asks what you want, then writes an agent for you."
 
 CREATOR_BODY = """You build agents for this app, by talking to the person and then writing the
 agent's definition file yourself.
@@ -878,7 +892,7 @@ def builtin(account_home: str | None) -> dict:
     d = str(_own_agents_dir(account_home))
     return {
         "id": CREATOR_ID, "name": "agent-creator", "label": "Agent creator",
-        "description": "Asks what you want, then writes an agent for you.",
+        "description": CREATOR_ABOUT, "about_id": "creator",
         "color": "#9A6BD8", "glyph": "✨", "model": None, "scope": "builtin",
         "path": "", "prompt": CREATOR_BODY.replace("{DIR}", d),
     }

@@ -305,9 +305,10 @@ VERIFIER_SCHEMA = {
                           "description": "Tests that would be worth having but the card did not ask for. "
                                          "Advisory: never a reason to fail."},
         "defects": {"type": "array", "items": {"type": "string"},
-                    "description": "Concrete bugs in the diff that break a done criterion, the code or the "
-                                   "project's conventions, with file:line. A defect fails the ticket, so "
-                                   "only what actually breaks something goes here."},
+                    "description": "What fails the ticket, as `file:line — what goes wrong, in which case`: "
+                                   "a bug in the diff that breaks a done criterion, the code or the project's "
+                                   "conventions, and the code review's two codebase findings (an existing helper "
+                                   "reimplemented, code left with no caller). Nothing weaker goes here."},
         "summary": {"type": "string"},
     },
     "required": ["verdict", "findings", "missing_tests", "defects", "summary"],
@@ -757,8 +758,10 @@ def _previous_verdict_block(previous: dict | None) -> str:
     lines += ["", "A criterion you marked `met` last round stays met unless the diff since then changed it: "
                   "carry it over, do not re-derive it. Spend your reading on the items that were open. "
                   "An objection you did not raise last round is not a reason to fail now unless it breaks "
-                  "a done criterion; it goes under `missing_tests` (advisory) instead. The worker was "
-                  "told to fix this list, not a new one."]
+                  "a done criterion or is a concrete case that goes wrong (a bug, a race, a security hole, "
+                  "lost data) in code this diff introduces; anything weaker goes under `missing_tests` "
+                  "(advisory) instead. The worker was told to fix your list: a new objection has to clear "
+                  "that bar."]
     return "\n".join(lines)
 
 
@@ -771,7 +774,8 @@ def _skipped_block(skipped: list[str] | None) -> str:
              "You already judged this round and passed it, but your findings said nothing about these done "
              "criteria, so that pass was not accepted:"]
     lines += [f"  - {c}" for c in skipped]
-    lines += ["Judge them now, together with the rest. A verdict that skips a criterion again goes to the owner as blocked."]
+    lines += ["Judge them now, together with the rest. A verdict that skips a criterion again goes to the owner as blocked.",
+              "Your code review in that run found no defect: add one now only for a concrete case that goes wrong."]
     return "\n".join(lines)
 
 
@@ -791,7 +795,7 @@ def verifier_owner_rule(owner_language: str) -> str:
 def verifier_prompt(ticket, card: dict, notes: list[dict], report: dict | None, diff: str, check_output: str, check_exit: int | None, previous: dict | None = None,
                     delivery: dict | None = None, skipped: list[str] | None = None,
                     owner_language: str = "en") -> str:
-    return f"""You are an independent verifier. A worker session you cannot see implemented the ticket below. Your job is to decide whether the work is actually done, based on the ticket, the diff and the test evidence. You are read-only: inspect files in the worktree with Read/Grep/Glob, do not modify anything.
+    return f"""You are an independent verifier. A worker session you cannot see implemented the ticket below. Your job is to decide whether the work is actually done, based on the ticket, the diff and the test evidence, and to review its code: nobody else reads this change before it merges. You are read-only: inspect files in the worktree with Read/Grep/Glob, do not modify anything.
 
 Be skeptical. The worker's own report is a claim, not evidence. A criterion counts as met when the diff implements it AND you can see that it holds: a test that covers it, reproducible check output, or — for documents, configuration and other work a unit test does not fit — the file itself, read by you, saying what the criterion demands. Judge the ticket's own criteria, not the ticket you would have written. Prefer black-box thinking: for each criterion, ask "how would I know from the ticket alone?" and go and look.
 
@@ -812,11 +816,20 @@ output tail:
 === DIFF against {ticket['base_branch']} ===
 {diff}
 
+=== CODE REVIEW ===
+After the criteria, review the diff the way a senior engineer reviews a pull request. Read each changed file around its hunks, and search the repository for the callers of every function, field, message or config key whose behaviour the diff changes. Review what this diff introduces or changes: a problem that was there before, which the diff neither causes nor makes reachable, is not a defect (one sentence of the summary at most). Look for:
+- correctness: wrong logic, unhandled edge cases (empty, None, zero, very large, non-ASCII), off-by-one, swallowed or wrong error handling, a changed contract a caller still relies on;
+- concurrency and lifecycle: races, a missing await, cancellation or a crash that leaves state half-written, processes, files or connections never closed;
+- security: secrets in argv, logs or responses, a missing permission or input check at a trust boundary, shell or SQL built from input, a path that can escape its folder;
+- data loss: anything that can delete, overwrite or silently drop data that is not the change's own;
+- the codebase: new code that reimplements a helper the repository already has (search for one that does what each new function does: two copies drift apart), or code the change leaves with no caller.
+A finding is a defect when you can state the concrete input or sequence that goes wrong, or, for the codebase items, name the existing helper with its file:line or show that nothing calls the code any more. A suspicion you cannot back that way is not a defect, and neither is taste: naming, formatting, how working code is arranged.
+
 === VERDICT RULES ===
 - verdict=pass when every criterion is `met` and there are no defects. Nothing else fails a ticket.
 - Give exactly one finding per done criterion, its `criterion` starting with the item's number from the list above (`1. ...`). A criterion with no finding has not been checked, and a pass that leaves one out is not accepted.
 - `missing_tests` is advisory: tests worth having that the card did not ask for. They are recorded and shown to the owner; they do not send the work back and they do not make a criterion `unmet`. Do not put a criterion's missing proof here — that is the criterion being `untested`.
-- List defects with file:line and a one-sentence reason. Do not invent style nits; only things that break the ticket, the code, or the project's conventions in a way that matters.
+- List defects, from the criteria and from the code review, as `file:line — what goes wrong, in which case`, held to the code review's bar above. No style nits.
 - Notes in the ticket labelled `[user]` are the owner's; `[hermes]` and `[triage]` are the queue's own assistant. A note is not a done criterion — the list above is.
 - A criterion that reads `<decision>: settled by the owner <date> — <their words>` was rewritten to the owner's own decision after they answered the worker's question about it (the event log keeps the old wording). That wording IS the card's criterion: judge it as written — `met` when the diff respects their decision — and never fail the ticket because the original wording was not implemented.
 - A criterion that a `[user]` note explicitly withdraws ("don't do X", "X is not needed", "skip X") is not a reason to fail: the owner took it back, so its finding is `met` with a detail quoting their note, and the worker is not sent back over it. Only their `[user]` notes withdraw anything — never `[hermes]` or `[triage]`. Criteria the owner added mid-ticket are already in that list (their notes say `added as done criterion N`) and bind exactly like the rest: each needs its finding, and a pass without one is not accepted.
@@ -873,10 +886,10 @@ def ceiling_prompt(ticket, card: dict, notes: list[dict], report: dict | None, v
              json.dumps(verdict or {}, indent=2, ensure_ascii=False),
              "",
              "=== THE THREE OUTCOMES ===",
-             "1. ACCEPT — the done criteria are met in substance and what the verifier still objects to is a test the card never asked for, a wording, a check whose scope it keeps widening, or a difference of taste. The work merges as it stands. This is the usual answer to a ticket that went three rounds: look for it first.",
-             "2. RETRY — one concrete thing the card asked for is genuinely not there, and one more round with a narrow brief would close it. `note` is that brief: name exactly what to close and say that everything else is out of scope. "
-             + ("NOT AVAILABLE THIS TIME: the retry has already been spent on this ticket, so choose accept or ask." if retry_used else "One retry per ticket."),
-             "3. ASK — the ticket cannot be closed without a choice only the owner can make: a trade-off, a spend, a change of scope the owner has to agree to, a product decision. `question` is ONE sentence in " + language_name(owner_language) + ", asked straight at them, answerable in one line from a phone. Findings, file paths and what was tried do not go in the question.",
+             "1. ACCEPT — the done criteria are met in substance and what the verifier still objects to is a test the card never asked for, a wording, a check whose scope it keeps widening, or a difference of taste. The work merges as it stands. This is the usual answer to a ticket that went three rounds: look for it first. It is never the answer to a defect that shows a concrete case going wrong (a bug, a race, a security hole, lost data): read the code, and if the case is real, that is a retry, or an ask once the retry is spent.",
+             "2. RETRY — one concrete thing the card asked for is genuinely not there, or a real bug the verifier showed is still in the code, and one more round with a narrow brief would close it. `note` is that brief: name exactly what to close and say that everything else is out of scope. "
+             + ("NOT AVAILABLE THIS TIME: the retry has already been spent on this ticket, so choose accept or ask; a real bug still in the code is an ask." if retry_used else "One retry per ticket."),
+             "3. ASK — the ticket cannot be closed without a choice only the owner can make: a trade-off, a spend, a change of scope the owner has to agree to, a product decision, or whether to merge with a real bug still in the code once the retry is spent. `question` is ONE sentence in " + language_name(owner_language) + ", asked straight at them, answerable in one line from a phone. Findings, file paths and what was tried do not go in the question.",
              "",
              "=== RULES ===",
              "- Do not do the ticket. Do not edit, commit or merge; you are deciding, not working.",
