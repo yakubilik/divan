@@ -3,17 +3,21 @@ the chat a computer opens once to say how.
 
     python -m pytest -q tests/test_phone_pairing.py
 
-No door is opened here: `Server.link_door` is what `divan serve` sets once it
-has opened one, and the tests set it to stand for that.
+No door is opened here: `Server.link_door` and `link_carrier` are what
+`divan serve` hands over once it has opened them (`link_opened`), and the tests
+set them to stand for that.
 """
 from __future__ import annotations
 
 import asyncio
+import inspect
 import time
+from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+import divan.__main__ as cli
 from divan import config, link
 from divan.config import Config, Device
 from divan.errors import Err
@@ -22,6 +26,15 @@ from divan.server import PHONE_CHAT_KEY, Server
 
 def device(did: str, **kw) -> Device:
     return Device(id=did, name=did, token_hash="0" * 64, created_at=time.time(), **kw)
+
+
+def open_door(srv: Server, carrier: bool = True) -> None:
+    srv.link_door = object()
+    srv.link_carrier = object() if carrier else None
+
+
+def chats(srv: Server) -> int:
+    return srv.db._c.execute("SELECT COUNT(*) FROM chats").fetchone()[0]
 
 
 @pytest.fixture
@@ -53,7 +66,7 @@ def test_no_door_no_code(srv):
 
 
 def test_a_code_with_its_qr_and_the_way_to_the_door(srv):
-    srv.link_door = object()
+    open_door(srv)
     got = asyncio.run(srv.h_pair_phone(device("web"), {}))
     q = parse_qs(urlsplit(got["link"]).query)
     assert got["link"].startswith("divan://link?") and q["w"] == ["phone.example.org"]
@@ -66,15 +79,25 @@ def test_a_code_with_its_qr_and_the_way_to_the_door(srv):
 
 
 def test_no_way_to_the_door_is_said_so(srv):
-    srv.link_door = object()
+    open_door(srv)
     srv.cfg.link_tunnel = ""
     with pytest.raises(Err) as exc:
         asyncio.run(srv.h_pair_phone(device("web"), {}))
     assert exc.value.code == "link_unreachable"
 
 
+def test_a_tunnel_whose_carrier_did_not_open_is_not_a_way(srv, monkeypatch):
+    open_door(srv, carrier=False)
+    with pytest.raises(Err) as exc:
+        asyncio.run(srv.h_pair_phone(device("web"), {}))
+    assert exc.value.code == "link_unreachable", "a dead tunnel is all there is"
+    monkeypatch.setattr(config, "lan_ip", lambda: "192.168.1.5")
+    q = parse_qs(urlsplit(asyncio.run(srv.h_pair_phone(device("web"), {}))["link"]).query)
+    assert q["a"] == [f"192.168.1.5:{srv.cfg.resolve_link_port()}"] and "w" not in q
+
+
 def test_codes_asked_for_again_and_again_do_not_pile_up(srv):
-    srv.link_door = object()
+    open_door(srv)
     for _ in range(3):
         asyncio.run(srv.h_pair_phone(device("web"), {}))
     pending = link.link_dir() / "pending"
@@ -105,15 +128,23 @@ def test_a_pairing_is_told_to_every_screen(srv):
     assert paired and paired[0]["data"] == {"device_id": "iphone", "name": "iphone"}
 
 
+def test_no_phone_chat_without_a_door_or_a_way_to_it(srv):
+    before = chats(srv)
+    assert asyncio.run(srv.offer_phone()) is None, "no door"
+    open_door(srv, carrier=False)
+    assert asyncio.run(srv.offer_phone()) is None, "a door, and no way to it"
+    assert chats(srv) == before and not srv.db.meta_get(PHONE_CHAT_KEY)
+
+
 def test_the_phone_chat_is_opened_once_and_never_again(srv):
-    assert asyncio.run(srv.offer_phone()) is None, "no door, no chat"
-    srv.link_door = object()
+    open_door(srv)
     cid = asyncio.run(srv.offer_phone())
     chat = srv.db.get_chat(cid)
     assert chat["title"] == "Connect your phone"
     said = [e for e in srv.db.events(cid) if e["event"] == "message.assistant"]
     assert len(said) == 1 and said[0]["data"]["origin"] == {"kind": "pair_phone"}
-    assert "**Show QR code**" in said[0]["data"]["text"] and "apps.apple.com/app/id6815430115" in said[0]["data"]["text"]
+    assert "**Show QR code**" in said[0]["data"]["text"]
+    assert "[Divan AI](https://apps.apple.com/app/id6815430115)" in said[0]["data"]["text"]
     assert not [e for e in srv.db.events(cid) if e["event"] == "turn.started"], "no turn ran"
     # Deleted, and the computer started again: it stays gone.
     srv.db.delete_chat(cid)
@@ -121,7 +152,41 @@ def test_the_phone_chat_is_opened_once_and_never_again(srv):
 
 
 def test_no_phone_chat_where_a_phone_is_paired(srv):
-    srv.link_door = object()
+    open_door(srv)
     srv.cfg.devices["app"] = device("app", app=True)
     assert asyncio.run(srv.offer_phone()) is None
 
+
+
+def test_a_chat_whose_message_was_not_written_goes_and_is_offered_again(srv):
+    open_door(srv)
+    before = chats(srv)
+    srv.say_at_home = AsyncMock(side_effect=OSError("disk full"))
+    assert asyncio.run(srv.offer_phone()) is None
+    assert chats(srv) == before and not srv.db.meta_get(PHONE_CHAT_KEY)
+    assert [m["event"] for m in srv.told] == ["chat.created", "chat.deleted"]
+    del srv.say_at_home
+    assert asyncio.run(srv.offer_phone()) and srv.db.meta_get(PHONE_CHAT_KEY)
+
+
+def test_the_phone_chat_on_a_computer_that_is_not_a_demo(srv):
+    srv.cfg.demo = False
+    srv.catalog = lambda: {"claude": {"models": [{"id": "opus", "efforts": ["high"]}], "efforts": ["high"],
+                                      "perm_modes": ["bypass"]}}
+    srv._live_account = AsyncMock(return_value=None)
+    open_door(srv)
+    chat = srv.db.get_chat(asyncio.run(srv.offer_phone()))
+    assert (chat["provider"], chat["model"], chat["title"]) == ("claude", "opus", "Connect your phone")
+
+
+def test_serve_hands_its_doors_over_and_the_chat_is_offered(srv):
+    # `divan serve` opens the door and the carrier, and only it can say so.
+    assert "phone = srv.link_opened(door, carrier)" in inspect.getsource(cli.cmd_serve)
+
+    async def go(door, carrier):
+        task = srv.link_opened(door, carrier)
+        return task and await task
+    assert asyncio.run(go(None, None)) is None and srv.link_door is None
+    door, carrier = object(), object()
+    cid = asyncio.run(go(door, carrier))
+    assert (srv.link_door, srv.link_carrier) == (door, carrier) and srv.db.get_chat(cid)

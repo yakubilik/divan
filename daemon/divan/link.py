@@ -293,30 +293,32 @@ def pair_link(fp: str, code: str, addrs: list[str], name: str, relay: str = "", 
     return "divan://link?" + urlencode(q)
 
 
-def pairing_route(cfg: Config) -> tuple[list[str], str, str]:
+def pairing_route(cfg: Config, tunnel_up: bool = True) -> tuple[list[str], str, str]:
     """Where a phone would find this door: its addresses, the relay and the
     tunnel the link names. Err `link_off` when the door is off, and
     `link_unreachable` when none of the three is there (no network yet, and
-    neither a relay nor a tunnel), since a code with no way to it pairs nobody."""
+    neither a relay nor a tunnel), since a code with no way to it pairs nobody.
+    Not `tunnel_up` is a tunnel whose carrier did not open: a name that leads
+    nowhere is left out, and does not count as a way."""
     if not cfg.link:
         raise Err("link_off", "The link door is off. Set `link = true` in "
                   f"{config_mod.CONFIG_PATH} and restart the daemon, then pair again.")
     port = cfg.resolve_link_port()
     addrs = [f"{ip}:{port}" for ip in dict.fromkeys([config_mod.lan_ip(), config_mod.tailscale_ip()]) if ip]
     relay = cfg.link_relay if parse_relay(cfg.link_relay) else ""
-    tunnel = parse_tunnel(cfg.link_tunnel) or ""
+    tunnel = (parse_tunnel(cfg.link_tunnel) or "") if tunnel_up else ""
     if not addrs and not relay and not tunnel:
         raise Err("link_unreachable", "No address a phone could reach this computer on (no network?).")
     return addrs, relay, tunnel
 
 
-def phone_pairing(cfg: Config, name: str) -> tuple[str, list[str]]:
+def phone_pairing(cfg: Config, name: str, tunnel_up: bool = True) -> tuple[str, list[str]]:
     """A new pairing link for a device to be called `name`, and the addresses
     in it: what `divan pair --link` prints and the panel's QR code holds
     (`pair.phone`). Every call mints a code of its own, good once for
     PAIR_TTL_S; `mint_code` sweeps the expired ones, so a panel asking again
     every few minutes keeps a handful of files, not a pile."""
-    addrs, relay, tunnel = pairing_route(cfg)
+    addrs, relay, tunnel = pairing_route(cfg, tunnel_up)
     return pair_link(Identity.load().fp, mint_code(name), addrs, cfg.host_name, relay, tunnel), addrs
 
 

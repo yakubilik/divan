@@ -184,7 +184,6 @@ def cmd_serve(args: argparse.Namespace) -> None:
                           file=sys.stderr)
                     logging.getLogger("rac.link").error("tunnel carrier not opened: %s", exc)
                     carrier = None
-        srv.link_door = door
         linked = asyncio.create_task(srv.link_peers.run())
         reaper = asyncio.create_task(srv.reaper())
         # A device revoked from the CLI loses its open sockets within a second.
@@ -212,8 +211,9 @@ def cmd_serve(args: argparse.Namespace) -> None:
         # Meetings a restart cut off carry on from the piece they were on.
         meetings = asyncio.create_task(srv.meetings.recover())
         srv.install_starters()
-        # Once, ever: a chat that says how to put this computer on a phone.
-        phone = asyncio.create_task(srv.offer_phone())
+        # Which doors are open, and once, ever, a chat that says how to put this
+        # computer on a phone.
+        phone = srv.link_opened(door, carrier)
 
         async def stopper() -> None:
             """Stand down once an update has been staged.
@@ -253,7 +253,8 @@ def cmd_serve(args: argparse.Namespace) -> None:
             watch.cancel()
             learner.cancel()
             meetings.cancel()
-            phone.cancel()
+            if phone is not None:
+                phone.cancel()
             await srv.meetings.close()
             stop.cancel()
             if relayer is not None:
