@@ -52,6 +52,7 @@ from . import usage as usagemod
 from .errors import Err
 from . import agent_art, agents, projectmarks, tools
 from . import fleet as fleetmod
+from . import link as linkmod
 from . import link_peer
 from . import preview as previewmod
 from .push import send_push
@@ -135,6 +136,27 @@ HANDOVER_PUSH_TEXT = {
 LINK_PUSH_TEXT = {
     "en": "A new device was paired with this computer: {name}",
 }
+
+# The chat a computer opens by itself, once, when its link door is open and no
+# phone is paired with it (`offer_phone`): how to put it on a phone, for
+# somebody who has only ever reached it from a browser. Step 3's button is the
+# panel's, drawn under the message for its `origin` (docs/PROTOCOL.md): a QR
+# code in the chat would be a code spent or stale ten minutes later. The phone
+# app shows an origin it does not know as the words alone, which is all a
+# phone that is reading this needs. Words in `phone_chat` of the pack.
+PHONE_CHAT_TEXT = {
+    "en": {
+        "title": "Connect your phone",
+        "text": (
+            "1. On your iPhone, download [Divan AI](https://apps.apple.com/app/id6815430115) from the App Store.\n"
+            "2. Open the app and tap **Pair now** at the bottom of the first screen (or **Add computer**, "
+            "if the app already has one).\n"
+            "3. Press **Show QR code** below and point the phone's camera at the code.\n"
+            "4. Once connected, all your chats are on your phone too."),
+    },
+}
+#: meta: the chat `offer_phone` opened, so that it is opened once, ever.
+PHONE_CHAT_KEY = "phone_chat"
 
 TUNNEL_PUSH_TEXT = {
     "en": {"new_address": "Tunnel: {name} connected from a new address, {addr}",
@@ -528,6 +550,11 @@ class Server:
         self.peer_spares = fleetmod.Spares()
         self.tunnel_lock = TunnelLock()
         self.tunnel_access = TunnelAccess()
+        #: The link door and its tunnel's carrier, once `divan serve` has
+        #: opened them (`link_opened`): what `pair.phone` and `offer_phone` ask
+        #: about, not `link` in the file, which a restart may not have acted on.
+        self.link_door = None
+        self.link_carrier = None
         self.plane_key = plane_gw.load_key(CONFIG_DIR / "plane-gate.key")
         # What a tunnel sign-in's browser token is derived from (`tunnel_pair`).
         self.pair_key = plane_gw.load_key(CONFIG_DIR / "tunnel-pair.key")
@@ -2364,8 +2391,12 @@ class Server:
             })
 
     def link_paired(self, new: Device) -> None:
-        """Tell the phones already paired that another one just was (link.py)."""
+        """Tell the phones already paired that another one just was (link.py),
+        and every screen, so that a panel showing a pairing code can say it
+        worked (`phone.paired`)."""
         async def push() -> None:
+            await self.broadcast({"seq": None, "chat_id": None, "event": "phone.paired",
+                                  "data": {"device_id": new.id, "name": new.name}, "ts": time.time()})
             for d in self._phones():
                 if d.id == new.id:
                     continue
@@ -2376,6 +2407,68 @@ class Server:
         task = asyncio.create_task(push())
         self._alerts.add(task)
         task.add_done_callback(self._alerts.discard)
+
+    async def h_pair_phone(self, dev: Device, d: dict) -> dict:
+        """A link pairing code for a phone, as `divan pair --link` makes one,
+        with its QR code drawn here so that the panel needs nothing of its own
+        to show it. Good once, for `link.PAIR_TTL_S`: the panel asks again
+        before it runs out. Any device may ask, a browser behind the tunnel
+        too: that is who has no other way to it, and it can already start a
+        chat whose agent runs `divan pair --link`."""
+        if self.link_door is None:
+            raise Err("link_off", "the link door is not open on this computer")
+        text, _ = await asyncio.to_thread(linkmod.phone_pairing, self.cfg, "iPhone", self.link_carrier is not None)
+        log.info("pair.phone: a pairing code for %s (%s)", dev.name, dev.id)
+        return {"link": text, "expires_at": int(time.time()) + linkmod.PAIR_TTL_S,
+                "expires_in": linkmod.PAIR_TTL_S, "svg": await asyncio.to_thread(linkmod.qr_svg, text),
+                "phone_paired": self.cfg.has_phone()}
+
+    def link_opened(self, door, carrier) -> asyncio.Task | None:
+        """What `divan serve` opened of the link door: the door (None when it
+        is off or did not open) and its tunnel's carrier (None when there is no
+        tunnel, or its port was taken: then no link names the tunnel). With a
+        door, the phone chat is offered (`offer_phone`); the task, to cancel."""
+        self.link_door, self.link_carrier = door, carrier
+        return asyncio.create_task(self.offer_phone()) if door is not None else None
+
+    async def offer_phone(self) -> str | None:
+        """Once, ever, on a computer whose link door could pair a phone and
+        that no phone is paired with: a chat that says how to connect one,
+        written by the computer itself (no turn, no push). Recorded the moment
+        it is said, so neither a restart nor the person deleting or archiving
+        it brings it back; a chat whose message could not be written is taken
+        away again, and the next start tries once more. The chat's id, or None
+        when nothing was opened."""
+        if self.link_door is None or self.cfg.has_phone() or self.db.meta_get(PHONE_CHAT_KEY):
+            return None
+        try:
+            await asyncio.to_thread(linkmod.pairing_route, self.cfg, self.link_carrier is not None)
+        except Err:
+            return None
+        said = push_words(PHONE_CHAT_TEXT, "phone_chat", self.cfg.language or self.cfg.default_lang)
+        try:
+            # As a client opens one with nothing chosen: a demo machine too.
+            chat = await self.h_chat_create(None, {"title": said["title"]})
+        except Exception as exc:
+            # Tried again at the next start: nothing was recorded.
+            log.warning("the phone chat was not opened: %s", exc)
+            return None
+        try:
+            self.db.update_chat(chat["id"], title_by="user")
+            ev = await self.say_at_home(chat["id"], said["text"], residentsmod.DELIVERED_SEGMENT,
+                                        {"kind": "pair_phone"}, {"kind": "notice", "title": said["title"]})
+            if ev is None:
+                raise RuntimeError("the chat was gone before its message was written")
+        except Exception as exc:
+            log.warning("the phone chat's message was not written, so the chat goes: %s", exc)
+            try:
+                await self.h_chat_delete(None, {"chat_id": chat["id"]})
+            except Exception as gone:
+                log.warning("the empty phone chat %s stays: %s", chat["id"], gone)
+            return None
+        self.db.meta_set(PHONE_CHAT_KEY, chat["id"])
+        log.info("opened the phone chat %s", chat["id"])
+        return chat["id"]
 
     # ── uploads (attachments) ──────────────────────────────────────────────
     async def upload_request(self, request: Request, authorization: str = Header(default=""),

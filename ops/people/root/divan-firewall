@@ -13,7 +13,7 @@ SITE_CONF=/etc/divan-people/site.conf
 ANCHOR=com.apple/250.DivanPeople
 # Defaults for the names site.conf sets, so the tests can source this file.
 GROUP=divanpeople ADMIN_UID=501 UID_MIN=502 UID_MAX=599 GUARD_PORTS=8790:8899 DEVTOOLS_PORTS=9222:9229
-BROWSER_BASE=20000 BROWSER_SPAN=100 BROWSER_PORTS=20000:29999
+BROWSER_BASE=20000 BROWSER_SPAN=100 BROWSER_PORTS=20000:29999 LINK_PORTS=
 
 # People's daemons on this Mac may answer their own phones over the tailnet,
 # and may not open a connection into it: the tailnet is the admin's, with the
@@ -45,19 +45,26 @@ RULE
 # stopped or restarting, another user could otherwise bind its port and be
 # handed the tokens that the team door and the phones send to it.
 #
-#   person_rules UID PORT OUT IN    append one person's rules to the files OUT and IN
+#   person_rules UID PORT OUT IN [LINK]
+#                                   append one person's rules to the files OUT and IN
 person_rules() {
-  local uid=$1 port=$2 out=$3 in=$4 lo hi p
+  local uid=$1 port=$2 out=$3 in=$4 link=${5:-} lo hi p own=""
   lo=$((BROWSER_BASE + (uid - 500) * BROWSER_SPAN)); hi=$((lo + BROWSER_SPAN - 1))
   # A daemon owns two ports: its own, and the one after it, where its board
   # gateway (Plane, behind the daemon's pass) listens.
-  if [[ "$port" =~ ^[0-9]{4,5}$ ]]; then
-    for p in "$port" "$((port + 1))"; do
-      echo "pass out quick on lo0 proto tcp from any to any port $p user $uid flags S/SA no state" >> "$out"
-      echo "pass in quick on lo0 proto tcp from any to any port $p user $uid flags S/SA no state" >> "$in"
-      echo "block return in quick on lo0 proto tcp from any to any port $p flags S/SA" >> "$in"
-    done
+  [[ "$port" =~ ^[0-9]{4,5}$ ]] && own="$port $((port + 1))"
+  # And, on a site that gives people a link door (LINK_PORTS), two more in that
+  # range: the door and its tunnel's carrier, one above it (docs/LINK.md). The
+  # admin's tunnel reaches the carrier, so the listener is what is guarded.
+  if [ -n "$LINK_PORTS" ] && [[ "$link" =~ ^[0-9]{4,5}$ ]] \
+     && [ "$link" -ge "${LINK_PORTS%%:*}" ] && [ "$((link + 1))" -le "${LINK_PORTS##*:}" ]; then
+    own="$own $link $((link + 1))"
   fi
+  for p in $own; do
+    echo "pass out quick on lo0 proto tcp from any to any port $p user $uid flags S/SA no state" >> "$out"
+    echo "pass in quick on lo0 proto tcp from any to any port $p user $uid flags S/SA no state" >> "$in"
+    echo "block return in quick on lo0 proto tcp from any to any port $p flags S/SA" >> "$in"
+  done
   echo "pass in quick on lo0 proto tcp from any to any port $lo:$hi user $uid flags S/SA no state" >> "$in"
   echo "block return in quick on lo0 proto tcp from any to any port $lo:$hi flags S/SA" >> "$in"
   cat >> "$out" <<RULE
@@ -66,6 +73,9 @@ block return out quick on lo0 proto tcp from any to any port $GUARD_PORTS user $
 block return out quick on lo0 proto tcp from any to any port $DEVTOOLS_PORTS user $uid flags S/SA
 block return out quick on lo0 proto tcp from any to any port $BROWSER_PORTS user $uid flags S/SA
 RULE
+  if [ -n "$LINK_PORTS" ]; then
+    echo "block return out quick on lo0 proto tcp from any to any port $LINK_PORTS user $uid flags S/SA" >> "$out"
+  fi
 }
 
 # Every other port of these ranges is the admin's: only the admin may listen.
@@ -76,6 +86,10 @@ pass in quick on lo0 proto tcp from any to any port $BROWSER_PORTS user $ADMIN_U
 block return in quick on lo0 proto tcp from any to any port $GUARD_PORTS flags S/SA
 block return in quick on lo0 proto tcp from any to any port $BROWSER_PORTS flags S/SA
 RULE
+  if [ -n "$LINK_PORTS" ]; then
+    echo "pass in quick on lo0 proto tcp from any to any port $LINK_PORTS user $ADMIN_UID flags S/SA no state"
+    echo "block return in quick on lo0 proto tcp from any to any port $LINK_PORTS flags S/SA"
+  fi
 }
 
 # Sourced by the tests for its functions: nothing below runs then.
@@ -98,7 +112,9 @@ for name in $(dscl . -read "/Groups/$GROUP" GroupMembership 2>/dev/null | cut -d
   [[ "$uid" =~ ^[0-9]+$ ]] && [ "$uid" -ge "$UID_MIN" ] && [ "$uid" -le "$UID_MAX" ] || continue
   port=$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:DIVAN_PORT' \
          "/Library/LaunchDaemons/com.divan.person.$name.plist" 2>/dev/null)
-  person_rules "$uid" "$port" "$RULES" "$LISTEN"
+  link=$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:DIVAN_LINK_PORT' \
+         "/Library/LaunchDaemons/com.divan.person.$name.plist" 2>/dev/null)
+  person_rules "$uid" "$port" "$RULES" "$LISTEN" "$link"
 done
 cat "$LISTEN" >> "$RULES"
 admin_rules >> "$RULES"

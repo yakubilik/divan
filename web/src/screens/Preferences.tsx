@@ -25,6 +25,7 @@ import {
 } from '../ui/divan';
 import { Modal, ModalHead } from '../components/Modal';
 import { HandoverView } from '../components/Handover';
+import { PhonePairDialog } from '../components/PhonePair';
 import { ProviderMark } from '../components/Sidebar';
 import { Pool } from './Pool';
 import { hostAddr, hostName, onAnyEvent, useFleet, type HostSlot } from '../lib/fleet';
@@ -981,6 +982,7 @@ function ComputerDetail({ hostKey, slot, tools, npm, onTools }: {
     return tool ? !tool.version : !!versions && versions[p] === null;
   });
   const [installing, setInstalling] = useState<Provider | null>(null);
+  const [phone, setPhone] = useState(false);
   const roots = info?.roots ?? [];
 
   return (
@@ -1037,7 +1039,9 @@ function ComputerDetail({ hostKey, slot, tools, npm, onTools }: {
                   {roots.map((r) => <span key={r}>{tilde(r)}</span>)}
                 </span>
               ) : t('machineNotReported')} />
-            <Setting title={t('prefsPairedDevices')} meta={info ? String(info.connected_devices) : t('machineNotReported')} />
+            <Setting title={t('prefsPairedDevices')} meta={info ? String(info.connected_devices) : t('machineNotReported')}>
+              <Button small face="outline" label={t('phonePairButton')} disabled={!online} onClick={() => setPhone(true)} />
+            </Setting>
           </Column>
         </Columns>
       </div>
@@ -1047,6 +1051,7 @@ function ComputerDetail({ hostKey, slot, tools, npm, onTools }: {
       <div style={{ ...mono, fontSize: 12, color: T.ink3, padding: '12px 20px 16px', borderTop: `1px solid ${T.line}` }}>
         {factsLine(slot)}
       </div>
+      {phone && <PhonePairDialog hostKey={hostKey} onClose={() => setPhone(false)} />}
     </>
   );
 }

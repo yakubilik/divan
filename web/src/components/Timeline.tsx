@@ -24,6 +24,7 @@ import { blocks, counted, doingNow, langOf, tell, workOf, type Lang, type Step, 
 import { changedFiles, lineDiff, stepFace } from '../lib/step-face';
 import { activeLang, sendError, locale as uiLocale, t as tl } from '../lib/i18n';
 import { Marked } from './Marked';
+import { PhonePairButton } from './PhonePair';
 import { isMoney, moneyWhy } from '../lib/money';
 
 const OK_BG = C.okBg;
@@ -454,6 +455,7 @@ function Assistant({ item, hostKey, chatId }: { item: Extract<Item, { kind: 'ass
       )}
       <ShareContext.Provider value={where}><Prose text={stripLocalRefs(item.text, atts)} streaming={!item.done} fallback={!atts.length} /></ShareContext.Provider>
       {atts.length > 0 && <div style={{ marginTop: 8 }}><Attachments list={atts} hostKey={hostKey} /></div>}
+      {item.origin?.kind === 'pair_phone' && item.done && <PhonePairButton hostKey={hostKey} />}
       {!item.done && (
         <span style={{
           display: 'inline-block', width: 7, height: 15, marginLeft: 2, background: C.accent,
