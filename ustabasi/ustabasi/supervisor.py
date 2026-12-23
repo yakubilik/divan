@@ -5680,7 +5680,9 @@ def _red_is_the_tickets(conn, t, cfg: dict) -> None:
     if reds := red.read(out)[0]:
         tail = (tail[-1200:] + "\n\nEvery red file of this run, fix all of yours in one go (own: green without "
                 f"this change; main: red on {t['base_branch']} without it too, leave it; unknown: could not be told):\n"
-                + "\n".join(f"RED {whose} {what}" for what, whose in list(reds.items())[:10])
+                + "\n".join(f"RED {whose} {what}" for what, whose in sorted(
+                    reds.items(), key=lambda r: ("own", "unknown", "main").index(r[1]))[:10])
+                + (f"\n... and {len(reds) - 10} more, at the end of it" if len(reds) > 10 else "")
                 + f"\nThe whole output: {log_file}")
     if _base_check_pending(t):
         _finish_base_check(conn, t, cfg, code, tail)
@@ -8585,13 +8587,14 @@ PROGRESS = ("created", "note", "start", "report", "check", "verdict", "requeue",
 
 
 def _at_work(t, cfg: dict) -> bool:
-    """Is a session of this ticket still printing? A long worker run is no jam."""
+    """Is a session of this ticket printing or computing? A long worker run is no jam."""
     if t["status"] != "running" or t["stage"] == "check" or not t["run_dir"]:
         return False
     try:
-        return db.now() - (Path(t["run_dir"]) / "stdout.log").stat().st_mtime < cfg["stale_minutes"] * 60
+        printed = (Path(t["run_dir"]) / "stdout.log").stat().st_mtime
     except OSError:
-        return False
+        printed = 0
+    return db.now() - printed < cfg["stale_minutes"] * 60 or _group_busy(t["pid"], cfg)
 
 
 def _check_jam(conn, cfg: dict) -> None:

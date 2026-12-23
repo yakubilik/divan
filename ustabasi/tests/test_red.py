@@ -53,7 +53,7 @@ class RedTest(LoopCase):
         self.until(tid, "worker", 2)
         self.assertEqual(self.runs(tid, "triage"), 0, "nothing to ask: the change is why")
         said = self.last_prompt(tid, "worker")
-        self.assertIn("RED main api tests/a.py\nRED own api tests/b.py\n", said)
+        self.assertIn("RED own api tests/b.py\nRED main api tests/a.py\n", said)
         self.assertIn("The whole output: ", said)
 
     def test_a_red_of_the_base_costs_the_ticket_nothing_and_rings_once(self):
