@@ -1697,6 +1697,13 @@ class Server:
                 continue
             if chat.get("status") != "idle" or (s and s.is_busy()):
                 continue
+            recovering = getattr(self, "_recovery_chats", {}).get(cid)
+            if recovering is not None and not recovering.done():
+                # Every chat reads idle right after a start until the turn the
+                # restart cut is taken back or resumed (`resume_interrupted`):
+                # a notice that turn is still answering is not one left
+                # unanswered (#271, 23 Dec 2026: shown a second after an update).
+                continue
             since = int(checked.get(cid) or 0)
             events = sorted((e for e in self.db.tail_events(
                 cid, ("message.user", "message.assistant", "turn.done", "turn.error", "pool.exhausted"),
