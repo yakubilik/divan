@@ -110,6 +110,9 @@ export const editTicket = (key: string, id: number, card: {
 export const deleteTicket = (key: string, id: number, force = false) =>
   call<{ message?: string }>(key, 'ustabasi.delete', { id, force });
 
+/** A move that holds or releases a ticket waits for the queue's pass to end. */
+const MOVE_TIMEOUT_MS = 160_000;
+
 /** Move a card into a column of the board: at the bottom of it, or at
  *  `position` — an index in that column once the card has left it, which is
  *  how Queued is put in order of priority.
@@ -122,7 +125,7 @@ export const deleteTicket = (key: string, id: number, force = false) =>
  *  card. */
 export const moveCard = (key: string, cardId: string, column: string, position?: number) =>
   call<{ card: DivanCard; error: string | null }>(key, 'divan.card.move',
-    { card_id: cardId, column, ...(position != null ? { position } : {}) });
+    { card_id: cardId, column, ...(position != null ? { position } : {}) }, MOVE_TIMEOUT_MS);
 
 /** One card with **both faces**, and the live half where a ticket was filed for
  *  it. The board's cards carry the human face only — this is the one request
@@ -198,7 +201,7 @@ export const askBoard = <V = any>(key: string, type: string, data: Record<string
  *  why the queue was not asked to start it: the move stands all the same. */
 export const moveBoardItem = (key: string, itemId: string, column: DivanColumn, position?: number) =>
   call<{ item: BoardItem; error: string | null }>(key, 'board.item.move',
-    { item_id: itemId, column, ...(position != null ? { position } : {}) });
+    { item_id: itemId, column, ...(position != null ? { position } : {}) }, MOVE_TIMEOUT_MS);
 
 /** Who may know a product is on the company board: everybody, or admins only
  *  (`divan.project.update`). Only the admin's computer takes it. */

@@ -3611,19 +3611,27 @@ async def after_move(board: Board, card: dict,
     third value is the refusal's code where it has one.
     """
     error = code = None
-    filed = (card["ustabasi_id"] and card["executor"] == "coding_agent"
-             and card["agent_status"] not in ("verified", "cancelled"))
-    column, held = card["column"], card["agent_column"] == "ice_box"
-    if filed and (column == "ice_box" and not held or column in ("queued", "in_progress") and held):
-        try:
-            await (ustabasimod.release if held else ustabasimod.hold)(int(card["ustabasi_id"]))
-            # Again: stopping a run takes seconds, and the mirror may have moved it meanwhile.
-            board.move(card["id"], column)
-            card = board.placed_by_hand(card["id"], column) or card
-        except (ValueError, OSError, sqlite3.Error) as exc:
-            if warn:
-                warn("divan: %s %s: %s", "releasing" if held else "holding", card["id"], exc)
-            return board.get_card(card["id"]) or card, str(exc), None
+    async with _filing:
+        # Read under the lock: a hold waits for the queue's tick, and the card may have been
+        # dragged on by then.
+        card = board.get_card(card["id"]) or card
+        filed = (card["ustabasi_id"] and card["executor"] == "coding_agent"
+                 and card["agent_status"] not in ("verified", "cancelled"))
+        column, placed = card["column"], card["agent_column"]
+        held = placed == "ice_box"
+        if filed and (column == "ice_box" and not held
+                      or column in ("queued", "in_progress") and held):
+            try:
+                await (ustabasimod.release if held else ustabasimod.hold)(int(card["ustabasi_id"]))
+                card = board.get_card(card["id"]) or card
+                if card["agent_column"] == placed:      # else the mirror moved it, and will again
+                    card = board.placed_by_hand(card["id"], column) or card
+            except (ValueError, OSError, sqlite3.Error) as exc:
+                if warn:
+                    warn("divan: %s %s: %s", "releasing" if held else "holding", card["id"], exc)
+                return board.get_card(card["id"]) or card, str(exc), None
+            if not held:
+                return card, None, None                 # held now: there is nothing to start
     if wants_bumping(card):
         # The queue already holds this one, so the drag cannot start it —
         # there are only so many slots, and what runs is the queue's decision.

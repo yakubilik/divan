@@ -653,6 +653,14 @@ def cmd_cancel(a) -> None:
     print(f"#{a.id} cancelled")
 
 
+def _after_tick(conn) -> None:
+    """Wait for a running tick and keep the next one out until this command is done. A tick
+    writes in one go at its end: a run it is just starting would be missed, and one stopped
+    beside it would look to it like a crash. A busy one takes more than the usual 30 s."""
+    conn.execute("PRAGMA busy_timeout=120000")
+    conn.execute("BEGIN IMMEDIATE")
+
+
 def cmd_hold(a) -> None:
     """Put a ticket aside until `release`: nothing starts, merges or reminds about it.
 
@@ -661,6 +669,7 @@ def cmd_hold(a) -> None:
     stopped; its worktree, branch and session stay, and `release` runs that stage again.
     """
     with db.tx() as conn:
+        _after_tick(conn)
         t = db.get(conn, a.id)
         if not t:
             sys.exit("no such ticket")
@@ -671,7 +680,8 @@ def cmd_hold(a) -> None:
                 supervisor._kill_group(t["pid"])
                 supervisor.reap_run(conn, t, "ticket held")
             back = "queued" if t["status"] == "running" else t["status"]
-            db.update(conn, a.id, status="held", held_from=back, pid=None)
+            db.update(conn, a.id, status="held", held_from=back, pid=None,
+                      restart_requested=0, grace_at=None)
             db.event(conn, a.id, "held", words.say("events.held"))
     print(f"#{a.id} held; `ustabasi release {a.id}` lets it go on")
 
@@ -679,6 +689,7 @@ def cmd_hold(a) -> None:
 def cmd_release(a) -> None:
     """Let a held ticket go on from the status and stage it was held in."""
     with db.tx() as conn:
+        _after_tick(conn)
         t = db.get(conn, a.id)
         if not t:
             sys.exit("no such ticket")
@@ -887,7 +898,7 @@ def cmd_log(a) -> None:
 def cmd_clean(a) -> None:
     with db.tx() as conn:
         t = db.get(conn, a.id)
-        if t and t["status"] == "queued" and t["stage"] == "merge":
+        if t and t["status"] in ("queued", "held") and t["stage"] == "merge":
             sys.exit(f"#{a.id} is waiting in the merge stage; its worktree is what lands "
                      f"(`ustabasi cancel {a.id}` first to drop it)")
         scratch = bool(t) and supervisor.scratch_dir(t).exists()

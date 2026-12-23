@@ -395,9 +395,11 @@ def snapshot(project_for: Callable[[str], str | None] | None = None,
 #: How long the CLI is given to answer. `add` writes one row and prints a line;
 #: anything slower than this is a database somebody else is holding open.
 CLI_TIMEOUT = 20
+#: …and for `hold` and `release`, which wait for the supervisor's pass to end.
+HOLD_TIMEOUT = 150
 
 
-async def _cli(*args: str, stdin: str | None = None) -> str:
+async def _cli(*args: str, stdin: str | None = None, timeout: float = CLI_TIMEOUT) -> str:
     """Run the queue's CLI and hand back what it said, or raise what it said."""
     if not CLI.exists():
         raise ValueError("ustabasi is not installed on this machine")
@@ -409,7 +411,7 @@ async def _cli(*args: str, stdin: str | None = None) -> str:
         try:
             out, _ = await asyncio.wait_for(
                 proc.communicate((stdin or "").encode() if stdin is not None else None),
-                timeout=CLI_TIMEOUT)
+                timeout=timeout)
         except asyncio.TimeoutError:
             raise ValueError("ustabasi did not answer")
         msg = (out or b"").decode(errors="replace").strip()
@@ -461,12 +463,12 @@ async def cancel(ticket_id: int) -> dict:
 
 async def hold(ticket_id: int) -> dict:
     """Put a ticket aside until `release`. A running one is stopped."""
-    return {"ok": True, "message": await _cli("hold", str(int(ticket_id)))}
+    return {"ok": True, "message": await _cli("hold", str(int(ticket_id)), timeout=HOLD_TIMEOUT)}
 
 
 async def release(ticket_id: int) -> dict:
     """Let a held ticket go on where it was. One that is not held stays as it is."""
-    return {"ok": True, "message": await _cli("release", str(int(ticket_id)))}
+    return {"ok": True, "message": await _cli("release", str(int(ticket_id)), timeout=HOLD_TIMEOUT)}
 
 
 async def restart(ticket_id: int) -> dict:

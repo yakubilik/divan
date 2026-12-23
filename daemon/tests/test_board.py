@@ -13,6 +13,7 @@ The queue is a SQLite file and a stub CLI (`board_world.py`), as in
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import sqlite3
@@ -316,6 +317,10 @@ def test_the_backlog_holds_a_cards_ticket_until_it_leaves(world):
             assert await moved(request, id_field, "queued") == ("queued", "queued")
             assert await moved(request, id_field, "ice_box") == ("held", "ice_box")
             assert await moved(request, id_field, "in_progress") == ("queued", "queued")  # until a worker takes it
+        # Dragged back out while the hold still waits for the queue: the last drag wins.
+        await asyncio.gather(*(world.call("board.item.move", {"item_id": item["id"], "column": c})
+                               for c in ("ice_box", "queued")))
+        assert queue_status() == "queued"
         # What is finished is not held: the card moves and the ticket is left alone.
         world.status(1, "done")
         await world.call("board.snapshot")
