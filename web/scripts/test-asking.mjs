@@ -101,6 +101,12 @@ const STRIX = '- Can you sign in to ChatGPT once on the Mac, so the Strix scan r
   + '- If you would rather not sign in, should I use a paid API key for this scan? '
   + '- Can you sign in to ChatGPT once on the Mac, so the Strix scan runs on your ChatGPT subscription?';
 const FOLLOW = 'Got it. Should the scan also cover the staging site?';
+/** Triage's question on #276 (23 Dec 2026), translated, as the queue's record now keeps it:
+ *  whole. The record used to hold the push's cut, `- …will you leave the lid open…`, and this
+ *  window showed that with nothing to say what it was about. */
+const Q276 = "The Mac's lid is closed and it has nowhere to play sound, so the phone app closes at the "
+  + 'first tap in the test; will you leave the lid open until the tests end, plug in headphones '
+  + 'or a speaker, or shall we install a virtual sound output?';
 
 /** The two boards, with the studio's ticket asking the screenshot's question
  *  and the mini's ticket asking one of its own. `edit` moves a card the way the
@@ -399,6 +405,24 @@ group('a chat window stays while its finished turn is unread, closes once read, 
   await chats();
   ok('removing the chat from an online host’s loaded list removes its open window and tab and releases padding',
     !win() && !tab('chat:studio:q1') && room() === 0, `${winId()} ${!!tab('chat:studio:q1')} paddingRight=${room()}`);
+}
+
+// ── 7 ───────────────────────────────────────────────────────────────────────
+
+group('a long question is drawn whole in the window, its context first and nothing cut in front');
+{
+  await act(async () => {
+    w.history.pushState(null, '', '/');
+    w.dispatchEvent(new w.PopStateEvent('popstate', { state: null }));
+  });
+  studioCard = { agent_status: 'asking', agent_status_at: NOW, agent_detail: `- ${Q276}` };
+  await board();
+  if (winId() !== 'studio:k2' && row('studio:k2')) await click(btn('Reply', row('studio:k2')));
+  const said = [...(win()?.querySelectorAll('[data-asking-line="agent"]') ?? [])].pop();
+  const text = said?.lastElementChild?.textContent ?? '';
+  ok('the ticket asking it has its window open', winId() === 'studio:k2', winId());
+  ok('…and the window says the question word for word, with no ellipsis in front of it',
+    text === Q276 && !text.startsWith('…') && !said.querySelector('li'), JSON.stringify(text));
 }
 
 // ── the rules, without a document ───────────────────────────────────────────

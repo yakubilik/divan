@@ -426,6 +426,38 @@ for (const scheme of ['dark', 'light']) {
   );
 }
 
+// ── 5a · a long question is said whole ──────────────────────────────────────
+//
+// Triage's question on #276 (23 Dec 2026), translated, as the queue's record now
+// keeps it and the board's mirror copies it onto the card. The record used to
+// hold the push's cut, `- …will you leave the lid open…`, and every place below
+// said that with nothing to show what it was about. Each reads `agent_detail`:
+// none of them may cut its front.
+
+{
+  const Q276 = "The Mac's lid is closed and it has nowhere to play sound, so the phone app closes at the "
+    + 'first tap in the test; will you leave the lid open until the tests end, plug in headphones '
+    + 'or a speaker, or shall we install a virtual sound output?';
+  const C = require(path.join(root, 'src/card.ts'));
+  const D = require(path.join(root, 'src/dashboard.ts'));
+  const B = require(path.join(root, 'src/board.ts'));
+  const lid = paired('h1', 'studio', { reachable: true, at: NOW, snapshot: snapshot('studio', {
+    projects: [project('Quire', { waiting: 1, repos: ['/r/quire'] })],
+    cards: [card('l1', { project: 'Quire-id', status: 'asking', ustabasi: 276, at: NOW - MIN,
+                         title: 'Phone app: tests on the simulator', detail: `- ${Q276}` })] }) });
+  const v = view([lid]);
+  const c = v.cards[0];
+  const whole = (s) => s.replace(/^- /, '') === Q276;
+  const drawn = draw('dark', [lid]);
+  checks.push(
+    ['a long question is said whole wherever the phone says it: Waiting on you, the ticket, the Dashboard and the board',
+      whole(W.items(v)[0].said) && whole(C.asking(c, null, []).text) && whole(D.asks(v)[0].question)
+      && whole(B.line(c)) && whole(D.latest(v.cards))],
+    ['…and the Waiting on you card draws it, context first, with no ellipsis in front',
+      drawn.includes(Q276.replace(/'/g, '&#x27;')) && !drawn.includes('…will you')],
+  );
+}
+
 // ── 5b · not one colour of its own ──────────────────────────────────────────
 //
 // The screen is built out of the design system's parts, and the check for that
