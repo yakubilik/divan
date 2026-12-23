@@ -101,7 +101,8 @@ def whole_suite_runner(cmd: str | None) -> bool:
     like, optionally after `cd . &&`. Those run every module one after another and took
     #327 past the check's 45+25 minute ceiling nine times (night watch, 18 Oct 2026). A
     command that names test files, selects with -k, or chains anything else is narrower
-    on purpose and is not one of these.
+    on purpose and is not one of these. A script told to run everything (`--full`,
+    `make ci`) is one wherever it stands in the command.
     """
     if not cmd:
         return False
@@ -111,6 +112,8 @@ def whole_suite_runner(cmd: str | None) -> bool:
         words = list(lex)
     except ValueError:
         return False
+    if "--full" in words or ("make", "ci") in zip(words, words[1:]):
+        return True
     if words[:3] == ["cd", ".", "&&"] or words[:3] == ["cd", ".", ";"]:
         words = words[3:]
     if any(w and set(w) <= set("&|;<>()") for w in words):
@@ -153,9 +156,33 @@ def prefer_repo_default(cmd: str | None, repo: str) -> str | None:
     default = default_verify_cmd(config.load(), repo)
     if not default or default == cmd:
         return cmd
-    print(f"warning: verify_cmd `{cmd}` runs the whole suite serially; using this repo's"
+    print(f"warning: verify_cmd `{cmd}` runs the whole suite; using this repo's"
           f" default `{default}` instead", file=sys.stderr)
     return default
+
+
+#: Done criteria the queue cannot let a worker meet, and what to write instead.
+_IMPOSSIBLE_CRITERIA = (
+    (re.compile(r"\breview\w*\s+(sub-?)?agents?\b|\bsub-?agents?\b.{0,60}\breview", re.I | re.S),
+     "a worker can start no other agent, and the verifier reviews the whole diff of every ticket;"
+     " leave it out"),
+    (re.compile(r"(--full|\bmake ci)`?\s+(pass|is green|stays green|ends|exits|green)", re.I),
+     "a ticket tests what it changed, and local CI runs the rest after the merge; name the tests"
+     " of this ticket, or leave it to verify_cmd"),
+)
+
+
+def impossible_criterion(criteria: list[str] | None) -> str | None:
+    """Why a card with these done criteria would only come back blocked; None when it can be done.
+
+    23 Dec 2026: ten cards asked for a reviewer subagent, which rule 2b of the worker's prompt
+    forbids, and for the whole suite. Five blocked on the first, each after hours of the second.
+    """
+    for text in criteria or []:
+        for pattern, why in _IMPOSSIBLE_CRITERIA:
+            if pattern.search(str(text)):
+                return f"done criterion \"{' '.join(str(text).split())[:120]}\": {why}"
+    return None
 
 
 def default_base(repo: str) -> str:
@@ -277,6 +304,8 @@ def cmd_add(a) -> None:
         card["verify_cmd"] = prefer_repo_default(card["verify_cmd"], spec["repo"])
     if not card.get("done_criteria"):
         sys.exit("at least one done criterion is required; a ticket without a definition of done cannot be verified")
+    if problem := impossible_criterion(card["done_criteria"]):
+        sys.exit(problem)
     with db.tx() as conn:
         if depends_on and not db.get(conn, depends_on):
             sys.exit(f"--depends {depends_on}: no such ticket")
@@ -733,6 +762,8 @@ def cmd_edit(a) -> None:
         if a.goal is not None:
             card["goal"] = a.goal
         if a.criteria:
+            if problem := impossible_criterion(a.criteria):
+                sys.exit(problem)
             card = db.with_done_criteria(card, a.criteria)
         if a.verify is not None:
             a.verify = prefer_repo_default(a.verify, t["repo"])
