@@ -169,6 +169,9 @@ async def _finish_in_thread(func: Callable, *args, **kwargs) -> tuple[asyncio.Fu
 # came from.
 PANEL_DIR = Path(__file__).parent / "webui"
 STAMP = "build.json"
+# How long a file of an earlier panel is still served after an update, for the
+# tabs opened before it (`_keep_assets`).
+KEEP_ASSETS_S = 7 * 86400
 
 
 def repo_root() -> Path | None:
@@ -287,6 +290,42 @@ def panel_needs_build(panel: dict) -> bool:
     return panel.get("stale") is not False
 
 
+def _keep_assets(tmp: Path, now: float) -> dict[str, float]:
+    """Carry the served panel's files into the build that replaces it.
+
+    A tab opened before an update runs the panel it loaded, and that panel
+    fetches parts of itself later (a dictation's glow, a diagram, the
+    terminal) under the hashed names of its own build. An update that took
+    those away left the tab without them until somebody reloaded it. A name
+    carries its content's hash, so an old file never stands in for a new one.
+
+    Returns when each file carried over was first replaced, for the stamp; one
+    replaced longer ago than `KEEP_ASSETS_S` is left behind.
+    """
+    try:
+        before = json.loads((PANEL_DIR / STAMP).read_text(encoding="utf-8")).get("kept")
+    except (OSError, ValueError, AttributeError):
+        before = None
+    if not isinstance(before, dict):
+        before = {}
+    kept: dict[str, float] = {}
+    for old in sorted((PANEL_DIR / "assets").glob("*")):
+        new = tmp / "assets" / old.name
+        since = before.get(old.name, now)
+        if not isinstance(since, (int, float)) or since > now:
+            since = now
+        if new.exists() or not old.is_file() or now - since > KEEP_ASSETS_S:
+            continue
+        try:
+            shutil.copy2(old, new)
+        except OSError as exc:  # an old tab's loss, not a reason to hold the update
+            log.warning("could not keep %s for open tabs: %s", old.name, exc)
+            new.unlink(missing_ok=True)  # half a file is worse than none
+            continue
+        kept[old.name] = since
+    return kept
+
+
 async def build_panel(root: Path) -> tuple[bool, str]:
     """`npm run build`, into a directory nobody is serving yet.
 
@@ -333,9 +372,10 @@ async def build_panel(root: Path) -> tuple[bool, str]:
     # plugin — an unstamped bundle reads as "cannot be placed", which would
     # make this computer rebuild on every pass forever.
     head = (await revision(root)).get("sha")
+    now = time.time()
     try:
         (tmp / STAMP).write_text(
-            json.dumps({"sha": head, "built_at": time.time()}, indent=1),
+            json.dumps({"sha": head, "built_at": now, "kept": _keep_assets(tmp, now)}, indent=1),
             encoding="utf-8")
     except Exception as exc:
         shutil.rmtree(tmp, ignore_errors=True)
