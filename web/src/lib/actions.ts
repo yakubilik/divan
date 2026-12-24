@@ -78,14 +78,9 @@ export interface QueueNotice {
   /** The chat this notification was put in, where it is read and answered;
    *  null for one that opens no chat, and absent from an older daemon. */
   chat?: string | null;
-  /** A question that is not asked of the owner: Hermes still has it, or it
-   *  was settled or moved on. No banner and no count for it (inbox.ts). */
-  held?: boolean;
 }
-// `held: true`: this panel reads `QueueNotice.held`; a client that does not
-// say so is not given a held question at all (server.h_ustabasi_notifications).
 export const queueNotices = (key: string, after = 0) =>
-  call<{ available: boolean; items: QueueNotice[]; last: number }>(key, 'ustabasi.notifications', { after, held: true });
+  call<{ available: boolean; items: QueueNotice[]; last: number }>(key, 'ustabasi.notifications', { after });
 
 export const ticketNote = (key: string, id: number, text: string) =>
   call<{ message?: string }>(key, 'ustabasi.note', { id, text });

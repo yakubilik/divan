@@ -165,13 +165,10 @@ class Harness:
         wall = run(self.srv.h_ustabasi_list(None, {}))
         ticket = next(t for t in wall["tickets"] if t["id"] == TID)
         card = self.srv.db.divan.card_by_ustabasi(TID)
-        bell = run(self.srv.h_ustabasi_notifications(None, {"held": True}))     # the panel
-        phone = run(self.srv.h_ustabasi_notifications(None, {}))               # the app as installed
+        bell = run(self.srv.h_ustabasi_notifications(None, {}))
         return {"status": card["agent_status"], "detail": card["agent_detail"],
                 "ticket": ticket["status"], "held": bool(ticket.get("held")),
-                "banner": [i for i in bell["items"] if i["ticket"] == TID and i["kind"] == "blocked"
-                           and not i.get("held")],
-                "phone": [i for i in phone["items"] if i["ticket"] == TID and i["kind"] == "blocked"]}
+                "bell": bell["items"]}
 
     def banner_held_back(self, kind: str = "blocked", **extra) -> bool:
         """Whether the queue's own push for this notification is held back by the daemon."""
@@ -198,8 +195,7 @@ def test_a_question_hermes_settles_is_never_asking_and_pushes_nothing(held):
     seen.append(held.poll())
     assert [s["status"] for s in seen] == ["running", "running", "running", "running", "queued"]
     assert all(s["ticket"] != "blocked" for s in seen), "the wall's red count stays as it was"
-    assert all(s["banner"] == [] for s in seen), "the bell announces nothing"
-    assert all(s["phone"] == [] for s in seen), "the phone's inbox lists nothing that asks him"
+    assert all(s["bell"] == [] for s in seen), "the bell is given nothing to list or count"
     assert all(s["held"] for s in seen[1:4])
     assert held.chat()["archived"] == 1 and held.pushes == []
 
@@ -218,26 +214,39 @@ def test_a_turn_that_needs_the_owner_hands_the_question_over_with_one_push(held,
     held.surface()
     seen = held.poll()
     assert (seen["status"], seen["detail"], seen["ticket"]) == ("asking", QUESTION, "blocked")
-    assert len(seen["banner"]) == 1 and not seen["held"]
+    assert len(seen["bell"]) == 1 and not seen["held"]
     assert held.chat()["archived"] == 0 and held.pushes == [held.chat()["title"]]
     held.surface()
     held.follow()
     assert held.pushes == [held.chat()["title"]], "one push, not two"
 
 
-def test_the_phone_is_given_a_held_question_only_once_it_is_handed_over(held):
-    # The installed app reads no `held` and would draw the notification "asks
-    # you": it is not given it, and its cursor stays below it meanwhile.
+def test_the_bell_is_given_a_question_only_once_it_is_handed_over(held):
     held.q.block(TID)
     held.follow()
     nid = held.q.newest()
+    held.q.sql("INSERT INTO notifications (ticket_id, ts, kind, text) VALUES (?,?,?,?)",
+               (None, time.time(), "limit", "every account is at its limit"))
     first = run(held.srv.h_ustabasi_notifications(None, {}))
-    assert [i for i in first["items"] if i["id"] == nid] == [] and first["last"] < nid
+    assert first["items"] == [] and first["last"] == nid - 1, "asked for again, past what came later"
+    before = time.time()
     held.turn("Yakup has to pick: lid open, headphones, or a virtual output.")
     held.surface()
     then = run(held.srv.h_ustabasi_notifications(None, {"after": first["last"]}))
-    assert [i["id"] for i in then["items"] if i["ticket"] == TID] == [nid]
-    assert then["last"] >= nid
+    assert [i["id"] for i in then["items"]] == [nid] and then["last"] == held.q.newest()
+    # Both clients count by `ts`: it is new now, however long Hermes had it.
+    assert before <= then["items"][0]["ts"] <= time.time()
+    again = run(held.srv.h_ustabasi_notifications(None, {}))
+    assert again["items"][0]["ts"] == then["items"][0]["ts"], "and is not new a second time"
+
+
+def test_an_escalated_question_is_in_the_bell_once(held):
+    held.q.block(TID)
+    held.follow()
+    held.q.escalate(TID)
+    assert [i["id"] for i in held.poll()["bell"]] == [held.q.newest()]
+    held.follow()
+    assert [i["id"] for i in held.poll()["bell"]] == [held.q.newest()]
 
 
 def test_in_a_chat_he_has_in_his_list_the_question_is_his_once_the_turn_ends(held):
@@ -296,9 +305,11 @@ def test_the_cap_hands_a_question_over_that_a_silent_turn_left_open(held):
     held.turn("[SILENT]")                       # answered nothing, the ticket still blocked
     held.surface()
     assert held.poll()["status"] == "running"
+    assert held.poll()["bell"] == []
     time.sleep(2.1)
     seen = held.poll()
     assert (seen["status"], seen["detail"], seen["ticket"]) == ("asking", QUESTION, "blocked")
+    assert len(seen["bell"]) == 1
     held.follow()
     held.surface()
     # The queue's first reminder, at the same moment, is the one push; the

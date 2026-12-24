@@ -19,7 +19,8 @@ What is guarded here:
   * the message tells Hermes to lead with what Yakup has to do;
   * the queue's push asks the daemon for the chat and carries its id, and the
     banner says nothing more than it did;
-  * the inbox hands each notification out with the chat it went to;
+  * the inbox hands each notification out with the chat it went to, and only
+    what is the owner's (24 Dec 2026: what is not for him is not to reach him);
   * a queue chat opens out of sight, and its agent's reply puts it in the list
     with a push unless it is `[SILENT]` (the owner, 14 Dec 2026: no chat he can
     see unless he is needed); the queue's own banner for a hidden chat is held
@@ -513,9 +514,65 @@ def test_notice_chat_call_and_inbox_carry_the_chat(world):
     asyncio.run(srv._follow_pass(start))
     assert len([c for c in named(calls, "chat.create") if "#1" in c["title"]]) == 1
     assert named(calls, "chat.send")[0]["chat_id"] == cid
-    # The panel's read (`held: true`): the question is still Hermes's.
-    inbox = asyncio.run(srv.h_ustabasi_notifications(None, {"held": True}))
-    assert [i["chat"] for i in inbox["items"] if i["id"] == nid] == [cid]
+    assert bell(srv)["items"] == [], "it is still Hermes's"
+    srv.notify = lambda kind, chat: asyncio.sleep(0)
+    finish(srv, cid, "Which provider is yours to say.")
+    asyncio.run(srv._surface_notices())
+    assert [(i["id"], i["chat"]) for i in bell(srv)["items"]] == [(nid, cid)]
+
+
+def bell(srv, after: int = 0) -> dict:
+    return asyncio.run(srv.h_ustabasi_notifications(None, {"after": after}))
+
+
+def test_the_inbox_has_what_a_queue_chat_could_not_settle_and_nothing_else(world):
+    srv, conn, calls = spy(world["srv"], world["calls"]), world["conn"], world["calls"]
+    srv.notify = lambda kind, chat: asyncio.sleep(0)
+    start = srv._followed_upto = u.newest_notification()
+    # About no ticket, about one nobody filed from a chat, and what opens no chat at all.
+    battery = notify(conn, None, "battery", "the Mac is not charging")
+    done = notify(conn, 1, "done", "#1 ✅ Fix the login — done")
+    for kind in u.QUIET_KINDS:
+        notify(conn, 1, kind, f"a {kind}")
+    assert bell(srv) == {"available": True, "items": [], "last": battery - 1}, "not read yet"
+    srv._followed_upto = asyncio.run(srv._follow_pass(start))
+    general, login = (srv.notice_chat_of(nid=n) for n in (battery, done))
+    assert bell(srv)["items"] == [] and bell(srv)["last"] == battery - 1
+    finish(srv, general, "[SILENT]")
+    finish(srv, login, "The login works, but the key has to be yours.")
+    asyncio.run(srv._surface_notices())
+    got = bell(srv, battery - 1)
+    assert [(i["id"], i["chat"]) for i in got["items"]] == [(done, login)]
+    assert got["last"] == u.newest_notification(), "the settled one is not waited for"
+    assert got["items"][0]["ts"] > 1.0, "new from when it became his"
+    # A chat he has in his list gets the next one in the open: his at once.
+    later = notify(conn, 1, "failed", "#1 ✖ Fix the login — failed")
+    srv._followed_upto = asyncio.run(srv._follow_pass(done))
+    assert [i["id"] for i in bell(srv)["items"]] == [later, done]
+
+
+def test_the_inbox_has_how_a_ticket_of_his_chat_ended_but_not_its_red_ci(world):
+    srv, conn, calls = spy(world["srv"], world["calls"]), world["conn"], world["calls"]
+    origin = origin_of_2(srv, conn, world["root"])
+    done = notify(conn, 2, "done", "#2 ✅ Pick a colour — done")
+    notify(conn, 2, "ci", "#2 \U0001F534 Pick a colour — CI is red")
+    assert [(i["id"], i["chat"]) for i in bell(srv)["items"]] == [(done, origin)]
+    srv.db.update_chat(origin, archived=1)          # read and put away: still his chat
+    assert [i["id"] for i in bell(srv)["items"]] == [done]
+    srv.db.update_chat(origin, background=1)        # filed by an agent working out of sight
+    assert bell(srv)["items"] == []
+
+
+def test_a_notice_no_chat_could_be_opened_for_is_in_the_inbox(world):
+    srv, conn = spy(world["srv"], world["calls"]), world["conn"]
+
+    async def no_chat(cwd, title):
+        raise RuntimeError("no account can open a chat")
+    srv._open_hermes_chat = no_chat
+    start = u.newest_notification()
+    nid = notify(conn, None, "auth", "main is signed out")
+    srv._followed_upto = asyncio.run(srv._follow_pass(start))
+    assert [i["id"] for i in bell(srv)["items"]] == [nid]
 
 
 def test_the_queue_push_carries_the_chat_id_and_nothing_more(monkeypatch):

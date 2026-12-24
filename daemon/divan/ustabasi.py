@@ -1565,6 +1565,16 @@ def held(question: dict | None, record: dict | None, followed_upto: float,
     return nid is not None and nid > followed_upto
 
 
+def owners_since(question: dict, record: dict | None) -> float:
+    """When a question that is no longer `held` became the owner's: the first of
+    the ways `held` names. One no record knows was his from the start."""
+    at = float(question.get("at") or question.get("block") or 0)
+    if not record or record.get("block") != question.get("block"):
+        return at
+    return min(float(t) for t in (record.get("handed_at"), question.get("escalated"),
+                                  at + float(question.get("cap_s", CHAT_FIRST_MINUTES * 60))) if t)
+
+
 def newest_notification() -> int:
     """The id the follower starts from on its very first run."""
     if not available():

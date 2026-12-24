@@ -8,7 +8,7 @@
  *  the panel may raise notifications of its own: a permission asked for on
  *  page load is a permission refused. */
 import { useEffect, useRef, useState } from 'react';
-import { KIND_WORD, unread, useInbox, type Notice } from '../lib/inbox';
+import { KIND_WORD, isNew, unread, useInbox, type Notice } from '../lib/inbox';
 import { T, SHADOW } from '../lib/theme';
 import { P, mono } from '../ui/kit';
 import { uptime } from '../lib/format';
@@ -97,7 +97,7 @@ export function InboxBell({ onOpen }: { onOpen: (n: Notice) => void }) {
             <div style={{ padding: 16, fontSize: 13, color: T.ink3 }}>{t('inboxNothingFromTheQueue')}</div>
           )}
           {items.map((n, i) => {
-            const fresh = n.id > (was[n.host] ?? 0);
+            const fresh = isNew(n, was);
             const tone = KIND_TONE[n.kind] ?? T.ink2;
             // The queue's own sentence: what came of it. Shown under the title
             // rather than in its place, and not twice when there is no title.

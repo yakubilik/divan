@@ -497,11 +497,8 @@ group('a question Hermes still has opens no window and raises no banner');
   globalThis.Notification = class { constructor(title, o) { raised.push(title); } static permission = 'granted'; };
   const notice = { id: 9, ticket: 42, ts: NOW, kind: 'blocked', headline: '#42 ⛔', body: Q276, title: 'Sound in tests',
                    status: 'blocked', project: null, host: 'studio' };
-  announce({ ...notice, held: true }, () => {});
-  ok('the bell’s notification of it raises no browser banner and is not counted',
-    raised.length === 0 && unread([{ ...notice, held: true }], {}) === 0, JSON.stringify(raised));
   announce(notice, () => {});
-  ok('…and once it is handed over, it does',
+  ok('once it is handed over, the bell counts it and raises a browser banner',
     raised.length === 1 && unread([notice], {}) === 1, JSON.stringify(raised));
   delete globalThis.Notification;
 }
