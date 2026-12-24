@@ -5,8 +5,8 @@ import { useIsFocused } from '@react-navigation/native';
  *  `web/src/lib/inbox.ts`, for one computer: the one this phone is on).
  *
  *  The push is still how a result arrives; this is where it is when the push
- *  is gone. The newest id the reader has seen is kept per computer, so the
- *  count on the dashboard is what came in since the list was last opened. */
+ *  is gone. When the newest one the reader has seen came to them is kept per
+ *  computer, so the count on the dashboard is what came in since. */
 import * as SecureStore from 'expo-secure-store';
 import { create } from 'zustand';
 import { useStore } from './store';
@@ -49,7 +49,7 @@ export const useInbox = create<Inbox>((set, get) => ({
         if (!r.available || useStore.getState().activeHostId !== host) return;
         const known = new Set(get().items.map((n) => n.id));
         const add = r.items.filter((n) => !known.has(n.id));
-        set({ items: [...add, ...get().items].sort((a, b) => b.id - a.id).slice(0, 120),
+        set({ items: [...add, ...get().items].sort((a, b) => b.ts - a.ts).slice(0, 120),
               last: Math.max(r.last, get().last) });
       } catch { /* an older daemon: no inbox to show */ }
     })();
@@ -57,7 +57,7 @@ export const useInbox = create<Inbox>((set, get) => ({
     return polling;
   },
   markSeen: (host, top) => {
-    if (host !== get().host || host !== useStore.getState().activeHostId || !get().items.some((n) => n.id === top)) return;
+    if (host !== get().host || host !== useStore.getState().activeHostId || !get().items.some((n) => n.ts === top)) return;
     if (top <= get().seen) return;
     set({ seen: top });
     seenWrite = seenWrite.then(() => SecureStore.setItemAsync(`${SEEN_KEY}.${host}`, String(top))).catch(() => {});
@@ -90,8 +90,10 @@ export function useInboxPolling(): boolean {
   return active;
 }
 
+/** By time and not by id: a question handed over late is older than what was
+ *  seen meanwhile. A number too small to be a time is the id an earlier app kept. */
 export function unread(items: QueueNotice[], seen: number): number {
-  return items.filter((n) => n.id > seen).length;
+  return items.filter((n) => (seen > 0 && seen < 1e9 ? n.id : n.ts) > seen).length;
 }
 
 export const KIND_KEY: Record<string, string> = {

@@ -43,7 +43,7 @@ const { RacClient } = await load('lib/ws');
 RacClient.prototype.connect = function () {};
 const { useFleet, clientFor, hostKey } = await load('lib/fleet');
 const { useLogs, logKey } = await load('lib/timeline');
-const { useInbox } = await load('lib/inbox');
+const { unread, useInbox } = await load('lib/inbox');
 const { useRun } = await load('lib/run');
 const { OlderHistory } = await load('components/OlderHistory');
 const { Sidebar } = await load('components/Sidebar');
@@ -450,6 +450,23 @@ try {
   assert.deepEqual(await useInbox.getState().poll(), []);
   assert.equal(useInbox.getState().last[host], 2);
   console.log('ok - W18: one poll per host, new identities only, monotonic cursor');
+
+  // A question Hermes had for a while and then handed over: older by id than
+  // what the reader has seen, and still fetched, announced and counted.
+  const at = 1766500000;
+  useInbox.setState({ items: [], last: {}, seen: { [host]: 7 } });          // an id, from an earlier panel
+  const asked = [];
+  const kept = [{ id: 9, ts: at }, { id: 6, ts: at - 60 }];
+  client.call = async (_type, d) => { asked.push(d.after); return { available: true, items: kept, last: 7 }; };
+  await useInbox.getState().poll();
+  assert.equal(unread(useInbox.getState().items, useInbox.getState().seen), 1);
+  useInbox.getState().markSeen();
+  assert.equal(unread(useInbox.getState().items, useInbox.getState().seen), 0);
+  client.call = async (_type, d) => { asked.push(d.after); return { available: true, items: [{ id: 9, ts: at }, { id: 8, ts: at + 60 }], last: 9 }; };
+  assert.deepEqual((await useInbox.getState().poll()).map((n) => n.id), [8]);
+  assert.deepEqual(asked, [0, 7]);
+  assert.equal(unread(useInbox.getState().items, useInbox.getState().seen), 1);
+  console.log('ok - a question handed over late is fetched, announced and counted');
 
   // Count renders while two background readers stream. The root and fleet
   // subscribers should see neither token stream; each selected reader sees its own.

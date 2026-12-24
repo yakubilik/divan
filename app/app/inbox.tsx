@@ -25,7 +25,7 @@ export default function InboxScreen() {
   const owner = useRef(host);
   owner.current = host;
   const viewable = useRef(({ viewableItems }: { viewableItems: ViewToken[] }) => {
-    setVisible({ host: owner.current, top: Math.max(0, ...viewableItems.map((v) => v.item.id)) });
+    setVisible({ host: owner.current, top: Math.max(0, ...viewableItems.map((v) => v.item.ts)) });
   }).current;
   const viewability = useRef({ itemVisiblePercentThreshold: 50, minimumViewTime: 300 }).current;
   useEffect(() => {

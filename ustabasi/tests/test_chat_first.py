@@ -130,6 +130,22 @@ class ChatFirstReminderTest(ChatFirstBase):
         self.cli("tick")
         self.assertEqual(len(self.rows(tid, "reminder")), 2)
 
+    def test_the_daily_line_leaves_out_a_question_the_chat_still_has(self):
+        # 23 Dec 2026: "1 ticket is waiting for an answer" reached the phone in the minute
+        # #271 blocked, and Hermes settled it.
+        def digests():
+            conn = sqlite3.connect(self.state / "ustabasi.db")
+            out = conn.execute("SELECT text FROM notifications WHERE kind='digest'").fetchall()
+            conn.close()
+            return out
+        tid = self.chat_ticket(chat=None)
+        self.escalate(tid)
+        self.cli("tick")
+        self.assertEqual(digests(), [])
+        self.rewind(tid, 46 * 60)
+        self.cli("tick")
+        self.assertEqual(len(digests()), 1, "past the 45 minutes it is the owner's")
+
     def test_chat_first_minutes_is_the_config_key(self):
         self.write_cfg(chat_first_minutes=5)
         tid = self.chat_ticket()

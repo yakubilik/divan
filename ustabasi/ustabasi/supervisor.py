@@ -7122,8 +7122,10 @@ def _check_red_digest(conn, cfg: dict) -> None:
     today = time.strftime("%Y-%m-%d", time.localtime(now))
     if db.meta_get(conn, "red_digest_day") == today:
         return
-    # a ticket held by a busy checkout has its own daily line (_check_held_checkouts)
-    red = [t for t in db.all_tickets(conn, ("blocked", "failed")) if not _checkout_held(t)]
+    # a ticket held by a busy checkout has its own daily line (_check_held_checkouts), and one
+    # its first reminder is not due for yet may still be settled without the owner (_first_gap)
+    red = [t for t in db.all_tickets(conn, ("blocked", "failed")) if not _checkout_held(t)
+           and now >= (reminder_anchor(conn, t) or 0) + _first_gap(conn, t, cfg) * 60]
     if not red:
         # the day is only spent by a line that was actually sent; marking a quiet morning
         # would hand the day's one message to the first tick before anything went red

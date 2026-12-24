@@ -26,7 +26,9 @@ const { useInbox, useInboxPolling, unread } = require('../src/inbox.ts');
 const InboxScreen = require('../app/inbox.tsx').default;
 const { client } = require('../src/ws.ts');
 let calls = 0, last = 2, pending = null;
-const item = (id) => ({ id, kind: 'done', headline: `Fixture ${id}`, title: '', body: '', ts: 1 });
+const T0 = 1766500000;
+const item = (id, at = id) => ({ id, kind: 'done', headline: `Fixture ${id}`, title: '', body: '', ts: T0 + at });
+const seen = () => useInbox.getState().seen - T0;
 Store.useStore.setState({ ready: true, locked: false, conn: 'online', activeHostId: 'a',
   queueNotices: async () => { calls++; if (pending) return pending; return { available: true, last, items: Array.from({ length: last }, (_, n) => item(n + 1)) }; } });
 function DashboardPoll() { useInboxPolling(); return null; }
@@ -48,9 +50,9 @@ async function main() {
   last = 3;
   await show('inbox');
   assert.equal(intervals.size, 1);
-  assert.equal(useInbox.getState().seen, 2);
+  assert.equal(seen(), 2);
   assert.equal(unread(useInbox.getState().items, useInbox.getState().seen), 1);
-  await visible(3); assert.equal(useInbox.getState().seen, 3);
+  await visible(3); assert.equal(seen(), 3);
 
   let release;
   pending = new Promise((done) => { release = done; });
@@ -61,20 +63,24 @@ async function main() {
   await show('ticket'); assert.equal(intervals.size, 0);
   await act(async () => release({ available: true, last: 4, items: [item(4)] }));
   pending = null; last = 4;
-  assert.equal(useInbox.getState().seen, 3);
-  await show('inbox'); await visible(4); assert.equal(useInbox.getState().seen, 4);
+  assert.equal(seen(), 3);
+  await show('inbox'); await visible(4); assert.equal(seen(), 4);
   await background('background'); assert.equal(intervals.size, 0);
   await act(async () => { useInbox.setState({ last: 5, items: [item(5)] }); });
-  await visible(5); assert.equal(useInbox.getState().seen, 4);
+  await visible(5); assert.equal(seen(), 4);
   last = 5;
   await background('active'); assert.equal(intervals.size, 1);
-  assert.equal(useInbox.getState().seen, 5);
+  assert.equal(seen(), 5);
+  // A question handed over late has an older id than what was seen: new all the
+  // same. A number kept by an earlier app is an id.
+  assert.equal(unread([item(5), item(1, 9)], T0 + 5), 1);
+  assert.equal(unread([item(5), item(1, 9)], 4), 1);
   await act(async () => Store.useStore.setState({ locked: true }));
   assert.equal(intervals.size, 0);
   await act(async () => { useInbox.setState({ last: 6, items: [item(6)] }); });
-  await visible(6); assert.equal(useInbox.getState().seen, 5);
+  await visible(6); assert.equal(seen(), 5);
   await act(async () => Store.useStore.setState({ activeHostId: 'b' }));
-  useInbox.getState().markSeen('a', 6); assert.equal(useInbox.getState().seen, 5);
+  useInbox.getState().markSeen('a', T0 + 6); assert.equal(seen(), 5);
   await act(async () => root.unmount()); root = null;
   assert.equal(intervals.size, 0); assert.equal(listeners.size, 0);
   console.log('Inbox lifecycle: one focused poller, shared requests, visible IDs only, late response after blur, background/lock and host guards passed');

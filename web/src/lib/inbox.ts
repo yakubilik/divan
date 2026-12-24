@@ -28,7 +28,7 @@ interface Inbox {
   items: Notice[];
   /** The newest id each computer has already answered with. */
   last: Record<string, number>;
-  /** The newest id the reader has seen, per computer. */
+  /** When the newest one the reader has seen came to them, per computer. */
   seen: Record<string, number>;
   /** Fetches what is new; returns only what arrived after a computer's first
    *  answer, which is what is worth a browser notification. */
@@ -56,13 +56,15 @@ export const useInbox = create<Inbox>((set, get) => ({
           const cursor = s.last[host] ?? 0;
           const known = new Set(s.items.filter((n) => n.host === host).map((n) => n.id));
           const add = r.items.filter((n) => {
-            if (n.id <= cursor || known.has(n.id)) return false;
+            if (known.has(n.id)) return false;
             known.add(n.id);
             return true;
           }).map((n) => ({ ...n, host }));
           if (primed) news.push(...add);
           return {
-            last: { ...s.last, [host]: Math.max(cursor, r.last, ...add.map((n) => n.id)) },
+            // The computer's own word, not the newest id here: it stays below a
+            // question that may still be handed to the reader.
+            last: { ...s.last, [host]: Math.max(cursor, r.last) },
             items: [...add, ...s.items].sort((a, b) => b.ts - a.ts).slice(0, 120),
           };
         });
@@ -73,22 +75,24 @@ export const useInbox = create<Inbox>((set, get) => ({
   },
   markSeen: () => {
     const seen = { ...get().seen };
-    for (const n of get().items) seen[n.host] = Math.max(seen[n.host] ?? 0, n.id);
+    for (const n of get().items) seen[n.host] = Math.max(seen[n.host] ?? 0, n.ts);
     try { localStorage.setItem(SEEN_KEY, JSON.stringify(seen)); } catch { /* private mode */ }
     set({ seen });
   },
 }));
 
-/** How many the reader has not seen. A question Hermes has (`held`) is not
- *  counted: the owner, 23 Dec 2026, "if I am not really needed, I do not want
- *  to see it". */
-export function unread(items: Notice[], seen: Record<string, number>): number {
-  return items.filter((n) => n.id > (seen[n.host] ?? 0) && !quiet(n)).length;
+/** Whether a notice came to the reader after the newest one they have seen
+ *  there. By time and not by id: a question handed over late is older than
+ *  what was seen meanwhile. A number too small to be a time is the id an
+ *  earlier panel kept. */
+export function isNew(n: Notice, seen: Record<string, number>): boolean {
+  const upto = seen[n.host] ?? 0;
+  return (upto > 0 && upto < 1e9 ? n.id : n.ts) > upto;
 }
 
-/** A question that is not asked of the owner (`held`): kept in the list for
- *  whoever opens it, never announced or counted. */
-const quiet = (n: Notice): boolean => n.kind === 'blocked' && !!n.held;
+export function unread(items: Notice[], seen: Record<string, number>): number {
+  return items.filter((n) => isNew(n, seen)).length;
+}
 
 /** The chat a ticket's notifications were put in, on that computer: the newest
  *  notice that names one. Null when none of what the inbox holds does. */
@@ -114,7 +118,7 @@ export const KIND_WORD: Record<string, string> = {
 export const ANNOUNCED = new Set(['blocked', 'failed', 'deadman', 'auth']);
 
 export function announce(n: Notice, open: (n: Notice) => void): void {
-  if (!ANNOUNCED.has(n.kind) || quiet(n)) return;
+  if (!ANNOUNCED.has(n.kind)) return;
   if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
   const title = n.ticket ? `#${n.ticket} ${KIND_WORD[n.kind] ?? n.kind}` : (KIND_WORD[n.kind] ?? n.kind);
   const shown = new Notification(title, {
