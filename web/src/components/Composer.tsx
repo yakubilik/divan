@@ -82,7 +82,8 @@ export function Composer({ view, onAsk, inputRef, lock = null }: ComposerProps) 
   const box = useRef<HTMLDivElement>(null);
   const mic = useMic({ hostKey: host, scopeKey: key, onCommit: (chunk) => setText((prev) => appendSpeech(prev, chunk)) });
   const shown = mic.interim ? appendSpeech(text, mic.interim) : text;
-  const wave = waveMode(mic.state);
+  const dictating = mic.here && mic.state !== 'idle';
+  const wave = waveMode(dictating ? mic.state : 'idle');
 
   // The field is as tall as what is written in it; past the stylesheet's
   // max-height it scrolls instead.
@@ -188,7 +189,7 @@ export function Composer({ view, onAsk, inputRef, lock = null }: ComposerProps) 
 
   const send = async () => {
     if (choiceError) return;
-    if (mic.state !== 'idle') { mic.stop(); return; }
+    if (dictating) { mic.stop(); return; }
     const m = lock ? { project: null, text } : mention(view, text, true);
     const scope = lock ?? m.project ?? (picks.project === undefined ? home : picks.project);
     const words = m.text.trim();

@@ -395,7 +395,7 @@ export function CommentBox({ hostKey, id, me, onSend }: {
   const [refused, setRefused] = useState('');
   const mic = useMic({ hostKey, scopeKey: id, onCommit: (chunk) => setText((was) => appendSpeech(was, chunk).slice(0, MAX_COMMENT)) });
   const send = async () => {
-    if (mic.state !== 'idle') { mic.stop(); return; }
+    if (mic.here && mic.state !== 'idle') { mic.stop(); return; }
     if (busy || !text.trim()) return;
     setBusy(true);
     setRefused('');
@@ -417,7 +417,7 @@ export function CommentBox({ hostKey, id, me, onSend }: {
             onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void send(); } }} />
           <MicButton mic={mic} size={32} bare />
           <button type="submit" className="send" aria-label={t('waitingComment')} title={t('waitingComment')}
-            disabled={busy || (!text.trim() && mic.state === 'idle')} aria-busy={busy || undefined}>
+            disabled={busy || (!text.trim() && !(mic.here && mic.state !== 'idle'))} aria-busy={busy || undefined}>
             <Line path="M8 12.5v-9M4.4 7.1 8 3.5l3.6 3.6" size={16} width={1.8} />
           </button>
         </div>

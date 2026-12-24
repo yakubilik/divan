@@ -639,6 +639,9 @@ export interface Dictation {
    *  phone: words arrive several times a second, and one typed among them
    *  would be written over or twice. */
   locked: boolean;
+  /** The dictation is this box's. False while another chat's last words are
+   *  still being waited for: the microphone is taken, the box is not. */
+  here: boolean;
   /** The computer has a phrase and is writing it down. The only sign whisper
    *  can give that it heard, for the second its words take. */
   writing: boolean;
@@ -1117,7 +1120,7 @@ export function useDictation({ onCommit, names = [], keep = [], whisper, scopeKe
     start();
   };
   const here = active.current.scopeKey === scopeKey;
-  return { state, engine, seconds, interim: here ? interim : '',
+  return { state, engine, seconds, interim: here ? interim : '', here,
     locked: here && engine === 'talk' && (state === 'listening' || state === 'thinking'),
     writing, error, availability: avail, listens: canListen(!!whisper), needsConsent, allowCloud, start, stop, cancel };
 }
