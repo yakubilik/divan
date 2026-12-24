@@ -141,6 +141,45 @@ def test_a_turn_whose_holder_went_during_the_restart_is_resumed(monkeypatch, con
     asyncio.run(go())
 
 
+@pytest.mark.parametrize("in_turn", [False, True])
+def test_a_cli_replaced_at_the_take_back_is_not_taken_for_the_old_one(monkeypatch, config_kept, in_turn):
+    """21 Dec 2026: an update moved the CLI's path, and the relay put a new CLI in
+    the place of the held one. It has neither the turn nor the background work."""
+    async def go():
+        srv, cwd = server()
+        cid = (await srv.h_chat_create(None, {"cwd": cwd, "title": "replaced"}))["id"]
+        if in_turn:
+            srv.db.append_event(cid, "message.user", {"text": "go on", "attachments": []})
+        srv.db.mark_chat(cid, bg=json.dumps([{"id": "t1", "since": time.time()}]))
+        states = iter([{"in_turn": in_turn, "cli_pid": 1}, {"in_turn": False, "cli_pid": 2}])
+        monkeypatch.setattr(held, "enabled", lambda: True)
+        monkeypatch.setattr(held, "live_keys", lambda: [cid])
+        monkeypatch.setattr(held, "read_state", lambda k: next(states))
+        done: list = []
+
+        async def stop(key, timeout=15):
+            done.append("stopped")
+            return True
+        monkeypatch.setattr(held, "stop", stop)
+
+        class Provider:
+            def restore_tasks(self, tasks):
+                pass
+
+            async def attach(self, in_turn, turn_id=None):
+                pass
+
+            async def close(self):
+                done.append("closed")
+        s = srv.sessions.get(cid)
+        s.provider = Provider()
+        plans = await srv.attach_held()
+        assert done == ["closed", "stopped"] and [p["chat_id"] for p in plans] == [cid] * in_turn
+        assert not s.has_background() and srv.db.get_chat(cid)["bg"] == []
+        assert s.provider is None and srv.db.get_chat(cid)["status"] == "idle"
+    asyncio.run(go())
+
+
 def test_a_chat_taken_back_keeps_its_background_work(monkeypatch, config_kept):
     """22 Dec 2026: a render's wait was forgotten at each daemon update, and the
     chat was closed as idle on top of it half an hour later."""
@@ -170,5 +209,5 @@ def test_a_chat_taken_back_keeps_its_background_work(monkeypatch, config_kept):
         assert told == [[task]] and s.has_background()
         with pytest.raises(RuntimeError):
             await s.attach({"in_turn": False})
-        assert told[-1] == [] and not s.has_background() and srv.db.get_chat(ids[0])["bg"] == []
+        assert not s.has_background() and srv.db.get_chat(ids[0])["bg"] == []
     asyncio.run(go())

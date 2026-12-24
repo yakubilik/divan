@@ -2234,8 +2234,10 @@ class Server:
         lost += [c for c in getattr(self.db, "held_at_start", [])
                  if (chat_id is None or c == chat_id) and c not in live and c not in lost]
         for c in self.db.live_at_start:
-            if (chat_id is None or c == chat_id) and c not in live:
-                self.db.mark_chat(c, bg="[]")       # its background work died with it
+            chat = self.db.get_chat(c) if (chat_id is None or c == chat_id) and c not in live else None
+            if chat and chat["bg"]:                 # its background work died with it
+                await self.broadcast({"seq": None, "chat_id": c, "event": "chat.updated",
+                                      "data": self.db.mark_chat(c, bg="[]"), "ts": time.time()})
         lost += [c for c in self.db.live_at_start
                  if (chat_id is None or c == chat_id) and c not in live and c not in lost
                  and self.db.deliveries(c, ("running", "pending"))]

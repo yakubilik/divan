@@ -2116,6 +2116,7 @@ class ChatSession:
         happened: the status is running again and the rest of the turn is
         drained into the timeline. Returns whether a turn was in flight.
         """
+        from . import held
         in_turn = bool(state and state.get("in_turn"))
         async with self.lock:
             chat = self.db.get_chat(self.chat_id)
@@ -2129,8 +2130,15 @@ class ChatSession:
             self.provider.restore_tasks(self.bg)
             try:
                 await self.provider.attach(in_turn, (state or {}).get("turn_id"))
+                old, new = ((s or {}).get("cli_pid") for s in (state, held.read_state(self.chat_id)))
+                if old and new and old != new:
+                    # The relay found the CLI started another way (an update moved
+                    # its path) and put a new one in its place, which has neither
+                    # the turn nor the tasks. The server resumes what was cut.
+                    await self.provider.close()
+                    raise RuntimeError("the held CLI was replaced by a new one")
             except Exception:
-                self.provider.restore_tasks([])
+                self.provider = self._provider_quota_owner = None
                 await self._on_tasks([])
                 raise
             receipts = state or {}
