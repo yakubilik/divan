@@ -1673,8 +1673,8 @@ class Server:
                 hidden = bool(chat.get("archived"))
                 if hidden and not chat.get("background"):
                     # Hidden again: what it said while in the list is old news.
-                    last = self.db.tail_events(cid, ("message.assistant", "turn.done", "turn.error"), 1)
-                    self._notices()["checked"][cid] = last[0]["seq"] if last else 0
+                    said = self.db.tail_events(cid, ("message.assistant", "turn.done", "turn.error"), 1)
+                    self._notices()["checked"][cid] = said[0]["seq"] if said else 0
                     self.db.update_chat(cid, background=1)
                     if s := self.sessions.peek(cid):
                         s.out_of_sight(True)
@@ -2233,6 +2233,9 @@ class Server:
         # resume will finish its turn.
         lost += [c for c in getattr(self.db, "held_at_start", [])
                  if (chat_id is None or c == chat_id) and c not in live and c not in lost]
+        for c in self.db.live_at_start:
+            if (chat_id is None or c == chat_id) and c not in live:
+                self.db.mark_chat(c, bg="[]")       # its background work died with it
         lost += [c for c in self.db.live_at_start
                  if (chat_id is None or c == chat_id) and c not in live and c not in lost
                  and self.db.deliveries(c, ("running", "pending"))]

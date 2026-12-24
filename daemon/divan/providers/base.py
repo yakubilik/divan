@@ -296,6 +296,10 @@ class Provider(ABC):
         that survives restarts is ever asked."""
         raise NotImplementedError
 
+    def restore_tasks(self, tasks: list[dict]) -> None:
+        """What the kept CLI had running in the background (`on_tasks`), told
+        before `attach`, so that a task's end is known for one."""
+
     @abstractmethod
     async def interrupt(self) -> None: ...
 

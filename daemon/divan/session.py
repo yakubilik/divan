@@ -2123,7 +2123,16 @@ class ChatSession:
                 return False
             if self.provider is None:
                 self.provider = self._build_provider(chat)
-            await self.provider.attach(in_turn, (state or {}).get("turn_id"))
+            # Its background work was kept with it: without this the chat reads
+            # idle and is closed on top of the work (22 Dec 2026).
+            self.bg = chat["bg"]
+            self.provider.restore_tasks(self.bg)
+            try:
+                await self.provider.attach(in_turn, (state or {}).get("turn_id"))
+            except Exception:
+                self.provider.restore_tasks([])
+                await self._on_tasks([])
+                raise
             receipts = state or {}
             active = set(receipts.get("delivery_ids") or [])
             completed = set(receipts.get("completed_delivery_ids") or [])

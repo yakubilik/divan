@@ -766,8 +766,9 @@ class ClaudeProvider(Provider):
             self._inbox.get_nowait()
         self._spoken = 0
         self._inbox.put_nowait(_STREAM_BROKEN)
-        # What ran in the background ran inside the CLI, and the CLI is gone.
-        if self._tasks:
+        # What ran in the background ran inside the CLI, and the CLI is gone —
+        # unless a holder keeps it through a restart, and the tasks with it.
+        if self._tasks and not (key and detach):
             self._tasks.clear()
             await self._tasks_changed()
 
@@ -861,6 +862,9 @@ class ClaudeProvider(Provider):
         else:
             return
         await self._tasks_changed()
+
+    def restore_tasks(self, tasks: list[dict]) -> None:
+        self._tasks = {t["id"]: t for t in tasks if t.get("id")}
 
     async def _tasks_changed(self) -> None:
         cb = self.on_tasks

@@ -256,9 +256,11 @@ class DB:
             pass
         self.live_at_start = live
         self._c.execute("UPDATE chats SET status='idle' WHERE status!='idle'")
-        # Background work is a child of the CLI, and the CLI went with the
-        # process that is now starting again.
-        self._c.execute("UPDATE chats SET bg='[]' WHERE bg IS NOT NULL AND bg!='[]'")
+        # Background work is a child of the CLI: it lives on only where a holder
+        # kept the CLI (`ChatSession.attach` takes it back with it).
+        self._c.executemany("UPDATE chats SET bg='[]' WHERE id=?", [
+            (r[0],) for r in self._c.execute("SELECT id FROM chats WHERE bg IS NOT NULL AND bg!='[]'").fetchall()
+            if r[0] not in live])
         self._c.commit()
         # The board, on this connection and behind this lock. Built here rather
         # than by the server so that anything holding a DB — a test, a script —

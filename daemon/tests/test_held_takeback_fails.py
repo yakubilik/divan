@@ -9,14 +9,17 @@ transcript on a fresh CLI.
 from __future__ import annotations
 
 import asyncio
+import json
+import time
 
 import pytest
 
 from divan import held
+from divan.db import DB
 from divan.providers import claude as claude_mod
 from divan.providers.base import ProviderConfig
 from divan.providers.claude import ClaudeProvider
-from divan.server import Server
+from divan.server import DB_PATH, Server
 
 from test_restart_holds_sends import server
 
@@ -135,4 +138,37 @@ def test_a_turn_whose_holder_went_during_the_restart_is_resumed(monkeypatch, con
         monkeypatch.setattr(held, "live_keys", lambda: [])
         plans = await srv.attach_held()
         assert plans == [{"chat_id": cid, "messages": [("ship it", [], srv.db.deliveries(cid, ("pending",))[0]["seq"])]}]
+    asyncio.run(go())
+
+
+def test_a_chat_taken_back_keeps_its_background_work(monkeypatch, config_kept):
+    """22 Dec 2026: a render's wait was forgotten at each daemon update, and the
+    chat was closed as idle on top of it half an hour later."""
+    async def go():
+        srv, cwd = server()
+        ids = [(await srv.h_chat_create(None, {"cwd": cwd, "title": t}))["id"] for t in ("kept", "gone")]
+        task = {"id": "t1", "kind": "local_bash", "label": "wait", "since": time.time()}
+        for cid in ids:
+            srv.db.mark_chat(cid, bg=json.dumps([task]))
+        monkeypatch.setattr(held, "enabled", lambda: True)
+        monkeypatch.setattr(held, "live_keys", lambda: ids[:1])
+        monkeypatch.setattr(held, "read_state", lambda k: {"in_turn": False})
+        db = DB(DB_PATH)                             # as the restarted daemon opens it
+        assert [db.get_chat(c)["bg"] for c in ids] == [[task], []]
+        s = srv.sessions.get(ids[0])
+        told: list = []
+
+        class Provider:
+            def restore_tasks(self, tasks):
+                told.append(tasks)
+
+            async def attach(self, in_turn, turn_id=None):
+                if len(told) > 1:
+                    raise RuntimeError("no answer")
+        s.provider = Provider()
+        await s.attach({"in_turn": False})
+        assert told == [[task]] and s.has_background()
+        with pytest.raises(RuntimeError):
+            await s.attach({"in_turn": False})
+        assert told[-1] == [] and not s.has_background() and srv.db.get_chat(ids[0])["bg"] == []
     asyncio.run(go())

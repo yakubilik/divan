@@ -108,6 +108,14 @@ def turn(text: str) -> None:
     say({"type": "result", "subtype": "success", "duration_ms": 10, "duration_api_ms": 5,
          "is_error": False, "num_turns": 1, "session_id": SID, "total_cost_usd": cost,
          "usage": {"input_tokens": 1, "output_tokens": 1}, "result": full + verdict})
+    if "BGTASK" in text:
+        # Two background shells; the first ends seconds later, whoever is listening.
+        for tid in ("bg1", "bg2"):
+            say({"type": "system", "subtype": "task_started", "task_id": tid, "description": f"wait {tid}",
+                 "task_type": "local_bash", "uuid": str(uuid.uuid4()), "session_id": SID})
+        time.sleep(3)
+        say({"type": "system", "subtype": "task_notification", "task_id": "bg1", "status": "completed",
+             "output_file": "", "summary": "", "uuid": str(uuid.uuid4()), "session_id": SID})
 
 
 for raw in sys.stdin:

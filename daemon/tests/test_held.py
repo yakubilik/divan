@@ -123,6 +123,33 @@ def test_the_turn_survives_the_daemon_letting_go(fake):
     asyncio.run(go())
 
 
+def test_background_work_is_still_known_after_a_restart(fake):
+    async def go():
+        seen: list = []
+
+        def told(p):
+            async def on_tasks(tasks):
+                seen.append(sorted(t["id"] for t in tasks))
+            p.on_tasks = on_tasks
+            return p
+        p1 = told(provider("held-bg", []))
+        await asyncio.wait_for(p1.run("FAST BGTASK"), 30)
+        assert await wait_for(lambda: seen and seen[-1] == ["bg1", "bg2"])
+        kept = list(p1._tasks.values())
+        held.mark_detaching()
+        await p1.close()
+        assert seen[-1] == ["bg1", "bg2"], "the CLI lives on, and its tasks with it"
+        held.clear_detaching()
+        await asyncio.sleep(3.5)                           # bg1 ends with nobody listening
+        p2 = told(provider("held-bg", []))
+        p2.restore_tasks(kept)
+        await p2.attach(False)
+        assert await wait_for(lambda: seen[-1] == ["bg2"])
+        await p2.close()                                   # closed on purpose: nothing runs on
+        assert seen[-1] == []
+    asyncio.run(go())
+
+
 def test_an_open_permission_request_is_asked_again(fake):
     async def go():
         ev1: list = []
