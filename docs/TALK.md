@@ -960,7 +960,9 @@ before; load average 10-31). 12 dictations:
 
 In the other 6 the engine had not finished the phrase 4 s after the stop,
 and the panel gave up waiting as the phone does: the box kept the preview it
-had shown. The phone's own script (`dictate_phone.py`) against the same
+had shown. Both wait 30 s since 24 Dec 2026, when a Mac out of memory had
+swapped the idle engine out: the first words after a pause took 6 to 13 s, no
+preview had come either, and what was said was lost. The phone's own script (`dictate_phone.py`) against the same
 daemon in the same minutes took 2.3-6.5 s from the last word to the final,
 and 0.6 s once, so the time was the engine's, waiting for the GPU, and not
 the panel's.

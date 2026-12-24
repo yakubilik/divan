@@ -226,6 +226,34 @@ try {
   assert.match(document.body.textContent, /Dictation stopped working\./);
   assert(log.includes('mic closed'));
 
+  console.log('── a slow computer: its words are waited for after the stop, and a silent one is given up on');
+  // The page's timers run twenty times as fast: a second here is 50 ms.
+  const clock = globalThis.setTimeout;
+  const seconds = (n) => act(async () => { await new Promise((r) => clock(r, n * 50)); });
+  globalThis.setTimeout = (f, ms, ...a) => clock(f, ms / 20, ...a);
+  try {
+    for (const answers of [true, false]) {
+      await reset('');
+      await tap();
+      await act(async () => line.open());
+      await line.say({ t: 'ready', mode: 'dictate', codec: 'pcm16' });
+      await tap();
+      await seconds(14);
+      assert.equal(line.readyState, 1, 'still waited for 14 s after the stop');
+      assert.doesNotMatch(document.body.textContent, /Dictation stopped working\./);
+      if (answers) {
+        await words(1, 'Late but whole.', true);
+        await line.say({ t: 'done', phrases: 1 });
+        assert.equal(draft(), 'Late but whole.');
+      } else {
+        await seconds(20);
+        assert.match(document.body.textContent, /Dictation stopped working\./);
+      }
+      assert.equal(mic().getAttribute('aria-label'), 'Dictate');
+      assert.equal(field().readOnly, false);
+    }
+  } finally { globalThis.setTimeout = clock; }
+
   console.log('── a line that never opens: the same words, over POST /dictate');
   await reset('');
   await tap();

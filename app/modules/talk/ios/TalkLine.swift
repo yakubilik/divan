@@ -446,9 +446,9 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
 
   /// Dictation: the microphone was tapped off. The stop sound plays at once
   /// and nothing more is sent; the computer finishes the phrase being said,
-  /// sends its final words and `done`, and the line ends then (or after four
-  /// seconds, whatever the computer is doing), never before the sound has
-  /// played out.
+  /// sends its final words and `done`, and the line ends then (or after thirty
+  /// seconds, whatever the computer is doing: one short of memory took 13 for
+  /// its first words), never before the sound has played out.
   func end() {
     q.async {
       guard self.dictating, !self.ended, !self.ending else { return }
@@ -459,7 +459,7 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
       // Before `ready` the frames heard so far have not gone yet: they go
       // first, and the end after them (below, in `control`).
       if self.ready { self.sendJSON(["t": "end"]) }
-      self.q.asyncAfter(deadline: .now() + 4) { self.finishDictation("timeout") }
+      self.q.asyncAfter(deadline: .now() + 30) { self.finishDictation("timeout") }
     }
   }
 

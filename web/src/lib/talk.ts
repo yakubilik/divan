@@ -22,9 +22,13 @@ const FRAME_MS = 20;
  *  of milliseconds; one that is still loading its models takes ten seconds and
  *  more, and the words are better sent the other way than held that long. */
 const READY_MS = 5000;
-/** After the stop, how long a silent computer is waited for: the phone's own
- *  four seconds, counted from the last thing it said. */
-const END_MS = 4000;
+/** After the stop, how long a silent computer is waited for, counted from the
+ *  last thing it said; the phone waits as long (`TalkLine.swift`). A computer
+ *  short of memory has its idle engine swapped out, and the first words after
+ *  that took 6 to 13 seconds (24 Dec 2026): at four they were thrown away. A
+ *  socket that closes or an engine that fails still ends it at once, and Esc
+ *  does not wait. */
+const END_MS = 30_000;
 
 /** One frame as it goes up: `0x01 | u32 seq | u32 t_ms | pcm16 little-endian`.
  *  A dictation sends every frame it cuts, so by default frame 1 began at 0
