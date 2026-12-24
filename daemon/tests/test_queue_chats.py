@@ -545,10 +545,54 @@ def test_the_inbox_has_what_a_queue_chat_could_not_settle_and_nothing_else(world
     assert [(i["id"], i["chat"]) for i in got["items"]] == [(done, login)]
     assert got["last"] == u.newest_notification(), "the settled one is not waited for"
     assert got["items"][0]["ts"] > 1.0, "new from when it became his"
-    # A chat he has in his list gets the next one in the open: his at once.
+    # The ticket's chat is in his list now and gets the next one in the open:
+    # how the ticket ended is his at once, what is the agent's to do is not.
+    notify(conn, 1, "ci", "#1 \U0001F534 Fix the login — CI is red")
     later = notify(conn, 1, "failed", "#1 ✖ Fix the login — failed")
     srv._followed_upto = asyncio.run(srv._follow_pass(done))
     assert [i["id"] for i in bell(srv)["items"]] == [later, done]
+
+
+def test_a_notice_whose_chat_asks_him_for_approval_is_in_the_inbox(world):
+    srv, conn = spy(world["srv"], world["calls"]), world["conn"]
+    start = u.newest_notification()
+    nid = notify(conn, None, "leftover", "a process was left behind")
+    srv._followed_upto = asyncio.run(srv._follow_pass(start))
+    srv.db.update_chat(srv.notice_chat_of(nid=nid), archived=0)
+    asyncio.run(srv._surface_notices())
+    assert [i["id"] for i in bell(srv)["items"]] == [nid]
+
+
+def test_the_general_chat_in_his_list_is_left_alone_by_the_next_notice(world):
+    srv, conn, calls = spy(world["srv"], world["calls"]), world["conn"], world["calls"]
+    start = u.newest_notification()
+    first = notify(conn, None, "auth", "main is signed out")
+    asyncio.run(srv._follow_pass(start))
+    shown = srv.notice_chat_of(nid=first)
+    srv.db.update_chat(shown, archived=0)
+    second = notify(conn, None, "battery", "the Mac is not charging")
+    asyncio.run(srv._follow_pass(first))
+    aside = srv.notice_chat_of(nid=second)
+    assert aside != shown and srv.db.get_chat(aside)["archived"] == 1
+    assert named(calls, "chat.send")[-1]["quiet"] is True
+
+
+def test_a_ticket_a_hidden_queue_chat_filed_ends_there_out_of_sight(world):
+    srv, conn, calls = spy(world["srv"], world["calls"]), world["conn"], world["calls"]
+    srv.notify = lambda kind, chat: asyncio.sleep(0)
+    hidden = hidden_chat(srv, calls, conn)
+    conn.execute("UPDATE tickets SET card=? WHERE id=3", (json.dumps({"origin_chat": hidden}),))
+    start = srv._followed_upto = u.newest_notification()
+    nid = notify(conn, 3, "failed", "#3 ✖ Tidy scripts — failed")
+    assert bell(srv)["items"] == [] and bell(srv)["last"] < nid, "it may still be his"
+    srv._followed_upto = asyncio.run(srv._follow_pass(start))
+    told = named(calls, "chat.send")[-1]
+    assert told["chat_id"] == hidden and told["quiet"] is True and u.HIDDEN_RULE in told["text"]
+    finish(srv, hidden, "[SILENT]")
+    asyncio.run(srv._surface_notices())
+    assert srv.db.get_chat(hidden)["archived"] == 1 and bell(srv)["items"] == []
+    srv.db.update_chat(hidden, archived=0)          # shown later, for something else
+    assert bell(srv)["items"] == [], "what was settled stays settled"
 
 
 def test_the_inbox_has_how_a_ticket_of_his_chat_ended_but_not_its_red_ci(world):

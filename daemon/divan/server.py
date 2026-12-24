@@ -1637,8 +1637,13 @@ class Server:
                      if any(f["kind"] == "blocked" and f["ticket"] for f in got) else {})
         for f in got:
             asks = f["kind"] == "blocked" and bool(f["ticket"])
-            if f["chat"] and not asks and f["kind"] in ustabasimod.FOLLOW_KINDS \
-                    and self.db.get_chat(f["chat"]):
+            filed = (self.db.get_chat(f["chat"]) if f["chat"] and not asks
+                     and f["kind"] in ustabasimod.FOLLOW_KINDS else None)
+            # Filed by the agent of a queue chat out of sight: nobody there is
+            # waiting for it, so it is told like any other notice, quietly.
+            aside = bool(filed and filed.get("background")
+                         and f["chat"] in self._notices()["chats"].values())
+            if filed and not aside:
                 try:
                     await self.h_chat_send(None, {"chat_id": f["chat"],
                                                   "text": ustabasimod.follow_message(f),
@@ -1658,7 +1663,8 @@ class Server:
                 continue
             cid, shown = None, False
             try:
-                cid = await self._queue_chat(f["ticket"], f["title"], f["repo"], own=asks)
+                cid = f["chat"] if aside else await self._queue_chat(
+                    f["ticket"], f["title"], f["repo"], own=asks)
                 lang = await asyncio.to_thread(ustabasimod.owner_language) or self.cfg.language
                 # Out of the list (new, or put away since) stays out of it
                 # until its agent needs the owner (`_surface_notices`); a
@@ -1684,8 +1690,9 @@ class Server:
                         shown = True
                     raise
                 if not question:
-                    # Out of sight, not his unless its turn turns out to need him.
-                    self._notices()["his"][str(f["id"])] = 0 if hidden else time.time()
+                    # Out of sight, it is his only if the turn about it needs him.
+                    self._notices()["his"][str(f["id"])] = (
+                        0 if hidden else time.time() if f["kind"] in ustabasimod.OUTCOMES else None)
                 self._notice_sent(f["id"], cid)
                 log.info("notification %s (#%s %s): told queue chat %s",
                          f["id"], f["ticket"], f["kind"], cid)
@@ -1790,13 +1797,14 @@ class Server:
         state = self._notices()
         checked = state["checked"]
         questions = await self._open_questions()
-        for cid in set(state["chats"].values()):
+        unread = {state["sent"].get(nid) for nid, since in state["his"].items() if since == 0}
+        for cid in {*state["chats"].values(), *unread} - {None}:
             chat = self.db.get_chat(cid)
             if not chat:
                 continue
             s = self.sessions.peek(cid)
             if not chat.get("background"):
-                self._judge(cid, False)        # he opened it, or it asked him: he has it already
+                self._judge(cid, True)         # in his list: it asked him for approval, say
                 await self._hand_over_in_sight(cid, chat, s, questions)
                 continue
             if not chat.get("archived"):
@@ -1834,11 +1842,11 @@ class Server:
                 needed, upto, needed_at = True, asked, asked
             if upto == since:
                 continue
+            self._judge(cid, needed)
             if needed:
                 await self._show_notice_chat(cid, push=self._hands_over(cid, needed_at, questions))
             else:
                 log.info("queue chat %s: handled, nothing for the owner", cid)
-            self._judge(cid, needed)
             checked[cid] = upto
             self._notices_save()
 
@@ -1846,12 +1854,10 @@ class Server:
         """The notices put in this chat out of sight are the owner's from now on
         (`_his_since`), or were never his."""
         state = self._notices()
-        for nid in [n for n, since in state["his"].items()
-                    if not since and state["sent"].get(n) == cid]:
-            if his:
-                state["his"][nid] = time.time()
-            else:
-                del state["his"][nid]
+        told = [n for n, since in state["his"].items() if since == 0 and state["sent"].get(n) == cid]
+        for nid in told:
+            state["his"][nid] = time.time() if his else None
+        if told:
             self._notices_save()
 
     async def _show_notice_chat(self, cid: str, push: bool = True) -> None:
@@ -2010,7 +2016,7 @@ class Server:
                                   # each open question put in a queue chat: whose it is
                                   "asks": dict(raw.get("asks") or {}),
                                   # every other notice put in one: since when it is the
-                                  # owner's, 0 while its turn has not been looked at
+                                  # owner's, None when it is not, 0 until its turn has ended
                                   "his": dict(raw.get("his") or {})}
         return self._notice_state
 
@@ -2043,7 +2049,8 @@ class Server:
         filed under that product, and so does any ticket with `own` (a question
         for the owner), filed under its product or Unfiled; one with no product,
         and whatever the queue says about no ticket at all, share one general
-        queue chat (`NOTICE_GENERAL`). Opened
+        queue chat (`NOTICE_GENERAL`): a new one while the last is in his list,
+        where the next notice, about something else, would reach him unasked. Opened
         the way the night watch opens its chat (~/server/divan-nightly): through
         `chat.create` and `chat.update` as a client would call them, Hermes as
         the agent, on the owner's accounts in the queue's order.
@@ -2059,7 +2066,7 @@ class Server:
             key = f"ticket:{int(ticket)}" if mine else "general"
             state = self._notices()
             cid = state["chats"].get(key)
-            if cid and self.db.get_chat(cid):
+            if cid and (chat := self.db.get_chat(cid)) and (mine or chat.get("archived")):
                 return cid
             if mine:
                 cwd = repo if repo and not self.policy.cwd_error(repo) else self.cfg.allowed_roots[0]
@@ -6065,9 +6072,9 @@ class Server:
 
         The owner, 24 Dec 2026: what is not for him is not to reach him, nor to
         raise the bell's number. His are a question handed over to him, how a
-        ticket filed from a chat of his ended, and what the agent of a queue
-        chat could not settle without him. A red CI is told to the chat that
-        filed the ticket, whose agent has it to fix.
+        ticket ended whose chat is in his list or was, and what the agent of a
+        hidden queue chat could not settle without him. A red CI is not: the
+        agent told of it has it to fix.
         """
         kind, nid, ticket = item["kind"], item["id"], int(item["ticket"] or 0)
         if not ustabasimod.wants_chat(kind):
@@ -6077,13 +6084,14 @@ class Server:
         if q and nid >= (q.get("nid") or 0):
             rec = state["asks"].get(str(ticket))
             return 0 if self._is_held(q, rec) else ustabasimod.owners_since(q, rec)
-        if kind in ustabasimod.FOLLOW_KINDS and kind != "blocked" and item["origin"] \
-                and (origin := self.db.get_chat(item["origin"])):
-            return None if kind == "ci" or origin.get("background") else item["ts"]
-        if nid > self._follow_cursor():
-            return 0
-        since = state["his"].get(str(nid))
-        return None if since == 0 and not self.notice_chat_of(nid=nid) else since
+        if str(nid) in state["his"]:
+            since = state["his"][str(nid)]
+            return None if since == 0 and not self.notice_chat_of(nid=nid) else since
+        if kind in ustabasimod.OUTCOMES and item["origin"]:
+            origin = self.db.get_chat(item["origin"])
+            if origin and not origin.get("background"):
+                return item["ts"]
+        return 0 if nid > self._follow_cursor() else None
 
     async def h_ustabasi_report(self, dev: Device, d: dict) -> dict:
         """What a ticket came back with: summary, verdict and the documents it wrote."""

@@ -456,7 +456,8 @@ try {
   const at = 1766500000;
   useInbox.setState({ items: [], last: {}, seen: { [host]: 7 } });          // an id, from an earlier panel
   const asked = [];
-  client.call = async (_type, d) => { asked.push(d.after); return { available: true, items: [{ id: 9, ts: at }], last: 7 }; };
+  const kept = [{ id: 9, ts: at }, { id: 6, ts: at - 60 }];
+  client.call = async (_type, d) => { asked.push(d.after); return { available: true, items: kept, last: 7 }; };
   await useInbox.getState().poll();
   assert.equal(unread(useInbox.getState().items, useInbox.getState().seen), 1);
   useInbox.getState().markSeen();

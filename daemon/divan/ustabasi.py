@@ -1332,6 +1332,9 @@ _KIND_WORD = {"done": "is done", "blocked": "is asking something", "failed": "fa
 #: chat as words the person seems to have written.
 FOLLOW_KINDS = frozenset(_KIND_WORD)
 
+#: How a ticket ended, as the owner's bell has it (server.py, `_his_since`).
+OUTCOMES = frozenset({"done", "failed"})
+
 #: The owner's accounts a queue chat runs on, in the queue's own priority order
 #: (names from `claude_accounts` in the queue's config.json).
 NOTICE_ACCOUNTS = tuple(x.strip() for x in (os.environ.get("USTABASI_NOTICE_ACCOUNTS")
@@ -1571,7 +1574,9 @@ def owners_since(question: dict, record: dict | None) -> float:
     at = float(question.get("at") or question.get("block") or 0)
     if not record or record.get("block") != question.get("block"):
         return at
-    return min(float(t) for t in (record.get("handed_at"), question.get("escalated"),
+    # A record handed over by a daemon from before `handed_at` says only that it was.
+    handed = record.get("handed_at", at) if record.get("handed") else None
+    return min(float(t) for t in (handed, question.get("escalated"),
                                   at + float(question.get("cap_s", CHAT_FIRST_MINUTES * 60))) if t)
 
 
