@@ -320,6 +320,7 @@ def _keep_assets(tmp: Path, now: float) -> dict[str, float]:
             shutil.copy2(old, new)
         except OSError as exc:  # an old tab's loss, not a reason to hold the update
             log.warning("could not keep %s for open tabs: %s", old.name, exc)
+            new.unlink(missing_ok=True)  # half a file is worse than none
             continue
         kept[old.name] = since
     return kept

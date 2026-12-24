@@ -96,7 +96,8 @@ def test_a_stamp_that_cannot_be_read_keeps_the_files(build, stamp):
 def test_a_file_that_cannot_be_copied_does_not_hold_the_update(build, monkeypatch):
     build("glow-1.js")
 
-    def refuse(*_a, **_k):
-        raise OSError("no")
-    monkeypatch.setattr(upd.shutil, "copy2", refuse)
+    def full(_src, dst):
+        Path(dst).write_text("half")
+        raise OSError("no space left on device")
+    monkeypatch.setattr(upd.shutil, "copy2", full)
     assert build("glow-2.js") == {"glow-2.js"}
