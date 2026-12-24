@@ -226,7 +226,7 @@ DEFAULTS = {
     "local_ci_only": [],
     # per-repo command run in a ticket's worktree right after the base was merged into its
     # branch, whether that merge conflicted or not, keyed by the main checkout like
-    # `default_verify_cmd`; `{base}` in it is the base branch. It settles what a script can (two
+    # `default_verify_cmd`; `{base}` in it is the base's merged commit. It settles what a script can (two
     # branches that took the same next number, a generated file both wrote) and commits. A
     # conflict it settles costs no worker round; anything else goes on as without it. 24 Dec
     # 2026: 78 of 261 merges of navi's main conflicted, most of them over exactly that.

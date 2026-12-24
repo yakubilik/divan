@@ -5,6 +5,7 @@ passes the only state is the SQLite database and the per-run directories.
 """
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -3895,7 +3896,7 @@ def _merge(conn, t, cfg: dict, allowed: list[str]) -> str:
     if _git(t["worktree"], "status", "--porcelain", "--untracked-files=no", check=False).strip():
         return "merge skipped: worktree has uncommitted changes (worker left work outside commits)"
 
-    held = _merge_base_into_branch(t, cfg)
+    held = _merge_base_into_branch(conn, t, cfg)
     if held:
         return held
 
@@ -3956,13 +3957,14 @@ def settle_merge_cmd(cfg: dict, repo: str, base: str) -> str | None:
     return None
 
 
-def _settle_merge(t, cfg: dict, back_to: str) -> bool:
+def _settle_merge(conn, t, cfg: dict, tip: str, back_to: str) -> bool:
     """Run the repo's own `settle_merge` in the worktree after a merge of the base, clean or not:
     what two branches always trip over (the next free number, a generated file) needs a script,
-    not a round of an agent. True when it left the merge finished and committed; when it did
-    not, the worktree is put back to `back_to` and it is as if it had never run."""
+    not a round of an agent. True when it left the merge of `tip`, the base's commit, finished
+    and committed, with what it said on the ticket; when it did not, the worktree is put back
+    to `back_to` and it is as if it had never run."""
     wt, base = t["worktree"], t["base_branch"]
-    cmd = settle_merge_cmd(cfg, t["repo"], base)
+    cmd = settle_merge_cmd(cfg, t["repo"], tip)
     if not cmd:
         return False
     try:
@@ -3972,22 +3974,28 @@ def _settle_merge(t, cfg: dict, back_to: str) -> bool:
         try:
             said = p.communicate(timeout=SETTLE_TIMEOUT)[0]
         except subprocess.TimeoutExpired:
-            # the whole group: a generator it started would hold the pipe open
-            os.killpg(p.pid, signal.SIGKILL)
+            # the whole group: a generator it started would hold the pipe open. Asked first,
+            # so a git command in it takes its index.lock away
+            os.killpg(p.pid, signal.SIGTERM)
+            time.sleep(2)
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(p.pid, signal.SIGKILL)
             said = f"{p.communicate()[0]}\nstopped after {SETTLE_TIMEOUT} s"
         code = p.returncode
     except OSError as e:
         code, said = 1, repr(e)
     if (code == 0 and not _operation_in_progress(wt)
             and not _git(wt, "status", "--porcelain", "--untracked-files=no", check=False).strip()
-            and not _git(wt, "log", "--oneline", f"HEAD..{base}", check=False).strip()):
+            and not _git(wt, "log", "--oneline", f"HEAD..{tip}", check=False).strip()):
+        if said.strip():
+            db.event(conn, t["id"], "merge", f"`{cmd}`: {said.strip()[-1500:]}")
         return True
     _git(wt, "reset", "--hard", "--quiet", back_to, check=False)
     log(f"#{t['id']} `{cmd}` did not settle the merge of {base}: {' '.join(said.split())[-300:]}")
     return False
 
 
-def _merge_base_into_branch(t, cfg: dict) -> str | None:
+def _merge_base_into_branch(conn, t, cfg: dict) -> str | None:
     """Bring the base into the branch FIRST, in the worktree, where a conflict costs the base
     nothing. A ticket that ran for hours is usually only behind, and resolving that here is
     what makes the merge into the base a formality. Only a real textual conflict survives,
@@ -4008,13 +4016,14 @@ def _merge_base_into_branch(t, cfg: dict) -> str | None:
         if _may_merge_round(t, outcome):
             return outcome
     before = _git(wt, "rev-parse", "HEAD").strip()
+    tip = _git(wt, "rev-parse", f"{base}^{{commit}}").strip()   # a fetch may move the name meanwhile
     r = subprocess.run(["git", "-C", wt, "merge", "--no-ff", "--no-edit",
-                        "-m", f"Merge branch '{base}' into {branch}", base],
+                        "-m", f"Merge branch '{base}' into {branch}", tip],
                        capture_output=True, text=True)
     files = _git(wt, "diff", "--name-only", "--diff-filter=U", check=False).splitlines()
     if r.returncode == 0:
-        _settle_merge(t, cfg, _git(wt, "rev-parse", "HEAD").strip())
-    elif not (files and _settle_merge(t, cfg, before)):
+        _settle_merge(conn, t, cfg, tip, _git(wt, "rev-parse", "HEAD").strip())
+    elif not (files and _settle_merge(conn, t, cfg, tip, before)):
         subprocess.run(["git", "-C", wt, "merge", "--abort"], capture_output=True)
         return (f"merge blocked: {base} moved on and conflicts with the branch in "
                 f"{', '.join(files) or 'files git did not name'}; {base} untouched")
@@ -4102,7 +4111,7 @@ def _land_on_remote(conn, t, cfg: dict, remote: str, rbranch: str) -> str:
     if err:
         return f"merge failed ({base} untouched): could not fetch {base}: {err}"
     for _ in range(REMOTE_PUSH_TRIES):
-        held = _merge_base_into_branch(t, cfg)
+        held = _merge_base_into_branch(conn, t, cfg)
         if held:
             return held
         head = _git(wt, "rev-parse", "HEAD").strip()
@@ -5369,9 +5378,26 @@ def _gave_up(conn, t, why: str) -> None:
     that is not a failed ticket: the work is finished and the verifier passed it, only the base
     is missing, so the news is the merge news and the ticket is blocked rather than failed."""
     if in_merge_round(t):
-        _merge_round_failed(conn, t, f"the merge-only round gave up — {why}")
+        if not _merge_without_round(conn, t, why):
+            _merge_round_failed(conn, t, f"the merge-only round gave up — {why}")
         return
     _escalate(conn, t, why, status="failed")
+
+
+def _merge_without_round(conn, t, why: str) -> bool:
+    """A merge-only round that was only to read rules both sides changed, and died. Git merges
+    the base by itself there, so the ticket goes on to that merge and its re-check instead of to
+    the owner: the reading was a precaution. False when there is a conflict to resolve."""
+    wt, base = t["worktree"], t["base_branch"]
+    if _operation_in_progress(wt) == "merge":
+        subprocess.run(["git", "-C", wt, "merge", "--abort"], capture_output=True)
+    if (_conflict_files(wt, base) or not _git(wt, "log", "--oneline", f"HEAD..{base}", check=False).strip()
+            or _git(wt, "status", "--porcelain", "--untracked-files=no", check=False).strip()):
+        return False
+    db.event(conn, t["id"], "merge", f"nobody read the rules both sides changed ({why}); merging, as git can")
+    log(f"#{t['id']} merge-only round for rules died; merging without it")
+    db.update(conn, t["id"], status="queued", stage="merge", merge_round=0, pid=None, finished_at=None)
+    return True
 
 
 def _merge_round_failed(conn, t, why: str) -> None:
@@ -6251,7 +6277,9 @@ def _refusal(conn, t, cfg: dict, result: dict) -> None:
         return
     log(f"#{t['id']} worker refused by the content filter again; to triage")
     if in_merge_round(t):
-        _merge_round_failed(conn, t, "the merge-only round was refused by the content filter twice")
+        why = "the merge-only round was refused by the content filter twice"
+        if not _merge_without_round(conn, t, why):
+            _merge_round_failed(conn, t, why)
         return
     report = {"status": "blocked",
               "summary": f"The worker's output was blocked by the content filter {seen + 1} times, the "

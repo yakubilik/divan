@@ -719,14 +719,14 @@ notification says in one line that the conflict was resolved automatically.
 
 Two kinds of conflict never get that far. A repository can name a `settle_merge` command, keyed
 by its main checkout: it runs in the ticket's worktree right after the base was merged in,
-conflicted or not (`{base}` in it is the base branch), and settles what needs no agent, such as
+conflicted or not (`{base}` in it is the merged commit of the base), and settles what needs no agent, such as
 a number two branches both took or a generated file both wrote. When it ends well with the merge
 committed the ticket goes straight to its re-check; when it does not, the worktree is put back
 and everything goes on as described here. The other way round, two rules that contradict each
 other in different lines are no conflict to git: when the base and the branch both changed the
 same `AGENTS.md`, `CLAUDE.md` or `.claude/rules/*.md`, the merge-only round starts anyway and
 reads both sides. The later decision of the owner holds; a contradiction nothing settles is a
-question. Once the rounds are spent such a ticket lands without it.
+question. Once the rounds are spent, or the round dies, such a ticket lands without it.
 
 The budget is one round per base, counted in the `merge_rounds` column, so nothing loops:
 the base sha each round started against is kept in `merge_base_sha`, and a new conflict

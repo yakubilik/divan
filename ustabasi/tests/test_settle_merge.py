@@ -34,9 +34,12 @@ class SettleMergeTest(unittest.TestCase):
     def setUp(self):
         self.repo = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, self.repo, ignore_errors=True)
-        quiet = mock.patch.object(supervisor, "log")
-        quiet.start()
-        self.addCleanup(quiet.stop)
+        self.events: list[str] = []
+        for target, name, double in ((supervisor, "log", lambda _: None),
+                                     (supervisor.db, "event", lambda *a: self.events.append(a[-1]))):
+            patch = mock.patch.object(target, name, double)
+            patch.start()
+            self.addCleanup(patch.stop)
         self.git("init", "-q", "-b", "main")
         self.git("config", "user.email", "t@x")
         self.git("config", "user.name", "t")
@@ -65,14 +68,15 @@ class SettleMergeTest(unittest.TestCase):
 
     def merge(self, cmd: str | None = None) -> str | None:
         cfg = {**config.load(), "settle_merge": {str(self.repo): cmd} if cmd else {}}
-        return supervisor._merge_base_into_branch(self.t, cfg)
+        return supervisor._merge_base_into_branch(None, self.t, cfg)
 
     def assert_clean(self) -> None:
         self.assertEqual(self.git("status", "--porcelain"), "")
 
     def test_a_conflict_the_command_settles_needs_no_round(self):
         self.sides({"a.txt": "ours\n"}, {"a.txt": "theirs\n"})
-        self.assertIsNone(self.merge(SETTLE))
+        self.assertIsNone(self.merge(SETTLE + " && echo 'read a.txt:1'"))
+        self.assertIn("read a.txt:1", self.events[0])
         self.assertEqual((self.repo / "a.txt").read_text(), "both\n")
         self.assertEqual(self.git("log", "--oneline", "HEAD..main"), "")
         self.assert_clean()
@@ -91,7 +95,8 @@ class SettleMergeTest(unittest.TestCase):
     def test_it_runs_after_a_clean_merge_too_and_knows_the_base(self):
         self.sides({"b.txt": "ours\n"}, {"c.txt": "theirs\n"})
         self.assertIsNone(self.merge("printf %s {base} > d.txt && git add d.txt && git commit -qm settled"))
-        self.assertEqual((self.repo / "d.txt").read_text(), "main")
+        self.assertEqual((self.repo / "d.txt").read_text(), self.git("rev-parse", "main"))
+        self.assertEqual(self.events, [])
         self.assert_clean()
 
     def test_a_clean_merge_it_breaks_stays_the_clean_merge(self):
@@ -133,6 +138,23 @@ class SettleMergeTest(unittest.TestCase):
         self.t.update(merge_rounds=1, merge_base_sha=self.git("rev-parse", "main"))
         self.assertIsNone(self.merge())
         self.assertEqual((self.repo / "AGENTS.md").read_text(), "# Rules\n\n1 always\n\n\n\n\n\n2 never\n")
+
+    def test_a_round_for_rules_that_dies_leaves_the_merge_to_git(self):
+        self.sides({"AGENTS.md": "# Rules\n\n1 always\n\n\n\n\n\n2\n"},
+                   {"AGENTS.md": "# Rules\n\n1\n\n\n\n\n\n2 never\n"})
+        subprocess.run(["git", "-C", str(self.repo), "merge", "-q", "--no-commit", "main"], capture_output=True)
+        with mock.patch.object(supervisor.db, "update") as update:
+            self.assertTrue(supervisor._merge_without_round(None, self.t, "it crashed"))
+        self.assertEqual(update.call_args.kwargs["stage"], "merge")
+        self.assertEqual(update.call_args.kwargs["merge_round"], 0)
+        self.assert_clean()
+        # merged by the round already, and nobody checked it: not this way
+        self.git("merge", "-q", "--no-edit", "main")
+        self.assertFalse(supervisor._merge_without_round(None, self.t, "it crashed"))
+
+    def test_a_round_for_a_conflict_that_dies_is_the_owners(self):
+        self.sides({"a.txt": "ours\n"}, {"a.txt": "theirs\n"})
+        self.assertFalse(supervisor._merge_without_round(None, self.t, "it crashed"))
 
     def test_only_rule_files_count(self):
         for path, is_rule in (("AGENTS.md", True), ("apps/koy/AGENTS.md", True), ("CLAUDE.md", True),
