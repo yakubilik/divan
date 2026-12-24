@@ -2220,7 +2220,9 @@ class Server:
                 return None
             except Exception:
                 log.warning("could not take back the held CLI of %s; stopping it", cid, exc_info=True)
-            if not await held.stop(cid):
+            # False also when there was no holder left to stop: the failed
+            # connect may have stopped it already.
+            if not await held.stop(cid) and cid in await asyncio.to_thread(held.live_keys):
                 raise RuntimeError("Could not confirm that the previous provider stopped; retry this send.")
             return cid if (state or {}).get("in_turn") or self.db.deliveries(cid, ("running", "pending")) else None
 

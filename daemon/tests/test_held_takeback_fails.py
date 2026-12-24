@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 import time
 
 import pytest
@@ -21,6 +22,7 @@ from divan.providers.base import ProviderConfig
 from divan.providers.claude import ClaudeProvider
 from divan.server import DB_PATH, Server
 
+from test_held import FAKE, fake  # noqa: F401  (a fixture)
 from test_restart_holds_sends import server
 
 
@@ -141,42 +143,47 @@ def test_a_turn_whose_holder_went_during_the_restart_is_resumed(monkeypatch, con
     asyncio.run(go())
 
 
-@pytest.mark.parametrize("in_turn", [False, True])
-def test_a_cli_replaced_at_the_take_back_is_not_taken_for_the_old_one(monkeypatch, config_kept, in_turn):
+@pytest.mark.parametrize("was", ["idle", "in turn", "finished"])
+def test_a_cli_replaced_at_the_take_back_is_not_taken_for_the_old_one(monkeypatch, config_kept, fake, was):
     """21 Dec 2026: an update moved the CLI's path, and the relay put a new CLI in
     the place of the held one. It has neither the turn nor the background work."""
     async def go():
         srv, cwd = server()
+        srv.cfg.demo = False
         cid = (await srv.h_chat_create(None, {"cwd": cwd, "title": "replaced"}))["id"]
-        if in_turn:
-            srv.db.append_event(cid, "message.user", {"text": "go on", "attachments": []})
         srv.db.mark_chat(cid, bg=json.dumps([{"id": "t1", "since": time.time()}]))
-        states = iter([{"in_turn": in_turn, "cli_pid": 1}, {"in_turn": False, "cli_pid": 2}])
-        monkeypatch.setattr(held, "enabled", lambda: True)
-        monkeypatch.setattr(held, "live_keys", lambda: [cid])
-        monkeypatch.setattr(held, "read_state", lambda k: next(states))
-        done: list = []
+        srv.db.live_at_start = {cid}
 
-        async def stop(key, timeout=15):
-            done.append("stopped")
-            return True
-        monkeypatch.setattr(held, "stop", stop)
+        def make(path):
+            monkeypatch.setenv("DIVAN_CLAUDE_CLI", str(path))
 
-        class Provider:
-            def restore_tasks(self, tasks):
-                pass
-
-            async def attach(self, in_turn, turn_id=None):
-                pass
-
-            async def close(self):
-                done.append("closed")
+            async def nothing(*a):
+                return None
+            pc = ProviderConfig(model="opus", effort=None, perm_mode="bypass", cwd=cwd, session_id=None, chat_id=cid)
+            return ClaudeProvider(pc, nothing, nothing)
+        p1 = make(FAKE)
+        await p1._ensure_client()
+        if was != "idle":
+            seq = srv.db.append_event(cid, "message.user", {"text": "go on", "attachments": []})["seq"]
+            srv.db._c.execute("UPDATE deliveries SET state='running', turn_id='t-1' WHERE seq=?", (seq,))
+        held.mark_detaching()
+        await p1.close()
+        held.clear_detaching()
+        state = {**held.read_state(cid), "in_turn": was == "in turn", "delivery_ids": ["t-1"] * (was == "in turn"),
+                 "completed_delivery_ids": ["t-1"] * (was == "finished")}
+        real = held.read_state
+        reads = iter([state])
+        monkeypatch.setattr(held, "read_state", lambda k: next(reads, None) or real(k))
+        monkeypatch.setattr(held, "live_keys", lambda: [cid] if real(cid) else [])
         s = srv.sessions.get(cid)
-        s.provider = Provider()
+        moved = fake.with_name("fake_claude_moved.py")
+        shutil.copy2(FAKE, moved)
+        s.provider = make(moved)
+        s.provider.on_tasks = s._on_tasks
         plans = await srv.attach_held()
-        assert done == ["closed", "stopped"] and [p["chat_id"] for p in plans] == [cid] * in_turn
-        assert not s.has_background() and srv.db.get_chat(cid)["bg"] == []
-        assert s.provider is None and srv.db.get_chat(cid)["status"] == "idle"
+        assert [p["chat_id"] for p in plans] == [cid] * (was == "in turn")
+        assert srv.db.get_chat(cid)["bg"] == [] and not s.has_background() and s.provider is None
+        assert real(cid) is None, "neither CLI is left behind"
     asyncio.run(go())
 
 
