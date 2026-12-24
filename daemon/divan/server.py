@@ -2939,17 +2939,21 @@ class Server:
         # spelling across the cut. It goes last, nearest the audio, and only its
         # tail: whisper reads a couple of hundred tokens of prompt at most.
         #
-        # It is kept out of the echo check below. Somebody saying "okay" twice
-        # in one dictation is not whisper repeating its prompt back.
+        # Whisper can write it down again instead of what it could not make out.
+        # Somebody saying a thing twice looks the same, so words that repeat it
+        # are heard again without it: what was said is there without it too.
         context = context.strip()[-300:]
         lead = " ".join(p for p in (prompt, context) if p) or None
         # `tr-TR` is what a browser calls it and `tr` is what whisper does. A
         # tag that is not a language at all is dropped rather than refused:
         # detection is a worse answer than being told, not a wrong one.
         lang = lang.strip().lower().split("-")[0]
+        lang = lang if re.fullmatch(r"[a-z]{2,3}", lang) else None
+        from .talk.models import echoed
         try:
-            t = await dictate(data, lead, lang if re.fullmatch(r"[a-z]{2,3}", lang) else None,
-                              peek=peek == "1")
+            t = await dictate(data, lead, lang, peek=peek == "1")
+            if echoed((t or {}).get("text", ""), context):
+                t = await dictate(data, prompt, lang, peek=peek == "1")
         except TranscriberBusy:
             # The panel retries a finished phrase after Retry-After and then
             # tells the speaker it was not written; an empty 200 lost it.
@@ -2959,10 +2963,6 @@ class Server:
             raise HTTPException(status_code=504, detail="dictation took too long")
         text = (t or {}).get("text", "").strip()
         if prompt and text and text.rstrip(".") in prompt:
-            text = ""
-        # A whole sentence of the lead-in coming back is the same failure as the
-        # vocabulary coming back; a short word coming back is a person.
-        if context and len(text) >= 20 and text.rstrip(".") in context:
             text = ""
         return {"text": text, "language": (t or {}).get("language")}
 

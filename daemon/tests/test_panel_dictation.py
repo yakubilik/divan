@@ -187,3 +187,30 @@ def test_a_dictation_and_a_call_reach_a_peer_through_the_gateway_for_a_browser_a
                 ws.close(1000)      # the browser's answer to the close, as a real one sends it
     finally:
         far.stop()
+
+
+def test_a_phrase_that_only_repeats_the_lead_in_is_heard_again_without_it(tmp_path, monkeypatch):
+    from divan import server as server_mod
+    monkeypatch.setattr(config, "CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(config, "CONFIG_PATH", tmp_path / "config.toml")
+    monkeypatch.setattr(config, "LOG_DIR", tmp_path / "logs")
+    _, token = Config.load().add_device("browser")
+    srv = Server(Config.load())
+    leads: list = []
+    alone = "Shall we eat?"
+
+    async def yes():
+        return True
+
+    async def hear(data, prompt=None, language=None, peek=False):
+        leads.append(prompt)
+        return {"text": "We test on Friday." if "Friday" in (prompt or "") else alone, "language": "en"}
+    monkeypatch.setattr(srv, "learn_transcription", yes)
+    monkeypatch.setattr(server_mod, "dictate", hear)
+    with TestClient(srv.app) as client:
+        def say():
+            return client.post("/dictate", params={"prompt": "Quire", "lang": "en", "context": "We test on Friday."},
+                               headers={"authorization": f"Bearer {token}"}, content=b"\x01\x00" * 16000).json()["text"]
+        assert say() == "Shall we eat?" and leads == ["Quire We test on Friday.", "Quire"]
+        alone = "We test on Friday."
+        assert say() == "We test on Friday.", "said twice, written twice"

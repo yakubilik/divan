@@ -175,6 +175,44 @@ def test_finals_go_out_in_the_order_spoken_and_carry_what_was_said(monkeypatch):
     asyncio.run(go())
 
 
+class MumbledStt(FakeStt):
+    """Whisper over speech it cannot make out: with something already said in
+    its prompt it answers that, and with none, what it can."""
+
+    def hear(self, pcm, langs, prefer, hints):
+        prompt = hints[prefer]
+        first = not self.calls
+        self.calls.append((len(pcm), prompt))
+        text = "We test on Friday." if first or prompt != "Divan" else self.alone
+        return models.Heard(text, prefer, -0.05, 0.0, 0.8, 5)
+
+
+@pytest.mark.parametrize("alone, written", [
+    ("Shall we eat?", ["We test on Friday.", "Shall we eat?", "Shall we eat?"]),
+    ("We test on Friday.", ["We test on Friday."] * 3),
+])
+def test_a_sentence_only_the_prompt_repeats_is_not_written_again(monkeypatch, alone, written):
+    """A room's conversation ended in one sentence written twenty times
+    (24 Dec 2026). The same sentence said twice is still written twice."""
+    async def go():
+        stt = MumbledStt()
+        stt.alone = alone
+        d, sent, engine = make(monkeypatch, stt=stt)
+        await stream(d, [(0.2, False), *[(0.3, True), (0.6, False)] * 3])
+        await settle()
+        assert [m["text"] for m in sent if m["ev"] == "final"] == written
+        prompts = [p for _, p in stt.calls if p != "Divan"]
+        assert prompts and all(p.count("We test on Friday.") == 1 for p in prompts), "nor does the prompt repeat it"
+    asyncio.run(go())
+
+
+def test_a_short_word_inside_a_longer_phrase_is_not_an_echo():
+    said = "Okay. We test on Friday."
+    assert not models.echoed("Okay. Then we eat.", said) and not models.echoed("", said)
+    assert models.echoed("Okay.", said)
+    assert models.echoed("We test on Friday. Then we eat.", said)
+
+
 def test_end_finishes_the_phrase_being_said_at_once(monkeypatch):
     async def go():
         d, sent, engine = make(monkeypatch)

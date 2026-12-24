@@ -24,7 +24,9 @@ What the engine does with the audio, per 32 ms window:
 
 Finals go out in the order their phrases were spoken, and each is recognised
 with the finals before it as Whisper's prompt, so a sentence cut at a pause
-keeps its topic, language and spelling across the cut. Every recognition is
+keeps its topic, language and spelling across the cut. Over speech it cannot
+make out Whisper writes that prompt down again instead, so a phrase that says
+something already said is heard once more without it. Every recognition is
 Whisper large-v3-turbo: the previews are the same model on less audio, so
 what a preview showed and what the final says rarely differ.
 """
@@ -32,7 +34,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 import time
 from collections import deque
 
@@ -56,9 +57,7 @@ PROMPT_CHARS = 240         # the tail of what was already said, as Whisper's pro
 FINAL, PREVIEW = 0, 2      # GPU priorities: a call's hearing is 0 and its voice 1
 
 
-def _norm(text: str) -> str:
-    text = text.replace("\u0130", "i").casefold().replace("\u0307", "")
-    return " ".join(re.sub(r"[^\w\s]", " ", text).split())
+_norm = models.norm
 
 
 def _words(h: models.Heard) -> str:
@@ -186,16 +185,28 @@ class Dictation:
         elif self.sil == 0 and self.since_preview * WIN_MS >= INTERIM_MS and not self.previewing:
             self._preview()
 
-    def _hints(self) -> dict:
-        """Whisper's prompt: the names it should spell right, then the tail
-        of what this dictation already said, nearest the audio."""
-        context = " ".join(self.said)[-PROMPT_CHARS:]
-        prompt = " ".join(x for x in (self.hint, context) if x).strip() or None
-        return {code: prompt for code in self.langs}
+    def _recognise(self, audio: np.ndarray, langs: tuple[str, ...], prefer: str, context: str) -> models.Heard:
+        """Whisper's prompt is the names it should spell right, then the tail
+        of what this dictation already said, nearest the audio. Runs on the
+        GPU thread.
+
+        A phrase that repeats that tail is heard again without it, and that
+        answer is the one kept: over a mumble the prompt comes back as the
+        words, joins the next prompt, and one sentence is written for the
+        rest of the dictation (24 Dec 2026). A sentence the person did say
+        twice is there without the prompt too."""
+        def hear(*parts: str) -> models.Heard:
+            prompt = " ".join(x for x in parts if x).strip() or None
+            return self.e.stt.hear(audio, langs, prefer, {code: prompt for code in self.langs})
+        h = hear(self.hint, context)
+        return hear(self.hint) if models.echoed(h.text, context) else h
 
     def _hear(self, audio: np.ndarray, prio: int, alive) -> asyncio.Future:
         langs = self.langs if self.speech_windows * WIN_MS >= 1500 else (self.lang,)
-        return self.e.gpu.submit(prio, self.e.stt.hear, audio, langs, self.lang, self._hints(), alive=alive)
+        # Each thing said once, where it was said last: a prompt that repeats
+        # itself is copied, not continued.
+        context = " ".join(reversed(dict.fromkeys(reversed(self.said))))[-PROMPT_CHARS:]
+        return self.e.gpu.submit(prio, self._recognise, audio, langs, self.lang, context, alive=alive)
 
     def _show(self, pid: int, upto: int, h: models.Heard | None) -> None:
         """A preview of phrase `pid`, if it is still the one being spoken and
