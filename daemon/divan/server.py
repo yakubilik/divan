@@ -2941,7 +2941,7 @@ class Server:
         #
         # Whisper can write it down again instead of what it could not make out.
         # Somebody saying a thing twice looks the same, so words that repeat it
-        # are heard once more without it, and kept if they are still there.
+        # are heard again without it: what was said is there without it too.
         context = context.strip()[-300:]
         lead = " ".join(p for p in (prompt, context) if p) or None
         # `tr-TR` is what a browser calls it and `tr` is what whisper does. A
@@ -2952,11 +2952,8 @@ class Server:
         from .talk.models import echoed
         try:
             t = await dictate(data, lead, lang, peek=peek == "1")
-            echo = echoed((t or {}).get("text", ""), context)
-            if echo:
-                alone = await dictate(data, prompt, lang, peek=peek == "1")
-                if not echo <= echoed(t["text"], (alone or {}).get("text", "")):
-                    t = alone
+            if echoed((t or {}).get("text", ""), context):
+                t = await dictate(data, prompt, lang, peek=peek == "1")
         except TranscriberBusy:
             # The panel retries a finished phrase after Retry-After and then
             # tells the speaker it was not written; an empty 200 lost it.

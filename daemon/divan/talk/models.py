@@ -132,12 +132,13 @@ def norm(text: str) -> str:
     return " ".join(re.sub(r"[^\w\s]", " ", text).split())
 
 
-def echoed(text: str, said: str) -> set[str]:
-    """The sentences of `text` that `said` already has, or none when only a
-    word or two of a longer text is there: "okay" starts many sentences."""
+def echoed(text: str, said: str) -> bool:
+    """Whether `text` says again what `said` already has: all of it, or a
+    whole sentence. A word or two of a longer text is not it: "okay" starts
+    many sentences."""
     sentences = {n for s in re.split(r"[.!?\u2026]+", text) if (n := norm(s))}
     found = {s for s in sentences if f" {s} " in f" {norm(said)} "}
-    return found if found == sentences or any(len(s.split()) > 2 for s in found) else set()
+    return bool(found) and (found == sentences or any(len(s.split()) > 2 for s in found))
 
 
 @dataclass

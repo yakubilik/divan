@@ -190,26 +190,22 @@ class Dictation:
         of what this dictation already said, nearest the audio. Runs on the
         GPU thread.
 
-        Words that only repeat that tail are not believed until they are heard
-        without it: over a mumble the prompt comes back as the answer, joins
-        the next prompt, and one sentence is written for the rest of the
-        dictation (24 Dec 2026). A sentence the person did say twice is there
-        both times."""
+        A phrase that repeats that tail is heard again without it, and that
+        answer is the one kept: over a mumble the prompt comes back as the
+        words, joins the next prompt, and one sentence is written for the
+        rest of the dictation (24 Dec 2026). A sentence the person did say
+        twice is there without the prompt too."""
         def hear(*parts: str) -> models.Heard:
             prompt = " ".join(x for x in parts if x).strip() or None
             return self.e.stt.hear(audio, langs, prefer, {code: prompt for code in self.langs})
         h = hear(self.hint, context)
-        echo = models.echoed(h.text, context)
-        if echo:
-            alone = hear(self.hint)
-            if not echo <= models.echoed(h.text, alone.text):
-                return alone
-        return h
+        return hear(self.hint) if models.echoed(h.text, context) else h
 
     def _hear(self, audio: np.ndarray, prio: int, alive) -> asyncio.Future:
         langs = self.langs if self.speech_windows * WIN_MS >= 1500 else (self.lang,)
-        # Each thing said once: a prompt that repeats itself is copied, not continued.
-        context = " ".join(dict.fromkeys(self.said))[-PROMPT_CHARS:]
+        # Each thing said once, where it was said last: a prompt that repeats
+        # itself is copied, not continued.
+        context = " ".join(reversed(dict.fromkeys(reversed(self.said))))[-PROMPT_CHARS:]
         return self.e.gpu.submit(prio, self._recognise, audio, langs, self.lang, context, alive=alive)
 
     def _show(self, pid: int, upto: int, h: models.Heard | None) -> None:

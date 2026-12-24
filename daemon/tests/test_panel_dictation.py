@@ -212,5 +212,5 @@ def test_a_phrase_that_only_repeats_the_lead_in_is_heard_again_without_it(tmp_pa
             return client.post("/dictate", params={"prompt": "Quire", "lang": "en", "context": "We test on Friday."},
                                headers={"authorization": f"Bearer {token}"}, content=b"\x01\x00" * 16000).json()["text"]
         assert say() == "Shall we eat?" and leads == ["Quire We test on Friday.", "Quire"]
-        alone = "We test on Friday"
+        alone = "We test on Friday."
         assert say() == "We test on Friday.", "said twice, written twice"
