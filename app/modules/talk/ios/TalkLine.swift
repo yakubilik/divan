@@ -448,10 +448,16 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
   /// and nothing more is sent; the computer finishes the phrase being said,
   /// sends its final words and `done`, and the line ends then (or after thirty
   /// seconds, whatever the computer is doing: one short of memory took 13 for
-  /// its first words), never before the sound has played out.
+  /// its first words), never before the sound has played out. Asked again
+  /// while it waits, which is the app leaving the front, four seconds are
+  /// left: the microphone is not kept open in a pocket.
   func end() {
     q.async {
-      guard self.dictating, !self.ended, !self.ending else { return }
+      guard self.dictating, !self.ended else { return }
+      if self.ending {
+        self.q.asyncAfter(deadline: .now() + 4) { self.finishDictation("timeout") }
+        return
+      }
       self.ending = true
       self.playCue("stop")
       self.endCueUntil = ProcessInfo.processInfo.systemUptime + (Cues.buffer("stop").map {

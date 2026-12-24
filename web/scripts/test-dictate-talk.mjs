@@ -148,9 +148,11 @@ const reset = async (typed) => {
 
 try {
   await paired({ studio: computer(true) });
-  await act(async () => root.render(h(ChatComposer, {
-    chat: chat(), hostKey: 'studio', busy: false, sending: false, onSend: async () => {}, onInterrupt() {},
+  const sent = [];
+  const show = (c) => act(async () => root.render(h(ChatComposer, {
+    chat: c, hostKey: 'studio', busy: false, sending: false, onSend: async (text) => { sent.push(text); }, onInterrupt() {},
   })));
+  await show(chat());
 
   console.log('── a tap: the microphone, its sound, and the line');
   await reset('Please');
@@ -201,9 +203,9 @@ try {
   log = [];
   await tap();
   assert.deepEqual(log, ['cue /sounds/exit_voice_mode.mp3', 'mic closed', 'sent end']);
-  const sent = line.frames.length;
+  const framesSent = line.frames.length;
   await speak(5);
-  assert.equal(line.frames.length, sent, 'nothing is heard after the stop');
+  assert.equal(line.frames.length, framesSent, 'nothing is heard after the stop');
   await words(2, 'Open a branch and run the tests.', true);
   await line.say({ t: 'done', phrases: 2 });
   const whole = 'Please Fix the payment page. Open a branch and run the tests.';
@@ -227,31 +229,46 @@ try {
   assert(log.includes('mic closed'));
 
   console.log('── a slow computer: its words are waited for after the stop, and a silent one is given up on');
-  // The page's timers run twenty times as fast: a second here is 50 ms.
+  // From the stop on, the page's timers run twenty times as fast: a second is 50 ms.
   const clock = globalThis.setTimeout;
   const seconds = (n) => act(async () => { await new Promise((r) => clock(r, n * 50)); });
-  globalThis.setTimeout = (f, ms, ...a) => clock(f, ms / 20, ...a);
+  const stopAndWait = async () => {
+    await reset('');
+    await tap();
+    await act(async () => line.open());
+    await line.say({ t: 'ready', mode: 'dictate', codec: 'pcm16' });
+    globalThis.setTimeout = (f, ms, ...a) => clock(f, ms / 20, ...a);
+    await tap();
+    await seconds(14);
+    assert.equal(line.readyState, 1, 'still waited for 14 s after the stop');
+    assert.doesNotMatch(document.body.textContent, /Dictation stopped working\./);
+  };
   try {
-    for (const answers of [true, false]) {
-      await reset('');
-      await tap();
-      await act(async () => line.open());
-      await line.say({ t: 'ready', mode: 'dictate', codec: 'pcm16' });
-      await tap();
-      await seconds(14);
-      assert.equal(line.readyState, 1, 'still waited for 14 s after the stop');
-      assert.doesNotMatch(document.body.textContent, /Dictation stopped working\./);
-      if (answers) {
-        await words(1, 'Late but whole.', true);
-        await line.say({ t: 'done', phrases: 1 });
-        assert.equal(draft(), 'Late but whole.');
-      } else {
-        await seconds(20);
-        assert.match(document.body.textContent, /Dictation stopped working\./);
-      }
-      assert.equal(mic().getAttribute('aria-label'), 'Dictate');
-      assert.equal(field().readOnly, false);
-    }
+    await stopAndWait();
+    await words(1, 'Late but whole.', true);
+    await line.say({ t: 'done', phrases: 1 });
+    assert.equal(draft(), 'Late but whole.');
+    globalThis.setTimeout = clock;
+
+    // Another chat meanwhile: its box is its own, and the words go to the first.
+    await stopAndWait();
+    const other = draftKey('studio', 'c2');
+    await act(async () => useDrafts.getState().setText(other, 'Ship it'));
+    await show(chat({ id: 'c2' }));
+    await act(async () => field().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+    assert.deepEqual(sent, ['Ship it'], 'the other chat sends while the first is waited for');
+    await words(1, 'Late but whole.', true);
+    await line.say({ t: 'done', phrases: 1 });
+    assert.equal(draft(), 'Late but whole.');
+    assert.equal(draftText(useDrafts.getState(), other), '');
+    await show(chat());
+    globalThis.setTimeout = clock;
+
+    await stopAndWait();
+    await seconds(20);
+    assert.match(document.body.textContent, /Dictation stopped working\./);
+    assert.equal(mic().getAttribute('aria-label'), 'Dictate');
+    assert.equal(field().readOnly, false);
   } finally { globalThis.setTimeout = clock; }
 
   console.log('── a line that never opens: the same words, over POST /dictate');

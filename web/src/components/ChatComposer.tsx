@@ -183,7 +183,8 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
   // them over: `onChange` writes whatever is in the box, interim included —
   // where there is typing: over `/talk` the box is the dictation's (`locked`).
   const shown = mic.interim ? appendSpeech(text, mic.interim) : text;
-  const wave = waveMode(mic.state);
+  const dictating = mic.here && mic.state !== 'idle';
+  const wave = waveMode(dictating ? mic.state : 'idle');
 
   // Dictation appends, so the end of the box is the part worth looking at.
   useEffect(() => {
@@ -263,7 +264,7 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
 
   const submit = async () => {
     if (submitting.current || sending || uploading || choiceError) return;
-    if (mic.state !== 'idle') { mic.stop(); return; }
+    if (dictating) { mic.stop(); return; }
     const words = text.trim();
     if (!words && !pending.length) return;
     submitting.current = true;
@@ -303,11 +304,11 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
   // The disc lights up (`SendButton`: dark, with its metal ring) only when
   // pressing it would do something: send, end a dictation, or stop the turn,
   // which it says with a square. At rest it is the quiet fill.
-  const armed = busy || ready || sending || starting || mic.state !== 'idle';
+  const armed = busy || ready || sending || starting || dictating;
   // While a dictation runs the disc ends it (`submit`), busy or not: the
   // microphone beside it shows a stop square then too, and a second square
   // that stopped the agent instead would be pressed by mistake.
-  const stops = busy && !ready && mic.state === 'idle';
+  const stops = busy && !ready && !dictating;
   return (
     <div
       ref={outer}
@@ -392,7 +393,7 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
           size={disc} glyph={compact ? 14 : 16}
           mode={sending || starting ? 'sending' : stops ? 'stop' : armed ? 'send' : 'idle'}
           onClick={stops ? onInterrupt : submit}
-          disabled={starting || uploading || sending || !!choiceError || (!busy && !ready && mic.state === 'idle')}
+          disabled={starting || uploading || sending || !!choiceError || (!busy && !ready && !dictating)}
           label={stops ? t('chatCompStop') : t('divanSend')}
         />
         <VoiceGlow on={wave === 'live'} radius={28} small={compact} />
