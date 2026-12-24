@@ -3895,7 +3895,7 @@ def _merge(conn, t, cfg: dict, allowed: list[str]) -> str:
     if _git(t["worktree"], "status", "--porcelain", "--untracked-files=no", check=False).strip():
         return "merge skipped: worktree has uncommitted changes (worker left work outside commits)"
 
-    held = _merge_base_into_branch(t)
+    held = _merge_base_into_branch(t, cfg)
     if held:
         return held
 
@@ -3927,7 +3927,67 @@ def _merge(conn, t, cfg: dict, allowed: list[str]) -> str:
     return msg
 
 
-def _merge_base_into_branch(t) -> str | None:
+#: How long a repo's `settle_merge` command may take before the merge goes on without it. The
+#: tick waits for it, so it is a script that ends in seconds, never a test run.
+SETTLE_TIMEOUT = 300
+
+#: The files that tell agents how to work. Two rules that contradict each other in different
+#: lines are no conflict to git, and both would stand in the base afterwards.
+RULE_FILES = re.compile(r"(^|/)(AGENTS|CLAUDE)\.md$|^\.claude/rules/.+\.md$")
+
+
+def _rules_both_changed(wt: str, base: str) -> list[str]:
+    """The rule files the base and the branch have both changed since they parted."""
+    fork = _git(wt, "merge-base", base, "HEAD", check=False).strip()
+    if not fork:
+        return []
+    ours, theirs = (
+        {f for f in _git(wt, "diff", "--name-only", fork, tip, check=False).splitlines() if RULE_FILES.search(f)}
+        for tip in ("HEAD", base))
+    return sorted(ours & theirs)
+
+
+def settle_merge_cmd(cfg: dict, repo: str, base: str) -> str | None:
+    """The repo's `settle_merge` command for a merge of `base`, or None."""
+    want = Path(repo).expanduser().resolve()
+    for raw_repo, cmd in (cfg.get("settle_merge") or {}).items():
+        if raw_repo and isinstance(cmd, str) and cmd.strip() and Path(raw_repo).expanduser().resolve() == want:
+            return cmd.strip().replace("{base}", shlex.quote(base))
+    return None
+
+
+def _settle_merge(t, cfg: dict, back_to: str) -> bool:
+    """Run the repo's own `settle_merge` in the worktree after a merge of the base, clean or not:
+    what two branches always trip over (the next free number, a generated file) needs a script,
+    not a round of an agent. True when it left the merge finished and committed; when it did
+    not, the worktree is put back to `back_to` and it is as if it had never run."""
+    wt, base = t["worktree"], t["base_branch"]
+    cmd = settle_merge_cmd(cfg, t["repo"], base)
+    if not cmd:
+        return False
+    try:
+        p = subprocess.Popen([*login_shell(), cmd], cwd=wt, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True, start_new_session=True,
+                             env=wrap.run_env({"env": _with_extra_path(cfg, {})}))
+        try:
+            said = p.communicate(timeout=SETTLE_TIMEOUT)[0]
+        except subprocess.TimeoutExpired:
+            # the whole group: a generator it started would hold the pipe open
+            os.killpg(p.pid, signal.SIGKILL)
+            said = f"{p.communicate()[0]}\nstopped after {SETTLE_TIMEOUT} s"
+        code = p.returncode
+    except OSError as e:
+        code, said = 1, repr(e)
+    if (code == 0 and not _operation_in_progress(wt)
+            and not _git(wt, "status", "--porcelain", "--untracked-files=no", check=False).strip()
+            and not _git(wt, "log", "--oneline", f"HEAD..{base}", check=False).strip()):
+        return True
+    _git(wt, "reset", "--hard", "--quiet", back_to, check=False)
+    log(f"#{t['id']} `{cmd}` did not settle the merge of {base}: {' '.join(said.split())[-300:]}")
+    return False
+
+
+def _merge_base_into_branch(t, cfg: dict) -> str | None:
     """Bring the base into the branch FIRST, in the worktree, where a conflict costs the base
     nothing. A ticket that ran for hours is usually only behind, and resolving that here is
     what makes the merge into the base a formality. Only a real textual conflict survives,
@@ -3936,15 +3996,26 @@ def _merge_base_into_branch(t) -> str | None:
     None when the merge into the base may go on (nothing to bring in, or brought in and there
     is no check to run); otherwise the outcome `_merge` returns: the conflict, with the
     worktree as it was, or BASE_CHECK_HEAD."""
-    base, branch = t["base_branch"], t["branch"]
-    if not _git(t["worktree"], "log", "--oneline", f"HEAD..{base}", check=False).strip():
+    base, branch, wt = t["base_branch"], t["branch"], t["worktree"]
+    if not _git(wt, "log", "--oneline", f"HEAD..{base}", check=False).strip():
         return None
-    r = subprocess.run(["git", "-C", t["worktree"], "merge", "--no-ff", "--no-edit",
+    # Rules both sides changed are read by somebody before they stand side by side: the same
+    # merge-only round as for a conflict, once per base, and never a reason not to land.
+    rules = _rules_both_changed(wt, base)
+    if rules:
+        outcome = (f"merge blocked: {base} moved on and changed the same rules as the branch, which can "
+                   f"conflict without git saying so, in {', '.join(rules)}; {base} untouched")
+        if _may_merge_round(t, outcome):
+            return outcome
+    before = _git(wt, "rev-parse", "HEAD").strip()
+    r = subprocess.run(["git", "-C", wt, "merge", "--no-ff", "--no-edit",
                         "-m", f"Merge branch '{base}' into {branch}", base],
                        capture_output=True, text=True)
-    if r.returncode != 0:
-        files = _git(t["worktree"], "diff", "--name-only", "--diff-filter=U", check=False).split()
-        subprocess.run(["git", "-C", t["worktree"], "merge", "--abort"], capture_output=True)
+    files = _git(wt, "diff", "--name-only", "--diff-filter=U", check=False).splitlines()
+    if r.returncode == 0:
+        _settle_merge(t, cfg, _git(wt, "rev-parse", "HEAD").strip())
+    elif not (files and _settle_merge(t, cfg, before)):
+        subprocess.run(["git", "-C", wt, "merge", "--abort"], capture_output=True)
         return (f"merge blocked: {base} moved on and conflicts with the branch in "
                 f"{', '.join(files) or 'files git did not name'}; {base} untouched")
     # The verifier and the check passed the branch, not the branch plus what landed on
@@ -4031,7 +4102,7 @@ def _land_on_remote(conn, t, cfg: dict, remote: str, rbranch: str) -> str:
     if err:
         return f"merge failed ({base} untouched): could not fetch {base}: {err}"
     for _ in range(REMOTE_PUSH_TRIES):
-        held = _merge_base_into_branch(t)
+        held = _merge_base_into_branch(t, cfg)
         if held:
             return held
         head = _git(wt, "rev-parse", "HEAD").strip()
@@ -5274,20 +5345,23 @@ def _merge_round_prompt(t, card: dict, notes: list[dict], cfg: dict) -> str:
     """Everything the fresh merge-only session gets: the conflict and the two diffs that made it."""
     wt, base = t["worktree"], t["base_branch"]
     files = _conflict_files(wt, base)
+    rules = _rules_both_changed(wt, base)
+    shown = [*files, *(f for f in rules if f not in files)]
     fork = _git(wt, "merge-base", base, "HEAD", check=False).strip()
     limit = int(cfg.get("merge_round_diff_chars", 40000))
 
     def side(tip: str) -> str:
-        if not (fork and files):
+        if not (fork and shown):
             return ""
-        return _trim_diff(_git(wt, "diff", fork, tip, "--", *files, check=False), limit)
+        return _trim_diff(_git(wt, "diff", fork, tip, "--", *shown, check=False), limit)
 
     # the note `_finish_done` wrote: what the merge said, in the words the worker would have read
     merge_note = next((n["text"] for n in reversed(notes) if n.get("from") == "supervisor"
                        and "WORK IS DONE" in n.get("text", "")), "")
     return prompts.merge_round_prompt(t, card, files, side(base), side("HEAD"), merge_note,
                                       artifact_language=cfg["artifact_language"],
-                                      owner_language=cfg["owner_language"])
+                                      owner_language=cfg["owner_language"], rules=rules,
+                                      settle_cmd=settle_merge_cmd(cfg, t["repo"], base))
 
 
 def _gave_up(conn, t, why: str) -> None:

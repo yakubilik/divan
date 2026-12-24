@@ -597,7 +597,8 @@ def _merge_report_rule(owner_language: str) -> str:
 
 
 def merge_round_prompt(ticket, card: dict, files: list[str], base_diff: str, branch_diff: str,
-                       merge_note: str = "", artifact_language: str = "en", owner_language: str = "en") -> str:
+                       merge_note: str = "", artifact_language: str = "en", owner_language: str = "en",
+                       rules: list[str] | None = None, settle_cmd: str | None = None) -> str:
     """The whole brief of the automatic merge-only round, for a session that starts from nothing.
 
     Until 19 Oct 2026 that round resumed the ticket's own session to read one note, and on a
@@ -612,6 +613,10 @@ def merge_round_prompt(ticket, card: dict, files: list[str], base_diff: str, bra
     check = (f"4. Run the ticket's mechanical check `{verify}` in the worktree; it must exit 0. If the resolution "
              "broke it, fix the resolution, not the finished work. The supervisor runs it again after you."
              if verify else "4. Run whatever tests cover the conflicting files.")
+    settle = (f"\n   Then run `{settle_cmd}`: it takes the next free numbers and writes generated files again. "
+              "Do neither by hand." if settle_cmd else "")
+    both = ("\nRules both sides changed (git may merge them without a conflict; read both diffs):\n"
+            + "\n".join(f"  - {f}" for f in rules) + "\n") if rules else ""
     return f"""You are resolving one merge conflict for a finished ticket. Nobody is watching this session and nobody will answer questions. Your only communication channel is the final structured report.
 
 The ticket's WORK IS DONE and an independent verifier already passed it. The only thing left is getting {branch} into {base}: {base} has moved on since the branch was cut and the two now conflict. This is a fresh session; the ticket's own history is not in it and you do not need it.
@@ -626,7 +631,7 @@ Goal of the ticket (context only — it is already done):
 {note}
 Conflicting files:
 {listed}
-
+{both}
 === git diff of {base} since the merge base, those files only ===
 {base_diff or '(empty)'}
 
@@ -636,7 +641,8 @@ Conflicting files:
 === WHAT TO DO ===
 1. In the worktree, merge {base} into the branch: `git merge --no-ff {base}`.
 2. Resolve exactly those conflicts so both sides' intent survives: keep what {base} added and keep what the branch added. Do not revert {base}'s changes, do not revert finished work.
-3. Commit the merge. Leave no uncommitted changes.
+   Two rules for how to work or how the product behaves that contradict each other are never both kept: the later decision of the owner holds (the files, the decision records and `git log` say which), and the commit message says which one gave way. If nothing says which is later, that is `blocked`.
+3. Commit the merge. Leave no uncommitted changes.{settle}
 {check}
 
 === RULES ===

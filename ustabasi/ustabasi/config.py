@@ -224,6 +224,14 @@ DEFAULTS = {
     # repos (by main checkout) whose pushed merges always run `local_ci` here without asking
     # GitHub Actions first; equivalent to `"only": true` on the repo's `local_ci` entry
     "local_ci_only": [],
+    # per-repo command run in a ticket's worktree right after the base was merged into its
+    # branch, whether that merge conflicted or not, keyed by the main checkout like
+    # `default_verify_cmd`; `{base}` in it is the base branch. It settles what a script can (two
+    # branches that took the same next number, a generated file both wrote) and commits. A
+    # conflict it settles costs no worker round; anything else goes on as without it. 24 Dec
+    # 2026: 78 of 261 merges of navi's main conflicted, most of them over exactly that.
+    # For example {"/path/to/repo": "python3 scripts/settle-merge.py --main {base}"}.
+    "settle_merge": {},
     # how often the remote main (`git ls-remote origin refs/heads/main`) of each repo with
     # `local_ci` is looked at for commits pushed outside the queue (Divan chats, a local
     # session, another machine); negative turns the look off. On 22 Dec 2026 nineteen commits
