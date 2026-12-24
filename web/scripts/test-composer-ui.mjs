@@ -454,9 +454,9 @@ try {
       });
     }
     return {
-      mode: send.dataset.send, disabled: send.disabled, metal: wrap.classList.contains('metal-fx-root'),
+      mode: send.dataset.send, disabled: send.disabled, metal: !!wrap.querySelector('.metal-fx-root'),
       lit: wrap.classList.contains('is-lit'), face: getComputedStyle(wrap).backgroundColor,
-      shown: getComputedStyle(wrap).visibility !== 'hidden', want,
+      shown: getComputedStyle(send).visibility !== 'hidden', want,
       mic: mic && { pressed: mic.getAttribute('aria-pressed'), face: getComputedStyle(mic).backgroundColor },
       wave: wave && { mode: wave.dataset.waveform, at: rect(wave), bars }, glow: glow?.dataset.voiceGlow ?? null,
       field: rect(el), text: el.value, placeholder: el.placeholder, box: rect(box), webgl: !!document.createElement('canvas').getContext('webgl2'),

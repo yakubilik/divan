@@ -7,7 +7,7 @@
  *
  *  `harness` is the entry that is built (the walk's own by default); `boot`
  *  serves index.html's own root, with what stands in it until the bundle runs,
- *  rather than an empty one. */
+ *  rather than an empty one; `gl` gives the page WebGL, drawn in software. */
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 
 export const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-export async function launch(name, { harness = 'scripts/walk-harness.tsx', boot = false } = {}) {
+export async function launch(name, { harness = 'scripts/walk-harness.tsx', boot = false, gl = false } = {}) {
   const build = join(web, '.test-build', name);
   rmSync(build, { recursive: true, force: true });
   mkdirSync(build, { recursive: true });
@@ -57,7 +57,8 @@ export async function launch(name, { harness = 'scripts/walk-harness.tsx', boot 
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
   const origin = `http://127.0.0.1:${server.address().port}`;
 
-  const browser = spawn(chrome, ['--headless=new', '--use-mock-keychain', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+  const browser = spawn(chrome, ['--headless=new', '--use-mock-keychain',
+    ...(gl ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : ['--disable-gpu']), '--no-first-run', '--no-default-browser-check',
     '--remote-debugging-port=0', `--user-data-dir=${join(build, 'profile')}`, '--window-size=1440,900', 'about:blank'],
   { stdio: ['ignore', 'ignore', 'pipe'] });
   const endpoint = await new Promise((done, fail) => {

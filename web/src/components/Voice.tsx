@@ -22,17 +22,15 @@
  *  and under what is in the box (the box isolates, the glow is at -1), so in
  *  the light theme the words on the chips are not washed out.
  */
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { micLevel } from '../lib/dictate';
+import { useFetched } from '../lib/fetched';
 import { C, useTheme } from '../lib/theme';
 import { pours } from './PlusMenu';
 
-/** Fetched with the first dictation, not with the panel; a fetch that fails
- *  leaves the box without its glow rather than taking the panel down. */
-const VoiceBeam = lazy(() => import('voice-glow').then(
-  (m) => ({ default: m.VoiceBeam }),
-  () => ({ default: (() => null) as unknown as typeof import('voice-glow').VoiceBeam }),
-));
+/** Fetched with the first dictation, not with the panel; until it is here the
+ *  box has no glow. */
+const loadBeam = () => import('voice-glow').then((m) => m.VoiceBeam);
 
 /** Whether the person has asked for less motion: then the composers draw no
  *  waveform or glow, and the send disc's metal holds still. */
@@ -195,18 +193,17 @@ export function VoiceGlow({ on, radius, small = false, scale = 1 }: {
   const [woke, setWoke] = useState(on);
   const [glows] = useState(pours);
   const { scheme } = useTheme();
+  const VoiceBeam = useFetched(loadBeam, on && glows);
   if (on && !woke) setWoke(true);
-  if (!woke || !glows) return null;
+  if (!woke || !VoiceBeam) return null;
   return (
-    <Suspense fallback={null}>
-      <VoiceBeam
-        data-voice-glow={on ? 'on' : 'off'} aria-hidden="true"
-        level={micLevel} active={on} theme={scheme} type={small ? 'pill' : 'default'} borderRadius={radius}
-        scale={scale} strength={1}
-        style={{ position: 'absolute', inset: 0, pointerEvents: 'none', borderRadius: radius, zIndex: -1 }}
-      >
-        <div style={{ width: '100%', height: '100%', borderRadius: radius }} />
-      </VoiceBeam>
-    </Suspense>
+    <VoiceBeam
+      data-voice-glow={on ? 'on' : 'off'} aria-hidden="true"
+      level={micLevel} active={on} theme={scheme} type={small ? 'pill' : 'default'} borderRadius={radius}
+      scale={scale} strength={1}
+      style={{ position: 'absolute', inset: 0, pointerEvents: 'none', borderRadius: radius, zIndex: -1 }}
+    >
+      <div style={{ width: '100%', height: '100%', borderRadius: radius }} />
+    </VoiceBeam>
   );
 }
