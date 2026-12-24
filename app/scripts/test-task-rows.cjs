@@ -79,7 +79,27 @@ const checks = [];
 const started = [];
 const A = RN.Animated;
 const real = { timing: A.timing, loop: A.loop };
-A.timing = (value, config) => ({ start(cb) { started.push({ kind: 'timing', ...config }); cb && cb({ finished: true }); }, stop() {} });
+/** React Native's own rule, which the stand-in would let through: a value a
+ *  native animation drives takes every value that shares a style with it to the
+ *  native side, and a JS-driven animation of one of those throws — on the phone,
+ *  in a tap, that closes the app. */
+let page;
+const native = new Set();
+const valuesIn = (style) => {
+  const s = RN.StyleSheet.flatten(style) ?? {};
+  return [...Object.values(s), ...(Array.isArray(s.transform) ? s.transform.flatMap(Object.values) : [])]
+    .filter((v) => v instanceof A.Value);
+};
+const drive = (value, { useNativeDriver }) => {
+  if (useNativeDriver) { native.add(value); return; }
+  const boxes = page.root.findAll((n) => n.type === A.View).map((n) => valuesIn(n.props.style));
+  for (let size = -1; size !== native.size;) {
+    size = native.size;
+    for (const box of boxes) if (box.some((v) => native.has(v))) box.forEach((v) => native.add(v));
+  }
+  if (native.has(value)) throw new Error('JS-driven animation on a value moved to the native driver');
+};
+A.timing = (value, config) => ({ start(cb) { drive(value, config); started.push({ kind: 'timing', ...config }); cb && cb({ finished: true }); }, stop() {} });
 A.loop = (inner) => ({ start() { started.push({ kind: 'loop', inner }); }, stop() {} });
 /** The system's notice that Reduce Motion was switched, as the hook hears it. */
 let switched = () => {};
@@ -92,7 +112,6 @@ const ready = (async () => {
   R.words.real();
   const { CardLink, TaskStack, TicketNoticeRow } = require(path.join(root, 'src/components/chat.tsx'));
   const { View } = RN;
-  let page;
   const mount = async (node) => {
     started.length = 0;
     await act(async () => { page = TR.create(h(R.theme.ForceScheme, { scheme: 'dark' }, h(View, null, node))); });

@@ -221,9 +221,14 @@ export function TaskRow({ state, round = null, title, meta, word, pill, label, r
   };
 
   return (
-    // The shadow is on an outer box: the inner one clips to the corners, and a
-    // box that clips would clip its own shadow away.
-    <Animated.View testID="task-row" style={[{ alignSelf: 'stretch', borderRadius: radius, boxShadow: c.shadow.card }, rise]}>
+    // The fade up has a box of its own. It runs on the native driver, and every
+    // value in a style with one that does is taken over with it: with the
+    // corners in the same box, the JS-driven dropdown then threw on the first
+    // tap and closed the app.
+    <Animated.View style={[{ alignSelf: 'stretch' }, rise]}>
+    {/* The shadow is on an outer box: the inner one clips to the corners, and a
+        box that clips would clip its own shadow away. */}
+    <Animated.View testID="task-row" style={{ borderRadius: radius, boxShadow: c.shadow.card }}>
     <Animated.View style={{ backgroundColor: c.card, borderRadius: radius, overflow: 'hidden' }}>
       <Pressable onPress={toggle} accessibilityRole="button" accessibilityState={{ expanded: open }} accessibilityLabel={label}
         style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 10, height: ROW_HEIGHT, paddingHorizontal: 10,
@@ -253,6 +258,7 @@ export function TaskRow({ state, round = null, title, meta, word, pill, label, r
           </View>
         </Animated.View>
       )}
+    </Animated.View>
     </Animated.View>
     </Animated.View>
   );
