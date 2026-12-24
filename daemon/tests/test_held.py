@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import signal
 import stat
 import tempfile
 import time
@@ -120,6 +121,61 @@ def test_the_turn_survives_the_daemon_letting_go(fake):
         assert text_of(ev2).strip() == words.strip()       # the whole block, once
         assert handshakes(fake) == 1                       # the CLI saw one initialize
         await p2.close()
+    asyncio.run(go())
+
+
+def test_background_work_is_still_known_after_a_restart(fake):
+    async def go():
+        seen: list = []
+
+        def told(p):
+            async def on_tasks(tasks):
+                seen.append(sorted(t["id"] for t in tasks))
+            p.on_tasks = on_tasks
+            return p
+        p1 = told(provider("held-bg", []))
+        await asyncio.wait_for(p1.run("FAST BGTASK"), 30)
+        assert await wait_for(lambda: seen and seen[-1] == ["bg1", "bg2"])
+        kept = list(p1._tasks.values())
+        held.mark_detaching()
+        await p1.close()
+        assert seen[-1] == ["bg1", "bg2"], "the CLI lives on, and its tasks with it"
+        held.clear_detaching()
+        await asyncio.sleep(3.5)                           # bg1 ends with nobody listening
+        p2 = told(provider("held-bg", []))
+        p2.restore_tasks(kept)
+        await p2.attach(False)
+        assert await wait_for(lambda: seen[-1] == ["bg2"])
+        await p2.close()                                   # closed on purpose: nothing runs on
+        assert seen[-1] == []
+    asyncio.run(go())
+
+
+def test_background_work_goes_with_a_cli_that_died_in_the_restart(fake):
+    async def go():
+        seen: list = []
+
+        async def on_tasks(tasks):
+            seen.append(sorted(t["id"] for t in tasks))
+        p1 = provider("held-bg-dead", [])
+        p1.on_tasks = on_tasks
+        await asyncio.wait_for(p1.run("FAST BGTASK"), 30)
+        assert await wait_for(lambda: seen and seen[-1] == ["bg1", "bg2"])
+        kept = list(p1._tasks.values())
+        held.mark_detaching()
+        await p1.close()
+        held.clear_detaching()
+        os.kill(held.read_state("held-bg-dead")["cli_pid"], signal.SIGKILL)
+        p2 = provider("held-bg-dead", [])
+        p2.on_tasks = on_tasks
+        p2.restore_tasks(kept)
+        try:
+            await p2.attach(False)
+        except Exception:                                  # nothing left to hand over: refused
+            return
+        finally:
+            assert await wait_for(lambda: seen[-1] == [] or p2._client is None)
+            await p2.close()
     asyncio.run(go())
 
 

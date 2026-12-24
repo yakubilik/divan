@@ -55,6 +55,9 @@ class Provider:
     close = nothing
     attach = nothing
 
+    def restore_tasks(self, tasks):
+        pass
+
 
 @pytest.fixture
 def rig(tmp_path, monkeypatch):

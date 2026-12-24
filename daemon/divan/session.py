@@ -2116,6 +2116,7 @@ class ChatSession:
         happened: the status is running again and the rest of the turn is
         drained into the timeline. Returns whether a turn was in flight.
         """
+        from . import held
         in_turn = bool(state and state.get("in_turn"))
         async with self.lock:
             chat = self.db.get_chat(self.chat_id)
@@ -2123,7 +2124,16 @@ class ChatSession:
                 return False
             if self.provider is None:
                 self.provider = self._build_provider(chat)
-            await self.provider.attach(in_turn, (state or {}).get("turn_id"))
+            # Its background work was kept with it: without this the chat reads
+            # idle and is closed on top of the work (22 Dec 2026).
+            self.bg = chat["bg"]
+            self.provider.restore_tasks(self.bg)
+            try:
+                await self.provider.attach(in_turn, (state or {}).get("turn_id"))
+            except Exception:
+                self.provider = self._provider_quota_owner = None
+                await self._on_tasks([])
+                raise
             receipts = state or {}
             active = set(receipts.get("delivery_ids") or [])
             completed = set(receipts.get("completed_delivery_ids") or [])
@@ -2140,6 +2150,16 @@ class ChatSession:
                     # Older holders offer no receipt. Keep uncertain work
                     # retryable; idleness alone is never completion evidence.
                     await self._broadcast_delivery(self.db.delivery_state(m["seq"], "pending"))
+            old, new = ((s or {}).get("cli_pid") for s in (state, held.read_state(self.chat_id)))
+            if old and new and old != new:
+                # The relay found the CLI started another way (an update moved
+                # its path) and put a new one in its place, which has neither the
+                # turn nor the tasks. The server resumes what was cut; what the
+                # old one had finished is marked done above, and not run twice.
+                await self.provider.close()
+                self.provider = self._provider_quota_owner = None
+                await self._on_tasks([])
+                raise RuntimeError("the held CLI was replaced by a new one")
             if in_turn and not self.is_busy():
                 self._turn_id = running[0]["turn_id"] if running else new_id()
                 self._owned_deliveries.update(m["seq"] for m in running)

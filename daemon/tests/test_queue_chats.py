@@ -577,6 +577,21 @@ def test_the_general_chat_in_his_list_is_left_alone_by_the_next_notice(world):
     assert named(calls, "chat.send")[-1]["quiet"] is True
 
 
+def test_a_notice_into_a_chat_put_away_by_hand_keeps_the_place_in_the_queue(world):
+    # 24 Dec 2026: the cursor came back as that chat's last events, and the
+    # follower and the board failed on it for eight hours.
+    srv, conn = spy(world["srv"], world["calls"]), world["conn"]
+    start = u.newest_notification()
+    first = notify(conn, None, "auth", "main is signed out")
+    asyncio.run(srv._follow_pass(start))
+    cid = srv.notice_chat_of(nid=first)
+    finish(srv, cid, "seen")
+    srv.db.update_chat(cid, archived=1, background=0)
+    second = notify(conn, None, "battery", "the Mac is not charging")
+    assert asyncio.run(srv._follow_pass(first)) == second
+    assert srv.notice_chat_of(nid=second) == cid
+
+
 def test_a_ticket_a_hidden_queue_chat_filed_ends_there_out_of_sight(world):
     srv, conn, calls = spy(world["srv"], world["calls"]), world["conn"], world["calls"]
     srv.notify = lambda kind, chat: asyncio.sleep(0)

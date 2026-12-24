@@ -1673,8 +1673,8 @@ class Server:
                 hidden = bool(chat.get("archived"))
                 if hidden and not chat.get("background"):
                     # Hidden again: what it said while in the list is old news.
-                    last = self.db.tail_events(cid, ("message.assistant", "turn.done", "turn.error"), 1)
-                    self._notices()["checked"][cid] = last[0]["seq"] if last else 0
+                    said = self.db.tail_events(cid, ("message.assistant", "turn.done", "turn.error"), 1)
+                    self._notices()["checked"][cid] = said[0]["seq"] if said else 0
                     self.db.update_chat(cid, background=1)
                     if s := self.sessions.peek(cid):
                         s.out_of_sight(True)
@@ -2220,7 +2220,9 @@ class Server:
                 return None
             except Exception:
                 log.warning("could not take back the held CLI of %s; stopping it", cid, exc_info=True)
-            if not await held.stop(cid):
+            # False also when there was no holder left to stop: the failed
+            # connect may have stopped it already.
+            if not await held.stop(cid) and cid in await asyncio.to_thread(held.live_keys):
                 raise RuntimeError("Could not confirm that the previous provider stopped; retry this send.")
             return cid if (state or {}).get("in_turn") or self.db.deliveries(cid, ("running", "pending")) else None
 
@@ -2233,6 +2235,11 @@ class Server:
         # resume will finish its turn.
         lost += [c for c in getattr(self.db, "held_at_start", [])
                  if (chat_id is None or c == chat_id) and c not in live and c not in lost]
+        for c in self.db.live_at_start:
+            chat = self.db.get_chat(c) if (chat_id is None or c == chat_id) and c not in live else None
+            if chat and chat["bg"]:                 # its background work died with it
+                await self.broadcast({"seq": None, "chat_id": c, "event": "chat.updated",
+                                      "data": self.db.mark_chat(c, bg="[]"), "ts": time.time()})
         lost += [c for c in self.db.live_at_start
                  if (chat_id is None or c == chat_id) and c not in live and c not in lost
                  and self.db.deliveries(c, ("running", "pending"))]

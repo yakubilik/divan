@@ -766,10 +766,7 @@ class ClaudeProvider(Provider):
             self._inbox.get_nowait()
         self._spoken = 0
         self._inbox.put_nowait(_STREAM_BROKEN)
-        # What ran in the background ran inside the CLI, and the CLI is gone.
-        if self._tasks:
-            self._tasks.clear()
-            await self._tasks_changed()
+        await self._tasks_gone()
 
     async def interrupt(self) -> None:
         self._interrupted = True
@@ -823,12 +820,14 @@ class ClaudeProvider(Provider):
             # turn waiting on the inbox must hear it, or it waits for good —
             # a chat sat "running" 19 h with its messages queued (24 Nov 2026).
             self._reader_error = _StreamEnded("the CLI's stream ended")
+            await self._tasks_gone()
             await self._inbox.put(_STREAM_BROKEN)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             log.exception("claude stream reader stopped")
             self._reader_error = exc
+            await self._tasks_gone()
             await self._inbox.put(_STREAM_BROKEN)
 
     async def _track_task(self, msg: Any) -> None:
@@ -861,6 +860,16 @@ class ClaudeProvider(Provider):
         else:
             return
         await self._tasks_changed()
+
+    async def _tasks_gone(self) -> None:
+        """What ran in the background ran inside the CLI, and the CLI is gone —
+        unless a holder keeps it through a restart, and the tasks with it."""
+        if self._tasks and not (self.survives_restart and held.is_detaching()):
+            self._tasks.clear()
+            await self._tasks_changed()
+
+    def restore_tasks(self, tasks: list[dict]) -> None:
+        self._tasks = {t["id"]: t for t in tasks if t.get("id")}
 
     async def _tasks_changed(self) -> None:
         cb = self.on_tasks
