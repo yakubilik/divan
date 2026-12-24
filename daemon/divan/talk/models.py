@@ -126,6 +126,20 @@ def own_script(text: str, lang: str) -> str:
     return " ".join(w for w in words if not _foreign(w, lang))
 
 
+def norm(text: str) -> str:
+    """Words as compared: no case (a dotted capital I included), no punctuation."""
+    text = text.replace("\u0130", "i").casefold().replace("\u0307", "")
+    return " ".join(re.sub(r"[^\w\s]", " ", text).split())
+
+
+def echoed(text: str, said: str) -> set[str]:
+    """The sentences of `text` that `said` already has, or none when only a
+    word or two of a longer text is there: "okay" starts many sentences."""
+    sentences = {n for s in re.split(r"[.!?\u2026]+", text) if (n := norm(s))}
+    found = {s for s in sentences if f" {s} " in f" {norm(said)} "}
+    return found if found == sentences or any(len(s.split()) > 2 for s in found) else set()
+
+
 @dataclass
 class Heard:
     text: str
