@@ -34,7 +34,10 @@ export const LEGACY_TAIL = 500;
 /** How many events of a chat are written to disk: the end of it. More than a
  *  cold open ever showed, and small enough to write while a turn is running. */
 export const KEEP = 500;
-/** One scroll window and a small set of recently opened chats in RAM. */
+/** How far the chat in hand grows by itself, live events and catch-ups, before
+ *  its oldest are let go. Reading back adds to it past this and drops nothing:
+ *  the end of a chat was once let go for a page above, and the person came
+ *  back down to a stale conversation. Another chat opened cuts it to KEEP. */
 export const WINDOW = 1000;
 export const MEMORY_CHATS = 8;
 /** How far a kept copy may be behind, in forward pages, before it is cheaper

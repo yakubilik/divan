@@ -218,7 +218,7 @@ const en = {
   // settings
   settings: 'Settings', computers: 'Computers', addComputer: 'Add computer', hostHint: 'Long-press a computer to remove it.',
   viewScreen: 'View its screen',
-  loadNewer: 'Load newer messages',
+  toLatest: 'Go to the latest message',
   removePending: 'Pending messages to delete from this phone: {n}.',
   removeHost: 'Remove computer', removeHostBody: 'Revoke this phone on {name}, then remove its pairing and cached chats from this phone.',
   removeHostFailed: 'Removal did not finish',

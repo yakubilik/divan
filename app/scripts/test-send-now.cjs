@@ -189,7 +189,7 @@ with tempfile.TemporaryDirectory(prefix='divan-send-now-') as d:
       assert.equal(R.presses().filter((p) => p.text === 'Send now').length, 2, `${mode}: two Send now buttons before`);
 
       // Live stream update through client.handle
-      useStore.setState({ events: {}, loadedChats: { [cid]: true }, activeHostId: null, later: {} });
+      useStore.setState({ events: {}, loadedChats: { [cid]: true }, activeHostId: null });
       for (const e of live) client.handle(JSON.stringify({ type: 'event', ...e }));
       const liveEvents = useStore.getState().events[cid];
       R.store.set({ events: { [cid]: liveEvents } });

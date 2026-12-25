@@ -97,7 +97,7 @@ for (const snapshot of JSON.parse(wire.stdout)) {
   assert.deepEqual(snapshot.events.reduce(apply, []).filter(row => row.kind === 'user').map(row => row.queued),
     snapshot.expected, snapshot.name);
   const cid = snapshot.events.find(e => e.event === 'message.user').chat_id;
-  useStore.setState({ events: {}, loadedChats: { [cid]: true }, activeHostId: null, later: {} });
+  useStore.setState({ events: {}, loadedChats: { [cid]: true }, activeHostId: null });
   for (const event of snapshot.events) client.handle(JSON.stringify({ type: 'event', ...event }));
   badges(useStore.getState().events[cid], snapshot.expected);
   assert(useStore.getState().events[cid].every(e => e.seq != null), 'Live starts must not corrupt durable cursors');

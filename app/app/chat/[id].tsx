@@ -220,9 +220,9 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   // Whether the computer has history above what is on screen, and whether a
   // page of it is on its way.
   const hasEarlier = useStore((s) => !!s.truncated?.[id!]);
-  const hasLater = useStore((s) => !!s.later?.[id!]);
-  const loadLater = useStore((s) => s.loadLater);
   const loadingEarlier = useStore((s) => !!s.earlier?.[id!]);
+  // More than a screen up from the newest message.
+  const [away, setAway] = useState(false);
   useEffect(() => {
     if (conn !== 'online') return;
     let alive = true;
@@ -831,6 +831,8 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
           keyboardShouldPersistTaps="handled"
           maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 80 }}
           onScrollToIndexFailed={onScrollToIndexFailed}
+          scrollEventThrottle={100}
+          onScroll={({ nativeEvent: n }) => setAway(n.contentOffset.y > n.layoutMeasurement.height)}
           initialNumToRender={20}
           windowSize={9}
           // The list is inverted, so its end is the top of the conversation:
@@ -838,11 +840,6 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
           // finger arrives there.
           onEndReached={() => { if (hasEarlier && conn === 'online') void loadEarlier(id!).catch(() => {}); }}
           onEndReachedThreshold={1.5}
-          ListHeaderComponent={hasLater ? (
-            <SmallButton title={T('loadNewer')} onPress={() => {
-              if (conn === 'online') void loadLater(id!).catch(() => {});
-            }} />
-          ) : null}
           ListFooterComponent={loadingEarlier ? (
             <View style={{ alignItems: 'center', paddingVertical: 10 }}><Spinner size={16} track={c.spinTrack} /></View>
           ) : null}
@@ -869,6 +866,15 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
           }
           renderItem={renderItem}
         />
+        {away && (
+          <Pressable accessibilityRole="button" accessibilityLabel={T('toLatest')} hitSlop={6}
+            onPress={() => listRef.current?.scrollToOffset({ offset: 0, animated: true })}
+            style={({ pressed }) => [{ position: 'absolute', right: 14, bottom: 12, width: 40, height: 40, borderRadius: 20,
+                                       alignItems: 'center', justifyContent: 'center', backgroundColor: c.card,
+                                       borderWidth: 1, borderColor: c.lineStrong, boxShadow: c.shadow.raised }, pressed && { opacity: 0.6 }]}>
+            <Icon name="arrow_downward" size={20} />
+          </Pressable>
+        )}
       </Animated.View>
 
       {toast && (

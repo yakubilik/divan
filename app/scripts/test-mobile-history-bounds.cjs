@@ -37,21 +37,19 @@ async function main() {
   const reached = new Set(state().events.long.map((e) => e.seq));
   while (state().truncated.long) {
     await state().loadEarlier('long');
-    assert(state().events.long.length <= H.WINDOW);
+    assert.equal(state().events.long.at(-1).seq, 6200, 'reading back never lets go of the end');
     for (const e of state().events.long) reached.add(e.seq);
   }
   assert.deepEqual([...reached].sort((a, b) => a - b), range(1, 6200));
   counts.set('long', 6201);
-  const older = state().events.long;
   frame(event('long', 6201));
-  assert.equal(state().events.long, older);
   await state().openChat('long');
-  assert.equal(state().events.long, older);
-  while (state().later.long) {
-    await state().loadLater('long');
-    assert(state().events.long.length <= H.WINDOW);
-  }
-  assert.deepEqual(state().events.long.map((e) => e.seq), range(5202, 6201));
+  assert.deepEqual(state().events.long.map((e) => e.seq), range(2, 6201), 'a new message is drawn while far up, one for one');
+  // A reconnect with a short gap keeps what the reader has; a longer one than
+  // is caught up with leaves no hole behind it (below).
+  client.setStatus('offline'); counts.set('long', 6300); client.setStatus('online');
+  await state().openChat('long');
+  assert.deepEqual(state().events.long.map((e) => e.seq), range(101, 6300));
 
   client.setStatus('offline'); counts.set('long', 8000); client.setStatus('online');
   failPage = 3;
@@ -59,7 +57,7 @@ async function main() {
   await assert.rejects(state().openChat('long'), /fixture offline/);
   asked.length = 0;
   await state().openChat('long');
-  assert.equal(asked[0].since_seq, 6201);
+  assert.equal(asked[0].since_seq, 6300);
   assert.deepEqual(state().events.long.map((e) => e.seq), range(7001, 8000));
 
   for (let i = 0; i < H.MEMORY_CHATS + 5; i++) await state().openChat(`recent-${i}`);
