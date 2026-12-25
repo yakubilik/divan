@@ -323,10 +323,10 @@ const ready = (async () => {
       // Exactly the mockup's groups: no notes, no computer's group, no `more`.
       checks.push(['phone: Settings is the new chats row, this phone, notify me when and a version line, and nothing else',
         ['>new chats<', '>this phone<', '>notify me when<', '>Language<', '>Face ID on launch<', '>Face ID before bypass<',
-         '>Approval requests<', '>Turn finished<', 'Divan 1.1.3 · daemon 1'].every((w) => settingsPage.includes(w))
+         '>Approval requests<', '>Turn finished<', 'Divan 1.1.4 · daemon 1'].every((w) => settingsPage.includes(w))
         && !settingsPage.includes('>more<') && !settingsPage.includes('this computer') && !settingsPage.includes('Faster at home')
         && eq(R.presses().map((p) => p.text || p.label).slice(-7), ['Codex · GPT 5 · bypasscx@', 'LanguageSystem',
-          'Face ID on launch', 'Face ID before bypass', 'Approval requests', 'Turn finished', 'Divan 1.1.3 · daemon 1'])]);
+          'Face ID on launch', 'Face ID before bypass', 'Approval requests', 'Turn finished', 'Divan 1.1.4 · daemon 1'])]);
     }
 
     // 7 · a branch page is gone: a link kept to one lands on its project
