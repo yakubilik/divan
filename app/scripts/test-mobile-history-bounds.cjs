@@ -37,21 +37,19 @@ async function main() {
   const reached = new Set(state().events.long.map((e) => e.seq));
   while (state().truncated.long) {
     await state().loadEarlier('long');
-    assert(state().events.long.length <= H.WINDOW);
+    assert.equal(state().events.long.at(-1).seq, 6200, 'reading back never lets go of the end');
     for (const e of state().events.long) reached.add(e.seq);
   }
   assert.deepEqual([...reached].sort((a, b) => a - b), range(1, 6200));
   counts.set('long', 6201);
-  const older = state().events.long;
   frame(event('long', 6201));
-  assert.equal(state().events.long, older);
   await state().openChat('long');
-  assert.equal(state().events.long, older);
-  while (state().later.long) {
-    await state().loadLater('long');
-    assert(state().events.long.length <= H.WINDOW);
-  }
-  assert.deepEqual(state().events.long.map((e) => e.seq), range(5202, 6201));
+  assert.deepEqual(state().events.long.map((e) => e.seq), range(1, 6201), 'a new message is drawn while far up, and moves nothing at the top');
+  // A reconnect with a short gap keeps what the reader has; a longer one than
+  // is caught up with leaves no hole behind it (below).
+  client.setStatus('offline'); counts.set('long', 6300); client.setStatus('online');
+  await state().openChat('long');
+  assert.deepEqual(state().events.long.map((e) => e.seq), range(1, 6300));
 
   client.setStatus('offline'); counts.set('long', 8000); client.setStatus('online');
   failPage = 3;
@@ -59,7 +57,7 @@ async function main() {
   await assert.rejects(state().openChat('long'), /fixture offline/);
   asked.length = 0;
   await state().openChat('long');
-  assert.equal(asked[0].since_seq, 6201);
+  assert.equal(asked[0].since_seq, 6300);
   assert.deepEqual(state().events.long.map((e) => e.seq), range(7001, 8000));
 
   for (let i = 0; i < H.MEMORY_CHATS + 5; i++) await state().openChat(`recent-${i}`);
@@ -73,6 +71,54 @@ async function main() {
   assert.equal(state().events[inactive].length, H.KEEP);
   await state().openChat('long');
   assert.equal(state().events.long.at(-1).seq, 8000);
+
+  // A page asked for while a turn streams into a full window still lands.
+  counts.set('streaming', 3000);
+  await state().openChat('streaming');
+  for (let n = 3001; n <= 4000; n++) frame(event('streaming', n));
+  assert.deepEqual(state().events.streaming.map((e) => e.seq), range(3001, 4000));
+  let land;
+  gate = new Promise((r) => { land = r; });
+  const page = state().loadEarlier('streaming');
+  for (let n = 4001; n <= 4005; n++) frame(event('streaming', n));
+  land(); gate = null; await page;
+  assert.deepEqual(state().events.streaming.map((e) => e.seq), range(2801, 4005));
+  // And one who has read back only a little keeps their place too.
+  counts.set('little', 3000);
+  await state().openChat('little');
+  await state().loadEarlier('little');
+  for (let n = 3001; n <= 4000; n++) frame(event('little', n));
+  assert.equal(state().events.little[0].seq, 2721);
+  // Another chat opened cuts it again, and from there it is bounded as before.
+  await state().openChat('streaming');
+  assert.equal(state().events.little.length, H.KEEP);
+  await state().openChat('little');
+  for (let n = 4001; n <= 5200; n++) frame(event('little', n));
+  assert.equal(state().events.little.length, H.WINDOW);
+  // Back on a screen that was under another: nothing is opened again, and it
+  // is still the one kept whole.
+  const close = {};
+  for (const id of ['under', 'over']) { counts.set(id, 3000); close[id] = state().holdChat(id); state().frontChat(id); await state().openChat(id); }
+  close.over(); state().frontChat('under');
+  for (let i = 0; i < 3; i++) await state().loadEarlier('under');
+  frame(event('under', 3001));
+  assert.deepEqual(state().events.under.map((e) => e.seq), range(2321, 3001));
+  // A chat under it that finishes its own catch-up last does not take its place.
+  counts.set('over', 3010); client.setStatus('offline'); client.setStatus('online');
+  await state().openChat('over');
+  frame(event('under', 3002));
+  assert.deepEqual(state().events.under.map((e) => e.seq), range(2321, 3002));
+  // The same chat opened a second time on top, and that screen closed.
+  while (state().events.under.length <= H.WINDOW) await state().loadEarlier('under');
+  const top = state().events.under[0].seq;
+  const second = state().holdChat('under'); state().frontChat('under');
+  state().frontChat('under'); second();
+  frame(event('under', 3003));
+  assert.deepEqual(state().events.under.map((e) => e.seq), range(top, 3003));
+  // Its screen gone, it is bounded again though no other chat was opened.
+  close.under();
+  for (let n = 3004; n <= 4500; n++) frame(event('under', n));
+  assert.equal(state().events.under.length, H.WINDOW);
 
   let release;
   gate = new Promise((r) => { release = r; });
@@ -109,7 +155,18 @@ async function main() {
   const removing = cache.forgetHost('fixture');
   releaseWrite(); await writing; await removing;
   assert.equal(disk.size, 0);
-  console.log('History bounds: long reconnect, interrupted replay, bidirectional pages, live/inactive limits, LRU reopen, deletion race and disk pruning passed');
+  // Drawing a long history costs in step with its length, not its square: ten
+  // times the events is about ten times the work, and was a hundred.
+  const { buildTimeline } = require('../src/store.ts');
+  const cost = (n) => {
+    const list = range(1, n).map((seq) => ({ seq, ts: seq, event: 'message.assistant', data: { segment: seq, text: 'x' } }));
+    return Math.min(...range(1, 7).map(() => { const t = performance.now(); buildTimeline(list); return performance.now() - t; }));
+  };
+  cost(4000);
+  const small = cost(4000), large = cost(40000);
+  assert(large < small * 40, `40000 events took ${large.toFixed(1)} ms, 4000 took ${small.toFixed(1)} ms`);
+
+  console.log('History bounds: long reconnect, interrupted replay, pages above kept beside live events, live/inactive limits, LRU reopen, deletion race and disk pruning passed');
 }
 main().catch((e) => { console.error(e); process.exitCode = 1; }).finally(async () => {
   await history.flush(); client.disconnect(); client.__outbox.stop();

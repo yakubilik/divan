@@ -122,9 +122,9 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   // Selector-less `useStore()` would subscribe this screen to every store write,
   // so a *different* chat streaming in the background re-rendered this one on
   // every token. Take just the actions; their identities never change.
-  const { openChat, peekChat, loadEarlier, send, retrySend, discardSend, interrupt, respond, uploadAttachment, updateChat, deleteChat, createGroup, settleLive, loadAccounts } =
+  const { openChat, peekChat, holdChat, frontChat, loadEarlier, send, retrySend, discardSend, interrupt, respond, uploadAttachment, updateChat, deleteChat, createGroup, settleLive, loadAccounts } =
     useStore(useShallow((s) => ({
-      openChat: s.openChat, peekChat: s.peekChat, loadEarlier: s.loadEarlier, send: s.send, retrySend: s.retrySend, discardSend: s.discardSend, interrupt: s.interrupt, respond: s.respond,
+      openChat: s.openChat, peekChat: s.peekChat, holdChat: s.holdChat, frontChat: s.frontChat, loadEarlier: s.loadEarlier, send: s.send, retrySend: s.retrySend, discardSend: s.discardSend, interrupt: s.interrupt, respond: s.respond,
       uploadAttachment: s.uploadAttachment, updateChat: s.updateChat, deleteChat: s.deleteChat,
       createGroup: s.createGroup, settleLive: s.settleLive, loadAccounts: s.loadAccounts,
     })));
@@ -217,12 +217,16 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   // computer to be shown again (history.ts). The effect below then asks the
   // computer for what was written since.
   useEffect(() => { void peekChat?.(id!); }, [id, peekChat]);
+  // Going back to a screen still on the stack opens nothing, so the store is
+  // told which chat is in front, and when its screen is gone.
+  useEffect(() => holdChat?.(id!), [id, holdChat]);
+  useFocusEffect(useCallback(() => { frontChat?.(id!); }, [id, frontChat]));
   // Whether the computer has history above what is on screen, and whether a
   // page of it is on its way.
   const hasEarlier = useStore((s) => !!s.truncated?.[id!]);
-  const hasLater = useStore((s) => !!s.later?.[id!]);
-  const loadLater = useStore((s) => s.loadLater);
   const loadingEarlier = useStore((s) => !!s.earlier?.[id!]);
+  // More than a screen up from the newest message.
+  const [away, setAway] = useState(false);
   useEffect(() => {
     if (conn !== 'online') return;
     let alive = true;
@@ -831,6 +835,8 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
           keyboardShouldPersistTaps="handled"
           maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 80 }}
           onScrollToIndexFailed={onScrollToIndexFailed}
+          scrollEventThrottle={100}
+          onScroll={({ nativeEvent: n }) => setAway(n.contentOffset.y > n.layoutMeasurement.height)}
           initialNumToRender={20}
           windowSize={9}
           // The list is inverted, so its end is the top of the conversation:
@@ -838,11 +844,6 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
           // finger arrives there.
           onEndReached={() => { if (hasEarlier && conn === 'online') void loadEarlier(id!).catch(() => {}); }}
           onEndReachedThreshold={1.5}
-          ListHeaderComponent={hasLater ? (
-            <SmallButton title={T('loadNewer')} onPress={() => {
-              if (conn === 'online') void loadLater(id!).catch(() => {});
-            }} />
-          ) : null}
           ListFooterComponent={loadingEarlier ? (
             <View style={{ alignItems: 'center', paddingVertical: 10 }}><Spinner size={16} track={c.spinTrack} /></View>
           ) : null}
@@ -869,6 +870,17 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
           }
           renderItem={renderItem}
         />
+        {away && (
+          <Pressable accessibilityRole="button" accessibilityLabel={T('toLatest')} hitSlop={6}
+            // At once, not a glide: a message arriving during one moves the end,
+            // and it stopped short of it.
+            onPress={() => listRef.current?.scrollToOffset({ offset: 0, animated: false })}
+            style={({ pressed }) => [{ position: 'absolute', right: 14, bottom: 12, width: 40, height: 40, borderRadius: 20,
+                                       alignItems: 'center', justifyContent: 'center', backgroundColor: c.card,
+                                       borderWidth: 1, borderColor: c.lineStrong, boxShadow: c.shadow.raised }, pressed && { opacity: 0.6 }]}>
+            <Icon name="arrow_downward" size={20} />
+          </Pressable>
+        )}
       </Animated.View>
 
       {toast && (
