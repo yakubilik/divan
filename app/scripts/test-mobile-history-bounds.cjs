@@ -155,6 +155,17 @@ async function main() {
   const removing = cache.forgetHost('fixture');
   releaseWrite(); await writing; await removing;
   assert.equal(disk.size, 0);
+  // Drawing a long history costs in step with its length, not its square: ten
+  // times the events is about ten times the work, and was a hundred.
+  const { buildTimeline } = require('../src/store.ts');
+  const cost = (n) => {
+    const list = range(1, n).map((seq) => ({ seq, ts: seq, event: 'message.assistant', data: { segment: seq, text: 'x' } }));
+    return Math.min(...range(1, 7).map(() => { const t = performance.now(); buildTimeline(list); return performance.now() - t; }));
+  };
+  cost(4000);
+  const small = cost(4000), large = cost(40000);
+  assert(large < small * 40, `40000 events took ${large.toFixed(1)} ms, 4000 took ${small.toFixed(1)} ms`);
+
   console.log('History bounds: long reconnect, interrupted replay, pages above kept beside live events, live/inactive limits, LRU reopen, deletion race and disk pruning passed');
 }
 main().catch((e) => { console.error(e); process.exitCode = 1; }).finally(async () => {

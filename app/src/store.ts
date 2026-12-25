@@ -2346,22 +2346,31 @@ export function buildTimeline(events: RacEvent[]): TimelineItem[] {
   const userIdx = new Map<number, number>();
   const apprIdx = new Map<string, number>();
   const handIdx = new Map<string, number>();
+  // The legacy messages not done yet, in order. Only these are looked at on
+  // each event: going through every item for every event made the work grow
+  // with the square of the history held, and a long chat stopped answering.
+  let open: TimelineItem[] = [];
   function legacyBoundary(event: string, data: any) {
+    if (!open.length) return;
+    settleLegacy(event, data);
+    open = open.filter((item) => item.legacy !== 'done');
+  }
+  function settleLegacy(event: string, data: any) {
     if (event === 'pool.exhausted' || event === 'message.user' && data?.delivery_state == null && !data?.queued) {
-      for (const item of items) if (item.legacy && (event === 'pool.exhausted' || item.legacy !== 'active')) {
+      for (const item of open) if (event === 'pool.exhausted' || item.legacy !== 'active') {
         item.legacy = 'done';
         item.data = { ...item.data, queued: false, held: false };
       }
     }
-    const active = items.some((item) => item.legacy === 'active');
+    const active = open.some((item) => item.legacy === 'active');
     const terminal = event === 'turn.done' || event === 'turn.error';
-    const pendingAt = items.findIndex((item) => item.legacy === 'pending');
-    const starts = event === 'turn.started' || (event === 'message.assistant' && !data?.origin && pendingAt >= 0 &&
-      items.slice(pendingAt + 1).some((item) => item.kind === 'done' || item.kind === 'error'));
-    if (!terminal && !(starts && !active)) return;
+    const pending = active ? undefined : open.find((item) => item.legacy === 'pending');
+    const starts = !active && (event === 'turn.started' || (event === 'message.assistant' && !data?.origin && !!pending &&
+      items.slice(items.indexOf(pending) + 1).some((item) => item.kind === 'done' || item.kind === 'error')));
+    if (!terminal && !starts) return;
     let consumed = false;
-    for (const item of items) {
-      if (!item.legacy || item.legacy === 'done') continue;
+    for (const item of open) {
+      if (item.legacy === 'done') continue;
       // A silent or truncated preceding turn has no active user bubble. Its
       // completion only unblocks the first arrival; it did not process it.
       if (item.legacy === 'blocked' && data?.stop_reason !== 'interrupted') {
@@ -2383,6 +2392,7 @@ export function buildTimeline(events: RacEvent[]): TimelineItem[] {
         const i = userIdx.get(row.seq);
         if (i == null) continue;
         const item = items[i];
+        if (item.legacy) open = open.filter((o) => o !== item);
         items[i] = { ...item, legacy: undefined, data: { ...item.data, delivery_state: row.state,
           queued: row.state === 'pending' || row.state === 'held', held: row.state === 'held' } };
       }
@@ -2397,8 +2407,9 @@ export function buildTimeline(events: RacEvent[]): TimelineItem[] {
           queued && ev.data?.delivery_state === 'held';
         items.push({ key: `u${ev.seq}`, kind: 'user',
           legacy: ev.data?.delivery_state == null ? (!ev.data?.queued ? 'active' : ev.data?.held ||
-            items.some((item) => item.legacy && item.legacy !== 'done') ? 'pending' : 'blocked') : undefined,
+            open.length ? 'pending' : 'blocked') : undefined,
           data: { ...ev.data, queued, held } });
+        if (items[items.length - 1].legacy) open.push(items[items.length - 1]);
         break;
       }
       case 'message.assistant': items.push({ key: `a${ev.seq}`, kind: 'assistant', data: ev.data, ts: ev.ts }); break;

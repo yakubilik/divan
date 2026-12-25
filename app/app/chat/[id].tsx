@@ -872,7 +872,9 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
         />
         {away && (
           <Pressable accessibilityRole="button" accessibilityLabel={T('toLatest')} hitSlop={6}
-            onPress={() => listRef.current?.scrollToOffset({ offset: 0, animated: true })}
+            // At once, not a glide: a message arriving during one moves the end,
+            // and it stopped short of it.
+            onPress={() => listRef.current?.scrollToOffset({ offset: 0, animated: false })}
             style={({ pressed }) => [{ position: 'absolute', right: 14, bottom: 12, width: 40, height: 40, borderRadius: 20,
                                        alignItems: 'center', justifyContent: 'center', backgroundColor: c.card,
                                        borderWidth: 1, borderColor: c.lineStrong, boxShadow: c.shadow.raised }, pressed && { opacity: 0.6 }]}>
