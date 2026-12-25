@@ -63,9 +63,8 @@ async function reconnect() {
   finishOffline(id);
   await state().openChat(id);
   settled(id);
-  // Far up the chat, a reconnect brings what was missed and lets go of no more
-  // than as many at the top.
-  assert.deepEqual(state().events[id].map((e) => e.seq), Array.from({ length: 2003 - top - 2 }, (_, i) => top + 2 + i));
+  // Far up the chat, a reconnect brings what was missed and lets go of nothing.
+  assert.deepEqual(state().events[id].map((e) => e.seq), Array.from({ length: 2003 - top }, (_, i) => top + i));
   assert.equal(state().events[id].at(-1).event, 'turn.done');
 
   const active = 'older-still-streaming';

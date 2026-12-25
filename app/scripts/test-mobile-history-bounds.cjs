@@ -44,12 +44,12 @@ async function main() {
   counts.set('long', 6201);
   frame(event('long', 6201));
   await state().openChat('long');
-  assert.deepEqual(state().events.long.map((e) => e.seq), range(2, 6201), 'a new message is drawn while far up, one for one');
+  assert.deepEqual(state().events.long.map((e) => e.seq), range(1, 6201), 'a new message is drawn while far up, and moves nothing at the top');
   // A reconnect with a short gap keeps what the reader has; a longer one than
   // is caught up with leaves no hole behind it (below).
   client.setStatus('offline'); counts.set('long', 6300); client.setStatus('online');
   await state().openChat('long');
-  assert.deepEqual(state().events.long.map((e) => e.seq), range(101, 6300));
+  assert.deepEqual(state().events.long.map((e) => e.seq), range(1, 6300));
 
   client.setStatus('offline'); counts.set('long', 8000); client.setStatus('online');
   failPage = 3;
@@ -71,6 +71,30 @@ async function main() {
   assert.equal(state().events[inactive].length, H.KEEP);
   await state().openChat('long');
   assert.equal(state().events.long.at(-1).seq, 8000);
+
+  // A page asked for while a turn streams into a full window still lands.
+  counts.set('streaming', 3000);
+  await state().openChat('streaming');
+  for (let n = 3001; n <= 4000; n++) frame(event('streaming', n));
+  assert.deepEqual(state().events.streaming.map((e) => e.seq), range(3001, 4000));
+  let land;
+  gate = new Promise((r) => { land = r; });
+  const page = state().loadEarlier('streaming');
+  for (let n = 4001; n <= 4005; n++) frame(event('streaming', n));
+  land(); gate = null; await page;
+  assert.deepEqual(state().events.streaming.map((e) => e.seq), range(2801, 4005));
+  // And one who has read back only a little keeps their place too.
+  counts.set('little', 3000);
+  await state().openChat('little');
+  await state().loadEarlier('little');
+  for (let n = 3001; n <= 4000; n++) frame(event('little', n));
+  assert.equal(state().events.little[0].seq, 2721);
+  // Another chat opened cuts it again, and from there it is bounded as before.
+  await state().openChat('streaming');
+  assert.equal(state().events.little.length, H.KEEP);
+  await state().openChat('little');
+  for (let n = 4001; n <= 5200; n++) frame(event('little', n));
+  assert.equal(state().events.little.length, H.WINDOW);
 
   let release;
   gate = new Promise((r) => { release = r; });
@@ -107,7 +131,7 @@ async function main() {
   const removing = cache.forgetHost('fixture');
   releaseWrite(); await writing; await removing;
   assert.equal(disk.size, 0);
-  console.log('History bounds: long reconnect, interrupted replay, bidirectional pages, live/inactive limits, LRU reopen, deletion race and disk pruning passed');
+  console.log('History bounds: long reconnect, interrupted replay, pages above kept beside live events, live/inactive limits, LRU reopen, deletion race and disk pruning passed');
 }
 main().catch((e) => { console.error(e); process.exitCode = 1; }).finally(async () => {
   await history.flush(); client.disconnect(); client.__outbox.stop();

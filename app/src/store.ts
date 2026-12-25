@@ -892,7 +892,7 @@ export const useStore = create<State>((set, get) => {
         const list = s.events[cid] || [];
         const last = list.length ? list[list.length - 1].seq! : 0;
         if (ev.seq <= last) return;
-        const limit = recentChats.keys().next().value === cid ? Math.max(WINDOW, list.length) : KEEP;
+        const limit = recentChats.keys().next().value === cid ? roomFor(cid) : KEEP;
         const next = [...list, ev];
         patch.events = { ...s.events, [cid]: next.slice(-limit) };
         if (next.length > limit) patch.truncated = { ...s.truncated, [cid]: true };
@@ -964,6 +964,14 @@ export const useStore = create<State>((set, get) => {
     for (const key of ids) recentChats.set(key, true);
     trimChats();
   }
+  /** Chats the person has read back in since opening them. Nothing goes from
+   *  the top of those: that is where they are, and a page is only put above
+   *  the event it was asked for. Over once another chat is opened,
+   *  or a catch-up leaves a hole. */
+  const readBack = new Set<string>();
+  /** How many events the chat in hand may hold. */
+  const roomFor = (id: string) => (readBack.has(id) ? Number.POSITIVE_INFINITY : WINDOW);
+
   function trimChats() {
     const st = get();
     const events = { ...st.events }, loadedChats = { ...st.loadedChats };
@@ -980,6 +988,7 @@ export const useStore = create<State>((set, get) => {
       } else if (index > 0 && events[id]?.length > KEEP) {
         events[id] = events[id].slice(-KEEP); truncated[id] = true;
       }
+      if (index > 0) readBack.delete(id);
     }
     set({ events, loadedChats, truncated, earlier });
   }
@@ -1076,6 +1085,7 @@ export const useStore = create<State>((set, get) => {
     resumeFrom.clear();
     fromCopy.clear();
     recentChats.clear();
+    readBack.clear();
     historyLives.clear();
     return {
       chats: {}, groups: [], people: NOBODY, agentMarks: {}, projectMarks: {}, events: {}, live: {}, busy: {}, loadedChats: {}, truncated: {}, earlier: {}, hostInfo: null, catalog: null, device: null, projects: [],
@@ -1093,6 +1103,7 @@ export const useStore = create<State>((set, get) => {
     resumeFrom.clear();
     fromCopy.clear();
     recentChats.clear();
+    readBack.clear();
     historyLives.clear();
     set({ events: {}, live: {}, busy: {}, loadedChats: {}, truncated: {}, earlier: {}, switching: false, ...extra } as any);
   }
@@ -1673,9 +1684,10 @@ export const useStore = create<State>((set, get) => {
         const seen = new Set(keep.map((e) => e.seq));
         const joined = [...keep, ...events.filter((e) => !seen.has(e.seq))]
           .sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
-        // As many as were held: a reader far up keeps the page they are on.
-        // Not after a catch-up that was itself cut: what is missing sits between.
-        const limit = a.cut ? WINDOW : Math.max(WINDOW, keep.length);
+        // A catch-up that was itself cut leaves a hole above it: only the
+        // part after the hole is kept, wherever the reader was.
+        if (a.cut) readBack.delete(id);
+        const limit = roomFor(id);
         const merged = joined.slice(-limit);
         set({
           chats: { ...get().chats, [id]: chat },
@@ -1718,6 +1730,7 @@ export const useStore = create<State>((set, get) => {
       if (!st.truncated[id] || st.earlier[id] || !st.loadedChats[id] || !held.length) return;
       const host = st.activeHostId, life = historyLife(id), epoch = historyEpoch;
       const first = held[0].seq!;
+      readBack.add(id);
       set({ earlier: { ...st.earlier, [id]: true } });
       try {
         let r = await client.call('chat.get', { chat_id: id, before_seq: first, limit: BACK_PAGE });
