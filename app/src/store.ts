@@ -400,6 +400,10 @@ interface State {
   /** Draw a chat from this phone's own copy, asking nobody: what a chat screen
    *  shows before the computer answers, and all it shows while there is none. */
   peekChat: (id: string) => Promise<void>;
+  /** The chat screen in front is on this chat, or has gone for good. The one
+   *  in front is kept whole; the rest are cut (WINDOW and KEEP, history.ts). */
+  holdChat: (id: string) => void;
+  releaseChat: (id: string) => void;
   /** Fetch the page of history above what is held, if there is one. */
   loadEarlier: (id: string) => Promise<void>;
   createChat: (d: Partial<Chat> & { provider: string }) => Promise<Chat>;
@@ -958,16 +962,19 @@ export const useStore = create<State>((set, get) => {
   }
 
   const recentChats = new Map<string, true>();
+  /** The chat on the screen in front. It stays first in `recentChats` even
+   *  when a chat under it on the stack finishes a catch-up of its own. */
+  let inHand: string | null = null;
   function rememberChat(id: string) {
-    const ids = [id, ...recentChats.keys()].filter((x, i, all) => all.indexOf(x) === i && get().loadedChats[x]);
+    const ids = [inHand ?? id, id, ...recentChats.keys()].filter((x, i, all) => all.indexOf(x) === i && get().loadedChats[x]);
     recentChats.clear();
     for (const key of ids) recentChats.set(key, true);
     trimChats();
   }
   /** Chats the person has read back in since opening them. Nothing goes from
    *  the top of those: that is where they are, and a page is only put above
-   *  the event it was asked for. Over once another chat is opened,
-   *  or a catch-up leaves a hole. */
+   *  the event it was asked for. Over once another chat is in front,
+   *  its screen is gone, or a catch-up leaves a hole. */
   const readBack = new Set<string>();
   /** How many events the chat in hand may hold. */
   const roomFor = (id: string) => (readBack.has(id) ? Number.POSITIVE_INFINITY : WINDOW);
@@ -1723,6 +1730,8 @@ export const useStore = create<State>((set, get) => {
     },
 
     peekChat: async (id) => { await fromDisk(id).catch(() => false); rememberChat(id); },
+    holdChat: (id) => { inHand = id; rememberChat(id); },
+    releaseChat: (id) => { if (inHand === id) inHand = null; readBack.delete(id); },
 
     loadEarlier: async (id) => {
       const st = get();

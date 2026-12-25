@@ -95,6 +95,22 @@ async function main() {
   await state().openChat('little');
   for (let n = 4001; n <= 5200; n++) frame(event('little', n));
   assert.equal(state().events.little.length, H.WINDOW);
+  // Back on a screen that was under another: nothing is opened again, and it
+  // is still the one kept whole.
+  for (const id of ['under', 'over']) { counts.set(id, 3000); state().holdChat(id); await state().openChat(id); }
+  state().releaseChat('over'); state().holdChat('under');
+  for (let i = 0; i < 3; i++) await state().loadEarlier('under');
+  frame(event('under', 3001));
+  assert.deepEqual(state().events.under.map((e) => e.seq), range(2321, 3001));
+  // A chat under it that finishes its own catch-up last does not take its place.
+  counts.set('over', 3010); client.setStatus('offline'); client.setStatus('online');
+  await state().openChat('over');
+  frame(event('under', 3002));
+  assert.deepEqual(state().events.under.map((e) => e.seq), range(2321, 3002));
+  // Its screen gone, it is bounded again though no other chat was opened.
+  state().releaseChat('under');
+  for (let n = 3003; n <= 4500; n++) frame(event('under', n));
+  assert.equal(state().events.under.length, H.WINDOW);
 
   let release;
   gate = new Promise((r) => { release = r; });
