@@ -216,6 +216,11 @@ const ready = (async () => {
     checks.push(['notice: opened, the report, the fact line, and Go details for #157',
       /It is merged/.test(text()) && /merged into main \(1664073\)/.test(text()) && JSON.stringify(went) === '[157]']);
 
+    // The box it opens in starts at height 0, and a child in the flow is measured within that.
+    const measured = () => page.root.findAll((n) => n.type === View && typeof n.props.onLayout === 'function')[0];
+    checks.push(['open: the dropdown is measured outside its clipping box\'s height, so all of it shows',
+      styleOf(measured()).position === 'absolute']);
+
     // Reduce Motion.
     // Switched on in Settings while the app runs; the next rows know it from their first frame.
     await act(async () => { switched(true); });
@@ -230,6 +235,7 @@ const ready = (async () => {
     const chevron = find('task-chevron')[0];
     checks.push([`reduce motion: the dropdown is simply open — no animation, square-ish corners, chevron turned (${JSON.stringify(started)})`,
       started.length === 0 && find('task-rail').length === 1 && styleOf(capsule2).borderRadius === 14
+      && styleOf(measured()).position === undefined
       && JSON.stringify(styleOf(chevron).transform) === '[{"rotate":"180deg"}]']);
     await act(async () => { row().props.onPress(); });
     checks.push(['reduce motion: and simply shut', started.length === 0 && find('task-rail').length === 0
