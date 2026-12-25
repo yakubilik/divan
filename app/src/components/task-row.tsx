@@ -160,6 +160,11 @@ export function DetailLine({ label, meta }: { label: string; meta?: string }) {
  *  is what a screen reader says. */
 const HIDDEN = { position: 'absolute', width: 1, height: 1, opacity: 0, overflow: 'hidden' } as const;
 
+/** The dropdown's content while its box animates. In the flow, the layout holds
+ *  a child to the height its clipping box has at that moment, which starts at 0:
+ *  it was measured as its padding alone, and the opened row stayed a sliver. */
+const OUT_OF_FLOW = { position: 'absolute', top: 0, left: 0, right: 0 } as const;
+
 export function TaskRow({ state, round = null, title, meta, word, pill, label, regionLabel, index = 0, after, details }: {
   state: RowState; round?: number | null; title: string;
   /** `#n`, in mono beside the title. */
@@ -248,7 +253,7 @@ export function TaskRow({ state, round = null, title, meta, word, pill, label, r
       {shown && (
         <Animated.View style={[{ overflow: 'hidden' }, body]}>
           <View accessibilityLabel={regionLabel} onLayout={(e) => setHeight(e.nativeEvent.layout.height)}
-            style={{ flexDirection: 'row', gap: 10, paddingHorizontal: 10, paddingBottom: 12 }}>
+            style={[{ flexDirection: 'row', gap: 10, paddingHorizontal: 10, paddingBottom: 12 }, body && OUT_OF_FLOW]}>
             <View style={{ width: SLOT, alignItems: 'center' }}>
               <View testID="task-rail" style={{ width: 1, flex: 1, backgroundColor: c.line }} />
             </View>
