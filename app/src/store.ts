@@ -400,10 +400,11 @@ interface State {
   /** Draw a chat from this phone's own copy, asking nobody: what a chat screen
    *  shows before the computer answers, and all it shows while there is none. */
   peekChat: (id: string) => Promise<void>;
-  /** The chat screen in front is on this chat, or has gone for good. The one
-   *  in front is kept whole; the rest are cut (WINDOW and KEEP, history.ts). */
-  holdChat: (id: string) => void;
-  releaseChat: (id: string) => void;
+  /** A chat screen is open on this chat until the answer is called. */
+  holdChat: (id: string) => () => void;
+  /** Its screen is the one in front: that chat is kept whole, the rest are
+   *  cut (WINDOW and KEEP, history.ts). */
+  frontChat: (id: string) => void;
   /** Fetch the page of history above what is held, if there is one. */
   loadEarlier: (id: string) => Promise<void>;
   createChat: (d: Partial<Chat> & { provider: string }) => Promise<Chat>;
@@ -965,6 +966,8 @@ export const useStore = create<State>((set, get) => {
   /** The chat on the screen in front. It stays first in `recentChats` even
    *  when a chat under it on the stack finishes a catch-up of its own. */
   let inHand: string | null = null;
+  /** The chats with a screen open: the same one can be on the stack twice. */
+  const screens: string[] = [];
   function rememberChat(id: string) {
     const ids = [inHand ?? id, id, ...recentChats.keys()].filter((x, i, all) => all.indexOf(x) === i && get().loadedChats[x]);
     recentChats.clear();
@@ -1730,8 +1733,16 @@ export const useStore = create<State>((set, get) => {
     },
 
     peekChat: async (id) => { await fromDisk(id).catch(() => false); rememberChat(id); },
-    holdChat: (id) => { inHand = id; rememberChat(id); },
-    releaseChat: (id) => { if (inHand === id) inHand = null; readBack.delete(id); },
+    holdChat: (id) => {
+      screens.push(id);
+      return () => {
+        screens.splice(screens.indexOf(id), 1);
+        if (screens.includes(id)) return;
+        if (inHand === id) inHand = null;
+        readBack.delete(id);
+      };
+    },
+    frontChat: (id) => { inHand = id; rememberChat(id); },
 
     loadEarlier: async (id) => {
       const st = get();

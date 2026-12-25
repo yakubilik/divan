@@ -122,9 +122,9 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   // Selector-less `useStore()` would subscribe this screen to every store write,
   // so a *different* chat streaming in the background re-rendered this one on
   // every token. Take just the actions; their identities never change.
-  const { openChat, peekChat, holdChat, releaseChat, loadEarlier, send, retrySend, discardSend, interrupt, respond, uploadAttachment, updateChat, deleteChat, createGroup, settleLive, loadAccounts } =
+  const { openChat, peekChat, holdChat, frontChat, loadEarlier, send, retrySend, discardSend, interrupt, respond, uploadAttachment, updateChat, deleteChat, createGroup, settleLive, loadAccounts } =
     useStore(useShallow((s) => ({
-      openChat: s.openChat, peekChat: s.peekChat, holdChat: s.holdChat, releaseChat: s.releaseChat, loadEarlier: s.loadEarlier, send: s.send, retrySend: s.retrySend, discardSend: s.discardSend, interrupt: s.interrupt, respond: s.respond,
+      openChat: s.openChat, peekChat: s.peekChat, holdChat: s.holdChat, frontChat: s.frontChat, loadEarlier: s.loadEarlier, send: s.send, retrySend: s.retrySend, discardSend: s.discardSend, interrupt: s.interrupt, respond: s.respond,
       uploadAttachment: s.uploadAttachment, updateChat: s.updateChat, deleteChat: s.deleteChat,
       createGroup: s.createGroup, settleLive: s.settleLive, loadAccounts: s.loadAccounts,
     })));
@@ -219,8 +219,8 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   useEffect(() => { void peekChat?.(id!); }, [id, peekChat]);
   // Going back to a screen still on the stack opens nothing, so the store is
   // told which chat is in front, and when its screen is gone.
-  useFocusEffect(useCallback(() => { holdChat?.(id!); }, [id, holdChat]));
-  useEffect(() => () => releaseChat?.(id!), [id, releaseChat]);
+  useEffect(() => holdChat?.(id!), [id, holdChat]);
+  useFocusEffect(useCallback(() => { frontChat?.(id!); }, [id, frontChat]));
   // Whether the computer has history above what is on screen, and whether a
   // page of it is on its way.
   const hasEarlier = useStore((s) => !!s.truncated?.[id!]);

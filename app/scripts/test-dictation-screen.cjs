@@ -287,6 +287,16 @@ async function main() {
   await act(async () => { root = TR.create(h(Conversation, { id: 'chat' })); });
   check('a build without dictation keeps the voice-note mic too', button('Record a voice note').length === 1);
   await act(async () => root.unmount());
+
+  // ── the store is told which chat is in front, and when its screen is gone ──
+  const router = require('expo-router'), quiet = router.useFocusEffect, told = [];
+  router.useFocusEffect = (cb) => React.useEffect(() => cb(), [cb]);
+  stand(false);
+  R.store.set({ holdChat: (id) => { told.push(`open ${id}`); return () => told.push(`gone ${id}`); }, frontChat: (id) => told.push(`front ${id}`) });
+  await act(async () => { root = TR.create(h(Conversation, { id: 'chat' })); });
+  await act(async () => root.unmount());
+  router.useFocusEffect = quiet;
+  check('the chat screen says it is open, in front, and gone', told.join() === 'open chat,front chat,gone chat');
   root = null;
 }
 

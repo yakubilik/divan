@@ -97,8 +97,9 @@ async function main() {
   assert.equal(state().events.little.length, H.WINDOW);
   // Back on a screen that was under another: nothing is opened again, and it
   // is still the one kept whole.
-  for (const id of ['under', 'over']) { counts.set(id, 3000); state().holdChat(id); await state().openChat(id); }
-  state().releaseChat('over'); state().holdChat('under');
+  const close = {};
+  for (const id of ['under', 'over']) { counts.set(id, 3000); close[id] = state().holdChat(id); state().frontChat(id); await state().openChat(id); }
+  close.over(); state().frontChat('under');
   for (let i = 0; i < 3; i++) await state().loadEarlier('under');
   frame(event('under', 3001));
   assert.deepEqual(state().events.under.map((e) => e.seq), range(2321, 3001));
@@ -107,9 +108,16 @@ async function main() {
   await state().openChat('over');
   frame(event('under', 3002));
   assert.deepEqual(state().events.under.map((e) => e.seq), range(2321, 3002));
+  // The same chat opened a second time on top, and that screen closed.
+  while (state().events.under.length <= H.WINDOW) await state().loadEarlier('under');
+  const top = state().events.under[0].seq;
+  const second = state().holdChat('under'); state().frontChat('under');
+  state().frontChat('under'); second();
+  frame(event('under', 3003));
+  assert.deepEqual(state().events.under.map((e) => e.seq), range(top, 3003));
   // Its screen gone, it is bounded again though no other chat was opened.
-  state().releaseChat('under');
-  for (let n = 3003; n <= 4500; n++) frame(event('under', n));
+  close.under();
+  for (let n = 3004; n <= 4500; n++) frame(event('under', n));
   assert.equal(state().events.under.length, H.WINDOW);
 
   let release;
