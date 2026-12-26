@@ -519,6 +519,11 @@ class Account:
     # sign-in changes (a new login, or a refresh that worked) or AUTH_HOLD_S
     # passes; until then `refresh` reports the account as signed out.
     auth_failed_at: float | None = None
+    # The refusal whose hold last ran out, while nothing since says the
+    # sign-in works again: no credentials written after it, no turn that
+    # worked on it, no new sign-in. A refusal while this stands is held for
+    # AUTH_REPEAT_HOLD_S instead of AUTH_HOLD_S.
+    auth_lapsed_at: float | None = None
 
     def env(self) -> dict[str, str]:
         """Environment for running this account's CLI."""
@@ -600,6 +605,11 @@ def sign_in_expiry(acc: Account) -> float | None:
 # chat failed with "no account is signed in". Half an hour lets a passing
 # refusal heal; a sign-in that is really dead costs one more refused try.
 AUTH_HOLD_S = 30 * 60
+# How long a sign-in is held when it is refused again after a hold ran out,
+# with nothing in between saying it works. 26 Dec 2026: a revoked token still
+# read as "logged in", the half-hour hold forgot it each time, and nearly every
+# new chat started on it: 26 account switches in a day, up to 93 s lost each.
+AUTH_REPEAT_HOLD_S = 6 * 3600
 
 
 def auth_broken(acc: Account, now: float | None = None) -> bool:
@@ -607,17 +617,21 @@ def auth_broken(acc: Account, now: float | None = None) -> bool:
 
     Cleared, and False, once the stored credentials were written after the
     failure — somebody signed in again, or a refresh got through — or once the
-    hold runs out."""
+    hold runs out: AUTH_HOLD_S for a first refusal, AUTH_REPEAT_HOLD_S for one
+    that came again after an earlier hold ran out (`auth_lapsed_at`)."""
     at = acc.auth_failed_at
     if at is None:
         return False
     now = time.time() if now is None else now
     written = _cred_written_at(acc)
     if written is not None and written > at:
-        acc.auth_failed_at = None
+        acc.auth_failed_at = acc.auth_lapsed_at = None
         return False
-    if now - at > AUTH_HOLD_S:
-        acc.auth_failed_at = None
+    lapsed = acc.auth_lapsed_at
+    if lapsed is not None and (lapsed >= at or (written is not None and written > lapsed)):
+        acc.auth_lapsed_at = lapsed = None
+    if now - at > (AUTH_HOLD_S if lapsed is None else AUTH_REPEAT_HOLD_S):
+        acc.auth_failed_at, acc.auth_lapsed_at = None, at
         return False
     return True
 
@@ -905,7 +919,7 @@ class LoginSession:
         cmd = self._command(cli)
         home = _cred_path(self.account).parent / ".divan-login"
         self._candidate = replace(self.account, home=str(home), api_key=None,
-                                  expected_email=None, auth_failed_at=None)
+                                  expected_email=None, auth_failed_at=None, auth_lapsed_at=None)
         if home.exists():
             try:
                 request = json.loads((home / "verified-request.json").read_text())
@@ -919,7 +933,7 @@ class LoginSession:
                 return
             await asyncio.to_thread(self._cleanup_candidate)
             self._candidate = replace(self.account, home=str(home), api_key=None,
-                                      expected_email=None, auth_failed_at=None)
+                                      expected_email=None, auth_failed_at=None, auth_lapsed_at=None)
         home.mkdir(parents=True, mode=0o700)
         env = self._candidate.env()
         env.update({"TERM": "xterm-256color", "FORCE_COLOR": "0", "NO_COLOR": "1"})
@@ -1310,7 +1324,7 @@ class LoginSession:
         if self.ok or self._candidate is None:
             # Legacy callers without a staged home must quarantine a mismatch;
             # staged failures leave the previous live identity untouched.
-            for name in ("logged_in", "detail", "plan", "expires_at", "auth_failed_at", "expected_email", "api_key"):
+            for name in ("logged_in", "detail", "plan", "expires_at", "auth_failed_at", "auth_lapsed_at", "expected_email", "api_key"):
                 setattr(self.account, name, getattr(candidate, name))
         if self.ok:
             # A genuine sign-in on this machine can be revoked here again.
@@ -1831,7 +1845,7 @@ def import_credentials(acc: Account, blob: dict) -> Account:
     _install_credentials(acc, blob)
     acc.api_key = None
     acc.expected_email = None
-    acc.auth_failed_at = None
+    acc.auth_failed_at = acc.auth_lapsed_at = None
     acc.imported = True
     return refresh(acc)
 
@@ -1911,7 +1925,7 @@ def verified_import(acc: Account, blob: dict) -> tuple[Account, bool, str]:
     source = {"source": hashlib.sha256(json.dumps(blob, sort_keys=True).encode()).hexdigest(),
               "destination": _signin_identity(acc)}
     marker = home / "source"
-    candidate = replace(acc, home=str(home), api_key=None, auth_failed_at=None,
+    candidate = replace(acc, home=str(home), api_key=None, auth_failed_at=None, auth_lapsed_at=None,
                         expected_email=None, imported=True)
     if home.exists():
         try:
@@ -1999,7 +2013,7 @@ def login_with_key(acc: Account, key: str, expires_at: float | None = None) -> t
         # as a native OAuth login. No Keychain item belongs to this attempt.
         with tempfile.TemporaryDirectory(prefix="divan-signin-") as home:
             candidate = replace(acc, home=home, api_key=key, key_expires_at=expires_at,
-                                auth_failed_at=None, expected_email=None)
+                                auth_failed_at=None, auth_lapsed_at=None, expected_email=None)
             ok, why = verify_signed_in(candidate)
             if not ok:
                 return acc, False, why or "the service did not accept that token"
@@ -2010,12 +2024,12 @@ def login_with_key(acc: Account, key: str, expires_at: float | None = None) -> t
     if not ok:
         return acc, False, why
     if acc.provider == "claude":
-        return set_api_key(replace(acc, key_expires_at=None, auth_failed_at=None, expected_email=None), key), True, ""
+        return set_api_key(replace(acc, key_expires_at=None, auth_failed_at=None, auth_lapsed_at=None, expected_email=None), key), True, ""
     cli = tools.find_cli("codex")
     if not cli:
         return acc, False, "the codex CLI is not installed"
     with tempfile.TemporaryDirectory(prefix="divan-signin-") as home:
-        candidate = replace(acc, home=home, api_key=None, auth_failed_at=None)
+        candidate = replace(acc, home=home, api_key=None, auth_failed_at=None, auth_lapsed_at=None)
         try:
             r = subprocess.run([cli, "login", "--with-api-key"], input=key + "\n",
                                capture_output=True, text=True, timeout=60, env=candidate.env())
