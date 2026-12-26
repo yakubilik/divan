@@ -164,6 +164,24 @@ TUNNEL_PUSH_TEXT = {
                      " To lift it now, on the computer: divan unlock {addr}"},
 }
 
+# A sign-in about to end, and no Claude sign-in left at all (25 Dec 2026: the
+# last one ran out at 11:16 and nothing ran on Claude for ten hours, though its
+# end date was known). Pack key `signin_push`. `{label}` is the account's name
+# on the accounts screen, never its e-mail (`_push_label`).
+SIGNIN_PUSH_TEXT = {
+    "en": {"days": "{label}: this sign-in ends within 3 days ({when}). Sign in again on this computer.",
+           "day": "{label}: this sign-in ends within a day ({when}). Sign in again on this computer.",
+           "none": "No Claude account is signed in: Claude chats cannot run ({label} was the last tried)."
+                   " Sign in again on this computer."},
+}
+#: The countdown pushes, in days left: one when this little is left of a sign-in.
+SIGNIN_WARN_DAYS = (3, 1)
+#: meta: `<prefix><account id>` -> {"end": the end date told about, "days": the
+#: last countdown sent for it}. A new sign-in has a new end and starts fresh.
+SIGNIN_TOLD_KEY = "signin_end_push:"
+#: meta: true while the phones were told no Claude account is signed in.
+CLAUDE_OUT_KEY = "claude_signed_out_told"
+
 # The Turkish texts come from the language pack (tr/daemon/server.json).
 _TR = langmod.load("tr", "daemon/server")
 if isinstance(_TR.get("push_text"), dict):
@@ -174,6 +192,8 @@ if isinstance(_TR.get("handover_push"), dict):
     HANDOVER_PUSH_TEXT["tr"] = {**HANDOVER_PUSH_TEXT["en"], **_TR["handover_push"]}
 if isinstance(_TR.get("tunnel_push"), dict):
     TUNNEL_PUSH_TEXT["tr"] = {**TUNNEL_PUSH_TEXT["en"], **_TR["tunnel_push"]}
+if isinstance(_TR.get("signin_push"), dict):
+    SIGNIN_PUSH_TEXT["tr"] = {**SIGNIN_PUSH_TEXT["en"], **_TR["signin_push"]}
 if isinstance(_TR.get("link_push"), str):
     LINK_PUSH_TEXT["tr"] = _TR["link_push"]
 
@@ -192,6 +212,13 @@ def _bare_url(url: str) -> str:
     """An address without its query and fragment: a sign-in page's address can
     carry a one-time token, and the chat's log and a push have no use for it."""
     return re.split(r"[?#]", url or "", maxsplit=1)[0]
+
+
+def _push_label(a) -> str:
+    """An account's name for a push: its label, with anything that looks like
+    an e-mail address taken out (a label is free text), else "Claude"."""
+    label = " ".join(re.sub(r"\S+@\S+", "", str(getattr(a, "label", "") or "")).split())
+    return label[:PUSH_TITLE_MAX] or "Claude"
 
 
 def push_words(table: dict, pack_key: str, lang: str | None):
@@ -1454,8 +1481,12 @@ class Server:
             a.logged_in = False
             log.warning("account=%s failed to authenticate on a fresh process; held as signed out", a.id)
         elif a is not None and await self._signed_in(a):
+            if provider == "claude":
+                self._claude_out(False)
             return None
         nxt = await self._first_signed_in(provider, {current})
+        if provider == "claude":
+            self._claude_out(nxt is None, a)
         if nxt is None:
             log.warning("chat %s: account=%s is not signed in and no other %s account is",
                         chat.get("id"), current, provider)
@@ -2684,6 +2715,52 @@ class Server:
             await send_push([d.push_token], self.cfg.host_name, text.format(**words), {
                 "kind": "tunnel_" + kind, "device_id": d.id, "host_name": self.cfg.host_name,
             })
+
+    def _signin_alert(self, kind: str, a: "acct.Account | None", **words) -> None:
+        """Tell every phone about a sign-in (`SIGNIN_PUSH_TEXT`), without
+        waiting, the way `_alert` tells them about the tunnel."""
+        task = asyncio.create_task(self._signin_push(kind, _push_label(a), **words))
+        self._alerts.add(task)
+        task.add_done_callback(self._alerts.discard)
+
+    async def _signin_push(self, kind: str, label: str, **words) -> None:
+        for d in self._phones():
+            text = push_words(SIGNIN_PUSH_TEXT, "signin_push", d.lang)[kind]
+            await send_push([d.push_token], self.cfg.host_name, text.format(label=label, **words), {
+                "kind": "signin_" + kind, "device_id": d.id, "host_name": self.cfg.host_name,
+            })
+
+    async def signin_countdown(self) -> None:
+        """One push when a signed-in account has `SIGNIN_WARN_DAYS[0]` days or
+        less left, one more at `SIGNIN_WARN_DAYS[1]`; remembered in meta per
+        account and end date, so a restart repeats nothing and a new sign-in
+        is counted down again. An account with no known end, or signed out
+        already, is not counted down: that is `_claude_out`'s."""
+        now = time.time()
+        for a in list(self.accounts.values()):
+            end = a.expires_at
+            if not a.logged_in or not end or end <= now:
+                continue
+            due = min((n for n in SIGNIN_WARN_DAYS if end - now <= n * 86400), default=None)
+            if due is None:
+                continue
+            told = self.db.meta_get(SIGNIN_TOLD_KEY + a.id) or {}
+            if told.get("end") == end and told.get("days", due + 1) <= due:
+                continue
+            self.db.meta_set(SIGNIN_TOLD_KEY + a.id, {"end": end, "days": due})
+            self._signin_alert("day" if due <= 1 else "days", a,
+                               when=time.strftime("%Y-%m-%d %H:%M", time.localtime(end)))
+
+    def _claude_out(self, out: bool, last: "acct.Account | None" = None) -> None:
+        """Whether a Claude chat just found no signed-in Claude account at all
+        (`last`: the one it was on). The phones are told once per outage; one
+        that works again ends it, so the next outage is told again."""
+        told = bool(self.db.meta_get(CLAUDE_OUT_KEY))
+        if out and not told:
+            self.db.meta_set(CLAUDE_OUT_KEY, True)
+            self._signin_alert("none", last)
+        elif told and not out:
+            self.db.meta_set(CLAUDE_OUT_KEY, False)
 
     def link_paired(self, new: Device) -> None:
         """Tell the phones already paired that another one just was (link.py),
@@ -7451,6 +7528,10 @@ class Server:
                 await self.drop_empty()
             except Exception as exc:
                 log.warning("empty chats: %s", exc)
+            try:
+                await self.signin_countdown()
+            except Exception as exc:
+                log.warning("sign-in countdown: %s", exc)
             try:
                 self.arm_digest()
             except Exception as exc:

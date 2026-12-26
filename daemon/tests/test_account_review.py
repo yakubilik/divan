@@ -38,7 +38,8 @@ def offline(monkeypatch, tmp_path):
 def host(tmp_path):
     s = object.__new__(Server)
     s.db = DB(tmp_path / 'db.sqlite')
-    s.cfg = SimpleNamespace(demo=False, save=Mock())
+    s.cfg = SimpleNamespace(demo=False, save=Mock(), devices={}, host_name='mac')
+    s._alerts = set()
     s.accounts = {a.id: a for a in [
         acct.Account('default-claude', 'claude', 'Built-in', logged_in=True),
         acct.Account('a', 'claude', 'First', home=str(tmp_path / 'a'), logged_in=True),
