@@ -842,8 +842,9 @@ what it is *about*, and the phone routes on that:
 | `ticket_id`, or `ticket` | that ustabasi ticket |
 | `device_id` | which pairing it was sent to — a phone paired to two computers switches to the one that actually has the chat rather than opening it against whichever one it happens to be connected to |
 | `kind` `tunnel_new_address` or `tunnel_locked` | nothing — it is about the tunnel's door, not a chat, and the body says which device or which address (`docs/TUNNEL.md`) |
+| `kind` `signin_days`, `signin_day` or `signin_none` | nothing — a sign-in ends within 3 days, within a day, or no Claude account is signed in at all; the body names the account by its label |
 
-This daemon sends the `chat_id` ones and the tunnel's two. A ticket push comes from the
+This daemon sends the `chat_id` ones, the tunnel's two and the sign-in's three. A ticket push comes from the
 ticket queue itself, which is a separate program: it builds the notification out
 of the ticket's number, its title and what happened, never out of the message —
 an escalation quotes the worker and the worker quotes the repository, and none
