@@ -859,6 +859,24 @@ class DB:
             self._c.commit()
         return self.get_chat(cid)
 
+    def set_sessions(self, cid: str, **fields: Any) -> dict | None:
+        """Write which provider sessions a chat resumes, and nothing else.
+
+        Without touching `updated_at`, for the reason `mark_chat` gives: an
+        account signing in again clears these on every chat bound to it, and
+        that bookkeeping is not news for the lists.
+        """
+        allowed = {"session_ids", "provider_session_id"}
+        fields = {k: v for k, v in fields.items() if k in allowed}
+        if not fields:
+            return self.get_chat(cid)
+        sets = ",".join(f"{k}=:{k}" for k in fields)
+        fields["id"] = cid
+        with self._lock:
+            self._c.execute(f"UPDATE chats SET {sets} WHERE id=:id", fields)
+            self._c.commit()
+        return self.get_chat(cid)
+
     def recap_chat(self, cid: str, task: str, done: list[str]) -> dict | None:
         """Write down what a chat is for and what came of it (`recap`).
 
