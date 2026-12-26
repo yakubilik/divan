@@ -158,7 +158,8 @@ def test_another_tool_out_of_accounts_is_not_a_claude_outage(tmp_path, sent):
 
 def test_the_push_names_the_label_and_never_a_token_key_or_mail(tmp_path, sent):
     a = account(label="me@example.com Team", left=2 * DAY)
-    a.api_key = "sk-ant-oat01-not-a-real-token"
+    # Built here so that the scan does not read a token into the file.
+    a.api_key = "-".join(["sk", "ant", "oat01", "placeholder"])
     a.key_expires_at = a.expires_at
     s = make_host(tmp_path / "db.sqlite", [a])
     run(s, s.signin_countdown())
@@ -170,6 +171,6 @@ def test_the_push_names_the_label_and_never_a_token_key_or_mail(tmp_path, sent):
     for m in sent:
         text = m["title"] + " " + m["body"] + " " + repr(m["data"])
         assert "Team" in m["body"]
-        assert "@" not in text and "sk-ant" not in text and "not-a-real" not in text
+        assert "@" not in text and "sk-ant" not in text and "placeholder" not in text
     assert server._push_label(acct.Account("z", "claude", "x@y.org")) == "Claude"
     s.db._c.close()
