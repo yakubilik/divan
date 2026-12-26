@@ -123,7 +123,9 @@ def test_a_turn_that_worked_makes_the_next_refusal_a_first_one(tmp_path, monkeyp
                           talk=SimpleNamespace(observe=lambda e: None), _presence=False,
                           db=SimpleNamespace(get_chat=lambda cid: {"account_id": a.id}))
     import asyncio
-    asyncio.run(Server.broadcast(srv, {"event": "turn.done", "chat_id": "c1", "data": {}}))
+    asyncio.run(Server.broadcast(srv, {"event": "turn.done", "chat_id": "c1", "data": {"stopped": True}}))
+    assert a.auth_lapsed_at == 0    # a stopped turn says nothing about the sign-in
+    asyncio.run(Server.broadcast(srv, {"event": "turn.done", "chat_id": "c1", "data": {"num_turns": 1}}))
     _refused(a, H)
     assert acct.auth_broken(a, H + 29 * 60)
     assert not acct.auth_broken(a, H + 31 * 60)

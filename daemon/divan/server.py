@@ -2442,8 +2442,11 @@ class Server:
                           "seq": event.get("seq"), "data": secret_values.scrub_obj(event.get("data")),
                           "ts": event.get("ts")},
                          ensure_ascii=False, default=str)
-        if event.get("event") == "turn.done" and event.get("chat_id"):
-            # A turn worked on this sign-in: a later refusal is a first one again.
+        if (event.get("event") == "turn.done" and event.get("chat_id")
+                and "num_turns" in (event.get("data") or {})):
+            # A turn the tool ran worked on this sign-in (a stopped or
+            # interrupted end carries no `num_turns`): a later refusal is a
+            # first one again.
             chat = self.db.get_chat(event["chat_id"]) or {}
             worked = self.accounts.get(chat.get("account_id")
                                        or acct.DEFAULT_ID + "-" + (chat.get("provider") or "claude"))
