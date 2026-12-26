@@ -7226,11 +7226,13 @@ class Server:
                 fields = {"session_ids": json.dumps(ids)}
                 if active:
                     fields["provider_session_id"] = None
-                chat = self.db.update_chat(chat["id"], **fields)
+                # Bookkeeping, not news: `updated_at` stays, so the lists keep
+                # their order however many chats the account is bound to.
+                chat = self.db.set_sessions(chat["id"], **fields)
             live = self.sessions.peek(chat["id"])
             if live and (active or live._provider_owner == owner):
                 await live.reconfigure(invalidated_owner=owner)
-            if active or cached:
+            if (active or cached) and not chat.get("archived"):
                 await self.broadcast({"seq": None, "chat_id": chat["id"], "event": "chat.updated",
                                       "data": chat, "ts": time.time()})
         # A newly usable fallback can release waits on other slots too. Wake

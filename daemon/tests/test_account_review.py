@@ -614,6 +614,28 @@ def test_credential_replacement_forgets_cached_sessions_in_inactive_chats(host, 
     asyncio.run(go())
 
 
+def test_signin_clears_sessions_without_reordering_or_announcing_archived(host, tmp_path):
+    async def go():
+        listed, s = chat_session(host, tmp_path)
+        archived, _ = chat_session(host, tmp_path)
+        s.reconfigure = AsyncMock()
+        stale = json.dumps({'claude:a': 'dummy-stale', 'claude:b': 'dummy-other'})
+        host.db.update_chat(listed['id'], session_ids=stale)
+        host.db.update_chat(archived['id'], archived=1, session_ids=stale)
+        before = {c: host.db.get_chat(c)['updated_at'] for c in (listed['id'], archived['id'])}
+        await host._refresh_account_chats('a')
+        for cid, at in before.items():
+            saved = host.db.get_chat(cid)
+            assert json.loads(saved['session_ids']) == {'claude:b': 'dummy-other'}
+            assert not saved['provider_session_id']
+            assert saved['updated_at'] == at
+        announced = [c.args[0]['chat_id'] for c in host.broadcast.await_args_list
+                     if c.args[0]['event'] == 'chat.updated']
+        assert announced == [listed['id']]
+        s.reconfigure.assert_awaited_once_with(invalidated_owner='claude:a')
+    asyncio.run(go())
+
+
 def test_replacement_during_turn_replays_chat_history_to_new_identity(host, tmp_path):
     async def go():
         chat, s = chat_session(host, tmp_path)
