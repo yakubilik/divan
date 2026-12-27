@@ -133,8 +133,9 @@ function Drawn({ hostKey, live, board, open, onOpen, covered, onExpand }: {
     e.preventDefault();
     onOpen(el.dataset.item!);
   };
-  /** Under the open item nothing is pressed, tabbed to or read out. */
-  const under = open || waitingOn ? { inert: '' } : {};
+  /** Under the open item or the new-item box nothing is pressed, tabbed to or
+   *  read out. */
+  const under = open || waitingOn || creating ? { inert: '' } : {};
 
   const faces = { board, unfiled: live.unfiled, hidden: prefs.hidden, drag, pick };
   const plan = { board, live, project: project.id, onOpen: (id: string) => onOpen(id) };
