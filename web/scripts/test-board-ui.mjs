@@ -597,7 +597,7 @@ try {
   const top = (await columns()).ice_box[0];
   // Only the column it went to grew, and above what is being read of it.
   ok('Enter puts it at the top of its column, and what was being read stays where it was',
-    same(chips, ['Q Quire', 'Person Agent', 'A Ada', 'Backlog', 'Medium', 'Labels']) && top === 'i70' && !moved(read, await places()).length,
+    same(chips, ['Q Quire', 'Person Agent', 'A Ada', 'Backlog', 'Task', 'Medium', 'Labels']) && top === 'i70' && !moved(read, await places()).length,
     say({ chips, top, moved: moved(read, await places()).slice(0, 6) }));
   await b.cold('/board', { fixture: 'member' });
   await click('section[data-state=done] .dv-cb-head button');

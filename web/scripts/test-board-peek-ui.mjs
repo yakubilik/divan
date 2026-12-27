@@ -302,8 +302,8 @@ try {
   const changed = { states, sent: [await asked('board.item.update'), (await asked('board.item.move')).map((m) => [m.item_id, m.column])],
     shown: await b.evaluate(`return [document.querySelector('${peek} .side > .state').textContent, document.querySelector('${peek} [data-property=Priority] dd').textContent];`) };
   ok('a property is a choice where the computer allows it to this caller and plain text everywhere else, the state’s button opens the list of states, and a choice is written',
-    same(may, { 'member i66': '', 'member i64': '', 'member i69': '', 'member i67': 'State Assignee Priority Labels',
-      'busy i66': 'State Priority Labels', 'busy i67': 'State Assignee Priority Labels' })
+    same(may, { 'member i66': '', 'member i64': '', 'member i69': '', 'member i67': 'State Assignee Type Sprint Epic Parent Priority Labels',
+      'busy i66': 'State Type Sprint Epic Parent Priority Labels', 'busy i67': 'State Assignee Type Sprint Epic Parent Priority Labels' })
     && same(changed, { states: ['Backlog *', 'Queued', 'In progress', 'In review', 'Done'], sent: [[{ item_id: 'i67', priority: 'urgent' }], [['i67', 'done']]], shown: ['Done', 'Urgent'] }), say({ may, changed }));
   await b.cold('/board');
   await b.evaluate(`window.__board.put('QUI-67', { title: ${say(TURKISH)} });`);

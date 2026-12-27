@@ -739,7 +739,7 @@ a.dv-wg-row:hover{background:var(--dv-s2)}
 #root:has([data-board-screen]) .dv-topline [data-inbox] .dv-badge{position:static;order:2;min-width:18px;height:18px;box-sizing:border-box;padding:0 5px;border-radius:9px;box-shadow:none;font:700 12px/18px var(--font-sans)}
 /* The menu a phone has in place of the line's buttons: until then the line's
    buttons are its own children, in the order they have always had. */
-.dv-menu-btn{display:none}
+.dv-menu-btn{display:none;background:transparent}
 .dv-topline .sys .nav{display:contents}
 .dv-topline .sys .nav>.dv-icon-btn{order:1}
 
@@ -1375,12 +1375,15 @@ button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(-
   .dv-cb-peek .side{width:100%;padding:4px 16px 16px}
   .dv-cb-peek .say{padding:10px 12px}
   .dv-cb-peek .say .box{min-height:44px;gap:8px}
-  .dv-root .dv-cb-peek .say :is(.send,button){position:relative;min-width:0;min-height:0;width:36px;height:36px}
+  .dv-root .dv-cb-peek .say :is(.send,button){position:relative;min-width:0;min-height:0;width:36px!important;height:36px}
   .dv-root .dv-cb-peek .say :is(.send,button)::after{content:"";position:absolute;inset:-4px}
   .dv-cb-peek .ask>div:has(>input){min-height:44px;height:auto!important;gap:8px!important}
   .dv-root .dv-cb-peek .ask>div:has(>input) button{position:relative;min-width:0;min-height:0;width:36px!important;height:36px!important}
   .dv-root .dv-cb-peek .ask>div:has(>input) button::after{content:"";position:absolute;inset:-4px}
   .dv-cb-peek .said a{min-height:0;min-width:0}
+  /* The microphone has a 1px border, which an overlay is measured from inside. */
+  .dv-root .dv-cb-peek :is(.say,.ask) button[aria-pressed]::after{inset:-5px!important}
+  .dv-cb-peek .side .dv-cb-chip{min-width:44px}
 }
 
 /* Meetings (screens/Meetings.tsx): live recorder, pending uploads, list and detail. */

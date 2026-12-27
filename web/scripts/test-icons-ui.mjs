@@ -81,23 +81,45 @@ try {
         await new Promise((r) => setTimeout(r, 300));
         return document.body.textContent.includes('Safari login');`));
 
-      // The picker a chat is started from, opened from a section's own "+".
+      // The picker a chat is started from: a section's own "+", then the model
+      // button under the box and its Model row. Only the menu's own icons count,
+      // not those of the chat list beside it.
       await b.cold('/chats', { theme });
+      const press = (selector) => b.evaluate(`
+        const el = [...document.querySelectorAll('button')].find((e) => e.matches(${JSON.stringify(selector)}));
+        if (!el) return false; el.click(); await new Promise((r) => setTimeout(r, 400)); return true;`);
+      const menu = async () => {
+        await icons();
+        return b.evaluate(`return [...document.querySelectorAll('[data-model-menu] img[data-provider-icon]')].map((im) => ({
+          provider: im.dataset.providerIcon, loaded: im.complete && im.naturalWidth > 0,
+          seen: im.getBoundingClientRect().width >= 16 && getComputedStyle(im).visibility !== 'hidden',
+        }));`);
+      };
       await b.evaluate(`
-        const plus = [...document.querySelectorAll('button')].find((e) => /new chat in/i.test(e.getAttribute('aria-label') || e.title || ''));
-        plus?.click(); await new Promise((r) => setTimeout(r, 400));`);
-      const picker = await icons();
-      check(`new-chat picker ${at}`, picker, ['claude', 'codex']);
-      // With Codex on that computer too, the tile under its icon still picks it.
-      ok(`new-chat picker ${at}: choosing Codex still selects it`, await b.evaluate(`
         const f = window.__fleet.getState(); const h = f.hosts.studio;
-        window.__fleet.setState({ hosts: { ...f.hosts, studio: { ...h, catalog: { ...h.catalog, codex: h.catalog.claude } } } });
-        await new Promise((r) => setTimeout(r, 300));
-        const tile = document.querySelector('img[data-provider-icon="codex"]')?.closest('button');
-        if (!tile || tile.disabled) return false;
-        tile.click(); await new Promise((r) => setTimeout(r, 300));
-        return [...document.querySelectorAll('[role=dialog] *, body *')].some((e) => e.children.length === 0 && /^codex · /.test(e.textContent.trim()));`));
+        const codex = { ...h.catalog.claude, top: undefined, ranked: undefined,
+          models: [{ ...h.catalog.claude.models[0], id: 'gpt-5-codex', model_id: 'gpt-5-codex', label: 'GPT-5 Codex' }] };
+        window.__fleet.setState({ hosts: { ...f.hosts, studio: { ...h, catalog: { ...h.catalog, codex } } } });
+        const plus = [...document.querySelectorAll('button')].find((e) => /new chat in/i.test(e.getAttribute('aria-label') || e.title || ''));
+        plus?.click(); await new Promise((r) => setTimeout(r, 600));`);
+      await press('[data-draft-head] [data-chat-setting="model"]');
+      await press('[data-draft-field="model"]');
+      // A tool is offered only where the computer is signed in to it, and the
+      // fixture's Codex account is not.
+      const unsigned = await menu();
+      check(`new-chat picker ${at}`, unsigned, ['claude']);
+      ok(`new-chat picker ${at}: Codex is not offered without a sign-in`,
+        !unsigned.some((x) => x.provider === 'codex'), JSON.stringify(unsigned));
+      await b.evaluate(`
+        const f = window.__fleet.getState(); const h = f.hosts.studio;
+        const accounts = h.accounts.map((a) => a.provider === 'codex' ? { ...a, logged_in: true } : a);
+        window.__fleet.setState({ hosts: { ...f.hosts, studio: { ...h, accounts } } });
+        await new Promise((r) => setTimeout(r, 300));`);
+      check(`new-chat picker, Codex signed in ${at}`, await menu(), ['claude', 'codex']);
       if (!phone && theme === 'dark') await b.shot(join(shots, 'icons-new-chat.png'), width, phone);
+      await press('[data-model-group="codex"] [role="menuitemradio"]');
+      ok(`new-chat picker ${at}: choosing Codex still selects it`, await b.evaluate(`
+        return document.querySelector('[data-draft-head] [data-chat-setting="model"]')?.textContent.trim() === 'GPT-5 Codex';`));
     }
   }
   const problems = b.drain();
