@@ -3693,13 +3693,16 @@ class Server:
                             filename=p.name if download or not inline else None)
 
     def _shown_from_scratch(self, p: Path) -> bool:
-        """A file in a chat's scratch folder that this same chat showed."""
+        """A file in a chat's scratch folder that this same chat showed.
+
+        The folder is named after the chat, so only that chat's messages are
+        read: this runs on the event loop, and reading every chat's held the
+        whole daemon for seconds on a busy computer (26 Dec 2026)."""
         try:
-            if config.SCRATCH_DIR.resolve() not in p.parents:
-                return False
-        except OSError:
+            cid = p.relative_to(config.SCRATCH_DIR.resolve()).parts[0]
+        except (OSError, ValueError, IndexError):
             return False
-        return any(attachments.in_chat_scratch(p, cid) for cid in self.db.chats_that_showed(str(p)))
+        return attachments.in_chat_scratch(p, cid) and self.db.chat_showed(cid, str(p))
 
     async def agent_art_file(self, name: str = Query(...), authorization: str = Header(default=""),
                              cf_connecting_ip: str | None = Header(default=None)) -> FileResponse:

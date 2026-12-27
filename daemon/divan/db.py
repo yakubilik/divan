@@ -950,13 +950,13 @@ class DB:
         return {p for row in self._all(query, args)
                 for p in attachments.view_paths(json.loads(row["payload"]))}
 
-    def chats_that_showed(self, path: str) -> list[str]:
-        """The chats with an event whose attachments name this exact path."""
-        rows = self._all(
-            "SELECT DISTINCT e.chat_id FROM events e, json_each(e.payload, '$.attachments') a "
-            "WHERE json_type(e.payload, '$.attachments')='array' "
-            "AND json_extract(a.value, '$.path')=?", (path,))
-        return [r["chat_id"] for r in rows]
+    def chat_showed(self, cid: str, path: str) -> bool:
+        """Whether a message of this chat has an attachment that names this exact path."""
+        return self._one(
+            "SELECT 1 FROM events e, json_each(e.payload, '$.attachments') a "
+            "WHERE e.chat_id=? AND e.type IN ('message.user', 'message.assistant') "
+            "AND json_type(e.payload, '$.attachments')='array' "
+            "AND json_extract(a.value, '$.path')=? LIMIT 1", (cid, path)) is not None
 
     def delete_chat(self, cid: str) -> set[Path]:
         """Delete a confirmed chat and return copies whose last owner went away."""

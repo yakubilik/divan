@@ -139,6 +139,23 @@ def test_another_chats_folder_and_the_rest_of_the_home_stay_out(served):
             assert get(client, token, p).status_code == 404, p
 
 
+def test_serving_a_shown_file_reads_only_its_own_chat(served):
+    srv, client, token = served
+    chat = srv.db.create_chat(title="Shows")
+    shot = png(config.chat_scratch(chat["id"]) / "shot.png")
+    say(srv, chat, f"![shot]({shot})")
+
+    # Reading every chat's events here stopped the event loop for seconds (26 Dec 2026).
+    asked: list[str] = []
+    srv.db._c.set_trace_callback(asked.append)
+    try:
+        assert get(client, token, shot).status_code == 200
+    finally:
+        srv.db._c.set_trace_callback(None)
+    reads = [q for q in asked if "json_each" in q]
+    assert reads and all(f"chat_id='{chat['id']}'" in q for q in reads)
+
+
 def test_extract_takes_only_the_answering_chats_folder(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "SCRATCH_DIR", tmp_path / "scratch")
     pol = PathPolicy([str(tmp_path / "projects")], [str(tmp_path)])
