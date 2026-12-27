@@ -11,6 +11,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent          # ops/people
 TMP = Path(tempfile.mkdtemp(prefix="divan-requests-")).resolve()
+# macOS gives a new folder its parent's group (/tmp: wheel) and drops the setgid bit for a group that is not ours.
+os.chown(TMP, -1, os.getgid())
 __import__("atexit").register(shutil.rmtree, TMP, True)
 ME = __import__("pwd").getpwuid(os.getuid()).pw_name
 ROOT, REPOS, PROJECTS, BIN = TMP / "spool", TMP / "repos", TMP / "projects", TMP / "bin"

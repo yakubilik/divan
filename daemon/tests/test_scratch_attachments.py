@@ -152,7 +152,7 @@ def test_serving_a_shown_file_reads_only_its_own_chat(served):
         assert get(client, token, shot).status_code == 200
     finally:
         srv.db._c.set_trace_callback(None)
-    reads = [q for q in asked if "FROM events" in q]
+    reads = [q for q in asked if "json_each" in q]
     assert reads and all(f"chat_id='{chat['id']}'" in q for q in reads)
 
 
