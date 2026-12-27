@@ -739,7 +739,7 @@ a.dv-wg-row:hover{background:var(--dv-s2)}
 #root:has([data-board-screen]) .dv-topline [data-inbox] .dv-badge{position:static;order:2;min-width:18px;height:18px;box-sizing:border-box;padding:0 5px;border-radius:9px;box-shadow:none;font:700 12px/18px var(--font-sans)}
 /* The menu a phone has in place of the line's buttons: until then the line's
    buttons are its own children, in the order they have always had. */
-.dv-menu-btn{display:none}
+.dv-menu-btn{display:none;background:transparent}
 .dv-topline .sys .nav{display:contents}
 .dv-topline .sys .nav>.dv-icon-btn{order:1}
 

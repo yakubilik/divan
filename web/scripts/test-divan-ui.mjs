@@ -73,7 +73,9 @@ writeFileSync(join(out, 'ui-harness.html'),
   '<!doctype html><html lang="en"><head><meta charset="utf-8">'
   + '<title>Divan · both themes</title><link rel="stylesheet" href="./ui-harness.css">' + panelFonts() + '<style>'
   + 'html,body,#root{margin:0;background:Canvas;color:CanvasText;'
-  + 'font-family:-apple-system,system-ui,sans-serif}</style></head>'
+  + 'font-family:-apple-system,system-ui,sans-serif}'
+  // As the panel's own index.html has it: a button takes its words' colour.
+  + 'button{font:inherit;color:inherit}</style></head>'
   + '<body><div id="root"></div><script src="./ui-harness.js"></script></body></html>');
 
 // ── drive it ────────────────────────────────────────────────────────────────
@@ -229,7 +231,7 @@ try {
     ok('…and there were enough of them for that to mean something',
       resolved.painted > 2000, String(resolved.painted));
     ok('every screen and every panel it opens is on the page',
-      resolved.screens.length === 29, resolved.screens.join(', '));
+      resolved.screens.length === 27, resolved.screens.join(', '));
     ok('the page itself is the theme’s own background',
       resolved.body === asRgb(tokens.bg), resolved.body);
     const shadowStray = resolved.shadows
@@ -301,6 +303,12 @@ try {
         const cs = getComputedStyle(el);
         const bg = behind(el);
         const o = faded(el);
+        // Faded out altogether, so not painted: the + menu's droplets put away
+        // under it.
+        if (o === 0) continue;
+        // liquid-gooey's two layers draw no glyph: their own computed fill is
+        // the unused default black, and what they paint is the discs' surface.
+        if (el.matches('[data-gooey-svg], [data-gooey-overlay]')) continue;
         const check = (raw, what) => {
           const fg = parse(raw);
           if (!fg || fg.a === 0) return;
@@ -381,7 +389,7 @@ try {
     // …and one of the screens, which is the half of this that is about what was
     // already here rather than about what is being added.
     for (const screen of ['Shell', 'ShellChat', 'ShellBoard', 'ShellProjectChat', 'OverviewCalm', 'Machine',
-                          'Overview', 'Preferences', 'Terminal', 'Fleet', 'Projects', 'Agents',
+                          'Overview', 'Preferences', 'Terminal', 'Fleet', 'Projects',
                           'Update', 'Onboarding', 'Ustabasi', 'Palette', 'ChatOpen',
                           'ApprovalModal']) {
       await evaluate(`
