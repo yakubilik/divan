@@ -126,7 +126,8 @@ const state = (n) => evaluate(`
   const t = n.querySelector('[data-notice-title]');
   return {
     expanded: b.getAttribute('aria-expanded'), text: n.innerText, row: b.innerText,
-    rowHeight: b.getBoundingClientRect().height, titleHeight: t.getBoundingClientRect().height,
+    // Layout is float32: a 44px row can read 44.0000076 at some offsets.
+    rowHeight: Math.round(b.getBoundingClientRect().height * 100) / 100, titleHeight: t.getBoundingClientRect().height,
     focused: document.activeElement === b, page: document.body.innerText,
   };
 `);
