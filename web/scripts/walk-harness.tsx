@@ -132,7 +132,9 @@ const answer = async (key: string, type: string, data: any = {}) => {
     case 'update.status': return { repo: true, auto: false, behind: 2, ahead: 0, busy: false, checked_at: at - 60,
       local: { commit: 'a1b2c3d', subject: 'the running build' }, remote: { commit: 'e4f5a6b', subject: 'two newer commits' } };
     case 'tool.status': return { tools: [{ provider: 'claude', version: '1.2.3', path: '/usr/local/bin/claude',
-      login_methods: [{ id: 'subscription', label: 'Subscription' }] }], npm: true };
+      // As the daemon lists them (accounts.py LOGIN_METHODS): the token first,
+      // the subscription asks for the address before it can start.
+      login_methods: [{ id: 'token', needs_code: true }, { id: 'subscription', wants_email: true, needs_code: true }] }], npm: true };
     case 'screen.info': return { view: true, control: true, enabled: false, os: 'darwin', displays: [] };
     case 'account.create':
       return { id: 'new1', provider: data.provider, label: data.label, logged_in: false, detail: '', is_default: false };
