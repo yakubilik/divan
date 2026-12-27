@@ -54,7 +54,7 @@ for (const el of document.querySelectorAll('#root *')) {
 
 // ── interactive things
 const interactive = [...document.querySelectorAll('#root button, #root a[href], #root input:not([type=hidden]), #root select, #root textarea, #root summary, #root [role=button], #root [role=tab], #root [role=switch]')]
-  .filter((el) => visible(el) && !el.disabled);
+  .filter((el) => visible(el) && !el.disabled && !el.closest('[inert]'));
 for (const el of interactive) {
   const text = (el.textContent || '').trim() || (el.value || '').trim();
   const labelled = el.getAttribute('aria-label') || el.getAttribute('aria-labelledby')
@@ -66,6 +66,11 @@ for (const el of interactive) {
   el.scrollIntoView({ block: 'center', inline: 'center' });
   const r = el.getBoundingClientRect();
   const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+  // A question's window floats over the page until it is put away: what is
+  // under it is measured with it out of the way.
+  const window_ = document.elementFromPoint(cx, cy)?.closest('[data-asking-window]');
+  const lifted = window_ && !window_.contains(el) ? window_ : null;
+  if (lifted) lifted.style.visibility = 'hidden';
   let hit = true;
   for (const [dx, dy] of [[-21, -21], [21, -21], [-21, 21], [21, 21], [0, -21], [0, 21], [-21, 0], [21, 0]]) {
     const x = cx + dx, y = cy + dy;
@@ -73,6 +78,7 @@ for (const el of interactive) {
     const at = document.elementFromPoint(x, y);
     if (!at || !(at === el || el.contains(at))) { hit = false; break; }
   }
+  if (lifted) lifted.style.visibility = '';
   if (!hit && (r.width < 44 || r.height < 44)) out.small.push(name(el) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height));
 }
 
