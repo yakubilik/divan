@@ -102,25 +102,27 @@ ENGLISH = {
 
 
 # How much of an instruction must be the caller's own words (`handed`). A model
-# that writes a task out in full brings words of its own: of real ones, about
-# half were the caller's, and of its own ideas a fifth at most. The one that
-# shares more by chance goes with everything the caller did say under it.
-WHOLE, SPOKEN = 0.66, 0.34
+# that writes a task out in full brings words of its own: of real ones a
+# quarter to a half were the caller's, and of its own ideas a fifth at most.
+# The one that shares more by chance goes with everything the caller did say
+# under it.
+WHOLE, SPOKEN = 0.66, 0.25
 WORDS_CHARS = 3000
 
 
-def _share(text: str, said: str) -> float:
+def _share(text: str, said: str, filler: frozenset = frozenset()) -> float:
     """How much of `text` is in `said`, by the first letters of its words: a
-    suffix may change, a stem may not. Words of three letters or fewer ("the",
-    "and") are in every call and say nothing, unless there are no others."""
-    def stems(t: str, least: int) -> list[str]:
-        return [w[:4] for w in _norm(t).split() if len(w) >= least]
-    least = 4 if stems(text, 4) else 2
-    want, have = stems(text, least), set(stems(said, least))
+    suffix may change, a stem may not. `filler`, the "the" and "and" that are
+    in every call, says nothing; how short a word is does not make it one: the
+    whole of "fix the bug in CI" is short words."""
+    def stems(t: str) -> list[str]:
+        return [w[:4] for w in _norm(t).split() if len(w) > 1 and w not in filler]
+    want, have = stems(text), set(stems(said))
     return sum(1 for w in want if w in have) / len(want) if want else 0.0
 
 
-def handed(task: str, said: str, before: list[str], lead: str, alone: bool = True) -> str | None:
+def handed(task: str, said: str, before: list[str], lead: str, alone: bool = True,
+           filler: frozenset = frozenset()) -> str | None:
     """What a chat is sent when the caller hands it work, or None when the
     caller never spoke of such work.
 
@@ -140,9 +142,9 @@ def handed(task: str, said: str, before: list[str], lead: str, alone: bool = Tru
     nothing is sent on it.
     """
     task, said = task.strip(), said.strip()
-    if alone and not before and _share(task, said) >= WHOLE:
+    if alone and not before and _share(task, said, filler) >= WHOLE:
         return said
-    if _share(task, " ".join([*before, said])) < SPOKEN:
+    if _share(task, " ".join([*before, said]), filler) < SPOKEN:
         return None
     lines, room = [], WORDS_CHARS
     for line in reversed([*before, said]):
@@ -200,6 +202,10 @@ class Phrases:
 
     def trailing(self) -> list[str]:
         return self._all("trailing")
+
+    def filler(self) -> frozenset:
+        """The words a sentence cannot end on are the ones that say nothing alone."""
+        return frozenset(_norm(x) for x in self.trailing())
 
     def pronunciations(self) -> dict:
         out: dict = {}

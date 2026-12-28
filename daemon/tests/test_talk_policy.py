@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 
 from divan.talk import codec, policy, wire
-from divan.talk.phrases import Phrases
+from divan.talk.phrases import Phrases, handed
 from divan.talk.service import TalkCall
 
 GOOD = {"avg_logprob": -0.15, "no_speech": 0.01, "speech_ms": 420, "words": 1}
@@ -511,6 +511,22 @@ def test_what_an_earlier_sentence_forbade_goes_with_the_work(tmp_path):
         await call._line({**do("start", "shop", "Fix the login bug on the checkout page.", said=said), "n": n})
         assert before in server.sent[-1]["text"] and said in server.sent[-1]["text"]
     run(go())
+
+
+def test_short_words_ask_for_work_and_a_call_full_of_them_does_not():
+    filler = Phrases(("en",)).filler()
+
+    def sent(task, said, *before):
+        return handed(task, said, list(before), "What I said:", filler=filler)
+    for said, task in (("add a log for the API", "Add a log line for the API endpoint."),
+                       ("fix the CI on my PR", "Fix the CI run for the PR, it has been red since noon."),
+                       ("fix the bug in pay", "Fix the bug on the pay screen before the demo."),
+                       ("what did we pay AWS this month", "Check the AWS invoice.")):
+        assert said in (sent(task, said) or ""), said
+    small_talk = ("so how are you", "the weather is nice and the shop is quiet", "we should test it some time")
+    for task in ("Rewrite the login page.", "Upgrade the database and restart the server.",
+                 "Fix the flaky checkout tests and deploy to production."):
+        assert sent(task, "ok sounds good to me", *small_talk) is None, task
 
 
 def test_a_name_is_part_of_another_by_whole_words(tmp_path):

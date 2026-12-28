@@ -518,11 +518,11 @@ back; instead:
 2. **What is sent carries what was said, whole** (`phrases.handed`). A word
    the model's tidier version leaves out can turn the meaning round ("tell it
    not to push to main" is "Push to main." without its "not"). So when the
-   sentence just said holds the whole instruction, that sentence is sent as it
-   was said. When the instruction was put together over several sentences, the
-   model's version goes with the caller's own words of the call under it, and
-   the chat is told that those count where the two differ. When fewer than a
-   third of its words were spoken in the call at all, it is the model's own,
+   caller's first sentence holds the whole instruction, it is sent as it was
+   said. After that the model's version goes with everything the caller has
+   said in the call under it, what an earlier sentence forbade included, and
+   the chat is told that those words count where the two differ. When fewer
+   than a quarter of its words were spoken in the call at all, it is the model's own,
    as after "go for it" to something it offered, and nothing is sent.
    Until 28 December 2026 only the last sentence was looked at: in a call that
    asked for four chats all four were refused, and the model, not told, said

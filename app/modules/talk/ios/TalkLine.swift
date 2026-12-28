@@ -1018,7 +1018,7 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
     // app itself stood still: that silence was the phone's.
     if tickedAt != 0, now - tickedAt > 3 { heardAt = now; dialledAt = now }
     tickedAt = now
-    if retryAt == 0, ready ? now - heardAt > 8 : now - dialledAt > (loading ? 180 : callId == nil ? 20 : 10) {
+    if retryAt == 0, ready ? now - heardAt > 8 : now - dialledAt > (loading ? 180 : callId == nil ? 60 : 10) {
       log.notice("the line went quiet: dialling again")
       lost()
     }

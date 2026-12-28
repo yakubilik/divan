@@ -936,7 +936,7 @@ class TalkCall:
         lead = self.phrases.t(self.lang, "handed_words")
         done, failed = [], []
         for w in work:
-            text = handed(w["text"], said, before, lead, alone=len(work) == 1)
+            text = handed(w["text"], said, before, lead, alone=len(work) == 1, filler=self.phrases.filler())
             if not text:
                 failed.append(("empty", "the caller never asked for this in the call: " + _clip(w["text"], 160)))
                 continue
