@@ -315,10 +315,13 @@ class DictationCall:
     land in the phone's text box and are sent, or not, by the person.
 
     A dictation does not outlive its socket. A call is taken up again after a
-    dropped line because a conversation has state; a dictation's state is the
-    text already in the box, which the phone has."""
+    dropped line because a conversation has state here; a dictation's state is
+    the text in the box and the audio not yet written down, and the client has
+    both: it opens another one and sends that audio again."""
 
     kind = "dictation"
+    # How the socket is closed says whether to dial again (1000 and 4401: no).
+    CLOSED = {"revoked": 4401, "engine": 1011, "shutdown": 1012}
     PROMPT_NAMES = 20
     HINT_CHARS = 300
     # A panel's list, as long as `POST /dictate` takes it (server.py): its
@@ -471,7 +474,7 @@ class DictationCall:
         ws, self.ws = self.ws, None
         if ws is not None:
             try:
-                await ws.close(code=4401 if reason == "revoked" else 1000)
+                await ws.close(code=self.CLOSED.get(reason, 1000))
             except Exception:
                 pass
         waits = [f["wait_ms"] for f in self.finals if isinstance(f.get("wait_ms"), int) and not f.get("dropped")]

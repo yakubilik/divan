@@ -29,12 +29,17 @@ const READY_MS = 5000;
  *  socket that closes or an engine that fails still ends it at once, and Esc
  *  does not wait. */
 const END_MS = 30_000;
+/** Once a dictation has begun: how often the computer is asked whether it is
+ *  there, how long it may say nothing before the line is taken for dead, and
+ *  how long a line dialled again has to be ready. */
+const PING_MS = 2000;
+const QUIET_MS = 8000;
+const READY_AGAIN_MS = 10_000;
 
 /** One frame as it goes up: `0x01 | u32 seq | u32 t_ms | pcm16 little-endian`.
- *  A dictation sends every frame it cuts, so by default frame 1 began at 0
- *  and the number of one is also the time of it; a call skips the frames
- *  heard while it is muted or redialling, and says when each was heard. */
-export function packFrame(seq: number, frame: Int16Array, tMs = (seq - 1) * FRAME_MS): ArrayBuffer {
+ *  `seq` counts what this socket carried, `tMs` is when it was heard: after
+ *  a line dialled again, or a call's mute, the two part. */
+export function packFrame(seq: number, frame: Int16Array, tMs: number): ArrayBuffer {
   const out = new ArrayBuffer(9 + frame.length * 2);
   const v = new DataView(out);
   v.setUint8(0, 1);
@@ -65,34 +70,83 @@ export interface LineOptions {
   prompt: string;
   onWords: (w: DictationWords) => void;
   /** It is over, and said once. `done`: every final has come. `lost`: it
-   *  stopped after it had begun. `refused`: it never began (no such route, an
+   *  could not be brought back, and what was said last is not written down.
+   *  `refused`: it never began (no such route, an
    *  engine that is missing or still loading, a daemon from before dictation),
    *  and what was heard so far is still here to be written down another way. */
   onEnd: (how: 'done' | 'lost' | 'refused') => void;
 }
 
-/** One dictation's line to the computer. */
+/** One dictation's line to the computer.
+ *
+ *  What was heard is kept until the computer has said the final words of it
+ *  (`eos_t` of a final, on this page's own clock). A line that drops, or goes
+ *  quiet without dropping, is dialled again and what was kept goes up once
+ *  more, so a phrase is late and not lost: a whole minute somebody said into
+ *  a line that had stalled used to be thrown away with it (28 Dec 2026). To
+ *  the computer that is a new dictation, whose phrases start at 1 again. */
 export class Line {
-  private ws: WebSocket;
+  private ws!: WebSocket;
   private partial = new Int16Array(FRAME);
   private filled = 0;
+  /** Frames heard, and frames sent on this socket. */
+  private count = 0;
   private seq = 0;
-  /** Heard before `ready`. */
-  private early: Int16Array[] = [];
+  /** Heard, and not yet written down for good. */
+  private kept: { t: number; pcm: Int16Array }[] = [];
+  /** Phrases that are final, and how many were when this socket began. */
+  private finals = 0;
+  private base = 0;
   private ready = false;
+  /** It has been ready once: from here on it is never `refused`. */
+  private begun = false;
   private ending = false;
   private over = false;
+  private tries = 0;
+  /** When the computer was last heard from, and the last ping was sent. */
+  private alive = 0;
+  private pinged = 0;
+  private looked = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
+  private redial: ReturnType<typeof setTimeout> | undefined;
+  private beat: ReturnType<typeof setInterval> | undefined;
 
   constructor(private opts: LineOptions) {
-    this.ws = new WebSocket(opts.url);
-    this.ws.onopen = () => this.say({
-      t: 'hello', v: 1, mode: 'dictate', lang: opts.lang, codecs: ['pcm16'],
-      ...(opts.prompt ? { prompt: opts.prompt } : {}),
-    });
-    this.ws.onmessage = (e) => { if (typeof e.data === 'string') this.heard(e.data); };
-    this.ws.onclose = () => this.finish(this.ready ? 'lost' : 'refused');
+    this.dial();
     this.wait(READY_MS);
+  }
+
+  private dial(): void {
+    const ws = new WebSocket(this.opts.url);
+    this.ws = ws;
+    this.ready = false;
+    this.seq = 0;
+    this.base = this.finals;
+    this.alive = Date.now();
+    ws.onopen = () => {
+      if (ws !== this.ws) return;
+      this.say({
+        t: 'hello', v: 1, mode: 'dictate', lang: this.opts.lang, codecs: ['pcm16'],
+        ...(this.opts.prompt ? { prompt: this.opts.prompt } : {}),
+      });
+    };
+    ws.onmessage = (e) => { if (ws === this.ws && typeof e.data === 'string') this.heard(e.data); };
+    // Closed in so many words is over: another dictation took its place, or
+    // this browser is no longer paired. Anything else is a line that broke.
+    ws.onclose = (e) => { if (ws === this.ws) this.dropped(e?.code === 1000 || e?.code === 4401); };
+  }
+
+  /** This socket is no use any more: another one, unless it is over. */
+  private dropped(forGood = false): void {
+    if (this.over) return;
+    if (!this.begun) { this.finish('refused'); return; }
+    if (forGood) { this.finish('lost'); return; }
+    const old = this.ws;
+    old.onopen = old.onmessage = old.onclose = null;
+    old.close();
+    this.ready = false;
+    clearTimeout(this.redial);
+    this.redial = setTimeout(() => { if (!this.over) this.dial(); }, Math.min(2000, 250 * 2 ** this.tries++));
   }
 
   /** Samples at 16 kHz, in whatever lengths the microphone hands them over. */
@@ -103,14 +157,15 @@ export class Line {
       this.partial[this.filled++] = v < 0 ? v * 0x8000 : v * 0x7fff;
       if (this.filled < FRAME) continue;
       this.filled = 0;
-      if (this.ready) this.send(this.partial);
-      else this.early.push(this.partial.slice());
+      const frame = { t: this.count++ * FRAME_MS, pcm: this.partial.slice() };
+      this.kept.push(frame);
+      if (this.ready) this.send(frame);
     }
   }
 
-  /** What was heard and never sent: all of it, on a line that was refused. */
+  /** What was heard and never written down: all of it, on a line that was refused. */
   unsent(): Float32Array[] {
-    return this.early.map((f) => Float32Array.from(f, (v) => v / 0x8000));
+    return this.kept.map((f) => Float32Array.from(f.pcm, (v) => v / 0x8000));
   }
 
   /** The microphone was tapped off: the phrase being said is finished, its
@@ -119,8 +174,8 @@ export class Line {
   end(): void {
     if (this.ending || this.over) return;
     this.ending = true;
-    if (!this.ready) return;
-    this.say({ t: 'end' });
+    if (!this.begun) return;
+    if (this.ready) this.say({ t: 'end' });
     this.wait(END_MS);
   }
 
@@ -129,6 +184,8 @@ export class Line {
     if (this.over) return;
     this.over = true;
     clearTimeout(this.timer);
+    clearTimeout(this.redial);
+    clearInterval(this.beat);
     this.say({ t: 'bye' });
     this.ws.close();
   }
@@ -137,22 +194,52 @@ export class Line {
     if (this.over) return;
     let m: any;
     try { m = JSON.parse(raw); } catch { return; }
-    if (this.ending && this.ready) this.wait(END_MS);
+    this.alive = Date.now();
+    // A pong says the computer is there, not that the words are coming.
+    if (this.ending && this.begun && (m.t === 'words' || m.t === 'state')) this.wait(END_MS);
     if (m.t === 'ready') {
       // A daemon from before dictation opens a call for this `hello`, and
       // would speak: it is hung up on, not listened to.
-      if (m.mode !== 'dictate' || m.codec !== 'pcm16') { this.finish('refused'); return; }
-      clearTimeout(this.timer);
-      this.ready = true;
-      for (const f of this.early) this.send(f);
-      this.early = [];
-      if (this.ending) { this.say({ t: 'end' }); this.wait(END_MS); }
+      if (m.mode !== 'dictate' || m.codec !== 'pcm16') { this.finish(this.begun ? 'lost' : 'refused'); return; }
+      if (!this.begun) {
+        clearTimeout(this.timer);
+        this.beat = setInterval(() => this.check(), 1000);
+        if (this.ending) this.wait(END_MS);
+      }
+      this.ready = this.begun = true;
+      this.tries = 0;
+      for (const f of this.kept) this.send(f);
+      if (this.ending) this.say({ t: 'end' });
     } else if (m.t === 'words') {
-      this.opts.onWords({ n: Number(m.n), text: String(m.text ?? ''), final: m.final === true });
+      const n = this.base + Number(m.n), final = m.final === true;
+      if (final && n > this.finals) {
+        this.finals = n;
+        // Without a time nothing says which of it was written down: all of it is taken to be.
+        const upto = typeof m.eos_t === 'number' ? m.eos_t : Infinity;
+        this.kept = this.kept.filter((f) => f.t >= upto);
+      }
+      this.opts.onWords({ n, text: String(m.text ?? ''), final });
     } else if (m.t === 'done') {
       this.finish('done');
     } else if (m.t === 'error') {
-      this.finish(this.ready ? 'lost' : 'refused');
+      this.dropped();
+    }
+  }
+
+  /** Once a second: is the computer still there? A line can stop carrying
+   *  anything for minutes and never close. */
+  private check(): void {
+    const now = Date.now(), since = now - this.looked;
+    this.looked = now;
+    if (this.over || !this.begun) return;
+    // A tab in the background is looked at once a minute: its silence is ours.
+    if (since > 3000) this.alive = now;
+    if (now - this.alive > (this.ready ? QUIET_MS : READY_AGAIN_MS)) {
+      this.alive = now;
+      this.dropped();
+    } else if (this.ready && now - this.pinged >= PING_MS) {
+      this.pinged = now;
+      this.say({ t: 'ping', n: now });
     }
   }
 
@@ -164,12 +251,12 @@ export class Line {
 
   private wait(ms: number): void {
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.finish(this.ready ? 'lost' : 'refused'), ms);
+    this.timer = setTimeout(() => this.finish(this.begun ? 'lost' : 'refused'), ms);
   }
 
-  private send(frame: Int16Array): void {
+  private send(f: { t: number; pcm: Int16Array }): void {
     this.seq += 1;
-    if (this.ws.readyState === 1) this.ws.send(packFrame(this.seq, frame));
+    if (this.ws.readyState === 1) this.ws.send(packFrame(this.seq, f.pcm, f.t));
   }
 
   private say(m: object): void {

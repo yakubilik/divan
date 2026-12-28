@@ -975,6 +975,7 @@ const en = {
   dictateThisBrowserCannotRecognise: 'This browser cannot recognise that language.',
   dictateTheBrowserRefusedThe: 'The browser refused the phrase list.',
   dictateDictationStoppedWorking: 'Dictation stopped working.',
+  dictateTheLastWordsWere: 'The connection dropped before the last words were written down. Check the end of the text.',
   dictateTheComputerCouldNot: 'The computer could not transcribe that.',
   dictateNoWayToTurn: 'No way to turn speech into text here.',
   dictateTheBrowserKeepsDropping: 'The browser keeps dropping the microphone.',
