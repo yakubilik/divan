@@ -529,6 +529,16 @@ def test_short_words_ask_for_work_and_a_call_full_of_them_does_not():
         assert sent(task, "ok sounds good to me", *small_talk) is None, task
 
 
+def test_a_chat_named_by_its_title_is_that_chat_when_only_one_has_it(tmp_path):
+    call, server, _ = make_call(tmp_path)
+    call.snap.build()
+    chat = call.snap.chat("c1")
+    title = chat["title"]
+    assert call.snap.chat(f'"{title.upper()}"') is chat and call.snap.chat(title[:-1]) is None and call.snap.chat("") is None
+    call.snap.chats["c2"] = {**chat, "id": "another"}
+    assert call.snap.chat(title) is None, "two of that name: it is asked, not guessed"
+
+
 def test_a_name_is_part_of_another_by_whole_words(tmp_path):
     call, server, _ = make_call(tmp_path)
     paths = {n: str(tmp_path / n) for n in ("assistant", "blog-old", "cornerstore")}

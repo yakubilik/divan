@@ -210,7 +210,12 @@ class Snapshot:
     def chat(self, target: str) -> dict | None:
         if self.kind == "chat":
             return next(iter(self.chats.values()), None)
-        return self.chats.get(target.strip().lower())
+        want = target.strip().strip('"').casefold()
+        if want in self.chats:
+            return self.chats[want]
+        # Written by its title instead of its short id: that chat, if only one has it.
+        titled = [c for c in self.chats.values() if want and _clip(c.get("title"), 60).casefold() == want]
+        return titled[0] if len(titled) == 1 else None
 
     def project(self, name: str) -> dict | None:
         want = name.strip().casefold()
