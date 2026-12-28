@@ -175,6 +175,15 @@ and then the whole; the STATE and NOTE lines the removed message carried go
 in the new one. An action the model writes for a turn waits until the hold
 says the turn stands, so nothing is done for words the caller went on from.
 
+**A long turn** is not answered in its middle. The recogniser takes 28 s at
+once; a caller still speaking then is cut at the quietest place of the last
+four seconds, that part is recognised while they go on, and the whole turn is
+answered when it ends (`Line._part`). If a part could not be recognised, the
+caller is asked to say it again rather than answered on half of it. When a
+turn began over the call's own voice, whole sentences of that voice at the
+head of what was heard are taken off (`_past_echo`): a greeting caught by the
+microphone was once read as the caller's.
+
 The hold is the caller's own. A cut-off, speech that resumes inside the hold
 or a barge-in within 1.5 s of the first sound of an answer to an utterance of
 2.5 s or less, adds 200 ms to it for the rest of the call, up to 1.6 s. The
@@ -502,17 +511,23 @@ read-back and a yes every time is not a conversation. So they are not read
 back; instead:
 
 1. **Only a sentence starts work.** What was heard must be three words or
-   more, heard with the confidence a yes needs (`hand_off_refusal`). A word or
-   two, a mumble, and the phrases the recogniser writes over silence (the
-   pack's list, dropped before any model sees them) start nothing.
-2. **What is sent is what was said, whole.** The caller's own sentence goes,
-   never the model's tidier version of it: a word that version leaves out can
-   turn the meaning round ("tell it not to push to main" is "Push to main."
-   without its "not"). The model's version only tells whether the caller
-   spoke an instruction at all (`phrases.faithful`): when fewer than two
-   thirds of its words are the caller's, it is the model's own, as after
-   "yes, go for it" to something it offered, and nothing is sent. A bare yes
-   or no is never an instruction either.
+   more, heard with the confidence a yes needs (`hand_off_refusal`); one word
+   is enough when it answers what the call has just asked. A word or two out
+   of nowhere, a mumble, and the phrases the recogniser writes over silence
+   (the pack's list, dropped before any model sees them) start nothing.
+2. **What is sent carries what was said, whole** (`phrases.handed`). A word
+   the model's tidier version leaves out can turn the meaning round ("tell it
+   not to push to main" is "Push to main." without its "not"). So when the
+   sentence just said holds the whole instruction, that sentence is sent as it
+   was said. When the instruction was put together over several sentences, the
+   model's version goes with the caller's own words of the call under it, and
+   the chat is told that those count where the two differ. When fewer than a
+   third of its words were spoken in the call at all, it is the model's own,
+   as after "go for it" to something it offered, and nothing is sent.
+   Until 28 December 2026 only the last sentence was looked at: in a call that
+   asked for four chats all four were refused, and the model, not told, said
+   they were open. Whatever is not handed off is now said, and the model gets
+   a `NOTE` of it: only a `NOTE` lets it say that work was started.
 3. **The call says what it did**, in fixed words, once it is done ("I've
    handed that to a new chat in alpha. I'll tell you when it's back."), and the
    caller can call it back: a chat this call handed work to is stopped by voice
@@ -766,6 +781,16 @@ generated dictations.
 its likeliest, not its last, and a word in a script the dictation's language
 is not written in (`own_script` in `talk/models.py`: Chinese in Turkish, as
 seen on 7 December 2026) is dropped, on `POST /dictate` too.
+
+**A line that breaks loses nothing.** Phone and panel keep every frame until a
+final phrase covers it. When the socket closes, or stops carrying anything for
+eight seconds without closing, they dial again and send what is kept, and the
+words go on where they were (docs/PROTOCOL.md, "Dictation";
+`DictationKeep.swift`, `Line` in `web/src/lib/talk.ts`). After the stop tap
+the last words are waited for until thirty seconds have brought none; a text
+whose end is missing is then said to be short. On 28 December 2026 a line
+stalled under a fifty-second dictation: the app threw the audio away and left
+the preview in the box as if it were all of it.
 
 **Leaving the app** (`app/src/use-dictation.ts`): a dictation that is up ends
 the moment the app is not in front, with what it heard kept, so no microphone
