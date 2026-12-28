@@ -207,12 +207,14 @@ def _norm(text: str) -> str:
 def _past_echo(heard: str, spoken: str) -> str:
     """`heard` without the call's own words at its head, when the microphone
     caught the end of an answer and then the caller: "I'm listening. What is
-    new?" was only ever half theirs (28 Dec 2026). Whole sentences of it only,
-    and only what was said: all of it, or three words of it in a row."""
-    said, ends = f" {_norm(spoken)} ", [m.end() for m in re.finditer(r"[.!?\u2026]+(?=\s)", heard)]
-    for end in reversed(ends):
+    new?" was only ever half theirs (28 Dec 2026). Only whole sentences that
+    are whole sentences of the call too, all of it or three words and more:
+    "Push to main." said over "I will not push to main." is the caller's."""
+    said = [x for x in map(_norm, re.split(r"[.!?\u2026]+(?:\s|$)", spoken)) if x]
+    whole = {" ".join(said[i:j]) for i in range(len(said)) for j in range(i + 1, len(said) + 1)}
+    for end in reversed([m.end() for m in re.finditer(r"[.!?\u2026]+(?=\s)", heard)]):
         head = _norm(heard[:end])
-        if head and f" {head} " in said and (len(head.split()) >= 3 or head == said.strip()):
+        if head in whole and (len(head.split()) >= 3 or head == " ".join(said)):
             return heard[end:].strip()
     return heard
 

@@ -471,7 +471,58 @@ def test_several_pieces_of_work_asked_for_at_once_each_get_a_chat(tmp_path):
         assert first.startswith("Find out why the checkout tests are slow.\n\n") and second.startswith("Look for broken")
         assert engine.said()[-1] == "handed_many", "said once, not once for each"
         assert not server.stopped, "only work is taken from further lines"
+        assert any(x.startswith("NOTE: these lines were not carried out") and "DO stop c1" in x for x in call.notes)
     run(go())
+
+
+def test_when_one_of_several_pieces_fails_the_model_is_not_told_that_nothing_was_opened(tmp_path):
+    """It would write the whole of it again, and the work done would be done twice."""
+    async def go():
+        call, server, engine = make_call(tmp_path)
+        call.talker.answer = ("DO start shop | Find out why the checkout tests are slow.\n"
+                              "DO send c9 | Look for broken links in the old posts.")
+        await ask(call, "find out why the checkout tests are slow and look for broken links in the old blog posts")
+        await asyncio.sleep(0.01)
+        assert len(server.created) == 1 and engine.said()[-2:] == ["handed_start", "no_chat"]
+        assert not any("nothing was handed off" in x for x in call.notes)
+        assert any("one more piece of work was not handed off" in x and "c9" in x for x in call.notes)
+    run(go())
+
+
+def test_more_work_than_a_sentence_may_start_is_said_not_dropped(tmp_path):
+    async def go():
+        call, server, _ = make_call(tmp_path)
+        said = "look for broken links in every one of the seven blog folders"
+        call.talker.answer = "\n".join(f"DO start blog | Look for broken links in blog folder {i}." for i in range(7))
+        await ask(call, said)
+        await asyncio.sleep(0.01)
+        assert len(server.created) == 5
+        note = [x for x in call.notes if x.startswith("NOTE: these lines were not carried out")]
+        assert len(note) == 1 and "folder 5" in note[0] and "folder 6" in note[0]
+    run(go())
+
+
+def test_what_an_earlier_sentence_forbade_goes_with_the_work(tmp_path):
+    """The last sentence holds the whole task, and not what was said before it."""
+    async def go():
+        call, server, _ = make_call(tmp_path)
+        before, said = "whatever you do leave the database alone", "start a chat in shop and fix the login bug on the checkout page"
+        n = await tell_it(call, before, said)
+        await call._line({**do("start", "shop", "Fix the login bug on the checkout page.", said=said), "n": n})
+        assert before in server.sent[-1]["text"] and said in server.sent[-1]["text"]
+    run(go())
+
+
+def test_a_name_is_part_of_another_by_whole_words(tmp_path):
+    call, server, _ = make_call(tmp_path)
+    paths = {n: str(tmp_path / n) for n in ("assistant", "blog-old", "cornerstore")}
+    server.policy.list_projects = lambda: [{"name": n, "path": p} for n, p in paths.items()]
+    server.db.divan = SimpleNamespace(list_projects=lambda: [{"name": "AI", "repos": [paths["assistant"]]}])
+    call.snap.build()
+    for name in ("maintenance", "email-digest", "rain gauge"):
+        assert call.snap.project(name) is None, name
+    for name, folder in (("ai", "assistant"), ("the AI product", "assistant"), ("blog", "blog-old"), ("Corner Store", "cornerstore")):
+        assert (call.snap.project(name) or {}).get("name") == folder, name
 
 
 def test_a_chat_opened_by_voice_has_the_agent_other_chats_open_with(tmp_path, monkeypatch):

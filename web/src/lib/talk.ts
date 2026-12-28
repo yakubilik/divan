@@ -38,6 +38,15 @@ const QUIET_MS = 8000;
  *  older is the silence of a microphone left on. */
 const KEPT_FRAMES = 30_000;
 const READY_AGAIN_MS = 10_000;
+/** …and how long when it says it is loading its models. */
+const LOADING_MS = 180_000;
+/** Kept audio goes up in one go, and on a slow line the ping behind it is
+ *  answered late: one goes along with every second of it, so the answers say
+ *  how far it has got. Their number is 0. */
+const PING_FRAMES = 50;
+/** After the stop, however the line does: a line that breaks at the same
+ *  place every time is not dialled for ever. */
+const STOP_MS = 300_000;
 
 /** One frame as it goes up: `0x01 | u32 seq | u32 t_ms | pcm16 little-endian`.
  *  `seq` counts what this socket carried, `tMs` is when it was heard: after
@@ -104,6 +113,9 @@ export class Line {
   /** It has been ready once: from here on it is never `refused`. */
   private begun = false;
   private ending = false;
+  private stoppedAt = 0;
+  /** The computer said it is loading its models. */
+  private loading = false;
   private over = false;
   private tries = 0;
   /** When the computer was last heard from, and the last ping was sent. */
@@ -122,7 +134,7 @@ export class Line {
   private dial(): void {
     const ws = new WebSocket(this.opts.url);
     this.ws = ws;
-    this.ready = false;
+    this.ready = this.loading = false;
     this.seq = 0;
     this.base = this.finals;
     this.alive = Date.now();
@@ -178,6 +190,7 @@ export class Line {
   end(): void {
     if (this.ending || this.over) return;
     this.ending = true;
+    this.stoppedAt = Date.now();
     if (!this.begun) return;
     if (this.ready) this.say({ t: 'end' });
     this.wait(END_MS);
@@ -199,8 +212,10 @@ export class Line {
     let m: any;
     try { m = JSON.parse(raw); } catch { return; }
     this.alive = Date.now();
-    // A pong says the computer is there, not that the words are coming.
-    if (this.ending && this.begun && (m.t === 'words' || m.t === 'state')) this.wait(END_MS);
+    // A pong says the computer is there, not that the words are coming; one
+    // from among the kept audio says that this much of it has arrived.
+    if (this.ending && this.begun && (m.t === 'words' || m.t === 'state' || (m.t === 'pong' && m.n === 0))) this.wait(END_MS);
+    if (m.t === 'preparing') this.loading = true;
     if (m.t === 'ready') {
       // A daemon from before dictation opens a call for this `hello`, and
       // would speak: it is hung up on, not listened to.
@@ -212,7 +227,10 @@ export class Line {
       }
       this.ready = this.begun = true;
       this.tries = 0;
-      for (const f of this.kept) this.send(f);
+      this.kept.forEach((f, i) => {
+        this.send(f);
+        if (i % PING_FRAMES === PING_FRAMES - 1) this.say({ t: 'ping', n: 0 });
+      });
       if (this.ending) this.say({ t: 'end' });
     } else if (m.t === 'words') {
       const n = this.base + Number(m.n), final = m.final === true;
@@ -238,7 +256,7 @@ export class Line {
     if (this.over || !this.begun) return;
     // A tab in the background is looked at once a minute: its silence is ours.
     if (since > 3000) this.alive = now;
-    if (now - this.alive > (this.ready ? QUIET_MS : READY_AGAIN_MS)) {
+    if (now - this.alive > (this.ready ? QUIET_MS : this.loading ? LOADING_MS : READY_AGAIN_MS)) {
       this.alive = now;
       this.dropped();
     } else if (this.ready && now - this.pinged >= PING_MS) {
@@ -255,7 +273,8 @@ export class Line {
 
   private wait(ms: number): void {
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.finish(this.begun ? 'lost' : 'refused'), ms);
+    const left = this.stoppedAt ? this.stoppedAt + STOP_MS - Date.now() : ms;
+    this.timer = setTimeout(() => this.finish(this.begun ? 'lost' : 'refused'), Math.min(ms, left));
   }
 
   private send(f: { t: number; pcm: Int16Array }): void {

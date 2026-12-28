@@ -445,7 +445,7 @@ def test_the_daemon_passes_words_and_opens_no_claude(tmp_path):
     assert "shop" in cfg["hint"] and "Checkout bug" in cfg["hint"]
     assert engine.audio_in == [(0, b"\x00" * 640)] and {"op": "end"} in engine.ops
     kinds = [m["t"] for m in ws.out]
-    assert kinds[0] == "ready" and ws.out[0]["mode"] == "dictate"
+    assert kinds[:2] == ["preparing", "ready"] and ws.out[1]["mode"] == "dictate"
     words = [m for m in ws.out if m["t"] == "words"]
     assert [(w["text"], w["final"]) for w in words] == [("hello", False), ("Hello there.", True)]
     assert words[1]["eos_t"] == 900

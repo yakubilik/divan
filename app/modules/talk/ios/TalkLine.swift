@@ -371,6 +371,7 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
   private var dialledAt: TimeInterval = 0
   private var heardAt: TimeInterval = 0         // the last time anything came from the computer
   private var tickedAt: TimeInterval = 0
+  private var loading = false                   // the computer said it is loading its models
   private var pingN = 0
   private var pingAt: [Int: TimeInterval] = [:]
   private var rttMs: Int?
@@ -389,6 +390,7 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
   private var keep = DictationKeep()
   private var ending = false
   private var endBy: TimeInterval = 0           // when the last words are no longer waited for
+  private var stopBy: TimeInterval = 0          // …however the line does: one that always breaks at the same place ends
   private var leaving = false                   // the app left the front: that time is not put off again
   private var doneSeen = false
   private var pendingCue: String?
@@ -474,8 +476,15 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
       // Before `ready` the frames heard so far have not gone yet: they go
       // first, and the end after them (below, in `control`).
       if self.ready { self.sendJSON(["t": "end"]) }
-      self.endBy = now + 30
+      self.stopBy = now + 300
+      self.waitForWords()
     }
+  }
+
+  /// The computer is getting on with the last words: thirty seconds more.
+  private func waitForWords() {
+    guard ending, !leaving else { return }
+    endBy = min(ProcessInfo.processInfo.systemUptime + 30, stopBy)
   }
 
   private func finishDictation(_ reason: String) {
@@ -806,6 +815,7 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
   private func dial() {
     guard !ended, let url = URL(string: opt.url) else { finish("url", nil); return }
     ready = false
+    loading = false
     dialledAt = ProcessInfo.processInfo.systemUptime
     heardAt = dialledAt
     pingAt.removeAll()
@@ -907,6 +917,7 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
           let m = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let t = m["t"] as? String else { return }
     switch t {
     case "preparing":
+      loading = true
       setPhase("preparing")
     case "ready":
       callId = m["call"] as? String
@@ -915,11 +926,17 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
       lostAt = 0
       setPhase("listening")
       if dictating {
-        for f in keep.frames { sendUp(f.pcm, f.t) }
+        // In one go, and on a slow line the ping behind it is answered late:
+        // one goes along with every second of it, and the answers say how far
+        // it has got. Their number is 0.
+        for (i, f) in keep.frames.enumerated() {
+          sendUp(f.pcm, f.t)
+          if i % 50 == 49 { sendJSON(["t": "ping", "n": 0]) }
+        }
         if ending { sendJSON(["t": "end"]) }
       }
     case "state":
-      if ending, !leaving { endBy = ProcessInfo.processInfo.systemUptime + 30 }
+      waitForWords()
       if let s = m["s"] as? String, !(s == "listening" && playout.speaking) { setPhase(s) }
     case "utt":
       if let u = m["utt"] as? Int, let e = m["eos_t"] as? Int { eosByUtt[u] = e }
@@ -942,6 +959,7 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
     case "open":
       emit(["type": "open", "chatId": m["chat_id"] ?? "", "requestId": m["request_id"] ?? NSNull()])
     case "pong":
+      if m["n"] as? Int == 0 { waitForWords() }
       if let n = m["n"] as? Int, let at = pingAt.removeValue(forKey: n) {
         let ms = Int((ProcessInfo.processInfo.systemUptime - at) * 1000)
         rttMs = ms
@@ -950,7 +968,7 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
         retune()
       }
     case "words":
-      if ending, !leaving { endBy = ProcessInfo.processInfo.systemUptime + 30 }
+      waitForWords()
       let final = (m["final"] as? Bool) ?? false
       let n = keep.words(m["n"] as? Int ?? 0, final: final, eos: m["eos_t"] as? Int)
       var e: [String: Any] = ["type": "words", "n": n, "text": m["text"] ?? "", "final": final]
@@ -1000,7 +1018,7 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
     // app itself stood still: that silence was the phone's.
     if tickedAt != 0, now - tickedAt > 3 { heardAt = now; dialledAt = now }
     tickedAt = now
-    if retryAt == 0, ready ? now - heardAt > 8 : now - dialledAt > (callId == nil ? 20 : 10) {
+    if retryAt == 0, ready ? now - heardAt > 8 : now - dialledAt > (loading ? 180 : callId == nil ? 20 : 10) {
       log.notice("the line went quiet: dialling again")
       lost()
     }

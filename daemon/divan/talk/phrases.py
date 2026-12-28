@@ -101,17 +101,22 @@ ENGLISH = {
 }
 
 
-# How much of an instruction must be the caller's own words (`handed`).
+# How much of an instruction must be the caller's own words (`handed`). A model
+# that writes a task out in full brings words of its own: of real ones, about
+# half were the caller's, and of its own ideas a fifth at most. The one that
+# shares more by chance goes with everything the caller did say under it.
 WHOLE, SPOKEN = 0.66, 0.34
 WORDS_CHARS = 3000
 
 
 def _share(text: str, said: str) -> float:
     """How much of `text` is in `said`, by the first letters of its words: a
-    suffix may change, a stem may not."""
-    def stems(t: str) -> list[str]:
-        return [w[:4] for w in _norm(t).split() if len(w) > 2]
-    want, have = stems(text), set(stems(said))
+    suffix may change, a stem may not. Words of three letters or fewer ("the",
+    "and") are in every call and say nothing, unless there are no others."""
+    def stems(t: str, least: int) -> list[str]:
+        return [w[:4] for w in _norm(t).split() if len(w) >= least]
+    least = 4 if stems(text, 4) else 2
+    want, have = stems(text, least), set(stems(said, least))
     return sum(1 for w in want if w in have) / len(want) if want else 0.0
 
 
@@ -121,21 +126,21 @@ def handed(task: str, said: str, before: list[str], lead: str, alone: bool = Tru
 
     Work is handed off without a read-back, and a word the model leaves out
     can turn an instruction round ("tell it not to push to main" is "Push to
-    main." without its "not"), so the caller's own words always go. When the
-    sentence just said holds the whole instruction it is sent as it was said.
-    When the instruction was put together over several sentences, names put
-    right on the way, the model's `task` goes with the caller's words under
-    it (`lead` says what they are): the last sentence alone ("yes, open it
-    now") is no task, and refusing it, as this once did, opened nothing four
-    times in one call (28 Dec 2026). `alone`: this is the only work handed
-    off by that sentence; one of several is told which of them is its own.
+    main." without its "not"), so the caller's own words always go. A sentence
+    that is all they have said, and holds the whole instruction, is sent as it
+    was said. After that the model's `task`, names put right on the way, goes
+    with everything the caller said under it (`lead` says what that is): the
+    last sentence alone may be no task ("yes, open it now"), and may leave out
+    what an earlier one forbade. Looking at the last sentence only opened
+    nothing four times in one call (28 Dec 2026). `alone`: this is the only
+    work handed off by that sentence; one of several is told which is its own.
 
     An instruction hardly any of whose words the caller said in the call is
     the model's own, as when it offered something and heard "go for it":
     nothing is sent on it.
     """
     task, said = task.strip(), said.strip()
-    if alone and _share(task, said) >= WHOLE:
+    if alone and not before and _share(task, said) >= WHOLE:
         return said
     if _share(task, " ".join([*before, said])) < SPOKEN:
         return None

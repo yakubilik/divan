@@ -1144,6 +1144,7 @@ Daemon to phone or panel:
 
 | `t` | fields | meaning |
 |---|---|---|
+| `preparing` | | the talk engine is being asked for, and may have to load its models first; `ready` follows, after minutes at worst |
 | `ready` | `{call, codec, up_rate, frame_ms, lang, mode: "dictate", v, open_ms}` | audio may flow; `open_ms` is how long the daemon took to open it |
 | `state` | `{s}` | `hearing` while a phrase is being spoken, `listening` between phrases |
 | `words` | `{n, text, final, eos_t?, dropped?}` | words of phrase `n` (1, 2, ... in the order spoken). `final: false` is a preview of a phrase still being spoken, replaced by the next one for the same `n`. `final: true` is the phrase's text, sent once and in order; `eos_t` is the capture-clock time its speech ended, and an empty `text` with `dropped` is a phrase that held no words (`noise_phrase`, `no_speech`, `too_short`, ...) |
@@ -1156,7 +1157,8 @@ stays as it is and only the previews after it change. Frames heard before
 people start talking at the start sound, not when the socket is up. Keep the
 rest too, until a final's `eos_t` is past it: that is the audio written down
 for good. When the line breaks, or eight seconds bring nothing though pings go
-out every two, dial a new one, send what is kept, `end` after it if the
+out every two, dial a new one, send what is kept (a ping with every second of
+it, or a slow line that is getting through it looks dead), `end` after it if the
 microphone is off already, and count the new line's phrases on from the
 finals received; the preview that was cut is the new line's first phrase.
 

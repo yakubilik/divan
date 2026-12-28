@@ -228,7 +228,9 @@ def test_what_the_call_said_is_taken_off_the_head_of_what_was_heard_over_it():
     assert past("The tests are green now. Good, deploy it.", "Two chats. The tests are green now.") == "Good, deploy it."
     # the caller's own words stay, whatever they share with the answer
     for heard, spoken in (("Yes. Do it.", "Shall I say yes. Or no?"), ("What is new?", "I'm listening."),
-                          ("Two chats. Which?", "There are two chats."), ("I'm listening.", "I'm listening.")):
+                          ("Two chats. Which?", "There are two chats."), ("I'm listening.", "I'm listening."),
+                          ("Push to main. Then tell me.", "I will not push to main."),
+                          ("Delete the logs. Not the new ones.", "Shall I delete the logs?")):
         assert past(heard, spoken) == heard
 
 

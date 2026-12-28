@@ -289,6 +289,29 @@ try {
     await line.say({ t: 'done', phrases: 1 });
     assert.equal(draft(), 'Ship it.');
 
+    console.log('── a slow line with a lot to catch up on is not taken for a dead one');
+    await reset('');
+    await tap();
+    const cut = line;
+    await act(async () => cut.open());
+    await ready(cut);
+    await speak(400);                                 // 51 200 samples: 160 frames
+    await cut.hang(1006);
+    await later(1);
+    const again = line;
+    await act(async () => again.open());
+    await again.say({ t: 'preparing' });
+    await later(14);
+    assert.equal(line, again, 'nor one whose computer is loading its models');
+    await ready(again);
+    assert.equal(again.control.filter((m) => m.t === 'ping' && m.n === 0).length, 3, 'a ping with every second of what was kept');
+    await tap();
+    for (let i = 0; i < 8; i++) { await later(5); await again.say({ t: 'pong', n: 0 }); }
+    assert.equal(line, again, 'forty seconds after the stop it is still getting through');
+    await again.say({ t: 'words', n: 1, text: 'All of it.', final: true, eos_t: 3000 });
+    await again.say({ t: 'done', phrases: 1 });
+    assert.equal(draft(), 'All of it.');
+
     console.log('── one that never comes back: what is missing is said');
     await reset('');
     await tap();

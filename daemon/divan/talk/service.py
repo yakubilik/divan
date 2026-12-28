@@ -221,12 +221,26 @@ class Snapshot:
         for p in self.projects:
             if p["name"].casefold() == want:
                 return p
-        for alike in (lambda name: name == want, lambda name: want in name or name in want):
-            hits = [ps[0] for name, ps in self.products if alike(name.casefold())]
+        # Part of a name by whole words: a product called "AI" is not in "maintenance".
+        named, folders = [(name, ps[0]) for name, ps in self.products], [(p["name"], p) for p in self.projects]
+        for alike, among in ((_same_name, named), (_same_name, folders), (_part_name, named), (_part_name, folders)):
+            hits = [p for name, p in among if alike(name, want)]
             if len(hits) == 1:
                 return hits[0]
-        hits = [p for p in self.projects if want in p["name"].casefold() or p["name"].casefold() in want]
-        return hits[0] if len(hits) == 1 else None
+        return None
+
+
+def _name_words(name: str) -> list[str]:
+    return re.findall(r"[^\W_]+", name.casefold())
+
+
+def _same_name(a: str, b: str) -> bool:
+    return "".join(_name_words(a)) == "".join(_name_words(b))
+
+
+def _part_name(a: str, b: str) -> bool:
+    x, y = set(_name_words(a)), set(_name_words(b))
+    return bool(x and y) and (x <= y or y <= x)
 
 
 class TalkCall:
@@ -830,7 +844,15 @@ class TalkCall:
             wrote = [d for x in lines if (d := _do(x))]
             if line.startswith("DO") and wrote:
                 ev.update(kind="do", **wrote[0])
-                ev["more"] = [d for d in wrote[1:] if d["verb"] in ("send", "start")]
+                # One line is done, or several pieces of work at once. What is
+                # left over is not done, and the model must not think it was.
+                work = [d for d in wrote if d["verb"] in ("send", "start")] if wrote[0]["verb"] in ("send", "start") else []
+                ev["more"] = work[1:MAX_HAND_OFFS]
+                if left := [d for d in wrote[1:] if d not in ev["more"]]:
+                    log.warning("call %s: %d DO lines too many", self.id, len(left))
+                    self.notes.append("NOTE: these lines were not carried out, and the caller was not told: "
+                                      + "; ".join(f'DO {d["verb"]} {d["target"]} | {_clip(d["text"], 120)}' for d in left)
+                                      + ". Say so, and write them again if they are still wanted.")
                 log.info("call %s: the answering model wrote %s", self.id,
                          ", ".join(f'DO {d["verb"]} {d["target"]}' for d in wrote))
             elif not line:
@@ -892,13 +914,15 @@ class TalkCall:
                             sure=policy.hand_off_refusal(said, conf) is None)
 
     # ── handing work off ──────────────────────────────────────────────────
-    def _not_handed(self, key: str, why: str) -> None:
-        """Nothing was handed off: the caller hears it, and so does the
+    def _not_handed(self, key: str, why: str, rest: bool = False) -> None:
+        """Nothing was handed off (`rest`: one piece was not, others were): the caller hears it, and so does the
         answering model. One that was not told went on to say the work was
         under way, four times in one call (28 Dec 2026)."""
-        log.warning("call %s: nothing handed off: %s", self.id, why)
+        log.warning("call %s: %s handed off: %s", self.id, "one piece not" if rest else "nothing", why)
         self.say(key)
-        self.notes.append(f'NOTE: nothing was handed off, no chat was opened or written to ({why}). '
+        what = "one more piece of work was not handed off; what the notes above say was handed off stands, do not " \
+               "write it again" if rest else "nothing was handed off, no chat was opened or written to"
+        self.notes.append(f'NOTE: {what} ({why}). '
                           f'The caller was told: "{self.phrases.t(self.lang, key)}"')
 
     async def _hand_off(self, work: list[dict], said: str, n=None) -> None:
@@ -910,11 +934,11 @@ class TalkCall:
         self.refresh()
         before = [text for k, text in self.words if k != n or n is None]
         lead = self.phrases.t(self.lang, "handed_words")
-        done, failed = [], None
-        for w in work[:MAX_HAND_OFFS]:
+        done, failed = [], []
+        for w in work:
             text = handed(w["text"], said, before, lead, alone=len(work) == 1)
             if not text:
-                failed = ("empty", "the caller never asked for this in the call: " + _clip(w["text"], 160))
+                failed.append(("empty", "the caller never asked for this in the call: " + _clip(w["text"], 160)))
                 continue
             if w["verb"] == "start":
                 # A name nothing here has is no reason to open nothing: the
@@ -923,7 +947,7 @@ class TalkCall:
             else:
                 project, chat = None, self.snap.chat(w["target"])
                 if not chat:
-                    failed = ("no_chat", f'there is no chat {w["target"]!r} in STATE')
+                    failed.append(("no_chat", f'there is no chat {w["target"]!r} in STATE'))
                     continue
             if not await self._paired():
                 return
@@ -932,7 +956,7 @@ class TalkCall:
                     chat = await self._open_chat(project["path"])
                 await self.server.h_chat_send(self.dev, {"chat_id": chat["id"], "text": text})
             except Exception as exc:
-                failed = ("failed", f'the {w["verb"]} failed: {exc}')
+                failed.append(("failed", f'the {w["verb"]} failed: {exc}: {_clip(w["text"], 160)}'))
                 continue
             self.snap.touched.add(chat["id"])
             self.counts["actions"] += 1
@@ -954,7 +978,7 @@ class TalkCall:
             else:
                 self.say("handed_general")
         if failed:
-            self._not_handed(*failed)
+            self._not_handed(failed[0][0], "; ".join(why for _, why in failed), rest=bool(done))
 
     async def _open_chat(self, path: str) -> dict:
         """A new chat for work handed off, with the agent the panel and the
@@ -1240,6 +1264,7 @@ class TalkService:
         self.dictations[d.id] = d
         d.ws = ws
         t0 = time.monotonic()
+        await d.tell("preparing")
         try:
             await d.start()
         except RuntimeError as exc:
