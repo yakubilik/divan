@@ -521,7 +521,8 @@ def test_short_words_ask_for_work_and_a_call_full_of_them_does_not():
     for said, task in (("add a log for the API", "Add a log line for the API endpoint."),
                        ("fix the CI on my PR", "Fix the CI run for the PR, it has been red since noon."),
                        ("fix the bug in pay", "Fix the bug on the pay screen before the demo."),
-                       ("what did we pay AWS this month", "Check the AWS invoice.")):
+                       ("what did we pay AWS this month", "Check the AWS invoice."),
+                       ("have a look at AWS's bill", "Check the AWS invoice."), ("look at CI's log", "Find the CI fault.")):
         assert said in (sent(task, said) or ""), said
     small_talk = ("so how are you", "the weather is nice and the shop is quiet", "we should test it some time")
     for task in ("Rewrite the login page.", "Upgrade the database and restart the server.",

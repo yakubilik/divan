@@ -103,7 +103,7 @@ ENGLISH = {
                "he", "she", "they", "them", "me", "my", "our", "your", "us", "this", "that", "these", "there", "then",
                "if", "as", "not", "no", "yes", "ok", "okay", "can", "will", "would", "should", "all", "any", "some",
                "one", "what", "which", "when", "how", "just", "now", "up", "out", "too", "also", "please", "use",
-               "make", "new", "want", "like", "good", "get", "go", "im", "dont", "lets"],
+               "make", "new", "want", "like", "good", "get", "go", "don", "let"],
     "pronunciations": {},
 }
 
@@ -123,7 +123,9 @@ def _share(text: str, said: str, filler: frozenset = frozenset()) -> float:
     in every call, says nothing; how short a word is does not make it one: the
     whole of "fix the bug in CI" is short words."""
     def stems(t: str) -> list[str]:
-        return [w[:4] for w in _norm(t).split() if len(w) > 1 and w not in filler]
+        # An ending after an apostrophe is not part of the name before it.
+        words = _norm(re.sub(r"['\u2019]", " ", t)).split()
+        return [w[:4] for w in words if len(w) > 1 and w not in filler]
     want, have = stems(text), set(stems(said))
     return sum(1 for w in want if w in have) / len(want) if want else 0.0
 
