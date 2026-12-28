@@ -527,6 +527,14 @@ def test_short_words_ask_for_work_and_a_call_full_of_them_does_not():
     for task in ("Rewrite the login page.", "Upgrade the database and restart the server.",
                  "Fix the flaky checkout tests and deploy to production."):
         assert sent(task, "ok sounds good to me", *small_talk) is None, task
+    # A longer talk holds every "it" and "on" there is, and still no order.
+    talk = ("so how is it going today", "the page is slow and I do not know why it is like that", "we had this in the old one too",
+            "I want to have a look at the blog with you later", "what is it that you have in there", "that is all for the tests then",
+            "is there some space for us in the plan", "they said it would be good to move on")
+    for task in ("Change the server to the new design and give all of the users access to it.",
+                 "Rewrite the login page to use the new design system and deploy it to the server.",
+                 "Delete the logs on the server and restart it so that we have room."):
+        assert sent(task, "ok sounds good to me", *talk) is None, task
 
 
 def test_a_chat_named_by_its_title_is_that_chat_when_only_one_has_it(tmp_path):

@@ -1,7 +1,7 @@
 """What a call says and listens for: English here, other languages from a pack.
 
 A pack is `<lang dir>/<lang>/daemon/talk.json` (divan/lang.py) with any of the
-keys of `ENGLISH`: `templates`, `yes`, `no`, `noise`, `trailing`, `farewell`
+keys of `ENGLISH`: `templates`, `yes`, `no`, `noise`, `trailing`, `filler`, `farewell`
 and `pronunciations`. A language without a pack is spoken to in English.
 """
 from __future__ import annotations
@@ -97,6 +97,13 @@ ENGLISH = {
     # several words; the sentence must end on all of them.
     "trailing": ["and", "but", "or", "so", "because", "to", "the", "a", "then", "with", "that", "also", "um", "uh",
                  "such as", "as well as", "and then", "in order to"],
+    # Words that are in any conversation and say nothing of what it was about.
+    "filler": ["the", "a", "an", "and", "or", "but", "so", "to", "of", "in", "on", "at", "for", "from", "with", "by",
+               "it", "its", "is", "are", "was", "be", "been", "has", "have", "had", "do", "does", "did", "we", "you",
+               "he", "she", "they", "them", "me", "my", "our", "your", "us", "this", "that", "these", "there", "then",
+               "if", "as", "not", "no", "yes", "ok", "okay", "can", "will", "would", "should", "all", "any", "some",
+               "one", "what", "which", "when", "how", "just", "now", "up", "out", "too", "also", "please", "use",
+               "make", "new", "want", "like", "good", "get", "go", "im", "dont", "lets"],
     "pronunciations": {},
 }
 
@@ -204,8 +211,7 @@ class Phrases:
         return self._all("trailing")
 
     def filler(self) -> frozenset:
-        """The words a sentence cannot end on are the ones that say nothing alone."""
-        return frozenset(_norm(x) for x in self.trailing())
+        return frozenset(_norm(x) for x in self._all("filler"))
 
     def pronunciations(self) -> dict:
         out: dict = {}
