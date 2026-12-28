@@ -34,6 +34,9 @@ const END_MS = 30_000;
  *  how long a line dialled again has to be ready. */
 const PING_MS = 2000;
 const QUIET_MS = 8000;
+/** Ten minutes of frames: no phrase waits that long for its words, so what is
+ *  older is the silence of a microphone left on. */
+const KEPT_FRAMES = 30_000;
 const READY_AGAIN_MS = 10_000;
 
 /** One frame as it goes up: `0x01 | u32 seq | u32 t_ms | pcm16 little-endian`.
@@ -159,6 +162,7 @@ export class Line {
       this.filled = 0;
       const frame = { t: this.count++ * FRAME_MS, pcm: this.partial.slice() };
       this.kept.push(frame);
+      if (this.kept.length > KEPT_FRAMES) this.kept.splice(0, KEPT_FRAMES / 60);
       if (this.ready) this.send(frame);
     }
   }

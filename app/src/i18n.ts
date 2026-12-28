@@ -434,6 +434,7 @@ const en = {
   record: 'Record a voice note',
   dictate: 'Dictate', dictateStop: 'Stop dictating', dictateHold: 'Hold to record a voice note instead',
   dictateFailed: 'Dictation stopped: {why}', dictateLost: 'Dictation lost the connection to the computer.',
+  dictateShort: 'The connection dropped before the last words were written down. Check the end of the text.',
   // Divan's three places (src/shell.ts) and the two the app draws itself: the
   // Dashboard's shell and the Machine list.
   tabDashboard: 'Dashboard', tabChat: 'Chat', tabMachine: 'Machine',

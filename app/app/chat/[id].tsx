@@ -186,7 +186,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   const { dictateFile, dictateTap, dictateStopAfter } = useLocalSearchParams<{ dictateFile?: string; dictateTap?: string; dictateStopAfter?: string }>();
   const dictation = useDictation({
     chatId: id, text, setText, audioFile: __DEV__ && typeof dictateFile === 'string' ? dictateFile : null,
-    onProblem: (why) => alert(T('error'), why === 'microphone' ? T('talkNoMic') : why === 'lost' ? T('dictateLost') : T('dictateFailed', { why })),
+    onProblem: (why) => alert(T('error'), why === 'microphone' ? T('talkNoMic') : why === 'lost' ? T('dictateLost') : why === 'short' ? T('dictateShort') : T('dictateFailed', { why })),
   });
   const devTapped = useRef(false);
   useEffect(() => {

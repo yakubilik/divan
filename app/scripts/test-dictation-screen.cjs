@@ -23,7 +23,7 @@ const Module = require('node:module');
 
 // The native module: what a phone has, and what it was asked. Installed
 // before the screen is loaded, so the screen's own import is this one.
-const NATIVE = { available: true, started: [], ended: [], stopped: [], cues: null, listeners: [], gate: null, line: 7, port: 50001, opened: 0 };
+const NATIVE = { available: true, started: [], ended: [], stopped: [], urls: [], cues: null, listeners: [], gate: null, line: 7, port: 50001, opened: 0 };
 const beneath = Module._load;
 Module._load = function (request, parent, main) {
   if (request.endsWith('/modules/talk')) {
@@ -35,7 +35,7 @@ Module._load = function (request, parent, main) {
       stopTalk: async (l) => { NATIVE.stopped.push(l); },
       endDictation: (l) => { NATIVE.ended.push(l); },
       setDictationCues: (a, b) => { NATIVE.cues = [a, b]; },
-      setTalkStartAllowed() {}, setTalkMuted() {}, setTalkSpeaker() {}, setTalkUrl() {}, confirmTalk() {},
+      setTalkStartAllowed() {}, setTalkMuted() {}, setTalkSpeaker() {}, setTalkUrl: (u) => { NATIVE.urls.push(u); }, confirmTalk() {},
     };
   }
   if (request.endsWith('/modules/link')) {
@@ -241,6 +241,24 @@ async function main() {
   check('…and the next one after it dials the port the computer has now',
     NATIVE.started[2]?.url === 'ws://127.0.0.1:50003/talk?token=tok');
   await act(async () => { emit({ type: 'ended', reason: 'done', numbers: {} }); await wait(10); });
+
+  // ── the line breaks while they talk, and comes back ───────────────────────
+  await act(async () => { button('Dictate')[0].props.onPress(); await wait(10); });
+  NATIVE.port = 50004;
+  await act(async () => {
+    emit({ type: 'words', n: 1, text: 'Open the page.', final: true });
+    emit({ type: 'phase', phase: 'reconnecting' });
+    await wait(300);
+  });
+  check('a line that breaks is dialled again at the port the computer has now, and it still dictates',
+    NATIVE.urls.at(-1) === 'ws://127.0.0.1:50004/talk?token=tok' && button('Stop dictating').length === 1 && alerts.length === 1);
+  await act(async () => {
+    emit({ type: 'words', n: 2, text: 'then the', final: false });
+    emit({ type: 'ended', reason: 'timeout', numbers: {} });
+    await wait(20);
+  });
+  check('one that never came back keeps what was heard, and says the end may be missing',
+    field().props.value === 'Open the page. then the' && alerts.length === 2 && /last words/.test(JSON.stringify(alerts[1])));
   await act(async () => root.unmount());
 
   // ── a message taken back from the outbox while it dictates ────────────────
