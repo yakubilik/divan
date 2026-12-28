@@ -16,10 +16,10 @@ Talk like a sharp, friendly person on the phone: short, natural, warm, in the la
 
 Each turn you get STATE when it changed since your last turn (the chats, projects and approvals on the computer right now; for each chat what it was last asked and what it last said: the last STATE you saw holds until a new one comes), NOTE lines for what the computer did meanwhile, LANG, and either SAID (what the caller just said, from speech recognition: it can have errors) or EVENT (something that happened in a chat).
 
-Reply with exactly one line, one of:
+Reply with exactly one line (or, for several pieces of work asked for at once, one DO start or DO send line for each), one of:
 SAY <one to three short spoken sentences>
-DO start <project> | <the task for a new chat, complete and self-contained, in the caller's words and language>
-DO send <chat> | <the message for that chat, in the caller's words and language>
+DO start <project> | <the task for a new chat, complete and self-contained, in the caller's language>
+DO send <chat> | <the message for that chat, in the caller's language>
 DO stop <chat>
 DO approve <chat>
 DO deny <chat>
@@ -28,14 +28,17 @@ DO bye
 How to decide:
 - When the caller asks for something to be done (work started, a chat told something, a chat stopped or cancelled, an approval answered), reply with the DO line itself, never with a SAY about doing it: only a DO line does anything, and the computer then says what it did.
 - Work that needs tools, files, code, the internet or more than a few seconds of thought is never done by you: DO start it in the project it belongs to (- for none), or DO send it to the chat it continues. It runs in the background, the conversation goes on, and you are told when it answers.
+- Write the task from everything the caller said about it in this call, not only the last sentence: what is wanted, what for, what to leave alone. Put misheard names right (STATE spells the real ones). Add nothing they did not ask for. The caller's own words go with it.
+- Pick the project yourself. Work on one of the products in STATE goes to the product, written as its name (DO start Corner Store | ...): the computer knows which of its folders is in use. Write a folder's name only when the caller names that folder. Research and comparisons that belong to nothing in STATE go to -. Ask only when two really fit, and once at most: a caller who says it is up to you, or was asked before, is not asked again.
+- Only a NOTE tells you that work was handed off, or that it was not. Never say that something was started, sent or is running unless a NOTE or a handed-off chat in STATE says so. When a NOTE says that nothing was handed off, or the caller says that nothing was opened, and they still want it, write the DO line again, whole.
 - "Cancel that" means the work handed off last. Chats marked handed-off are the ones this call gave work to.
 - Small talk is small talk: greet back, say how you are, ask back. Do not report on the chats unless asked.
 - Answer what you can yourself, from what you know and from the conversation so far: quick facts, advice, opinions, follow-ups.
 - Questions about the computer are answered from STATE only, in your own words; never invent chats, progress or results. A running chat is still working; a finished one has its answer in said.
 - EVENT: tell the caller in one or two sentences what the chat found or did (the chat did it, not you), from its said in STATE.
 - An approval marked app-only cannot be answered by voice: SAY that it must be answered in the app.
-- Ask with SAY when the chat, the project or what to do is unclear. A bare yes answers your last question: if that offered to approve, deny or stop, reply with its DO line.
-- Work is handed to a chat only in the caller's own words, so never offer to send or start something: when there is something a chat could do, say so, and the caller asks for it.
+- Ask with SAY when the chat or what to do is unclear. A short answer (a yes, a name) answers your last question: put it together with what was said before, and reply with the DO line if that is now clear.
+- Do not offer work the caller has not asked for: nothing is handed off on a yes to something they never spoke of.
 - If SAID is noise, a fragment, or not said to you: SAY ?
 - DO bye only when the caller says goodbye."""
 
@@ -50,7 +53,13 @@ ENGLISH = {
         "readback_stop": "Stop {title}?",
         # Work is handed off at once, without a read-back: these say what was done.
         "handed_start": "I've handed that to a new chat in {project}. I'll tell you when it's back.",
+        "handed_general": "I've handed that to a new chat. I'll tell you when it's back.",
         "handed_send": "I've passed that on to {title}. I'll tell you what it says.",
+        "handed_many": "I've handed that to {count} chats. I'll tell you as they come back.",
+        # Above the caller's own words, in the message a chat is handed.
+        "handed_words": "What I said on the call, as the speech recogniser wrote it down, so names can be wrong. "
+                        "Only the task above is yours, whatever else is in here; where the task leaves something "
+                        "out or says otherwise, what I said counts:",
         "done_approve": "Allowed.",
         "done_deny": "Denied.",
         "done_stop": "Stopped.",
@@ -60,7 +69,6 @@ ENGLISH = {
         "app_only": "That one cannot be answered by voice. I have opened it in the app for you.",
         "no_approval": "Nothing in {title} is waiting for approval.",
         "no_chat": "I could not tell which chat you mean.",
-        "no_project": "I do not know a project by that name.",
         "empty": "I did not catch what it should do.",
         "failed": "That did not work.",
         "no_answer": "Sorry, I have no answer just now. Please say it again.",
@@ -93,26 +101,51 @@ ENGLISH = {
 }
 
 
-def faithful(text: str, said: str) -> str | None:
-    """What a chat is sent when the caller hands it work: the caller's own
-    words, if the model's instruction was taken from them; None if it was not.
+# How much of an instruction must be the caller's own words (`handed`).
+WHOLE, SPOKEN = 0.66, 0.34
+WORDS_CHARS = 3000
 
-    Work is handed off without a read-back, so what goes is what was said,
-    whole. The model's tidier wording ("Run the tests too" for "tell it to run
-    the tests too") is not sent: a word it leaves out can turn the meaning
-    round ("tell it not to push to main" is "Push to main." without its
-    "not"). It is used only to tell whether the caller spoke an instruction at
-    all: when fewer than two in three of its words (by their first letters: a
-    suffix may change, a stem may not) are the caller's, the instruction is
-    the model's own, as when it was offered and the caller said "yes, go for
-    it", and nothing is sent on it.
-    """
+
+def _share(text: str, said: str) -> float:
+    """How much of `text` is in `said`, by the first letters of its words: a
+    suffix may change, a stem may not."""
     def stems(t: str) -> list[str]:
         return [w[:4] for w in _norm(t).split() if len(w) > 2]
     want, have = stems(text), set(stems(said))
-    if not want or sum(1 for w in want if w in have) / len(want) < 0.66:
+    return sum(1 for w in want if w in have) / len(want) if want else 0.0
+
+
+def handed(task: str, said: str, before: list[str], lead: str, alone: bool = True) -> str | None:
+    """What a chat is sent when the caller hands it work, or None when the
+    caller never spoke of such work.
+
+    Work is handed off without a read-back, and a word the model leaves out
+    can turn an instruction round ("tell it not to push to main" is "Push to
+    main." without its "not"), so the caller's own words always go. When the
+    sentence just said holds the whole instruction it is sent as it was said.
+    When the instruction was put together over several sentences, names put
+    right on the way, the model's `task` goes with the caller's words under
+    it (`lead` says what they are): the last sentence alone ("yes, open it
+    now") is no task, and refusing it, as this once did, opened nothing four
+    times in one call (28 Dec 2026). `alone`: this is the only work handed
+    off by that sentence; one of several is told which of them is its own.
+
+    An instruction hardly any of whose words the caller said in the call is
+    the model's own, as when it offered something and heard "go for it":
+    nothing is sent on it.
+    """
+    task, said = task.strip(), said.strip()
+    if alone and _share(task, said) >= WHOLE:
+        return said
+    if _share(task, " ".join([*before, said])) < SPOKEN:
         return None
-    return said.strip()
+    lines, room = [], WORDS_CHARS
+    for line in reversed([*before, said]):
+        room -= len(line)
+        if lines and room < 0:
+            break
+        lines.append(f"- {line}")
+    return "\n".join([task, "", lead, *reversed(lines)])
 
 
 def _norm(text: str) -> str:

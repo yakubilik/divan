@@ -54,6 +54,13 @@ MAX_PHRASE_S = 24          # a phrase without a pause is closed here, under Whis
 ON, OFF = 0.5, 0.35
 MIN_SPEECH_MS = 160
 PROMPT_CHARS = 240         # the tail of what was already said, as Whisper's prompt
+# The words of the work itself, which the recogniser mishears inside a sentence
+# in another language: "AWS" was written "AVS", "ticket" "tiktik" and
+# "subagent" as three words of Turkish (28 Dec 2026). A call and a dictation
+# are both prompted with them; the panel's own list is `TRADE` in
+# web/src/lib/dictate.ts.
+TRADE = ("commit", "branch", "merge", "deploy", "pull request", "test", "build", "ticket", "subagent", "AWS",
+         "Claude", "Codex", "Gemini")
 FINAL, PREVIEW = 0, 2      # GPU priorities: a call's hearing is 0 and its voice 1
 
 
@@ -339,10 +346,7 @@ class DictationCall:
         self.finals: list[dict] = []
         self.pump: asyncio.Task | None = None
 
-    # The vocabulary of the work itself, which Whisper mishears inside a
-    # sentence in another language. The panel's dictation prompts with the
-    # same words (web/src/lib/dictate.ts, TRADE).
-    TRADE = ("commit", "branch", "merge", "deploy", "pull request", "test", "build")
+    TRADE = TRADE
 
     def _hint(self) -> str:
         """The names Whisper should spell right: the computer's projects, the
@@ -353,6 +357,10 @@ class DictationCall:
         if self.prompt:
             return self.prompt[:self.PANEL_HINT_CHARS]
         projects: list[str] = []
+        try:
+            projects += [p["name"] for p in self.server.db.divan.list_projects()]
+        except Exception:
+            pass
         try:
             projects += [p["name"] for p in self.server.policy.list_projects()[: self.PROMPT_NAMES]]
         except Exception:

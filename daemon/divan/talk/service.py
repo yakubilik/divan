@@ -24,17 +24,19 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 from . import codec as codecs
 from . import hold as holds
 from . import models, policy, wire
-from .dictation import DictationCall
+from .dictation import TRADE, DictationCall
 from .enginelink import EngineCall, EngineLink
-from .phrases import RULES, Phrases, faithful
+from .phrases import RULES, Phrases, handed
 from . import talker as talker_mod
 from .talker import Talker
-from .. import secret_values
+from .. import agents, secret_values
 
 log = logging.getLogger("divan.talk")
 
 DETACHED_S = 25.0          # how long a call outlives a dropped socket
 MAX_CHATS = 12
+MAX_WORDS = 12             # the caller's last sentences, kept to go with the work they ask for
+MAX_HAND_OFFS = 5          # chats opened or written to on one sentence
 # How long a committed turn's action waits to hear whether the caller was
 # done (the engine's hold, at most `hold.HOLD_MAX_MS`, and a margin).
 SETTLE_S = 4.0
@@ -72,6 +74,12 @@ def spoken_reply(text: str, limit: int = 260) -> str:
     return prose[: cut + 1] if cut > 60 else prose[:limit].rsplit(" ", 1)[0] + "…"
 
 
+def _do(line: str) -> dict | None:
+    """One DO line of the answering model's, taken apart."""
+    m = re.match(r"DO\s+(\w+)\s*([^|]*?)\s*(?:\|\s*(.*))?$", line)
+    return {"verb": m.group(1).lower(), "target": m.group(2).strip(), "text": (m.group(3) or "").strip()} if m else None
+
+
 class Snapshot:
     """What the answering model is told about the computer, and the short ids
     (c1, c2, ...) it names chats by. An id keeps meaning the same chat for the
@@ -83,6 +91,7 @@ class Snapshot:
         self.chats: dict[str, dict] = {}     # c<n> -> chat row
         self.approvals: dict[str, dict] = {}  # chat id -> the request waiting there
         self.projects: list[dict] = []
+        self.products: list[tuple[str, list[dict]]] = []   # a product's name, and its folders
         self.touched: set[str] = set()       # chats this call handed work to
 
     def _exchange(self, chat: dict, limit: int) -> tuple[str, str]:
@@ -114,20 +123,60 @@ class Snapshot:
                         "what": policy.spoken(tool, tool_input, chat.get("cwd")) or _clip(d.get("preview") or tool, 90)}
         return None
 
+    def _in_use(self, path: str, chats: dict[str, float]) -> float:
+        """When a project was last worked on: by its chats, or by its
+        checkout moving (work done from the folder above it, as most is,
+        leaves no chat in it). To the day, so the order holds during a call."""
+        try:
+            moved = (Path(path) / ".git" / "logs" / "HEAD").stat().st_mtime
+        except OSError:
+            moved = 0.0
+        return max(moved, chats.get(path, 0.0)) // 86400
+
+    def _products(self) -> list[tuple[str, list[dict]]]:
+        """The products of the panel with the folders here that belong to
+        each, the one in use first: people name a product on the phone, not a
+        folder, and a retired folder is not where its work goes."""
+        try:
+            rows = self.server.db.divan.list_projects()
+        except Exception:
+            return []
+        here = {p["path"]: p for p in self.projects}
+        order = list(here)
+        out = []
+        for r in rows:
+            repos = sorted((x for x in r.get("repos") or [] if x in here), key=order.index)
+            if repos:
+                out.append((r["name"], [here[x] for x in repos]))
+        return out
+
     def build(self) -> tuple[str, str]:
         """The STATE text and the recogniser's hint (names it should expect)."""
         srv = self.server
-        rows = [c for c in srv.db.list_chats() if not c.get("archived")]
+        every = srv.db.list_chats()
+        rows = [c for c in every if not c.get("archived")]
         if self.kind == "chat":
             rows = [c for c in rows if c["id"] == self.chat_id]
         rows.sort(key=lambda c: (c.get("status") not in BUSY, -(c.get("updated_at") or 0)))
         rows = rows[:MAX_CHATS]
+        used: dict[str, float] = {}
+        for c in every:
+            used[c.get("cwd") or ""] = max(used.get(c.get("cwd") or "", 0.0), c.get("updated_at") or 0.0)
         try:
-            self.projects = srv.policy.list_projects()[:40]
+            self.projects = sorted(srv.policy.list_projects(), key=lambda p: -self._in_use(p["path"], used))
         except Exception:
             self.projects = []
+        self.products = self._products()
+        # What a product holds is found by its own name; the list is cut after it.
+        self.projects = list({p["path"]: p for p in [*(p for _, ps in self.products for p in ps), *self.projects]}
+                             .values())[:40]
         names = [p["name"] for p in self.projects]
-        lines = ["STATE", "projects: " + (", ".join(names) or "none")]
+        lines = ["STATE"]
+        if self.products:
+            lines.append("products: " + "; ".join(f'{name} (folders: {", ".join(p["name"] for p in ps)})'
+                                                  for name, ps in self.products))
+        owned = {p["path"] for _, ps in self.products for p in ps}
+        lines.append("projects: " + (", ".join(p["name"] for p in self.projects if p["path"] not in owned) or "none"))
         self.chats, self.approvals = {}, {}
         for c in rows:
             a = self.alias.setdefault(c["id"], f"c{len(self.alias) + 1}")
@@ -152,8 +201,11 @@ class Snapshot:
             lines.append("(no chats)")
         if self.kind == "chat" and rows:
             lines.append("This call is about that one chat: every DO is for it.")
-        hint = ", ".join(names[:12] + [_clip(c.get("title"), 40) for c in rows[:8]])
-        return "\n".join(lines), _clip(hint, 300)
+        # The work's own words last, where the recogniser weighs them most, and
+        # never cut: the titles in front of them are what gives way.
+        tail = ", ".join(TRADE)
+        known = dict.fromkeys([name for name, _ in self.products] + names[:8] + [_clip(c.get("title"), 40) for c in rows[:8]])
+        return "\n".join(lines), f'{_clip(", ".join(known), 300 - len(tail) - 2)}, {tail}'
 
     def chat(self, target: str) -> dict | None:
         if self.kind == "chat":
@@ -169,6 +221,10 @@ class Snapshot:
         for p in self.projects:
             if p["name"].casefold() == want:
                 return p
+        for alike in (lambda name: name == want, lambda name: want in name or name in want):
+            hits = [ps[0] for name, ps in self.products if alike(name.casefold())]
+            if len(hits) == 1:
+                return hits[0]
         hits = [p for p in self.projects if want in p["name"].casefold() or p["name"].casefold() in want]
         return hits[0] if len(hits) == 1 else None
 
@@ -217,6 +273,8 @@ class TalkCall:
         self.seen_generation = 0             # of the answering model's process, when it last saw it
         self.notes: list[str] = []           # what the computer did, for the model's next turn
         self.asking = None                   # the utterance (or event) whose answer is wanted
+        self.words: list[tuple] = []         # what the caller said, by utterance: it goes with the work they ask for
+        self.questioned = False              # the call's last words were a question
         self.events_told = 0
         self.llm: dict = {}                  # the answering model's numbers, by utterance
         self.by_n: dict = {}                 # turn rows, by utterance
@@ -720,6 +778,8 @@ class TalkCall:
         self.asking = ev.get("n")
         self.talker.interrupt()
         text, lang = ev.get("text") or "", ev.get("lang") or self.lang
+        gone = {ev.get("merges"), self.asking} - {None}
+        self.words = [w for w in self.words if w[0] not in gone][1 - MAX_WORDS:] + [(self.asking, text)]
         asyncio.ensure_future(self._ask(self.asking, "SAID: " + text, lang, text, conf=ev.get("conf") or {},
                                         replaces=ev.get("merges"), held=bool(ev.get("hold_ms"))))
 
@@ -752,21 +812,27 @@ class TalkCall:
             if event:                        # the caller spoke first: told later, not lost
                 self._retell(n)
             return
-        line = (line or "").strip().split("\n")[0].strip()
+        lines = [x.strip() for x in (line or "").strip().split("\n")]
+        line = lines[0]
         if not line.startswith("SAY") and not await self._stands(n, held):
             # Nothing is done, and nothing said, for words the caller went on from.
             return
-        ev = {"lang": lang, "said": said, "event": event, "kind": "unclear", "conf": conf or {}}
+        ev = {"n": n, "lang": lang, "said": said, "event": event, "kind": "unclear", "conf": conf or {},
+              "answering": self.questioned}
         body = line[3:].strip() if line.startswith("SAY") else ""
+        if line and body != "?":
+            self.questioned = body.endswith("?")
         self.engine.op("reply", n=n, text="" if body == "?" else body, done=True, lang=lang)
         if body and body != "?":
             ev["kind"] = "say"
         else:
             self.telling.pop(n, None)        # nothing to tell after all
-            if m := re.match(r"DO\s+(\w+)\s*([^|]*?)\s*(?:\|\s*(.*))?$", line):
-                ev.update(kind="do", verb=m.group(1).lower(), target=m.group(2).strip(),
-                          text=(m.group(3) or "").strip())
-                log.info("call %s: the answering model wrote DO %s %s", self.id, ev["verb"], ev["target"])
+            wrote = [d for x in lines if (d := _do(x))]
+            if line.startswith("DO") and wrote:
+                ev.update(kind="do", **wrote[0])
+                ev["more"] = [d for d in wrote[1:] if d["verb"] in ("send", "start")]
+                log.info("call %s: the answering model wrote %s", self.id,
+                         ", ".join(f'DO {d["verb"]} {d["target"]}' for d in wrote))
             elif not line:
                 log.warning("call %s: no answer from the answering model (%s)", self.id, self.talker.error)
                 # A turn refused on a sign-in another turn already moved off goes straight to the new one.
@@ -809,56 +875,102 @@ class TalkCall:
             log.info("call %s: no farewell was heard; staying", self.id)
             await self.state("listening")
             return
-        text = ev.get("text") or ""
-        if ev.get("verb") != "bye" and self.phrases.answer(said) != "other":
-            # A bare yes or no with nothing to answer is not an instruction.
+        text, answering = ev.get("text") or "", bool(ev.get("answering"))
+        answer = self.phrases.answer(said)
+        if ev.get("verb") != "bye" and (answer == "no" or answer == "yes" and not answering):
+            # A bare no, or a yes with nothing to answer, is not an instruction.
+            self.notes.append("NOTE: nothing was done on that yes or no.")
             await self.state("listening")
             return
-        why = policy.hand_off_refusal(said, ev.get("conf") or {})
+        conf = ev.get("conf") or {}
         if ev.get("verb") in ("send", "start"):
-            if why:
-                log.info("call %s: not handed off (%s): %r", self.id, why, said)
-                return self.say("unclear")
-            return await self._hand_off(ev["verb"], ev.get("target") or "", faithful(text, said) or "")
-        await self._propose(ev.get("verb") or "", ev.get("target") or "", text, sure=why is None)
+            if why := policy.hand_off_refusal(said, conf, answering):
+                return self._not_handed("unclear", f"what the caller said was {why}: {said!r}")
+            return await self._hand_off([{"verb": ev["verb"], "target": ev.get("target") or "", "text": text},
+                                         *(ev.get("more") or [])], said, ev.get("n"))
+        await self._propose(ev.get("verb") or "", ev.get("target") or "", text,
+                            sure=policy.hand_off_refusal(said, conf) is None)
 
     # ── handing work off ──────────────────────────────────────────────────
-    async def _hand_off(self, verb: str, target: str, text: str) -> None:
+    def _not_handed(self, key: str, why: str) -> None:
+        """Nothing was handed off: the caller hears it, and so does the
+        answering model. One that was not told went on to say the work was
+        under way, four times in one call (28 Dec 2026)."""
+        log.warning("call %s: nothing handed off: %s", self.id, why)
+        self.say(key)
+        self.notes.append(f'NOTE: nothing was handed off, no chat was opened or written to ({why}). '
+                          f'The caller was told: "{self.phrases.t(self.lang, key)}"')
+
+    async def _hand_off(self, work: list[dict], said: str, n=None) -> None:
         """Send or start work at once, without a read-back: the conversation
         goes on while a chat does it, the call says what it handed to whom,
         and the chat's answer is told when it comes (`notice`). A chat handed
-        work this way is stopped by voice without a read-back as well."""
+        work this way is stopped by voice without a read-back as well.
+        `work` is what the model wrote for one sentence: one piece, or several."""
         self.refresh()
-        project = chat = None
-        if verb == "start":
-            project = self.snap.project(target)
+        before = [text for k, text in self.words if k != n or n is None]
+        lead = self.phrases.t(self.lang, "handed_words")
+        done, failed = [], None
+        for w in work[:MAX_HAND_OFFS]:
+            text = handed(w["text"], said, before, lead, alone=len(work) == 1)
+            if not text:
+                failed = ("empty", "the caller never asked for this in the call: " + _clip(w["text"], 160))
+                continue
+            if w["verb"] == "start":
+                # A name nothing here has is no reason to open nothing: the
+                # work goes where work without a project goes.
+                project, chat = self.snap.project(w["target"]) or self.snap.project("-"), None
+            else:
+                project, chat = None, self.snap.chat(w["target"])
+                if not chat:
+                    failed = ("no_chat", f'there is no chat {w["target"]!r} in STATE')
+                    continue
+            if not await self._paired():
+                return
+            try:
+                if project:
+                    chat = await self._open_chat(project["path"])
+                await self.server.h_chat_send(self.dev, {"chat_id": chat["id"], "text": text})
+            except Exception as exc:
+                failed = ("failed", f'the {w["verb"]} failed: {exc}')
+                continue
+            self.snap.touched.add(chat["id"])
+            self.counts["actions"] += 1
+            log.info("call %s: %s handed off by voice (chat %s)", self.id, w["verb"], chat["id"])
+            done.append((w, project, chat))
+        self.refresh()
+        for w, project, chat in done:
+            where = f'to a new chat in {project["name"]}' if project else f'to "{_clip(chat.get("title"), 50)}"'
+            self.notes.append(f'NOTE: handed off {where} ({self.snap.alias.get(chat["id"], "")}), and the caller '
+                              f'was told: {_clip(w["text"], 200)}')
+        if len(done) > 1:
+            self.say("handed_many", count=len(done))
+        elif done:
+            _, project, chat = done[0]
             if not project:
-                return self.say("no_project")
-        else:
-            chat = self.snap.chat(target)
-            if not chat:
-                return self.say("no_chat")
-        if not text:
-            return self.say("empty")
-        if not await self._paired():
-            return
-        srv = self.server
+                self.say("handed_send", title=_clip(chat.get("title"), 50))
+            elif any(p["path"] == project["path"] for p in self.snap.projects):
+                self.say("handed_start", project=project["name"])
+            else:
+                self.say("handed_general")
+        if failed:
+            self._not_handed(*failed)
+
+    async def _open_chat(self, path: str) -> dict:
+        """A new chat for work handed off, with the agent the panel and the
+        phone open one with: Hermes, where it is installed (`defaultAgent`,
+        web/src/lib/prefs.ts); without it, rather than no chat at all."""
+        spec, agent = {"cwd": path}, None
         try:
-            if project:
-                chat = await srv.h_chat_create(self.dev, {"cwd": project["path"]})
-            await srv.h_chat_send(self.dev, {"chat_id": chat["id"], "text": text})
+            agent = agents.find("hermes", self.server._account(None, "claude").home, path)
         except Exception as exc:
-            log.warning("call %s: %s failed: %s", self.id, verb, exc)
-            self.notes.append(f"NOTE: the {verb} failed; nothing was handed off.")
-            return self.say("failed")
-        self.snap.touched.add(chat["id"])
-        self.counts["actions"] += 1
-        log.info("call %s: %s handed off by voice (chat %s)", self.id, verb, chat["id"])
-        self.refresh()
-        if project:
-            self.say("handed_start", project=project["name"])
-        else:
-            self.say("handed_send", title=_clip(chat.get("title"), 50))
+            log.info("call %s: no agent for a new chat: %s", self.id, exc)
+        if agent and agent.get("installed"):
+            try:
+                return await self.server.h_chat_create(self.dev, {**spec, "agent_id": agent["id"]})
+            except Exception as exc:
+                log.warning("call %s: a chat with %s: %s", self.id, agent["id"], exc)
+        return await self.server.h_chat_create(self.dev, spec)
 
     # ── proposing, confirming, doing ──────────────────────────────────────
     async def _propose(self, verb: str, target: str, text: str, sure: bool = False) -> None:
