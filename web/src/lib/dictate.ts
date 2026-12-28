@@ -879,8 +879,9 @@ export function useDictation({ onCommit, names = [], keep = [], whisper, scopeKe
           closeMic();
           // Whatever was heard is in the box, whole, the moment the line ends.
           put(reveal.all(), '');
-          // Nobody asked it to stop, or it has nothing to show for it.
-          if (how === 'lost' && (!stopped || !words)) setError(errorText(''));
+          // What it could not bring back is missing from the end of the box: a
+          // text that stops short looks finished to whoever sends it.
+          if (how === 'lost') setError(words ? t('dictateTheLastWordsWere') : errorText(''));
           finish();
         },
       });

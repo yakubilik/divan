@@ -69,7 +69,8 @@ async def dictate(port: int, token: str, lang: str, pcm: np.ndarray, tail_s: flo
     ws = await websockets.connect(f"ws://{host}:{port}/talk?token={token}", max_size=None, compression=None)
     await ws.send(json.dumps({"t": "hello", "v": 1, "mode": "dictate", "lang": lang,
                               "codecs": ["opus", "pcm16"] if name == "opus" else ["pcm16"]}))
-    first = json.loads(await ws.recv())
+    while (first := json.loads(await ws.recv())).get("t") == "preparing":
+        pass
     if first.get("t") != "ready":
         raise SystemExit(f"the daemon said {first}")
     open_ms = int((time.monotonic() - t_tap) * 1000)

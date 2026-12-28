@@ -4392,8 +4392,11 @@ class Server:
             self.peer_socks.pop(ws, None)
             await fleetmod._close(up)
             try:
-                # The peer's end or the browser's, never this browser's token: not 4401.
-                await ws.close(code=1000)
+                # The peer's end or the browser's, never this browser's token:
+                # not 4401. A peer that did not close it in so many words is a
+                # line that broke, which a dictation dials again.
+                over = getattr(up, "close_code", None) == 1000
+                await ws.close(code=1000 if over else 1011)
             except Exception:
                 pass
 

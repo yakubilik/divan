@@ -7,8 +7,8 @@ Three rules, none of them left to a model:
    back, word for word as it would be carried out, and waits. Work handed to
    a chat (sent, or started in a new one) is the exception, because the
    conversation should not stop for it: it goes at once, but only on a
-   sentence heard clearly (`hand_off_refusal`), in the caller's own words
-   (`phrases.faithful`), and the call says what it handed to whom. Stopping
+   sentence heard clearly (`hand_off_refusal`), with the caller's own words
+   (`phrases.handed`), and the call says what it handed to whom. Stopping
    a chat the call itself handed work to is the same kind of thing, and
    needs no yes either.
 2. The proposal is carried out only by a second utterance that is, whole, a
@@ -139,13 +139,15 @@ class Pending:
         return time.monotonic() - self.at > PENDING_S
 
 
-def hand_off_refusal(said: str, conf: dict) -> str | None:
+def hand_off_refusal(said: str, conf: dict, answering: bool = False) -> str | None:
     """Why work must not be handed to a chat on the strength of `said`, or
     None. A hand-off is not read back, so the sentence that starts one must
     have been heard as a sentence: a word or two is what noise and a cough
     are heard as, and a mumble is what the recogniser guessed at. Nothing
-    known about it is the same as unsure."""
-    if len(said.split()) < HAND_OFF_MIN_WORDS:
+    known about it is the same as unsure. `answering`: it answers a question
+    the call had just asked ("In which project?" "shop"), where a word is a
+    whole answer; it must be heard as clearly."""
+    if len(said.split()) < (1 if answering else HAND_OFF_MIN_WORDS):
         return "too short"
     if conf.get("avg_logprob", -9) < YES_MIN_LOGPROB or conf.get("no_speech", 1) > YES_MAX_NO_SPEECH:
         return "unsure"

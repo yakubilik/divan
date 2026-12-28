@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 
 from divan.talk import codec, policy, wire
-from divan.talk.phrases import Phrases
+from divan.talk.phrases import Phrases, handed
 from divan.talk.service import TalkCall
 
 GOOD = {"avg_logprob": -0.15, "no_speech": 0.01, "speech_ms": 420, "words": 1}
@@ -334,7 +334,7 @@ def test_work_is_handed_off_at_once_in_the_callers_own_words_and_only_on_a_clear
         said = "look up the weather in Ankara tomorrow"
         await call._line(do("start", "-", "Look up the weather in Ankara tomorrow.", said=said))
         assert server.created[-1] == {"cwd": str(tmp_path / "home")}
-        assert engine.said()[-1] == "handed_start"
+        assert engine.said()[-1] == "handed_general"
         # the model's version drops a word that matters: the caller's own goes
         for said, model in (("tell the checkout chat not to push to main", "Push to main."),
                             ("tell the checkout chat don't delete the old posts", "Delete the old posts."),
@@ -356,12 +356,246 @@ def test_work_is_handed_off_at_once_in_the_callers_own_words_and_only_on_a_clear
             assert len(server.sent) == sent and engine.said()[-1] == "unclear", (words, conf)
         # and what the model gets wrong is refused in words, not guessed at
         said = "start this in the other project please"
-        await call._line(do("start", "no-such-project", "start this", said=said))
-        assert engine.said()[-1] == "no_project"
         await call._line(do("send", "c9", "start this", said=said))
         assert engine.said()[-1] == "no_chat"
         assert len(server.sent) == sent
+        # a project nobody has is no reason to open nothing: it goes where work without one goes
+        await call._line(do("start", "no-such-project", "start this", said=said))
+        assert server.created[-1] == {"cwd": str(tmp_path / "home")} and engine.said()[-1] == "handed_general"
     run(go())
+
+
+# The call of 28 Dec 2026, in English: the work is described over several
+# sentences with its names misheard, and asked for in one that names none of it.
+TOLD = ["I want to look into planning tools for the team, gyra and play and what is open source",
+        "it should also say whether our own board can do that instead"]
+TASK = "Research planning tools for the team (Jira, Plane, open source ones) and whether our own board can do it."
+
+
+async def tell_it(call: TalkCall, *sentences: str) -> int:
+    """The caller says these, each its own turn; the last one's number."""
+    for said in sentences:
+        call.told = getattr(call, "told", 0) + 1
+        await call._event({**heard(said, {**GOOD, "words": len(said.split())}, mode="talk"), "n": call.told})
+        await asyncio.sleep(0)
+    return call.told
+
+
+def test_work_described_over_several_sentences_is_handed_off_with_the_callers_own_words(tmp_path):
+    """The model writes the whole task, with the names put right; the sentence
+    that asks for it holds none of it. It used to be refused for that, four
+    times in one call."""
+    async def go():
+        call, server, engine = make_call(tmp_path)
+        said = "okay open a chat for that now"
+        n = await tell_it(call, *TOLD, said)
+        await call._line({**do("start", "shop", TASK, said=said), "n": n})
+        assert engine.said()[-1] == "handed_start" and server.created == [{"cwd": str(tmp_path / "shop")}]
+        sent = server.sent[-1]["text"]
+        assert sent.startswith(TASK + "\n\n"), "the task the model put together comes first"
+        for line in [*TOLD, said]:
+            assert sent.count(f"- {line}") == 1, "and every word the caller said about it, once, under it"
+        note = [x for x in call.notes if "handed off to a new chat in shop" in x]
+        assert len(note) == 1 and "Research planning tools" in note[0], "the model is told that it was done"
+    run(go())
+
+
+def test_a_word_the_model_leaves_out_of_a_longer_task_still_reaches_the_chat(tmp_path):
+    async def go():
+        call, server, _ = make_call(tmp_path)
+        before, said = "clean up the old release branches but do not touch the one called stable", "yes start that please"
+        n = await tell_it(call, before, said)
+        await call._line({**do("start", "shop", "Clean up the old release branches, stable too.", said=said), "n": n})
+        assert "do not touch the one called stable" in server.sent[-1]["text"]
+    run(go())
+
+
+def test_the_answering_model_is_told_when_nothing_was_handed_off(tmp_path):
+    """It said "I have given it to a new chat" to a caller for whom nothing had been opened."""
+    async def go():
+        call, server, engine = make_call(tmp_path)
+        said = "sure go for it"
+        for line, key in ((do("start", "shop", "Rewrite the login page.", said=said), "empty"),
+                          (do("send", "c9", "start this", said="start this in the other chat"), "no_chat"),
+                          (do("start", "shop", "deploy", said="deploy it"), "unclear")):
+            call.notes.clear()
+            await call._line(line)
+            assert engine.said()[-1] == key and not server.sent
+            assert [x for x in call.notes if x.startswith("NOTE: nothing was handed off")], (key, call.notes)
+        server.h_chat_create = None                                   # opening one fails
+        call.notes.clear()
+        await call._line(do("start", "shop", "fix the login page", said="fix the login page"))
+        assert engine.said()[-1] == "failed" and call.notes[-1].startswith("NOTE: nothing was handed off")
+        call.talker.answer = "SAY Nothing was opened."
+        await ask(call, "did you open it")
+        await asyncio.sleep(0.01)
+        assert "NOTE: nothing was handed off" in call.talker.asked[-1], "and it goes with the caller's next words"
+    run(go())
+
+
+def test_a_short_answer_to_the_calls_own_question_starts_the_work_it_was_about(tmp_path):
+    """"In which project?" "Shop." is a whole answer; the same word out of nowhere is not."""
+    async def go():
+        for said in ("shop", "yes"):
+            call, server, engine = make_call(tmp_path)
+            await tell_it(call, *TOLD)
+            await asyncio.sleep(0.01)
+            await call._line({**do("start", "shop", TASK, said=said), "n": 9})
+            assert not server.sent, "nothing had been asked"
+            call.talker.answer = "SAY Shall I open it in shop?"
+            n = await tell_it(call, "open a chat for that")
+            await asyncio.sleep(0.01)
+            call.talker.answer = f"DO start shop | {TASK}"
+            await tell_it(call, said)
+            await asyncio.sleep(0.01)
+            assert len(server.sent) == 1 and engine.said()[-1] == "handed_start", (said, n, engine.said())
+            assert TOLD[0] in server.sent[0]["text"]
+        # a no never starts anything, asked or not
+        call, server, engine = make_call(tmp_path)
+        await tell_it(call, *TOLD)
+        await call._line({**do("start", "shop", TASK, said="no thanks"), "answering": True, "n": 9})
+        assert not server.sent
+    run(go())
+
+
+def test_several_pieces_of_work_asked_for_at_once_each_get_a_chat(tmp_path):
+    async def go():
+        call, server, engine = make_call(tmp_path)
+        call.talker.answer = ("DO start shop | Find out why the checkout tests are slow.\n"
+                              "DO start blog | Look for broken links in the old posts.\n"
+                              "DO stop c1")
+        await ask(call, "find out why the checkout tests are slow and look for broken links in the old blog posts")
+        await asyncio.sleep(0.01)
+        assert [c["cwd"] for c in server.created] == [str(tmp_path / "shop"), str(tmp_path / "blog")]
+        first, second = (m["text"] for m in server.sent)
+        assert first.startswith("Find out why the checkout tests are slow.\n\n") and second.startswith("Look for broken")
+        assert engine.said()[-1] == "handed_many", "said once, not once for each"
+        assert not server.stopped, "only work is taken from further lines"
+        assert any(x.startswith("NOTE: these lines were not carried out") and "DO stop c1" in x for x in call.notes)
+    run(go())
+
+
+def test_when_one_of_several_pieces_fails_the_model_is_not_told_that_nothing_was_opened(tmp_path):
+    """It would write the whole of it again, and the work done would be done twice."""
+    async def go():
+        call, server, engine = make_call(tmp_path)
+        call.talker.answer = ("DO start shop | Find out why the checkout tests are slow.\n"
+                              "DO send c9 | Look for broken links in the old posts.")
+        await ask(call, "find out why the checkout tests are slow and look for broken links in the old blog posts")
+        await asyncio.sleep(0.01)
+        assert len(server.created) == 1 and engine.said()[-2:] == ["handed_start", "no_chat"]
+        assert not any("nothing was handed off" in x for x in call.notes)
+        assert any("one more piece of work was not handed off" in x and "c9" in x for x in call.notes)
+    run(go())
+
+
+def test_more_work_than_a_sentence_may_start_is_said_not_dropped(tmp_path):
+    async def go():
+        call, server, _ = make_call(tmp_path)
+        said = "look for broken links in every one of the seven blog folders"
+        call.talker.answer = "\n".join(f"DO start blog | Look for broken links in blog folder {i}." for i in range(7))
+        await ask(call, said)
+        await asyncio.sleep(0.01)
+        assert len(server.created) == 5
+        note = [x for x in call.notes if x.startswith("NOTE: these lines were not carried out")]
+        assert len(note) == 1 and "folder 5" in note[0] and "folder 6" in note[0]
+    run(go())
+
+
+def test_what_an_earlier_sentence_forbade_goes_with_the_work(tmp_path):
+    """The last sentence holds the whole task, and not what was said before it."""
+    async def go():
+        call, server, _ = make_call(tmp_path)
+        before, said = "whatever you do leave the database alone", "start a chat in shop and fix the login bug on the checkout page"
+        n = await tell_it(call, before, said)
+        await call._line({**do("start", "shop", "Fix the login bug on the checkout page.", said=said), "n": n})
+        assert before in server.sent[-1]["text"] and said in server.sent[-1]["text"]
+    run(go())
+
+
+def test_short_words_ask_for_work_and_a_call_full_of_them_does_not():
+    filler = Phrases(("en",)).filler()
+
+    def sent(task, said, *before):
+        return handed(task, said, list(before), "What I said:", filler=filler)
+    for said, task in (("add a log for the API", "Add a log line for the API endpoint."),
+                       ("fix the CI on my PR", "Fix the CI run for the PR, it has been red since noon."),
+                       ("fix the bug in pay", "Fix the bug on the pay screen before the demo."),
+                       ("what did we pay AWS this month", "Check the AWS invoice."),
+                       ("have a look at AWS's bill", "Check the AWS invoice."), ("look at CI's log", "Find the CI fault.")):
+        assert said in (sent(task, said) or ""), said
+    small_talk = ("so how are you", "the weather is nice and the shop is quiet", "we should test it some time")
+    for task in ("Rewrite the login page.", "Upgrade the database and restart the server.",
+                 "Fix the flaky checkout tests and deploy to production."):
+        assert sent(task, "ok sounds good to me", *small_talk) is None, task
+    # A longer talk holds every "it" and "on" there is, and still no order.
+    talk = ("so how is it going today", "the page is slow and I do not know why it is like that", "we had this in the old one too",
+            "I want to have a look at the blog with you later", "what is it that you have in there", "that is all for the tests then",
+            "is there some space for us in the plan", "they said it would be good to move on")
+    for task in ("Change the server to the new design and give all of the users access to it.",
+                 "Rewrite the login page to use the new design system and deploy it to the server.",
+                 "Delete the logs on the server and restart it so that we have room."):
+        assert sent(task, "ok sounds good to me", *talk) is None, task
+
+
+def test_a_chat_named_by_its_title_is_that_chat_when_only_one_has_it(tmp_path):
+    call, server, _ = make_call(tmp_path)
+    call.snap.build()
+    chat = call.snap.chat("c1")
+    title = chat["title"]
+    assert call.snap.chat(f'"{title.upper()}"') is chat and call.snap.chat(title[:-1]) is None and call.snap.chat("") is None
+    call.snap.chats["c2"] = {**chat, "id": "another"}
+    assert call.snap.chat(title) is None, "two of that name: it is asked, not guessed"
+
+
+def test_a_name_is_part_of_another_by_whole_words(tmp_path):
+    call, server, _ = make_call(tmp_path)
+    paths = {n: str(tmp_path / n) for n in ("assistant", "blog-old", "cornerstore")}
+    server.policy.list_projects = lambda: [{"name": n, "path": p} for n, p in paths.items()]
+    server.db.divan = SimpleNamespace(list_projects=lambda: [{"name": "AI", "repos": [paths["assistant"]]}])
+    call.snap.build()
+    for name in ("maintenance", "email-digest", "rain gauge"):
+        assert call.snap.project(name) is None, name
+    for name, folder in (("ai", "assistant"), ("the AI product", "assistant"), ("blog", "blog-old"), ("Corner Store", "cornerstore")):
+        assert (call.snap.project(name) or {}).get("name") == folder, name
+
+
+def test_a_chat_opened_by_voice_has_the_agent_other_chats_open_with(tmp_path, monkeypatch):
+    async def go():
+        call, server, engine = make_call(tmp_path)
+        server._account = lambda aid, provider: SimpleNamespace(id="a", home=str(tmp_path / "acc"))
+        monkeypatch.setattr("divan.agents.find", lambda *a: {"id": "user:hermes", "installed": True})
+        said = "find out why the blog build is slow"
+        await call._line(do("start", "blog", said, said=said))
+        assert server.created[-1] == {"cwd": str(tmp_path / "blog"), "agent_id": "user:hermes"}
+        create = server.h_chat_create
+
+        async def picky(dev, d):
+            if d.get("agent_id"):
+                raise RuntimeError("that agent is not on this computer")
+            return await create(dev, d)
+        server.h_chat_create = picky
+        await call._line(do("start", "blog", said, said=said))
+        assert server.created[-1] == {"cwd": str(tmp_path / "blog")} and engine.said()[-1] == "handed_start"
+    run(go())
+
+
+def test_the_model_is_told_the_products_and_a_product_is_the_folder_in_use(tmp_path):
+    """A caller says "Corner Store", not "shop-old": the state names the
+    product with its folders, and the one that is worked on comes first."""
+    call, server, _ = make_call(tmp_path)
+    names = ["attic", "shop-old", "shop", "blog"]
+    paths = {n: str(tmp_path / n) for n in names}
+    server.policy.list_projects = lambda: [{"name": n, "path": paths[n]} for n in names]
+    server.db.divan = SimpleNamespace(list_projects=lambda: [
+        {"name": "Corner Store", "repos": [paths["shop"], paths["shop-old"], "/not/here"]}, {"name": "Ideas", "repos": []}])
+    state, hint = call.snap.build()                                   # the fake's one chat is in `shop`
+    assert "products: Corner Store (folders: shop, shop-old)\n" in state
+    assert "projects: attic, blog\n" in state
+    for said in ("Corner Store", "corner store", "the corner store"):
+        assert call.snap.project(said)["name"] == "shop", said
+    assert call.snap.project("shop-old")["name"] == "shop-old", "a folder named is that folder"
+    assert hint.startswith("Corner Store, shop, ") and hint.endswith("AWS, Claude, Codex, Gemini") and len(hint) <= 300
 
 
 def test_work_the_call_handed_off_is_stopped_without_a_yes_and_other_chats_are_not(tmp_path):

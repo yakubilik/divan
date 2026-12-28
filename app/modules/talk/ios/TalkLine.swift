@@ -368,6 +368,10 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
   private var retryAt: TimeInterval = 0
   private var lostAt: TimeInterval = 0
   private var began = ProcessInfo.processInfo.systemUptime
+  private var dialledAt: TimeInterval = 0
+  private var heardAt: TimeInterval = 0         // the last time anything came from the computer
+  private var tickedAt: TimeInterval = 0
+  private var loading = false                   // the computer said it is loading its models
   private var pingN = 0
   private var pingAt: [Int: TimeInterval] = [:]
   private var rttMs: Int?
@@ -380,10 +384,14 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
   // Dictation.
   private var dictating: Bool { opt.mode == "dictate" }
   private var cuePlayer: AVAudioPlayerNode?
-  /// Frames the microphone heard before the computer said `ready`: a person
-  /// starts talking at the start sound, not when the socket is up.
-  private var early: [([Int16], UInt32)] = []
+  /// What the microphone heard and is not in the box for good yet: a person
+  /// starts talking at the start sound, not when the socket is up, and goes
+  /// on talking when it breaks.
+  private var keep = DictationKeep()
   private var ending = false
+  private var endBy: TimeInterval = 0           // when the last words are no longer waited for
+  private var stopBy: TimeInterval = 0          // …however the line does: one that always breaks at the same place ends
+  private var leaving = false                   // the app left the front: that time is not put off again
   private var doneSeen = false
   private var pendingCue: String?
   /// The cue playing: its name, when it was asked for, when this part of it
@@ -445,28 +453,38 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
   }
 
   /// Dictation: the microphone was tapped off. The stop sound plays at once
-  /// and nothing more is sent; the computer finishes the phrase being said,
-  /// sends its final words and `done`, and the line ends then (or after thirty
-  /// seconds, whatever the computer is doing: one short of memory took 13 for
-  /// its first words), never before the sound has played out. Asked again
-  /// while it waits, which is the app leaving the front, four seconds are
-  /// left: the microphone is not kept open in a pocket.
+  /// and nothing more is heard; the computer finishes the phrase being said,
+  /// sends its final words and `done`, and the line ends then (or thirty
+  /// seconds after the last words that came: one short of memory took 13 for
+  /// its first, and a line that broke is dialled again meanwhile), never before
+  /// the sound has played out. Asked again while it waits, which is the app
+  /// leaving the front, four seconds are left: the microphone is not kept
+  /// open in a pocket.
   func end() {
     q.async {
       guard self.dictating, !self.ended else { return }
+      let now = ProcessInfo.processInfo.systemUptime
       if self.ending {
-        self.q.asyncAfter(deadline: .now() + 4) { self.finishDictation("timeout") }
+        self.leaving = true
+        self.endBy = min(self.endBy, now + 4)
         return
       }
       self.ending = true
       self.playCue("stop")
-      self.endCueUntil = ProcessInfo.processInfo.systemUptime + (Cues.buffer("stop").map {
+      self.endCueUntil = now + (Cues.buffer("stop").map {
         Double($0.frameLength) / $0.format.sampleRate } ?? 0)
       // Before `ready` the frames heard so far have not gone yet: they go
       // first, and the end after them (below, in `control`).
       if self.ready { self.sendJSON(["t": "end"]) }
-      self.q.asyncAfter(deadline: .now() + 30) { self.finishDictation("timeout") }
+      self.stopBy = now + 300
+      self.waitForWords()
     }
+  }
+
+  /// The computer is getting on with the last words: thirty seconds more.
+  private func waitForWords() {
+    guard ending, !leaving else { return }
+    endBy = min(ProcessInfo.processInfo.systemUptime + 30, stopBy)
   }
 
   private func finishDictation(_ reason: String) {
@@ -734,14 +752,8 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
       for i in stride(from: 0, to: n, by: 4) { peak = max(peak, abs(frame[i] == Int16.min ? Int16.max : frame[i])) }
       micPeak = max(micPeak, Float(peak) / 32768)
       if dictating && ending { continue }
-      guard ready, !muted else {
-        if dictating && !muted {
-          // Kept as heard: the codec is known only once the computer says `ready`.
-          early.append((frame, tMs))
-          if early.count > 150 { early.removeFirst() }      // three seconds is plenty to wait for a socket
-        }
-        continue
-      }
+      if dictating { keep.heard(frame, tMs) }
+      guard ready, !muted else { continue }
       sendUp(frame, tMs)
     }
   }
@@ -787,7 +799,7 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
       guard let self else { return }
       let n = Int(upRate) * frameMs / 1000
       var frame = [Int16](repeating: 0, count: n)
-      if self.ready, self.filePos < self.fileSamples.count {
+      if self.callId != nil, self.filePos < self.fileSamples.count {
         let k = min(n, self.fileSamples.count - self.filePos)
         frame.replaceSubrange(0..<k, with: self.fileSamples[self.filePos..<self.filePos + k])
         self.filePos += k
@@ -803,14 +815,18 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
   private func dial() {
     guard !ended, let url = URL(string: opt.url) else { finish("url", nil); return }
     ready = false
+    loading = false
+    dialledAt = ProcessInfo.processInfo.systemUptime
+    heardAt = dialledAt
+    pingAt.removeAll()
+    if dictating { keep.dialled() }
     let t = session.webSocketTask(with: url)
     task = t
     t.resume()
     var hello: [String: Any] = ["t": "hello", "v": 1, "kind": opt.kind, "lang": opt.lang,
                                 "codecs": opus != nil ? ["opus", "pcm16"] : ["pcm16"]]
     if let c = opt.chatId { hello["chat_id"] = c }
-    if dictating { hello["mode"] = "dictate" }
-    if let id = callId { hello["resume"] = id }
+    if dictating { hello["mode"] = "dictate" } else if let id = callId { hello["resume"] = id }
     sendJSON(hello)
     receive(t)
   }
@@ -822,8 +838,9 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
         guard t === self.task, !self.ended else { return }
         switch result {
         case .failure:
-          self.lost()
+          self.closed(t.closeCode)
         case .success(let msg):
+          self.heardAt = ProcessInfo.processInfo.systemUptime
           switch msg {
           case .data(let d): self.audio(d)
           case .string(let s): self.control(s)
@@ -839,21 +856,28 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
                   didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
     q.async {
       guard webSocketTask === self.task, !self.ended else { return }
-      if closeCode.rawValue == 4401 { self.finish("refused", "this phone is no longer paired"); return }
-      self.lost()
+      self.closed(closeCode)
     }
+  }
+
+  private func closed(_ code: URLSessionWebSocketTask.CloseCode) {
+    if code.rawValue == 4401 { finish("refused", "this phone is no longer paired"); return }
+    // A dictation closed in so many words is over: another one took its place.
+    if dictating, code == .normalClosure, !doneSeen { finishDictation("lost"); return }
+    lost()
   }
 
   /// The socket went and nobody said goodbye: come back to the same call.
   private func lost() {
     guard !ended, retryAt == 0 else { return }
-    // A dictation is not taken up again: its words so far are in the box.
     // After `done` the computer closes the socket: the line is already
     // ending, once the stop sound has played out.
-    if dictating { if !doneSeen { finishDictation("lost") }; return }
+    if dictating, doneSeen { return }
     let now = ProcessInfo.processInfo.systemUptime
     if lostAt == 0 { lostAt = now; reconnects += 1 }
-    if now - lostAt > 22 || callId == nil && now - began > 12 {
+    // A dictation that has begun is dialled again for as long as the person
+    // talks, and after that until `endBy`: all they said is still here (`keep`).
+    if callId == nil ? now - began > 12 : !dictating && now - lostAt > 22 {
       finish("lost", nil)
       return
     }
@@ -893,6 +917,7 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
           let m = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let t = m["t"] as? String else { return }
     switch t {
     case "preparing":
+      loading = true
       setPhase("preparing")
     case "ready":
       callId = m["call"] as? String
@@ -901,11 +926,17 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
       lostAt = 0
       setPhase("listening")
       if dictating {
-        for (frame, tMs) in early { sendUp(frame, tMs) }
-        early.removeAll()
+        // In one go, and on a slow line the ping behind it is answered late:
+        // one goes along with every second of it, and the answers say how far
+        // it has got. Their number is 0.
+        for (i, f) in keep.frames.enumerated() {
+          sendUp(f.pcm, f.t)
+          if i % 50 == 49 { sendJSON(["t": "ping", "n": 0]) }
+        }
         if ending { sendJSON(["t": "end"]) }
       }
     case "state":
+      waitForWords()
       if let s = m["s"] as? String, !(s == "listening" && playout.speaking) { setPhase(s) }
     case "utt":
       if let u = m["utt"] as? Int, let e = m["eos_t"] as? Int { eosByUtt[u] = e }
@@ -928,6 +959,7 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
     case "open":
       emit(["type": "open", "chatId": m["chat_id"] ?? "", "requestId": m["request_id"] ?? NSNull()])
     case "pong":
+      if m["n"] as? Int == 0 { waitForWords() }
       if let n = m["n"] as? Int, let at = pingAt.removeValue(forKey: n) {
         let ms = Int((ProcessInfo.processInfo.systemUptime - at) * 1000)
         rttMs = ms
@@ -936,8 +968,10 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
         retune()
       }
     case "words":
-      var e: [String: Any] = ["type": "words", "n": m["n"] ?? 0, "text": m["text"] ?? "",
-                              "final": (m["final"] as? Bool) ?? false]
+      waitForWords()
+      let final = (m["final"] as? Bool) ?? false
+      let n = keep.words(m["n"] as? Int ?? 0, final: final, eos: m["eos_t"] as? Int)
+      var e: [String: Any] = ["type": "words", "n": n, "text": m["text"] ?? "", "final": final]
       if let eos = m["eos_t"] as? Int, clockZero > 0 {
         // From the end of the phrase at the microphone to its words here.
         e["ms"] = Int((ProcessInfo.processInfo.systemUptime - clockZero) * 1000) - eos
@@ -947,7 +981,7 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
       doneSeen = true
       finishDictation("done")
     case "error":
-      finish("error", m["message"] as? String)
+      if dictating, callId != nil { lost() } else { finish("error", m["message"] as? String) }
     case "bye":
       finish((m["reason"] as? String) ?? "bye", nil)
     default:
@@ -973,6 +1007,20 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
     if retryAt != 0, now >= retryAt {
       retryAt = 0
       dial()
+    }
+    if ending, !doneSeen, now >= endBy {
+      endBy = .infinity
+      finishDictation("timeout")
+      return
+    }
+    // A line can stop carrying anything and never close. The pings below are
+    // answered at once, so eight quiet seconds are a dead line. Not after the
+    // app itself stood still: that silence was the phone's.
+    if tickedAt != 0, now - tickedAt > 3 { heardAt = now; dialledAt = now }
+    tickedAt = now
+    if retryAt == 0, ready ? now - heardAt > 8 : now - dialledAt > (loading ? 180 : callId == nil ? 60 : 10) {
+      log.notice("the line went quiet: dialling again")
+      lost()
     }
     let r = playout.take()
     underrunSamples += r.underrunSamples

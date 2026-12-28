@@ -149,6 +149,107 @@ def test_a_caller_who_pauses_and_goes_on_is_answered_once_for_the_whole_sentence
                                         "why": "resumed", "cutoffs": 1}]
 
 
+# ── 1b · a caller who speaks for longer than the recogniser takes at once ──
+class _Clips:
+    """Writes down which clip it was given, by its length."""
+
+    def __init__(self, fail: int | None = None):
+        self.clips: list[int] = []
+        self.fail = fail
+
+    def hear(self, pcm, langs, prefer, hints):
+        self.clips.append(len(pcm))
+        if len(self.clips) == self.fail:
+            raise RuntimeError("the recogniser fell over")
+        return models.Heard(f"part {len(self.clips)} of it", "en", -0.2, 0.0, 1.0, 10)
+
+
+async def speak_long(phone: Phone, seconds: float) -> None:
+    """Unbroken speech, as fast as it can be fed."""
+    _Switch.on = True
+    for i in range(int(seconds * 50)):
+        phone.line.feed(phone.t, phone.frame)
+        phone.t += 20
+        if i % 50 == 0:
+            await asyncio.sleep(0.002)
+
+
+def test_a_caller_is_not_answered_in_the_middle_of_a_long_sentence(vad):
+    """Half a minute of speech used to end the turn wherever it was: "you were
+    cut off in the middle of your sentence", said the answer to it."""
+    async def go():
+        phone = Phone(stt=(stt := _Clips()))
+        await speak_long(phone, 40)
+        assert not phone.events("heard") and phone.first("audio") == -1, "nothing is answered while they speak"
+        await phone.sound(0.4, False)
+        await speak_long(phone, 3)              # and going on inside the hold loses none of it
+        await phone.sound(2.5, False)
+        phone.line.close()
+        return phone, stt
+    phone, stt = asyncio.run(go())
+    gone = {ev["n"] for ev in phone.events("retract")}
+    heard = [ev for ev in phone.events("heard") if ev["n"] not in gone]
+    assert len(heard) == 1 and len(phone.events("utt")) == 1, "one turn, answered once"
+    assert heard[0]["text"].startswith("part 1 of it part ") and not heard[0]["dropped"], heard
+    assert heard[0]["conf"]["speech_ms"] > 40_000
+    assert max(stt.clips) <= 30 * models.RATE, "no clip is longer than the recogniser takes"
+
+
+def test_a_long_turn_with_a_part_nobody_could_read_is_not_answered_as_if_whole(vad):
+    async def go():
+        phone = Phone(stt=_Clips(fail=1))
+        await speak_long(phone, 32)
+        await phone.sound(2.5, False)
+        phone.line.close()
+        return phone
+    heard = asyncio.run(go()).events("heard")
+    assert [ev["dropped"] for ev in heard] == ["lost"]
+
+
+def test_a_long_turn_is_cut_where_the_caller_was_quietest(vad):
+    async def go():
+        line = Phone().line
+        n = engine_mod.MAX_UTT_S * 1000 // engine_mod.WIN_MS
+        line.phase, line.utt = "speech", [np.full(512, i, np.float32) for i in range(n)]
+        line.loud = [0.9] * n
+        line.loud[n - 60:n - 57] = [0.4, 0.36, 0.4]     # a breath, two seconds back
+        line._part()
+        kept = int(line.utt[0][0])
+        assert len(line.utt) == len(line.loud) == n - kept
+        line.close()
+        return n - kept
+    assert asyncio.run(go()) == 58, "in the middle of the breath, and what follows it is kept"
+
+
+# ── 1c · the call's own voice is not the caller's words ──────────────────
+def test_what_the_call_said_is_taken_off_the_head_of_what_was_heard_over_it():
+    past = engine_mod._past_echo
+    assert past("I'm listening. What is new?", "I'm listening.") == "What is new?"
+    assert past("The tests are green now. Good, deploy it.", "Two chats. The tests are green now.") == "Good, deploy it."
+    # the caller's own words stay, whatever they share with the answer
+    for heard, spoken in (("Yes. Do it.", "Shall I say yes. Or no?"), ("What is new?", "I'm listening."),
+                          ("Two chats. Which?", "There are two chats."), ("I'm listening.", "I'm listening."),
+                          ("Push to main. Then tell me.", "I will not push to main."),
+                          ("Delete the logs. Not the new ones.", "Shall I delete the logs?")):
+        assert past(heard, spoken) == heard
+
+
+def test_a_greeting_the_microphone_caught_is_not_part_of_the_first_sentence(vad):
+    async def go():
+        phone = Phone(stt=_Stt("I'm listening. Book the flight to Rome on Friday."))
+        phone.line.say("I'm listening.", "en", "greeting")
+        await asyncio.sleep(0.05)
+        await phone.sound(1.0, True)
+        await phone.sound(0.4, False)
+        await phone.sound(0.8, True)            # the whole is recognised again, echo and all
+        await phone.sound(2.0, False)
+        phone.line.close()
+        return phone
+    phone = asyncio.run(go())
+    texts = [ev["text"] for ev in phone.events("heard")]
+    assert len(texts) == 2 and set(texts) == {"Book the flight to Rome on Friday."}, texts
+
+
 # ── 2 · a finished sentence is answered after the hold, not before ───────
 def test_a_finished_sentence_is_heard_only_after_the_hold_and_then_at_once(vad):
     async def go():

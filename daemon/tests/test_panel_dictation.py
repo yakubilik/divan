@@ -48,6 +48,20 @@ def test_a_busy_computer_keeps_the_chats_title_and_the_work_words():
     assert hint.endswith("Payment page bug, " + ", ".join(DictationCall.TRADE))
 
 
+def test_the_close_says_whether_the_dictation_is_to_be_dialled_again():
+    codes = []
+
+    class Socket:
+        async def close(self, code):
+            codes.append(code)
+    svc = SimpleNamespace(server=None, dictations={}, link=SimpleNamespace(done=lambda: None))
+    for reason in ("done", "replaced", "revoked", "engine", "shutdown"):
+        call = DictationCall(svc, SimpleNamespace(id="d"), {"lang": "en", "codecs": ["pcm16"]})
+        call.ws = Socket()
+        asyncio.run(call.end(reason))
+    assert codes == [1000, 1000, 4401, 1011, 1012]
+
+
 class Peer:
     """A computer's `/talk` on a port of its own, keeping what it was sent. A
     dictation is said `ready`, a frame is answered with a word and `end` with
@@ -56,6 +70,7 @@ class Peer:
 
     def __init__(self):
         self.auth, self.paths, self.got = [], [], []
+        self.breaks = False         # the line goes at the first sound, with no goodbye
         self.loop = asyncio.new_event_loop()
         up = threading.Event()
 
@@ -77,6 +92,9 @@ class Peer:
         async for msg in ws:
             self.got.append(msg)
             if isinstance(msg, bytes):
+                if self.breaks:
+                    ws.transport.abort()
+                    return
                 await ws.send(json.dumps({"t": "state", "s": "hearing"}) if call
                               else json.dumps({"t": "words", "n": 1, "text": "hello", "final": False}))
                 continue
@@ -125,8 +143,9 @@ def test_a_dictation_and_a_call_reach_a_peer_through_the_gateway_for_a_browser_a
                 assert ws.receive_json()["text"] == "hello"
                 ws.send_text(json.dumps({"t": "end"}))
                 assert ws.receive_json()["t"] == "done"
-                with pytest.raises(WebSocketDisconnect):
+                with pytest.raises(WebSocketDisconnect) as over:
                     ws.receive_json()
+                assert over.value.code == 1000
             # The peer is given this computer's credential, never the browser's token.
             assert far.auth == ["Bearer gateway-credential"] and far.paths == ["/talk"]
             assert far.got == [json.dumps(hello), frame, json.dumps({"t": "end"})]
@@ -147,6 +166,18 @@ def test_a_dictation_and_a_call_reach_a_peer_through_the_gateway_for_a_browser_a
                     ws.receive_json()
             assert far.auth[-1] == "Bearer gateway-credential" and far.paths == ["/talk", "/talk"]
             assert far.got[3:] == [json.dumps(call), frame, json.dumps({"t": "bye"})]
+
+            # A peer whose line breaks is not a dictation that is over: the
+            # browser is told by the code to dial again.
+            before, far.breaks = (list(far.auth), list(far.got)), True
+            with client.websocket_connect(f"/peer/{peer.id}/talk?token={token}") as ws:
+                ws.send_text(json.dumps(hello))
+                assert ws.receive_json()["t"] == "ready"
+                ws.send_bytes(frame)
+                with pytest.raises(WebSocketDisconnect) as broke:
+                    ws.receive_json()
+                assert broke.value.code == 1011
+            (far.auth, far.got), far.breaks = before, False
 
             # Somebody else's browser is not allowed that peer: neither a call
             # nor a dictation is passed on, as `/peer/<id>/ws` passes nothing.

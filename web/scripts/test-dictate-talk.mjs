@@ -89,7 +89,7 @@ globalThis.WebSocket = class {
     this.frames.push({ seq: v.getUint32(1), t: v.getUint32(5), pcm });
   }
   say(m) { return act(async () => this.onmessage({ data: JSON.stringify(m) })); }
-  hang() { return act(async () => { this.readyState = 3; this.onclose?.({ code: 1000 }); }); }
+  hang(code = 1000) { return act(async () => { this.readyState = 3; this.onclose?.({ code }); }); }
   close() { this.readyState = 3; }
 };
 const words = (n, text, final = false) => line.say({ t: 'words', n, text, final });
@@ -217,7 +217,120 @@ try {
   assert.equal(field().readOnly, false);
   assert.equal(posts.length, 0);
 
-  console.log('── a line that is lost keeps what it heard, and says so');
+  // Twenty times as fast, the page's clock with its timers: a second is 50 ms.
+  const real = { setTimeout: globalThis.setTimeout, setInterval: globalThis.setInterval, now: Date.now };
+  const fast = () => {
+    const from = real.now();
+    globalThis.setTimeout = (f, ms, ...a) => real.setTimeout(f, ms / 20, ...a);
+    globalThis.setInterval = (f, ms, ...a) => real.setInterval(f, ms / 20, ...a);
+    Date.now = () => from + (real.now() - from) * 20;
+  };
+  const slow = () => { Object.assign(globalThis, { setTimeout: real.setTimeout, setInterval: real.setInterval }); Date.now = real.now; };
+  const later = (s) => act(async () => { await new Promise((r) => real.setTimeout(r, s * 50)); });
+  const ready = (l) => l.say({ t: 'ready', mode: 'dictate', codec: 'pcm16' });
+  const all = (l) => l.frames.flatMap((f) => f.pcm);
+  const asked = (l) => l.control.filter((m) => m.t !== 'ping').at(-1).t;
+  const samples = (from, to) => Array.from({ length: to - from }, (_, i) => sample(from + i));
+
+  for (const how of ['drops', 'goes quiet and never closes']) {
+    console.log(`── a line that ${how} in the middle: it is dialled again, and no word is missing`);
+    await reset('');
+    fast();
+    try {
+      await tap();
+      const first = line;
+      await act(async () => first.open());
+      await ready(first);
+      await speak(50);                                  // 6400 samples: twenty frames, 400 ms
+      await first.say({ t: 'words', n: 1, text: 'Open the page.', final: true, eos_t: 200 });
+      await first.say({ t: 'words', n: 2, text: 'and then', final: false });
+      if (how === 'drops') {
+        await first.hang(1006);
+        await later(1);
+      } else {
+        await later(6);
+        assert.equal(line, first, 'a slow answer is not a dead line');
+        assert(first.control.some((m) => m.t === 'ping'), 'the computer is asked whether it is there');
+        await later(6);
+      }
+      assert.notEqual(line, first, 'dialled again');
+      assert.equal(mic().getAttribute('aria-label'), 'Stop dictating', 'and the microphone stays open meanwhile');
+      await speak(25);                                  // said while there was no line at all
+      await act(async () => line.open());
+      assert.equal(line.control[0].t, 'hello');
+      await ready(line);
+      assert.deepEqual(all(line), samples(10 * 320, 9600), 'all that was not final goes up again, and what came since');
+      assert.deepEqual([line.frames[0].seq, line.frames[0].t], [1, 200], 'on the clock it was heard on');
+      await line.say({ t: 'words', n: 1, text: 'And then run the tests.', final: true, eos_t: 590 });
+      await tap();
+      assert.equal(asked(line), 'end');
+      await line.say({ t: 'done', phrases: 1 });
+      assert.equal(draft(), 'Open the page. And then run the tests.', 'its first phrase is the second here');
+      assert.doesNotMatch(document.body.textContent, /stopped working|connection dropped/);
+    } finally { slow(); }
+  }
+
+  console.log('── a line that breaks after the stop: the last words are still fetched');
+  await reset('');
+  fast();
+  try {
+    await tap();
+    const first = line;
+    await act(async () => first.open());
+    await ready(first);
+    await speak(25);
+    await tap();
+    await first.hang(1006);
+    await later(1);
+    await act(async () => line.open());
+    await ready(line);
+    assert.deepEqual([all(line).length, asked(line)], [3200, 'end'], 'the audio, then the end of it');
+    await line.say({ t: 'words', n: 1, text: 'Ship it.', final: true, eos_t: 150 });
+    await line.say({ t: 'done', phrases: 1 });
+    assert.equal(draft(), 'Ship it.');
+
+    console.log('── a slow line with a lot to catch up on is not taken for a dead one');
+    await reset('');
+    await tap();
+    const cut = line;
+    await act(async () => cut.open());
+    await ready(cut);
+    await speak(400);                                 // 51 200 samples: 160 frames
+    await cut.hang(1006);
+    await later(1);
+    const again = line;
+    await act(async () => again.open());
+    await again.say({ t: 'preparing' });
+    await later(14);
+    assert.equal(line, again, 'nor one whose computer is loading its models');
+    await ready(again);
+    assert.equal(again.control.filter((m) => m.t === 'ping' && m.n === 0).length, 3, 'a ping with every second of what was kept');
+    await tap();
+    for (let i = 0; i < 8; i++) { await later(5); await again.say({ t: 'pong', n: 0 }); }
+    assert.equal(line, again, 'forty seconds after the stop it is still getting through');
+    await again.say({ t: 'words', n: 1, text: 'All of it.', final: true, eos_t: 3000 });
+    await again.say({ t: 'done', phrases: 1 });
+    assert.equal(draft(), 'All of it.');
+
+    console.log('── one that never comes back: what is missing is said');
+    await reset('');
+    await tap();
+    await act(async () => line.open());
+    await ready(line);
+    await speak(25);
+    await line.say({ t: 'words', n: 1, text: 'Ship it.', final: true, eos_t: 100 });
+    await line.hang(1006);
+    await later(2);
+    await tap();
+    for (let i = 0; i < 40 && !/connection dropped/.test(document.body.textContent); i++) {
+      if (line.readyState === 0) await line.hang(1006);
+      await later(1);
+    }
+    assert.equal(draft(), 'Ship it.');
+    assert.match(document.body.textContent, /The connection dropped before the last words were written down/);
+  } finally { slow(); }
+
+  console.log('── a dictation another one took the place of keeps what it heard, says so, and does not fight for the line');
   await reset('');
   await tap();
   await act(async () => line.open());
@@ -225,7 +338,10 @@ try {
   await words(1, 'half a sentence');
   await line.hang();
   assert.equal(draft(), 'half a sentence');
-  assert.match(document.body.textContent, /Dictation stopped working\./);
+  assert.match(document.body.textContent, /The connection dropped before the last words/);
+  const taken = line;
+  await wait(400);
+  assert.equal(line, taken, 'not dialled again');
   assert(log.includes('mic closed'));
 
   console.log('── a slow computer: its words are waited for after the stop, and a silent one is given up on');

@@ -1115,8 +1115,15 @@ of those names, the one `POST /dictate` takes, and stands in for the
 computer's (its first 600 characters, as `POST /dictate` keeps them; the computer's own list is cut at 300): the web panel sends it, because it sees
 the projects of every computer it is paired with. A device dictates into one
 box at a time: a second dictation from the same device ends the first
-(`replaced`). A dictation is not taken up again after a lost socket; there is
-no `resume`. It needs `talk: true` in `host.status`, like a call.
+(`replaced`). The computer does not take a dictation up again after a lost
+socket: there is no `resume`, and a client opens another one and sends what
+was not written down yet (below). It needs `talk: true` in `host.status`, like
+a call.
+
+The close code says whether to dial again: 1000 is over (`done`, a hang-up, a
+second dictation from the same device) and 4401 is a device no longer paired;
+1011 (the engine failed, or the peer behind a gateway went), 1012 (the daemon
+is restarting) and a socket that closed without a code are a broken line.
 
 The phone sends Opus; the web panel sends `pcm16` (a page has no Opus encoder
 every browser shares) and offers only that. Where the panel reaches the
@@ -1137,6 +1144,7 @@ Daemon to phone or panel:
 
 | `t` | fields | meaning |
 |---|---|---|
+| `preparing` | | the talk engine is being asked for, and may have to load its models first; `ready` follows, after minutes at worst |
 | `ready` | `{call, codec, up_rate, frame_ms, lang, mode: "dictate", v, open_ms}` | audio may flow; `open_ms` is how long the daemon took to open it |
 | `state` | `{s}` | `hearing` while a phrase is being spoken, `listening` between phrases |
 | `words` | `{n, text, final, eos_t?, dropped?}` | words of phrase `n` (1, 2, ... in the order spoken). `final: false` is a preview of a phrase still being spoken, replaced by the next one for the same `n`. `final: true` is the phrase's text, sent once and in order; `eos_t` is the capture-clock time its speech ended, and an empty `text` with `dropped` is a phrase that held no words (`noise_phrase`, `no_speech`, `too_short`, ...) |
@@ -1146,7 +1154,13 @@ Daemon to phone or panel:
 Rules for a client: a final is never replaced, so text built from finals
 stays as it is and only the previews after it change. Frames heard before
 `ready` are worth keeping and sending once it comes, with their own `t_ms`:
-people start talking at the start sound, not when the socket is up.
+people start talking at the start sound, not when the socket is up. Keep the
+rest too, until a final's `eos_t` is past it: that is the audio written down
+for good. When the line breaks, or eight seconds bring nothing though pings go
+out every two, dial a new one, send what is kept (a ping with every second of
+it, or a slow line that is getting through it looks dead), `end` after it if the
+microphone is off already, and count the new line's phrases on from the
+finals received; the preview that was cut is the new line's first phrase.
 
 ## HTTP: the LAN door
 

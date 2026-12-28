@@ -48,6 +48,7 @@ import threading
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 
 import numpy as np
 
@@ -66,7 +67,9 @@ RESUME_WINDOWS = 2         # speech that cancels a pause
 SHORT_WINDOWS = 9          # ~288 ms: commit after a finished sentence
 LONG_WINDOWS = 31          # ~1 s: commit after an unfinished one
 PREROLL_WINDOWS = 10
-MAX_UTT_S = 28
+MAX_UTT_S = 28             # what the recogniser takes at once
+CUT_BACK_WINDOWS = 125     # a longer turn is cut at its quietest place in the last 4 s
+MAX_PARTS = 8              # and after this many cuts (nearly four minutes of unbroken sound) it is taken as it is
 ON, OFF = 0.5, 0.35
 MIN_SPEECH_MS = 200
 # The recogniser's hint (the names of the chats and projects) helps it spell
@@ -201,6 +204,32 @@ def _norm(text: str) -> str:
     return " ".join(re.sub(r"[^\w\s]", " ", text).split())
 
 
+def _past_echo(heard: str, spoken: str) -> str:
+    """`heard` without the call's own words at its head, when the microphone
+    caught the end of an answer and then the caller: "I'm listening. What is
+    new?" was only ever half theirs (28 Dec 2026). Only whole sentences that
+    are whole sentences of the call too, all of it or three words and more:
+    "Push to main." said over "I will not push to main." is the caller's."""
+    said = [x for x in map(_norm, re.split(r"[.!?\u2026]+(?:\s|$)", spoken)) if x]
+    whole = {" ".join(said[i:j]) for i in range(len(said)) for j in range(i + 1, len(said) + 1)}
+    for end in reversed([m.end() for m in re.finditer(r"[.!?\u2026]+(?=\s)", heard)]):
+        head = _norm(heard[:end])
+        if head in whole and (len(head.split()) >= 3 or head == " ".join(said)):
+            return heard[end:].strip()
+    return heard
+
+
+def _joined(parts: list[models.Heard], lang: str) -> models.Heard:
+    """One turn's words, from the clips it was recognised in, as sure as
+    they are on the whole: each counts for as much as it says."""
+    size = sum(len(h.text) for h in parts)
+
+    def mean(key: str) -> float:
+        return sum(getattr(h, key) * len(h.text) for h in parts) / size
+    return models.Heard(" ".join(h.text for h in parts), parts[-1].lang or lang, mean("avg_logprob"),
+                        mean("no_speech"), mean("compression"), sum(h.ms for h in parts))
+
+
 def _echo_of(heard: str, spoken: str) -> bool:
     """Whether what was heard over an answer is the answer itself, come back
     through the microphone. Recognised from a loudspeaker it is rarely word
@@ -249,6 +278,9 @@ class Line:
         self.rest = np.zeros(0, np.float32)
         self.preroll: deque = deque(maxlen=PREROLL_WINDOWS)
         self.utt: list[np.ndarray] = []
+        self.loud: list[float] = []          # how much speech each window of the clip held
+        self.parts: list[dict] = []          # the clips of this turn before the one being heard: {"heard", "lost"}
+        self.echo = ""                       # what the call was saying when this turn began over it
         self.phase = "idle"
         self.run = self.sil = self.speech_windows = self.resume = 0
         self.t_end = 0                       # phone clock at the end of the newest audio
@@ -325,6 +357,7 @@ class Line:
             need = BARGE_WINDOWS if self._is_speaking() else START_WINDOWS
             if self.run >= need:
                 self.phase, self.utt = "speech", list(self.preroll)
+                self.loud, self.parts, self.echo = [p] * len(self.utt), [], ""
                 self.speech_windows, self.sil, self.run = need, 0, 0
                 self.preroll.clear()
                 self.emit("speech", on=True, speech_t=self.speech_t, proposal=self.speech_proposal)
@@ -347,6 +380,7 @@ class Line:
             self.preroll.append(w)
             return
         self.utt.append(w)
+        self.loud.append(p)
         if self.phase == "speech":
             if p >= OFF:
                 self.sil = 0
@@ -354,6 +388,8 @@ class Line:
             else:
                 self.sil += 1
             long = len(self.utt) * WIN_MS >= MAX_UTT_S * 1000
+            if long and len(self.parts) < MAX_PARTS:
+                return self._part()
             if self.sil >= KICK_WINDOWS or long:
                 # An utterance that reaches the cap is closed there, once: it
                 # used to flip between pause and speech on every window, each
@@ -375,10 +411,43 @@ class Line:
         self.sil += 1
         self._maybe_commit()
 
+    def _part(self) -> None:
+        """The caller has spoken for as long as the recogniser takes at once
+        and is still speaking: what there is goes to be recognised as a part
+        of their turn, and the turn goes on. It used to be answered there, in
+        the middle of a sentence. Cut where they were quietest, not where the
+        clip ran out, which is in a word more often than not."""
+        # Speech taken up again after a pause can be past the cap already; the recogniser takes 30 s.
+        end = min(len(self.utt), (MAX_UTT_S + 1) * 1000 // WIN_MS)
+        at = min(range(end - CUT_BACK_WINDOWS, end), key=lambda i: (sum(self.loud[i - 1:i + 2]), -i)) + 1
+        part = {"heard": None, "lost": False}
+        audio = np.concatenate(self.utt[:at])
+        self.parts.append(part)
+        self.utt, self.loud = self.utt[at:], self.loud[at:]
+        self._spawn(self._hear_part(part, audio))
+
+    async def _hear_part(self, part: dict, audio: np.ndarray) -> None:
+        try:
+            part["heard"] = await self.e.gpu.submit(0, self.e.stt.hear, audio, self.langs, self.lang,
+                                                    None if self.mode == "confirm" else self.hints, alive=lambda: not self.closed)
+        except Exception:
+            log.exception("call %s: recognition failed", self.id)
+        part["lost"] = part["heard"] is None
+        self._maybe_commit()                 # the end of the turn may be waiting for it
+
+    def _whole(self, last: models.Heard) -> models.Heard:
+        """The words of the whole turn: its earlier clips, each let in as a
+        turn of its own would be, and the last."""
+        if not self.parts:
+            return last
+        good = [h for h in [*(x["heard"] for x in self.parts), last] if not self._unheard(h)]
+        return _joined(good, self.lang) if good else last
+
     def _holding(self, w: np.ndarray, p: float) -> None:
         """A window while a committed turn's answer is held back."""
         pd = self.pend
         pd["tail"].append(w)
+        pd["loud"].append(p)
         self.preroll.append(w)
         if p >= ON:
             self.run += 1
@@ -405,6 +474,7 @@ class Line:
         self._retract(pd["n"])
         self._cut_off("resumed")
         self.phase, self.utt = "speech", pd["utt"] + pd["tail"]
+        self.loud, self.parts, self.echo = pd["loud"], pd["clips"], pd["echo"]
         self.speech_windows, self.sil, self.run = pd["speech_windows"] + self.run, 0, 0
         self.speech_t, self.speech_proposal = pd["speech_t"], pd["proposal"]
         self.merging = {"n": pd["n"], "parts": pd["parts"]}
@@ -482,6 +552,7 @@ class Line:
             return
         was_held, self.held = self.held, False
         self.phase, self.utt, self.run, self.sil = "idle", [], 0, 0
+        self.loud, self.parts, self.echo = [], [], ""
         self.heard = None
         self.vad.reset()
         merged, self.merging, self.barge_cutoff = self.merging, None, False
@@ -492,30 +563,33 @@ class Line:
             self.gate.set()
             self.emit("resume", utt=self.speaking["utt"] if self.speaking else self.utt_n)
 
-    def _screen(self, h: models.Heard) -> str | None:
-        """Why this must not be taken as something the caller said, or None."""
+    def _unheard(self, h: models.Heard) -> str | None:
+        """Why a recognition holds no words anybody said, or None."""
         text = _norm(h.text)
-        speech_ms = self.speech_windows * WIN_MS
         if not text:
             return "empty"
-        if speech_ms < MIN_SPEECH_MS:
-            return "too_short"
         if h.no_speech > 0.6 and h.avg_logprob < -0.8:
             return "no_speech"
         if h.avg_logprob < -1.1:
             return "low_confidence"
         if h.compression > 2.4:
             return "garbled"
-        if text in self.noise:
-            return "noise_phrase"
-        s = self.speaking
-        if self.held and s and _echo_of(h.text, s["text"]):
+        return "noise_phrase" if text in self.noise else None
+
+    def _screen(self, h: models.Heard) -> str | None:
+        """Why this must not be taken as something the caller said, or None."""
+        why = self._unheard(h)
+        if why != "empty" and self.speech_windows * WIN_MS < MIN_SPEECH_MS:
+            return "too_short"
+        if not why and self.echo and _echo_of(h.text, self.echo):
             return "echo"
-        return None
+        return why
 
     def _maybe_commit(self) -> None:
         if self.phase not in ("pause", "full") or self.heard is None:
             return
+        if any(x["heard"] is None and not x["lost"] for x in self.parts):
+            return                           # an earlier clip of the turn is still being read
         if self.phase == "full":
             return self._commit()
         done = (self.turn_p or 0.0) >= 0.5 and not self._trails(self.heard.text)
@@ -528,12 +602,20 @@ class Line:
         return any(len(t) <= len(words) and words[-len(t):] == t for t in self.trailing)
 
     def _commit(self) -> None:
-        heard, sid, utt, sil = self.heard, self.spec, self.utt, self.sil
+        if any(x["lost"] for x in self.parts):
+            return self._lost()              # words are missing from its middle: not to be answered as if whole
+        heard, sid, utt, sil = self._whole(self.heard), self.spec, self.utt, self.sil
+        if self.held and self.speaking:
+            self.echo = self.speaking["text"]
+        if self.echo:
+            heard = replace(heard, text=_past_echo(heard.text, self.echo))
+        loud, clips, echo = self.loud, self.parts, self.echo
         speech_ms, waited = self.speech_windows * WIN_MS, self.sil * WIN_MS
         drop = self._screen(heard)
         merged, self.merging = self.merging, None
         barged, self.barge_cutoff = self.barge_cutoff, False
         self.phase, self.utt, self.run, self.sil = "idle", [], 0, 0
+        self.loud, self.parts, self.echo = [], [], ""
         self.vad.reset()
         self.emit("speech", on=False)
         conf = {"avg_logprob": round(heard.avg_logprob, 3), "no_speech": round(heard.no_speech, 3),
@@ -570,7 +652,7 @@ class Line:
             # Nothing is heard of the answer until the caller has been silent
             # for the hold; if they speak on inside it, this turn goes on.
             self.release.clear()
-            self.pend = {"n": sid, "utt": utt, "tail": [], "sil": sil, "speech_windows": self.speech_windows,
+            self.pend = {"n": sid, "utt": utt, "tail": [], "loud": loud, "clips": clips, "echo": echo, "sil": sil, "speech_windows": self.speech_windows,
                          "speech_t": self.speech_t, "proposal": self.speech_proposal,
                          "parts": (merged["parts"] if merged else 0) + 1}
             if sil * WIN_MS >= self.hold_ms:

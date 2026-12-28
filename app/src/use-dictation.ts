@@ -19,7 +19,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, Image } from 'react-native';
 import { useSharedValue } from 'react-native-reanimated';
-import { dictationAvailable, endDictation, onTalk, setDictationCues, startTalk, stopTalk, type TalkEvent } from '../modules/talk';
+import { dictationAvailable, endDictation, onTalk, setDictationCues, setTalkUrl, startTalk, stopTalk, type TalkEvent } from '../modules/talk';
 import { dictatedText, NOTHING_DICTATED, REVEAL_MS, revealPace, revealStep, withWords, type Dictated } from './dictation';
 import { hasLang } from './lang';
 import { reach } from './reach';
@@ -44,8 +44,9 @@ export interface DictationOptions {
   /** What the box holds now, and how to change it. */
   text: string;
   setText: (t: string) => void;
-  /** Something went wrong and nothing was written: say so. */
-  onProblem: (why: 'lost' | 'microphone' | string) => void;
+  /** Something went wrong: nothing was written, or (`short`) the end of what
+   *  was said is missing. */
+  onProblem: (why: 'lost' | 'short' | 'microphone' | string) => void;
   /** Development: a 16 kHz mono WAV in the microphone's place. */
   audioFile?: string | null;
 }
@@ -91,12 +92,16 @@ export function useDictation(o: DictationOptions) {
   // The address, ahead of the tap, again whenever the computer changes, on
   // every return to the foreground, and after a line that failed.
   const asking = useRef(0);
-  const resolve = useRef<() => void>(() => {});
-  resolve.current = () => {
+  const resolve = useRef<(found?: (url: string) => void) => void>(() => {});
+  resolve.current = (found) => {
     const n = ++asking.current;
     url.current = null;
     if (!available || !host) return;
-    reach(host).then((at) => { if (n === asking.current) url.current = talkUrl(wsUrl(at.host, at.port, host.token)); }).catch(() => {});
+    reach(host).then((at) => {
+      if (n !== asking.current) return;
+      url.current = talkUrl(wsUrl(at.host, at.port, host.token));
+      found?.(url.current);
+    }).catch(() => {});
   };
   useEffect(() => {
     resolve.current();
@@ -134,6 +139,9 @@ export function useDictation(o: DictationOptions) {
       } else if (e.type === 'cue') {
         console.log(`[dictation] ${e.name} sound played out: began ${e.ms} ms after the tap, ${e.played_ms} ms long`);
       } else if (e.type === 'phase') {
+        // The line broke and is dialled again (nothing said is lost by it),
+        // at the address the computer has now.
+        if (e.phase === 'reconnecting') resolve.current((at) => { if (e.line === line.current) setTalkUrl(at); });
         if (e.phase === 'hearing') setPhase((p) => (p === 'finishing' ? p : 'hearing'));
         else if (e.phase === 'listening' || e.phase === 'thinking') setPhase((p) => (p === 'finishing' || p === 'opening' ? p : 'listening'));
       } else if (e.type === 'words') {
@@ -152,9 +160,8 @@ export function useDictation(o: DictationOptions) {
         setPhase('idle');
         const failed = e.reason !== 'done' && e.reason !== 'hangup' && e.reason !== 'replaced';
         if (failed) resolve.current();
-        if (!heard.current && failed) {
-          opts.current.onProblem(e.reason === 'lost' ? 'lost' : e.message || e.reason);
-        }
+        // A text that stops short looks finished to whoever sends it.
+        if (failed) opts.current.onProblem(heard.current ? 'short' : e.reason === 'lost' ? 'lost' : e.message || e.reason);
       }
   };
 

@@ -54,6 +54,13 @@ MAX_PHRASE_S = 24          # a phrase without a pause is closed here, under Whis
 ON, OFF = 0.5, 0.35
 MIN_SPEECH_MS = 160
 PROMPT_CHARS = 240         # the tail of what was already said, as Whisper's prompt
+# The words of the work itself, which the recogniser mishears inside a sentence
+# in another language: "AWS" was written "AVS", "ticket" "tiktik" and
+# "subagent" as three words of Turkish (28 Dec 2026). A call and a dictation
+# are both prompted with them; the panel's own list is `TRADE` in
+# web/src/lib/dictate.ts.
+TRADE = ("commit", "branch", "merge", "deploy", "pull request", "test", "build", "ticket", "subagent", "AWS",
+         "Claude", "Codex", "Gemini")
 FINAL, PREVIEW = 0, 2      # GPU priorities: a call's hearing is 0 and its voice 1
 
 
@@ -308,10 +315,13 @@ class DictationCall:
     land in the phone's text box and are sent, or not, by the person.
 
     A dictation does not outlive its socket. A call is taken up again after a
-    dropped line because a conversation has state; a dictation's state is the
-    text already in the box, which the phone has."""
+    dropped line because a conversation has state here; a dictation's state is
+    the text in the box and the audio not yet written down, and the client has
+    both: it opens another one and sends that audio again."""
 
     kind = "dictation"
+    # How the socket is closed says whether to dial again (1000 and 4401: no).
+    CLOSED = {"revoked": 4401, "engine": 1011, "shutdown": 1012}
     PROMPT_NAMES = 20
     HINT_CHARS = 300
     # A panel's list, as long as `POST /dictate` takes it (server.py): its
@@ -339,10 +349,7 @@ class DictationCall:
         self.finals: list[dict] = []
         self.pump: asyncio.Task | None = None
 
-    # The vocabulary of the work itself, which Whisper mishears inside a
-    # sentence in another language. The panel's dictation prompts with the
-    # same words (web/src/lib/dictate.ts, TRADE).
-    TRADE = ("commit", "branch", "merge", "deploy", "pull request", "test", "build")
+    TRADE = TRADE
 
     def _hint(self) -> str:
         """The names Whisper should spell right: the computer's projects, the
@@ -353,6 +360,10 @@ class DictationCall:
         if self.prompt:
             return self.prompt[:self.PANEL_HINT_CHARS]
         projects: list[str] = []
+        try:
+            projects += [p["name"] for p in self.server.db.divan.list_projects()]
+        except Exception:
+            pass
         try:
             projects += [p["name"] for p in self.server.policy.list_projects()[: self.PROMPT_NAMES]]
         except Exception:
@@ -463,7 +474,7 @@ class DictationCall:
         ws, self.ws = self.ws, None
         if ws is not None:
             try:
-                await ws.close(code=4401 if reason == "revoked" else 1000)
+                await ws.close(code=self.CLOSED.get(reason, 1000))
             except Exception:
                 pass
         waits = [f["wait_ms"] for f in self.finals if isinstance(f.get("wait_ms"), int) and not f.get("dropped")]
