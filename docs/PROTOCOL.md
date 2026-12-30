@@ -937,7 +937,7 @@ client never sees a key, and sees a password only on `vault.reveal`.
 | `vault.reveal` | `{id}` | `{password, notes}`, on this socket only: never an event, never logged, not masked. From then on the daemon masks that password wherever else it turns up |
 | `vault.save` | `{id?, name?, username?, password?, uri?, notes?, collection_id?}` | `{id}`. Without `id`, a new item (`name` required), into `collection_id` to share it, else the account's own. With `id`, a field left out stays as it was, and a replaced password goes into the item's history. An item does not move between the account's own vault and a collection |
 | `vault.delete` | `{id}` | `{}`; the item goes to the server's trash |
-| `vault.code` | `{}` | `{to, resend_in}`: a six-digit code was mailed to `to`, shown in part. Asked again within `resend_in` seconds, the same mail is the answer; ten mails an hour |
+| `vault.code` | `{lang?}` | `{to, resend_in}`: a six-digit code was mailed to `to`, shown in part, worded in `lang`. Asked again within `resend_in` seconds, the same mail is the answer; ten mails an hour |
 | `vault.unlock` | `{code}` | `{unlock, seconds}`. The four requests above carry `unlock` for the next `seconds` (600). A code works once, for ten minutes, and dies at the fifth wrong one |
 
 The last two exist for a computer whose `[vault]` has `code_to`

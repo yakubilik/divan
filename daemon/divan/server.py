@@ -457,9 +457,7 @@ class Server:
         self._shares_seeded = False
         # The person's passwords, on the Vaultwarden account `[vault]` names.
         self.vault = vaultmod.Vault(lambda: self.cfg.vault)
-        self.vault_lock = vault_lock.VaultLock(
-            lambda: self.cfg.vault,
-            lambda: push_words(vault_lock.MAIL_TEXT, "vault_code", self.cfg.language or self.cfg.default_lang))
+        self.vault_lock = vault_lock.VaultLock(lambda: self.cfg.vault)
         self._vault_shown: dict[str, str] = {}  # item id -> the password last revealed, to mask
         self.policy = PathPolicy(cfg.allowed_roots, cfg.denied_paths)
         self.sessions = SessionManager(self.db, cfg, self.broadcast, self.notify,
@@ -4734,8 +4732,10 @@ class Server:
 
     async def h_vault_code(self, dev: Device, d: dict) -> dict:
         """Mail the person the code that opens their passwords in a browser
-        (`vault_lock.py`)."""
-        answer = await asyncio.shield(self.vault_lock.send())
+        (`vault_lock.py`), in the language that browser's panel is in."""
+        lang = d["lang"] if d.get("lang") in DEVICE_LANGS else dev.lang
+        words = push_words(vault_lock.MAIL_TEXT, "vault_code", lang)
+        answer = await asyncio.shield(self.vault_lock.send(words))
         log.info("a vault code was asked for on %s", dev.name)
         return answer
 

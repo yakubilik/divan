@@ -63,9 +63,9 @@ def masked(address: str) -> str:
 
 
 class VaultLock:
-    def __init__(self, conf: Callable[[], dict], words: Callable[[], dict] = lambda: MAIL_TEXT["en"],
-                 run: Callable[..., Any] = subprocess.run, clock: Callable[[], float] = time.time) -> None:
-        self._conf, self._words, self._run, self._clock = conf, words, run, clock
+    def __init__(self, conf: Callable[[], dict], run: Callable[..., Any] = subprocess.run,
+                 clock: Callable[[], float] = time.time) -> None:
+        self._conf, self._run, self._clock = conf, run, clock
         self._code: str | None = None      # the mailed code still waiting to be typed
         self._tries = 0
         self._mails: list[float] = []      # when each of the last hour's codes was mailed
@@ -82,7 +82,7 @@ class VaultLock:
         if self._open.get(str(key or ""), 0) <= self._clock():
             raise VaultError("the passwords are locked: ask for a code (vault.code)", "vault_locked")
 
-    async def send(self) -> dict:
+    async def send(self, words: dict = MAIL_TEXT["en"]) -> dict:
         """Mail a code, unless the last one was only just mailed and still works."""
         conf = self._conf()
         to, command = str(conf.get("code_to") or ""), conf.get("code_mail")
@@ -100,12 +100,11 @@ class VaultLock:
                 since = 0
                 self._code = None
                 code = f"{secrets.randbelow(1_000_000):06d}"
-                await asyncio.to_thread(self._mail, command, to, str(conf.get("code_from") or to), code)
+                await asyncio.to_thread(self._mail, command, to, str(conf.get("code_from") or to), code, words)
                 self._code, self._tries = code, 0
         return {"to": masked(to), "resend_in": int(RESEND_S - since)}
 
-    def _mail(self, command: list, to: str, sender: str, code: str) -> None:
-        words = self._words()
+    def _mail(self, command: list, to: str, sender: str, code: str, words: dict) -> None:
         mail = EmailMessage()
         # The code is in the subject, so two codes are never folded into one thread.
         mail["Subject"] = words["subject"].format(code=code)

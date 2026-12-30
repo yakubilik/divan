@@ -471,7 +471,7 @@ ok('the page is locked: no item is on it, and it says a code is mailed', $('[dat
   && !rowOf('Bank') && !$('[data-vault-add]') && /A 6-digit code is sent to your e-mail/.test(text()), text().slice(0, 300));
 ok('coming to the page mails nothing', of('vault.code').length === 0);
 await click($('[data-vault-send]'));
-ok('a press does, and says where to', of('vault.code').length === 1 && /sent to a•••a@example\.com/.test(text()));
+ok('a press does, in the panel’s language, and says where to', of('vault.code').length === 1 && of('vault.code')[0].data.lang === 'en' && /sent to a•••a@example\.com/.test(text()));
 ok('…with a box that is ready for it', doc.activeElement === $('#vault-code') && $('#vault-code').autocomplete === 'one-time-code');
 ok('another cannot be sent at once', $('[data-vault-send]').disabled && /Send again \(\d+\)/.test($('[data-vault-send]').textContent));
 await type($('#vault-code'), '48 29');

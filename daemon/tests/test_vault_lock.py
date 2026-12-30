@@ -143,7 +143,8 @@ def test_every_request_for_the_vault_goes_through_it():
     srv.vault, srv._vault_shown, srv.vault_lock = Vault(), {}, lock
     handlers = [srv.h_vault_list, srv.h_vault_reveal, srv.h_vault_save, srv.h_vault_delete]
     assert [refused(h, device(), {"id": "i1"}) for h in handlers] == ["vault_locked"] * 4
-    asyncio.run(srv.h_vault_code(device(), {}))
+    asyncio.run(srv.h_vault_code(device(), {"lang": "en"}))
+    assert mailer.sent[-1][1]["Subject"] == f"{mailer.code()} is your Divan password code"
     key = asyncio.run(srv.h_vault_unlock(device(), {"code": mailer.code()}))["unlock"]
     for h in handlers:
         asyncio.run(h(device(), {"id": "i1", "unlock": key}))

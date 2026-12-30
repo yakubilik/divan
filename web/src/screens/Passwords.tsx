@@ -17,7 +17,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Modal, ModalHead } from '../components/Modal';
 import { copyForAMinute, copyText } from '../lib/clipboard';
 import { useFleet } from '../lib/fleet';
-import { t } from '../lib/i18n';
+import { activeLang, t } from '../lib/i18n';
 import {
   collectionLabel, keepUnlock, linkOf, matching, newPassword, REVEAL_MS, unlockOf,
   type VaultCollection, type VaultItem, type VaultList, type VaultSecret,
@@ -109,7 +109,7 @@ export function Passwords({ hostKey }: { hostKey: string }) {
     // padding, under the computer picker.
     <div className="dv-vault" data-passwords={load.state} style={{ display: 'flex', flexDirection: 'column', gap: 14, minWidth: 0 }}>
       <SectionHeader kind="page" title={t('shellPasswords')} />
-      {load.state === 'locked' && !open && <EmptyState title={t('vaultLocked')} body={unlock} style={{ padding: '8px 0' }} />}
+      {load.state === 'locked' && !open && unlock}
       {load.state === 'loading' && <p className="dv-vault-said">{t('vaultReading')}</p>}
       {!!list?.items.length && (
         <div className="dv-vault-bar">
@@ -196,7 +196,7 @@ function Unlock({ call, onOpened }: { call: Call; onOpened: (unlock: string, sec
     }
   };
   const send = () => attempt(async () => {
-    const r = await call<{ to: string; resend_in: number }>('vault.code');
+    const r = await call<{ to: string; resend_in: number }>('vault.code', { lang: activeLang() });
     setTo(r.to);
     setWait(r.resend_in);
   });
