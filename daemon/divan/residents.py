@@ -1124,6 +1124,8 @@ class Scheduler:
         self.tasks: dict[int, asyncio.Task] = {}
         #: The runs in flight that were given more than the default limit, until their task ends.
         self._long: set[int] = set()
+        #: Routine id -> the occurrence a tick passed over because the long places were taken.
+        self._aside: dict[str, float] = {}
         self._rechecking: asyncio.Task | None = None
         self._delivering: set[int] = set()
         self._delivery_slots = asyncio.Semaphore(MAX_PARALLEL)
@@ -1317,7 +1319,7 @@ class Scheduler:
             elif now - slot > grace_s(sched, now):
                 # Missed while the computer was off or asleep: one row says so,
                 # however many occurrences went by.
-                waited = run_timeout_s(r) > RUN_TIMEOUT_S and len(self._long) >= MAX_PARALLEL - 1
+                waited = self._aside.pop(r["id"], None) == slot
                 self.store.claim(r, slot, status="skipped",
                                  note="too late to run: " + (
                                      "the places for runs with a longer limit were taken" if waited
@@ -1341,7 +1343,9 @@ class Scheduler:
             if not self._room():
                 break                       # still due; the next tick takes it
             if not self._room(r):
-                continue                    # a long one waits for a long one; the others go on
+                self._aside[r["id"]] = slot     # a long one waits for a long one; the others go on
+                continue
+            self._aside.pop(r["id"], None)
             run_id = self.store.claim(r, slot)
             self.store.set_routine(r["id"], **advance)
             if run_id is None:

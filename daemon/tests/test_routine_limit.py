@@ -212,6 +212,13 @@ def test_a_long_routine_that_waited_past_its_grace_says_what_it_waited_for(tmp_p
         sched.tick()
         skipped = store.runs(waiting)[0]
         assert skipped["status"] == "skipped" and "longer limit" in skipped["note"]
+
+        # Late with no tick in between (the computer slept): nothing passed this one over.
+        d = sched.add("user:ops", "Long d", "Takes hours.", "every 30m", max_minutes=120)["id"]
+        now[0] += 1801.0 + 1000.0
+        sched.tick()
+        missed = store.runs(d)[0]
+        assert missed["status"] == "skipped" and "asleep" in missed["note"]
         for rid in (a, b, c):
             host.gate(f"chat-{rid}").set()
         await asyncio.gather(*sched.tasks.values())
