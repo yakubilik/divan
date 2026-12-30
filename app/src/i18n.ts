@@ -1013,6 +1013,7 @@ const en = {
   errVaultInvalid: 'The vault did not accept this item as it is.',
   errVaultRefused: 'The vault server refused this.',
   errVaultCrypto: 'This item could not be opened with this account.',
+  errVaultLocked: 'This phone was paired with a link a browser used too. Pair it again with one of its own.',
   // Composed lines: counts, ages and sentences built around a figure.
   scrCouldNotAsk: 'Could not ask the computer about its screen',
   scrClipboardTooLong: 'That is {n} characters; the clipboard takes {max} at most.',
@@ -1207,7 +1208,7 @@ const ERR_KEYS: Record<string, Key> = {
   vault_not_set_up: 'errVaultNotSetUp', vault_unreachable: 'errVaultUnreachable', vault_auth: 'errVaultAuth',
   vault_no_password: 'errVaultNoPassword', vault_kdf: 'errVaultKdf', vault_missing: 'errVaultMissing',
   vault_read_only: 'errVaultReadOnly', vault_hidden: 'errVaultHidden', vault_invalid: 'errVaultInvalid',
-  vault_refused: 'errVaultRefused', vault_crypto: 'errVaultCrypto',
+  vault_refused: 'errVaultRefused', vault_crypto: 'errVaultCrypto', vault_locked: 'errVaultLocked',
   // `ustabasi_refused` is deliberately absent: the queue's CLI answers in its
   // own words ("ustabasi is not installed on this machine", "note too long"),
   // and a sentence of ours in its place would say less than it does. So is

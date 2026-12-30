@@ -945,7 +945,8 @@ The last two exist for a computer whose `[vault]` has `code_to`
 answer `vault_locked` to a device without a live `unlock`. The phone app is not
 asked: it asks the phone's own lock before it shows the screen, unless the phone
 has none or the app is older than that. A device that a browser has ever greeted
-from is never taken for a phone. Nor is this computer's command line asked, which
+from is never taken for a phone, so a phone paired with the link a browser used
+too is refused until it is paired with one of its own. Nor is this computer's command line asked, which
 is how an agent runs `divan vault`. So the code guards the panel's Passwords page,
 not the vault from somebody who can already talk to an agent or a terminal here,
 or pair a phone.
@@ -955,7 +956,7 @@ Errors carry a `code`: `vault_not_set_up` (no `[vault]` here), `vault_unreachabl
 `vault_kdf` (an Argon2 account, or PBKDF2 rounds out of range), `vault_missing`,
 `vault_read_only`, `vault_hidden`, `vault_invalid`, `vault_refused`, `vault_crypto`,
 `vault_locked`, `vault_code_wrong`, `vault_code_expired`, `vault_code_wait` (the
-hour's mails are spent), `vault_code_mail` (it could not be mailed).
+hour's mails are spent, or five wrong codes were typed within the last minute), `vault_code_mail` (it could not be mailed).
 A refused sign-in is not tried again for a minute.
 
 ## Handovers

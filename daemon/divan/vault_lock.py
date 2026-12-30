@@ -103,6 +103,8 @@ class VaultLock:
                 await asyncio.to_thread(self._mail, command, to, str(conf.get("code_from") or to), code, words)
                 # Only now: until this one is out, the one before it still works.
                 self._code, self._sent, self._tries = code, self._clock(), 0
+            elif self._code is None:    # five wrong tries, and the minute is not over
+                raise VaultError("too many wrong codes; ask for a new one in a minute", "vault_code_wait")
             return {"to": masked(to), "resend_in": int(RESEND_S - (self._clock() - self._sent))}
 
     def _mail(self, command: list, to: str, sender: str, code: str, words: dict) -> None:

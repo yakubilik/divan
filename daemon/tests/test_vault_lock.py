@@ -121,8 +121,8 @@ def test_a_code_dies_after_ten_minutes_and_after_five_wrong_ones():
     assert [refused(lock.unlock, w) for w in (wrong, "", None, "é" * 6)] == ["vault_code_wrong"] * 4
     assert refused(lock.unlock, wrong) == "vault_code_expired"
     assert refused(lock.unlock, mailer.code()) == "vault_code_expired"
-    # Five wrong ones do not buy the next mail any sooner.
-    assert asyncio.run(lock.send())["resend_in"] == 60 and len(mailer.sent) == 2
+    # Five wrong ones do not buy the next mail any sooner, and nobody is told one went.
+    assert refused(lock.send) == "vault_code_wait" and len(mailer.sent) == 2
     clock.now += 60
     asyncio.run(lock.send())
     lock.unlock(mailer.code())

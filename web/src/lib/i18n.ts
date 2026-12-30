@@ -234,7 +234,7 @@ const en = {
   errVaultLocked: 'The passwords are locked.',
   errVaultCodeWrong: 'That is not the code that was mailed.',
   errVaultCodeExpired: 'That code no longer works. Send a new one.',
-  errVaultCodeWait: 'Too many codes were sent. Try again in an hour.',
+  errVaultCodeWait: 'Too many codes for now. Try again in a little while.',
   errVaultCodeMail: 'The code could not be mailed.',
   wsNotConnected: 'not connected to the computer', wsDropped: 'connection lost', wsTimeout: 'timed out',
   errStaleFrame: 'That frame has expired. Wait for a fresh frame.',
