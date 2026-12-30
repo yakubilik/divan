@@ -46,8 +46,13 @@ That is the product. What the design does is bound it.
   `exposure`, `destruction`); one left out runs without asking, in every mode.
 - *Secrets leaking into scrollback.* Output is scrubbed for key-shaped strings
   (`sk-ant-`, `ghp_`, `AKIA`, bot tokens…) before it is stored or sent.
-- *A phone that leaves your pocket.* Face ID can lock the app, and can be
-  required again before a chat enters bypass mode.
+- *A phone that leaves your pocket.* Face ID can lock the app, can be required
+  again before a chat enters bypass mode, and is asked before the passwords open,
+  on a phone that has a lock and an app new enough to ask.
+- *A browser left open.* With `code_to` in `[vault]`, the panel's Passwords page
+  asks for a code mailed to you and closes again after ten minutes. It guards
+  that page and no more: whoever has the browser can still ask an agent or a
+  terminal for a password, or pair a phone of their own.
 - *`/files` being used to read the disk.* It answers only with a valid device
   token, and only for two kinds of path: something the phone itself uploaded,
   under `~/.divan/uploads`, or a file the agent wants you to see — a

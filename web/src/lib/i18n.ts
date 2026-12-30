@@ -231,6 +231,11 @@ const en = {
   errVaultInvalid: 'The vault did not accept this item as it is.',
   errVaultRefused: 'The vault server refused this.',
   errVaultCrypto: 'This item could not be opened with this account.',
+  errVaultLocked: 'The passwords are locked.',
+  errVaultCodeWrong: 'That is not the code that was mailed.',
+  errVaultCodeExpired: 'That code no longer works. Send a new one.',
+  errVaultCodeWait: 'Too many codes for now. Try again in a little while.',
+  errVaultCodeMail: 'The code could not be mailed.',
   wsNotConnected: 'not connected to the computer', wsDropped: 'connection lost', wsTimeout: 'timed out',
   errStaleFrame: 'That frame has expired. Wait for a fresh frame.',
   // an agent's browser waiting on the person's hands: a captcha, a site's
@@ -1427,6 +1432,12 @@ const en = {
   machineMore: 'more',
   vaultNote: 'the password vault this computer signs in to',
   vaultReading: 'Reading the vault…',
+  vaultLockedBody: 'A 6-digit code is sent to your e-mail. It opens your passwords for 10 minutes.',
+  vaultSendCode: 'Send code',
+  vaultCodeSent: 'The code was sent to {to}.',
+  vaultCode: '6-digit code',
+  vaultSendAgain: 'Send again',
+  vaultSendAgainIn: 'Send again ({n})',
   vaultSearch: 'Search by name, username or address',
   vaultNew: 'New password',
   vaultNotSetUp: 'No password vault on this computer',
@@ -2362,7 +2373,9 @@ const ERR_KEYS: Record<string, Key> = {
   vault_not_set_up: 'errVaultNotSetUp', vault_unreachable: 'errVaultUnreachable', vault_auth: 'errVaultAuth',
   vault_no_password: 'errVaultNoPassword', vault_kdf: 'errVaultKdf', vault_missing: 'errVaultMissing',
   vault_read_only: 'errVaultReadOnly', vault_hidden: 'errVaultHidden', vault_invalid: 'errVaultInvalid',
-  vault_refused: 'errVaultRefused', vault_crypto: 'errVaultCrypto',
+  vault_refused: 'errVaultRefused', vault_crypto: 'errVaultCrypto', vault_locked: 'errVaultLocked',
+  vault_code_wrong: 'errVaultCodeWrong', vault_code_expired: 'errVaultCodeExpired',
+  vault_code_wait: 'errVaultCodeWait', vault_code_mail: 'errVaultCodeMail',
 };
 
 /** Daemon error codes whose English text is already the best thing to show

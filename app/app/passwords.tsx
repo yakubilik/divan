@@ -11,6 +11,7 @@ import { BackRow } from '../src/components/waiting';
 import { Shell } from '../src/components/shell';
 import { Icon } from '../src/components/icon';
 import { Text, TextInput } from '../src/components/text';
+import { behindVaultDoor } from '../src/components/vault-door';
 
 /** Settings › more › Passwords: the login items of the vault the computer
  *  signs in to (`daemon/divan/vault.py`).
@@ -23,7 +24,7 @@ import { Text, TextInput } from '../src/components/text';
  *  A computer that has stopped answering shows the list it last gave, read
  *  only: nothing here can be added from it, and what an item's page needs the
  *  computer for is not offered there either. */
-export default function Passwords() {
+export default behindVaultDoor(function Passwords() {
   const router = useRouter();
   const go = useNavGuard();
   const T = useT();
@@ -102,4 +103,4 @@ export default function Passwords() {
       </ScrollView>
     </Shell>
   );
-}
+});

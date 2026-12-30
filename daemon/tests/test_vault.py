@@ -20,6 +20,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from divan import secret_values, vault
 from divan.vault import VaultError, decrypt, encrypt
+from divan.vault_lock import VaultLock
 
 EMAIL = "agent@example.com"
 PASSWORD = "correct horse battery staple"
@@ -346,7 +347,7 @@ def test_a_revealed_password_is_masked_from_then_on():
             return {"password": next(passwords), "notes": "door code 4711"}
 
     srv = Server.__new__(Server)
-    srv.vault, srv._vault_shown = Stub(), {}
+    srv.vault, srv._vault_shown, srv.vault_lock = Stub(), {}, VaultLock(dict)
     try:
         answer = asyncio.run(srv.h_vault_reveal(SimpleNamespace(name="phone"), {"id": "i1"}))
         assert answer["password"] == "pw-revealed-123" and "vault.reveal" in UNSCRUBBED_TYPES

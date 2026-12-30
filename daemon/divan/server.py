@@ -41,7 +41,7 @@ from .supervisor import supervisor
 from .updater import Updater
 from .config import CONFIG_DIR, Config, DB_PATH, SEEN_ADDRS_MAX, UPLOAD_DIR, Device, chat_scratch
 from .db import DB
-from . import agent_memory, askpass, hermes, secret_share, secret_values, vault as vaultmod
+from . import agent_memory, askpass, hermes, secret_share, secret_values, vault as vaultmod, vault_lock
 from .talk.service import TalkService, can_run as talk_can_run
 from . import lang as langmod
 from . import brand as brandmod
@@ -491,6 +491,7 @@ class Server:
         self._shares_seeded = False
         # The person's passwords, on the Vaultwarden account `[vault]` names.
         self.vault = vaultmod.Vault(lambda: self.cfg.vault)
+        self.vault_lock = vault_lock.VaultLock(lambda: self.cfg.vault)
         self._vault_shown: dict[str, str] = {}  # item id -> the password last revealed, to mask
         self.policy = PathPolicy(cfg.allowed_roots, cfg.denied_paths)
         self.sessions = SessionManager(self.db, cfg, self.broadcast, self.notify,
@@ -4820,11 +4821,27 @@ class Server:
     async def h_vault_list(self, dev: Device, d: dict) -> dict:
         """The person's login items and the collections they may share into,
         without a single password (`vault.py`)."""
+        self.vault_lock.check(dev, d.get("unlock"))
         return await self.vault.listing()
+
+    async def h_vault_code(self, dev: Device, d: dict) -> dict:
+        """Mail the person the code that opens their passwords in a browser
+        (`vault_lock.py`), in the language that browser's panel is in."""
+        lang = d["lang"] if d.get("lang") in DEVICE_LANGS else dev.lang
+        words = push_words(vault_lock.MAIL_TEXT, "vault_code", lang)
+        answer = await asyncio.shield(self.vault_lock.send(words))
+        log.info("a vault code was asked for on %s", dev.name)
+        return answer
+
+    async def h_vault_unlock(self, dev: Device, d: dict) -> dict:
+        answer = self.vault_lock.unlock(d.get("code"))
+        log.info("the vault was unlocked on %s", dev.name)
+        return answer
 
     async def h_vault_reveal(self, dev: Device, d: dict) -> dict:
         """One item's password and notes, answered on this socket only: never
         logged, never an event."""
+        self.vault_lock.check(dev, d.get("unlock"))
         item_id = str(d.get("id") or "")
         answer = await self.vault.reveal(item_id)
         # The password is masked from now on wherever else it turns up: an
@@ -4843,11 +4860,13 @@ class Server:
     async def h_vault_save(self, dev: Device, d: dict) -> dict:
         """Add an item (into a collection, to share it), or change one. A
         socket that drops mid-save does not cut the write short."""
+        self.vault_lock.check(dev, d.get("unlock"))
         answer = await asyncio.shield(self.vault.save(d))
         log.info("vault item %s %s on %s", answer["id"], "changed" if d.get("id") else "added", dev.name)
         return answer
 
     async def h_vault_delete(self, dev: Device, d: dict) -> dict:
+        self.vault_lock.check(dev, d.get("unlock"))
         item_id = str(d.get("id") or "")
         await asyncio.shield(self.vault.delete(item_id))
         log.info("vault item %s moved to the trash on %s", item_id, dev.name)
@@ -4964,6 +4983,7 @@ class Server:
             # Self-heal a browser or peer-gateway device marked `app = True` by
             # an earlier daemon when a helper script greeted with `device_name`.
             dev.app = False
+        dev.web = dev.web or surface == "web"
         conn = getattr(self, "conns", {}).get(ws) if ws is not None else None
         if conn is not None:
             conn.surface = surface

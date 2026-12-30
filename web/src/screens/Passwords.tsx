@@ -8,14 +8,18 @@
  *  and lands in the state of the one view that asked for it, which lets go of
  *  it when it closes or after `REVEAL_MS`, whichever comes first. Nothing here
  *  writes it to a store, the address or the console.
+ *
+ *  A computer set up to mail a code answers `vault_locked` until it is typed in
+ *  (`Unlock`), and again ten minutes later. A form being written is put out of
+ *  sight with everything else, and comes back as it was.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Modal, ModalHead } from '../components/Modal';
 import { copyForAMinute, copyText } from '../lib/clipboard';
 import { useFleet } from '../lib/fleet';
-import { t } from '../lib/i18n';
+import { activeLang, t } from '../lib/i18n';
 import {
-  collectionLabel, linkOf, matching, newPassword, REVEAL_MS,
+  collectionLabel, keepUnlock, linkOf, matching, newPassword, REVEAL_MS, unlockOf,
   type VaultCollection, type VaultItem, type VaultList, type VaultSecret,
 } from '../lib/vault';
 import { Card, EmptyState, Monogram, Row, SectionHeader, Select } from '../ui/divan';
@@ -36,26 +40,56 @@ type Open =
    *  Null where they could not be read: the form leaves them out. */
   | { kind: 'edit'; item: VaultItem; notes: string | null };
 
-const call = <T,>(hostKey: string, type: string, data: Record<string, unknown> = {}) =>
-  useFleet.getState().call<T>(hostKey, type, data);
+/** A request about this computer's vault, with what the code opened. */
+type Call = <T>(type: string, data?: Record<string, unknown>) => Promise<T>;
 
 const DOTS = '•'.repeat(12);
 
 export function Passwords({ hostKey }: { hostKey: string }) {
-  const [load, setLoad] = useState<Load>({ state: 'loading' });
+  const [last, setLoad] = useState<Load>({ state: 'loading' });
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState<Open | null>(null);
+  const [locked, setLocked] = useState(false);
+  const load = locked ? { state: 'locked' as const } : last;
+
+  // An item being read closes with the vault; a form keeps what was typed.
+  const lock = useCallback(() => {
+    setLocked(true);
+    setOpen((o) => (o?.kind === 'view' ? null : o));
+  }, []);
+  const call = useCallback<Call>(async (type, data = {}) => {
+    const held = unlockOf(hostKey);
+    try {
+      return await useFleet.getState().call(hostKey, type, held ? { ...data, unlock: held.unlock } : data);
+    } catch (e: any) {
+      if (e?.code === 'vault_locked') lock();
+      throw e;
+    }
+  }, [hostKey, lock]);
 
   // A read after a save keeps the list on screen until the new one is in.
   const read = useCallback(async () => {
     try {
-      const r = await call<Partial<VaultList>>(hostKey, 'vault.list');
+      const r = await call<Partial<VaultList>>('vault.list');
       setLoad({ state: 'ok', list: { items: r?.items ?? [], collections: r?.collections ?? [], unreadable: r?.unreadable ?? 0 } });
     } catch (e: any) {
       setLoad(e?.code === 'vault_not_set_up' ? { state: 'none' } : { state: 'failed', message: e?.message || t('error') });
     }
-  }, [hostKey]);
+  }, [call]);
   useEffect(() => { void read(); }, [read]);
+  // Locked again when its time is up, whether or not anybody asks for anything.
+  // Looked at every second: one long timer stands still while a laptop sleeps.
+  useEffect(() => {
+    if (locked || !unlockOf(hostKey)) return;
+    const h = window.setInterval(() => { if (!unlockOf(hostKey)) lock(); }, 1000);
+    return () => window.clearInterval(h);
+  }, [hostKey, locked, lock]);
+  const opened = (unlock: string, seconds: number) => {
+    keepUnlock(hostKey, unlock, seconds);
+    setLocked(false);
+    setLoad((l) => (l.state === 'ok' ? l : { state: 'loading' }));
+    void read();
+  };
 
   const list = load.state === 'ok' ? load.list : null;
   const shown = useMemo(() => (list ? matching(list.items, query) : []), [list, query]);
@@ -71,6 +105,7 @@ export function Passwords({ hostKey }: { hostKey: string }) {
     // padding, under the computer picker.
     <div className="dv-vault" data-passwords={load.state} style={{ display: 'flex', flexDirection: 'column', gap: 14, minWidth: 0 }}>
       <SectionHeader kind="page" title={t('shellPasswords')} />
+      {locked && <Unlock call={call} onOpened={opened} />}
       {load.state === 'loading' && <p className="dv-vault-said">{t('vaultReading')}</p>}
       {!!list?.items.length && (
         <div className="dv-vault-bar">
@@ -109,14 +144,79 @@ export function Passwords({ hostKey }: { hostKey: string }) {
       )}
 
       {open?.kind === 'view' && (
-        <ItemView hostKey={hostKey} item={open.item} onClose={() => setOpen(null)} onGone={done}
-          onEdit={(notes) => setOpen({ kind: 'edit', item: open.item, notes })} />
+        // Not into the form when reading the notes is what found it locked.
+        <ItemView call={call} item={open.item} onClose={() => setOpen(null)} onGone={done}
+          onEdit={(notes) => setOpen((o) => o && { kind: 'edit', item: open.item, notes })} />
       )}
       {(open?.kind === 'add' || open?.kind === 'edit') && (
-        <ItemForm hostKey={hostKey} item={open.kind === 'edit' ? open.item : null}
-          notes={open.kind === 'edit' ? open.notes : ''} collections={list?.collections ?? []}
-          onSaved={done} onClose={() => setOpen(null)} />
+        <div hidden={locked}>
+          <ItemForm call={call} item={open.kind === 'edit' ? open.item : null}
+            notes={open.kind === 'edit' ? open.notes : ''} collections={last.state === 'ok' ? last.list.collections : []}
+            onSaved={done} onClose={() => setOpen(null)} />
+        </div>
       )}
+    </div>
+  );
+}
+
+/** The code that opens the vault: mailed when it is asked for, never by just
+ *  coming to the page, and sent as soon as its sixth digit is in. */
+function Unlock({ call, onOpened }: { call: Call; onOpened: (unlock: string, seconds: number) => void }) {
+  /** Where the last code went, as much of the address as the computer says. */
+  const [to, setTo] = useState('');
+  const [wait, setWait] = useState(0);
+  const [code, setCode] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [refused, setRefused] = useState('');
+  useEffect(() => {
+    if (!wait) return;
+    const h = window.setTimeout(() => setWait(wait - 1), 1000);
+    return () => window.clearTimeout(h);
+  }, [wait]);
+
+  const attempt = async (what: () => Promise<void>) => {
+    setBusy(true);
+    setRefused('');
+    try {
+      await what();
+    } catch (e: any) {
+      setRefused(e?.message || t('error'));
+    } finally {
+      setCode('');
+      setBusy(false);
+    }
+  };
+  const send = () => attempt(async () => {
+    const r = await call<{ to: string; resend_in: number }>('vault.code', { lang: activeLang() });
+    setTo(r.to);
+    setWait(r.resend_in);
+  });
+  const type = (typed: string) => {
+    const digits = typed.replace(/\D/g, '').slice(0, 6);
+    setCode(digits);
+    if (digits.length === 6) {
+      void attempt(async () => {
+        const r = await call<{ unlock: string; seconds: number }>('vault.unlock', { code: digits });
+        onOpened(r.unlock, r.seconds);
+      });
+    }
+  };
+
+  return (
+    <div className="dv-vault-unlock" data-vault-unlock={to ? 'sent' : 'ask'}>
+      <p>{to ? t('vaultCodeSent', { to }) : t('vaultLockedBody')}</p>
+      {!!to && (
+        <div className="dv-field">
+          <label htmlFor="vault-code">{t('vaultCode')}</label>
+          <input id="vault-code" name="vault-code" autoFocus inputMode="numeric" autoComplete="one-time-code"
+            readOnly={busy} value={code} onChange={(e) => type(e.target.value)} />
+        </div>
+      )}
+      {!!refused && <p className="dv-vault-said" role="alert" data-bad="">{refused}</p>}
+      <button type="button" className={`dv-btn dv-hit${to ? '' : ' dv-btn--primary'}`} data-vault-send=""
+        disabled={busy || wait > 0} onClick={() => void send()}>
+        {!to ? t('vaultSendCode') : wait ? t('vaultSendAgainIn', { n: wait }) : t('vaultSendAgain')}
+      </button>
     </div>
   );
 }
@@ -150,8 +250,8 @@ function IconButton({ label, icon, onClick, disabled, ...data }: {
  *  copy and held only here. An item whose collection hides its password from
  *  this account offers neither: the daemon would refuse (`vault_hidden`), and
  *  its notes come only with the password. */
-function ItemView({ hostKey, item, onEdit, onGone, onClose }: {
-  hostKey: string; item: VaultItem;
+function ItemView({ call, item, onEdit, onGone, onClose }: {
+  call: Call; item: VaultItem;
   /** Null: the notes could not be read, and the form leaves them out. */
   onEdit: (notes: string | null) => void;
   /** It went to the trash. */
@@ -182,7 +282,7 @@ function ItemView({ hostKey, item, onEdit, onGone, onClose }: {
     if (secret) return secret;
     setBusy(true);
     try {
-      const r = await call<Partial<VaultSecret>>(hostKey, 'vault.reveal', { id: item.id });
+      const r = await call<Partial<VaultSecret>>('vault.reveal', { id: item.id });
       const got = { password: String(r?.password ?? ''), notes: String(r?.notes ?? '') };
       setSecret(got);
       return got;
@@ -212,7 +312,7 @@ function ItemView({ hostKey, item, onEdit, onGone, onClose }: {
   const remove = async () => {
     setBusy(true);
     try {
-      await call(hostKey, 'vault.delete', { id: item.id });
+      await call('vault.delete', { id: item.id });
       onGone();
     } catch (e: any) {
       setSaid({ text: e?.message || t('error'), bad: true });
@@ -308,8 +408,8 @@ function ItemView({ hostKey, item, onEdit, onGone, onClose }: {
 /** A new item, or one being changed. On a change only what was changed is
  *  sent, and an empty password field is the password left as it is. Where an
  *  item is shared is chosen when it is made: the daemon does not move one. */
-function ItemForm({ hostKey, item, notes: notesNow, collections, onSaved, onClose }: {
-  hostKey: string; item: VaultItem | null; notes: string | null; collections: VaultCollection[];
+function ItemForm({ call, item, notes: notesNow, collections, onSaved, onClose }: {
+  call: Call; item: VaultItem | null; notes: string | null; collections: VaultCollection[];
   onSaved: () => void; onClose: () => void;
 }) {
   // Notes that could not be read are not in the form, so never sent.
@@ -350,10 +450,11 @@ function ItemForm({ hostKey, item, notes: notesNow, collections, onSaved, onClos
     setBusy(true);
     setRefused('');
     try {
-      await call(hostKey, 'vault.save', data);
+      await call('vault.save', data);
       onSaved();
     } catch (e: any) {
-      setRefused(e?.message || t('error'));
+      // Locked is asked about on the page; the next Save sends this again.
+      setRefused(e?.code === 'vault_locked' ? '' : e?.message || t('error'));
       setBusy(false);
     }
   };

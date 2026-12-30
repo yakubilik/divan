@@ -23,7 +23,7 @@
         "NSAppTransportSecurity": {
           "NSAllowsArbitraryLoads": true
         },
-        "NSFaceIDUsageDescription": "To lock the app, and to confirm before a chat enters bypass mode.",
+        "NSFaceIDUsageDescription": "To lock the app, to open your passwords, and to confirm before a chat enters bypass mode.",
         "NSPhotoLibraryUsageDescription": "To attach a photo to a chat.",
         "NSMicrophoneUsageDescription": "To record a voice message, and to hear you on a call.",
         "UIBackgroundModes": [
@@ -75,7 +75,7 @@
       [
         "expo-local-authentication",
         {
-          "faceIDPermission": "To lock the app, and to confirm before a chat enters bypass mode."
+          "faceIDPermission": "To lock the app, to open your passwords, and to confirm before a chat enters bypass mode."
         }
       ],
       [

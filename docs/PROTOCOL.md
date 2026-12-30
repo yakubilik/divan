@@ -938,11 +938,26 @@ client never sees a key, and sees a password only on `vault.reveal`.
 | `vault.reveal` | `{id}` | `{password, notes}`, on this socket only: never an event, never logged, not masked. From then on the daemon masks that password wherever else it turns up |
 | `vault.save` | `{id?, name?, username?, password?, uri?, notes?, collection_id?}` | `{id}`. Without `id`, a new item (`name` required), into `collection_id` to share it, else the account's own. With `id`, a field left out stays as it was, and a replaced password goes into the item's history. An item does not move between the account's own vault and a collection |
 | `vault.delete` | `{id}` | `{}`; the item goes to the server's trash |
+| `vault.code` | `{lang?}` | `{to, resend_in}`: a six-digit code was mailed to `to`, shown in part, worded in `lang`. Asked again within `resend_in` seconds, no second mail goes out; ten mails an hour |
+| `vault.unlock` | `{code}` | `{unlock, seconds}`. The four requests above carry `unlock` for the next `seconds` (600). A code works once, for ten minutes, and dies at the fifth wrong one |
+
+The last two exist for a computer whose `[vault]` has `code_to`
+(`daemon/divan/vault_lock.py`, where the settings are). There the four requests
+answer `vault_locked` to a device without a live `unlock`. The phone app is not
+asked: it asks the phone's own lock before it shows the screen, unless the phone
+has none or the app is older than that. A device that a browser has ever greeted
+from is never taken for a phone, so a phone paired with the link a browser used
+too is refused until it is paired with one of its own. Nor is this computer's command line asked, which
+is how an agent runs `divan vault`. So the code guards the panel's Passwords page,
+not the vault from somebody who can already talk to an agent or a terminal here,
+or pair a phone.
 
 Errors carry a `code`: `vault_not_set_up` (no `[vault]` here), `vault_unreachable`,
 `vault_auth`, `vault_no_password` (the master password is not in the keychain),
 `vault_kdf` (an Argon2 account, or PBKDF2 rounds out of range), `vault_missing`,
-`vault_read_only`, `vault_hidden`, `vault_invalid`, `vault_refused`, `vault_crypto`.
+`vault_read_only`, `vault_hidden`, `vault_invalid`, `vault_refused`, `vault_crypto`,
+`vault_locked`, `vault_code_wrong`, `vault_code_expired`, `vault_code_wait` (the
+hour's mails are spent, or five wrong codes were typed within the last minute), `vault_code_mail` (it could not be mailed).
 A refused sign-in is not tried again for a minute.
 
 ## Handovers
