@@ -21,7 +21,7 @@ way a brand pack is ([BRANDING.md](BRANDING.md)).
 | Their secrets | `~/Library/Keychains/divan.keychain-db`, opened by `divan-serve`, named to the daemon as `DIVAN_KEYCHAIN` | theirs |
 | The shared code | `paths.code` (`/opt/divan`): the admin's checkout, mirrored on the admin's commit | the admin's; people read |
 | The shared Hermes | `paths.hermes`: the admin's Hermes, on the admin's commit; each person's home is their `~/.hermes` | the admin's; people read |
-| The shared brain | `paths.brain`: rules, skills and project memory every agent reads; `memory/index.md` imports every product's memory, so the brain's `CLAUDE.md` can import them all at once | the admin's; people read |
+| The shared brain | `paths.brain`: rules, skills and project memory every agent reads; `memory/index.md`, which the brain's `CLAUDE.md` imports, loads each product's short file into every chat and lists the topic files ([below](#shared-project-memory)) | the admin's; people read |
 | The memory inbox | `paths.memory_inbox/<product>/`: notes for the project memory, left by the review after a turn ([below](#shared-project-memory)) | the admin's; people add to it, never delete from it, by an ACL |
 | The company repos | `paths.repos`: bare read-only mirrors of `repos.conf` | the admin's; people read |
 | Their clones | `~/projects/<name>`: one clone of each mirror (`divan-person repos`), fetched on every update and moved forward when clean on its default branch | theirs |
@@ -444,8 +444,20 @@ peers, and adding the same computer in the panel would replace it.
 
 ## Shared project memory
 
-Every agent on the computer reads the brain's memory of each product,
-`<paths.brain>/memory/<product>.md`. Nobody writes it by hand: the admin's
+What the brain knows about a product is in two parts:
+
+- `<paths.brain>/memory/<product>.md`, a short file loaded into every chat of
+  everybody: what the product is, where it lives, the few standing decisions.
+- `<paths.brain>/memory/<product>/<topic>.md`, one file per subject, opened
+  only when the work is about it. `memory/index.md` lists each with its first
+  sentence, which is all an agent sees before it opens the file.
+
+A product's own file over 6,000 bytes is listed like a topic instead of loaded,
+since whatever is loaded there is paid for by every chat, routine, ticket and
+subagent on the computer. A brain from before the topics (one large file per
+product) keeps working that way, listed, until somebody divides it.
+
+Nobody writes the files by hand: the admin's
 `memory` job (`memory-keeper.sh`) works the notes in the memory inbox into it
 every night, as the admin, with a model that may only edit files under
 `memory/`, and then moves the notes it read to the state folder's archive. A

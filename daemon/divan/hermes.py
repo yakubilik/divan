@@ -133,6 +133,21 @@ MEMORY_NOTE = (" Hermes's memory is the only one here: the memory the tool you r
                "keeps for itself is turned off, so what is to be remembered goes into Hermes's.")
 
 
+#: Said after Hermes's skill index, whose own words are "even partially
+#: relevant" and "err on the side of loading": agents opened whole skills for a
+#: question that one line answered (owner, 30 Dec 2026).
+SKILLS_NOTE = """## When a skill is opened here
+
+This decides where the index above says to load on a partial match or to err \
+on the side of loading. Open a skill when you are about to do the kind of work \
+its line names. Do not open one to be safe, or because a question touches its \
+subject: answer from what you have, or look up the one fact. One skill is \
+usually enough; open a second only for a second kind of work. A skill opened \
+earlier in this chat is still in front of you, so do not open it again. When \
+you know which reference file of a skill holds the step at hand, open that \
+file and not the whole skill."""
+
+
 #: Hermes reviews a turn on two counters (`hermes_host.review_settings`). The
 #: events each is counted from, newest first, and how far back to look: past
 #: this many, the count is over any interval anyone would set.
@@ -339,7 +354,8 @@ def compose(data: dict) -> str:
     head = (AGENT.replace("{SERVER}", SERVER).replace("{TOOLS}", ", ".join(names))
             .replace("{MEMORY}", MEMORY_NOTE if "memory" in names else ""))
     memory = data.get("memory") if isinstance(data.get("memory"), list) else []
-    parts = [head, data.get("guidance"), *memory, data.get("skills")]
+    skills = data.get("skills")
+    parts = [head, data.get("guidance"), *memory, skills, SKILLS_NOTE if skills else None]
     return "\n\n".join(p.strip() for p in parts if isinstance(p, str) and p.strip())
 
 

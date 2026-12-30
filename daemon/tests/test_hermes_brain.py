@@ -174,7 +174,7 @@ def test_a_hermes_chat_on_claude_gets_hermes_itself(monkeypatch, tmp_path):
     # Hermes's own sections, in Hermes's order, after who the agent is here
     text = o.system_prompt["append"]
     marks = ["You are Hermes", "MEMORY GUIDANCE. SKILLS GUIDANCE.", "MEMORY BLOCK", "PROFILE BLOCK",
-             "<available_skills>"]
+             "<available_skills>", "Do not open one to be safe"]
     assert [text.index(m) for m in marks] == sorted(text.index(m) for m in marks)
     # the host has a shell, so a skill that needs one is in the index
     assert "docker: Needs a shell." in text

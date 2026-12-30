@@ -14,9 +14,10 @@ person's own memory.
 
 ## Memory
 
-`/opt/brain/memory/<project>.md` is what everybody on a project knows about it.
-Every night the memory keeper works the notes in
-`/Users/Shared/saltmarsh/inbox/memory/<project>/` into it.
+`/opt/brain/memory/` is what everybody on a project knows about it: a short
+file per project, loaded below, and one file per topic, listed below and read
+only when the work is about it. Every night the memory keeper works the notes
+in `/Users/Shared/saltmarsh/inbox/memory/<project>/` into them.
 
 Most notes are left by the review after a turn: when a chat on one of the
 studio's products is reviewed, the review has a `shared_note` tool for exactly
@@ -35,7 +36,8 @@ Either way, write facts only: nothing personal, no passwords or keys, not who
 said what.
 
 What the studio knows about each of its products, kept by the memory keeper.
-Asked about a product, answer from this, the product's clone in
-`~/projects/<repo>` and past chats before saying you do not know it:
+Asked about a product, answer from this, the topic file that fits, the
+product's clone in `~/projects/<repo>` and past chats before saying you do not
+know it:
 
 @/opt/brain/memory/index.md

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """The memory keeper (memory-keeper.sh) against a stand-in brain, inbox and
 model: a sign-in at its limit hands the night to the next one, the index
-imports every product's memory, and no @ is left in a memory file for it to
-import. Temp folders only; the model is a shell script."""
+imports each product's own file and lists its topic files, and no @ is left in
+a memory file for it to import. Temp folders only; the model is a shell script."""
 import os, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
@@ -63,7 +63,7 @@ check(not (brain / "memory/stray.md").exists() and "half" not in (brain / "memor
 check(not list(inbox.rglob("*.md")), "its notes leave the inbox once committed", str(list(inbox.rglob("*"))))
 index = (brain / "memory/index.md").read_text()
 check(f"@{brain}/memory/divan.md" in index and f"@{brain}/memory/grikoc.md" in index and "index.md" not in index.replace("memory/index.md", ""),
-      "the index imports every product's memory", index)
+      "the index imports each product's own file", index)
 check(not subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True).stdout,
       "and everything is committed", "")
 
@@ -139,6 +139,29 @@ subprocess.run(git + ["commit", "-qm", "index lost"], check=True)
 r = keeper()
 check(not subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True).stdout,
       "an index left uncommitted is committed on the next night", r.stderr)
+
+# A topic file is listed by its one sentence and not loaded, and so is a
+# product's own file that grew too large for every chat.
+topic = brain / "memory/divan/voice.md"
+model.write_text(f"#!/bin/sh\nmkdir -p '{topic.parent}'\n"
+                 f"printf '# Voice\\n\\nDictation, calls and @sounds.\\n\\n- a detail\\n' > '{topic}'; echo ok\n")
+(brain / "memory/grikoc.md").write_text("# Gri Koc\n\nA coaching platform.\n" + "- a fact\n" * 800)
+subprocess.run(git + ["commit", "-qam", "grown"], check=True)
+(inbox / "grikoc").mkdir(exist_ok=True); (inbox / "grikoc/ann-2026-12-10-v.md").write_text("v\n")
+r = keeper()
+index = (brain / "memory/index.md").read_text()
+check(r.returncode == 0 and f"- `{topic}`: Dictation, calls and \uff20sounds.\n" in index
+      and f"- `{brain}/memory/grikoc.md`: A coaching platform.\n" in index
+      and [l for l in index.splitlines() if l.startswith("@")] == [f"@{brain}/memory/divan.md"] and "a detail" not in index
+      and not subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True).stdout,
+      "a topic file, and a product's file too large for every chat, are listed and not loaded", index + r.stderr)
+
+# One folder deep and no deeper.
+model.write_text(f"#!/bin/sh\nmkdir -p '{topic.parent}/x'; echo '# X' > '{topic.parent}/x/y.md'; echo ok\n")
+(inbox / "grikoc").mkdir(exist_ok=True); (inbox / "grikoc/ann-2026-12-11-d.md").write_text("d\n")
+r = keeper()
+check(r.returncode != 0 and not (topic.parent / "x").exists() and (inbox / "grikoc/ann-2026-12-11-d.md").exists(),
+      "a file deeper than a product's folder is thrown away and the notes are kept", r.stderr)
 
 model.write_text("#!/bin/sh\necho \"You've hit your weekly limit\"; exit 1\n")
 (inbox / "grikoc").mkdir(exist_ok=True); (inbox / "grikoc/ann-2026-12-09-x.md").write_text("x\n")

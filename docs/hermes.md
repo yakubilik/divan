@@ -27,6 +27,9 @@ after you have rewritten its opening, is left as written.
   blocks and the skill index are built by the Hermes functions that build them
   for Hermes's own prompt, under the switches of Hermes's own config, and are
   taken each time the chat's tool is started.
+  After the index comes one paragraph of Divan's (`SKILLS_NOTE`): Hermes's index
+  tells an agent to load a skill on a partial match, and a chat here opens one
+  only for the kind of work its line names.
 - **One home.** Skills and memory live in Hermes's home (`~/.hermes`), so they
   are the same on Claude Code and on Codex, and the same ones a `hermes` in a
   terminal reads and writes.
