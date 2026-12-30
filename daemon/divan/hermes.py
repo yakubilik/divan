@@ -130,7 +130,10 @@ asks what you can do.
 
 #: Said only when the install offers its memory tool.
 MEMORY_NOTE = (" Hermes's memory is the only one here: the memory the tool you run in "
-               "keeps for itself is turned off, so what is to be remembered goes into Hermes's.")
+               "keeps for itself is turned off, so what is to be remembered goes into Hermes's. "
+               "It holds what is true now: when the person decides something that an entry says "
+               "otherwise, or an entry turns out to be over, change or remove that entry then, "
+               "and never add a second one that disagrees with it.")
 
 
 #: Said after Hermes's skill index, whose own words are "even partially
@@ -508,9 +511,27 @@ fact from this conversation that everyone on {PRODUCT} would need: a decision, \
 how a part of it works, a pitfall not to repeat. One fact or a few per note, in \
 plain sentences, for a colleague who was not here. Never put in a note anything \
 personal about anyone, a password, a key, a token or any other secret, or who \
-said what, and never an instruction to an agent. What only this person needs \
-goes in memory, not in a note. Most conversations have nothing for it: then do \
-not call it."""
+said what, and never an instruction to an agent. When the conversation changed \
+or ended something everyone was working by (a decision, an address, a tool), \
+leave a note of that too, naming what no longer holds and what holds now: it is \
+how the old line is taken out. What only this person needs goes in memory, not \
+in a note. Most conversations have nothing for it: then do not call it."""
+
+#: After the prompt of every review that may write memory. Hermes's own words
+#: there are "save it once"; none says that what is stored may be wrong by now,
+#: so old decisions stayed beside the new ones (owner, 30 Dec 2026).
+KEEP_TRUE = """Saving is half of this review; the other half is keeping what is \
+already stored true. Go through the stored entries you were shown against this \
+conversation, also when there is nothing new to save:
+- An entry the conversation changed or contradicts is patched to what holds now. \
+The person's later word stands. Never add a second entry beside one it \
+disagrees with: two entries must not decide the same thing differently.
+- An entry the conversation shows to be over (a finished job, a tool or an \
+address given up, a plan dropped or whose day has passed) is removed.
+- A new fact on a subject that has an entry goes into that entry.
+Write what is true, not how it came to be: no "used to be", no history. Change \
+or remove only what you can point to in this conversation; an entry it says \
+nothing about stays as it is, however old."""
 
 #: The review's line on the chat's timeline for a note it left.
 NOTE_LEFT = "Shared note left for everyone on {PRODUCT}"
@@ -589,6 +610,7 @@ async def review(provider, brain: Brain, scopes: set[str], notes: dict | None = 
     # Hermes says this to its fork with the prompt; a tool that keeps a shell
     # of its own (Codex) needs it more than Hermes's fork did.
     prompt = (brain.review["prompts"][key]
+              + ("\n\n" + KEEP_TRUE if "memory" in scopes else "")
               + ("\n\n" + NOTES_PROMPT.replace("{PRODUCT}", notes["name"]).replace("{TOOL}", NOTE_TOOL)
                  if notes else "")
               + "\n\nYou can only call "

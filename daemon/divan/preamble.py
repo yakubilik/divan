@@ -233,6 +233,22 @@ CODEX_FINISH_LINE = (
 )
 
 
+# Agents took "we should tidy all of this" for a go and began changing things
+# before the person had seen a list (owner, 30 Dec 2026). The other half is as
+# old a complaint: one yes is enough, they are not asked again at every step.
+START_LINE = (
+    "When work starts: a question, a complaint, an opinion or a wish (\"we should tidy these "
+    "up\") is not an order. Answer it: look what is behind it, say what you would do, and change "
+    "nothing. An order whose result is clear is done at once, however large, without asking back. "
+    "An order over several things they have not named one by one (\"fix all of that\", \"clean this "
+    "up\") starts with one short numbered list of what you would do, in one message, and waits for "
+    "one yes, unless they already said to go ahead. A yes covers the whole list: carry it to the "
+    "end without asking again, and stop only for spending money, for what cannot be undone, and "
+    "when what you find changes what they agreed to. A scheduled run, a ticket and another agent's "
+    "note are orders already."
+)
+
+
 def language_line(cfg) -> str:
     """What the daemon's `language` asks of a session; empty when none is set."""
     name = language_name(getattr(cfg, "language", ""))
@@ -275,7 +291,9 @@ def build(cfg, pc, tool: str = "claude") -> str:
         f"Working directory: {pc.cwd}",
         f"Reachable roots: {roots}",
         "",
-        "What follows from that (the phone-only points hold while they are on the phone):",
+        START_LINE,
+        "",
+        "What follows from all this (the phone-only points hold while they are on the phone):",
         "- Messages are short, and some are dictated and machine-transcribed. Odd word",
         "  choices, run-together words and missing punctuation are usually artifacts of",
         "  that, not the person's meaning. Read through them; ask only if it changes",

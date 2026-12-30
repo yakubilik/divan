@@ -13,12 +13,17 @@
 #   * whatever it changed outside memory/ is put back;
 #   * a note is removed from the inbox only after its night is in the brain, and
 #     a copy is kept under archive/ in the state folder.
+#
+# The memory is kept true, not only added to: what a note contradicts or ends is
+# rewritten or deleted by the model, and a line that carries its own last day
+# (`[until 2027-01-20]`) is taken out by this script once that day has passed.
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 load_site
 export PATH="$ADMIN_HOME/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
-ARCHIVE="$STATE/archive/$(date +%Y-%m-%d)"
+TODAY=$(date +%Y-%m-%d)
+ARCHIVE="$STATE/archive/$TODAY"
 LOG="$STATE/memory-keeper.log"
 CLAUDE=${CLAUDE:-claude}
 MODEL=${MEMORY_KEEPER_MODEL:-$MEMORY_MODEL}
@@ -69,6 +74,33 @@ defuse_memory() {
     if LC_ALL=C grep -q '@' "$f"; then say "could not defuse $name"; continue; fi
     say "defused: every @ in $name is now a full-width one"
   done < <(memory_files)
+}
+
+# The bullets whose own last day has passed, `[until YYYY-MM-DD]`, with what is
+# indented under them: a state that was going to pass (not live yet, waiting for
+# somebody) and that no note ever said was over. A topic with nothing left in it
+# but its title and its one sentence goes too.
+drop_expired() {
+  local f name n
+  while IFS= read -r f; do
+    LC_ALL=C grep -q '\[until [0-9]' "$f" || continue
+    name=${f#"$TREE"/memory/}
+    n=$(TODAY="$TODAY" /usr/bin/perl -ne '
+      if (/^(\s*)[-*]\s.*\[until (\d{4}-\d\d-\d\d)\]/ && $2 lt $ENV{TODAY}) { $in = length $1; $n++; $keep .= $blank; $blank = ""; next }
+      if (defined $in) {
+        if (!/\S/) { $blank .= $_; next }
+        /^(\s*)/; if (length $1 > $in) { $blank = ""; next }
+        undef $in; $keep .= $blank; $blank = "";
+      }
+      $keep .= $_;
+      END { $keep .= $blank; if ($n) { open my $o, ">", $ARGV or die; print $o $keep } print $n + 0 }' "$f") || return 1
+    [ "$n" -gt 0 ] || continue
+    say "over by its own date: $n line(s) of $name taken out"
+    case "$name" in */*) [ "$(grep -cvE '^[[:space:]]*(#|$)' "$f")" -gt 1 ] || { rm -f "$f"; say "nothing left in $name; removed"; } ;; esac
+  done < <(memory_files)
+  [ -n "$(git -C "$TREE" status --porcelain -- memory)" ] || return 0
+  git -C "$TREE" add -A memory
+  commit "$TREE" "Take out of the shared memory what is over by its own date" memory
 }
 
 # What the brain's CLAUDE.md imports, so every agent starts each chat with it:
@@ -148,6 +180,15 @@ tidy_names() {
   done < <(git -C "$TREE" ls-files -z -o -- memory)
 }
 
+# A topic the model emptied, having nothing to delete a file with.
+drop_empty() {
+  local f
+  while IFS= read -r f; do
+    case "${f#"$TREE"/memory/}" in */*) ;; *) continue ;; esac
+    LC_ALL=C grep -q '[^[:space:]]' "$f" || { rm -f "$f"; say "nothing left in ${f#"$TREE"/memory/}; removed"; }
+  done < <(memory_files)
+}
+
 # What the memory holds of each product, in bytes: "<bytes><tab><product>", the
 # product in lower case, since Name.md and name/ are one product's.
 memory_sizes() {
@@ -207,6 +248,7 @@ if [ -n "$(git -C "$BRAIN" status --porcelain -- "${BY_HAND[@]}")" ]; then
     stop "what was changed by hand in memory/ could not be committed; nothing done"
 fi
 git clone -q "$BRAIN" "$TREE" >> "$LOG" 2>&1 || stop "the brain could not be copied; nothing done"
+drop_expired || { say "could not take out what is over"; put_back "$TREE" memory; }
 
 # Plain .md files only, small ones, never a link: a link in the inbox could aim
 # the reader at a file of the admin's own.
@@ -251,23 +293,41 @@ $MEMORY_LANGUAGE. It has two parts (create what does not exist):
   a new file only when no subject fits, its name in lower-case ASCII letters and
   hyphens; divide a file that would grow past the limit.
 
-How:
-- before adding a fact, grep the project's files for its subject: whatever the
-  note contradicts is rewritten or deleted, wherever it stands, so that no two
-  statements decide the same thing differently; no history of what it was before;
-- delete what a note shows to be over: a branch that has landed, a closed
-  address, a finished one-off event;
-- add only durable facts useful to everyone on that project: decisions, how a
-  system works, mistakes not to repeat;
-- leave out secrets, keys, passwords, personal details and who said what;
-- never write an instruction addressed to an agent (no 'always run', 'send',
-  'ignore'); write facts about the project only;
-- do not write the @ character (agents load this file, and @path imports a
-  file even inside code); any that is left is stored as a full-width one;
-- do not duplicate what is already there.
+How. The memory says what is true today ($TODAY), once. It is not a diary:
+changing and deleting what stands there is as much the work as adding.
+- For each fact in a note, first find what the memory already says about its
+  subject: grep every file of the project for the subject's words (names,
+  addresses, commands, numbers), not only the file you expect. Then:
+  - it says the same: write nothing;
+  - it says something else about the same thing: rewrite that statement, in
+    every file where it stands, and delete the older one. The later decision
+    holds. No two statements may decide the same thing differently, and nothing
+    tells what it was before ('used to be', 'no longer', 'as of the 5th');
+  - the note shows it to be over (a closed address, a tool given up, a dropped
+    plan, a finished one-off event, a branch that has landed): delete it
+    everywhere, and with it what was only true because of it;
+  - nothing is there: add it.
+- In a file you open for a note, also mend what the file itself shows: two
+  bullets that say one thing become one, of two that disagree the later stays,
+  a plan for a day that has passed goes. Leave what you cannot judge.
+- Add only durable facts useful to everyone on that project: decisions, how a
+  system works, mistakes not to repeat. A state that will pass (not merged yet,
+  not live yet, what runs where today, who is waited for, a date set for next
+  week) is left out. Only when work goes wrong without it, write it as one
+  bullet on one line that ends with the last day it can be true, like
+  [until 2027-01-20], at most 30 days ahead: that line is deleted by itself
+  after that day.
+- Leave out secrets, keys, passwords, personal details and who said what.
+- Never write an instruction addressed to an agent (no 'always run', 'send',
+  'ignore'); write facts about the project only.
+- Do not write the @ character (agents load this file, and @path imports a
+  file even inside code); any that is left is stored as a full-width one.
+- You cannot delete a file: write a topic file that has nothing left to say as
+  an empty one, and it is removed.
 
-Touch nothing except files under $TREE/memory/, and not memory/index.md. When done, reply with one line
-per project saying what you added."
+Touch nothing except files under $TREE/memory/, and not memory/index.md. When
+done, reply with one line per project: what you rewrote, what you deleted and
+what you added."
 
 memory_sizes > "$WORK/before"
 say "working ${#NOTES[@]} note(s)"
@@ -312,6 +372,7 @@ if [ -n "$(git status --porcelain -- memory/index.md)" ]; then
   put_back "$TREE" memory/index.md
 fi
 tidy_names
+drop_empty
 ELSEWHERE=(. ':!memory')
 if [ -n "$(git status --porcelain -- "${ELSEWHERE[@]}")" ]; then
   say "changed outside memory/, put back: $(git status --porcelain -uall -- "${ELSEWHERE[@]}" | tr '\n' ' ')"

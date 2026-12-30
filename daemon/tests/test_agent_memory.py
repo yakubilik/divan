@@ -415,7 +415,7 @@ def test_the_review_after_a_turn_runs_for_any_agent_and_writes_only_its_own(inst
     asyncio.run(turn_ends())
     assert len(asked) == 1                              # the second: due, as for Hermes
     prompt, server = asked[0]
-    assert prompt.startswith("HERMES MEMORY REVIEW PROMPT")
+    assert prompt.startswith("HERMES MEMORY REVIEW PROMPT") and hermes.KEEP_TRUE in prompt
     assert server["env"]["DIVAN_HERMES_REVIEW"] == "memory"
     assert server["env"]["DIVAN_AGENT_MEMORY"] == str(tmp / "agent-memory" / "user" / "alpha")
     assert schemas[0]["properties"]["target"]["enum"] == ["memory"]

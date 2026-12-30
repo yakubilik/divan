@@ -261,6 +261,27 @@ r = keeper()
 check(r.returncode == 0 and (brain / "memory/divan.md").read_text() == "# Divan\n- by hand\n- from a note\n" and not status()
       and "New by hand." in (brain / "memory/index.md").read_text(), "what was changed by hand is kept and the night goes on", status() + r.stderr)
 
+# A line that carries its own last day goes the night after it, with what is
+# under it and without a note about it; a topic left with only its title and its
+# sentence goes too, and so does one the model emptied.
+(brain / "memory/divan.md").write_text("# Divan\n- stays\n- on trial [until 2020-01-31]\n  - of that\n\n    more of that\n- until later [until 2999-01-01]\n"
+                                       "## Rules\n- written as [until DATE]\n")
+(d / "pilot.md").write_text("# Pilot\n\nThe pilot week.\n\n- who is in it [until 2020-01-31]\n")
+(d / "hand.md").write_text("# Hand\n\nNew by hand.\n\n* by hand [until 2020-01-31]\n* a fact\n")
+r = keeper()
+index = (brain / "memory/index.md").read_text()
+check(r.returncode == 0 and (brain / "memory/divan.md").read_text()
+      == "# Divan\n- stays\n- until later [until 2999-01-01]\n## Rules\n- written as [until DATE]\n"
+      and (d / "hand.md").read_text() == "# Hand\n\nNew by hand.\n\n* a fact\n"
+      and not (d / "pilot.md").exists() and "pilot.md" not in index and not status(),
+      "what is over by its own date is taken out on a quiet night", (brain / "memory/divan.md").read_text() + r.stderr)
+model.write_text(f"#!/bin/sh\necho \"$2\" > '{TMP}/prompt'; : > memory/divan/hand.md; echo ok\n")
+(inbox / "divan").mkdir(exist_ok=True); (inbox / "divan/ann-2026-12-16-u.md").write_text("u\n")
+r = keeper()
+check(r.returncode == 0 and not (d / "hand.md").exists() and "hand.md" not in (brain / "memory/index.md").read_text() and not status(),
+      "a topic the model emptied is removed", status() + r.stderr)
+check(__import__("datetime").date.today().isoformat() in (TMP / "prompt").read_text(), "and the model is told which day it is", "")
+
 (inbox / "grikoc").mkdir(exist_ok=True)
 model.write_text("#!/bin/sh\necho \"You've hit your weekly limit\"; exit 1\n")
 (inbox / "grikoc").mkdir(exist_ok=True); (inbox / "grikoc/ann-2026-12-09-x.md").write_text("x\n")

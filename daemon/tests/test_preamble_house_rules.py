@@ -241,3 +241,17 @@ def test_the_doc_says_what_a_push_carries():
     residents = (ROOT / "docs/RESIDENTS.md").read_text(encoding="utf-8")
     assert "content-free" not in residents.lower()
     assert "a push only when the run marks its report `[PUSH]`" in residents
+
+
+@pytest.mark.parametrize("tool", TOOLS)
+def test_a_wish_is_not_an_order_and_one_yes_covers_the_list(tmp_path, tool):
+    # Both halves, on every tool: nothing changed before the person has seen the
+    # list, and no second question once they said yes (30 Dec 2026).
+    text = _built(tmp_path, tool)
+    for rule in ("a question, a complaint, an opinion or a wish", "is not an order", "change nothing",
+                 "An order whose result is clear is done at once, however large, without asking back",
+                 "starts with one short numbered list of what you would do, in one message, and waits for one yes",
+                 "A yes covers the whole list: carry it to the end without asking again",
+                 # a run nobody watches must never sit waiting for a yes
+                 "A scheduled run, a ticket and another agent's note are orders already"):
+        assert rule in text, rule

@@ -109,7 +109,10 @@ the chat's own tool and sign-in.
   that the conversation is read from the prompt cache instead of sent again,
   as Hermes keeps its own fork's tools for the same reason; on Codex, `codex
   exec fork --ephemeral` in a read-only sandbox. It is asked the prompt Hermes
-  picks for what is due, as Hermes's install has it. What it may call is
+  picks for what is due, as Hermes's install has it, and a memory review gets a
+  paragraph more (`KEEP_TRUE`): an entry the conversation contradicts is changed
+  and one it shows to be over is removed, instead of a second one being added
+  beside it. What it may call is
   decided when it calls, as Hermes decides it for its review: Hermes's skill
   tools, memory when memory is reviewed, and reading files; anything else is
   refused, in every permission mode. Hermes's tools are served by

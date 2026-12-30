@@ -33,7 +33,8 @@ the same as a short note to
 `/Users/Shared/saltmarsh/inbox/memory/<project>/<user>-<date>-<topic>.md`.
 
 Either way, write facts only: nothing personal, no passwords or keys, not who
-said what.
+said what. When something changed or ended, say what no longer holds as well as
+what holds now: the keeper takes the old line out by that.
 
 What the studio knows about each of its products, kept by the memory keeper.
 Asked about a product, answer from this, the topic file that fits, the

@@ -469,6 +469,14 @@ committed first. A
 note is a short Markdown file, `<inbox>/<product>/<user>-<YYYY-MM-DD>-<topic>.md`,
 with one lasting fact about a product in it.
 
+The memory says what is true now, so a night changes and deletes as well as adds:
+a statement a note contradicts is rewritten wherever it stands, what a note shows
+to be over is taken out, and a topic with nothing left to say is removed. A state
+that is going to pass (not live yet, waiting for somebody) is left out, or written
+on one line that ends with its last day, `[until 2027-01-20]`: the night after that
+day the script itself takes the line out, with or without notes. What went is in
+the brain's git history.
+
 The job runs on the computer's own Claude sign-in, then on a `claude setup-token`
 token the admin's keychain holds as `divan-memory-keeper`, if there is one, then
 on each Claude account of the admin's Divan that is signed in through its own
