@@ -38,7 +38,8 @@ def offline(monkeypatch, tmp_path):
 def host(tmp_path):
     s = object.__new__(Server)
     s.db = DB(tmp_path / 'db.sqlite')
-    s.cfg = SimpleNamespace(demo=False, save=Mock())
+    s.cfg = SimpleNamespace(demo=False, save=Mock(), devices={}, host_name='mac')
+    s._alerts = set()
     s.accounts = {a.id: a for a in [
         acct.Account('default-claude', 'claude', 'Built-in', logged_in=True),
         acct.Account('a', 'claude', 'First', home=str(tmp_path / 'a'), logged_in=True),
@@ -611,6 +612,28 @@ def test_credential_replacement_forgets_cached_sessions_in_inactive_chats(host, 
         assert host.db.get_chat(active['id'])['provider_session_id'] is None
         assert host.db.get_chat(inactive['id'])['provider_session_id'] == 'dummy-resume'
         other.reconfigure.assert_not_awaited()
+    asyncio.run(go())
+
+
+def test_signin_clears_sessions_without_reordering_or_announcing_archived(host, tmp_path):
+    async def go():
+        listed, s = chat_session(host, tmp_path)
+        archived, _ = chat_session(host, tmp_path)
+        s.reconfigure = AsyncMock()
+        stale = json.dumps({'claude:a': 'dummy-stale', 'claude:b': 'dummy-other'})
+        host.db.update_chat(listed['id'], session_ids=stale)
+        host.db.update_chat(archived['id'], archived=1, session_ids=stale)
+        before = {c: host.db.get_chat(c)['updated_at'] for c in (listed['id'], archived['id'])}
+        await host._refresh_account_chats('a')
+        for cid, at in before.items():
+            saved = host.db.get_chat(cid)
+            assert json.loads(saved['session_ids']) == {'claude:b': 'dummy-other'}
+            assert not saved['provider_session_id']
+            assert saved['updated_at'] == at
+        announced = [c.args[0]['chat_id'] for c in host.broadcast.await_args_list
+                     if c.args[0]['event'] == 'chat.updated']
+        assert announced == [listed['id']]
+        s.reconfigure.assert_awaited_once_with(invalidated_owner='claude:a')
     asyncio.run(go())
 
 
