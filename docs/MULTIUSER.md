@@ -456,13 +456,16 @@ A product's own file over 4,000 characters is listed like a topic instead of loa
 since whatever is loaded there is paid for by every chat, routine, ticket and
 subagent on the computer. A brain from before the topics (one large file per
 product) keeps working that way, listed. The job divides such a file when a note
-for it comes in; a night that would end with less than half of the memory is
-thrown away and its notes kept.
+for it comes in; a product that would be left with less than half of its memory
+is put back and its notes wait, and the night goes on for the others.
 
 Nobody writes the files by hand: the admin's
 `memory` job (`memory-keeper.sh`) works the notes in the memory inbox into it
-every night, as the admin, with a model that may only edit files under
-`memory/`, and then moves the notes it read to the state folder's archive. A
+every night, as the admin, with a model that may only read and edit files in a
+copy of the brain. The brain takes the night over in one step when it is checked,
+so one that is cut off or refused leaves nothing behind; the notes it read then
+move to the state folder's archive. What the admin changed there by hand is
+committed first. A
 note is a short Markdown file, `<inbox>/<product>/<user>-<YYYY-MM-DD>-<topic>.md`,
 with one lasting fact about a product in it.
 

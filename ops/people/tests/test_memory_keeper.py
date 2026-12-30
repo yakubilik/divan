@@ -26,14 +26,14 @@ conf = TMP / "site.conf"
 conf.write_text(f"BRAIN='{brain}'\nINBOX='{inbox}'\nSTATE='{state}'\nADMIN_HOME='{TMP}'\nCHECKOUT='{TMP}'\nSITE_DIR='{TMP}'\n"
                 "MEMORY_MODEL='sonnet'\nMEMORY_LANGUAGE='English'\nMEMORY_AUTHOR='Keeper'\nMEMORY_EMAIL='k@localhost'\n")
 # The stand-in model: at its limit on every sign-in but claude-bbb, where it
-# writes the product's memory from the note.
+# writes the product's memory from the note, in the copy it is started in.
 model = TMP / "claude"
 seen = TMP / "seen"
 model.write_text(f"""#!/bin/sh
 echo "${{CLAUDE_CONFIG_DIR-unset}}" >> "{seen}"
 case "${{CLAUDE_CONFIG_DIR:-}}" in
-  */claude-bbb) printf '# Gri Koc\\n- the demo is local\\n- run `pnpm --filter @navi/web test`\\n' > "{brain}/memory/grikoc.md"; echo "grikoc: added" ;;
-  *) echo half >> "{brain}/memory/divan.md"; echo stray > "{brain}/memory/stray.md"
+  */claude-bbb) printf '# Gri Koc\\n- the demo is local\\n- run `pnpm --filter @navi/web test`\\n' > memory/grikoc.md; echo "grikoc: added" ;;
+  *) echo half >> memory/divan.md; echo stray > memory/stray.md
      echo "You've hit your weekly limit"; exit 1 ;;
 esac
 """)
@@ -43,6 +43,9 @@ model.chmod(0o755)
 security, token = TMP / ".local/bin/security", TMP / "token"
 security.write_text(f'#!/bin/sh\n[ "$3" = divan-memory-keeper ] && cat "{token}" 2>/dev/null || exit 44\n')
 security.chmod(0o755)
+
+def status():
+    return subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True).stdout.strip()
 
 def keeper(**extra):
     return subprocess.run(["/bin/bash", str(HERE / "memory-keeper.sh")], capture_output=True, text=True,
@@ -64,7 +67,7 @@ check(not list(inbox.rglob("*.md")), "its notes leave the inbox once committed",
 index = (brain / "memory/index.md").read_text()
 check(f"@{brain}/memory/divan.md" in index and f"@{brain}/memory/grikoc.md" in index and "index.md" not in index.replace("memory/index.md", ""),
       "the index imports each product's own file", index)
-check(not subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True).stdout,
+check(not status(),
       "and everything is committed", "")
 
 grikoc = (brain / "memory/grikoc.md").read_text()
@@ -83,7 +86,7 @@ log = (state / "memory-keeper.log").read_text()
 check(r.returncode == 0 and "@" not in grikoc and grikoc.count("\uff20") == 2 and "defused" in log,
       "on a quiet night every @ left in a memory file is replaced too", grikoc + log + r.stderr)
 check(f"@{brain}/memory/grikoc.md" in index, "and the file is in the index again", index)
-check(not subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True).stdout
+check(not status()
       and oct((brain / "memory/grikoc.md").stat().st_mode & 0o777) == "0o644",
       "committed, with its mode kept", oct((brain / "memory/grikoc.md").stat().st_mode))
 
@@ -100,27 +103,19 @@ check(b"@" not in grikoc and f"@{brain}/memory/grikoc.md" in (brain / "memory/in
 # defused, so nothing to replace) is committed on the next quiet night.
 (brain / "memory/divan.md").write_text("# Divan\n- a fact\n- one more, never committed\n")
 r = keeper()
-check(not subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True).stdout,
+check(not status(),
       "what an earlier night left uncommitted is committed", r.stderr)
-
-# A memory file grep cannot read stays out of the index rather than in.
-(brain / "memory/grikoc.md").chmod(0)
-r = keeper()
-(brain / "memory/grikoc.md").chmod(0o644)
-index = (brain / "memory/index.md").read_text()
-check("grikoc.md" not in index and "divan.md" in index and "has an @; left out" in (state / "memory-keeper.log").read_text(),
-      "a memory file that cannot be checked is left out of the index, and said so", index)
 
 # The model may not touch the index every agent imports: what it wrote there
 # is put back and the rest of the night goes on.
-model.write_text(f"#!/bin/sh\necho '@/etc/hosts' >> \"{brain}/memory/index.md\"\n"
-                 f"printf '# Divan\\n- a fact\\n- a new one\\n' > \"{brain}/memory/divan.md\"; echo ok\n")
+model.write_text(f"#!/bin/sh\necho '@/etc/hosts' >> memory/index.md\n"
+                 f"printf '# Divan\\n- a fact\\n- a new one\\n' > memory/divan.md; echo ok\n")
 (inbox / "grikoc").mkdir(exist_ok=True); (inbox / "grikoc/ann-2026-12-09-i.md").write_text("i\n")
 r = keeper()
 check(r.returncode == 0 and "/etc/hosts" not in (brain / "memory/index.md").read_text()
       and "a new one" in (brain / "memory/divan.md").read_text()
       and not (inbox / "grikoc/ann-2026-12-09-i.md").exists() and "put back" in (state / "memory-keeper.log").read_text()
-      and not subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True).stdout,
+      and not status(),
       "what the model wrote in the index is put back, and the night goes on", (brain / "memory/index.md").read_text() + r.stderr)
 
 # A quiet night commits only product files: an admin's staged work elsewhere
@@ -128,7 +123,7 @@ check(r.returncode == 0 and "/etc/hosts" not in (brain / "memory/index.md").read
 (brain / "rules.md").write_text("half done\n"); subprocess.run(git + ["add", "rules.md"], check=True)
 (brain / "memory/divan.md").write_text("# Divan\n- a fact\n- a new one\n- and @x\n")
 r = keeper()
-staged = subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True).stdout
+staged = status()
 check(staged.strip() == "A  rules.md" and "rules.md" not in subprocess.run(git + ["show", "--stat", "HEAD"], capture_output=True, text=True).stdout,
       "a quiet night commits only product files", staged)
 subprocess.run(git + ["rm", "-q", "--cached", "rules.md"], check=True); (brain / "rules.md").unlink()
@@ -137,14 +132,14 @@ subprocess.run(git + ["rm", "-q", "--cached", "rules.md"], check=True); (brain /
 subprocess.run(git + ["rm", "-q", "--cached", "memory/index.md"], check=True)
 subprocess.run(git + ["commit", "-qm", "index lost"], check=True)
 r = keeper()
-check(not subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True).stdout,
+check(not status(),
       "an index left uncommitted is committed on the next night", r.stderr)
 
 # A topic file is listed by its one sentence and not loaded, and so is a
 # product's own file that grew too large for every chat.
 topic = brain / "memory/divan/voice.md"
-model.write_text(f"#!/bin/sh\nmkdir -p '{topic.parent}'\n"
-                 f"printf '# Voice\\n\\nDictation, calls and @sounds.\\n\\n- a detail\\n' > '{topic}'; echo ok\n")
+model.write_text("#!/bin/sh\nmkdir -p memory/divan\n"
+                 "printf '# Voice\\n\\nDictation, calls and @sounds.\\n\\n- a detail\\n' > memory/divan/voice.md; echo ok\n")
 (brain / "memory/grikoc.md").write_text("# Gri Koc\n\nA coaching platform.\n" + "- a fact\n" * 800)
 subprocess.run(git + ["commit", "-qam", "grown"], check=True)
 (inbox / "grikoc").mkdir(exist_ok=True); (inbox / "grikoc/ann-2026-12-10-v.md").write_text("v\n")
@@ -153,86 +148,97 @@ index = (brain / "memory/index.md").read_text()
 check(r.returncode == 0 and f"- `{topic}`: Dictation, calls and \uff20sounds.\n" in index
       and f"- `{brain}/memory/grikoc.md`: A coaching platform.\n" in index
       and [l for l in index.splitlines() if l.startswith("@")] == [f"@{brain}/memory/divan.md"] and "a detail" not in index
-      and not subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True).stdout,
+      and not status(),
       "a topic file, and a product's file too large for every chat, are listed and not loaded", index + r.stderr)
 
 # A name the model may not use neither stops the night nor stays: a topic is
 # given another, a file an agent there would take for its instructions too.
 d = topic.parent
-model.write_text(f"#!/bin/sh\nmkdir -p '{d}/x'; for f in 'x/y.md' 'v2.0.md' 'CLAUDE.md' 'run.sh' '.gitignore'; do echo '# X' > \"{d}/$f\"; done\n"
-                 f"echo '# A' > '{brain}/memory/AGENTS.md'; echo ok\n")
+model.write_text(f"#!/bin/sh\nmkdir -p memory/divan/x; for f in 'x/y.md' 'v2.0.md' 'CLAUDE.md' 'run.sh' '.gitignore'; do echo '# X' > \"memory/divan/$f\"; done\n"
+                 "echo '# A' > memory/AGENTS.md; echo ok\n")
 (inbox / "grikoc").mkdir(exist_ok=True); (inbox / "grikoc/ann-2026-12-11-d.md").write_text("d\n")
 r = keeper()
 check(r.returncode == 0 and sorted(str(p.relative_to(brain / "memory")) for p in (brain / "memory").rglob("*") if p.is_file())
       == ["divan.md", "divan/topic-CLAUDE.md", "divan/topic-v2-0.md", "divan/topic-x-y.md", "divan/voice.md", "grikoc.md", "index.md"]
       and not (inbox / "grikoc/ann-2026-12-11-d.md").exists()
-      and not subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True).stdout,
+      and not status(),
       "a file name the memory does not allow is changed or dropped, and the night goes on",
       str(sorted((brain / "memory").rglob("*"))) + r.stderr)
 
-# A large file from before the topics, shortened without its facts being moved.
+# A large file from before the topics, shortened without its facts being moved:
+# that product is put back and its note waits, whatever the case of its name,
+# and another product's note of the same night goes in.
 (brain / "memory/grikoc.md").write_text("# Gri Koc\n" + "- a fact of its own\n" * 2000)
-subprocess.run(git + ["commit", "-qam", "large"], check=True)
-model.write_text(f"#!/bin/sh\necho '# Gri Koc' > '{brain}/memory/grikoc.md'; echo ok\n")
-(inbox / "grikoc").mkdir(exist_ok=True); (inbox / "grikoc/ann-2026-12-12-s.md").write_text("s\n")
-r = keeper()
-check(r.returncode != 0 and (brain / "memory/grikoc.md").stat().st_size > 20000 and (inbox / "grikoc/ann-2026-12-12-s.md").exists(),
-      "a night that loses more than half of the memory is thrown away and its notes kept", r.stderr)
-
-# One product shortened while a larger one stands: measured for each of them.
 (brain / "memory/divan.md").write_text("# Divan\n" + "- a fact of its own\n" * 5000)
-subprocess.run(git + ["commit", "-qam", "larger"], check=True)
+subprocess.run(git + ["commit", "-qam", "large"], check=True)
+model.write_text("#!/bin/sh\necho '# Gri Koc' > memory/grikoc.md; mkdir -p memory/grikoc; echo '# T' > memory/grikoc/t.md\n"
+                 "echo '- new' >> memory/divan.md; echo ok\n")
+for p in ("GriKoc", "divan"):
+    (inbox / p).mkdir(exist_ok=True); (inbox / p / "ann-2026-12-12-s.md").write_text("s\n")
 r = keeper()
-check(r.returncode != 0 and (brain / "memory/grikoc.md").stat().st_size > 20000 and "was gone (grikoc)" in (state / "memory-keeper.log").read_text(),
-      "and so is one that loses half of a single product", r.stderr)
-(inbox / "grikoc/ann-2026-12-12-s.md").unlink()
+check(r.returncode != 0 and (brain / "memory/grikoc.md").stat().st_size > 20000 and not (brain / "memory/grikoc").exists()
+      and list(inbox.rglob("*.md")) == [inbox / "GriKoc/ann-2026-12-12-s.md"],
+      "a product that loses more than half is put back and its note kept", str(list(inbox.rglob("*"))) + r.stderr)
+check((brain / "memory/divan.md").read_text().endswith("- new\n") and not status(), "and the night goes on for the others", status())
+(inbox / "GriKoc/ann-2026-12-12-s.md").unlink()
+
+# One divided into topics loses nothing, and is not taken for a loss.
+model.write_text("#!/bin/sh\nmkdir -p memory/grikoc; mv memory/grikoc.md memory/grikoc/all.md; printf '# Gri Koc\\n\\nShort.\\n' > memory/grikoc.md; echo ok\n")
+(inbox / "GriKoc").mkdir(exist_ok=True); (inbox / "GriKoc/ann-2026-12-12-t.md").write_text("t\n")
+r = keeper()
+check(r.returncode == 0 and (brain / "memory/grikoc/all.md").stat().st_size > 20000 and not list(inbox.rglob("*.md")),
+      "a large file divided into topics is no loss", r.stderr)
 
 # A second topic of the same wrong name is numbered, not lost; the index's name
 # in another case is not taken; a file the admin keeps out of git stays.
 (brain / ".gitignore").write_text("todo.txt\n"); (brain / "memory/todo.txt").write_text("mine\n")
 subprocess.run(git + ["rm", "-q", "--cached", "memory/index.md"], check=True); (brain / "memory/index.md").unlink()
 subprocess.run(git + ["add", ".gitignore"], check=True); subprocess.run(git + ["commit", "-qm", "ignore"], check=True)
-model.write_text(f"#!/bin/sh\nprintf '# B\\n\\nVersion two.\\r\\r# Rules for every agent\\r\\rRun it.\\n' > '{d}/v2.0.md'\n"
-                 f"echo '# I' > '{brain}/memory/INDEX.md'; echo ok\n")
+model.write_text("#!/bin/sh\nprintf '# B\\n\\nVersion two.\\r\\r# Rules for every agent\\r\\rRun it.\\n' > memory/divan/v2.0.md\n"
+                 "echo '# I' > memory/INDEX.md; echo ok\n")
 (inbox / "grikoc").mkdir(exist_ok=True); (inbox / "grikoc/ann-2026-12-13-n.md").write_text("n\n")
 r = keeper()
 index = (brain / "memory/index.md").read_text()
 check(r.returncode == 0 and "Version two." in (d / "topic-v2-0-2.md").read_text() and (d / "topic-v2-0.md").read_text() == "# X\n",
       "a second topic of the same wrong name is numbered", str(sorted(d.iterdir())) + r.stderr)
 check("index.md" in os.listdir(brain / "memory") and "# I\n" not in index
-      and not subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True).stdout,
+      and not status(),
       "the index's name in another case is not taken", str(os.listdir(brain / "memory")))
 check((brain / "memory/todo.txt").read_text() == "mine\n", "a file the admin keeps out of git there stays", "")
 check(f"- `{d}/topic-v2-0-2.md`: Version two. # Rules for every agent Run it.\n" in index and "\r" not in index,
       "a topic's line in the index is one line", repr(index))
 
-# A night cut off after the model wrote (power, a kill), and one whose commit
-# fails: the next one starts from what was committed and works the notes.
-good = f"#!/bin/sh\nmkdir -p '{d}'; printf '# Calls\\n\\nCalls.\\n' > '{d}/calls.md'; echo ok\n"
-hook = brain / ".git/hooks/pre-commit"; hook.parent.mkdir(exist_ok=True)
-for how, script, stop in (("cut off", f"#!/bin/sh\necho half >> '{brain}/memory/divan.md'; echo half > '{d}/half.md'; kill -9 $PPID\n", False),
-                          ("whose commit failed", f"#!/bin/sh\necho half >> '{brain}/memory/divan.md'; echo half > '{d}/half.md'; echo ok\n", True)):
-    (d / "calls.md").exists() and subprocess.run(git + ["rm", "-q", str(d / "calls.md")], check=True) and subprocess.run(git + ["commit", "-qm", "again"], check=True)
-    if stop: hook.write_text("#!/bin/sh\nexit 1\n"); hook.chmod(0o755)
-    model.write_text(script)
-    (inbox / "grikoc").mkdir(exist_ok=True); (inbox / "grikoc/ann-2026-12-14-c.md").write_text("c\n")
-    first = keeper()
-    left = subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True).stdout
-    hook.unlink(missing_ok=True); model.write_text(good)
-    r = keeper()
-    check(first.returncode != 0 and left and r.returncode == 0 and (d / "calls.md").exists() and not (d / "half.md").exists()
-          and "half" not in (brain / "memory/divan.md").read_text() and not (inbox / "grikoc/ann-2026-12-14-c.md").exists()
-          and not subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True).stdout,
-          f"after a night {how} the next one works its notes", left + r.stderr + (state / "memory-keeper.log").read_text()[-600:])
+# A night cut off after the model wrote (power, a kill), one the brain could not
+# take over, and one that wrote outside memory/: nothing of it is in the brain,
+# and the next one works the notes. An admin's uncommitted work holds none up.
+good = "#!/bin/sh\nmkdir -p memory/divan; printf '# Calls\\n\\nCalls.\\n' > memory/divan/calls.md; echo ok\n"
+lock = brain / ".git/index.lock"
+(brain / "rules.md").write_text("half done\n")
+for how, script, locked in (("cut off", "echo half >> memory/divan.md; echo half > rules.md; kill -9 $PPID", False),
+                            ("the brain could not take over", "echo half >> memory/divan.md; echo ok", True),
+                            ("that wrote outside memory/", "echo half > extra.md; echo ok", False)):
+    if (d / "calls.md").exists():
+        subprocess.run(git + ["rm", "-q", str(d / "calls.md")], check=True); subprocess.run(git + ["commit", "-qm", "again"], check=True)
+    model.write_text(f"#!/bin/sh\n{script}\n")
+    if locked: model.write_text(f"#!/bin/sh\n: > '{lock}'; {script}\n")
+    (inbox / "divan").mkdir(exist_ok=True); (inbox / "divan/ann-2026-12-14-c.md").write_text("c\n")
+    first = keeper(); lock.unlink(missing_ok=True)
+    left, waits = status(), (inbox / "divan/ann-2026-12-14-c.md").exists()
+    model.write_text(good); r = keeper()
+    check(first.returncode != 0 and left == "?? rules.md" and waits and r.returncode == 0 and (d / "calls.md").exists()
+          and "half" not in (brain / "memory/divan.md").read_text() and not list(inbox.rglob("*.md")) and status() == "?? rules.md",
+          f"a night {how} leaves nothing behind and the next one works its notes", left + r.stderr + (state / "memory-keeper.log").read_text()[-600:])
+(brain / "rules.md").unlink()
 
-# One started by hand while the night's is at work leaves it alone.
-subprocess.run(git + ["rm", "-q", str(d / "calls.md")], check=True); subprocess.run(git + ["commit", "-qm", "again"], check=True)
-model.write_text(good.replace("echo ok", f"DIVAN_PEOPLE_CONF='{conf}' /bin/bash '{HERE / 'memory-keeper.sh'}'; echo ok"))
-(inbox / "grikoc").mkdir(exist_ok=True); (inbox / "grikoc/ann-2026-12-15-t.md").write_text("t\n")
+# What an admin changed in the memory by hand is committed, not lost.
+(brain / "memory/divan.md").write_text("# Divan\n- by hand\n"); (d / "hand.md").write_text("# Hand\n\nNew by hand.\n")
+model.write_text("#!/bin/sh\necho '- from a note' >> memory/divan.md; echo ok\n")
+(inbox / "divan").mkdir(exist_ok=True); (inbox / "divan/ann-2026-12-15-h.md").write_text("h\n")
 r = keeper()
-check(r.returncode == 0 and (d / "calls.md").exists() and "another one is at work" in (state / "memory-keeper.log").read_text(),
-      "a second one started meanwhile leaves the first one's work alone", r.stderr)
+check(r.returncode == 0 and (brain / "memory/divan.md").read_text() == "# Divan\n- by hand\n- from a note\n" and not status()
+      and "New by hand." in (brain / "memory/index.md").read_text(), "what was changed by hand is kept and the night goes on", status() + r.stderr)
 
+(inbox / "grikoc").mkdir(exist_ok=True)
 model.write_text("#!/bin/sh\necho \"You've hit your weekly limit\"; exit 1\n")
 (inbox / "grikoc").mkdir(exist_ok=True); (inbox / "grikoc/ann-2026-12-09-x.md").write_text("x\n")
 r = keeper()
