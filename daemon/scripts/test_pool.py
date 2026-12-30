@@ -1141,7 +1141,9 @@ async def scenario_auth(db) -> None:
         host.cfg = Config()
         host._live_checked = {}
         host.LIVE_TRUST_S = Server.LIVE_TRUST_S
-        for name in ("_signed_in", "_first_signed_in", "_live_account"):
+        host._alerts = set()
+        for name in ("_signed_in", "_first_signed_in", "_live_account", "_claude_out", "_signin_alert",
+                     "_signin_push", "_phones"):
             setattr(host, name, getattr(Server, name).__get__(host))
 
         # 1 · a lost race: the next process reads the renewed token and works

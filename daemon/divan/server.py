@@ -164,6 +164,24 @@ TUNNEL_PUSH_TEXT = {
                      " To lift it now, on the computer: divan unlock {addr}"},
 }
 
+# A sign-in about to end, and no Claude sign-in left at all (25 Dec 2026: the
+# last one ran out at 11:16 and nothing ran on Claude for ten hours, though its
+# end date was known). Pack key `signin_push`. `{label}` is the account's name
+# on the accounts screen, never its e-mail (`_push_label`).
+SIGNIN_PUSH_TEXT = {
+    "en": {"days": "{label}: this sign-in ends within 3 days ({when}). Sign in again on this computer.",
+           "day": "{label}: this sign-in ends within a day ({when}). Sign in again on this computer.",
+           "none": "No Claude account is signed in: Claude chats cannot run ({label} was the last tried)."
+                   " Sign in again on this computer."},
+}
+#: The countdown pushes, in days left: one when this little is left of a sign-in.
+SIGNIN_WARN_DAYS = (3, 1)
+#: meta: `<prefix><account id>` -> {"end": the end date told about, "days": the
+#: last countdown sent for it}. A new sign-in has a new end and starts fresh.
+SIGNIN_TOLD_KEY = "signin_end_push:"
+#: meta: true while the phones were told no Claude account is signed in.
+CLAUDE_OUT_KEY = "claude_signed_out_told"
+
 # The Turkish texts come from the language pack (tr/daemon/server.json).
 _TR = langmod.load("tr", "daemon/server")
 if isinstance(_TR.get("push_text"), dict):
@@ -174,12 +192,21 @@ if isinstance(_TR.get("handover_push"), dict):
     HANDOVER_PUSH_TEXT["tr"] = {**HANDOVER_PUSH_TEXT["en"], **_TR["handover_push"]}
 if isinstance(_TR.get("tunnel_push"), dict):
     TUNNEL_PUSH_TEXT["tr"] = {**TUNNEL_PUSH_TEXT["en"], **_TR["tunnel_push"]}
+if isinstance(_TR.get("signin_push"), dict):
+    SIGNIN_PUSH_TEXT["tr"] = {**SIGNIN_PUSH_TEXT["en"], **_TR["signin_push"]}
 if isinstance(_TR.get("link_push"), str):
     LINK_PUSH_TEXT["tr"] = _TR["link_push"]
 
 # The languages a device may ask its notifications to be worded in (`hello`,
 # `device.prefs`). English is the tables above; any other is its pack.
 DEVICE_LANGS = ("en", "tr")
+
+
+def _scripted(conns: dict, ws: WebSocket | None) -> bool:
+    """Whether this socket is a script's, by its own `hello`: a name that is
+    not the app's (`h_hello`). An agent here or on another computer."""
+    conn = conns.get(ws) if ws is not None else None
+    return conn is not None and conn.surface == ""
 
 
 def _silent_reply(text: str | None) -> bool:
@@ -192,6 +219,13 @@ def _bare_url(url: str) -> str:
     """An address without its query and fragment: a sign-in page's address can
     carry a one-time token, and the chat's log and a push have no use for it."""
     return re.split(r"[?#]", url or "", maxsplit=1)[0]
+
+
+def _push_label(a) -> str:
+    """An account's name for a push: its label, with anything that looks like
+    an e-mail address taken out (a label is free text), else "Claude"."""
+    label = " ".join(re.sub(r"\S+@\S+", "", str(getattr(a, "label", "") or "")).split())
+    return label[:PUSH_TITLE_MAX] or "Claude"
 
 
 def push_words(table: dict, pack_key: str, lang: str | None):
@@ -1455,8 +1489,12 @@ class Server:
             a.logged_in = False
             log.warning("account=%s failed to authenticate on a fresh process; held as signed out", a.id)
         elif a is not None and await self._signed_in(a):
+            if provider == "claude":
+                self._claude_out(False)
             return None
         nxt = await self._first_signed_in(provider, {current})
+        if provider == "claude":
+            self._claude_out(nxt is None, a)
         if nxt is None:
             log.warning("chat %s: account=%s is not signed in and no other %s account is",
                         chat.get("id"), current, provider)
@@ -2412,6 +2450,16 @@ class Server:
                           "seq": event.get("seq"), "data": secret_values.scrub_obj(event.get("data")),
                           "ts": event.get("ts")},
                          ensure_ascii=False, default=str)
+        if (event.get("event") == "turn.done" and event.get("chat_id")
+                and "num_turns" in (event.get("data") or {})):
+            # A turn the tool ran worked on this sign-in (a stopped or
+            # interrupted end carries no `num_turns`): a later refusal is a
+            # first one again.
+            chat = self.db.get_chat(event["chat_id"]) or {}
+            worked = self.accounts.get(chat.get("account_id")
+                                       or acct.DEFAULT_ID + "-" + (chat.get("provider") or "claude"))
+            if worked is not None:
+                worked.auth_lapsed_at = None
         label = f"event {event['event']}"
         for ws in list(self.outbox):
             self._enqueue(ws, msg, label=label)
@@ -2685,6 +2733,52 @@ class Server:
             await send_push([d.push_token], self.cfg.host_name, text.format(**words), {
                 "kind": "tunnel_" + kind, "device_id": d.id, "host_name": self.cfg.host_name,
             })
+
+    def _signin_alert(self, kind: str, a: "acct.Account | None", **words) -> None:
+        """Tell every phone about a sign-in (`SIGNIN_PUSH_TEXT`), without
+        waiting, the way `_alert` tells them about the tunnel."""
+        task = asyncio.create_task(self._signin_push(kind, _push_label(a), **words))
+        self._alerts.add(task)
+        task.add_done_callback(self._alerts.discard)
+
+    async def _signin_push(self, kind: str, label: str, **words) -> None:
+        for d in self._phones():
+            text = push_words(SIGNIN_PUSH_TEXT, "signin_push", d.lang)[kind]
+            await send_push([d.push_token], self.cfg.host_name, text.format(label=label, **words), {
+                "kind": "signin_" + kind, "device_id": d.id, "host_name": self.cfg.host_name,
+            })
+
+    async def signin_countdown(self) -> None:
+        """One push when a signed-in account has `SIGNIN_WARN_DAYS[0]` days or
+        less left, one more at `SIGNIN_WARN_DAYS[1]`; remembered in meta per
+        account and end date, so a restart repeats nothing and a new sign-in
+        is counted down again. An account with no known end, or signed out
+        already, is not counted down: that is `_claude_out`'s."""
+        now = time.time()
+        for a in list(self.accounts.values()):
+            end = a.expires_at
+            if not a.logged_in or not end or end <= now:
+                continue
+            due = min((n for n in SIGNIN_WARN_DAYS if end - now <= n * 86400), default=None)
+            if due is None:
+                continue
+            told = self.db.meta_get(SIGNIN_TOLD_KEY + a.id) or {}
+            if told.get("end") == end and told.get("days", due + 1) <= due:
+                continue
+            self.db.meta_set(SIGNIN_TOLD_KEY + a.id, {"end": end, "days": due})
+            self._signin_alert("day" if due <= 1 else "days", a,
+                               when=time.strftime("%Y-%m-%d %H:%M", time.localtime(end)))
+
+    def _claude_out(self, out: bool, last: "acct.Account | None" = None) -> None:
+        """Whether a Claude chat just found no signed-in Claude account at all
+        (`last`: the one it was on). The phones are told once per outage; one
+        that works again ends it, so the next outage is told again."""
+        told = bool(self.db.meta_get(CLAUDE_OUT_KEY))
+        if out and not told:
+            self.db.meta_set(CLAUDE_OUT_KEY, True)
+            self._signin_alert("none", last)
+        elif told and not out:
+            self.db.meta_set(CLAUDE_OUT_KEY, False)
 
     def link_paired(self, new: Device) -> None:
         """Tell the phones already paired that another one just was (link.py),
@@ -5096,7 +5190,7 @@ class Server:
             return str(asked)
         return self.cfg.person_of(dev.id) if dev else None
 
-    async def h_chat_create(self, dev: Device, d: dict) -> dict:
+    async def h_chat_create(self, dev: Device, d: dict, ws: WebSocket | None = None) -> dict:
         if self.cfg.demo:
             return await self._demo_chat_create(d)
         provider = d.get("provider", "claude")
@@ -5136,6 +5230,9 @@ class Server:
                 and not agents.find(agent_id, self._account(account_id, provider).home, cwd):
             raise Err("no_agent", "that agent is not on this computer")
         project_id = self._heading_project(d)
+        # Opened by an agent's script, not the person: out of sight with the
+        # jobs until it asks him something or he writes in it (30 Dec 2026).
+        scripted = _scripted(getattr(self, "conns", {}), ws)
         chat = self.db.create_chat(
             account_id=account_id, agent_id=agent_id, pool_pinned=1 if d.get("pool_pinned") else 0,
             provider=provider, model=model, effort=effort, perm_mode=perm,
@@ -5146,7 +5243,8 @@ class Server:
             owner=self._owner(dev, d.get("owner")),
             # A job's chat that runs out of sight: the lists keep it apart from
             # the person's own archive (26 Nov 2026).
-            background=1 if d.get("background") else 0,
+            background=1 if d.get("background") or scripted else 0,
+            archived=1 if scripted else 0,
         )
         if project_id:
             chat = self.db.set_project(chat["id"], project_id)
@@ -5397,6 +5495,8 @@ class Server:
         sender = self._sender(chat_id, d.get("from_chat"))
         if dev is None and d.get("quiet"):
             # The daemon's own note into a job's hidden chat (`_follow_pass`).
+            sender = {**(sender or {}), "quiet": True}
+        elif _scripted(getattr(self, "conns", {}), ws) and (self.db.get_chat(chat_id) or {}).get("background"):
             sender = {**(sender or {}), "quiet": True}
         client_id = str(d.get("client_id") or "")[:100] or None
         key = (chat_id, client_id)
@@ -7252,11 +7352,13 @@ class Server:
                 fields = {"session_ids": json.dumps(ids)}
                 if active:
                     fields["provider_session_id"] = None
-                chat = self.db.update_chat(chat["id"], **fields)
+                # Bookkeeping, not news: `updated_at` stays, so the lists keep
+                # their order however many chats the account is bound to.
+                chat = self.db.set_sessions(chat["id"], **fields)
             live = self.sessions.peek(chat["id"])
             if live and (active or live._provider_owner == owner):
                 await live.reconfigure(invalidated_owner=owner)
-            if active or cached:
+            if (active or cached) and not chat.get("archived"):
                 await self.broadcast({"seq": None, "chat_id": chat["id"], "event": "chat.updated",
                                       "data": chat, "ts": time.time()})
         # A newly usable fallback can release waits on other slots too. Wake
@@ -7475,6 +7577,10 @@ class Server:
                 await self.drop_empty()
             except Exception as exc:
                 log.warning("empty chats: %s", exc)
+            try:
+                await self.signin_countdown()
+            except Exception as exc:
+                log.warning("sign-in countdown: %s", exc)
             try:
                 self.arm_digest()
             except Exception as exc:
