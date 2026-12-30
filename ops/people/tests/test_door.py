@@ -3,7 +3,7 @@
 
 Run with the daemon's Python and PYTHONPATH naming the daemon folder (the
 divan package); temp folders only, no network."""
-import asyncio, base64, hashlib, hmac, json, os, sys, tempfile, time
+import asyncio, base64, contextlib, hashlib, hmac, io, json, os, sys, tempfile, time
 from pathlib import Path
 try:
     import httpx  # noqa: F401
@@ -23,6 +23,8 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import InvalidStatus
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import door
+from divan import link as linkmod
+from divan.config import Config
 from divan.security import TunnelAccess
 
 bad = 0
@@ -84,7 +86,8 @@ async def main():
     def write(people): conf.write_text(json.dumps({"team": "team", "aud": "aud1", "people": people,
                                                    "doors": {"second.test": {"team": "second", "aud": "aud9", "people": {"a@x.com": b[2]}}}}))
     write({"A@x.com": a[2], "b@x.com": b[2]})
-    front = await serve(door.Door(conf, TunnelAccess(fetch=keys)))
+    front_app = door.Door(conf, TunnelAccess(fetch=keys))
+    front = await serve(front_app)
     base, wsb = f"http://127.0.0.1:{front[2]}", f"ws://127.0.0.1:{front[2]}"
     H = lambda t: {"CF-Connecting-IP": "203.0.113.5", "Cf-Access-Jwt-Assertion": t}
     async with httpx.AsyncClient() as c:
@@ -130,6 +133,38 @@ async def main():
             async with connect(wsb + "/refuse", additional_headers=H(token("a@x.com"))): ok = False
         except InvalidStatus: ok = True
         check(ok, "a socket the daemon refuses is refused")
+
+        # Somebody whose Divan is on another computer: that computer's real link
+        # door in front of the stand-in, paired as the operator pairs it.
+        cfg = Config.load()
+        over = linkmod.Door(cfg, linkmod.Identity.load(), ("127.0.0.1", b[2]))
+        await over.start("127.0.0.1", 0)
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            await door.pair(linkmod.pair_link(over.identity.fp, linkmod.mint_code("door"), [f"127.0.0.1:{over.ports[0]}"], "far"))
+        check(set(json.loads(said.getvalue())) == {"fp", "addrs", "relay", "tunnel"}, "pairing prints the way there, and no token", said.getvalue())
+        await asyncio.sleep(1.1); write({"a@x.com": a[2], "c@x.com": json.loads(said.getvalue())})
+        page = {"Sec-Fetch-Dest": "document"}
+        rs = await asyncio.gather(*(who(token("c@x.com")) for _ in range(12)), who(token("a@x.com"), **page))
+        check([r.json()["who"] for r in rs] == ["b"] * 12 + ["a"] and rs[0].json()["ip"] == "203.0.113.5",
+              "somebody on another computer reaches it, and the others their own", [r.text for r in rs])
+        async with connect(wsb + "/ws?token=t", additional_headers=H(token("c@x.com")), origin="https://divan.example.com") as ws:
+            await ws.send("hi"); got = await ws.recv()
+        check(got == "b:hi:https://divan.example.com:token=t", "and so does their socket", got)
+        r = await who(token("c@x.com"), **page)
+        mark = next((v for v in r.headers.get_list("set-cookie") if v.startswith("divan_far=")), "")
+        check(r.headers.get("clear-site-data") == '"storage"' and mark, "what the browser kept from another Divan goes on their first page", dict(r.headers))
+        again = await who(token("c@x.com"), Cookie="x=1; " + mark.split(";")[0], **page)
+        check("clear-site-data" not in again.headers and "clear-site-data" not in rs[0].headers and "clear-site-data" not in rs[-1].headers,
+              "once, on a page, and never for somebody on this computer")
+        near = f"http://127.0.0.1:{next(iter(front_app.far.values())).port}/"
+        check([(await c.get(near, headers=h)).status_code for h in ({"Authorization": "Bearer d"}, H(token("c@x.com")), {"Divan-Door": "guess"})] == [403] * 3,
+              "the port to it here is the door's alone")
+        write({"a@x.com": a[2], "c@x.com": {"fp": "cut off"}}); os.utime(conf, (3, 3))
+        check(((await who(token("a@x.com"))).status_code, (await who(token("c@x.com"))).status_code) == (206, 403),
+              "a way there that cannot be read shuts out its person and nobody else")
+        await over.close()
+
         await asyncio.sleep(1.1); write({"b@x.com": b[2]})
         check((await who(token("a@x.com"))).status_code == 403, "somebody taken out is out at once")
         write({"b@x.com": 1}); os.utime(conf, (1, 1))

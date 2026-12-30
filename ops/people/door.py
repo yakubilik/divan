@@ -22,6 +22,11 @@ same under "doors", keyed by the hostname: {"doors": {"host": {"team": ...,
 "aud": ..., "people": ...}}}. The Host cloudflared sends picks it; any other
 Host gets the top-level door.
 
+Somebody whose Divan is on another computer has that computer's link door
+(docs/LINK.md) in place of a port: {"mail": {"fp": ..., "tunnel": ...}}, the line
+`door.py pair` prints for a `divan pair --link` link of theirs on stdin. The
+sign-in goes along and is checked again over there as it is here.
+
 Run by the admin's launchd job com.divan.people.door (divan-people install)
 with the admin's daemon Python, from the admin's checkout.
 """
@@ -31,6 +36,7 @@ import asyncio
 import json
 import logging
 import os
+import secrets
 import sys
 from pathlib import Path
 
@@ -39,6 +45,7 @@ import uvicorn
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake
 
+from divan import link_peer
 from divan.security import AccessRefused, Told, TunnelAccess
 
 HERE = Path(__file__).resolve().parent
@@ -46,7 +53,24 @@ HOP = {b"connection", b"keep-alive", b"proxy-authenticate", b"proxy-authorizatio
        b"transfer-encoding", b"upgrade", b"proxy-connection"}
 WS_OWN = {b"sec-websocket-key", b"sec-websocket-version", b"sec-websocket-extensions", b"sec-websocket-protocol"}
 
+#: The header the door shows its own ports to other computers (`Far`).
+WORD = b"divan-door"
+
 log = logging.getLogger("door")
+
+
+class Far(link_peer.Local):
+    """The port here of a Divan on another computer, for this process alone.
+
+    Any program on this computer can dial it, and only a connection's first
+    request is looked at. One without CF-Connecting-IP passes over there for one
+    from that computer itself, past the Access check: the door never sends one,
+    and nobody else knows the word it says (`Door.word`)."""
+
+    def _admitted(self, head: bytes) -> bool:
+        said = [ln.partition(b":")[2].strip() for ln in head.split(b"\r\n")[1:]
+                if ln.partition(b":")[0].strip().lower() == WORD]
+        return any(secrets.compare_digest(v, self.token.encode()) for v in said)
 
 
 class Door:
@@ -59,6 +83,15 @@ class Door:
             timeout=httpx.Timeout(None, connect=5), follow_redirects=False, trust_env=False,
             # A connection of its own for every request: two people's never share one.
             limits=httpx.Limits(max_keepalive_connections=0))
+        # Every connection to another computer is a dial of its own, and a page is
+        # dozens of requests: these are used again, for less than the five seconds
+        # a daemon keeps an idle one. Its port is one person's, so nobody shares.
+        self.far_http = httpx.AsyncClient(
+            timeout=httpx.Timeout(None, connect=5), follow_redirects=False, trust_env=False,
+            limits=httpx.Limits(max_connections=link_peer.OPEN_MAX // 2, keepalive_expiry=3))
+        self.far: dict[str, Far] = {}
+        self.word = secrets.token_urlsafe(32)
+        self._opening = asyncio.Lock()
 
     def settings(self) -> dict:
         at = self.conf.stat().st_mtime
@@ -66,15 +99,17 @@ class Door:
             self._read = (at, json.loads(self.conf.read_text()))
         return self._read[1]
 
-    async def port_for(self, scope) -> int:
-        """Whose daemon this request is for, or AccessRefused."""
+    async def port_for(self, scope) -> tuple[int, str]:
+        """Whose daemon this request is for, with its pin when it is on another
+        computer, or AccessRefused."""
         if not any(n.lower() == b"cf-connecting-ip" for n, _ in scope["headers"]):
             raise AccessRefused("not through the tunnel")
         try:
             s = self.settings()
             host = next((v for n, v in scope["headers"] if n.lower() == b"host"), b"")
             s = s.get("doors", {}).get(host.decode("latin-1").split(":")[0].lower(), s)
-            people = {str(m).strip().lower(): int(p) for m, p in s["people"].items()}
+            people = {str(m).strip().lower(): link_peer.Route.of(p) if isinstance(p, dict) else int(p)
+                      for m, p in s["people"].items()}
             team, aud = str(s["team"]), str(s["aud"])
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             raise AccessRefused(f"doors.json: {exc!r}") from None
@@ -83,7 +118,20 @@ class Door:
         mail = await self.access.email(TunnelAccess.token(scope), team, aud, set(people))
         if mail not in people:           # a token with no mail in it is nobody's
             raise AccessRefused("a token with no mail")
-        return people[mail]
+        at = people[mail]
+        if at is None:
+            raise AccessRefused("doors.json: a person with no way to their computer")
+        if isinstance(at, int):
+            return at, ""
+        async with self._opening:
+            far = self.far.get(at.fp)
+            if far is None or far.route != at:
+                if far is not None:
+                    await self.far.pop(at.fp).close()
+                far = Far(at, link_peer.pem_path(at.fp), self.word)
+                await far.start()
+                self.far[at.fp] = far
+        return far.port, at.fp
 
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] == "lifespan":
@@ -92,9 +140,12 @@ class Door:
                 await send({"type": m["type"] + ".complete"})
                 if m["type"] == "lifespan.shutdown":
                     await self.http.aclose()
+                    await self.far_http.aclose()
+                    for far in self.far.values():
+                        await far.close()
                     return
         try:
-            port = await self.port_for(scope)
+            port, fp = await self.port_for(scope)
         except AccessRefused as exc:
             self.told(f"refused:{exc}", "refused: %s", exc)
             if scope["type"] == "websocket":
@@ -104,9 +155,9 @@ class Door:
                 await self.say(send, 403, b"forbidden\n")
             return
         if scope["type"] == "websocket":
-            await self.ws(scope, receive, send, port)
+            await self.ws(scope, receive, send, port, fp)
         else:
-            await self.request(scope, receive, send, port)
+            await self.request(scope, receive, send, port, fp)
 
     @staticmethod
     async def say(send, status: int, body: bytes) -> None:
@@ -129,7 +180,20 @@ class Door:
         return [(n, v) for n, v in scope["headers"] if n.lower() not in HOP | drop and
                 (n.lower() not in named or n.lower().startswith(b"cf-"))]
 
-    async def request(self, scope, receive, send, port: int) -> None:
+    @staticmethod
+    def moved_in(scope, fp: str) -> list[tuple[bytes, bytes]]:
+        """For the first page a browser gets from a Divan on another computer:
+        what it kept under this name is another Divan's, a device token this one
+        refuses among it, and goes. A cookie says it is done."""
+        sent = {n.lower(): v for n, v in scope["headers"]}
+        mark = b"divan_far=" + fp[:16].encode()
+        if not fp or sent.get(b"sec-fetch-dest") != b"document" or any(
+                c.strip() == mark for n, v in scope["headers"] if n.lower() == b"cookie" for c in v.split(b";")):
+            return []
+        return [(b"clear-site-data", b'"storage"'),
+                (b"set-cookie", mark + b"; Path=/; Max-Age=31536000; Secure; HttpOnly; SameSite=Lax")]
+
+    async def request(self, scope, receive, send, port: int, fp: str = "") -> None:
         async def body():
             while True:
                 m = await receive()
@@ -140,17 +204,19 @@ class Door:
                 if not m.get("more_body"):
                     return
 
-        headers = self.headers(scope, set())
+        headers = self.headers(scope, set()) + ([(WORD, self.word.encode())] if fp else [])
         has_body = any(n.lower() in (b"content-length", b"transfer-encoding") for n, _ in scope["headers"])
         started = False
         try:
-            req = self.http.build_request(scope["method"], f"http://127.0.0.1:{port}{self.target(scope)}",
-                                          headers=headers, content=body() if has_body else None)
-            res = await self.http.send(req, stream=True)
+            http = self.far_http if fp else self.http
+            req = http.build_request(scope["method"], f"http://127.0.0.1:{port}{self.target(scope)}",
+                                     headers=headers, content=body() if has_body else None)
+            res = await http.send(req, stream=True)
             try:
                 started = True
                 await send({"type": "http.response.start", "status": res.status_code,
-                            "headers": [(n.lower(), v) for n, v in res.headers.raw if n.lower() not in HOP]})
+                            "headers": [(n.lower(), v) for n, v in res.headers.raw if n.lower() not in HOP]
+                            + self.moved_in(scope, fp)})
                 if scope["method"] != "HEAD":
                     async for chunk in res.aiter_raw():
                         await send({"type": "http.response.body", "body": chunk, "more_body": True})
@@ -163,13 +229,14 @@ class Door:
             self.told(f"down:{port}", "port %s: %r", port, exc)
             await self.say(send, 502, b"this computer's Divan is not answering\n")
 
-    async def ws(self, scope, receive, send, port: int) -> None:
+    async def ws(self, scope, receive, send, port: int, fp: str = "") -> None:
         await receive()                                          # websocket.connect
         try:
             up = await connect(
                 f"ws://127.0.0.1:{port}{self.target(scope)}",
                 additional_headers=[(n.decode("latin-1"), v.decode("latin-1"))
-                                    for n, v in self.headers(scope, WS_OWN | {b"host", b"origin", b"user-agent"})],
+                                    for n, v in self.headers(scope, WS_OWN | {b"host", b"origin", b"user-agent"})
+                                    + ([(WORD, self.word.encode())] if fp else [])],
                 origin=next((v.decode("latin-1") for n, v in scope["headers"] if n.lower() == b"origin"), None),
                 user_agent_header=next((v.decode("latin-1") for n, v in scope["headers"] if n.lower() == b"user-agent"), None),
                 subprotocols=list(scope.get("subprotocols") or []) or None,
@@ -207,7 +274,22 @@ class Door:
         await up.close()
 
 
+async def pair(text: str) -> None:
+    """Spend the pairing link of a Divan on another computer and print what
+    doors.json calls its person. The device token that comes with it is not
+    kept: this door carries requests there and signs in as nobody."""
+    got = link_peer.parse(text)
+    if got is None:
+        sys.exit("not a link `divan pair --link` printed")
+    route, code, _ = got
+    _, pem = await link_peer.pair(route, code)
+    link_peer.keep(route.fp, pem)
+    print(json.dumps(route.as_dict()))
+
+
 def main() -> None:
+    if sys.argv[1:] == ["pair"]:
+        return asyncio.run(pair(sys.stdin.read()))
     sys.path.insert(0, str(HERE))
     import sitepack
     conf = sitepack.read_conf()
