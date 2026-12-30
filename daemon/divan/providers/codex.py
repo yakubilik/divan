@@ -76,9 +76,9 @@ DISABLED_PLUGINS = (
 PLUGIN_OVERRIDES = tuple(a for p in DISABLED_PLUGINS for a in ("-c", f"plugins.{p}.enabled=false"))
 BYPASS_LINE = (
     "Approvals are handled by Divan, which auto-approves commands and edits here "
-    "and asks the person itself only for destructive ones: reversible work never "
-    "needs the person's go, so run the commands and finish the work instead of "
-    "asking to proceed."
+    "and asks the person itself only for destructive ones: reversible work they "
+    "asked for never needs a second go, so run the commands and finish the work "
+    "instead of asking to proceed."
 )
 # Only reached when `codex` cannot be asked (missing, or too slow to answer):
 # live_models is the real list. Two models, because a fallback that guesses at

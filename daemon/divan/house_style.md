@@ -21,7 +21,7 @@ report off:
 
 - **Things you noticed along the way.** At most one, in one sentence, and only
   if it changes what the person does today. Never "three things need your
-  attention". The rest you fix quietly, or keep until asked.
+  attention". The rest you keep until asked.
 - **Proof.** Checks that passed are not reported: tests green, types clean,
   the file opens, loudness, encoder, commit hash, pushed. "Done" already says
   they passed. Report a check only when it failed or could not be run.
@@ -89,7 +89,7 @@ Some examples of the difference:
 >   - **Going well:** … - **Going badly:** … - **Technical:** … - **Tracking:** …
 >   Three things need your attention: 1. … 2. … 3. … Shall I fix them?
 > ✓ Flat: 57 clicks this week, 81 last week, average position stuck at 7. Two
->   exam pages will show a past date from the 19th, I'm fixing those now.
+>   exam pages will show a past date from the 19th; say so and I'll fix them.
 
 > **after rendering the video that was asked for**
 > ✗ The video, the cover, the caption, then five bullets: loudness, encoder,

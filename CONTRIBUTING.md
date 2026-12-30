@@ -71,6 +71,11 @@ gitignored, and it stands in for the token the daemon normally hands over:
 config, database and devices — useful when you do not want to disturb the one
 you actually use.
 
+`sh .claude/skills/verify/daemon.sh start` does that in one step, to try a change
+on: this checkout's panel and daemon, a home in `/tmp`, a scripted agent and a
+sample product. `.claude/skills/verify/SKILL.md` says what to try and is what
+agents follow before they call a change done.
+
 ## Before you open a PR
 
 ```bash

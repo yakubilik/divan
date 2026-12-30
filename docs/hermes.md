@@ -27,6 +27,9 @@ after you have rewritten its opening, is left as written.
   blocks and the skill index are built by the Hermes functions that build them
   for Hermes's own prompt, under the switches of Hermes's own config, and are
   taken each time the chat's tool is started.
+  After the index comes one paragraph of Divan's (`SKILLS_NOTE`): Hermes's index
+  tells an agent to load a skill on a partial match, and a chat here opens one
+  only for the kind of work its line names.
 - **One home.** Skills and memory live in Hermes's home (`~/.hermes`), so they
   are the same on Claude Code and on Codex, and the same ones a `hermes` in a
   terminal reads and writes.
@@ -106,7 +109,10 @@ the chat's own tool and sign-in.
   that the conversation is read from the prompt cache instead of sent again,
   as Hermes keeps its own fork's tools for the same reason; on Codex, `codex
   exec fork --ephemeral` in a read-only sandbox. It is asked the prompt Hermes
-  picks for what is due, as Hermes's install has it. What it may call is
+  picks for what is due, as Hermes's install has it, and a memory review gets a
+  paragraph more (`KEEP_TRUE`): an entry the conversation contradicts is changed
+  and one it shows to be over is removed, instead of a second one being added
+  beside it. What it may call is
   decided when it calls, as Hermes decides it for its review: Hermes's skill
   tools, memory when memory is reviewed, and reading files; anything else is
   refused, in every permission mode. Hermes's tools are served by

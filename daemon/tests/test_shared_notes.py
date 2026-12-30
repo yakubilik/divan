@@ -251,6 +251,23 @@ def test_the_claude_review_gate_lets_the_note_tool_through(tmp_path):
             assert said(tool)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
+@pytest.mark.parametrize("scopes", [{"memory"}, {"memory", "skills"}, {"skills"}])
+def test_a_memory_review_is_told_to_change_and_remove_and_a_skills_review_is_not(scopes):
+    """Hermes's own prompt only says "save it once": old decisions then stayed
+    beside the new ones that replaced them."""
+    asked = []
+
+    class Provider:
+        async def review(self, prompt, server):
+            asked.append(prompt)
+
+    brain = hermes.Brain(prompt="", server={"command": "x", "args": []}, memory=True, review={
+        "prompts": {"memory": "HERMES M", "skills": "HERMES S", "both": "HERMES B"}})
+    asyncio.run(hermes.review(Provider(), brain, scopes))
+    assert asked[0].startswith("HERMES ")
+    assert (hermes.KEEP_TRUE in asked[0]) == ("memory" in scopes)
+
+
 def test_a_skills_review_and_a_chat_never_get_the_tool(install, monkeypatch):
     """Only a memory review: the env alone gives nothing to a chat or to a
     review of skills."""

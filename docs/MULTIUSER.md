@@ -21,7 +21,7 @@ way a brand pack is ([BRANDING.md](BRANDING.md)).
 | Their secrets | `~/Library/Keychains/divan.keychain-db`, opened by `divan-serve`, named to the daemon as `DIVAN_KEYCHAIN` | theirs |
 | The shared code | `paths.code` (`/opt/divan`): the admin's checkout, mirrored on the admin's commit | the admin's; people read |
 | The shared Hermes | `paths.hermes`: the admin's Hermes, on the admin's commit; each person's home is their `~/.hermes` | the admin's; people read |
-| The shared brain | `paths.brain`: rules, skills and project memory every agent reads; `memory/index.md` imports every product's memory, so the brain's `CLAUDE.md` can import them all at once | the admin's; people read |
+| The shared brain | `paths.brain`: rules, skills and project memory every agent reads; `memory/index.md`, which the brain's `CLAUDE.md` imports, loads each product's short file into every chat and lists the topic files ([below](#shared-project-memory)) | the admin's; people read |
 | The memory inbox | `paths.memory_inbox/<product>/`: notes for the project memory, left by the review after a turn ([below](#shared-project-memory)) | the admin's; people add to it, never delete from it, by an ACL |
 | The company repos | `paths.repos`: bare read-only mirrors of `repos.conf` | the admin's; people read |
 | Their clones | `~/projects/<name>`: one clone of each mirror (`divan-person repos`), fetched on every update and moved forward when clean on its default branch | theirs |
@@ -444,13 +444,38 @@ peers, and adding the same computer in the panel would replace it.
 
 ## Shared project memory
 
-Every agent on the computer reads the brain's memory of each product,
-`<paths.brain>/memory/<product>.md`. Nobody writes it by hand: the admin's
+What the brain knows about a product is in two parts:
+
+- `<paths.brain>/memory/<product>.md`, a short file loaded into every chat of
+  everybody: what the product is, where it lives, the few standing decisions.
+- `<paths.brain>/memory/<product>/<topic>.md`, one file per subject, opened
+  only when the work is about it. `memory/index.md` lists each with its first
+  sentence, which is all an agent sees before it opens the file.
+
+A product's own file over 4,000 characters is listed like a topic instead of loaded,
+since whatever is loaded there is paid for by every chat, routine, ticket and
+subagent on the computer. A brain from before the topics (one large file per
+product) keeps working that way, listed. The job divides such a file when a note
+for it comes in; a product that would be left with less than half of its memory
+is put back and its notes wait, and the night goes on for the others.
+
+Nobody writes the files by hand: the admin's
 `memory` job (`memory-keeper.sh`) works the notes in the memory inbox into it
-every night, as the admin, with a model that may only edit files under
-`memory/`, and then moves the notes it read to the state folder's archive. A
+every night, as the admin, with a model that may only read and edit files in a
+copy of the brain and is given none of the admin's instructions or settings. The brain takes the night over in one step when it is checked,
+so one that is cut off or refused leaves nothing behind; the notes it read then
+move to the state folder's archive. What the admin changed there by hand is
+committed first. A
 note is a short Markdown file, `<inbox>/<product>/<user>-<YYYY-MM-DD>-<topic>.md`,
 with one lasting fact about a product in it.
+
+The memory says what is true now, so a night changes and deletes as well as adds:
+a statement a note contradicts is rewritten wherever it stands, what a note shows
+to be over is taken out, and a topic with nothing left to say is removed. A state
+that is going to pass (not live yet, waiting for somebody) is left out, or written
+on one line that ends with its last day, `[until 2027-01-20]`: the night after that
+day the script itself takes the line out, with or without notes. What went is in
+the brain's git history.
 
 The job runs on the computer's own Claude sign-in, then on a `claude setup-token`
 token the admin's keychain holds as `divan-memory-keeper`, if there is one, then

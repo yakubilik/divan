@@ -126,6 +126,26 @@ def person_language(text: str | None) -> str | None:
 _REAL_CLI: str | None = None
 
 
+#: A subagent's prompt cache lives five minutes, a chat's an hour. One command
+#: that waits past it has the whole conversation written into the cache again at
+#: the next step: 507 times in two weeks on one computer (Dec 2026).
+LONG_WAIT_MS = 270_000
+LONG_WAIT = ("Not run: in a subagent, a command that sleeps needs a timeout of at most 240000 (four minutes). "
+             "Start a long job with run_in_background, and wait for it with a loop that ends inside that "
+             "timeout, again if it is not done yet.")
+_QUOTED = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*\"""")
+_SLEEP = r"(?:^|[\s;&|(])sleep\s"
+_SLEEPS = re.compile(rf"\b(?:while|until|for)\b.*{_SLEEP}|{_SLEEP}+(?:\d{{3,}}|[6-9]\d|\d+[mhd])\b", re.S)
+
+
+def long_wait(tool_input: dict) -> bool:
+    """Whether this Bash call is a wait longer than a subagent's prompt cache:
+    it sleeps in a loop or for a minute and more. `up && sleep 2 && test` is work."""
+    timeout = tool_input.get("timeout")
+    return (not tool_input.get("run_in_background") and isinstance(timeout, (int, float))
+            and timeout > LONG_WAIT_MS and bool(_SLEEPS.search(_QUOTED.sub("", str(tool_input.get("command") or "")))))
+
+
 def _real_cli() -> str:
     """The claude the SDK would have started itself: its bundled one, or the
     one on PATH. `DIVAN_CLAUDE_CLI` names another (the tests' scripted CLI)."""
@@ -245,6 +265,12 @@ class ClaudeProvider(Provider):
             return {"hookSpecificOutput": {
                 "hookEventName": "PreToolUse", "permissionDecision": "deny",
                 "permissionDecisionReason": leak,
+            }}
+        # Nor this: how a subagent waits is nobody's to approve.
+        if input_data.get("agent_id") and long_wait(input_data.get("tool_input") or {}):
+            return {"hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "permissionDecision": "deny",
+                "permissionDecisionReason": LONG_WAIT,
             }}
         if self.cfg.perm_mode == "bypass" and not self.cfg.bypass_asks:
             return {}

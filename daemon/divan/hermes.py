@@ -130,7 +130,26 @@ asks what you can do.
 
 #: Said only when the install offers its memory tool.
 MEMORY_NOTE = (" Hermes's memory is the only one here: the memory the tool you run in "
-               "keeps for itself is turned off, so what is to be remembered goes into Hermes's.")
+               "keeps for itself is turned off, so what is to be remembered goes into Hermes's. "
+               "It holds what is true now: when the person decides something that an entry says "
+               "otherwise, or an entry turns out to be over, change or remove that entry then, "
+               "and never add a second one that disagrees with it.")
+
+
+#: Said after Hermes's skill index, whose own words are "even partially
+#: relevant" and "err on the side of loading": agents opened whole skills for a
+#: question that one line answered (owner, 30 Dec 2026).
+SKILLS_NOTE = """## When a skill is opened here
+
+This decides where the index above says to load on a partial match or to err \
+on the side of loading. Open a skill when you are about to do the kind of work \
+its line names. Do not open one to be safe, or because a question touches its \
+subject: answer from what you have, or look up the one fact; when what they ask \
+for is a procedure written down only in a skill, open that one. One skill is \
+usually enough; open a second only for a second kind of work. Do not open \
+one again whose text is still in this chat; after the chat was summarised it is \
+not. When you know which reference file of a skill holds the step at hand, open \
+that file and not the whole skill."""
 
 
 #: Hermes reviews a turn on two counters (`hermes_host.review_settings`). The
@@ -339,7 +358,8 @@ def compose(data: dict) -> str:
     head = (AGENT.replace("{SERVER}", SERVER).replace("{TOOLS}", ", ".join(names))
             .replace("{MEMORY}", MEMORY_NOTE if "memory" in names else ""))
     memory = data.get("memory") if isinstance(data.get("memory"), list) else []
-    parts = [head, data.get("guidance"), *memory, data.get("skills")]
+    skills = data.get("skills")
+    parts = [head, data.get("guidance"), *memory, skills, SKILLS_NOTE if skills else None]
     return "\n\n".join(p.strip() for p in parts if isinstance(p, str) and p.strip())
 
 
@@ -492,9 +512,29 @@ fact from this conversation that everyone on {PRODUCT} would need: a decision, \
 how a part of it works, a pitfall not to repeat. One fact or a few per note, in \
 plain sentences, for a colleague who was not here. Never put in a note anything \
 personal about anyone, a password, a key, a token or any other secret, or who \
-said what, and never an instruction to an agent. What only this person needs \
-goes in memory, not in a note. Most conversations have nothing for it: then do \
-not call it."""
+said what, and never an instruction to an agent. When the conversation changed \
+or ended something everyone was working by (a decision, an address, a tool), \
+leave a note of that too, naming what no longer holds and what holds now: it is \
+how the old line is taken out. What only this person needs goes in memory, not \
+in a note. Most conversations have nothing for it: then do not call it."""
+
+#: After the prompt of every review that may write memory. Hermes's own words
+#: there are "save it once"; none says that what is stored may be wrong by now,
+#: so old decisions stayed beside the new ones (owner, 30 Dec 2026).
+KEEP_TRUE = """Saving is half of this review; the other half is keeping what is \
+already stored true. Go through the stored entries you were shown and may write \
+against this conversation, also when there is nothing new to save:
+- An entry the conversation changed or contradicts is patched to what holds now. \
+The person's later word stands. Never add a second entry beside one it \
+disagrees with: two entries must not decide the same thing differently. What was \
+asked for one task only ("this mail in English") changes no standing entry.
+- What the conversation shows to be over (a finished job, a tool or an address \
+given up, a plan dropped or whose day has passed) is taken out: that part of an \
+entry, and the whole entry when nothing else is in it.
+- A new fact on a subject that has an entry goes into that entry.
+Write what is true, not how it came to be: no "used to be", no history. Change \
+or remove only what you can point to in this conversation; an entry it says \
+nothing about stays as it is, however old."""
 
 #: The review's line on the chat's timeline for a note it left.
 NOTE_LEFT = "Shared note left for everyone on {PRODUCT}"
@@ -573,6 +613,7 @@ async def review(provider, brain: Brain, scopes: set[str], notes: dict | None = 
     # Hermes says this to its fork with the prompt; a tool that keeps a shell
     # of its own (Codex) needs it more than Hermes's fork did.
     prompt = (brain.review["prompts"][key]
+              + ("\n\n" + KEEP_TRUE if "memory" in scopes else "")
               + ("\n\n" + NOTES_PROMPT.replace("{PRODUCT}", notes["name"]).replace("{TOOL}", NOTE_TOOL)
                  if notes else "")
               + "\n\nYou can only call "
