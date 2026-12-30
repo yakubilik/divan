@@ -158,9 +158,11 @@ async def main():
         check("clear-site-data" not in again.headers and "clear-site-data" not in rs[0].headers and "clear-site-data" not in rs[-1].headers,
               "once, on a page, and never for somebody on this computer")
         near = f"http://127.0.0.1:{next(iter(front_app.far.values())).port}/"
-        check((await c.get(near, headers={"Authorization": "Bearer d"})).status_code == 403 and
-              (await c.get(near, headers={"CF-Connecting-IP": "203.0.113.5"})).json()["who"] == "b",
-              "the port to it here takes only what says it came through the tunnel")
+        check([(await c.get(near, headers=h)).status_code for h in ({"Authorization": "Bearer d"}, H(token("c@x.com")), {"Divan-Door": "guess"})] == [403] * 3,
+              "the port to it here is the door's alone")
+        write({"a@x.com": a[2], "c@x.com": {"fp": "cut off"}}); os.utime(conf, (3, 3))
+        check(((await who(token("a@x.com"))).status_code, (await who(token("c@x.com"))).status_code) == (206, 403),
+              "a way there that cannot be read shuts out its person and nobody else")
         await over.close()
 
         await asyncio.sleep(1.1); write({"b@x.com": b[2]})

@@ -438,7 +438,9 @@ Divan's. When the door's computer is off, nobody comes in by that name.
 A door on a computer with no site pack, one person's Mac say, needs no
 `install`: `DIVAN_PEOPLE_CONF` names a file with two lines, `SITE_DIR='...'`
 (the folder of its `doors.json`) and `DOOR_PORT='8895'`, and a LaunchAgent runs
-`door.py` with the environment above.
+`door.py` with the environment above. Give the door, and `door.py pair`, a
+`DIVAN_HOME` of its own there: the key is kept with the keys of that Divan's
+peers, and adding the same computer in the panel would replace it.
 
 ## Shared project memory
 
