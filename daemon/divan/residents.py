@@ -1122,6 +1122,8 @@ class Scheduler:
         self.clock = clock
         self.gate_timeout = gate_timeout
         self.tasks: dict[int, asyncio.Task] = {}
+        #: The runs in flight that were given more than the default limit, until their task ends.
+        self._long: set[int] = set()
         self._rechecking: asyncio.Task | None = None
         self._delivering: set[int] = set()
         self._delivery_slots = asyncio.Semaphore(MAX_PARALLEL)
@@ -1228,15 +1230,13 @@ class Scheduler:
 
         One place stays with the runs of ordinary length: a routine with a longer limit of its
         own does not start while every other place is held by a run like it, or three jobs
-        that take hours would keep each due routine waiting until it is too late to run."""
-        going = self.store.running()
-        if len({r["id"] for r in going} | {i for i in self.tasks if i > 0}) >= MAX_PARALLEL:
+        that take hours would keep each due routine waiting until it is too late to run.
+        A run counts by the limit it started with, whatever has become of its routine since."""
+        if len({r["id"] for r in self.store.running()} | {i for i in self.tasks if i > 0}) >= MAX_PARALLEL:
             return False
         if routine is None or run_timeout_s(routine) <= RUN_TIMEOUT_S:
             return True
-        long = sum(1 for r in going
-                   if run_timeout_s(self.store.routine(r["routine_id"]) or {}) > RUN_TIMEOUT_S)
-        return long < MAX_PARALLEL - 1
+        return len(self._long) < MAX_PARALLEL - 1
 
     def run_now(self, rid: str) -> int:
         """Run a routine once, now, outside its schedule. The run id."""
@@ -1317,8 +1317,11 @@ class Scheduler:
             elif now - slot > grace_s(sched, now):
                 # Missed while the computer was off or asleep: one row says so,
                 # however many occurrences went by.
+                waited = run_timeout_s(r) > RUN_TIMEOUT_S and len(self._long) >= MAX_PARALLEL - 1
                 self.store.claim(r, slot, status="skipped",
-                                 note="too late to run: the computer was off, asleep or busy")
+                                 note="too late to run: " + (
+                                     "the places for runs with a longer limit were taken" if waited
+                                     else "the computer was off, asleep or busy"))
                 self.store.set_routine(r["id"], **advance)
                 continue
             held = ("the agent is paused" if res.get("paused") else
@@ -1377,7 +1380,14 @@ class Scheduler:
                manual: bool = False) -> None:
         task = asyncio.create_task(self._execute(run_id, routine, chat_id, manual))
         self.tasks[run_id] = task
-        task.add_done_callback(lambda _t, i=run_id: self.tasks.pop(i, None))
+        if run_timeout_s(routine) > RUN_TIMEOUT_S:
+            self._long.add(run_id)
+
+        def over(_task: asyncio.Task) -> None:
+            self.tasks.pop(run_id, None)
+            self._long.discard(run_id)
+
+        task.add_done_callback(over)
 
     def _retry_deliveries(self) -> None:
         room = MAX_PARALLEL - len(self._delivering | {-i for i in self.tasks if i < 0})

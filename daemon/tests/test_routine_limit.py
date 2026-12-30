@@ -34,6 +34,8 @@ class HoldingHost(TimingHost):
     def __init__(self) -> None:
         super().__init__()
         self.gates: dict[str, asyncio.Event] = {}
+        #: When set to an event: runs end with news, and its delivery waits for the event.
+        self.posting: asyncio.Event | None = None
 
     def gate(self, chat_id: str) -> asyncio.Event:
         return self.gates.setdefault(chat_id, asyncio.Event())
@@ -46,7 +48,11 @@ class HoldingHost(TimingHost):
     async def wait(self, chat_id, timeout) -> residents.Outcome:
         self.waits.append(timeout)
         await self.gate(chat_id).wait()
-        return residents.Outcome(text=residents.SILENT_MARKER)
+        return residents.Outcome(text="News." if self.posting else residents.SILENT_MARKER)
+
+    async def deliver(self, resident, routine, run, text, status) -> None:
+        if self.posting:
+            await self.posting.wait()
 
 
 def _world(tmp_path, host=None):
@@ -113,7 +119,7 @@ def test_runs_with_a_longer_limit_leave_a_place_for_the_others(tmp_path):
         assert refused.value.code == "busy" and "longer limit" in str(refused.value)
 
         # A long run ends: now it starts.
-        first = long[0]
+        first = sorted(going & set(long))[0]
         (long_run,) = [x["id"] for x in store.running() if x["routine_id"] == first]
         host.gate(f"chat-{first}").set()
         await sched.tasks[long_run]
@@ -125,6 +131,90 @@ def test_runs_with_a_longer_limit_leave_a_place_for_the_others(tmp_path):
             host.gate(f"chat-{rid}").set()
         await asyncio.gather(*sched.tasks.values())
         assert host.waits.count(120 * 60) == residents.MAX_PARALLEL
+        await sched.close()
+
+    asyncio.run(run())
+
+
+def test_a_long_run_holds_its_place_whatever_becomes_of_its_routine(tmp_path):
+    db, host, sched, now = _world(tmp_path, HoldingHost())
+    store = db.residents
+
+    async def run():
+        a, b = (sched.add("user:ops", f"Long {i}", "Takes hours.", "every 10m", max_minutes=120)["id"]
+                for i in "ab")
+        now[0] += 601.0
+        assert len(sched.tick()) == 2
+        # Neither run is any shorter for it: each keeps the limit it started with.
+        sched.update(a, max_minutes=0)
+        sched.remove(b)
+        c = sched.add("user:ops", "Long c", "Takes hours.", "every 10m", max_minutes=120)["id"]
+        short = sched.add("user:ops", "Short", "Takes minutes.", "every 10m")["id"]
+        now[0] += 601.0
+        sched.tick()
+        going = {x["routine_id"] for x in store.running()}
+        assert c not in going and short in going
+
+        for rid in (a, b, c, short):
+            host.gate(f"chat-{rid}").set()
+        await asyncio.gather(*sched.tasks.values())
+        await sched.close()
+
+    asyncio.run(run())
+
+
+def test_a_long_run_holds_its_place_until_its_report_is_delivered(tmp_path):
+    db, host, sched, now = _world(tmp_path, HoldingHost())
+    store = db.residents
+
+    async def run():
+        host.posting = asyncio.Event()
+        a, b, c = (sched.add("user:ops", f"Long {i}", "Takes hours.", "every 30m", kind="task",
+                             max_minutes=120)["id"] for i in "abc")
+        now[0] += 1801.0
+        started = sched.tick()
+        going = {x["routine_id"] for x in store.running()}
+        assert len(started) == 2
+        (waiting,) = {a, b, c} - going
+        first = sorted(going)[0]
+        host.gate(f"chat-{first}").set()
+        for _ in range(200):
+            if all(x["routine_id"] != first for x in store.running()):
+                break
+            await asyncio.sleep(0)
+        # Its report is on its way and its task is not over: the place is still its own.
+        assert store.runs(first)[0]["status"] == "reported" and len(sched.tasks) == 2
+        assert sched.tick() == [] and store.runs(waiting) == []
+
+        host.posting.set()
+        await sched.tasks[started[0] if store.run(started[0])["routine_id"] == first else started[1]]
+        (later,) = sched.tick()
+        assert store.run(later)["routine_id"] == waiting
+        for rid in (a, b, c):
+            host.gate(f"chat-{rid}").set()
+        await asyncio.gather(*sched.tasks.values())
+        await sched.close()
+
+    asyncio.run(run())
+
+
+def test_a_long_routine_that_waited_past_its_grace_says_what_it_waited_for(tmp_path):
+    db, host, sched, now = _world(tmp_path, HoldingHost())
+    store = db.residents
+
+    async def run():
+        a, b, c = (sched.add("user:ops", f"Long {i}", "Takes hours.", "every 30m", max_minutes=120)["id"]
+                   for i in "abc")
+        now[0] += 1801.0
+        assert len(sched.tick()) == 2
+        (waiting,) = {a, b, c} - {x["routine_id"] for x in store.running()}
+        now[0] += 1000.0                    # past the grace of a half-hourly routine
+        sched.tick()
+        skipped = store.runs(waiting)[0]
+        assert skipped["status"] == "skipped" and "longer limit" in skipped["note"]
+        for rid in (a, b, c):
+            host.gate(f"chat-{rid}").set()
+        await asyncio.gather(*sched.tasks.values())
         await sched.close()
 
     asyncio.run(run())
