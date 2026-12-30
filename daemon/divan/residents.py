@@ -99,6 +99,7 @@ CREATE TABLE IF NOT EXISTS routines (
   cwd TEXT,
   gate TEXT,
   gate_last TEXT,
+  max_minutes INTEGER,
   enabled INTEGER DEFAULT 1,
   next_run_at REAL,
   last_run_at REAL,
@@ -160,6 +161,8 @@ SETTLE_NEW_S = 3600.0
 MAX_PARALLEL = 3
 #: How long one run may take before it is stopped and counted as failed.
 RUN_TIMEOUT_S = 45 * 60
+#: The longest a routine may ask for instead (`max_minutes`): a run holds one of the slots above.
+MAX_RUN_MINUTES = 12 * 60
 #: A routine's pre-run gate command: how long it may take, and how much stdout is kept.
 GATE_TIMEOUT_S = 60.0
 GATE_BYTES = 8192
@@ -650,13 +653,15 @@ def skill_line(python: str) -> str:
         "You can work on a schedule. When the person asks for something recurring or later "
         "(\"every morning\", \"keep an eye on\", \"remind me Friday\"), create a routine instead "
         f"of promising to remember: `{cmd} add --title T --schedule 'daily 08:00' [--kind task] "
-        "[--gate 'cmd'] 'instructions'`. Schedules: `every 30m`, `daily 08:00`, `weekdays 09:00`, "
+        "[--gate 'cmd'] [--max-minutes N] 'instructions'`. Schedules: `every 30m`, `daily 08:00`, `weekdays 09:00`, "
         "`mon,thu 09:30`, `at 2026-12-01 09:00`, or a cron line. A `check` (the default) may stay "
         "silent when nothing clears the bar; a `task` always reports. Write the instructions so a "
         "fresh session can do the job alone: what to look at, where, and what is worth reporting; "
         "each run is told by itself how to stay silent, so the instructions need not say it. "
         "For a polling routine, give `--gate` a command whose output changes only when there is "
         "something to look at. "
+        f"A run is stopped after {RUN_TIMEOUT_S // 60} minutes; give a job that takes longer "
+        f"`--max-minutes N` (at most {MAX_RUN_MINUTES}). "
         f"Also `{cmd} list`, `edit ID`, `pause ID`, `resume ID`, `rm ID`, `run ID` (now), and "
         f"`{python} -m divan resident set --proactivity off|low|normal|high --quiet 22:00-08:00 "
         "[--model M] [--effort E]` (the model and effort your routines run on; \"\" clears). "
@@ -676,6 +681,8 @@ def migrate(conn: sqlite3.Connection) -> None:
     for col in ("cwd", "gate", "gate_last"):
         if col not in have:
             conn.execute(f"ALTER TABLE routines ADD COLUMN {col} TEXT")
+    if "max_minutes" not in have:
+        conn.execute("ALTER TABLE routines ADD COLUMN max_minutes INTEGER")
     have = {r[1] for r in conn.execute("PRAGMA table_info(residents)")}
     # How an agent this app did not write looks on the roster (Hermes from the
     # store): its own file is not this app's to change, its look is.
@@ -1086,6 +1093,23 @@ async def run_gate(cmd: str, cwd: str | None = None,
     return (out.rstrip("\r\n") if out.strip() else ""), None
 
 
+def _run_minutes(value: Any) -> int | None:
+    """A routine's own limit for one run, in minutes; None, "" and 0 mean the default."""
+    text = "" if value is None else str(value).strip()
+    if not text:
+        return None
+    if (isinstance(value, bool) or len(text) > 6 or not (text.isascii() and text.isdigit())
+            or int(text) > MAX_RUN_MINUTES):
+        raise ResidentError("bad_routine",
+                            f"max_minutes is a whole number of minutes, at most {MAX_RUN_MINUTES}")
+    return int(text) or None
+
+
+def run_timeout_s(routine: dict) -> float:
+    """How long one run of this routine may take: its own limit, or the default."""
+    return (routine.get("max_minutes") or 0) * 60 or RUN_TIMEOUT_S
+
+
 class Scheduler:
     TICK_S = 20.0
 
@@ -1104,9 +1128,10 @@ class Scheduler:
     # routines, as the protocol and the CLI write them
     def add(self, agent_id: str, title: str, prompt: str, schedule: str,
             kind: str = "check", model: str | None = None, created_by: str = "person",
-            cwd: str | None = None, gate: str | None = None) -> dict:
+            cwd: str | None = None, gate: str | None = None, max_minutes: Any = None) -> dict:
         title, prompt = str(title or "").strip(), str(prompt or "").strip()
         gate = str(gate or "").strip() or None
+        max_minutes = _run_minutes(max_minutes)
         if not title or not prompt:
             raise ResidentError("bad_routine", "a routine needs a title and instructions")
         if kind not in KINDS:
@@ -1120,7 +1145,8 @@ class Scheduler:
                                 f"an agent can hold {MAX_ENABLED} enabled routines; pause or remove one")
         r = self.store.add_routine(agent_id=agent_id, title=title[:120], prompt=prompt[:8000],
                                    schedule=sched.text, kind=kind, model=model or None, cwd=cwd or None,
-                                   gate=gate, next_run_at=sched.next_after(now), created_by=created_by)
+                                   gate=gate, max_minutes=max_minutes,
+                                   next_run_at=sched.next_after(now), created_by=created_by)
         self.host.changed(agent_id)
         return r
 
@@ -1138,6 +1164,8 @@ class Scheduler:
             fields["gate"] = new_gate
             if new_gate != r.get("gate"):
                 fields["gate_last"] = None
+        if "max_minutes" in d:
+            fields["max_minutes"] = _run_minutes(d["max_minutes"])
         if "kind" in d and d["kind"] is not None:
             if d["kind"] not in KINDS:
                 raise ResidentError("bad_routine", f"kind is one of {', '.join(KINDS)}")
@@ -1420,7 +1448,7 @@ class Scheduler:
                                                     lambda cid: self.store.set_run(run_id, chat_id=cid))
                     self.store.set_run(run_id, chat_id=chat_id)
                 self.host.changed(agent_id)
-                outcome = await self.host.wait(chat_id, RUN_TIMEOUT_S)
+                outcome = await self.host.wait(chat_id, run_timeout_s(routine))
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -1682,7 +1710,7 @@ def public(res: dict) -> dict:
 
 def routine_public(r: dict) -> dict:
     return {k: r.get(k) for k in ("id", "agent_id", "title", "prompt", "schedule", "kind", "model", "cwd",
-                                  "gate", "next_run_at", "last_run_at", "last_status", "fail_streak",
+                                  "gate", "max_minutes", "next_run_at", "last_run_at", "last_status", "fail_streak",
                                   "created_by", "created_at")} | {"enabled": bool(r.get("enabled"))}
 
 

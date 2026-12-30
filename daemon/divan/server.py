@@ -8038,7 +8038,7 @@ class Server:
         return [{**r, **{k: (of.get(r["routine_id"]) or {}).get(k) for k in ("title", "created_by")}} for r in runs]
 
     async def h_routine_add(self, dev: Device, d: dict) -> dict:
-        """`{chat_id | agent_id, title, prompt, schedule, kind?, model?, gate?}` -> the routine."""
+        """`{chat_id | agent_id, title, prompt, schedule, kind?, model?, gate?, max_minutes?}` -> the routine."""
         # The one run that may: the agent settling in, for itself.
         own = self._settling_in(d)
         if own is None:
@@ -8050,7 +8050,7 @@ class Server:
             r = self.residents.add(res["agent_id"], d.get("title"), d.get("prompt"), d.get("schedule"),
                                    kind=d.get("kind") or "check", model=d.get("model"),
                                    cwd=(asking or {}).get("cwd") or d.get("cwd"),
-                                   gate=d.get("gate"),
+                                   gate=d.get("gate"), max_minutes=d.get("max_minutes"),
                                    created_by=who)
         except residentsmod.ResidentError as exc:
             raise self._resident_err(exc)
@@ -8058,11 +8058,11 @@ class Server:
         return residentsmod.routine_public(r)
 
     async def h_routine_update(self, dev: Device, d: dict) -> dict:
-        """`{id, title?, prompt?, schedule?, kind?, model?, gate?, enabled?}` -> the routine."""
+        """`{id, title?, prompt?, schedule?, kind?, model?, gate?, max_minutes?, enabled?}` -> the routine."""
         self._not_from_a_run(d)
         try:
             r = self.residents.update(str(d.get("id") or ""), **{k: d.get(k) for k in (
-                "title", "prompt", "schedule", "kind", "model", "gate", "enabled") if k in d})
+                "title", "prompt", "schedule", "kind", "model", "gate", "max_minutes", "enabled") if k in d})
         except residentsmod.ResidentError as exc:
             raise self._resident_err(exc)
         return residentsmod.routine_public(r)
