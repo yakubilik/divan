@@ -316,8 +316,9 @@ def _when(t: float | None) -> str:
 def _routine_line(r: dict) -> str:
     state = "on" if r.get("enabled") else "off"
     gated = ", gated" if r.get("gate") else ""
+    limit = f", up to {r['max_minutes']} min" if r.get("max_minutes") else ""
     last = f", last {r['last_status']} {_when(r.get('last_run_at'))}" if r.get("last_status") else ""
-    return (f"{r['id']}  [{state}] {r['title']} ({r['kind']}, {r['schedule']}{gated}) "
+    return (f"{r['id']}  [{state}] {r['title']} ({r['kind']}, {r['schedule']}{gated}{limit}) "
             f"next {_when(r.get('next_run_at'))}{last}")
 
 
@@ -336,7 +337,9 @@ def cmd_routine(args: argparse.Namespace) -> None:
             prompt = sys.stdin.read().strip()
         r = call("routine.add", {**_here(args), "title": args.title, "prompt": prompt,
                                  "schedule": args.schedule, "kind": args.kind, "model": args.model,
-                                 **({"gate": args.gate} if args.gate is not None else {})})
+                                 **({"gate": args.gate} if args.gate is not None else {}),
+                                 **({"max_minutes": args.max_minutes}
+                                    if args.max_minutes is not None else {})})
         print("added  " + _routine_line(r))
     elif what == "list":
         r = call("routine.list", _here(args))
@@ -364,6 +367,8 @@ def cmd_routine(args: argparse.Namespace) -> None:
                 data[k] = getattr(args, k)
         if args.gate is not None:
             data["gate"] = args.gate
+        if args.max_minutes is not None:
+            data["max_minutes"] = args.max_minutes
         if args.prompt:
             prompt = " ".join(args.prompt).strip()
             data["prompt"] = sys.stdin.read().strip() if prompt == "-" else prompt
@@ -1521,6 +1526,8 @@ def main() -> None:
             q.add_argument("--kind", choices=["check", "task"], default="check" if name == "add" else None)
             q.add_argument("--model")
             q.add_argument("--gate", help="shell command run before the model; empty or unchanged stdout skips the run (\"\" clears)")
+            q.add_argument("--max-minutes", type=int,
+                           help="how long one run may take before it is stopped (0 clears: the default applies)")
             q.add_argument("prompt", nargs="*", help="the instructions; '-' or nothing reads stdin")
         if name == "list":
             q.add_argument("--runs", action="store_true", help="the newest runs too")
