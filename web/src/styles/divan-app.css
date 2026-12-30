@@ -338,6 +338,9 @@
 .dv-vault-pw{display:flex;align-items:center;gap:6px}
 .dv-vault-pw input{flex:1;min-width:0;font-family:var(--font-mono)}
 .dv-vault-hint{margin:0;font-size:12px;line-height:16px;color:var(--ink-3)}
+.dv-vault-unlock{display:flex;flex-direction:column;align-items:flex-start;gap:14px;font-size:14px;line-height:20px;color:var(--ink-2)}
+.dv-vault-unlock p{margin:0}
+.dv-vault-unlock .dv-field input{width:172px;height:44px;font-family:var(--font-mono);font-size:20px;letter-spacing:.2em}
 
 .dv-split{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:24px;align-items:start}
 .dv-grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}

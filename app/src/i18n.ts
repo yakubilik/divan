@@ -985,6 +985,8 @@ const en = {
   // audit: end-language-data
   // passwords (Settings › more › Passwords): the vault the computer signs in to
   pwTitle: 'Passwords',
+  pwLocked: 'Passwords are locked', pwLockedBody: 'They open for 10 minutes with this phone\'s own lock.',
+  pwUnlockReason: 'Open your passwords',
   pwSearch: 'Search names, usernames, addresses', pwAdd: '+ Add', pwNew: 'New password', pwEdit: 'Edit',
   pwName: 'Name', pwUsername: 'Username', pwPassword: 'Password', pwAddress: 'Address', pwNotes: 'Notes',
   pwCopy: 'Copy', pwShow: 'Show', pwHide: 'Hide', pwGenerate: 'Generate', pwOpenAddress: 'Open address',

@@ -16,6 +16,7 @@ import { Icon } from '../src/components/icon';
 import { Text } from '../src/components/text';
 import { alert } from '../src/components/overlay';
 import { copyForAMinute } from '../src/components/secret-chip';
+import { behindVaultDoor } from '../src/components/vault-door';
 
 /** What stands for a password nobody asked to see. Not its length: the list
  *  does not know it, and a row of dots that did would say it. */
@@ -31,7 +32,7 @@ const DOTS = '••••••••••••';
  *
  *  Changing an item and moving it to the trash are offered only where this
  *  account may (`edit`), and only while the computer answers. */
-export default function Password() {
+export default behindVaultDoor(function Password() {
   const router = useRouter();
   const go = useNavGuard();
   const T = useT();
@@ -157,7 +158,7 @@ export default function Password() {
       </ScrollView>
     </Shell>
   );
-}
+});
 
 /** A field of the item, drawn as `FieldRow` draws one — Web15 W18's row with
  *  the label where a title goes and the value under it — read rather than

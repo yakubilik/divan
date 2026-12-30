@@ -16,6 +16,9 @@
  *     notes it read and nobody touched are not sent back;
  *   · `vault_not_set_up` is a plain empty page, and a phone that is offline
  *     shows the last list read only;
+ *   · nothing is drawn or asked for before the phone's own lock is opened; it
+ *     opens all three screens for ten minutes, then covers what is on them and
+ *     keeps what was typed;
  *   · the generator draws from the secure source only, the UUID one on a phone.
  *
  *  Run: node scripts/test-passwords.cjs
@@ -130,8 +133,13 @@ function stand(o = {}) {
   R.nav.reset();
   R.menus.reset();
   R.store.set({ conn: 'online', activeHostId: 'h1', host: { id: 'h1', name: 'studio' }, hostInfo: { name: 'studio' },
-                hosts: [{ id: 'h1', name: 'studio', host: '100.64.0.1', port: 8790 }], divan: {}, ...o });
+                hosts: [{ id: 'h1', name: 'studio', host: '100.64.0.1', port: 8790 }], divan: {},
+                authenticate: async (reason) => { looks.push(reason); return look; }, ...o });
 }
+
+// The phone's own lock: what each question said, and what it answers.
+let look = true;
+const looks = [];
 
 const checks = [];
 const check = (name, ok, detail = '') => checks.push([name, !!ok, detail]);
@@ -153,6 +161,43 @@ const press = async (fn) => { await act(async () => { await fn(); }); await sett
 const saved = () => asked.filter(([type]) => type === 'vault.save').map(([, data]) => data);
 
 (async () => {
+  // ── 0 · the phone's own lock ──────────────────────────────────────────────
+  {
+    const unlockBtn = (r) => r.root.findAll((n) => n.props.label === 'unlockBtn' && typeof n.props.onPress === 'function')[0];
+    stand({ locked: true });
+    daemon();
+    look = false;
+    const behind = await mount(h(Passwords));
+    check('behind the app\'s own lock screen nothing is asked yet', looks.length === 0 && asked.length === 0);
+    behind.unmount();
+
+    stand();
+    for (const Screen of [Passwords, Password, PasswordEdit]) {
+      R.params.set({ id: 'i1' });
+      const r = await mount(h(Screen));
+      check(`a face it does not know opens nothing: no list is asked for, and it offers to try again (${looks.length})`,
+        looks.at(-1) === 'pwUnlockReason' && asked.length === 0 && words(r).includes('pwLocked') && !!unlockBtn(r), words(r));
+      r.unmount();
+    }
+    look = true;
+    const r = await mount(h(PasswordEdit));
+    check('the phone\'s lock opens it', !words(r).includes('pwLocked') && field(r, 'pwName').props.value === 'GitHub', words(r));
+    const before = looks.length;
+    const next = await mount(h(Passwords));
+    check('…and the other screens with it, for ten minutes', looks.length === before && words(next).includes('GitHub'));
+    next.unmount();
+    await act(async () => { field(r, 'pwUsername').props.onChange('half-typed'); });
+    await tick(599_000);
+    const still = !words(r).includes('pwLocked');
+    await tick(1_100);
+    const cover = r.root.findAll((n) => n.props.accessibilityElementsHidden === true);
+    check('after ten minutes it is covered, and hidden from a screen reader', still && words(r).includes('pwLocked') && cover.length > 0);
+    await press(() => unlockBtn(r).props.onPress());
+    check('…and opened again, what was typed is still there', looks.length === before + 1 && !words(r).includes('pwLocked')
+      && field(r, 'pwUsername').props.value === 'half-typed');
+    r.unmount();
+  }
+
   // ── 1 · the list ──────────────────────────────────────────────────────────
   {
     stand();

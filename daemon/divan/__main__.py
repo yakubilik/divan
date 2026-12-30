@@ -971,7 +971,7 @@ async def _protocol(cfg: Config, typ: str, data: dict) -> dict:
     is a key nobody knows is there.
     """
     import websockets
-    dev, token = cfg.add_device("cli")
+    dev, token = cfg.add_device("cli", cli=True)
     try:
         uri = f"ws://127.0.0.1:{cfg.port}/ws?token={token}"
         async with websockets.connect(uri, max_size=8 * 1024 * 1024) as ws:

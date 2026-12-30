@@ -199,6 +199,10 @@ class Device:
     # metadata — never by a helper script naming itself): fallback for
     # non-socket sends (`Session._surface_note`).
     app: bool = False
+    # Made by a command on this computer for its own one call (`_protocol` in
+    # __main__.py). Written in the file by whoever may write the file, and
+    # never set by anything a socket says; `name` is, so "cli" proves nothing.
+    cli: bool = False
 
 
 # How many addresses a tunnel device is remembered at. A browser that has been
@@ -446,7 +450,9 @@ class Config:
     plane: dict = field(default_factory=dict)
     # The person's passwords: a Vaultwarden account this daemon signs in to
     # (vault.py). `url`, `email`, and `password_item`, the keychain item that
-    # holds the account's master password. Written by hand.
+    # holds the account's master password; `code_to`, `code_from` and
+    # `code_mail`, the code a browser is asked for (vault_lock.py). Written by
+    # hand.
     vault: dict = field(default_factory=dict)
     # Where a ticket filed here may be handed instead (`divan ticket forward`):
     # `peer`, a paired computer's name, and `keep_local`, repo folders that
@@ -636,7 +642,7 @@ class Config:
             # line somebody will one day flip to see what happens.
             "devices": {
                 d.id: {k: v for k, v in d.__dict__.items()
-                       if k != "id" and v is not None and v != [] and (k not in ("tunnel", "app") or v)}
+                       if k != "id" and v is not None and v != [] and (k not in ("tunnel", "app", "cli") or v)}
                 for d in self.devices.values()
             },
             "revoked_tokens": self.revoked_tokens,
@@ -687,7 +693,7 @@ class Config:
         return hashlib.sha256(token.encode()).hexdigest()
 
     def add_device(self, name: str, tunnel: bool = False, access_for: str | None = None,
-                   token_of: Callable[[str], str] | None = None) -> tuple[Device, str]:
+                   token_of: Callable[[str], str] | None = None, cli: bool = False) -> tuple[Device, str]:
         """A new device and its token. `token_of`, given the new id, makes the
         token instead of chance: see `access_device`.
 
@@ -701,7 +707,7 @@ class Config:
         token = token_of(did) if token_of else secrets.token_urlsafe(32)
         dev = Device(
             id=did, name=name, token_hash=self.hash_token(token), created_at=time.time(),
-            tunnel=tunnel, access_for=access_for,
+            tunnel=tunnel, access_for=access_for, cli=cli,
         )
 
         def add(cfg: Config) -> bool:

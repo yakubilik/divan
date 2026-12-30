@@ -14,12 +14,13 @@ import { BackRow } from '../src/components/waiting';
 import { Shell } from '../src/components/shell';
 import { Text } from '../src/components/text';
 import { alert, measure, openMenu } from '../src/components/overlay';
+import { behindVaultDoor } from '../src/components/vault-door';
 
 /** A new item for the vault, or a change to one (`?id=`): a name, the username,
  *  the password — typed, or generated on the phone — the address, the notes,
  *  and for a new one who it is shared with. Saved, it goes back to the page it
  *  came from, which asks the computer for the list again as it comes back. */
-export default function PasswordEdit() {
+export default behindVaultDoor(function PasswordEdit() {
   const T = useT();
   const { id } = useLocalSearchParams<{ id?: string }>();
   const { list, online } = useVault();
@@ -32,7 +33,7 @@ export default function PasswordEdit() {
     );
   }
   return <Form item={item} collections={list?.collections ?? []} online={online} />;
-}
+});
 
 function Form({ item, collections, online }: { item: VaultItem | null; collections: VaultCollection[]; online: boolean }) {
   const router = useRouter();
