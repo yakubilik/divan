@@ -1432,7 +1432,6 @@ const en = {
   machineMore: 'more',
   vaultNote: 'the password vault this computer signs in to',
   vaultReading: 'Reading the vault…',
-  vaultLocked: 'Passwords are locked',
   vaultLockedBody: 'A 6-digit code is sent to your e-mail. It opens your passwords for 10 minutes.',
   vaultSendCode: 'Send code',
   vaultCodeSent: 'The code was sent to {to}.',

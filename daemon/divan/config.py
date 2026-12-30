@@ -199,6 +199,10 @@ class Device:
     # metadata — never by a helper script naming itself): fallback for
     # non-socket sends (`Session._surface_note`).
     app: bool = False
+    # Greeted by a browser at least once (`h_hello`), and one for good: what a
+    # socket says of itself afterwards cannot make it a phone again, which is
+    # what `VaultLock.check` goes by.
+    web: bool = False
     # Made by a command on this computer for its own one call (`_protocol` in
     # __main__.py). Written in the file by whoever may write the file, and
     # never set by anything a socket says; `name` is, so "cli" proves nothing.
@@ -642,7 +646,7 @@ class Config:
             # line somebody will one day flip to see what happens.
             "devices": {
                 d.id: {k: v for k, v in d.__dict__.items()
-                       if k != "id" and v is not None and v != [] and (k not in ("tunnel", "app", "cli") or v)}
+                       if k != "id" and v is not None and v != [] and (k not in ("tunnel", "app", "web", "cli") or v)}
                 for d in self.devices.values()
             },
             "revoked_tokens": self.revoked_tokens,

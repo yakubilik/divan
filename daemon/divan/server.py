@@ -4889,6 +4889,7 @@ class Server:
             # Self-heal a browser or peer-gateway device marked `app = True` by
             # an earlier daemon when a helper script greeted with `device_name`.
             dev.app = False
+        dev.web = dev.web or surface == "web"
         conn = getattr(self, "conns", {}).get(ws) if ws is not None else None
         if conn is not None:
             conn.surface = surface

@@ -10,8 +10,8 @@
  *  writes it to a store, the address or the console.
  *
  *  A computer set up to mail a code answers `vault_locked` until it is typed in
- *  (`Unlock`), and again ten minutes later. What is being written in the form
- *  stays under the question.
+ *  (`Unlock`), and again ten minutes later. A form being written is put out of
+ *  sight with everything else, and comes back as it was.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Modal, ModalHead } from '../components/Modal';
@@ -51,13 +51,10 @@ export function Passwords({ hostKey }: { hostKey: string }) {
   const [open, setOpen] = useState<Open | null>(null);
   const [locked, setLocked] = useState(false);
   const load = locked ? { state: 'locked' as const } : last;
-  /** The question over a form, until it is put aside. */
-  const [asking, setAsking] = useState(false);
 
   // An item being read closes with the vault; a form keeps what was typed.
   const lock = useCallback(() => {
     setLocked(true);
-    setAsking(true);
     setOpen((o) => (o?.kind === 'view' ? null : o));
   }, []);
   const call = useCallback<Call>(async (type, data = {}) => {
@@ -81,11 +78,11 @@ export function Passwords({ hostKey }: { hostKey: string }) {
   }, [call]);
   useEffect(() => { void read(); }, [read]);
   // Locked again when its time is up, whether or not anybody asks for anything.
+  // Looked at every second: one long timer stands still while a laptop sleeps.
   useEffect(() => {
-    const held = locked ? null : unlockOf(hostKey);
-    if (!held) return;
-    const h = window.setTimeout(lock, held.until - Date.now());
-    return () => window.clearTimeout(h);
+    if (locked || !unlockOf(hostKey)) return;
+    const h = window.setInterval(() => { if (!unlockOf(hostKey)) lock(); }, 1000);
+    return () => window.clearInterval(h);
   }, [hostKey, locked, lock]);
   const opened = (unlock: string, seconds: number) => {
     keepUnlock(hostKey, unlock, seconds);
@@ -93,7 +90,6 @@ export function Passwords({ hostKey }: { hostKey: string }) {
     setLoad((l) => (l.state === 'ok' ? l : { state: 'loading' }));
     void read();
   };
-  const unlock = <Unlock call={call} onOpened={opened} />;
 
   const list = load.state === 'ok' ? load.list : null;
   const shown = useMemo(() => (list ? matching(list.items, query) : []), [list, query]);
@@ -109,7 +105,7 @@ export function Passwords({ hostKey }: { hostKey: string }) {
     // padding, under the computer picker.
     <div className="dv-vault" data-passwords={load.state} style={{ display: 'flex', flexDirection: 'column', gap: 14, minWidth: 0 }}>
       <SectionHeader kind="page" title={t('shellPasswords')} />
-      {load.state === 'locked' && !open && unlock}
+      {locked && <Unlock call={call} onOpened={opened} />}
       {load.state === 'loading' && <p className="dv-vault-said">{t('vaultReading')}</p>}
       {!!list?.items.length && (
         <div className="dv-vault-bar">
@@ -153,15 +149,11 @@ export function Passwords({ hostKey }: { hostKey: string }) {
           onEdit={(notes) => setOpen((o) => o && { kind: 'edit', item: open.item, notes })} />
       )}
       {(open?.kind === 'add' || open?.kind === 'edit') && (
-        <ItemForm call={call} item={open.kind === 'edit' ? open.item : null}
-          notes={open.kind === 'edit' ? open.notes : ''} collections={last.state === 'ok' ? last.list.collections : []}
-          onSaved={done} onClose={() => setOpen(null)} />
-      )}
-      {locked && asking && !!open && (
-        <Modal onClose={() => setAsking(false)} width={400}>
-          <ModalHead title={t('vaultLocked')} onClose={() => setAsking(false)} />
-          <div className="dv-vault-form">{unlock}</div>
-        </Modal>
+        <div hidden={locked}>
+          <ItemForm call={call} item={open.kind === 'edit' ? open.item : null}
+            notes={open.kind === 'edit' ? open.notes : ''} collections={last.state === 'ok' ? last.list.collections : []}
+            onSaved={done} onClose={() => setOpen(null)} />
+        </div>
       )}
     </div>
   );
@@ -189,7 +181,6 @@ function Unlock({ call, onOpened }: { call: Call; onOpened: (unlock: string, sec
       await what();
     } catch (e: any) {
       setRefused(e?.message || t('error'));
-      if (e?.code === 'vault_code_expired') setWait(0);
     } finally {
       setCode('');
       setBusy(false);
@@ -462,7 +453,7 @@ function ItemForm({ call, item, notes: notesNow, collections, onSaved, onClose }
       await call('vault.save', data);
       onSaved();
     } catch (e: any) {
-      // Locked is asked about over the form; the next Save sends this again.
+      // Locked is asked about on the page; the next Save sends this again.
       setRefused(e?.code === 'vault_locked' ? '' : e?.message || t('error'));
       setBusy(false);
     }

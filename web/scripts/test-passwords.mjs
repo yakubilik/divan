@@ -33,8 +33,8 @@
  *   · a computer that asks for a code shows nothing of the vault before it: the
  *     code is mailed on a press, never by coming to the page, sent on its sixth
  *     digit, and what it opened goes with every request after, a reload's too;
- *     ten minutes later the page is locked again, an open item closed, a form
- *     kept under the question;
+ *     ten minutes later, or after a sleep that long, the page is locked again,
+ *     an open item closed, a form out of sight until the next code;
  *   · the page is `/machine/passwords`, or `/machine/on/<computer>/passwords`,
  *     a page of the Machine place under Settings, opened from the `more` row
  *     at Settings' foot, about the computer the picker holds, and not on the
@@ -124,14 +124,28 @@ Object.defineProperty(w.navigator, 'clipboard', {
 // than waited for.
 const held = [];
 const clears = [];
-const relocks = [];
+const looks = new Set();
 const realTimeout = w.setTimeout.bind(w);
 w.setTimeout = (fn, ms, ...rest) => {
   if (ms === 30_000) { held.push(fn); return realTimeout(() => {}, 0); }
   if (ms === 60_000) { clears.push(fn); return realTimeout(() => {}, 0); }
-  // The ten minutes a code opens the vault for, less what has gone by.
-  if (ms > 590_000 && ms <= 600_000) { relocks.push(fn); return realTimeout(() => {}, 0); }
   return realTimeout(fn, ms, ...rest);
+};
+// The page looks at its unlock once a second; here, when it is told to.
+const realInterval = w.setInterval.bind(w);
+w.setInterval = (fn, ms, ...rest) => {
+  if (ms === 1000) { looks.add(fn); return fn; }
+  return realInterval(fn, ms, ...rest);
+};
+const realClear = w.clearInterval.bind(w);
+w.clearInterval = (h) => (looks.delete(h) ? undefined : realClear(h));
+/** The ten minutes are over. */
+const timeIsUp = async () => {
+  // The bare name, as the page says it: a newer Node has one of its own.
+  const key = `divan.vault.${asked.at(-1).key}`;
+  sessionStorage.setItem(key, JSON.stringify({ ...JSON.parse(sessionStorage.getItem(key)), until: Date.now() - 1 }));
+  await act(async () => { for (const look of looks) look(); });
+  await settle();
 };
 
 // ── the vault ───────────────────────────────────────────────────────────────
@@ -497,9 +511,10 @@ group('ten minutes later');
 await click(rowOf('Bank'));
 await click($('[data-vault-reveal]'));
 door = 'key-2';
-await act(async () => { relocks.at(-1)(); });
-await settle();
-ok('the item is closed, its password gone and the page locked', relocks.length > 0 && !$('[data-vault-item]')
+await act(async () => { for (const look of looks) look(); });
+ok('nothing closes before its time', looks.size === 1 && !!$('[data-vault-item]'));
+await timeIsUp();
+ok('the item is closed, its password gone and the page locked', !$('[data-vault-item]')
   && !doc.body.innerHTML.includes(SECRET.password) && $('[data-passwords]').dataset.passwords === 'locked' && !rowOf('Bank'));
 await click($('[data-vault-send]'));
 await type($('#vault-code'), '482913');
@@ -508,17 +523,23 @@ await click($('[data-vault-add]'));
 await type($('#vault-name'), 'Half written');
 door = 'key-3';
 await click($('[data-vault-save]'));
-ok('a form is kept, with the question over it', $('#vault-name')?.value === 'Half written' && !!$('[data-vault-unlock]')
-  && $('[data-vault-share] select').options.length === 2);
+ok('a form that finds it locked is out of sight, and kept', $('#vault-name')?.value === 'Half written'
+  && !!$('[data-vault-form]').closest('[hidden]') && !!$('[data-vault-unlock]') && !$('[data-vault-unlock]').closest('[hidden]'));
 await click($('[data-vault-send]'));
 await type($('#vault-code'), '482913');
 await settle();
-ok('…and is there to be saved once it is answered', $('#vault-name')?.value === 'Half written' && !$('[data-vault-unlock]'));
+ok('…and is there to be saved once the code is in', $('#vault-name')?.value === 'Half written'
+  && !$('[data-vault-form]').closest('[hidden]') && $('[data-vault-share] select').options.length === 2 && !$('[data-vault-unlock]'));
+await timeIsUp();
+ok('nobody has to press anything for it to go', !!$('[data-vault-form]').closest('[hidden]') && !!$('[data-vault-unlock]'));
+await click($('[data-vault-send]'));
+await type($('#vault-code'), '482913');
+await settle();
 await click($('[data-vault-save]'));
 ok('…with the new unlock', same(of('vault.save').at(-1).data, { name: 'Half written', unlock: 'key-3' }) && !$('[data-vault-form]'),
   JSON.stringify(of('vault.save').at(-1).data));
 door = null;
-w.sessionStorage.clear();
+sessionStorage.clear();
 
 // ── the way there ───────────────────────────────────────────────────────────
 
