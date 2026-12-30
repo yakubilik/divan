@@ -206,3 +206,33 @@ def test_preamble_says_how_to_message_another_agent():
     pc = ProviderConfig(model="opus", effort=None, perm_mode="ask", cwd="/tmp", session_id=None)
     text = preamble.build(Config(), pc)
     assert "-m divan chat send --to CHAT_ID --from-chat $DIVAN_CHAT_ID" in text
+
+
+def test_a_chat_a_script_opens_stays_out_of_the_list_until_the_person_writes(host, monkeypatch):
+    monkeypatch.setattr(host, "_catalog_knowing", AsyncMock(return_value={
+        "models": [{"id": "opus", "efforts": ["high"]}], "perm_modes": ["bypass"]}))
+    monkeypatch.setattr(host, "_live_account", AsyncMock(return_value=None))
+    monkeypatch.setattr(host, "_account", Mock(return_value=SimpleNamespace(id=None, home=None)))
+    monkeypatch.setattr(host, "resume_interrupted", AsyncMock())
+    monkeypatch.setattr(host, "_route_first", AsyncMock())
+    host.policy = SimpleNamespace(cwd_error=lambda cwd: None, project_for=lambda cwd: None)
+    host.cfg.demo = False
+    script, panel = object(), object()
+    host.conns = {script: SimpleNamespace(surface=""), panel: SimpleNamespace(surface="web")}
+    mac = SimpleNamespace(id="mac", name="Other Mac", push_token=None, app=False)
+
+    async def say(cid, ws):
+        await host.h_chat_send(mac, {"chat_id": cid, "text": "hi"}, ws)
+        await host.sessions.get(cid).running
+        return host.db.get_chat(cid)["archived"]
+
+    async def run():
+        mine = await host.h_chat_create(mac, {"cwd": "/tmp"}, panel)
+        assert await say(mine["id"], panel) == 0
+        assert await say(mine["id"], script) == 0
+        theirs = await host.h_chat_create(mac, {"cwd": "/tmp"}, script)
+        assert theirs["archived"] and theirs["background"]
+        assert await say(theirs["id"], script) == 1
+        assert await say(theirs["id"], panel) == 0
+
+    asyncio.run(run())

@@ -5076,7 +5076,13 @@ class Server:
             return str(asked)
         return self.cfg.person_of(dev.id) if dev else None
 
-    async def h_chat_create(self, dev: Device, d: dict) -> dict:
+    def _scripted(self, ws: WebSocket | None) -> bool:
+        """Whether this socket is a script's, by its own `hello`: a name that is
+        not the app's (`h_hello`). An agent here or on another computer."""
+        conn = getattr(self, "conns", {}).get(ws) if ws is not None else None
+        return conn is not None and conn.surface == ""
+
+    async def h_chat_create(self, dev: Device, d: dict, ws: WebSocket | None = None) -> dict:
         if self.cfg.demo:
             return await self._demo_chat_create(d)
         provider = d.get("provider", "claude")
@@ -5116,6 +5122,9 @@ class Server:
                 and not agents.find(agent_id, self._account(account_id, provider).home, cwd):
             raise Err("no_agent", "that agent is not on this computer")
         project_id = self._heading_project(d)
+        # Opened by an agent's script, not the person: out of sight with the
+        # jobs until it asks him something or he writes in it (30 Dec 2026).
+        scripted = self._scripted(ws)
         chat = self.db.create_chat(
             account_id=account_id, agent_id=agent_id, pool_pinned=1 if d.get("pool_pinned") else 0,
             provider=provider, model=model, effort=effort, perm_mode=perm,
@@ -5126,7 +5135,8 @@ class Server:
             owner=self._owner(dev, d.get("owner")),
             # A job's chat that runs out of sight: the lists keep it apart from
             # the person's own archive (26 Nov 2026).
-            background=1 if d.get("background") else 0,
+            background=1 if d.get("background") or scripted else 0,
+            archived=1 if scripted else 0,
         )
         if project_id:
             chat = self.db.set_project(chat["id"], project_id)
@@ -5377,6 +5387,8 @@ class Server:
         sender = self._sender(chat_id, d.get("from_chat"))
         if dev is None and d.get("quiet"):
             # The daemon's own note into a job's hidden chat (`_follow_pass`).
+            sender = {**(sender or {}), "quiet": True}
+        elif self._scripted(ws) and (self.db.get_chat(chat_id) or {}).get("background"):
             sender = {**(sender or {}), "quiet": True}
         client_id = str(d.get("client_id") or "")[:100] or None
         key = (chat_id, client_id)
