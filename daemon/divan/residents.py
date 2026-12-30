@@ -161,7 +161,8 @@ SETTLE_NEW_S = 3600.0
 MAX_PARALLEL = 3
 #: How long one run may take before it is stopped and counted as failed.
 RUN_TIMEOUT_S = 45 * 60
-#: The longest a routine may ask for instead (`max_minutes`): a run holds one of the slots above.
+#: The longest a routine may ask for instead (`max_minutes`): a run holds one of the places
+#: above, and runs with a limit past the default never hold all of them (`Scheduler._room`).
 MAX_RUN_MINUTES = 12 * 60
 #: A routine's pre-run gate command: how long it may take, and how much stdout is kept.
 GATE_TIMEOUT_S = 60.0
@@ -1140,6 +1141,8 @@ class Scheduler:
         sched = self._checked(schedule, now)
         if created_by == "self":
             self._checked_own(agent_id, kind, sched, now)
+            if max_minutes:
+                raise ResidentError("settling", "while settling in, a routine keeps the usual run limit")
         if self.store.enabled_count(agent_id) >= MAX_ENABLED:
             raise ResidentError("too_many_routines",
                                 f"an agent can hold {MAX_ENABLED} enabled routines; pause or remove one")
@@ -1220,8 +1223,20 @@ class Scheduler:
         return sched
 
     # firing
-    def _room(self) -> bool:
-        return len({r["id"] for r in self.store.running()} | {i for i in self.tasks if i > 0}) < MAX_PARALLEL
+    def _room(self, routine: dict | None = None) -> bool:
+        """Whether a run can start now; with a routine, whether a run of that routine can.
+
+        One place stays with the runs of ordinary length: a routine with a longer limit of its
+        own does not start while every other place is held by a run like it, or three jobs
+        that take hours would keep each due routine waiting until it is too late to run."""
+        going = self.store.running()
+        if len({r["id"] for r in going} | {i for i in self.tasks if i > 0}) >= MAX_PARALLEL:
+            return False
+        if routine is None or run_timeout_s(routine) <= RUN_TIMEOUT_S:
+            return True
+        long = sum(1 for r in going
+                   if run_timeout_s(self.store.routine(r["routine_id"]) or {}) > RUN_TIMEOUT_S)
+        return long < MAX_PARALLEL - 1
 
     def run_now(self, rid: str) -> int:
         """Run a routine once, now, outside its schedule. The run id."""
@@ -1232,6 +1247,9 @@ class Scheduler:
             raise ResidentError("routine_running", "that routine is running already")
         if not self._room():
             raise ResidentError("busy", "all routine slots are occupied; try again when a run finishes")
+        if not self._room(r):
+            raise ResidentError("busy", "the places for runs with a longer limit are occupied; "
+                                        "try again when one finishes")
         run_id = self.store.claim(r, self.clock())
         if run_id is None:
             raise ResidentError("routine_running", "that routine is running already")
@@ -1319,6 +1337,8 @@ class Scheduler:
                 continue
             if not self._room():
                 break                       # still due; the next tick takes it
+            if not self._room(r):
+                continue                    # a long one waits for a long one; the others go on
             run_id = self.store.claim(r, slot)
             self.store.set_routine(r["id"], **advance)
             if run_id is None:

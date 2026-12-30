@@ -28,11 +28,32 @@ class TimingHost(residents.Host):
         pass
 
 
-def _world(tmp_path):
+class HoldingHost(TimingHost):
+    """Each run stays in flight until the test lets its chat go."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.gates: dict[str, asyncio.Event] = {}
+
+    def gate(self, chat_id: str) -> asyncio.Event:
+        return self.gates.setdefault(chat_id, asyncio.Event())
+
+    async def start(self, resident, routine, prompt, opened) -> str:
+        chat_id = f"chat-{routine['id']}"
+        opened(chat_id)
+        return chat_id
+
+    async def wait(self, chat_id, timeout) -> residents.Outcome:
+        self.waits.append(timeout)
+        await self.gate(chat_id).wait()
+        return residents.Outcome(text=residents.SILENT_MARKER)
+
+
+def _world(tmp_path, host=None):
     now = [1_700_000_000.0]
     db = DB(tmp_path / "db.sqlite")
     db.residents.put_resident("user:ops", home_chat_id="home-1", cwd=str(tmp_path), settle_at=now[0])
-    host = TimingHost()
+    host = host or TimingHost()
     sched = residents.Scheduler(db.residents, host, clock=lambda: now[0], settles=False)
     return db, host, sched, now
 
@@ -64,6 +85,57 @@ def test_a_limit_that_is_not_whole_minutes_in_range_is_refused(tmp_path, bad):
     with pytest.raises(residents.ResidentError):
         sched.update(r["id"], max_minutes=bad)
     assert db.residents.routine(r["id"])["max_minutes"] == 90
+
+
+def test_runs_with_a_longer_limit_leave_a_place_for_the_others(tmp_path):
+    db, host, sched, now = _world(tmp_path, HoldingHost())
+    store = db.residents
+
+    async def run():
+        long = [sched.add("user:ops", f"Long {i}", "Takes hours.", "every 10m", max_minutes=120)["id"]
+                for i in range(residents.MAX_PARALLEL)]
+        short = sched.add("user:ops", "Short", "Takes minutes.", "every 10m")["id"]
+        now[0] += 601.0
+        assert len(sched.tick()) == residents.MAX_PARALLEL
+        going = {x["routine_id"] for x in store.running()}
+        # The last long one stood aside and the ordinary one behind it took the place.
+        assert short in going and len(going & set(long)) == residents.MAX_PARALLEL - 1
+        (waiting,) = set(long) - going
+        assert store.routine(waiting)["next_run_at"] <= now[0] and store.runs(waiting) == []
+
+        # The ordinary run ends: a place is free, and still not for a third long run.
+        (short_run,) = [x["id"] for x in store.running() if x["routine_id"] == short]
+        host.gate(f"chat-{short}").set()
+        await sched.tasks[short_run]
+        assert sched.tick() == []
+        with pytest.raises(residents.ResidentError) as refused:
+            sched.run_now(waiting)
+        assert refused.value.code == "busy" and "longer limit" in str(refused.value)
+
+        # A long run ends: now it starts.
+        first = long[0]
+        (long_run,) = [x["id"] for x in store.running() if x["routine_id"] == first]
+        host.gate(f"chat-{first}").set()
+        await sched.tasks[long_run]
+        (later,) = sched.tick()
+        assert store.runs(waiting)[0]["id"] == later
+        assert {x["routine_id"] for x in store.running()} == set(long) - {first}
+
+        for rid in long:
+            host.gate(f"chat-{rid}").set()
+        await asyncio.gather(*sched.tasks.values())
+        assert host.waits.count(120 * 60) == residents.MAX_PARALLEL
+        await sched.close()
+
+    asyncio.run(run())
+
+
+def test_an_agent_settling_in_keeps_the_usual_limit(tmp_path):
+    db, _, sched, _ = _world(tmp_path)
+    with pytest.raises(residents.ResidentError) as refused:
+        sched.add("user:ops", "Own", "Look at the queue.", "daily 09:00", created_by="self", max_minutes=600)
+    assert refused.value.code == "settling" and db.residents.routines("user:ops") == []
+    assert sched.add("user:ops", "Own", "Look at the queue.", "daily 09:00", created_by="self")["max_minutes"] is None
 
 
 def test_cli_sets_shows_keeps_and_clears_the_limit(tmp_path, monkeypatch, capsys):
