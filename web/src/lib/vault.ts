@@ -34,6 +34,25 @@ export interface VaultSecret { password: string; notes: string }
 /** How long a revealed password stays in a view before it is dropped. */
 export const REVEAL_MS = 30_000;
 
+/** What the mailed code opened: a key every `vault.*` request carries, and when
+ *  it ends. Kept for this tab, so a reload inside the ten minutes does not cost
+ *  another mail; it opens nothing after them, and is not a password. */
+export interface VaultUnlock { unlock: string; until: number }
+const slot = (hostKey: string) => `divan.vault.${hostKey}`;
+
+export function unlockOf(hostKey: string): VaultUnlock | null {
+  try {
+    const kept = JSON.parse(sessionStorage.getItem(slot(hostKey)) ?? 'null');
+    return kept?.until > Date.now() ? kept : null;
+  } catch {
+    return null;
+  }
+}
+
+export function keepUnlock(hostKey: string, unlock: string, seconds: number): void {
+  sessionStorage.setItem(slot(hostKey), JSON.stringify({ unlock, until: Date.now() + seconds * 1000 }));
+}
+
 /** The items a search box leaves: every word typed is somewhere in the name,
  *  the username or the address. */
 export function matching(items: VaultItem[], query: string): VaultItem[] {

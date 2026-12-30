@@ -30,6 +30,11 @@
  *     may only read offers neither;
  *   · `vault_not_set_up` is a plain empty state, any other refusal its
  *     sentence from the error table, with Try again;
+ *   · a computer that asks for a code shows nothing of the vault before it: the
+ *     code is mailed on a press, never by coming to the page, sent on its sixth
+ *     digit, and what it opened goes with every request after, a reload's too;
+ *     ten minutes later, or after a sleep that long, the page is locked again,
+ *     an open item closed, a form out of sight until the next code;
  *   · the page is `/machine/passwords`, or `/machine/on/<computer>/passwords`,
  *     a page of the Machine place under Settings, opened from the `more` row
  *     at Settings' foot, about the computer the picker holds, and not on the
@@ -119,11 +124,28 @@ Object.defineProperty(w.navigator, 'clipboard', {
 // than waited for.
 const held = [];
 const clears = [];
+const looks = new Set();
 const realTimeout = w.setTimeout.bind(w);
 w.setTimeout = (fn, ms, ...rest) => {
   if (ms === 30_000) { held.push(fn); return realTimeout(() => {}, 0); }
   if (ms === 60_000) { clears.push(fn); return realTimeout(() => {}, 0); }
   return realTimeout(fn, ms, ...rest);
+};
+// The page looks at its unlock once a second; here, when it is told to.
+const realInterval = w.setInterval.bind(w);
+w.setInterval = (fn, ms, ...rest) => {
+  if (ms === 1000) { looks.add(fn); return fn; }
+  return realInterval(fn, ms, ...rest);
+};
+const realClear = w.clearInterval.bind(w);
+w.clearInterval = (h) => (looks.delete(h) ? undefined : realClear(h));
+/** The ten minutes are over. */
+const timeIsUp = async () => {
+  // The bare name, as the page says it: a newer Node has one of its own.
+  const key = `divan.vault.${asked.at(-1).key}`;
+  sessionStorage.setItem(key, JSON.stringify({ ...JSON.parse(sessionStorage.getItem(key)), until: Date.now() - 1 }));
+  await act(async () => { for (const look of looks) look(); });
+  await settle();
 };
 
 // ── the vault ───────────────────────────────────────────────────────────────
@@ -164,9 +186,17 @@ const refusal = (code, message) => Object.assign(new Error(errText(code, message
 let refuse = null;
 /** `vault.reveal` cannot be answered just now. */
 let revealFails = false;
+/** A computer that mails a code: what an unlock is now, or null for one that asks nothing. */
+let door = null;
 const answer = async (key, type, data) => {
   asked.push({ key, type, data });
   await new Promise((r) => realTimeout(r, 1));
+  if (type === 'vault.code') return { to: 'a•••a@example.com', resend_in: 60 };
+  if (type === 'vault.unlock') {
+    if (data.code !== '482913') throw refusal('vault_code_wrong', 'that is not the code that was mailed');
+    return { unlock: door, seconds: 600 };
+  }
+  if (door && type.startsWith('vault.') && data.unlock !== door) throw refusal('vault_locked', 'the passwords are locked');
   if (type === 'vault.list') {
     if (refuse) throw refusal(refuse.code, refuse.message);
     return { items: ITEMS, collections: COLLECTIONS, unreadable: 2 };
@@ -444,6 +474,72 @@ refuse = null;
 const retried = of('vault.list').length;
 await click($('[data-vault-retry]'));
 ok('Try again reads the list again, and draws it', of('vault.list').length === retried + 1 && !!rowOf('Bank'));
+
+// ── the mailed code ─────────────────────────────────────────────────────────
+
+group('a computer that asks for a code');
+door = 'key-1';
+asked.length = 0;
+await mount();
+ok('the page is locked: no item is on it, and it says a code is mailed', $('[data-passwords]').dataset.passwords === 'locked'
+  && !rowOf('Bank') && !$('[data-vault-add]') && /A 6-digit code is sent to your e-mail/.test(text()), text().slice(0, 300));
+ok('coming to the page mails nothing', of('vault.code').length === 0);
+await click($('[data-vault-send]'));
+ok('a press does, in the panel’s language, and says where to', of('vault.code').length === 1 && of('vault.code')[0].data.lang === 'en' && /sent to a•••a@example\.com/.test(text()));
+ok('…with a box that is ready for it', doc.activeElement === $('#vault-code') && $('#vault-code').autocomplete === 'one-time-code');
+ok('another cannot be sent at once', $('[data-vault-send]').disabled && /Send again \(\d+\)/.test($('[data-vault-send]').textContent));
+await type($('#vault-code'), '48 29');
+ok('four digits are not sent', of('vault.unlock').length === 0 && $('#vault-code').value === '4829');
+await type($('#vault-code'), '111111');
+await settle();
+ok('a wrong code says so and empties the box', /That is not the code that was mailed\./.test(text()) && $('#vault-code').value === ''
+  && !rowOf('Bank'));
+await type($('#vault-code'), ' 482 913 ');
+await settle();
+ok('the right one is sent as its sixth digit is in, and opens the list', of('vault.unlock').at(-1).data.code === '482913'
+  && !!rowOf('Bank') && !$('[data-vault-unlock]'), text().slice(0, 300));
+await click(rowOf('Bank'));
+await click($('[data-vault-reveal]'));
+ok('what it opened goes with every request', $('[data-vault-password]')?.textContent === SECRET.password
+  && of('vault.reveal').at(-1).data.unlock === 'key-1');
+await escape();
+await settle();
+await mount();
+ok('a reload inside the ten minutes asks for no second code', !!rowOf('Bank') && of('vault.code').length === 1);
+
+group('ten minutes later');
+await click(rowOf('Bank'));
+await click($('[data-vault-reveal]'));
+door = 'key-2';
+await act(async () => { for (const look of looks) look(); });
+ok('nothing closes before its time', looks.size === 1 && !!$('[data-vault-item]'));
+await timeIsUp();
+ok('the item is closed, its password gone and the page locked', !$('[data-vault-item]')
+  && !doc.body.innerHTML.includes(SECRET.password) && $('[data-passwords]').dataset.passwords === 'locked' && !rowOf('Bank'));
+await click($('[data-vault-send]'));
+await type($('#vault-code'), '482913');
+await settle();
+await click($('[data-vault-add]'));
+await type($('#vault-name'), 'Half written');
+door = 'key-3';
+await click($('[data-vault-save]'));
+ok('a form that finds it locked is out of sight, and kept', $('#vault-name')?.value === 'Half written'
+  && !!$('[data-vault-form]').closest('[hidden]') && !!$('[data-vault-unlock]') && !$('[data-vault-unlock]').closest('[hidden]'));
+await click($('[data-vault-send]'));
+await type($('#vault-code'), '482913');
+await settle();
+ok('…and is there to be saved once the code is in', $('#vault-name')?.value === 'Half written'
+  && !$('[data-vault-form]').closest('[hidden]') && $('[data-vault-share] select').options.length === 2 && !$('[data-vault-unlock]'));
+await timeIsUp();
+ok('nobody has to press anything for it to go', !!$('[data-vault-form]').closest('[hidden]') && !!$('[data-vault-unlock]'));
+await click($('[data-vault-send]'));
+await type($('#vault-code'), '482913');
+await settle();
+await click($('[data-vault-save]'));
+ok('…with the new unlock', same(of('vault.save').at(-1).data, { name: 'Half written', unlock: 'key-3' }) && !$('[data-vault-form]'),
+  JSON.stringify(of('vault.save').at(-1).data));
+door = null;
+sessionStorage.clear();
 
 // ── the way there ───────────────────────────────────────────────────────────
 
