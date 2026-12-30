@@ -96,7 +96,11 @@ function Shots({ shots, hostKey }: { shots: RunRead['shots']; hostKey: string })
 }
 
 export function RunLog({ run, hostKey }: { run: RunRead; hostKey?: string | null }) {
-  if (run.silence) {
+  const shots = hostKey && run.shots.length
+    ? <Shots shots={run.shots} hostKey={hostKey} />
+    : null;
+  // An old ticket's log is deleted and the pictures of its last run are kept.
+  if (run.silence && !shots) {
     const words = SILENCE[run.silence];
     return (
       <div style={{
@@ -116,9 +120,6 @@ export function RunLog({ run, hostKey }: { run: RunRead; hostKey?: string | null
       </div>
     );
   }
-  const shots = hostKey && run.shots.length
-    ? <Shots shots={run.shots} hostKey={hostKey} />
-    : null;
   // A run that printed nothing but produced a screen is still worth drawing.
   if (!run.turns.length) return shots;
 

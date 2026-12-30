@@ -67,5 +67,11 @@ try {
   await picture('ticket-page-phone-dark');
   ok('…and on a phone the same, with the Details box under the words',
     same(phone, { description: DESCRIPTION, details: DETAILS, beside: false }), say(phone));
+
+  await b.cold('/?theme=dark&view=ticket&run=old');
+  const old = await b.evaluate(`
+    for (let i = 0; i < 60 && !document.querySelector('[data-ticket] .dv-run'); i++) await new Promise((r) => setTimeout(r, 50));
+    return [...document.querySelectorAll('[data-ticket] .dv-run img')].map((i) => i.alt);`);
+  ok('a run whose log was deleted still shows the pictures it left', same(old, ['home']), say(old));
 } finally { b.close(); }
 process.exit(done());

@@ -63,6 +63,9 @@ useFleet.setState({
           steps: [], started_at: NOW - 2400, round_started_at: NOW - 2400, created_at: NOW - 86400, last_event: null }) };
     }
     if (type === 'ustabasi.run') {
+      // `run=old`: the queue deleted the log and kept the last run's pictures.
+      if (q.get('run') === 'old') return { available: true, reason: 'no_log', run: 'r', live: false, caught_up: true,
+        cursor: null, events: [], shots: [{ path: '/r/shots/home.png', name: 'home', at: NOW, size: 1 }] };
       page += 1;
       return { available: true, reason: '', run: 'r', live: false, caught_up: true, shots: [], cursor: `c${page}`,
         reset: !data.cursor, events: data.cursor ? [] : [

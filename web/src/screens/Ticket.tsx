@@ -299,7 +299,7 @@ export function TicketPage({
             )}
             {!!sayError && <p className="dv-meta" style={{ margin: '8px 4px 0', color: 'var(--red)' }}>{t('ticketNotSent', { sayError })}</p>}
           </div>
-          {card.ustabasi_id != null && run.turns.length > 0 && (
+          {card.ustabasi_id != null && (run.turns.length > 0 || run.shots.length > 0) && (
             <details className="dv-run" style={{ marginTop: 10 }}>
               <summary className="dv-btn dv-btn--ghost dv-hit">{t('ticketTheWholeRun')}</summary>
               <div style={{ marginTop: 10 }}><RunLog run={run} hostKey={card.host} /></div>
