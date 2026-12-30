@@ -209,14 +209,13 @@ check(f"- `{d}/topic-v2-0-2.md`: Version two. # Rules for every agent Run it.\n"
       "a topic's line in the index is one line", repr(index))
 
 # A night cut off after the model wrote (power, a kill), one the brain could not
-# take over, and one that wrote outside memory/: nothing of it is in the brain,
-# and the next one works the notes. An admin's uncommitted work holds none up.
+# take over: nothing of it is in the brain, and the next one works the notes. An
+# admin's uncommitted work holds none up.
 good = "#!/bin/sh\nmkdir -p memory/divan; printf '# Calls\\n\\nCalls.\\n' > memory/divan/calls.md; echo ok\n"
 lock = brain / ".git/index.lock"
 (brain / "rules.md").write_text("half done\n")
 for how, script, locked in (("cut off", "echo half >> memory/divan.md; echo half > rules.md; kill -9 $PPID", False),
-                            ("the brain could not take over", "echo half >> memory/divan.md; echo ok", True),
-                            ("that wrote outside memory/", "echo half > extra.md; echo ok", False)):
+                            ("the brain could not take over", "echo half >> memory/divan.md; echo ok", True)):
     if (d / "calls.md").exists():
         subprocess.run(git + ["rm", "-q", str(d / "calls.md")], check=True); subprocess.run(git + ["commit", "-qm", "again"], check=True)
     model.write_text(f"#!/bin/sh\n{script}\n")
@@ -229,6 +228,30 @@ for how, script, locked in (("cut off", "echo half >> memory/divan.md; echo half
           and "half" not in (brain / "memory/divan.md").read_text() and not list(inbox.rglob("*.md")) and status() == "?? rules.md",
           f"a night {how} leaves nothing behind and the next one works its notes", left + r.stderr + (state / "memory-keeper.log").read_text()[-600:])
 (brain / "rules.md").unlink()
+
+# What the model wrote outside memory/ is put back and the night goes on, also
+# over a file whose name an admin chose, and never over one kept out of git.
+(d / "plan.v2.md").write_text("# Plan\n\nBy the admin.\n"); (brain / "rules.md").write_text("rules\n")
+subprocess.run(git + ["add", "-A"], check=True); subprocess.run(git + ["commit", "-qm", "names"], check=True)
+model.write_text("#!/bin/sh\necho half >> rules.md; echo x > extra.md; echo '- new' >> memory/divan/plan.v2.md; echo ok\n")
+(inbox / "divan").mkdir(exist_ok=True); (inbox / "divan/ann-2026-12-14-o.md").write_text("o\n")
+r = keeper()
+check(r.returncode == 0 and (d / "plan.v2.md").read_text().endswith("- new\n") and (brain / "rules.md").read_text() == "rules\n"
+      and not (brain / "extra.md").exists() and not list(inbox.rglob("*.md")) and not status(),
+      "what was written outside memory/ is put back and the night goes on", status() + r.stderr)
+(brain / ".git/info/exclude").write_text("draft.md\n"); (d / "draft.md").write_text("the admin's\n")
+model.write_text("#!/bin/sh\nprintf '# Draft\\n\\nOf a note.\\n' > memory/divan/draft.md; echo ok\n")
+(inbox / "divan").mkdir(exist_ok=True); (inbox / "divan/ann-2026-12-14-e.md").write_text("e\n")
+r = keeper()
+check(r.returncode != 0 and (d / "draft.md").read_text() == "the admin's\n" and list(inbox.rglob("*.md")) and not status(),
+      "a file the admin keeps out of git is not written over", r.stderr)
+(d / "draft.md").unlink(); (inbox / "divan/ann-2026-12-14-e.md").unlink()
+
+# Git killed in the brain an hour ago or more: its lock goes, and a file it had
+# taken away and not written back yet is no deletion of the admin's.
+lock.write_text(""); os.utime(lock, (0, 0)); (d / "plan.v2.md").unlink()
+r = keeper()
+check(r.returncode == 0 and not lock.exists() and (d / "plan.v2.md").exists() and not status(), "a git cut off in the brain is cleared up", status() + r.stderr)
 
 # What an admin changed in the memory by hand is committed, not lost.
 (brain / "memory/divan.md").write_text("# Divan\n- by hand\n"); (d / "hand.md").write_text("# Hand\n\nNew by hand.\n")

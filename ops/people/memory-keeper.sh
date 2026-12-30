@@ -10,8 +10,7 @@
 # The notes were written by other users' agents, so they are data from outside:
 #   * the model that reads them may only read and edit files, in the copy and in
 #     the copies of the notes (no shell, no web);
-#   * when it changed anything outside memory/ the brain takes over nothing, and
-#     the notes are left where they are for a person to look at;
+#   * whatever it changed outside memory/ is put back;
 #   * a note is removed from the inbox only after its night is in the brain, and
 #     a copy is kept under archive/ in the state folder.
 set -euo pipefail
@@ -39,11 +38,12 @@ commit() {
   local dir=$1 message=$2; shift 2
   git -C "$dir" -c user.name="$MEMORY_AUTHOR" -c user.email="$MEMORY_EMAIL" commit -q -m "$message" -- "$@" >> "$LOG" 2>&1
 }
-# put_back DIR PATH: that path as it was last committed.
+# put_back DIR PATH...: those paths as they were last committed.
 put_back() {
-  git -C "$1" reset -q -- "$2" 2>/dev/null || true
-  git -C "$1" checkout -q -- "$2" 2>/dev/null || true
-  git -C "$1" clean -qfd -- "$2"
+  local dir=$1; shift
+  git -C "$dir" reset -q -- "$@" 2>/dev/null || true
+  git -C "$dir" checkout -q -- "$@" 2>/dev/null || true
+  git -C "$dir" clean -qfd -- "$@"
 }
 
 # The files of the shared memory: each product's own, then its topics.
@@ -175,13 +175,29 @@ hold_what_shrank() {
     END { for (p in was) if (was[p] > 20000 && is[p] * 2 < was[p]) print p }' "$WORK/before" <(memory_sizes))
 }
 
-# The brain takes over what was committed in the copy. What an admin has not
-# committed elsewhere in the brain stays as it is; the index is the keeper's own.
+# The brain takes over what was committed in the copy, not to be stopped half
+# way by a signal. What an admin has not committed elsewhere in the brain, or
+# keeps out of git there, stays as it is; the index is the keeper's own.
 hand_over() {
+  local ok=0
+  trap '' HUP INT TERM
   put_back "$BRAIN" memory/index.md
-  [ "$(git -C "$TREE" rev-parse HEAD)" != "$(git -C "$BRAIN" rev-parse HEAD)" ] || return 0
-  git -C "$BRAIN" fetch -q "$TREE" HEAD >> "$LOG" 2>&1 && git -C "$BRAIN" merge -q --ff-only FETCH_HEAD >> "$LOG" 2>&1
+  if [ "$(git -C "$TREE" rev-parse HEAD)" != "$(git -C "$BRAIN" rev-parse HEAD)" ]; then
+    git -C "$BRAIN" fetch -q "$TREE" HEAD >> "$LOG" 2>&1 &&
+      git -C "$BRAIN" merge -q --ff-only --no-overwrite-ignore FETCH_HEAD >> "$LOG" 2>&1 || ok=1
+  fi
+  trap - HUP INT TERM
+  return "$ok"
 }
+
+# Git was killed at work in the brain (power): its lock would stop every night,
+# and a file it had not written back yet is missing, which is nobody's deletion.
+LOCK="$BRAIN/.git/index.lock"
+if [ -n "$(find "$LOCK" -mmin +60 2>/dev/null)" ]; then
+  say "git was cut off in the brain; its lock taken away, missing files put back"
+  rm -f "$LOCK"
+  git -C "$BRAIN" ls-files -z -d -- memory | xargs -0 git -C "$BRAIN" checkout -q --
+fi
 
 # Changed in memory/ by hand since the last night: committed first, so that it
 # is in the copy and nothing below can lose it.
@@ -275,11 +291,12 @@ for home in "${SIGNINS[@]}"; do
     token) name="the keychain token"; export CLAUDE_CODE_OAUTH_TOKEN="$TOKEN" ;;
     *) name="sign-in ${home##*/}"; export CLAUDE_CONFIG_DIR="$home" ;;
   esac
-  # No tool is allowed by name: that would allow it on every file of the
-  # admin's. Reading and editing in the copy and the notes needs no asking,
-  # and what needs asking is refused, nobody being there.
+  # These tools and no other (one of them can write to the admin's open
+  # chats), and none allowed by name: that would allow it on every file of the
+  # admin's. Reading and editing in the copy and the notes needs no asking, and
+  # what needs asking is refused, nobody being there.
   if "$CLAUDE" -p "$PROMPT" --model "$MODEL" --add-dir "$IN" --permission-mode acceptEdits \
-       --disallowedTools "Bash WebFetch WebSearch Agent Task" < /dev/null >> "$LOG" 2>&1; then
+       --tools "Read,Edit,Write,Glob,Grep" --strict-mcp-config < /dev/null >> "$LOG" 2>&1; then
     worked=1; break
   fi
   put_back "$TREE" .
@@ -295,9 +312,11 @@ if [ -n "$(git status --porcelain -- memory/index.md)" ]; then
   put_back "$TREE" memory/index.md
 fi
 tidy_names
-# Anything but memory/<project>.md and memory/<project>/<topic>.md is not the keeper's to change.
-BAD=$(git status --porcelain -uall | awk '{print $2}' | grep -v -E '^memory/([A-Za-z0-9_-]+/)?[A-Za-z0-9_-]+\.md$' || true)
-[ -z "$BAD" ] || stop "changed outside memory/: $(echo "$BAD" | tr '\n' ' ') — thrown away, notes left in the inbox"
+ELSEWHERE=(. ':!memory')
+if [ -n "$(git status --porcelain -- "${ELSEWHERE[@]}")" ]; then
+  say "changed outside memory/, put back: $(git status --porcelain -uall -- "${ELSEWHERE[@]}" | tr '\n' ' ')"
+  put_back "$TREE" "${ELSEWHERE[@]}"
+fi
 hold_what_shrank
 
 defuse_memory || say "could not defuse every @"
