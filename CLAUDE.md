@@ -1,7 +1,7 @@
 # Notes for coding agents
 
-This repository is public. Read `CONTRIBUTING.md` before the first edit; three of its
-rules are the ones agents break:
+This repository is public. Read `CONTRIBUTING.md` before the first edit; these are
+the rules agents break:
 
 - **English only.** No Turkish word and no Turkish-only letter in any tracked file:
   code, comments, tests, fixtures, docs, commit messages. Text a feature must carry in
@@ -17,3 +17,6 @@ rules are the ones agents break:
   before you merge, and that is the check to wait for. GitHub runs the same jobs
   on Linux and the other Pythons: do not wait on that run, read it afterwards
   (`gh run list -L 1`); a red main is still yours to fix.
+- **Try it before you call it done.** `.claude/skills/verify/SKILL.md` runs this
+  checkout beside the daemon in use and walks the panel; read it whatever tool
+  you are, after a change a person can see or feel.

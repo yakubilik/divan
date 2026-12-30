@@ -7,7 +7,9 @@
  *
  *  `harness` is the entry that is built (the walk's own by default); `boot`
  *  serves index.html's own root, with what stands in it until the bundle runs,
- *  rather than an empty one; `gl` gives the page WebGL, drawn in software. */
+ *  rather than an empty one; `gl` gives the page WebGL, drawn in software.
+ *  `at` is the address of a panel already served, a throwaway daemon's
+ *  (`.claude/skills/verify`): nothing is built or served, only the browser. */
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -16,19 +18,8 @@ import { fileURLToPath } from 'node:url';
 
 export const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-export async function launch(name, { harness = 'scripts/walk-harness.tsx', boot = false, gl = false } = {}) {
-  const build = join(web, '.test-build', name);
-  rmSync(build, { recursive: true, force: true });
-  mkdirSync(build, { recursive: true });
-  const chrome = [
-    process.env.CHROME,
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/Applications/Chromium.app/Contents/MacOS/Chromium',
-    '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
-    '/usr/bin/google-chrome', '/usr/bin/chromium',
-  ].filter(Boolean).find((p) => existsSync(p));
-  if (!chrome) { console.error('no browser found — set CHROME to one'); process.exit(2); }
-
+/** The harness built into `build` and served; resolves to its server. */
+async function serve(build, harness, boot) {
   execFileSync(join(web, 'node_modules', '.bin', 'esbuild'), [
     harness, '--bundle', '--format=iife', '--jsx=automatic', '--target=es2022',
     `--outfile=${join(build, 'harness.js')}`, '--define:process.env.NODE_ENV="production"',
@@ -55,7 +46,24 @@ export async function launch(name, { harness = 'scripts/walk-harness.tsx', boot 
     res.end(readFileSync(file));
   });
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
-  const origin = `http://127.0.0.1:${server.address().port}`;
+  return server;
+}
+
+export async function launch(name, { harness = 'scripts/walk-harness.tsx', boot = false, gl = false, at = '' } = {}) {
+  const build = join(web, '.test-build', name);
+  rmSync(build, { recursive: true, force: true });
+  mkdirSync(build, { recursive: true });
+  const chrome = [
+    process.env.CHROME,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
+    '/usr/bin/google-chrome', '/usr/bin/chromium',
+  ].filter(Boolean).find((p) => existsSync(p));
+  if (!chrome) { console.error('no browser found — set CHROME to one'); process.exit(2); }
+
+  const server = at ? null : await serve(build, harness, boot);
+  const origin = at ? new URL(at).origin : `http://127.0.0.1:${server.address().port}`;
 
   const browser = spawn(chrome, ['--headless=new', '--use-mock-keychain',
     ...(gl ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : ['--disable-gpu']), '--no-first-run', '--no-default-browser-check',
@@ -169,7 +177,7 @@ export async function launch(name, { harness = 'scripts/walk-harness.tsx', boot 
     const stop = () => { clearTimeout(timer); listeners.splice(listeners.indexOf(heard), 1); };
     listeners.push(heard);
   });
-  const close = () => { ws.close(); browser.kill(); server.close(); };
+  const close = () => { ws.close(); browser.kill(); server?.close(); };
   return { page, evaluate, settle, size, cold, reload, shot, drain, next, close, origin, build };
 }
 

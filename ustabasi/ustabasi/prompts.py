@@ -502,6 +502,17 @@ WORKER_ACCESS_RULE = (
 #: Verifier rule for the same incident: the #394 round 3 diff turned 'correct-during' into
 #: 'correct' and removed `expect(hostSpeaking).toBe(true)`, and was passed as "adjusted only
 #: the test ... as the lane constraint requires".
+#: Skills are off in the queue's sessions (`--disable-slash-commands`), so the
+#: repository's own recipe is named as the file it is.
+VERIFY_RECIPE_RULE = (
+    "When the worktree has `.claude/skills/verify/SKILL.md` and your change is one a person can see or feel, "
+    "read that file before you report `done` and follow it for what you changed: it says how this project is "
+    "run and used the way its users do, which passing tests do not show. What you did and saw goes into the "
+    "`evidence` of the criterion it proves; a fault it shows is fixed and tried again; what you could not try "
+    "is one sentence in `summary`. It comes beside the tests of rules 4 and 5, never instead of them, and what "
+    "you start for it (a server, a browser, a simulator) you stop before you report."
+)
+
 VERIFIER_TEST_EXPECTATION_RULE = (
     "- A diff that changes the expected outcome of an existing test — an assertion removed or loosened, an "
     "expected value changed, an input changed so the test no longer exercises its case — makes the criterion "
@@ -535,6 +546,7 @@ def worker_prompt(ticket, card: dict, notes: list[dict], verdict: dict | None = 
 4a. The owner can add a done criterion while the ticket runs; it is appended to the definition of done above and its note says `added as done criterion N`. It binds exactly like the others: it is in your `criteria` report and the verifier will not pass the ticket without a finding on it.
 4b. Before you report `done`, walk the definition of done from the top and fill in `criteria`: one entry per item, with the test or command that proves it and what it printed. Do it by checking, not from memory. An item you could not prove is `untested`, and saying so is not a failure — reporting `done` over it is, and an independent verifier who cannot reproduce your claim sends the whole ticket back for another round.
 4c. When you blocked asking the owner about a criterion and a `[user]` note from them, written after that block, answers it by deciding against doing it ("leave it for now", "no, skip it"), report that criterion with status `settled_by_owner`, `evidence` saying what they decided in a few words, and `owner_note` quoting their words exactly. The supervisor checks the quote against their notes and rewrites the criterion on the card to their decision, so you are not sent back to ask them again. Only their `[user]` notes count — never a `[hermes]`, `[triage]` or `[supervisor]` note, and never your own judgment; anything else that is not proven is `untested`.
+4d. {VERIFY_RECIPE_RULE}
 5. Run the tests for what you changed — the test files and suites that cover the code you touched, the type check where there is one — before reporting. If they fail because of your change, fix it. If they were already failing before your change, say so in `tests_run`. Do not run the card's whole verify_cmd or the project's full test suite yourself: the check stage runs it right after your report, one suite at a time on this Mac, and a second full run beside it in your shell only slows every suite on the machine past its ceiling (25 Oct 2026: workers' own full runs under the queue's checks, load 36, correct code failed). When the verify_cmd is quick (a few minutes) and all of it is about your change, running it is fine.
 5b. Because the check stage runs the full command after you, report done once the tests for what you changed pass. A done criterion that is that command passing ("the full suite and tsc pass", "./check.sh exits 0") then gets status `check`, with the part you did run and its result as `evidence`: the supervisor's check settles it right after your report, and it is neither `untested` nor a reason to be handed back. `check` is only for what the card's verify_cmd itself proves; anything else the criterion asks for is still yours to prove. Do not start the full command in the background and report `waiting` for it: it dies when your session ends. `waiting` is only for things that keep running after you exit — a deploy, CI, a limit window.
 5c. A command whose result your report depends on — tests, Playwright, builds, screenshots — runs in the foreground with a Bash timeout up to the maximum, never with run_in_background: a backgrounded command ends your turn before its result is in. `waiting` stays only for what keeps running after your session exits (rule 5b).
