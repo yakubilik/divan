@@ -79,7 +79,7 @@ mkdir "$H/home" "$H/hermes" "$H/projects"
   echo 'talk = false'
   echo 'auto_update = false'
   echo "allowed_roots = [\"$(cd "$H" && pwd -P)/projects\"]"
-} > "$H/home/config.toml"
+} > "$DIVAN_HOME/config.toml"
 serve
 [ "${REAL:-}" = 1 ] || "$PYTHON" -m divan demo-seed >&2
 (umask 077; "$PYTHON" -m divan web --no-open 2>/dev/null | grep '^http' > "$H/link")
