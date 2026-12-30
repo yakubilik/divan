@@ -1093,7 +1093,9 @@ def _ticket_runs(row: sqlite3.Row) -> list[tuple[Path, int, str, float]]:
     try:
         for p in folder.iterdir():
             m = RUN_DIR.match(p.name)
-            if m and p.is_dir():
+            # An old ticket's last run keeps its pictures only: the queue deletes the
+            # rest (`runs_keep_days`), and a run without a log says nothing here.
+            if m and (p / "stdout.log").exists():
                 out.append((p, int(m.group(1)), m.group(2), float(m.group(3))))
     except OSError:
         return []

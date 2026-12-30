@@ -132,6 +132,8 @@ run(t4, f"r2-worker-{T0 + 900}", [init("s-again"), result("s-again", "q", 0.5, (
 
 # 5 · a ticket nobody has started.
 ticket(5, "queued", None)
+# Logs deleted by the queue, the last run's pictures kept.
+(ticket(6, "done", f"r1-worker-{T0}") / f"r1-worker-{T0}" / "shots").mkdir(parents=True)
 conn.commit()
 conn.close()
 
@@ -173,6 +175,7 @@ check("a session that started counting again is not read as a negative",
 
 check("a ticket that never ran has nothing to say", u.telemetry(5), None)
 check("…and neither has one that does not exist", u.telemetry(99), None)
+check("…nor one whose logs were deleted and only the last pictures kept", u.telemetry(6), None)
 
 if fails:
     print(f"FAIL ({len(fails)})")

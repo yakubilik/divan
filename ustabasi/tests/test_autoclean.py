@@ -297,5 +297,54 @@ class UnmergedWorkIsLeftAloneTest(AutoCleanCase):
         self.assertIn(row["worktree"], done, "the message still says where the unmerged work is")
 
 
+class OldLogsTest(AutoCleanCase):
+    """What a ticket's runs wrote goes `runs_keep_days` after it ended, and only then."""
+
+    def ended(self, days_ago: float, **row) -> tuple[int, Path, Path]:
+        """A finished ticket with a picture in each of its runs: (id, its folder, its last run)."""
+        tid = self.ticket()
+        self.run_until(tid, ENDED)
+        folder = next((self.state / "runs").glob(f"{tid}-*/"))
+        for d in folder.iterdir():
+            (d / "shots").mkdir(exist_ok=True)
+            (d / "shots" / "screen.png").write_bytes(b"png")
+        self.set_row(tid, finished_at=time.time() - days_ago * 86400, **row)
+        return tid, folder, Path(self.ticket_row(tid)["run_dir"])
+
+    def sweep(self) -> None:
+        conn = sqlite3.connect(self.state / "ustabasi.db")
+        conn.execute("DELETE FROM meta WHERE key='runs_sweep_at'")
+        conn.commit()
+        conn.close()
+        self.cli("tick")
+
+    def files(self, folder: Path) -> list[str]:
+        return sorted(str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file())
+
+    def prompts(self, tid: int) -> list[Path]:
+        return list((self.state / "runs").glob(f"{tid}-r*.prompt"))
+
+    def test_only_the_last_pictures_of_a_long_ended_ticket_stay(self):
+        old, old_dir, last = self.ended(15)
+        recent, recent_dir, _ = self.ended(13)
+        blocked, blocked_dir, _ = self.ended(15, status="blocked")
+        self.assertGreater(len(list(old_dir.iterdir())), 1, "the case needs an earlier run")
+        kept = self.files(recent_dir), self.files(blocked_dir)
+        self.sweep()
+        self.assertEqual(self.files(old_dir), [f"{last.name}/shots/screen.png"])
+        self.assertEqual([p.name for p in old_dir.iterdir()], [last.name])
+        self.assertEqual(self.prompts(old), [])
+        self.assertEqual((self.files(recent_dir), self.files(blocked_dir)), kept)
+        self.assertTrue(self.prompts(recent) and self.prompts(blocked))
+
+    def test_zero_days_keeps_everything(self):
+        self._cfg(runs_keep_days=0)
+        tid, folder, _ = self.ended(400)
+        before = self.files(folder)
+        self.sweep()
+        self.assertEqual(self.files(folder), before)
+        self.assertTrue(self.prompts(tid))
+
+
 if __name__ == "__main__":
     unittest.main()

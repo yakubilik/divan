@@ -515,6 +515,10 @@ def unmerged_commits(repo: str, branch: str, base: str) -> int:
 
 #: The statuses a worktree may be removed in. Everything else is work that is still open.
 AUTO_CLEAN = ("done", "cancelled")
+#: how often the logs of long-ended tickets are looked for
+RUNS_SWEEP_SECONDS = 3600
+#: what a run writes beside its ticket's folder: `<id>-r<round>-<stage>.prompt`, `.diff`
+RUN_FILE_RE = re.compile(r"(\d+)-r\d+-\w+\.(?:prompt|diff)$")
 
 
 def branch_merged(repo: str, branch: str, base: str) -> bool:
@@ -577,6 +581,53 @@ def _sweep_worktrees(conn) -> None:
             _auto_clean(conn, t)
         except Exception as e:  # noqa: BLE001
             log(f"#{t['id']} error while removing its worktree: {e!r}")
+
+
+def _sweep_runs(conn, cfg: dict) -> int:
+    """At most once an hour: delete what the runs of a ticket left (their logs, prompts and
+    pictures) once it has been done or cancelled for `runs_keep_days`. The pictures of its last
+    run stay, because its page on the board shows them; a blocked or failed ticket keeps
+    everything. How many tickets it cleaned."""
+    keep = float(cfg["runs_keep_days"]) * 86400
+    last = db.meta_get(conn, "runs_sweep_at")
+    if keep <= 0 or (last and db.now() - float(last) < RUNS_SWEEP_SECONDS):
+        return 0
+    db.meta_set(conn, "runs_sweep_at", db.now())
+    runs = config.paths()["runs"]
+    loose: dict[str, list[Path]] = {}       # <id>-r<round>-<stage>.prompt and .diff, by ticket
+    for p in runs.iterdir():
+        m = RUN_FILE_RE.match(p.name)
+        if m and p.is_file():
+            loose.setdefault(m.group(1), []).append(p)
+    before = shutil.disk_usage(runs).free
+    cleaned = 0
+    for t in db.all_tickets(conn, AUTO_CLEAN):
+        if ticket_is_live(t) or db.now() - float(t["finished_at"] or t["updated_at"]) < keep:
+            continue
+        shown = Path(t["run_dir"] or "-").name
+        folder = runs / f"{t['id']}-{t['slug']}"
+        old = [p for p in folder.glob("*/*") if (p.parent.name, p.name) != (shown, "shots")]
+        old += loose.get(str(t["id"]), [])
+        for p in old:
+            if p.is_dir() and not p.is_symlink():
+                shutil.rmtree(p, ignore_errors=True)
+                continue
+            try:
+                p.unlink()
+            except OSError:
+                pass                        # one file that will not go never keeps the rest
+        for d in [*folder.glob("*/shots"), *folder.glob("*"), folder]:
+            try:
+                d.rmdir()                   # only an empty one goes
+            except OSError:
+                pass
+        cleaned += any(not os.path.lexists(p) for p in old)
+    if cleaned:
+        freed = max(0, shutil.disk_usage(runs).free - before)
+        msg = f"logs of {cleaned} ticket(s) that ended over {cfg['runs_keep_days']:g} days ago deleted, {_gb(freed)} freed"
+        log(msg)
+        db.event(conn, None, "disk", msg)
+    return cleaned
 
 
 # ---------------------------------------------------------------- a ticket's scratch folder (#375)
@@ -8771,6 +8822,10 @@ def tick() -> None:
         except Exception as e:  # noqa: BLE001
             log(f"error while reporting leftover processes: {e!r}")
         _sweep_worktrees(conn)
+        try:
+            _sweep_runs(conn, cfg)
+        except Exception as e:  # noqa: BLE001
+            log(f"error while deleting old logs: {e!r}")
         try:
             _sweep_simulators(conn, cfg)
         except Exception as e:  # noqa: BLE001

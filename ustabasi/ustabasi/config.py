@@ -241,6 +241,10 @@ DEFAULTS = {
     # so a chat pushing five commits in a row gets one run. A repo whose CI GitHub runs gets
     # the run only when GitHub could not run it (as for a ticket, within `ci_watch_minutes`).
     "outside_push_quiet_minutes": 10,
+    # how many days after a ticket is done or cancelled its runs' logs, prompts and pictures are
+    # deleted (supervisor._sweep_runs); the pictures of its last run stay for its page. They were
+    # kept for ever: 9.5 GB in 25 days on one Mac (30 Dec 2026). 0 keeps them.
+    "runs_keep_days": 14,
     # what simulators are listed and deleted with when a worktree goes (#268, 14 Oct 2026: the
     # simulators iOS tickets left behind took the disk from 6 to 17 GB in a day). Missing or
     # failing, it is logged once and the cleanup carries on without it.

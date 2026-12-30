@@ -599,6 +599,11 @@ The folder is deleted with the worktree when the ticket is done (merged) or canc
 event, printed whole by `show`: worktree removed, scratch folder and its size, browsers and
 leftover processes stopped, Simulator.app quit, simulators and DerivedData deleted.
 
+What its runs wrote (`runs/<id>-<slug>/` and the `.prompt` and `.diff` files beside it) is deleted
+`runs_keep_days` (14) after the ticket was done or cancelled, looked for once an hour. The
+pictures of its last run stay, since its page on the board shows them, and a blocked or failed
+ticket keeps everything. 0 keeps all of it for ever.
+
 What the reaper cannot end reaches the owner, and keeps reaching him until it is gone (#274): a
 process still alive after SIGTERM and SIGKILL, one found again by the sweep after it was stopped
 once, and one that matched but is never signalled (a session, or another user's process) is
