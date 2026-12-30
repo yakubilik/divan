@@ -130,21 +130,30 @@ per project saying what you added."
 say "working ${#NOTES[@]} note(s)"
 # The computer's own Claude sign-in first, then each one added to the admin's
 # Divan (the same accounts its pool moves between): a sign-in at its limit is
-# no reason to leave a night's notes waiting.
+# no reason to leave a night's notes waiting. Between them a `claude setup-token`
+# token, when the admin's keychain holds one as divan-memory-keeper: the
+# computer's own sign-in ends after 30 days, the token after a year.
 SIGNINS=("")
+TOKEN=$(security find-generic-password -s divan-memory-keeper -w 2>/dev/null) || TOKEN=""
+[ -z "$TOKEN" ] || SIGNINS+=(token)
 for home in "${DIVAN_ACCOUNTS:-$ADMIN_HOME/.divan/accounts}"/claude-*; do
   [ -d "$home" ] && [ ! -L "$home" ] && SIGNINS+=("$home")
 done
 worked=0
 for home in "${SIGNINS[@]}"; do
-  if [ -n "$home" ]; then export CLAUDE_CONFIG_DIR="$home"; else unset CLAUDE_CONFIG_DIR; fi
+  unset CLAUDE_CONFIG_DIR CLAUDE_CODE_OAUTH_TOKEN
+  case "$home" in
+    "") name="this computer's own sign-in" ;;
+    token) name="the keychain token"; export CLAUDE_CODE_OAUTH_TOKEN="$TOKEN" ;;
+    *) name="sign-in ${home##*/}"; export CLAUDE_CONFIG_DIR="$home" ;;
+  esac
   if "$CLAUDE" -p "$PROMPT" --model "$MODEL" --add-dir "$WORK" \
        --permission-mode acceptEdits --allowedTools "Read Edit Write Glob Grep" \
        --disallowedTools "Bash WebFetch WebSearch Agent Task" >> "$LOG" 2>&1; then
     worked=1; break
   fi
   git checkout -q -- . ; git clean -qfd
-  if [ -n "$home" ]; then say "the model run failed on sign-in ${home##*/}"; else say "the model run failed on this computer's own sign-in"; fi
+  say "the model run failed on $name"
 done
 if [ "$worked" != 1 ]; then say "no sign-in could do it; notes left in the inbox"; exit 1; fi
 
