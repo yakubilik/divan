@@ -421,6 +421,12 @@ every night, as the admin, with a model that may only edit files under
 note is a short Markdown file, `<inbox>/<product>/<user>-<YYYY-MM-DD>-<topic>.md`,
 with one lasting fact about a product in it.
 
+The job runs on the computer's own Claude sign-in, then on a `claude setup-token`
+token the admin's keychain holds as `divan-memory-keeper`, if there is one, then
+on each Claude account of the admin's Divan that is signed in through its own
+folder: the first that answers does the night. A browser sign-in ends after 30
+days, a token after a year. A token added to Divan as a key is not used here.
+
 **The review after a turn leaves them.** When Hermes's memory review runs for a
 chat ([hermes.md](hermes.md#the-review-after-a-turn)) and that chat is filed
 under one of the company's products, the review is given one tool more,

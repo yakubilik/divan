@@ -38,6 +38,11 @@ case "${{CLAUDE_CONFIG_DIR:-}}" in
 esac
 """)
 model.chmod(0o755)
+# The stand-in keychain (never the real one): empty until `token` is written.
+(TMP / ".local/bin").mkdir(parents=True)
+security, token = TMP / ".local/bin/security", TMP / "token"
+security.write_text(f'#!/bin/sh\n[ "$3" = divan-memory-keeper ] && cat "{token}" 2>/dev/null || exit 44\n')
+security.chmod(0o755)
 
 def keeper(**extra):
     return subprocess.run(["/bin/bash", str(HERE / "memory-keeper.sh")], capture_output=True, text=True,
@@ -141,5 +146,15 @@ r = keeper()
 check(r.returncode != 0 and (inbox / "grikoc/ann-2026-12-09-x.md").exists()
       and "no sign-in could do it" in (state / "memory-keeper.log").read_text(),
       "when every sign-in is at its limit the notes wait in the inbox", r.stderr)
+
+# A token in the keychain is tried after the computer's own sign-in, and only
+# its own run is given it.
+token.write_text("sk-ant-oat-stand-in\n"); seen.unlink()
+model.write_text(f'#!/bin/sh\necho "${{CLAUDE_CONFIG_DIR-unset}} ${{CLAUDE_CODE_OAUTH_TOKEN-none}}" >> "{seen}"\nexit 1\n')
+r = keeper()
+log = (state / "memory-keeper.log").read_text()
+check(seen.read_text().splitlines() == ["unset none", "unset sk-ant-oat-stand-in", f"{accounts}/claude-aaa none", f"{accounts}/claude-bbb none"],
+      "the keychain token comes second and reaches no other sign-in's run", seen.read_text())
+check("failed on the keychain token" in log and "sk-ant-oat" not in log, "named in the log, never written there", log)
 
 print("failed" if bad else "all good"); sys.exit(bool(bad))
