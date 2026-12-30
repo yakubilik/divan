@@ -55,9 +55,9 @@ defuse_memory() {
 # each product's own short file, imported, and one line per topic file saying
 # what it holds, to be read when the work is about that. Importing everything
 # put 300,000 characters into every chat, routine, ticket and subagent (Dec
-# 2026), so a product's own file over LOADED_MAX is listed like a topic too.
-# Written here, never by the model.
-LOADED_MAX=6000
+# 2026), so a product's own file over LOADED_MAX characters is listed like a
+# topic too. Written here, never by the model.
+LOADED_MAX=4000
 index_memory() {
   local f name about out="$BRAIN/memory/index.md" tmp list rc
   mkdir -p "$BRAIN/memory" || return 1
@@ -76,8 +76,8 @@ index_memory() {
       rc=0; LC_ALL=C grep -q '@' "$f" || rc=$?
       if [ "$rc" -ne 1 ]; then say "index: $name has an @; left out"; continue; fi
       if [ "$name" = "${name##*/}" ]; then
-        if [ "$(wc -c < "$f")" -le "$LOADED_MAX" ]; then echo "@$f"; continue; fi
-        say "index: $name is over $LOADED_MAX bytes; listed, not loaded"
+        if [ "$(/usr/bin/perl -CSD -0777 -ne 'print length' "$f" 2>/dev/null)" -le "$LOADED_MAX" ]; then echo "@$f"; continue; fi
+        say "index: $name is over $LOADED_MAX characters; listed, not loaded"
       fi
       # Its first line that is not a heading.
       about=$(/usr/bin/perl -CSD -ne 'next if /^\s*(#|$)/; s/^[-*]\s+//; s/\s+$//; print substr($_, 0, 240); exit' "$f" 2>/dev/null) || about=""
@@ -102,6 +102,38 @@ index_memory() {
     commit -q -m "Index the shared project memory" -- memory/index.md || return 1
   say "index: $(grep -c '^@' "$out") loaded, $(grep -c '^- ' "$out") listed"
 }
+
+# What a file the model made may be called: a product's own, or a topic one
+# folder down, and never a name an agent working in that folder would load as
+# its instructions.
+allowed_name() {
+  [[ "$1" =~ ^([A-Za-z0-9_-]+/)?[A-Za-z0-9_-]+\.md$ ]] || return 1
+  case "$(echo "${1##*/}" | tr 'A-Z' 'a-z')" in claude.md|agents.md|gemini.md) return 1 ;; esac
+}
+
+# A topic under any other name gets one that is allowed, and anything else it
+# made in memory/ goes, so that a name (which a note may ask for on purpose)
+# holds up neither this night nor the next.
+tidy_names() {
+  local f name to
+  while IFS= read -r -d '' f; do
+    name=${f#memory/}
+    allowed_name "$name" && continue
+    to=""
+    case "$name" in
+      ?*/?*.md) to=${name#*/}; to="$(echo "${name%%/*}/" | tr -c 'A-Za-z0-9_/\n-' '-')$(echo "topic-${to%.md}" | tr -c 'A-Za-z0-9_\n-' '-').md" ;;
+    esac
+    if [ -n "$to" ] && [ ! -L "$f" ] && allowed_name "$to" && [ ! -e "memory/$to" ] && mkdir -p "memory/${to%/*}" && mv "$f" "memory/$to"; then
+      say "renamed memory/$name to memory/$to"
+    else
+      rm -f "$f"; say "dropped memory/$name: not a name for a memory file"
+    fi
+  done < <(git ls-files -z -o -- memory)
+  find memory -mindepth 1 -type d -empty -delete
+}
+
+# Everything the memory holds, in bytes.
+memory_size() { memory_files | tr '\n' '\0' | xargs -0 cat 2>/dev/null | wc -c; }
 
 if [ "${#NOTES[@]}" -eq 0 ]; then
   # Whatever is left uncommitted in the product files, this night's or an
@@ -142,6 +174,8 @@ $MEMORY_LANGUAGE. It has two parts (create what does not exist):
 - $BRAIN/memory/<project>.md, at most 3500 characters, is loaded into every
   chat: what the project is, where it lives and runs, and the few standing
   decisions work goes wrong without. Change it only when one of those changed.
+  One that is longer is from before there were topics: move all its facts into
+  topic files first, and only then shorten it.
 - $BRAIN/memory/<project>/<topic>.md holds everything else, one subject per
   file, at most 14000 characters. Line 1 is '# <title>'; line 3 is one sentence
   of at most 220 characters that names in concrete words what the file holds,
@@ -168,6 +202,7 @@ How:
 Touch nothing except files under $BRAIN/memory/, and not memory/index.md. When done, reply with one line
 per project saying what you added."
 
+BEFORE=$(memory_size)
 say "working ${#NOTES[@]} note(s)"
 # The computer's own Claude sign-in first, then each one added to the admin's
 # Divan (the same accounts its pool moves between): a sign-in at its limit is
@@ -205,10 +240,20 @@ if [ -n "$(git status --porcelain -- memory/index.md)" ]; then
   say "the model changed memory/index.md; put back"
   git checkout -q -- memory/index.md 2>/dev/null || rm -rf memory/index.md
 fi
+tidy_names
 # Anything but memory/<project>.md and memory/<project>/<topic>.md is not the keeper's to change.
 BAD=$(git status --porcelain -uall | awk '{print $2}' | grep -v -E '^memory/([A-Za-z0-9_-]+/)?[A-Za-z0-9_-]+\.md$' || true)
 if [ -n "$BAD" ]; then
   say "changed outside memory/: $(echo "$BAD" | tr '\n' ' ') — thrown away, notes left in the inbox"
+  git checkout -q -- . ; git clean -qfd
+  exit 1
+fi
+
+# A night adds a few facts and takes out what they contradict. One that ends
+# with less than half of what there was has shortened a file whose facts it did
+# not move.
+if [ "$BEFORE" -gt 20000 ] && [ $(( $(memory_size) * 2 )) -lt "$BEFORE" ]; then
+  say "more than half of the memory was gone — thrown away, notes left in the inbox"
   git checkout -q -- . ; git clean -qfd
   exit 1
 fi

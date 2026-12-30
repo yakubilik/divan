@@ -156,12 +156,28 @@ check(r.returncode == 0 and f"- `{topic}`: Dictation, calls and \uff20sounds.\n"
       and not subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True).stdout,
       "a topic file, and a product's file too large for every chat, are listed and not loaded", index + r.stderr)
 
-# One folder deep and no deeper.
-model.write_text(f"#!/bin/sh\nmkdir -p '{topic.parent}/x'; echo '# X' > '{topic.parent}/x/y.md'; echo ok\n")
+# A name the model may not use neither stops the night nor stays: a topic is
+# given another, a file an agent there would take for its instructions too.
+d = topic.parent
+model.write_text(f"#!/bin/sh\nmkdir -p '{d}/x'; for f in 'x/y.md' 'v2.0.md' 'CLAUDE.md' 'run.sh' '.gitignore'; do echo '# X' > \"{d}/$f\"; done\n"
+                 f"echo '# A' > '{brain}/memory/AGENTS.md'; echo ok\n")
 (inbox / "grikoc").mkdir(exist_ok=True); (inbox / "grikoc/ann-2026-12-11-d.md").write_text("d\n")
 r = keeper()
-check(r.returncode != 0 and not (topic.parent / "x").exists() and (inbox / "grikoc/ann-2026-12-11-d.md").exists(),
-      "a file deeper than a product's folder is thrown away and the notes are kept", r.stderr)
+check(r.returncode == 0 and sorted(str(p.relative_to(brain / "memory")) for p in (brain / "memory").rglob("*") if p.is_file())
+      == ["divan.md", "divan/topic-CLAUDE.md", "divan/topic-v2-0.md", "divan/topic-x-y.md", "divan/voice.md", "grikoc.md", "index.md"]
+      and not (inbox / "grikoc/ann-2026-12-11-d.md").exists()
+      and not subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True).stdout,
+      "a file name the memory does not allow is changed or dropped, and the night goes on",
+      str(sorted((brain / "memory").rglob("*"))) + r.stderr)
+
+# A large file from before the topics, shortened without its facts being moved.
+(brain / "memory/grikoc.md").write_text("# Gri Koc\n" + "- a fact of its own\n" * 2000)
+subprocess.run(git + ["commit", "-qam", "large"], check=True)
+model.write_text(f"#!/bin/sh\necho '# Gri Koc' > '{brain}/memory/grikoc.md'; echo ok\n")
+(inbox / "grikoc").mkdir(exist_ok=True); (inbox / "grikoc/ann-2026-12-12-s.md").write_text("s\n")
+r = keeper()
+check(r.returncode != 0 and (brain / "memory/grikoc.md").stat().st_size > 20000 and (inbox / "grikoc/ann-2026-12-12-s.md").exists(),
+      "a night that loses more than half of the memory is thrown away and its notes kept", r.stderr)
 
 model.write_text("#!/bin/sh\necho \"You've hit your weekly limit\"; exit 1\n")
 (inbox / "grikoc").mkdir(exist_ok=True); (inbox / "grikoc/ann-2026-12-09-x.md").write_text("x\n")

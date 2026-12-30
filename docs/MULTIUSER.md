@@ -452,10 +452,12 @@ What the brain knows about a product is in two parts:
   only when the work is about it. `memory/index.md` lists each with its first
   sentence, which is all an agent sees before it opens the file.
 
-A product's own file over 6,000 bytes is listed like a topic instead of loaded,
+A product's own file over 4,000 characters is listed like a topic instead of loaded,
 since whatever is loaded there is paid for by every chat, routine, ticket and
 subagent on the computer. A brain from before the topics (one large file per
-product) keeps working that way, listed, until somebody divides it.
+product) keeps working that way, listed. The job divides such a file when a note
+for it comes in; a night that would end with less than half of the memory is
+thrown away and its notes kept.
 
 Nobody writes the files by hand: the admin's
 `memory` job (`memory-keeper.sh`) works the notes in the memory inbox into it

@@ -142,10 +142,10 @@ This decides where the index above says to load on a partial match or to err \
 on the side of loading. Open a skill when you are about to do the kind of work \
 its line names. Do not open one to be safe, or because a question touches its \
 subject: answer from what you have, or look up the one fact. One skill is \
-usually enough; open a second only for a second kind of work. A skill opened \
-earlier in this chat is still in front of you, so do not open it again. When \
-you know which reference file of a skill holds the step at hand, open that \
-file and not the whole skill."""
+usually enough; open a second only for a second kind of work. Do not open \
+one again whose text is still in this chat; after the chat was summarised it is \
+not. When you know which reference file of a skill holds the step at hand, open \
+that file and not the whole skill."""
 
 
 #: Hermes reviews a turn on two counters (`hermes_host.review_settings`). The
