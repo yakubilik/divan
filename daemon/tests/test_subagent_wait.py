@@ -13,7 +13,11 @@ WAIT = "until grep -q done out.log; do sleep 15; done"
     ("a1", {"command": WAIT, "timeout": 600_000}, True),
     ("a1", {"command": WAIT, "timeout": 240_000}, False),
     ("a1", {"command": WAIT, "timeout": 600_000, "run_in_background": True}, False),
+    ("a1", {"command": "make build; sleep 300; cat out.log", "timeout": 600_000}, True),
+    ("a1", {"command": "sleep 5m", "timeout": 600_000}, True),
     ("a1", {"command": "make test", "timeout": 600_000}, False),   # work, not a wait
+    ("a1", {"command": "docker compose up -d && sleep 2 && uv run pytest", "timeout": 600_000}, False),
+    ("a1", {"command": "uv run pytest -k 'while and not sleep 90'", "timeout": 600_000}, False),
     (None, {"command": WAIT, "timeout": 600_000}, False),          # the chat itself: its cache lives an hour
 ])
 def test_a_long_wait_is_refused_only_in_a_subagent(tmp_path, agent, tool_input, refused):

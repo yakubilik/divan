@@ -281,7 +281,7 @@ def test_bypass_instructions_on_thread_start_and_resume_only(
     if perm_mode == "bypass":
         assert codex.BYPASS_LINE in inst
         assert "Approvals are handled by Divan" in inst
-        assert "reversible work never needs the person's go" in inst
+        assert "reversible work they asked for never needs a second go" in inst
         assert rpc["params"]["approvalPolicy"] == "untrusted"
         assert rpc["params"]["sandbox"] == "danger-full-access"
     else:

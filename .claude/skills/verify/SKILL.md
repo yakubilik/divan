@@ -32,21 +32,24 @@ sh .claude/skills/verify/daemon.sh restart "$H"    # after an edit, or to see wh
 sh .claude/skills/verify/daemon.sh stop "$H"       # when you are done
 ```
 
-Copy `look.mjs` into `$H` and write the person's steps in it. It presses and
-types with real events, so a button under another one fails as it would for
-them. The agent in there answers from a script; `REAL=1` before `start` gives
+Copy `look.mjs` into `$H`, write the person's steps in it and run that one, from
+this folder too: `node "$H/look.mjs" "$H"`. It presses and types with real events,
+so a button under another one fails as it would for them. The agent in there answers from a script; `REAL=1` before `start` gives
 real answers on the computer's own sign-in, for a change that needs them. Never
 try a change on the daemon that is already running here: it is somebody's.
 
-A request with no screen: `$H/link` holds the token (`t=`) and `$H/port` the port for
-`python daemon/scripts/smoke.py --token … --port …` or a few lines of `websockets`.
+A request with no screen: `$H/link` holds the token (`t=`), `$H/port` the port and
+`$H/python` a Python that has the daemon's packages, for a few lines of `websockets` or
+`DIVAN_HOME="$H/home" "$(cat "$H/python")" daemon/scripts/smoke.py --token … --port … --cwd "$H/projects"`.
 
 ## The phone app
 
-`cd app && npx expo run:ios` on a simulator of its own (`xcrun simctl create`),
-paired with the daemon above by address and token. With no Xcode, or for what
-no simulator shows (a push, the microphone, the camera), say it was not tried
-on a phone. The person gets it with the next build, not with the merge.
+`cd app && npx expo run:ios` on a simulator of its own (`xcrun simctl create`;
+`xcrun simctl shutdown` and `delete` it when you are done), paired with the daemon
+above by address and token. In a ticket the simulator is named and locked as the
+ticket's rules say. With no Xcode, or for what no simulator shows (a push, the
+microphone, the camera), say it was not tried on a phone. The person gets it with
+the next build, not with the merge.
 
 ## The queue
 

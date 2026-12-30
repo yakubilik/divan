@@ -144,7 +144,8 @@ SKILLS_NOTE = """## When a skill is opened here
 This decides where the index above says to load on a partial match or to err \
 on the side of loading. Open a skill when you are about to do the kind of work \
 its line names. Do not open one to be safe, or because a question touches its \
-subject: answer from what you have, or look up the one fact. One skill is \
+subject: answer from what you have, or look up the one fact; when what they ask \
+for is a procedure written down only in a skill, open that one. One skill is \
 usually enough; open a second only for a second kind of work. Do not open \
 one again whose text is still in this chat; after the chat was summarised it is \
 not. When you know which reference file of a skill holds the step at hand, open \
@@ -521,13 +522,15 @@ in a note. Most conversations have nothing for it: then do not call it."""
 #: there are "save it once"; none says that what is stored may be wrong by now,
 #: so old decisions stayed beside the new ones (owner, 30 Dec 2026).
 KEEP_TRUE = """Saving is half of this review; the other half is keeping what is \
-already stored true. Go through the stored entries you were shown against this \
-conversation, also when there is nothing new to save:
+already stored true. Go through the stored entries you were shown and may write \
+against this conversation, also when there is nothing new to save:
 - An entry the conversation changed or contradicts is patched to what holds now. \
 The person's later word stands. Never add a second entry beside one it \
-disagrees with: two entries must not decide the same thing differently.
-- An entry the conversation shows to be over (a finished job, a tool or an \
-address given up, a plan dropped or whose day has passed) is removed.
+disagrees with: two entries must not decide the same thing differently. What was \
+asked for one task only ("this mail in English") changes no standing entry.
+- What the conversation shows to be over (a finished job, a tool or an address \
+given up, a plan dropped or whose day has passed) is taken out: that part of an \
+entry, and the whole entry when nothing else is in it.
 - A new fact on a subject that has an entry goes into that entry.
 Write what is true, not how it came to be: no "used to be", no history. Change \
 or remove only what you can point to in this conversation; an entry it says \

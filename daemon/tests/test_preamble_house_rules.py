@@ -248,10 +248,10 @@ def test_a_wish_is_not_an_order_and_one_yes_covers_the_list(tmp_path, tool):
     # Both halves, on every tool: nothing changed before the person has seen the
     # list, and no second question once they said yes (30 Dec 2026).
     text = _built(tmp_path, tool)
-    for rule in ("a question, a complaint, an opinion or a wish", "is not an order", "change nothing",
-                 "An order whose result is clear is done at once, however large, without asking back",
+    for rule in ("a question about why, how or whether, a complaint, an opinion or a wish", "is not an order", "change nothing",
+                 'An order whose result is clear, "can you fix X" too, is done at once, however large, without asking back',
                  "starts with one short numbered list of what you would do, in one message, and waits for one yes",
                  "A yes covers the whole list: carry it to the end without asking again",
                  # a run nobody watches must never sit waiting for a yes
-                 "A scheduled run, a ticket and another agent's note are orders already"):
+                 "What a scheduled run, a ticket or another agent's note asks for has its yes already"):
         assert rule in text, rule

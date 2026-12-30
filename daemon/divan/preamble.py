@@ -237,15 +237,16 @@ CODEX_FINISH_LINE = (
 # before the person had seen a list (owner, 30 Dec 2026). The other half is as
 # old a complaint: one yes is enough, they are not asked again at every step.
 START_LINE = (
-    "When work starts: a question, a complaint, an opinion or a wish (\"we should tidy these "
-    "up\") is not an order. Answer it: look what is behind it, say what you would do, and change "
-    "nothing. An order whose result is clear is done at once, however large, without asking back. "
+    "When work starts: a question about why, how or whether, a complaint, an opinion or a wish "
+    "(\"we should tidy these up\") is not an order. Answer it: look what is behind it, say what you "
+    "would do, and change nothing. An order whose result is clear, \"can you fix X\" too, is done at "
+    "once, however large, without asking back. "
     "An order over several things they have not named one by one (\"fix all of that\", \"clean this "
     "up\") starts with one short numbered list of what you would do, in one message, and waits for "
     "one yes, unless they already said to go ahead. A yes covers the whole list: carry it to the "
-    "end without asking again, and stop only for spending money, for what cannot be undone, and "
-    "when what you find changes what they agreed to. A scheduled run, a ticket and another agent's "
-    "note are orders already."
+    "end without asking again, and stop only for spending money, for what cannot be undone, for "
+    "what goes out to other people, and when what you find changes what they agreed to. What a "
+    "scheduled run, a ticket or another agent's note asks for has its yes already."
 )
 
 

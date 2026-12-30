@@ -133,14 +133,17 @@ LONG_WAIT_MS = 270_000
 LONG_WAIT = ("Not run: in a subagent, a command that sleeps needs a timeout of at most 240000 (four minutes). "
              "Start a long job with run_in_background, and wait for it with a loop that ends inside that "
              "timeout, again if it is not done yet.")
-_SLEEPS = re.compile(r"(?:^|[\s;&|(])sleep\s")
+_QUOTED = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*\"""")
+_SLEEP = r"(?:^|[\s;&|(])sleep\s"
+_SLEEPS = re.compile(rf"\b(?:while|until|for)\b.*{_SLEEP}|{_SLEEP}+(?:\d{{3,}}|[6-9]\d|\d+[mhd])\b", re.S)
 
 
 def long_wait(tool_input: dict) -> bool:
-    """Whether this Bash call is a wait longer than a subagent's prompt cache."""
+    """Whether this Bash call is a wait longer than a subagent's prompt cache:
+    it sleeps in a loop or for a minute and more. `up && sleep 2 && test` is work."""
     timeout = tool_input.get("timeout")
     return (not tool_input.get("run_in_background") and isinstance(timeout, (int, float))
-            and timeout > LONG_WAIT_MS and bool(_SLEEPS.search(str(tool_input.get("command") or ""))))
+            and timeout > LONG_WAIT_MS and bool(_SLEEPS.search(_QUOTED.sub("", str(tool_input.get("command") or "")))))
 
 
 def _real_cli() -> str:

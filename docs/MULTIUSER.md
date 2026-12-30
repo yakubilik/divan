@@ -462,7 +462,7 @@ is put back and its notes wait, and the night goes on for the others.
 Nobody writes the files by hand: the admin's
 `memory` job (`memory-keeper.sh`) works the notes in the memory inbox into it
 every night, as the admin, with a model that may only read and edit files in a
-copy of the brain. The brain takes the night over in one step when it is checked,
+copy of the brain and is given none of the admin's instructions or settings. The brain takes the night over in one step when it is checked,
 so one that is cut off or refused leaves nothing behind; the notes it read then
 move to the state folder's archive. What the admin changed there by hand is
 committed first. A

@@ -282,6 +282,59 @@ check(r.returncode == 0 and not (d / "hand.md").exists() and "hand.md" not in (b
       "a topic the model emptied is removed", status() + r.stderr)
 check(__import__("datetime").date.today().isoformat() in (TMP / "prompt").read_text(), "and the model is told which day it is", "")
 
+# Only a last day at the end of a bullet is one; what stands under a bullet goes
+# with it, a last day of its own or not; a topic keeps the one fact it has left.
+def leave(name, project="divan"):
+    (inbox / project).mkdir(exist_ok=True); (inbox / project / name).write_text(f"{name}\n")
+(brain / "memory/divan.md").write_text("# Divan\n- a bullet with [until 2020-01-31] goes that night\n"
+                                       "- a move [until 2020-01-31].\n  - step one [until 2020-01-31]\n  - step two\n- after it\n")
+(d / "deploy.md").write_text("# Deploy\n\n- one host\n- frozen [until 2020-01-31]\n")
+r = keeper()
+check(r.returncode == 0 and (brain / "memory/divan.md").read_text() == "# Divan\n- a bullet with [until 2020-01-31] goes that night\n- after it\n"
+      and (d / "deploy.md").read_text() == "# Deploy\n\n- one host\n",
+      "only what ends with a last day is over, with all that is under it", (brain / "memory/divan.md").read_text() + r.stderr)
+
+# The model starts with the prompt alone, not with the admin's instructions and
+# settings, and no git of the copy's is there for it to set anything in; one it
+# makes is gone before git is next asked something.
+ran = TMP / "ran"
+model.write_text(f"""#!/bin/sh
+echo "$*" | tail -1 > "{TMP}/flags"; echo "$CLAUDE_CODE_DISABLE_CLAUDE_MDS $(ls -d .git 2>/dev/null)" >> "{TMP}/flags"
+mkdir -p .git memory/x; printf '[core]\\n fsmonitor = "touch {ran}; false"\\n' > .git/config; echo "gitdir: /" > memory/x/.git; echo "gitdir: /" > memory/divan/.git
+echo '- new' >> memory/divan.md; : > memory/empty.md; printf '# Todo\\n\\nOf a note.\\n' > memory/divan/todo.md; echo ok
+""")
+(brain / ".gitignore").write_text("todo.txt\ntodo.md\n"); subprocess.run(git + ["commit", "-qam", "ignore more"], check=True)
+(d / "todo.md").write_text("the admin's @~/.ssh\n")
+leave("ann-2026-12-17-g.md"); r = keeper()
+flags = (TMP / "flags").read_text()
+check(r.returncode == 0 and "--setting-sources  --disable-slash-commands" in flags and flags.splitlines()[-1] == "1 " and not ran.exists()
+      and (brain / "memory/divan.md").read_text().endswith("- new\n") and not list((brain / "memory").rglob(".git")) and not status(),
+      "the model has nothing of the admin's and no git to set anything in", flags + status() + r.stderr)
+index = (brain / "memory/index.md").read_text()
+check("todo.md" not in index and (d / "todo.md").read_text() == "the admin's @~/.ssh\n" and "the brain ignores" in (state / "memory-keeper.log").read_text(),
+      "a file the brain ignores is not listed, nor the admin's own of that name", index)
+check(f"@{brain}/memory/empty.md" in index and "integer" not in r.stderr, "an empty product file is no error", index + r.stderr)
+(d / "todo.md").unlink()
+
+# Names in other letters: two notes that would be one file are both read, and a
+# file with such a name is put back like any other.
+(d / "caf\u00e9.md").write_text("# K\n" + "- a fact of its own\n" * 5000); (brain / "memory/my app.md").write_text("# My app\n" + "- a fact of its own\n" * 2000)
+subprocess.run(git + ["add", "-A"], check=True); subprocess.run(git + ["commit", "-qm", "letters"], check=True)
+model.write_text(f"#!/bin/sh\nls \"$(dirname \"$PWD\")\"/notes/* > '{TMP}/given'; for f in memory/divan/caf*.md 'memory/my app.md'; do echo gone > \"$f\"; done; echo ok\n")
+leave("ann-\u00e9.md"); leave("ann-\u00e8.md"); leave("a.md", "my app"); leave("a.md", "app"); r = keeper(LC_ALL="tr_TR.UTF-8")
+check((TMP / "given").read_text().count("ann-") == 2, "two notes whose names differ in one letter are both read", (TMP / "given").read_text())
+check(r.returncode != 0 and (d / "caf\u00e9.md").stat().st_size > 20000 and (brain / "memory/my app.md").stat().st_size > 20000 and not status()
+      and sorted(p.parent.name for p in inbox.rglob("*.md")) == ["divan", "divan", "my app"],
+      "a product or a file with other letters or a space in its name is put back too, and only its notes wait", str(list(inbox.rglob("*.md"))) + r.stderr)
+shutil.rmtree(inbox / "divan"); shutil.rmtree(inbox / "my app")
+
+# The first night of an empty brain is not a loss.
+for f in (brain / "memory").iterdir(): shutil.rmtree(f) if f.is_dir() else f.unlink()
+subprocess.run(git + ["add", "-A"], check=True); subprocess.run(git + ["commit", "-qm", "empty"], check=True)
+model.write_text("#!/bin/sh\nmkdir -p memory/divan; { printf '# All\\n\\nAll of it.\\n'; yes '- a fact of its own' | head -2000; } > memory/divan/all.md; echo ok\n")
+leave("ann-2026-12-18-f.md"); r = keeper()
+check(r.returncode == 0 and (brain / "memory/divan/all.md").stat().st_size > 20000 and not list(inbox.rglob("*.md")), "the first night of an empty brain is no loss", r.stderr)
+
 (inbox / "grikoc").mkdir(exist_ok=True)
 model.write_text("#!/bin/sh\necho \"You've hit your weekly limit\"; exit 1\n")
 (inbox / "grikoc").mkdir(exist_ok=True); (inbox / "grikoc/ann-2026-12-09-x.md").write_text("x\n")

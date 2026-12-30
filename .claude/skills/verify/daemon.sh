@@ -1,7 +1,7 @@
 #!/bin/sh
 # A daemon of this checkout's own code, to try a change on: its own home, its
 # own port, a scripted agent that spends nothing, a sample product and a chat.
-# It never touches the daemon the person uses.
+# It never touches the daemon the person uses, nor the ticket queue.
 #
 #     sh .claude/skills/verify/daemon.sh start            builds the panel, starts it, prints its folder
 #     sh .claude/skills/verify/daemon.sh restart FOLDER   the same home again, on the code as it is now
@@ -25,7 +25,10 @@ halt() {
   kill -9 "$PID" 2>/dev/null || true
 }
 serve() {
-  nohup "$PYTHON" -m divan serve --bind 127.0.0.1 >> "$H/serve.log" 2>&1 < /dev/null &
+  # Out of this session, so it outlives the command that started it; `nohup`
+  # cannot do that for an agent whose own daemon launchd started.
+  perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or die "$ARGV[0]: $!\n"' \
+    "$PYTHON" -m divan serve --bind 127.0.0.1 >> "$H/serve.log" 2>&1 < /dev/null &
   PID=$!
   echo "$PID" > "$H/verify.pid"
   i=0
@@ -42,10 +45,30 @@ case "$DO" in
     # Only a folder of this script's: what is killed and removed is read from it.
     case "$H" in /tmp/divan-verify.??????) ;; *) echo "not a folder this script made: $H" >&2; exit 2 ;; esac
     PID=$(cat "$H/verify.pid")
+    PYTHON=$(cat "$H/python")
     halt
-    [ "$DO" = restart ] || { rm -rf "$H"; exit 0; } ;;
+    ;;
   *) sed -n '2,14p' "$0" >&2; exit 2 ;;
 esac
+
+# Nothing of the chat this runs in is passed on: its DIVAN_HOME is the live one.
+# The queue is one per computer whatever the home: a folder that is not there
+# instead, or this daemon would act on the tickets in it.
+settings() {
+  for v in $(env | sed -n 's/^\(DIVAN_[A-Z_]*\)=.*/\1/p'); do unset "$v"; done
+  DIVAN_PORT=$(cat "$H/port")
+  export PYTHONPATH="$ROOT/daemon" DIVAN_HOME="$H/home" HERMES_HOME="$H/hermes" DIVAN_PORT
+  export USTABASI_STATE_DIR="$H/no-queue" USTABASI_CLI="$H/no-queue/ustabasi"
+}
+
+if [ "$DO" = stop ]; then
+  # A chat's own process outlives its daemon on purpose (`divan.held`).
+  settings
+  "$PYTHON" -c 'import asyncio; from divan import held
+for key in held.live_keys(): asyncio.run(held.stop(key))' || true
+  rm -rf "$H"
+  exit
+fi
 
 MAIN=$(dirname "$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)")
 if [ -z "${PYTHON:-}" ]; then
@@ -56,22 +79,17 @@ fi
 [ -d "$ROOT/web/node_modules" ] || (cd "$ROOT/web" && npm ci --prefer-offline --no-audit --no-fund >&2)
 (cd "$ROOT/web" && npm run build >&2)
 
-# Nothing of the chat this runs in is passed on: its DIVAN_HOME is the live one.
-for v in $(env | sed -n 's/^\(DIVAN_[A-Z_]*\)=.*/\1/p'); do unset "$v"; done
-export PYTHONPATH="$ROOT/daemon"
-
 if [ "$DO" = restart ]; then
-  DIVAN_PORT=$(cat "$H/port")
-  export DIVAN_HOME="$H/home" HERMES_HOME="$H/hermes" DIVAN_PORT
+  settings
   serve
   exit
 fi
 
 H=$(mktemp -d /tmp/divan-verify.XXXXXX)          # short: a socket's path under it has to fit
 trap 'halt; rm -rf "$H"' EXIT
-DIVAN_PORT=$("$PYTHON" -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
-echo "$DIVAN_PORT" > "$H/port"
-export DIVAN_HOME="$H/home" HERMES_HOME="$H/hermes" DIVAN_PORT
+"$PYTHON" -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])' > "$H/port"
+echo "$PYTHON" > "$H/python"
+settings
 mkdir "$H/home" "$H/hermes" "$H/projects"
 {
   [ "${REAL:-}" = 1 ] || echo 'demo = true'

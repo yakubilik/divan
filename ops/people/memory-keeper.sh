@@ -22,6 +22,11 @@ set -euo pipefail
 load_site
 export PATH="$ADMIN_HOME/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
+# Bytes, not characters, whoever starts this: in a UTF-8 locale grep skips a line
+# that is not valid UTF-8, and in a Turkish one A-Z is not the letters it looks.
+# What must see characters is perl, which is told so.
+export LC_ALL=C
+
 TODAY=$(date +%Y-%m-%d)
 ARCHIVE="$STATE/archive/$TODAY"
 LOG="$STATE/memory-keeper.log"
@@ -31,6 +36,8 @@ MODEL=${MEMORY_KEEPER_MODEL:-$MEMORY_MODEL}
 say() { echo "$(stamp) $*" >> "$LOG"; }
 stop() { say "$*"; exit 1; }
 lower() { tr 'A-Z' 'a-z'; }
+# A name of other people's as one a file here may have.
+plain() { tr -c 'A-Za-z0-9_\n-' '-'; }
 
 WORK=$(mktemp -d)
 trap 'rm -rf "${WORK:?}"' EXIT
@@ -67,36 +74,36 @@ defuse_memory() {
   local f name
   while IFS= read -r f; do
     name=${f#"$TREE"/memory/}
-    # Bytes, not characters: in a UTF-8 locale grep skips a line that is
-    # not valid UTF-8, @ and all.
-    LC_ALL=C grep -q '@' "$f" || continue
+    grep -q '@' "$f" || continue
     /usr/bin/perl -CSD -pi -e 's/\@/\x{FF20}/g' "$f" || return 1
-    if LC_ALL=C grep -q '@' "$f"; then say "could not defuse $name"; continue; fi
+    if grep -q '@' "$f"; then say "could not defuse $name"; continue; fi
     say "defused: every @ in $name is now a full-width one"
   done < <(memory_files)
 }
 
-# The bullets whose own last day has passed, `[until YYYY-MM-DD]`, with what is
+# The bullets that end with a last day that has passed, `[until YYYY-MM-DD]`, with what is
 # indented under them: a state that was going to pass (not live yet, waiting for
 # somebody) and that no note ever said was over. A topic with nothing left in it
 # but its title and its one sentence goes too.
 drop_expired() {
   local f name n
   while IFS= read -r f; do
-    LC_ALL=C grep -q '\[until [0-9]' "$f" || continue
+    grep -q '\[until [0-9]' "$f" || continue
     name=${f#"$TREE"/memory/}
     n=$(TODAY="$TODAY" /usr/bin/perl -ne '
-      if (/^(\s*)[-*]\s.*\[until (\d{4}-\d\d-\d\d)\]/ && $2 lt $ENV{TODAY}) { $in = length $1; $n++; $keep .= $blank; $blank = ""; next }
       if (defined $in) {
         if (!/\S/) { $blank .= $_; next }
         /^(\s*)/; if (length $1 > $in) { $blank = ""; next }
         undef $in; $keep .= $blank; $blank = "";
       }
+      if (/^(\s*)[-*]\s.*\[until (\d{4}-\d\d-\d\d)\]\.?\s*$/ && $2 lt $ENV{TODAY}) { $in = length $1; $n++; next }
       $keep .= $_;
       END { $keep .= $blank; if ($n) { open my $o, ">", $ARGV or die; print $o $keep } print $n + 0 }' "$f") || return 1
     [ "$n" -gt 0 ] || continue
     say "over by its own date: $n line(s) of $name taken out"
-    case "$name" in */*) [ "$(grep -cvE '^[[:space:]]*(#|$)' "$f")" -gt 1 ] || { rm -f "$f"; say "nothing left in $name; removed"; } ;; esac
+    case "$name" in */*) ;; *) continue ;; esac
+    grep -qE '^[[:space:]]*[-*][[:space:]]' "$f" || [ "$(grep -cvE '^[[:space:]]*(#|$)' "$f")" -gt 1 ] ||
+      { rm -f "$f"; say "nothing left in $name; removed"; }
   done < <(memory_files)
   [ -n "$(git -C "$TREE" status --porcelain -- memory)" ] || return 0
   git -C "$TREE" add -A memory
@@ -111,7 +118,7 @@ drop_expired() {
 # topic too. Written here, never by the model.
 LOADED_MAX=4000
 index_memory() {
-  local f name about rc list="$WORK/list"
+  local f name about rc size list="$WORK/list"
   mkdir -p "$TREE/memory"; : > "$list"
   {
     echo "# Shared project memory"
@@ -124,10 +131,11 @@ index_memory() {
       # it as instructions: an @ there could import a file of the reader's
       # own. `defuse_memory` has taken every one out; a file that still has
       # one (or that grep cannot read) waits for the admin.
-      rc=0; LC_ALL=C grep -q '@' "$f" || rc=$?
+      rc=0; grep -q '@' "$f" || rc=$?
       if [ "$rc" -ne 1 ]; then say "index: $name has an @; left out"; continue; fi
       if [ "$name" = "${name##*/}" ]; then
-        if [ "$(/usr/bin/perl -CSD -0777 -ne 'print length' "$f" 2>/dev/null)" -le "$LOADED_MAX" ]; then echo "@$BRAIN/memory/$name"; continue; fi
+        size=$(/usr/bin/perl -CSD -0777 -ne 'print length' "$f" 2>/dev/null) || size=$((LOADED_MAX + 1))
+        if [ "${size:-0}" -le "$LOADED_MAX" ]; then echo "@$BRAIN/memory/$name"; continue; fi
         say "index: $name is over $LOADED_MAX characters; listed, not loaded"
       fi
       # Its first line that is not a heading, on one line whatever is in it: a
@@ -166,7 +174,7 @@ tidy_names() {
     allowed_name "$name" && continue
     to=""
     case "$name" in
-      ?*/?*.md) to=${name#*/}; to="$(echo "${name%%/*}/" | tr -c 'A-Za-z0-9_/\n-' '-')$(echo "topic-${to%.md}" | tr -c 'A-Za-z0-9_\n-' '-')" ;;
+      ?*/?*.md) to=${name#*/}; to="$(echo "${name%%/*}" | plain)/$(echo "topic-${to%.md}" | plain)" ;;
     esac
     if [ -n "$to" ] && [ -e "$TREE/memory/$to.md" ]; then
       n=2; while [ -e "$TREE/memory/$to-$n.md" ]; do n=$((n + 1)); done
@@ -185,7 +193,7 @@ drop_empty() {
   local f
   while IFS= read -r f; do
     case "${f#"$TREE"/memory/}" in */*) ;; *) continue ;; esac
-    LC_ALL=C grep -q '[^[:space:]]' "$f" || { rm -f "$f"; say "nothing left in ${f#"$TREE"/memory/}; removed"; }
+    grep -q '[^[:space:]]' "$f" || { rm -f "$f"; say "nothing left in ${f#"$TREE"/memory/}; removed"; }
   done < <(memory_files)
 }
 
@@ -202,17 +210,17 @@ memory_sizes() {
 # A night adds a few facts and takes out what they contradict. A product left
 # with less than half of what there was of it had a file shortened whose facts
 # were not moved: that product is put back and its notes wait, the others go on.
-HELD=""
+HELD=$'\n'
 hold_what_shrank() {
   local p f top
   while IFS= read -r p; do
     say "more than half of the memory of $p was gone; put back, its notes left in the inbox"
-    HELD="$HELD $p "
-    while IFS= read -r f; do
+    HELD="$HELD$(echo "$p" | plain)"$'\n'
+    while IFS= read -r -d '' f; do
       top=${f#memory/}; top=${top%%/*}
       [ "$(echo "${top%.md}" | lower)" != "$p" ] || put_back "$TREE" "memory/$top"
-    done < <(git -C "$TREE" ls-files -c -o -- memory)
-  done < <(awk -F'\t' 'NR == FNR { was[$2] = $1; next } { is[$2] = $1 }
+    done < <(git -C "$TREE" ls-files -z -c -o -- memory)
+  done < <(awk -F'\t' 'FILENAME == ARGV[1] { was[$2] = $1; next } { is[$2] = $1 }
     END { for (p in was) if (was[p] > 20000 && is[p] * 2 < was[p]) print p }' "$WORK/before" <(memory_sizes))
 }
 
@@ -255,7 +263,7 @@ drop_expired || { say "could not take out what is over"; put_back "$TREE" memory
 NOTES=()
 while IFS= read -r -d '' f; do NOTES+=("$f"); done \
   < <(find "$INBOX" -mindepth 2 -maxdepth 2 -type f -name '*.md' -size -200 -print0 2>/dev/null)
-product_of() { basename "$(dirname "$1")" | tr -c 'A-Za-z0-9_\n-' '-'; }
+product_of() { basename "$(dirname "$1")" | plain; }
 
 if [ "${#NOTES[@]}" -eq 0 ]; then
   defuse_memory || say "could not defuse every @"
@@ -266,9 +274,11 @@ if [ "${#NOTES[@]}" -eq 0 ]; then
 fi
 
 mkdir -p "$TREE/memory"
+n=0
 for f in "${NOTES[@]}"; do
+  n=$((n + 1))           # two names can be one once their letters are plain
   mkdir -p "$IN/$(product_of "$f")"
-  cp "$f" "$IN/$(product_of "$f")/$(basename "$f" | tr -c 'A-Za-z0-9._\n-' '-')"
+  cp "$f" "$IN/$(product_of "$f")/$n-$(basename "$f" .md | plain).md"
 done
 
 PROMPT="You keep the shared project memory of a small company.
@@ -344,6 +354,10 @@ for home in "${DIVAN_ACCOUNTS:-$ADMIN_HOME/.divan/accounts}"/claude-*; do
 done
 worked=0
 cd "$TREE"
+# What the model starts with is the prompt above and nothing of the admin's: the
+# instructions of the admin's own agent import the shared memory as it was before
+# tonight, all of it, and the admin's settings can allow more than is allowed here.
+export CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 CLAUDE_CODE_DISABLE_AUTO_MEMORY=1
 for home in "${SIGNINS[@]}"; do
   unset CLAUDE_CONFIG_DIR CLAUDE_CODE_OAUTH_TOKEN
   case "$home" in
@@ -355,10 +369,17 @@ for home in "${SIGNINS[@]}"; do
   # chats), and none allowed by name: that would allow it on every file of the
   # admin's. Reading and editing in the copy and the notes needs no asking, and
   # what needs asking is refused, nobody being there.
+  # The copy's .git is away meanwhile: a git setting is a command the admin
+  # would run at the next line that asks git something.
+  mv "$TREE/.git" "$WORK/git"
   if "$CLAUDE" -p "$PROMPT" --model "$MODEL" --add-dir "$IN" --permission-mode acceptEdits \
+       --setting-sources "" --disable-slash-commands \
        --tools "Read,Edit,Write,Glob,Grep" --strict-mcp-config < /dev/null >> "$LOG" 2>&1; then
-    worked=1; break
+    worked=1
   fi
+  find "$TREE" -name .git -prune -exec rm -rf {} +
+  mv "$WORK/git" "$TREE/.git"
+  [ "$worked" = 0 ] || break
   put_back "$TREE" .
   say "the model run failed on $name"
 done
@@ -388,16 +409,20 @@ if [ -n "$(git status --porcelain)" ]; then
 else
   say "nothing worth adding"
 fi
+# A name the brain's .gitignore covers did not get into the commit: it must not
+# get into the index either, which would then import a file of the admin's own.
+IGNORED=$(git ls-files -o -i --exclude-standard -- memory | tr '\n' ' ')
+[ -z "$IGNORED" ] || { say "not kept, its name is one the brain ignores: $IGNORED"; git clean -qfdX -- memory; }
 index_memory
 hand_over || stop "the brain did not take this night over; notes left in the inbox"
 
 mkdir -p "$ARCHIVE"
 for f in "${NOTES[@]}"; do
   proj=$(product_of "$f")
-  case "$HELD" in *" $(echo "$proj" | lower) "*) continue ;; esac
+  case "$HELD" in *$'\n'"$(echo "$proj" | lower)"$'\n'*) continue ;; esac
   mkdir -p "$ARCHIVE/$proj"
   cp "$f" "$ARCHIVE/$proj/" && rm -f "$f"
 done
 find "$INBOX" -mindepth 1 -type d -empty -delete 2>/dev/null || true
 say "done"
-[ -z "$HELD" ]
+[ "$HELD" = $'\n' ]

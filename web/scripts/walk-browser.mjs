@@ -69,6 +69,7 @@ export async function launch(name, { harness = 'scripts/walk-harness.tsx', boot 
     ...(gl ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : ['--disable-gpu']), '--no-first-run', '--no-default-browser-check',
     '--remote-debugging-port=0', `--user-data-dir=${join(build, 'profile')}`, '--window-size=1440,900', 'about:blank'],
   { stdio: ['ignore', 'ignore', 'pipe'] });
+  process.once('exit', () => browser.kill());   // also when nothing below gets as far as close()
   const endpoint = await new Promise((done, fail) => {
     let buf = '';
     const timer = setTimeout(() => fail(new Error('the browser never said where it was listening')), 20000);
@@ -177,7 +178,10 @@ export async function launch(name, { harness = 'scripts/walk-harness.tsx', boot 
     const stop = () => { clearTimeout(timer); listeners.splice(listeners.indexOf(heard), 1); };
     listeners.push(heard);
   });
-  const close = () => { ws.close(); browser.kill(); server?.close(); };
+  const close = () => {
+    ws.close(); browser.kill(); server?.close();
+    if (at) browser.once('exit', () => rmSync(build, { recursive: true, force: true }));   // nothing to look at in it
+  };
   return { page, evaluate, settle, size, cold, reload, shot, drain, next, close, origin, build };
 }
 
