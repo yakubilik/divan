@@ -182,6 +182,13 @@ if isinstance(_TR.get("link_push"), str):
 DEVICE_LANGS = ("en", "tr")
 
 
+def _scripted(conns: dict, ws: WebSocket | None) -> bool:
+    """Whether this socket is a script's, by its own `hello`: a name that is
+    not the app's (`h_hello`). An agent here or on another computer."""
+    conn = conns.get(ws) if ws is not None else None
+    return conn is not None and conn.surface == ""
+
+
 def _silent_reply(text: str | None) -> bool:
     """A hidden queue chat's turn that left nothing for the owner: its last
     reply is `[SILENT]` and nothing else (server.py, `_surface_notices`)."""
@@ -5076,12 +5083,6 @@ class Server:
             return str(asked)
         return self.cfg.person_of(dev.id) if dev else None
 
-    def _scripted(self, ws: WebSocket | None) -> bool:
-        """Whether this socket is a script's, by its own `hello`: a name that is
-        not the app's (`h_hello`). An agent here or on another computer."""
-        conn = getattr(self, "conns", {}).get(ws) if ws is not None else None
-        return conn is not None and conn.surface == ""
-
     async def h_chat_create(self, dev: Device, d: dict, ws: WebSocket | None = None) -> dict:
         if self.cfg.demo:
             return await self._demo_chat_create(d)
@@ -5124,7 +5125,7 @@ class Server:
         project_id = self._heading_project(d)
         # Opened by an agent's script, not the person: out of sight with the
         # jobs until it asks him something or he writes in it (30 Dec 2026).
-        scripted = self._scripted(ws)
+        scripted = _scripted(getattr(self, "conns", {}), ws)
         chat = self.db.create_chat(
             account_id=account_id, agent_id=agent_id, pool_pinned=1 if d.get("pool_pinned") else 0,
             provider=provider, model=model, effort=effort, perm_mode=perm,
@@ -5388,7 +5389,7 @@ class Server:
         if dev is None and d.get("quiet"):
             # The daemon's own note into a job's hidden chat (`_follow_pass`).
             sender = {**(sender or {}), "quiet": True}
-        elif self._scripted(ws) and (self.db.get_chat(chat_id) or {}).get("background"):
+        elif _scripted(getattr(self, "conns", {}), ws) and (self.db.get_chat(chat_id) or {}).get("background"):
             sender = {**(sender or {}), "quiet": True}
         client_id = str(d.get("client_id") or "")[:100] or None
         key = (chat_id, client_id)
