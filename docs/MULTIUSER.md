@@ -411,6 +411,35 @@ sudo divan-person check NAME                       # reach their own link door a
 computer`, and every other person's door and carrier among the ports it must
 not reach.
 
+## Somebody whose Divan is on another computer
+
+One public name can lead people to Divans on different computers: the team
+door runs on one of them, and `doors.json` gives a person on another the way to
+their own daemon's link door ([LINK.md](LINK.md)) in place of a port. The bytes
+go there over TLS pinned at pairing. The Access sign-in goes along, and the
+daemon over there checks it again for its own list of mails, so it has to know
+that Access application (`divan-person door NAME TEAM AUD MAIL`, or
+`tunnel_access_*`).
+
+```bash
+# on the person's computer, as them: a link, good once for ten minutes
+divan pair --link --name "team door"
+# on the door's computer, the link on stdin; prints what goes in doors.json
+PYTHONPATH=daemon daemon/.venv/bin/python ops/people/door.py pair
+#   "people": {"me@example.org": 8790, "mira@example.org": {"fp": "...", ...}}
+```
+
+The door keeps the key of that pairing, not the device token that came with it:
+it can carry requests there and sign in as nobody. Revoking the device on the
+person's computer cuts it off. The first page a browser gets that way clears
+what it had stored under the name (`Clear-Site-Data`), which was another
+Divan's. When the door's computer is off, nobody comes in by that name.
+
+A door on a computer with no site pack, one person's Mac say, needs no
+`install`: `DIVAN_PEOPLE_CONF` names a file with two lines, `SITE_DIR='...'`
+(the folder of its `doors.json`) and `DOOR_PORT='8895'`, and a LaunchAgent runs
+`door.py` with the environment above.
+
 ## Shared project memory
 
 Every agent on the computer reads the brain's memory of each product,
