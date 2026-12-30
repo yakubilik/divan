@@ -130,9 +130,9 @@ _REAL_CLI: str | None = None
 #: that waits past it has the whole conversation written into the cache again at
 #: the next step: 507 times in two weeks on one computer (Dec 2026).
 LONG_WAIT_MS = 270_000
-LONG_WAIT = ("Not run: in a subagent, a command that sleeps may take at most four minutes. Start a long job "
-             "with run_in_background, and wait for it with a loop that ends inside a timeout of 240000, "
-             "again if it is not done yet.")
+LONG_WAIT = ("Not run: in a subagent, a command that sleeps needs a timeout of at most 240000 (four minutes). "
+             "Start a long job with run_in_background, and wait for it with a loop that ends inside that "
+             "timeout, again if it is not done yet.")
 _SLEEPS = re.compile(r"(?:^|[\s;&|(])sleep\s")
 
 
