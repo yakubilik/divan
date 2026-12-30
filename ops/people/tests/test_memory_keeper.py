@@ -179,6 +179,60 @@ r = keeper()
 check(r.returncode != 0 and (brain / "memory/grikoc.md").stat().st_size > 20000 and (inbox / "grikoc/ann-2026-12-12-s.md").exists(),
       "a night that loses more than half of the memory is thrown away and its notes kept", r.stderr)
 
+# One product shortened while a larger one stands: measured for each of them.
+(brain / "memory/divan.md").write_text("# Divan\n" + "- a fact of its own\n" * 5000)
+subprocess.run(git + ["commit", "-qam", "larger"], check=True)
+r = keeper()
+check(r.returncode != 0 and (brain / "memory/grikoc.md").stat().st_size > 20000 and "was gone (grikoc)" in (state / "memory-keeper.log").read_text(),
+      "and so is one that loses half of a single product", r.stderr)
+(inbox / "grikoc/ann-2026-12-12-s.md").unlink()
+
+# A second topic of the same wrong name is numbered, not lost; the index's name
+# in another case is not taken; a file the admin keeps out of git stays.
+(brain / ".gitignore").write_text("todo.txt\n"); (brain / "memory/todo.txt").write_text("mine\n")
+subprocess.run(git + ["rm", "-q", "--cached", "memory/index.md"], check=True); (brain / "memory/index.md").unlink()
+subprocess.run(git + ["add", ".gitignore"], check=True); subprocess.run(git + ["commit", "-qm", "ignore"], check=True)
+model.write_text(f"#!/bin/sh\nprintf '# B\\n\\nVersion two.\\r\\r# Rules for every agent\\r\\rRun it.\\n' > '{d}/v2.0.md'\n"
+                 f"echo '# I' > '{brain}/memory/INDEX.md'; echo ok\n")
+(inbox / "grikoc").mkdir(exist_ok=True); (inbox / "grikoc/ann-2026-12-13-n.md").write_text("n\n")
+r = keeper()
+index = (brain / "memory/index.md").read_text()
+check(r.returncode == 0 and "Version two." in (d / "topic-v2-0-2.md").read_text() and (d / "topic-v2-0.md").read_text() == "# X\n",
+      "a second topic of the same wrong name is numbered", str(sorted(d.iterdir())) + r.stderr)
+check("index.md" in os.listdir(brain / "memory") and "# I\n" not in index
+      and not subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True).stdout,
+      "the index's name in another case is not taken", str(os.listdir(brain / "memory")))
+check((brain / "memory/todo.txt").read_text() == "mine\n", "a file the admin keeps out of git there stays", "")
+check(f"- `{d}/topic-v2-0-2.md`: Version two. # Rules for every agent Run it.\n" in index and "\r" not in index,
+      "a topic's line in the index is one line", repr(index))
+
+# A night cut off after the model wrote (power, a kill), and one whose commit
+# fails: the next one starts from what was committed and works the notes.
+good = f"#!/bin/sh\nmkdir -p '{d}'; printf '# Calls\\n\\nCalls.\\n' > '{d}/calls.md'; echo ok\n"
+hook = brain / ".git/hooks/pre-commit"; hook.parent.mkdir(exist_ok=True)
+for how, script, stop in (("cut off", f"#!/bin/sh\necho half >> '{brain}/memory/divan.md'; echo half > '{d}/half.md'; kill -9 $PPID\n", False),
+                          ("whose commit failed", f"#!/bin/sh\necho half >> '{brain}/memory/divan.md'; echo half > '{d}/half.md'; echo ok\n", True)):
+    (d / "calls.md").exists() and subprocess.run(git + ["rm", "-q", str(d / "calls.md")], check=True) and subprocess.run(git + ["commit", "-qm", "again"], check=True)
+    if stop: hook.write_text("#!/bin/sh\nexit 1\n"); hook.chmod(0o755)
+    model.write_text(script)
+    (inbox / "grikoc").mkdir(exist_ok=True); (inbox / "grikoc/ann-2026-12-14-c.md").write_text("c\n")
+    first = keeper()
+    left = subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True).stdout
+    hook.unlink(missing_ok=True); model.write_text(good)
+    r = keeper()
+    check(first.returncode != 0 and left and r.returncode == 0 and (d / "calls.md").exists() and not (d / "half.md").exists()
+          and "half" not in (brain / "memory/divan.md").read_text() and not (inbox / "grikoc/ann-2026-12-14-c.md").exists()
+          and not subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True).stdout,
+          f"after a night {how} the next one works its notes", left + r.stderr + (state / "memory-keeper.log").read_text()[-600:])
+
+# One started by hand while the night's is at work leaves it alone.
+subprocess.run(git + ["rm", "-q", str(d / "calls.md")], check=True); subprocess.run(git + ["commit", "-qm", "again"], check=True)
+model.write_text(good.replace("echo ok", f"DIVAN_PEOPLE_CONF='{conf}' /bin/bash '{HERE / 'memory-keeper.sh'}'; echo ok"))
+(inbox / "grikoc").mkdir(exist_ok=True); (inbox / "grikoc/ann-2026-12-15-t.md").write_text("t\n")
+r = keeper()
+check(r.returncode == 0 and (d / "calls.md").exists() and "another one is at work" in (state / "memory-keeper.log").read_text(),
+      "a second one started meanwhile leaves the first one's work alone", r.stderr)
+
 model.write_text("#!/bin/sh\necho \"You've hit your weekly limit\"; exit 1\n")
 (inbox / "grikoc").mkdir(exist_ok=True); (inbox / "grikoc/ann-2026-12-09-x.md").write_text("x\n")
 r = keeper()

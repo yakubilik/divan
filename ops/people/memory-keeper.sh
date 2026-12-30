@@ -21,6 +21,25 @@ MODEL=${MEMORY_KEEPER_MODEL:-$MEMORY_MODEL}
 
 say() { echo "$(stamp) $*" >> "$LOG"; }
 
+# There from before the model writes until what it wrote is committed or thrown
+# away. Still there at the start of a night, the last one was cut off (power, a
+# kill): what it left half-written goes, because its notes are still in the
+# inbox, and uncommitted it would stop every night after it. The index is the
+# keeper's own and is written again below, so that never holds a night up either.
+WORKING="$STATE/memory-keeper.working"
+throw_away() {
+  git -C "$BRAIN" reset -q -- "$1" 2>/dev/null || true       # a commit that failed left it staged
+  git -C "$BRAIN" checkout -q -- "$1" 2>/dev/null || true
+  git -C "$BRAIN" clean -qfd -- "$1" || say "could not throw away what is in $1"
+}
+if [ -e "$WORKING" ]; then
+  if ps -p "$(cat "$WORKING")" -o command= 2>/dev/null | grep -q memory-keeper; then say "another one is at work"; exit 0; fi
+  say "the last night was cut off; what it left in memory/ is thrown away"
+  throw_away memory
+  rm -f "$WORKING"
+fi
+[ ! -e "$BRAIN/memory/index.md" ] || throw_away memory/index.md
+
 # Plain .md files only, small ones, never a link: a link in the inbox could aim
 # the reader at a file of the admin's own.
 NOTES=()
@@ -79,8 +98,9 @@ index_memory() {
         if [ "$(/usr/bin/perl -CSD -0777 -ne 'print length' "$f" 2>/dev/null)" -le "$LOADED_MAX" ]; then echo "@$f"; continue; fi
         say "index: $name is over $LOADED_MAX characters; listed, not loaded"
       fi
-      # Its first line that is not a heading.
-      about=$(/usr/bin/perl -CSD -ne 'next if /^\s*(#|$)/; s/^[-*]\s+//; s/\s+$//; print substr($_, 0, 240); exit' "$f" 2>/dev/null) || about=""
+      # Its first line that is not a heading, on one line whatever is in it: a
+      # carriage return would end the bullet and start text of its own.
+      about=$(/usr/bin/perl -CSD -ne 'next if /^\s*(#|$)/; s/^[-*]\s+//; s/[[:cntrl:]\x{2028}\x{2029}]+/ /g; s/\s+$//; print substr($_, 0, 240); exit' "$f" 2>/dev/null) || about=""
       echo "- \`$f\`: $about" >> "$list"
     done < <(memory_files)
     if [ -s "$list" ]; then
@@ -105,35 +125,51 @@ index_memory() {
 
 # What a file the model made may be called: a product's own, or a topic one
 # folder down, and never a name an agent working in that folder would load as
-# its instructions.
+# its instructions, nor the index's in another case (one file on a Mac's disk).
 allowed_name() {
   [[ "$1" =~ ^([A-Za-z0-9_-]+/)?[A-Za-z0-9_-]+\.md$ ]] || return 1
-  case "$(echo "${1##*/}" | tr 'A-Z' 'a-z')" in claude.md|agents.md|gemini.md) return 1 ;; esac
+  case "$(echo "${1##*/}" | tr 'A-Z' 'a-z')" in claude.md|agents.md|gemini.md|index.md) return 1 ;; esac
 }
 
-# A topic under any other name gets one that is allowed, and anything else it
-# made in memory/ goes, so that a name (which a note may ask for on purpose)
-# holds up neither this night nor the next.
+# Files in memory/ that git does not track. Before the model runs the brain has
+# nothing uncommitted, so these are the ones the admin keeps out of git there.
+KEPT=()
+untracked() { git -C "$BRAIN" ls-files -z -o -- memory; }
+
+# A topic under any other name gets one that is allowed, numbered when there is
+# one already, and anything else the model made in memory/ goes, so that a name
+# (which a note may ask for on purpose) holds up neither this night nor the next.
 tidy_names() {
-  local f name to
+  local f k n name to
   while IFS= read -r -d '' f; do
+    for k in ${KEPT[@]+"${KEPT[@]}"}; do [ "$k" != "$f" ] || continue 2; done
     name=${f#memory/}
     allowed_name "$name" && continue
     to=""
     case "$name" in
-      ?*/?*.md) to=${name#*/}; to="$(echo "${name%%/*}/" | tr -c 'A-Za-z0-9_/\n-' '-')$(echo "topic-${to%.md}" | tr -c 'A-Za-z0-9_\n-' '-').md" ;;
+      ?*/?*.md) to=${name#*/}; to="$(echo "${name%%/*}/" | tr -c 'A-Za-z0-9_/\n-' '-')$(echo "topic-${to%.md}" | tr -c 'A-Za-z0-9_\n-' '-')" ;;
     esac
-    if [ -n "$to" ] && [ ! -L "$f" ] && allowed_name "$to" && [ ! -e "memory/$to" ] && mkdir -p "memory/${to%/*}" && mv "$f" "memory/$to"; then
-      say "renamed memory/$name to memory/$to"
+    if [ -n "$to" ] && [ -e "memory/$to.md" ]; then
+      n=2; while [ -e "memory/$to-$n.md" ]; do n=$((n + 1)); done
+      to="$to-$n"
+    fi
+    if [ -n "$to" ] && [ ! -L "$f" ] && allowed_name "$to.md" && mkdir -p "memory/${to%/*}" && mv "$f" "memory/$to.md"; then
+      say "renamed memory/$name to memory/$to.md"
     else
       rm -f "$f"; say "dropped memory/$name: not a name for a memory file"
     fi
-  done < <(git ls-files -z -o -- memory)
+  done < <(untracked)
   find memory -mindepth 1 -type d -empty -delete
 }
 
-# Everything the memory holds, in bytes.
-memory_size() { memory_files | tr '\n' '\0' | xargs -0 cat 2>/dev/null | wc -c; }
+# What the memory holds of each product, in bytes: "<bytes><tab><product>".
+memory_sizes() {
+  local f p
+  while IFS= read -r f; do
+    p=${f#"$BRAIN"/memory/}; p=${p%%/*}
+    printf '%s\t%s\n' "$(wc -c < "$f" | tr -d ' ')" "${p%.md}"
+  done < <(memory_files) | awk -F'\t' '{ s[$2] += $1 } END { for (p in s) print s[p] "\t" p }'
+}
 
 if [ "${#NOTES[@]}" -eq 0 ]; then
   # Whatever is left uncommitted in the product files, this night's or an
@@ -202,7 +238,9 @@ How:
 Touch nothing except files under $BRAIN/memory/, and not memory/index.md. When done, reply with one line
 per project saying what you added."
 
-BEFORE=$(memory_size)
+BEFORE=$(memory_sizes)
+while IFS= read -r -d '' f; do KEPT+=("$f"); done < <(untracked)
+echo $$ > "$WORKING"
 say "working ${#NOTES[@]} note(s)"
 # The computer's own Claude sign-in first, then each one added to the admin's
 # Divan (the same accounts its pool moves between): a sign-in at its limit is
@@ -228,33 +266,35 @@ for home in "${SIGNINS[@]}"; do
        --disallowedTools "Bash WebFetch WebSearch Agent Task" >> "$LOG" 2>&1; then
     worked=1; break
   fi
-  git checkout -q -- . ; git clean -qfd
+  throw_away .
   say "the model run failed on $name"
 done
-if [ "$worked" != 1 ]; then say "no sign-in could do it; notes left in the inbox"; exit 1; fi
+if [ "$worked" != 1 ]; then rm -f "$WORKING"; say "no sign-in could do it; notes left in the inbox"; exit 1; fi
 
 # The index every agent imports is written below, never by the model: what
 # it did there is put back, and the night goes on (a note that asks for it
 # must not be able to hold every night's notes up).
 if [ -n "$(git status --porcelain -- memory/index.md)" ]; then
   say "the model changed memory/index.md; put back"
-  git checkout -q -- memory/index.md 2>/dev/null || rm -rf memory/index.md
+  throw_away memory/index.md
 fi
 tidy_names
 # Anything but memory/<project>.md and memory/<project>/<topic>.md is not the keeper's to change.
 BAD=$(git status --porcelain -uall | awk '{print $2}' | grep -v -E '^memory/([A-Za-z0-9_-]+/)?[A-Za-z0-9_-]+\.md$' || true)
 if [ -n "$BAD" ]; then
   say "changed outside memory/: $(echo "$BAD" | tr '\n' ' ') — thrown away, notes left in the inbox"
-  git checkout -q -- . ; git clean -qfd
+  throw_away .; rm -f "$WORKING"
   exit 1
 fi
 
 # A night adds a few facts and takes out what they contradict. One that ends
-# with less than half of what there was has shortened a file whose facts it did
-# not move.
-if [ "$BEFORE" -gt 20000 ] && [ $(( $(memory_size) * 2 )) -lt "$BEFORE" ]; then
-  say "more than half of the memory was gone — thrown away, notes left in the inbox"
-  git checkout -q -- . ; git clean -qfd
+# with less than half of what there was of a product has shortened a file whose
+# facts it did not move.
+LOST=$(awk -F'\t' 'NR == FNR { was[$2] = $1; next } { is[$2] = $1 }
+  END { for (p in was) if (was[p] > 20000 && is[p] * 2 < was[p]) print p }' <(echo "$BEFORE") <(memory_sizes))
+if [ -n "$LOST" ]; then
+  say "more than half of the memory was gone ($(echo $LOST)) — thrown away, notes left in the inbox"
+  throw_away .; rm -f "$WORKING"
   exit 1
 fi
 
@@ -266,6 +306,7 @@ if [ -n "$(git status --porcelain)" ]; then
 else
   say "nothing worth adding"
 fi
+rm -f "$WORKING"
 index_memory || say "index: not written"
 
 mkdir -p "$ARCHIVE"
