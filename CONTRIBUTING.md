@@ -121,7 +121,8 @@ commented `skip` list in `scripts/run-tests.mjs`, with the reason.
 
 The daemon's `scripts/ci.sh` discovers `scripts/test_*.py` and then runs
 `pytest -q tests`. `sh scripts/ci.sh --list` prints the selection without running
-it. Named exclusions are `test_live.py`, which needs a real Claude sign-in
+it; `--scripts` and `--pytest` run one half each, and `scripts/check.sh` runs the
+two halves side by side. Named exclusions are `test_live.py`, which needs a real Claude sign-in
 and spends model turns, and `test_screen.py`, which reads and writes the actual
 OS clipboard and needs a desktop. `test_ask_for_live.py` is an offline config
 fixture and is included. `scripts/smoke.py` and `scripts/e2e.py` remain manual live checks.

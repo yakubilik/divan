@@ -78,8 +78,23 @@ part_daemon() {
   # This tree's code, also for what a test starts as `python -m divan...` from
   # another folder: a borrowed venv's own `divan` is the main checkout's.
   PYTHONPATH="$ROOT/daemon"; export PYTHONPATH
-  cd "$ROOT/daemon" && "$PYTHON" -c "import divan, divan.server" \
-    && PYTHON="$PYTHON" sh scripts/ci.sh
+  cd "$ROOT/daemon" && "$PYTHON" -c "import divan, divan.server" || return 1
+  # ci.sh's two halves, the scripts and pytest, side by side: each runs one test
+  # after another, and one after the other they were the longest part of the
+  # check by far. Each run of ci.sh makes a scratch home of its own. A failed
+  # half's output comes last, where the tail of this part's log is shown.
+  PYTHON="$PYTHON" sh scripts/ci.sh --scripts > "$LOGS/daemon-scripts.log" 2>&1 &
+  scripts=$!
+  PYTHON="$PYTHON" sh scripts/ci.sh --pytest > "$LOGS/daemon-pytest.log" 2>&1
+  pytest_rc=$?
+  wait "$scripts"
+  scripts_rc=$?
+  if [ "$scripts_rc" -ne 0 ]; then
+    cat "$LOGS/daemon-pytest.log" "$LOGS/daemon-scripts.log"
+  else
+    cat "$LOGS/daemon-scripts.log" "$LOGS/daemon-pytest.log"
+  fi
+  [ "$scripts_rc" -eq 0 ] && [ "$pytest_rc" -eq 0 ]
 }
 
 part_ustabasi() {
