@@ -41,7 +41,7 @@ from .supervisor import supervisor
 from .updater import Updater
 from .config import CONFIG_DIR, Config, DB_PATH, SEEN_ADDRS_MAX, UPLOAD_DIR, Device, chat_scratch
 from .db import DB
-from . import agent_memory, askpass, hermes, secret_share, secret_values, utf8, vault as vaultmod, vault_lock
+from . import agent_memory, askpass, hermes, secret_share, secret_values, secrets, utf8, vault as vaultmod, vault_lock
 from .talk.service import TalkService, can_run as talk_can_run
 from . import lang as langmod
 from . import brand as brandmod
@@ -1280,29 +1280,43 @@ class Server:
     # A Claude permission mode, as the nearest Codex one that allows no more.
     CODEX_PERM = {"ask": "suggest", "plan": "suggest", "accept-edits": "auto-edit",
                   "bypass": "bypass"}
+    # A Codex permission mode, back to the Claude/Gemini name.
+    CLAUDE_PERM = {"suggest": "ask", "auto-edit": "accept-edits", "bypass": "bypass"}
     # Anything in the log that says the model already answered or acted here.
     SPOKEN = ("turn.done", "message.assistant", "tool.use")
+    # Other tools a spent or signed-out chat can move to, in order.
+    # A spoken chat skips Codex, which does not take a transcript handoff.
+    FALLBACK_TOOLS = {
+        ("claude", False): ("codex", "gemini"),
+        ("claude", True): ("gemini",),
+        ("gemini", False): ("claude", "codex"),
+        ("gemini", True): ("claude",),
+        ("codex", False): ("claude", "gemini"),
+        ("codex", True): ("claude", "gemini"),
+    }
 
     async def _pool_other_tool(self, chat: dict, plan, *, signed_out: bool = False):
-        """`plan`, or another tool for a Claude chat whose every sign-in is
-        spent for longer than the person waits on one (`wait_under_s`), or
+        """`plan`, or another tool for a chat whose current tool's sign-ins are
+        all spent for longer than the person waits on one (`wait_under_s`), or
         with no reset in sight: moving to another tool is for good.
 
-        A chat that has never run opens on Codex (Yakup, 4 Dec 2026). It has
-        no conversation a move could lose; waiting hours for a reset is what
+        A Claude chat that has never run opens on Codex (Yakup, 4 Dec 2026). It
+        has no conversation a move could lose; waiting hours for a reset is what
         lost the 3 Dec posts. "Never run" is read off the log, not off
         `turn.done` alone: a first turn that ended in an error, or was taken
         off its sign-in mid-way, has a conversation all the same.
 
         One that has a conversation, or finds no Codex, carries on on Gemini
-        (owner, 7 Dec 2026), told to read the chat's Claude transcript first
-        (`handoff_note`), so nothing it did or read is lost.
+        (owner, 7 Dec 2026), told to read the chat's transcript first
+        (`handoff_note`), so nothing it did or read is lost. Spent or signed-out
+        Gemini and Codex chats move to Claude or the remaining tool the same way.
 
         A chat of an agent goes only to a tool whose sign-in finds that agent,
         or it would quietly stop being it; Hermes, which every sign-in finds,
         goes on Gemini like any other chat (Yakup, 22 Dec 2026: a person's
-        Hermes waited a day for Claude while Gemini was free). Only
-        a subscription is moved to, never a key that bills per call (Yakup,
+        Hermes waited a day for Claude while Gemini was free), and the daemon's
+        own memory digest attaches its prompt and memory tool on every provider.
+        Only a subscription is moved to, never a key that bills per call (Yakup,
         5 Dec 2026). And only off a sign-in recorded as spent: a refusal that
         nothing on record backs ("usage limit" text and no window behind it)
         stops where it is, as it did before. A confirmed missing sign-in can
@@ -1313,22 +1327,31 @@ class Server:
             return plan
         provider = chat.get("provider") or "claude"
         current = chat.get("account_id") or acct.DEFAULT_ID + "-" + provider
-        if provider != "claude" or (not signed_out and not self.pool.state(current, provider).blocked):
+        if not signed_out and not self.pool.state(current, provider).blocked:
             return plan
         agent_id = chat.get("agent_id")
         if agent_id == agents.CREATOR_ID:
             return plan
-        spoken = self.db.tail_events(chat["id"], self.SPOKEN, 1)
-        for tool in ("gemini",) if spoken else ("codex", "gemini"):
+        spoken = bool(self.db.tail_events(chat["id"], self.SPOKEN, 1))
+        for tool in Server.FALLBACK_TOOLS.get((provider, spoken), ()):
             aid = await self._pool_next(tool, set())
             if not aid:
                 continue
-            if agent_id and not agents.find(agent_id, self.accounts[aid].home, chat.get("cwd")):
+            if agent_id and agent_id != agent_memory.DIGEST_ID \
+                    and not agents.find(agent_id, self.accounts[aid].home, chat.get("cwd")):
                 continue
+            perm = Server.CLAUDE_PERM.get(chat.get("perm_mode"), chat.get("perm_mode"))
+            if tool == "claude":
+                from .providers import claude as claudemod
+                cat = claudemod.ClaudeProvider.catalog()
+                return {"account_id": aid, "provider": "claude", "model": cat["models"][0]["id"],
+                        "effort": chat.get("effort") if chat.get("effort") in claudemod.EFFORTS else None,
+                        "handoff": self._handoff_note(chat),
+                        "perm_mode": perm if perm in claudemod.PERM_MODES else "ask"}
             if tool == "gemini":
                 return {"account_id": aid, "provider": "gemini", "model": geminimod._default_model(),
                         "effort": None, "handoff": self._handoff_note(chat),
-                        "perm_mode": chat.get("perm_mode") if chat.get("perm_mode") in geminimod.PERM_MODES else "ask"}
+                        "perm_mode": perm if perm in geminimod.PERM_MODES else "ask"}
             from .providers import codex
             return {"account_id": aid, "provider": "codex", "model": codex._default_model(),
                     "effort": chat.get("effort") if chat.get("effort") in codex.EFFORTS else None,
@@ -4920,6 +4943,28 @@ class Server:
                            scrub=typ not in UNSCRUBBED_TYPES)
 
     # ── handlers ───────────────────────────────────────────────────────────
+    async def h_secret_put(self, dev: Device, d: dict) -> dict:
+        """Keep a secret typed into the masked composer box directly in the
+        login keychain and return only its placeholder. Never logged, never an
+        event; registered in `secret_values` at once so anything that later
+        prints it is blanked."""
+        value = d.get("value")
+        if not isinstance(value, str) or not value:
+            raise Err("empty_secret", "secret value is empty")
+        kind = str(d.get("kind") or "password")
+        if kind not in ("password", "secret"):
+            kind = "password"
+        service = secrets.service_for(kind, value)
+        kc = getattr(self, "secret_keychain", None) or secrets.default_keychain()
+        try:
+            await asyncio.to_thread(kc.store, service, value)
+        except secrets.KeychainError as exc:
+            raise Err("keychain_refused", str(exc)) from None
+        secret_values.watch(service)
+        secret_values.set_value(service, value)
+        log.info("secret %s stored from %s", service, dev.name)
+        return {"service": service, "placeholder": secrets.placeholder(kind, service, True, value)}
+
     async def h_secret_copy(self, dev: Device, d: dict) -> dict:
         """The value of a key an agent shared in this chat (`secret_share.py`),
         for the phone's clipboard. Answered on this socket only: never logged,
@@ -8762,16 +8807,36 @@ class ResidentHost(residentsmod.Host):
         self._rechecked: dict[str, float] = {}
 
     def can_run(self, resident: dict) -> bool:
-        # Any sign-in of the tool will do: a chat moves off one that is signed
-        # out (`_live_account`), so only having none at all stops a run.
+        # Any sign-in of the tool will do, or another tool's subscription when
+        # the pool is on and can carry this resident (`_pool_other_tool`).
         if self.s.cfg.demo:
             return True
         provider = resident.get("provider") or "claude"
-        return any(a.provider == provider and a.logged_in for a in self.s.accounts.values())
+        if any(a.provider == provider and a.logged_in for a in self.s.accounts.values()):
+            return True
+        pool = getattr(self.s, "pool", None)
+        if pool is None or not pool.settings.enabled:
+            return False
+        agent_id = resident.get("agent_id")
+        if agent_id == agents.CREATOR_ID:
+            return False
+        need_agent = bool(agent_id and not _agentless(agent_id) and agent_id != agent_memory.DIGEST_ID)
+        cwd = resident.get("cwd")
+        return any(
+            a.provider in ("claude", "codex", "gemini") and a.provider != provider
+            and a.logged_in and pool.allows_fallback(a.id)
+            and (not need_agent or agents.find(agent_id, a.home, cwd))
+            for a in self.s.accounts.values()
+        )
 
     async def recheck(self, providers: set[str]) -> None:
         now = time.time()
-        for provider in providers:
+        wanted = set(providers)
+        pool = getattr(self.s, "pool", None)
+        if pool is not None and pool.settings.enabled:
+            wanted.update(p for p in ("claude", "codex", "gemini")
+                          if any(a.provider == p for a in self.s.accounts.values()))
+        for provider in wanted:
             if now - self._rechecked.get(provider, 0.0) >= self.RECHECK_S:
                 self._rechecked[provider] = now
                 await self.s._first_signed_in(provider, set())

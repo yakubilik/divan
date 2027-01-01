@@ -276,7 +276,7 @@ try {
     && m.items.every((d) => Math.abs(d.x - m.plus.x) < 0.5 && Math.abs(d.y - m.plus.y) < 0.5 && d.disabled && d.hidden);
   /** Open: every droplet clear of the + and pressable where it is drawn. */
   const out = (m) => m.state === 'open' && m.expanded === 'true' && m.turn === 45
-    && m.items.map((d) => d.label).join() === 'Attach file,Photo'
+    && m.items.map((d) => d.label).join() === 'Attach file,Photo,Secret'
     && m.items.every((d) => !d.disabled && !d.hidden && d.pressable
       && Math.hypot(d.x - m.plus.x, d.y - m.plus.y) >= 1.2 * (m.plus.right - m.plus.left));
   const shifts = [];
@@ -306,9 +306,9 @@ try {
     return { x: r.right - 24, y: r.top - 40 };`));
   await wait(SETTLE);
   const elsewhere = await menu();
-  ok('1 · pressing + splits Attach file and Photo off it as liquid droplets; a second press, Esc or a press elsewhere merges them back',
+  ok('1 · pressing + splits Attach file, Photo and Secret off it as liquid droplets; a second press, Esc or a press elsewhere merges them back',
     home(shut) && out(opened) && opening.seen.length > 4
-    && opened.blobs === 3 && opened.goo && opened.items.every((d) => d.face === 'rgba(0, 0, 0, 0)')
+    && opened.blobs === 4 && opened.goo && opened.items.every((d) => d.face === 'rgba(0, 0, 0, 0)')
     && home(second) && tabbed === 'file' && home(escaped) && escaped.focused && home(elsewhere),
     JSON.stringify({ shut, opened, frames: opening.seen.length, second, tabbed, escaped, elsewhere }));
 
@@ -345,6 +345,32 @@ try {
     && picks.every((p) => p.after === 'closed')
     && tray.length === 2 && tray[0].text.includes('notes.txt') && !tray[0].picture && tray[1].picture,
     JSON.stringify({ picks, tray }));
+
+  // Secret droplet opens the masked dialog, and `/secret <label>` + Enter does too.
+  await press((await menu()).plus);
+  await wait(SETTLE);
+  await press((await menu()).items.find((d) => d.key === 'secret'));
+  const modalFromPlus = await b.evaluate(`
+    const m = document.querySelector('[data-secret-modal]');
+    const input = m?.querySelector('input[name="secret-value"]');
+    return { open: !!m, type: input?.type ?? null };`);
+  await key('Escape', { code: 'Escape', vk: 27 });
+  await b.evaluate(`${FIELD}.focus();`);
+  await b.page('Input.insertText', { text: '/secret GitHub' });
+  const slashPill = await b.evaluate(`return !!document.querySelector('[data-secret-slash]');`);
+  await key('Enter', { code: 'Enter', vk: 13 });
+  const modalFromSlash = await b.evaluate(`
+    const m = document.querySelector('[data-secret-modal]');
+    const label = m?.querySelector('input[name="secret-label"]')?.value ?? null;
+    const type = m?.querySelector('input[name="secret-value"]')?.type ?? null;
+    const field = ${FIELD}.value;
+    return { open: !!m, label, type, field };`);
+  await key('Escape', { code: 'Escape', vk: 27 });
+  ok('2b · Secret droplet and /secret <label> open the masked password dialog without leaving the slash command in the box',
+    modalFromPlus.open && modalFromPlus.type === 'password'
+    && slashPill && modalFromSlash.open && modalFromSlash.label === 'GitHub'
+    && modalFromSlash.type === 'password' && modalFromSlash.field === '',
+    JSON.stringify({ modalFromPlus, slashPill, modalFromSlash }));
 
   console.log('── the same menu in the Dashboard\'s chat window');
   const windows = [];
@@ -404,7 +430,7 @@ try {
   ok('6 · the liquid, its edge and the glyphs are the theme\'s own colours, in light and in dark',
     ['dark', 'light'].every((theme) => {
       const l = looks[theme];
-      return l.fill === l.want.fill && l.edge.join() === l.want.edge && l.glyphs.length === 3
+      return l.fill === l.want.fill && l.edge.join() === l.want.edge && l.glyphs.length === 4
         && l.glyphs.every((g) => g === l.want.ink);
     }) && looks.dark.fill !== looks.light.fill && looks.dark.edge.join() !== looks.light.edge.join(),
     JSON.stringify(looks));

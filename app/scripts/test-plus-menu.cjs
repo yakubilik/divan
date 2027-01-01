@@ -11,7 +11,7 @@ const R = require('./render-divan.cjs');
 const h = R.React.createElement;
 const { PlusMenu } = require(path.join(__dirname, '..', 'src/components/plus-menu.tsx'));
 
-const ACTIONS = ['Photos', 'Camera', 'Video', 'File'].map((label) => ({ key: label.toLowerCase(), label, icon: 'add', run() {} }));
+const ACTIONS = ['Photos', 'Camera', 'Video', 'File', 'Secret'].map((label) => ({ key: label.toLowerCase(), label, icon: 'add', run() {} }));
 const picked = [];
 let closed = 0;
 R.render('dark', h(PlusMenu, {
