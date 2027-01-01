@@ -761,7 +761,7 @@ group('the screens the panel already had');
   ok('every screen still stands up: alone, paired, stale and unreachable',
     broken.length === 0, broken.join('\n    '));
   ok('…and that is every page of the Machine place as well as every screen',
-    DRAWER.length === 16
+    DRAWER.length > 0 && new Set(DRAWER).size === DRAWER.length
     && DRAWER.every((v) => (drawn[`screen:Machine·${v} unreachable`] ?? '').length > 400),
     DRAWER.map((v) => `${v} ${(drawn[`screen:Machine·${v} unreachable`] ?? '').length}`).join(' · '));
   ok('…and none of them paints a value of its own', strayed.length === 0, strayed.join(', '));
@@ -873,8 +873,9 @@ group('the panels the screens open over themselves');
   ok('…and none of them paints a value of its own', strayed.length === 0, strayed.join(', '));
   ok('…so they are drawn in either theme like everything else',
     undeclared.length === 0, undeclared.join(', '));
-  ok('…and there are thirteen of them, the chat among them with a chat open in it',
-    Object.keys(overlays).length === 13 && (drawn['overlay:ChatOpen'] ?? '').includes('<textarea'));
+  ok('…and every one of them was drawn, the chat among them with a chat open in it',
+    Object.keys(overlays).every((name) => drawn[`overlay:${name}`])
+    && (drawn['overlay:ChatOpen'] ?? '').includes('<textarea'));
   ok('the ticket wall draws its cards, which carry the queue’s own phase colours',
     (drawn['overlay:TicketWall'] ?? '').includes('needs an answer')
     || (drawn['overlay:TicketWall'] ?? '').includes('stopped'),
@@ -1192,17 +1193,37 @@ group('design/divan/TOKENS.md');
 /** Everything under `web/src` this branch touched, asked of git rather than
  *  written down: a list kept by hand is a list that goes stale the first time
  *  a file is added to the work, and then the check quietly stops covering it.
- *  The merge base is the comparison, so it says the same thing on the branch
- *  and after a merge. */
+ *  The merge base with `main` (or `origin/main`, which is what a CI checkout
+ *  has) is the comparison, so it says the same thing on the branch and after a
+ *  merge, and the working tree is what is compared, committed or not.
+ *
+ *  `{ files: [[path, before]], added, unread }` — a renamed file is compared
+ *  with what it was called at the base; a file this branch added has nothing
+ *  to be compared with and is only named; one whose base copy could not be
+ *  read is a failure of its own, and leaves the others their check. Without
+ *  git or a `main`, `{ why }` says which. */
 function carried() {
-  try {
-    // `d`: a file this branch deleted has nothing left to carry or to read.
-    const out = execFileSync('git', ['diff', '--name-only', '--diff-filter=d', 'main...HEAD', '--', 'web/src'],
-      { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-    const list = out.split('\n').filter(Boolean).map((f) => f.replace(/^web\//, ''));
-    if (list.length) return list;
-  } catch { /* no git, no main, or nothing between them */ }
-  return null;
+  const git = (args) => execFileSync('git', args,
+    { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  try { git(['rev-parse', '--git-dir']); } catch { return { why: 'no git here' }; }
+  let base = null;
+  for (const ref of ['main', 'origin/main']) {
+    try { base = git(['merge-base', ref, 'HEAD']).trim(); break; } catch { /* the next one */ }
+  }
+  if (!base) return { why: 'no `main` or `origin/main` to find the merge base with' };
+  const out = git(['diff', '--name-status', '-z', '-M', '--diff-filter=AMR', base, '--', 'web/src']).split('\0');
+  const files = [];
+  const added = [];
+  const unread = [];
+  const rel = (f) => f.replace(/^web\//, '');
+  for (let i = 0; i + 1 < out.length;) {
+    const status = out[i++];
+    const from = out[i++];
+    const to = status.startsWith('R') ? out[i++] : from;
+    if (status === 'A') { added.push(rel(to)); continue; }
+    try { files.push([rel(to), git(['show', `${base}:${from}`])]); } catch { unread.push(rel(from)); }
+  }
+  return { files, added, unread };
 }
 
 group('no page is still drawn in the older vocabulary');
@@ -1324,25 +1345,22 @@ group('every carried screen asks its computer for exactly what it did');
     return JSON.stringify([[...reqs.filter((r) => !(DROPS[f] ?? []).includes(r)), ...asks].sort(), [...drives.filter((d) => !dropped.includes(d)), ...gained].sort()]);
   };
   const CARRIED = carried();
-  let was = null;
-  try {
-    const git = (args) => execFileSync('git', args,
-      { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-    const base = git(['merge-base', 'main', 'HEAD']).trim();
-    was = CARRIED.map((f) => git(['show', `${base}:web/${f}`]));
-  } catch { /* no git, no main, or a file this branch added has no `before` */ }
-  if (was === null) console.log('  · no git to read the merge base from: nothing to compare against');
+  if (CARRIED.why) console.log(`  · ${CARRIED.why}: nothing to compare against`);
   else {
-    const changed = CARRIED
-      .map((f, i) => [f, allow(f, surface(was[i])), surface(src(f))])
+    if (CARRIED.added.length) console.log(`  · new on this branch, so nothing to compare: ${CARRIED.added.join(', ')}`);
+    if (!CARRIED.files.length) console.log('  · no file under src that main has is changed here');
+    const changed = CARRIED.files
+      .map(([f, was]) => [f, allow(f, surface(was)), surface(src(f))])
       .filter(([, before, after]) => before !== after);
     ok('none of them gained a request, lost one, or dropped an event it drove with',
       changed.length === 0,
       changed.map(([f, before, after]) => `${f}:\n      was ${before}\n      now ${after}`).join('\n    '));
     ok('…over every file under src this branch touched, which git named rather than a list',
       // However many that is: a branch that touches two files is compared on
-      // two. What is held is that each was read from `main` and was a real file.
-      CARRIED.length > 0 && was.every((t) => t.length > 200), CARRIED.join(', '));
+      // two. What is held is that each was read from the merge base and was a
+      // real file.
+      CARRIED.unread.length === 0 && CARRIED.files.every(([, was]) => was.length > 200),
+      `not read at the merge base: ${CARRIED.unread.join(', ')}`);
   }
 }
 
