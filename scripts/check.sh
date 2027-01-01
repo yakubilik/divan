@@ -104,7 +104,7 @@ part_app() {
 }
 
 part_web() {
-  cd "$ROOT/web" && npm run build && npm test || return 1
+  cd "$ROOT/web" && npm run build && PY="$PYTHON" npm test || return 1
   if [ -e ../daemon/divan/webui/dev-host.json ]; then
     echo "dev-host.json shipped in the panel build" >&2; return 1
   fi
