@@ -142,6 +142,13 @@ class LaneEditTest(LoopCase):
         self.assertNotIn("default lane", out)
         return int(out.split("#")[1].split()[0])
 
+    def test_add_by_flags_without_a_lane_gets_the_repo_default(self):
+        self._cfg(default_lane={str(self.repo): "content-batch"})
+        out = self.run_cli("add", "--repo", str(self.repo), "--title", "by flags", "--goal", "g",
+                           "--done", "d").stdout
+        self.assertIn("default lane", out)
+        self.assertEqual(self.ticket_row(int(out.split("#")[1].split()[0]))["lane"], "content-batch")
+
     def test_add_with_lane_null_or_none_wins_over_the_default(self):
         self._cfg(default_lane={str(self.repo): "content-batch"})
         for extra, flags in (({"lane": None}, ()), ({"lane": "none"}, ()), ({}, ("--lane", "none"))):

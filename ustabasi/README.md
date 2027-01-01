@@ -257,6 +257,13 @@ bin/ustabasi build-lock -- xcodebuild ...  # run a heavy build holding the machi
 bin/ustabasi sim -- <cmd>                  # boot and use an iOS simulator, one booted on the Mac at a time
 ```
 
+`note`, `say`, `cancel`, `restart`, `delete`, `edit`, `priority`, `hold`, `release` and `clean`
+first wait for a pass that is running to end (two minutes at most), and hold the next one
+off until they are done: what they decide is decided on what that pass wrote, and a run it
+was starting is neither missed nor started twice. `restart` runs a whole round again, the
+verifier's included, also for a ticket that ended in a merge-only round. `delete` of a ticket
+others wait for (`--depends`) frees them once it is done, and is refused before.
+
 Ticket JSON:
 
 ```json
@@ -266,9 +273,11 @@ Ticket JSON:
           "constraints": ["do not touch auth"], "allowed": ["push"]}}
 ```
 
-A ticket without `done_criteria` is refused: nothing to verify against. `"lane": null` (or
-`"lane": "none"`, or `--lane none`) files it with no lane on purpose, over the repo's
-`default_lane`.
+A ticket without `done_criteria` is refused: nothing to verify against. So is a `repo` that is
+not a git repository; a relative one (`--repo .`) is stored as the absolute path of the folder
+`add` was run in. `"lane": null` (or `"lane": "none"`, or `--lane none`) files it with no
+lane on purpose, over the repo's `default_lane`; with no lane named at all, flags or JSON,
+the repo's `default_lane` applies.
 
 `edit --lane` and `edit --after` change a ticket's lane and dependency in any state —
 queued, blocked or running, since they are scheduling and not the brief — and each leaves a
@@ -433,8 +442,10 @@ a missing folder is left to trip the next `worktree add`. Everything else keeps 
 a ticket that is queued, running, blocked or failed is never touched, whatever its branch
 looks like, because the next round, the answer to a block and the hand merge all happen
 there; and a `done` ticket whose branch never reached the base (no merge right) keeps the
-only checkout of that work. `clean N` is still there for those, by hand. A cancelled ticket
-that is `restart`ed gets a new worktree on the branch it had, commits and all.
+only checkout of that work. `clean N` is still there for those, by hand — for a finished,
+blocked or failed ticket; one that is running or queued between its stages is refused, since
+its worktree is where the next stage runs. A cancelled ticket that is `restart`ed gets a new
+worktree on the branch it had, commits and all.
 
 A new worktree has the code but nothing built from it, and #138, #142 and #143 each failed the
 check with exit 127 on a missing `daemon/.venv312`. `worktree_links` in the config maps a repo
@@ -880,8 +891,11 @@ time; the load reached 73 on 8 cores and the phone's connection kept dropping. N
   or `INSTALL-PENDING <name>: <why>`. When some devices got the build and some did not, the
   push names both ("installed on Phone A, not on Phone B: <why>").
 - No delivery is configured by default: which phone, which signing team and which builds are
-  a machine's own. `config.example.json` declares Divan's two, and `bin/deliver-divan.sh`
-  needs `DIVAN_DEVICE` (the phone's `xcrun devicectl` id) in its environment.
+  a machine's own. `config.example.json` declares Divan's two. `bin/deliver-divan.sh` needs
+  `DIVAN_DEVICE` (the phone's `xcrun devicectl` id), and it is set in the delivery's own
+  `cmd` and `install_cmd` (`/usr/bin/env DIVAN_DEVICE=<id> /bin/sh …/deliver-divan.sh`, as
+  the example has it): a delivery runs with the allowlisted environment of every run, which
+  no `DIVAN_*` name exported in a shell or the tick's job gets through.
 - Workers on a repo with a delivery do not make device or Release builds and do not install
   anything; a done criterion about delivering to the phone is the delivery stage's, and the
   worker and verifier prompts say so.
