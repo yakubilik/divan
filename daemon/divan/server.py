@@ -182,6 +182,20 @@ SIGNIN_TOLD_KEY = "signin_end_push:"
 #: meta: true while the phones were told no Claude account is signed in.
 CLAUDE_OUT_KEY = "claude_signed_out_told"
 
+# An update that could not be applied for hours (27 Dec 2026: three merges nobody
+# pushed held every update for 65 hours, in a log line only). Pack key
+# `update_push`. The other keys are `Updater.blockers()`'s own words, so that a
+# pack can say them in its language.
+UPDATE_PUSH_TEXT = {
+    "en": {"held": "Divan has not been able to update itself for {hours} hours: {why}.",
+           "uncommitted changes": "uncommitted changes", "unpushed commits": "unpushed commits",
+           "a turn is running": "a turn is running"},
+}
+#: How long an update waits before the phones hear of it.
+UPDATE_HELD_S = 6 * 3600
+#: meta: {"since": when the update began to wait, "told": whether the phones were}.
+UPDATE_HELD_KEY = "update_held"
+
 # The Turkish texts come from the language pack (tr/daemon/server.json).
 _TR = langmod.load("tr", "daemon/server")
 if isinstance(_TR.get("push_text"), dict):
@@ -574,6 +588,7 @@ class Server:
             request_restart=lambda: self.begin_restart("update"),
             record=lambda entry: self.db.meta_set("last_update", entry),
             last_update=self.db.meta_get("last_update"),
+            held=self._update_held,
         )
         self._load_accounts()
         # The other computers this one speaks for, and their credentials:
@@ -2780,6 +2795,32 @@ class Server:
             self._signin_alert("none", last)
         elif told and not out:
             self.db.meta_set(CLAUDE_OUT_KEY, False)
+
+    def _update_held(self, why: list[str]) -> None:
+        """What keeps an update waiting, at every pass of the updater's loop
+        (empty: nothing). One push per wait, `UPDATE_HELD_S` after it began;
+        kept in meta, so a restart neither starts the clock again nor repeats it."""
+        held = self.db.meta_get(UPDATE_HELD_KEY) or {}
+        if not why:
+            if held:
+                self.db.meta_set(UPDATE_HELD_KEY, {})
+            return
+        now = time.time()
+        if not held:
+            self.db.meta_set(UPDATE_HELD_KEY, {"since": now, "told": False})
+        elif not held["told"] and now - held["since"] >= UPDATE_HELD_S:
+            self.db.meta_set(UPDATE_HELD_KEY, {**held, "told": True})
+            task = asyncio.create_task(self._update_push(why, int((now - held["since"]) // 3600)))
+            self._alerts.add(task)
+            task.add_done_callback(self._alerts.discard)
+
+    async def _update_push(self, why: list[str], hours: int) -> None:
+        for d in self._phones():
+            words = push_words(UPDATE_PUSH_TEXT, "update_push", d.lang)
+            text = words["held"].format(hours=hours, why=", ".join(words.get(w, w) for w in why))
+            await send_push([d.push_token], self.cfg.host_name, text, {
+                "kind": "update_held", "device_id": d.id, "host_name": self.cfg.host_name,
+            })
 
     def link_paired(self, new: Device) -> None:
         """Tell the phones already paired that another one just was (link.py),

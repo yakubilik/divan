@@ -215,6 +215,19 @@ def test_a_failed_commit_is_held_until_origin_moves_or_someone_asks(env, repos):
     assert len(_calls(env.log, "pip install")) == 3
 
 
+def test_the_loop_says_what_holds_an_update_and_when_nothing_does(env, repos):
+    u = _updater(repos.work, _fake_python(env.bin, env.log, pip=True), [])
+    held: list = []
+    u.held = held.append
+    _commit_dep(repos.other, "b")
+    _git(repos.work, "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "Never pushed")
+    asyncio.run(u.tick())
+    assert held == [["unpushed commits"]]
+    _git(repos.work, "reset", "-q", "--hard", "HEAD~1")
+    asyncio.run(u.tick())
+    assert held[1:] == [[]]
+
+
 def test_a_good_commit_clears_the_hold(env, repos):
     py = _fake_python(env.bin, env.log, pip=True, install_rc=1)
     _commit_dep(repos.other, "b")
