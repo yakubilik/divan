@@ -391,6 +391,20 @@ def test_a_held_question_stays_on_the_ticket_and_an_answer_reaches_it(held):
     assert held.poll()["status"] == "queued"
 
 
+def test_a_held_question_leaves_its_card_in_its_column(held):
+    """Hermes having the question is not the ticket put aside: the card stays where the work
+    is, and a drag out of the backlog has nothing to release."""
+    held.poll()
+    before = held.srv.db.divan.card_by_ustabasi(TID)["column"]
+    assert before == "in_progress"
+    held.q.block(TID)
+    held.follow()
+    for _ in range(2):                          # the board's read and the wall's both mirror
+        assert held.poll()["held"] is True
+        card = held.srv.db.divan.card_by_ustabasi(TID)
+        assert (card["column"], card["agent_column"]) == (before, before)
+
+
 def test_the_cap_is_the_queues_chat_first_minutes(world, monkeypatch):  # noqa: F811
     queue_cfg = Path(__file__).resolve().parents[2] / "ustabasi" / "ustabasi" / "config.py"
     default = re.search(r'"chat_first_minutes":\s*(\d+)', queue_cfg.read_text())

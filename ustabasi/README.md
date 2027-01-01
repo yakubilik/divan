@@ -56,10 +56,12 @@ you ──▶ chat ──▶ ticket in SQLite ◀── ustabasi ls / show / not
 - **Lead**: a ticket that runs out of rounds does not go to your phone as a finding list.
   The triage session (Hermes) reads the card, the last report, the last verdict and the
   diff and decides: accept (merges as it stands), one narrowed retry, or a single one-line
-  question to you when the choice is genuinely yours. See *Triage*.
+  question to you when the choice is genuinely yours. A round that ran out on its own red
+  check is never accepted: the lead reads that check, and an accept becomes the retry, or
+  your question once the retry is spent. See *Triage*.
 - **Supervisor**: `ustabasi tick`. Reaps finished runs, gets stuck ones out of the way,
   restarts crashed ones, starts the next stage, keeps the concurrency at `slots` (default
-  1), pauses the whole queue when a usage limit is hit. See *Interrupting a run* for what
+  1), pauses the tickets on the shared accounts when none of those is free. See *Interrupting a run* for what
   "stuck" means — it is not the same thing as "quiet".
 - **Dead man's switch**: `bin/deadman.sh` only checks the supervisor's heartbeat stamp
   and alerts if it goes quiet. Two dumb things must fail at once for silence to hide a
@@ -127,7 +129,14 @@ ticket session, and a round that fails the check or verifier after one is follow
 not a fresh round. Night watch A52 (24 Oct 2026): ten such resumes of <=30 turns cost $593.
 
 Usage limits follow the same logic. A window that reopens within `limit_wait_minutes`
-(30) is waited out rather than switched away from. When the queue does move to another
+(30) is waited out rather than switched away from, by the ticket whose session is on that
+account: the other tickets carry on on another Claude account. Only when that ticket runs on
+the accounts every unpinned ticket shares, and none of their Claude accounts (those not
+`pinned_only`) is free, do the other unpinned tickets wait with it rather than move to Gemini
+over a short window. A queue pause never holds a ticket pinned to an account (`"account"` on
+the card), a role on a Gemini model of its own or a check: those start as ever. A pinned
+ticket waits for its own account alone, limited or signed out, and nothing else is held for
+it. When the queue does move to another
 account, the session moves with it: the transcript is copied into the second account's
 config dir, because sessions are stored per config dir and the second account would
 otherwise start from nothing. Only when the conversation genuinely cannot travel does the
@@ -257,6 +266,13 @@ bin/ustabasi build-lock -- xcodebuild ...  # run a heavy build holding the machi
 bin/ustabasi sim -- <cmd>                  # boot and use an iOS simulator, one booted on the Mac at a time
 ```
 
+`note`, `say`, `cancel`, `restart`, `delete`, `edit`, `priority`, `hold`, `release` and `clean`
+first wait for a pass that is running to end (two minutes at most), and hold the next one
+off until they are done: what they decide is decided on what that pass wrote, and a run it
+was starting is neither missed nor started twice. `restart` runs a whole round again, the
+verifier's included, also for a ticket that ended in a merge-only round. `delete` of a ticket
+others wait for (`--depends`) frees them once it is done, and is refused before.
+
 Ticket JSON:
 
 ```json
@@ -266,9 +282,11 @@ Ticket JSON:
           "constraints": ["do not touch auth"], "allowed": ["push"]}}
 ```
 
-A ticket without `done_criteria` is refused: nothing to verify against. `"lane": null` (or
-`"lane": "none"`, or `--lane none`) files it with no lane on purpose, over the repo's
-`default_lane`.
+A ticket without `done_criteria` is refused: nothing to verify against. So is a `repo` that is
+not a git repository; a relative one (`--repo .`) is stored as the absolute path of the folder
+`add` was run in. `"lane": null` (or `"lane": "none"`, or `--lane none`) files it with no
+lane on purpose, over the repo's `default_lane`; with no lane named at all, flags or JSON,
+the repo's `default_lane` applies.
 
 `edit --lane` and `edit --after` change a ticket's lane and dependency in any state —
 queued, blocked or running, since they are scheduling and not the brief — and each leaves a
@@ -433,8 +451,11 @@ a missing folder is left to trip the next `worktree add`. Everything else keeps 
 a ticket that is queued, running, blocked or failed is never touched, whatever its branch
 looks like, because the next round, the answer to a block and the hand merge all happen
 there; and a `done` ticket whose branch never reached the base (no merge right) keeps the
-only checkout of that work. `clean N` is still there for those, by hand. A cancelled ticket
-that is `restart`ed gets a new worktree on the branch it had, commits and all.
+only checkout of that work, as does one whose worktree still holds files no commit has
+(changed, staged or new, anything git does not ignore). `clean N` is still there for those, by hand — for a finished,
+blocked or failed ticket; one that is running or queued between its stages is refused, since
+its worktree is where the next stage runs. A cancelled ticket that is `restart`ed gets a new
+worktree on the branch it had, commits and all.
 
 A new worktree has the code but nothing built from it, and #138, #142 and #143 each failed the
 check with exit 127 on a missing `daemon/.venv312`. `worktree_links` in the config maps a repo
@@ -662,8 +683,9 @@ and says so in the done notification. It refuses, and tells
 you why, if the checkout is on another branch, is in the middle of a merge, rebase,
 cherry-pick or revert, has uncommitted changes in a file the merge would overwrite (git's
 own refusal; a dirty file the branch does not touch is merged around and left as it was),
-or the worker left uncommitted files; a conflicting merge is aborted and the base branch is
-left untouched.
+or the worker left work outside its commits (a changed, staged or new file git does not
+ignore, named in the refusal: the check ran with it there, the merge would go on without it);
+a conflicting merge is aborted and the base branch is left untouched.
 Add `"push"` to push the base branch afterwards. A card's own `allowed` list is added to the
 default, never used instead of it: a card that lists only `["pip installs"]` is still merged.
 To keep a ticket from being merged, put `"no-merge"` in its `allowed` list
@@ -880,8 +902,11 @@ time; the load reached 73 on 8 cores and the phone's connection kept dropping. N
   or `INSTALL-PENDING <name>: <why>`. When some devices got the build and some did not, the
   push names both ("installed on Phone A, not on Phone B: <why>").
 - No delivery is configured by default: which phone, which signing team and which builds are
-  a machine's own. `config.example.json` declares Divan's two, and `bin/deliver-divan.sh`
-  needs `DIVAN_DEVICE` (the phone's `xcrun devicectl` id) in its environment.
+  a machine's own. `config.example.json` declares Divan's two. `bin/deliver-divan.sh` needs
+  `DIVAN_DEVICE` (the phone's `xcrun devicectl` id), and it is set in the delivery's own
+  `cmd` and `install_cmd` (`/usr/bin/env DIVAN_DEVICE=<id> /bin/sh …/deliver-divan.sh`, as
+  the example has it): a delivery runs with the allowlisted environment of every run, which
+  no `DIVAN_*` name exported in a shell or the tick's job gets through.
 - Workers on a repo with a delivery do not make device or Release builds and do not install
   anything; a done criterion about delivering to the phone is the delivery stage's, and the
   worker and verifier prompts say so.
@@ -972,7 +997,10 @@ a person can settle it.
 - **Out of rounds** goes through triage too, as the lead (`triage_kind = ceiling`, prompt
   `ceiling_prompt`). Three outcomes: `accept` — the criteria hold in substance and the
   verifier's last objection is a test the card never asked for or a scope it kept widening
-  (never a real bug); the ticket is done and merges. `retry` — one concrete thing is
+  (never a real bug); the ticket is done and merges. Not after a last round that ended on
+  its own red check: the lead is told the check failed and that the verdict is an earlier
+  round's, and an accept there is the retry (brief: make the check pass) or, once that is
+  spent, your question. `retry` — one concrete thing is
   missing, or a real bug is still there; one more round with the lead's brief as a
   `[triage]` note, once per ticket. `ask` — only you can settle it, which includes a real
   bug left after the retry; you get the worker's own sentence, where it is stuck, and the lead's one-line
@@ -999,8 +1027,10 @@ then spare). Every worker/verifier run uses the first account that is not curren
 limited. When a run ends with a usage limit (`rate_limit_event` with `resetsAt`, or a
 limit message in the result) that account is marked limited until the reported reset time
 plus two minutes, the ticket is re-queued and the next run uses the next account. Only
-when every account is limited does the whole queue pause. `ustabasi ls` shows the
-per-account state; `ustabasi resume` clears a queue pause.
+when every account an unpinned ticket may use is limited does the queue pause, and then for
+those tickets alone: one pinned to a free account (a `pinned_only` one included), a role on
+a Gemini model of its own and a check still start. `ustabasi ls` shows the per-account
+state; `ustabasi resume` clears a queue pause.
 
 Which window it was matters as much as when it reopens: `five_hour` is worth waiting out,
 `seven_day` parks an account for days. The event and the log name it ("session limit",

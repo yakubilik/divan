@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 REPO_DIR = Path(__file__).resolve().parent.parent
@@ -15,8 +16,20 @@ STATE_DIR = Path(os.environ.get("USTABASI_STATE_DIR", Path.home() / "projects" /
 DIVAN_HOME = Path(os.environ.get("DIVAN_HOME") or Path.home() / ".divan").expanduser()
 CONFIG_FILE = Path(os.environ.get("USTABASI_CONFIG", REPO_DIR / "config.json"))
 
-# the interpreter of the Divan daemon beside this copy (see CONTRIBUTING.md's set-up)
-_DIVAN_PY = REPO_DIR.parent / "daemon" / ".venv312" / "bin" / "python"
+
+def divan_python(checkout: Path) -> Path | None:
+    """The interpreter of the Divan daemon in `checkout`, or None: daemon/.venv312 as the
+    developer set-up makes it (CONTRIBUTING.md), else daemon/.venv as `install.sh` and the
+    shared-computer set-up (ops/people) do."""
+    for name in (".venv312", ".venv"):
+        python = checkout / "daemon" / name / "bin" / "python"
+        if python.exists():
+            return python
+    return None
+
+
+# the interpreter of the Divan daemon beside this copy
+_DIVAN_PY = divan_python(REPO_DIR.parent)
 
 DEFAULTS = {
     # the language of everything that lands in git: commit messages, merge messages, code
@@ -405,7 +418,7 @@ DEFAULTS = {
     # with the daemon's interpreter (its venv holds httpx and the package). Empty list disables it.
     # By default the daemon of the Divan checkout this copy lives in, when its venv is there.
     "divan_push_cmd": ([str(_DIVAN_PY), str(REPO_DIR / "bin" / "divan_push.py")]
-                     if _DIVAN_PY.exists() else []),
+                     if _DIVAN_PY else []),
     # a blocked/failed ticket nobody answered is re-notified: first after this many minutes,
     # then every reminder_every_minutes, at most reminder_max times. A note or a cancel ends it.
     # A question that needs a device in the owner's hand follows device_reminder_hour instead.
@@ -445,9 +458,44 @@ DEFAULTS = {
 }
 
 
+#: Set by the dead man's switch for the message it sends: a config.json that cannot be read
+#: is logged and the defaults are used instead, so the alert that says the queue stopped —
+#: every pass stops on such a file — still goes out on the default Divan push.
+LENIENT_ENV = "USTABASI_CONFIG_LENIENT"
+_warned_unreadable: list[str] = []
+
+
+def _user_config() -> dict:
+    """config.json as written, {} when there is none. A file that cannot be read stops the
+    caller, except where LENIENT_ENV is set: there it is a warning in the supervisor's log."""
+    if not CONFIG_FILE.exists():
+        return {}
+    try:
+        user = json.loads(CONFIG_FILE.read_text())
+        if not isinstance(user, dict):
+            raise ValueError("it is not a JSON object")
+        return user
+    except (OSError, ValueError) as e:
+        if os.environ.get(LENIENT_ENV) != "1":
+            raise
+        if _warned_unreadable:
+            return {}
+        _warned_unreadable.append(str(e))       # once a process: load() is called often
+        line = (f"{time.strftime('%Y-%m-%d %H:%M:%S')} WARN config: "
+                f"{CONFIG_FILE} cannot be read ({e}); using the defaults")
+        print(line, file=sys.stderr)
+        try:
+            ensure_dirs()
+            with open(paths()["log"], "a") as f:
+                f.write(line + "\n")
+        except OSError:
+            pass
+        return {}
+
+
 def load() -> dict:
     cfg = json.loads(json.dumps(DEFAULTS))
-    user = json.loads(CONFIG_FILE.read_text()) if CONFIG_FILE.exists() else {}
+    user = _user_config()
     for k, v in user.items():
         if isinstance(v, dict) and isinstance(cfg.get(k), dict):
             cfg[k].update(v)
@@ -532,6 +580,14 @@ def paths() -> dict[str, Path]:
 
 
 def ensure_dirs() -> None:
+    """The state directory and the two below it. The state directory is the owner's alone
+    (0700): cards, notes, prompts, run logs and worktrees are all under it."""
     p = paths()
-    for key in ("state", "runs", "worktrees"):
+    p["state"].mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        if p["state"].stat().st_mode & 0o777 != 0o700:
+            p["state"].chmod(0o700)
+    except OSError:
+        pass
+    for key in ("runs", "worktrees"):
         p[key].mkdir(parents=True, exist_ok=True)
