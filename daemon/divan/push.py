@@ -24,28 +24,34 @@ QUEUE_CHAT_TIMEOUT_S = 8.0
 _gone: set[str] = set()
 
 
-def _answered(tokens: list[str], body: object) -> None:
+def _answered(tokens: list[str], body: object) -> int:
     """Read Expo's answer to a send: one ticket per message, in the order sent,
     and a message Expo would not take is a ticket with `status: error` in an
-    answer that is otherwise 200. Each of those is a warning here."""
+    answer that is otherwise 200. Each of those is a warning here. Returns how
+    many messages Expo took."""
     if not isinstance(body, dict):
         log.warning("expo push: an answer that is not JSON")
-        return
+        return 0
     for err in body.get("errors") or []:
         log.warning("expo push refused: %s", str((err or {}).get("message") or err)[:200])
     tickets = body.get("data")
     if not isinstance(tickets, list):
         if not body.get("errors"):
             log.warning("expo push: no tickets in the answer")
-        return
+        return 0
+    took = 0
     for token, ticket in zip(tokens, tickets):
-        if not isinstance(ticket, dict) or ticket.get("status") == "ok":
+        if not isinstance(ticket, dict):
+            continue
+        if ticket.get("status") == "ok":
+            took += 1
             continue
         why = str((ticket.get("details") or {}).get("error") or "") if isinstance(ticket.get("details"), dict) else ""
         said = re.sub(r"ExponentPushToken\[[^\]]*\]", "the phone's token", str(ticket.get("message") or ""))
         log.warning("expo push not delivered: %s %s", why or "error", said[:200])
         if why == "DeviceNotRegistered":
             _gone.add(token)
+    return took
 
 
 async def queue_chat(data: dict) -> dict:
@@ -84,10 +90,13 @@ async def queue_chat(data: dict) -> dict:
         return {"chat_id": None}
 
 
-async def send_push(tokens: list[str], title: str, body: str, data: dict | None = None) -> None:
+async def send_push(tokens: list[str], title: str, body: str, data: dict | None = None) -> int | None:
+    """Send one banner to each token. Returns how many phones Expo took it
+    for (a warning is logged for each one it did not), or None when nothing
+    was sent: no token left to send to, or a queue push held back on purpose."""
     tokens = [t for t in tokens if t and t.startswith("ExponentPushToken") and t not in _gone]
     if not tokens:
-        return
+        return None
     data = dict(data or {})
     # The values of the keychain items the daemon knows never ride a banner.
     title, body = secret_values.scrub(title), secret_values.scrub(body)
@@ -97,7 +106,7 @@ async def send_push(tokens: list[str], title: str, body: str, data: dict | None 
         chat = await queue_chat(data)
         if chat.get("hidden"):
             log.info("queue push for #%s held back: its chat is hidden", data.get("ticket"))
-            return
+            return None
         if chat["chat_id"]:
             data["chat_id"] = chat["chat_id"]
     msgs = [{"to": t, "title": title, "body": body, "data": data, "sound": "default"}
@@ -107,11 +116,12 @@ async def send_push(tokens: list[str], title: str, body: str, data: dict | None 
             r = await c.post(EXPO_URL, json=msgs)
             if r.status_code >= 300:
                 log.warning("expo push failed: %s %s", r.status_code, r.text[:200])
-                return
+                return 0
             try:
                 answer = r.json()
             except ValueError:
                 answer = None
-            _answered(tokens, answer)
+            return _answered(tokens, answer)
     except Exception as exc:
         log.warning("expo push error: %s", exc)
+        return 0

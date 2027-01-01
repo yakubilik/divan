@@ -31,7 +31,8 @@ def test_a_token_expo_no_longer_knows_is_a_warning_and_is_not_sent_to_again(monk
     sent: list = []
     monkeypatch.setattr(push.httpx, "AsyncClient", _expo(sent))
     with caplog.at_level(logging.WARNING, logger="rac.push"):
-        asyncio.run(push.send_push([DEAD, LIVE], "Divan", "A question is waiting"))
+        took = asyncio.run(push.send_push([DEAD, LIVE], "Divan", "A question is waiting"))
+    assert took == 1                            # the live phone has it
     warned = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
     assert len(warned) == 1 and "DeviceNotRegistered" in warned[0]
     caplog.clear()
