@@ -54,7 +54,7 @@ export function viewerSources(a: { localUri?: string; path?: string; view?: stri
   const out: string[] = [];
   const add = (u: string | null | undefined) => { if (u && !out.includes(u)) out.push(u); };
   add(a.localUri);
-  if (a.path) add(url(a.path));
-  if (a.view) add(url(a.view));
+  if (a.path) add(/^https?:\/\//i.test(a.path) ? a.path : url(a.path));
+  if (a.view) add(/^https?:\/\//i.test(a.view) ? a.view : url(a.view));
   return out;
 }

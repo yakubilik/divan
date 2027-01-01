@@ -2,16 +2,15 @@ import React, { useState } from 'react';
 import { Image, Linking, Pressable, ScrollView, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { useColors } from '../theme';
-import { useT } from '../store';
+import { fileUrl, useT } from '../store';
 import { locale } from '../i18n';
 import { Icon, Segmented, SelectableText, Text } from './ui';
-import { ImageGroup } from './media';
-import { asImages, CardButton, Frame, Muted, Title } from './widget-kit';
+import { CardButton, Frame, Muted, Title, WidgetImages } from './widget-kit';
 import { ChartCard } from './widget-chart';
 import { QuizCard } from './widget-quiz';
 import { RecipeCard } from './widget-recipe';
 import {
-  composeUrl, draftText, mapsUrl, numberText, whenText, optionsAnswer, safeUrl, siteOf, skyOf, SKY_GLYPH, widgetOf,
+  composeUrl, draftText, imageSource, mapsUrl, numberText, whenText, optionsAnswer, safeUrl, siteOf, skyOf, SKY_GLYPH, widgetOf,
 } from '../widgets';
 
 /** A card that throws while it is drawn is the tool row it would otherwise
@@ -25,15 +24,15 @@ export class CardBoundary extends React.Component<{ fallback: React.ReactNode; c
 
 /** A widget tool call, drawn as its card (`src/widgets.ts` says which calls
  *  are cards). `onSend` sends a message as the person: an options card's tap. */
-export function Widget({ tool, input, shown, answer, onSend }: {
-  tool: string; input: any; shown: boolean;
+export function Widget({ id, tool, input, shown, answer, onSend }: {
+  id?: string; tool: string; input: any; shown: boolean;
   /** An options card's answer: the person's next message, undefined while there is none. */
   answer?: string | null; onSend?: (text: string) => Promise<unknown> | void;
 }) {
   switch (widgetOf(tool, input, shown)) {
     case 'chart_display_v0': return <ChartCard input={input} />;
     case 'quiz_display_v0': return <QuizCard input={input} />;
-    case 'recipe_display_v0': return <RecipeCard input={input} />;
+    case 'recipe_display_v0': return <RecipeCard input={input} cardKey={id} />;
     case 'message_compose_v1': return <ComposeCard input={input} />;
     case 'weather_display_v0': return <WeatherCard input={input} />;
     case 'link_preview_display_v0': return <LinksCard input={input} />;
@@ -136,18 +135,31 @@ function WeatherCard({ input }: { input: any }) {
 
 function LinksCard({ input }: { input: any }) {
   const c = useColors();
+  const T = useT();
+  const [loaded, setLoaded] = useState<Set<string>>(() => new Set());
   return (
     <View style={{ gap: 8 }}>
       {input.links.map((l: any, i: number) => {
         const url = safeUrl(l.url);
-        const image = safeUrl(l.image);
+        const localImage = typeof l.image === 'string' ? imageSource(l.image, fileUrl) : null;
+        const remoteImage = safeUrl(l.image);
+        const shownImage = localImage ?? (remoteImage && loaded.has(remoteImage) ? remoteImage : null);
         return (
         <Pressable key={i} disabled={!url} onPress={() => url && open(url)} accessibilityRole={url ? 'link' : undefined}
           style={({ pressed }) => [{ flexDirection: 'row', gap: 12, padding: 12, backgroundColor: c.card,
             borderWidth: 1, borderColor: c.line, borderRadius: 14 }, pressed && { opacity: 0.7 }]}>
-          {!!image && (
-            <Image source={{ uri: image }} style={{ width: 56, height: 56, borderRadius: 8, backgroundColor: c.fill }} />
-          )}
+          {shownImage ? (
+            <Image source={{ uri: shownImage }} style={{ width: 56, height: 56, borderRadius: 8, backgroundColor: c.fill }} />
+          ) : remoteImage ? (
+            <Pressable testID="remote-image-load" accessibilityRole="button"
+              accessibilityLabel={T('mdPhotoNamed', { name: siteOf(remoteImage) })}
+              onPress={() => setLoaded((cur) => new Set(cur).add(remoteImage))}
+              style={{ width: 56, height: 56, borderRadius: 8, backgroundColor: c.fill, borderWidth: 1, borderColor: c.line,
+                       alignItems: 'center', justifyContent: 'center', padding: 4, gap: 2 }}>
+              <Icon name="photo_library" size={16} color={c.muted} />
+              <Text mono numberOfLines={1} style={{ fontSize: 9, color: c.faint }}>{siteOf(remoteImage)}</Text>
+            </Pressable>
+          ) : null}
           <View style={{ flex: 1, gap: 2 }}>
             <Text numberOfLines={2} style={{ fontSize: 14, fontWeight: '600' }}>{l.title || l.url}</Text>
             {!!l.description && <Muted lines={2}>{l.description}</Muted>}
@@ -318,11 +330,10 @@ function PlacesCard({ input }: { input: any }) {
 }
 
 function ImagesCard({ input }: { input: any }) {
-  const items = asImages(input.images);
   const captions = input.images.map((x: any) => x.caption).filter(Boolean);
   return (
     <View style={{ alignItems: 'flex-start', gap: 6 }}>
-      {items.length > 0 && <ImageGroup items={items} align="left" />}
+      <WidgetImages list={input.images} />
       {captions.length > 0 && <Muted>{captions.join(' · ')}</Muted>}
     </View>
   );

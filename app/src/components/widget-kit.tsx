@@ -1,9 +1,10 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Pressable, View } from 'react-native';
 import { useColors } from '../theme';
-import { fileUrl, type Attachment } from '../store';
+import { fileUrl, useT, type Attachment } from '../store';
+import { ImageGroup } from './media';
 import { Icon, Text } from './ui';
-import { imageSource } from '../widgets';
+import { imageSource, safeUrl, siteOf } from '../widgets';
 
 /** What every widget card (`widget.tsx`) is built from. */
 
@@ -44,11 +45,62 @@ export function CardButton({ title, icon, onPress, primary, disabled }: {
   );
 }
 
-/** Pictures named by url or by a path on the computer, through the chat's own
- *  photo bubbles: the same loading, the same viewer. */
-export function asImages(list: { src: string; caption?: string }[]): Attachment[] {
-  return list.map((x) => ({ kind: 'image', path: x.src, name: x.caption || x.src,
-                            localUri: imageSource(x.src, fileUrl) ?? undefined }))
-    .filter((a) => !!a.localUri) as Attachment[];
+function urlFileName(url: string): string {
+  try {
+    const seg = decodeURIComponent(new URL(url).pathname.split('/').pop() || '');
+    return seg || url;
+  } catch {
+    return url;
+  }
+}
+
+/** Pictures named by a path on the computer, or by a remote url the person has
+ *  asked to load (`allowed`), through the chat's own photo bubbles. */
+export function asImages(list: { src: string; caption?: string }[], allowed?: ReadonlySet<string>): Attachment[] {
+  const out: Attachment[] = [];
+  for (const x of list) {
+    const remote = safeUrl(x.src);
+    const uri = imageSource(x.src, fileUrl, !!remote && !!allowed?.has(remote));
+    if (!uri) continue;
+    out.push({
+      kind: 'image',
+      path: remote ? '' : x.src,
+      name: x.caption || (remote ? urlFileName(remote) : x.src),
+      localUri: uri,
+    });
+  }
+  return out;
+}
+
+/** Widget pictures: files from the paired computer load straight away; remote
+ *  http(s) pictures show their host and load only when tapped. */
+export function WidgetImages({ list }: { list: { src: string; caption?: string }[] }) {
+  const c = useColors();
+  const T = useT();
+  const [allowed, setAllowed] = useState<Set<string>>(() => new Set());
+  const shown = asImages(list, allowed);
+  const pending = list
+    .map((x) => ({ caption: x.caption, remote: safeUrl(x.src) }))
+    .filter((x): x is { caption: string | undefined; remote: string } => !!x.remote && !allowed.has(x.remote));
+  if (!shown.length && !pending.length) return null;
+  return (
+    <View style={{ alignItems: 'flex-start', gap: 6 }}>
+      {shown.length > 0 && <ImageGroup items={shown} align="left" />}
+      {pending.map((p, i) => {
+        const host = siteOf(p.remote);
+        return (
+          <Pressable key={`${p.remote}:${i}`} testID="remote-image-load" accessibilityRole="button"
+            accessibilityLabel={T('mdPhotoNamed', { name: host })}
+            onPress={() => setAllowed((cur) => new Set(cur).add(p.remote))}
+            style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 10, paddingHorizontal: 12,
+              borderRadius: 12, borderWidth: 1, borderColor: c.line, backgroundColor: c.fill, maxWidth: 250 },
+              pressed && { opacity: 0.7 }]}>
+            <Icon name="photo_library" size={18} color={c.muted} />
+            <Text mono numberOfLines={1} style={{ fontSize: 12.5, color: c.text2, flexShrink: 1 }}>{host}</Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
 }
 
