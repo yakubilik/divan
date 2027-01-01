@@ -812,7 +812,7 @@ group('the panels the screens open over themselves');
       chat, items, busy: true, liveTokens: 1240, accountLabel: 'yakup@…',
       accountUsage: 0.64, onEdit() {}, onInterrupt() {}, onPopOut() {}, onClose() {},
     }],
-    Lightbox: ['src/components/Lightbox.js', 'Lightbox', {
+    Lightbox: ['src/components/Lightbox.js', 'LightboxView', {
       shots: shots(), start: 0, onClose() {},
     }],
     FieldSheet: ['src/components/FieldSheet.js', 'FieldSheet', {

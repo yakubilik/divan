@@ -178,7 +178,8 @@ async function main() {
   await update({ locked: false }); assert.equal(dialogs.length, 1);
   assert(dialogs[0].body.includes('192.168.1.8'));
   await act(async () => dialogs[0].buttons[0].onPress());
-  assert.deepEqual(lan.at(-1), [host.id, false]);
+  // The answer is about the address the question named.
+  assert.deepEqual(lan.at(-1), [host.id, false, '192.168.1.8']);
   await unmount(r);
   dialogs.length = 0;
   await update({ host: { ...legacy, link: { fp: 'a'.repeat(64), addrs: [] } } });

@@ -283,7 +283,35 @@ await settle();
 ok('the reconnect asks again', lists('mac') > beforeReconnect, `${lists('mac')} vs ${beforeReconnect}`);
 ok('…and the accounts are listed again', /Second subscription/.test(text()), text().slice(0, 600));
 
+// ── a chat's own window ─────────────────────────────────────────────────────
+
+group('a chat window reads the accounts once when its list opens, and says why it could not');
 await act(async () => { root.unmount(); });
+const { ChatPanel } = await load('src/components/ChatPanel.js');
+await act(async () => {
+  useFleet.setState((s) => ({ hosts: { ...s.hosts, mac: { ...s.hosts.mac, accounts: [], accountsError: null } } }));
+});
+refuse = 'The computer took too long to answer';
+const windowRoot = createRoot(w.document.getElementById('root'));
+await act(async () => {
+  windowRoot.render(React.createElement(ChatPanel, {
+    told: { host: 'mac', chatId: 'm1', title: 'OAuth chat', at },
+    place: { right: 16, bottom: 16, width: 360, height: 520 }, onPlace() {}, onClose() {},
+  }));
+});
+await settle();
+const beforeWindow = lists('mac');
+const accountButton = [...doc.querySelectorAll('button[aria-expanded]')].find((b) => /^Account\b/i.test(b.title));
+ok('the window has an account to press', !!accountButton, [...doc.querySelectorAll('button[aria-expanded]')].map((b) => b.title).join(' | '));
+if (accountButton) await click(accountButton);
+for (let i = 0; i < 10; i++) await tick(20);
+ok('opening the list asks account.list once, and not again when that fails', lists('mac') - beforeWindow === 1,
+  `asked ${lists('mac') - beforeWindow} times`);
+ok('the list says why the accounts could not be read',
+  /could not be read: The computer took too long to answer/.test(doc.querySelector('[data-accounts-error]')?.textContent ?? ''),
+  doc.querySelector('[role="listbox"]')?.textContent);
+refuse = null;
+await act(async () => { windowRoot.unmount(); });
 rmSync(out, { recursive: true, force: true });
 if (failures) {
   console.error(`\n${failures} check(s) failed`);

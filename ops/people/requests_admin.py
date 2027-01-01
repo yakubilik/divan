@@ -6,9 +6,11 @@
     divan-people requests list --json   every request that can be read, as
                                         JSON for the admin's daemon (below)
     divan-people requests show ID       one request: what, why, the commits
-    divan-people requests approve ID [--no-ticket]
+    divan-people requests approve ID [--no-ticket] [--digest D]
                                         import it as branch <prefix><person>-<id>
-                                        of the admin's clone and queue a ticket
+                                        of the admin's clone and queue a ticket;
+                                        with --digest, only the request that was
+                                        read (list --json) and nothing changed
     divan-people requests reject ID --note TEXT
                                         say no, and why
     divan-people requests done ID [--note TEXT]
@@ -36,8 +38,11 @@ the notice is written; one that failed is said again on the next change.
 on the company board (daemon/divan/golive.py): `{"projects": "<the folder the
 admin's clones are in>", "branch_prefix": "<requests.branch_prefix>",
 "requests": [{person, id, repo, branch, title, what_and_why, preview_note,
-state, note, ticket}, ...]}`. A request that cannot be read is left out, and a
-spool that is not there is an error, not an empty list.
+state, note, ticket, digest}, ...]}`. A request that cannot be read is left out, and a
+spool that is not there is an error, not an empty list. `digest` names the
+request as it was read, request.json and the head of its bundle: an approval
+that hands it back (`approve --digest`) is refused if either has changed since,
+so what is imported is what the admin was shown.
 
 An answer reaches the person the moment it is given: approve, reject and done
 write status.json and then `sudo -n divan-person tell PERSON`, which puts it in
@@ -392,11 +397,16 @@ def listing() -> dict:
         if bad:
             continue
         ticket = st.get("ticket")
+        try:
+            seen = listed_digest(folder(person, rid), req)
+        except (Refused, OSError):
+            seen = ""
         out.append({"person": person, "id": rid, "repo": req["repo"], "branch": req["branch"],
                     "title": req["title"], "what_and_why": req["what_and_why"],
                     "preview_note": req["preview_note"], "state": st["state"],
                     "note": st.get("note") if isinstance(st.get("note"), str) else "",
-                    "ticket": ticket if isinstance(ticket, int) and not isinstance(ticket, bool) else None})
+                    "ticket": ticket if isinstance(ticket, int) and not isinstance(ticket, bool) else None,
+                    "digest": seen})
     return {"projects": str(PROJECTS), "branch_prefix": BRANCH_PREFIX, "requests": out}
 
 
@@ -537,6 +547,42 @@ def checked_bundle(d: Path, req: dict, work: Path) -> Path:
     return b
 
 
+MAX_BUNDLE_HEAD = 64 << 10
+
+
+def bundle_head(f) -> bytes:
+    """A bundle's header: its format line, the commits it needs and the refs
+    it holds with the commit each points at, up to the blank line that ends it.
+    Those commit ids name everything the bundle can import."""
+    head = b""
+    while len(head) < MAX_BUNDLE_HEAD:
+        line = f.readline(MAX_BUNDLE_HEAD - len(head))
+        head += line
+        if not line or line == b"\n":
+            break
+    return head
+
+
+def digest(req: dict, head: bytes) -> str:
+    """What names a request as the admin read it: every field of request.json
+    and the head of its bundle."""
+    h = hashlib.sha256(json.dumps(req, sort_keys=True, ensure_ascii=False).encode("utf-8"))
+    h.update(b"\0")
+    h.update(head)
+    return h.hexdigest()
+
+
+def listed_digest(d: Path, req: dict) -> str:
+    """The digest of a request as it is in its folder now; a bundle that cannot
+    be opened counts as none (approving it fails on its own)."""
+    try:
+        fd = open_plain(d / "change.bundle", MAX_BUNDLE, "change.bundle")
+    except Refused:
+        return digest(req, b"")
+    with os.fdopen(fd, "rb") as f:
+        return digest(req, bundle_head(f))
+
+
 def cmd_show(a) -> None:
     person, rid = find(a.id)
     d, req = load(person, rid)
@@ -597,6 +643,14 @@ def cmd_approve(a) -> None:
         raise Refused(f"{branch} is in {clone} already")
     with tempfile.TemporaryDirectory(prefix="divan-request-") as work:
         b = checked_bundle(d, req, Path(work))
+        # The request.json just loaded and the private copy of the bundle are
+        # what is imported: they are checked, not the folder, which the person
+        # can change at any moment.
+        if a.digest:
+            with open(b, "rb") as f:
+                now = digest(req, bundle_head(f))
+            if now != a.digest:
+                raise Refused(f"{person}/{rid} changed after it was read; read it again before approving it")
         base = req["base_commit"]
         # The mirror may be ahead of the admin's clone: the start is fetched
         # from the mirror, into no ref at all.
@@ -727,6 +781,7 @@ def main(argv: list[str] | None = None) -> int:
     s.set_defaults(fn=cmd_list)
     s = sub.add_parser("show"); s.add_argument("id"); s.set_defaults(fn=cmd_show)
     s = sub.add_parser("approve"); s.add_argument("id"); s.add_argument("--note", default="")
+    s.add_argument("--digest", default="", help="the request's digest from list --json: refuse if it changed since")
     s.add_argument("--no-ticket", action="store_true", help="import the branch only; no Ustabasi ticket")
     s.set_defaults(fn=cmd_approve)
     s = sub.add_parser("reject"); s.add_argument("id"); s.add_argument("--note", required=True)

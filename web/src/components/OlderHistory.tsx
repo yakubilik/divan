@@ -29,6 +29,10 @@ export function OlderHistory({ hostKey, chatId, log }: { hostKey: string; chatId
     if (!el) return;
     let previous = el.scrollTop;
     const scroll = () => {
+      // Reading on while the page is on its way moves the line that is kept:
+      // the answer puts the reader where they are then, not where they were
+      // when it was asked for.
+      if (anchor.current?.el === el) anchor.current = { el, height: el.scrollHeight, top: el.scrollTop };
       if (el.scrollTop < previous && el.scrollTop < 80) load();
       previous = el.scrollTop;
     };

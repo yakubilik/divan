@@ -342,6 +342,7 @@ const en = {
   approvalWaiting: 'waiting',
   approvalPermissionMode: 'permission mode: {v1}',
   approvalGoToTheChat: 'Go to the chat',
+  approvalShowWholeCommand: 'Cut here: show all {n} characters',
   // components/Asking.tsx
   askingQuestionsWaitingOnYou: 'Questions waiting on you',
   askingPutAway: 'Put {title} away',

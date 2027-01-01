@@ -43,7 +43,7 @@ const settle = async () => { for (let i = 0; i < 10; i++) await tick(); };
 
 // ── 1 · the rules ──────────────────────────────────────────────────────────
 async function rules() {
-  const { Outbox, GIVE_UP_MS, retryable, delivered } = require(path.join(root, 'src/outbox.ts'));
+  const { Outbox, GIVE_UP_MS, TICK_MS, retryable, delivered } = require(path.join(root, 'src/outbox.ts'));
   const offline = () => Object.assign(new Error('not connected'), { code: 'offline' });
   function rig(o = {}) {
     let now = o.now ?? 1_000_000;
@@ -121,11 +121,31 @@ async function rules() {
     r.ob.link(false);
     await r.ob.add('h1', 'c1', 'patience');
     await settle();
-    r.at(t0 + GIVE_UP_MS - 1000); r.ob.tick();
+    // The outbox's own clock, as it runs while the app is awake.
+    const until = (t) => { while (r.now + TICK_MS <= t) { r.at(r.now + TICK_MS); r.ob.tick(); } r.at(t); r.ob.tick(); };
+    until(t0 + GIVE_UP_MS - 1000);
     check('rules: just under two minutes with no connection it is still "sending"', r.ob.items[0].state === 'sending');
-    r.at(t0 + GIVE_UP_MS + 1000); r.ob.tick();
+    until(t0 + GIVE_UP_MS + 1000);
     await settle();
     check('rules: past two minutes with no connection it is "not sent"', r.ob.items[0].state === 'failed');
+    r.ob.stop();
+  }
+  {
+    // Written on a lost connection, then the phone is locked for an hour: the
+    // clock stopped with the app, and the reconnect on waking comes first.
+    const r = rig();
+    const t0 = r.now;
+    r.ob.link(false);
+    await r.ob.add('h1', 'c1', 'before the lock');
+    await settle();
+    for (let t = t0 + TICK_MS; t <= t0 + 60_000; t += TICK_MS) { r.at(t); r.ob.tick(); }
+    r.at(t0 + 3_600_000); r.ob.tick();
+    await settle();
+    check('rules: time the app spent suspended is not counted against a waiting message', r.ob.items[0].state === 'sending', r.ob.items[0].state);
+    r.setAnswer(ack); r.setOnline(true);
+    r.ob.link(true);
+    await settle();
+    check('rules: …and the reconnect after waking sends it', r.ob.items[0]?.state === 'sent' && r.calls.length === 2, JSON.stringify(r.ob.items));
     r.ob.stop();
   }
   {

@@ -133,13 +133,17 @@ export function ChatPanel({ told, place, onPlace, big, onBig, onMinimise, onClos
 
   // `account.list` shells out to the CLIs, so it is never asked for on the way
   // in: the head says which sign-in the chat is on out of the chat itself, and
-  // the list is fetched when somebody actually opens it.
+  // the list is fetched when somebody actually opens it — once for each time
+  // it is opened. A read that failed is said in the list (`accountsError`),
+  // not asked for again as soon as it has failed.
   useEffect(() => {
     if (picking !== 'account_id' || slot?.status !== 'online') return;
-    useFleet.getState().refreshLimits(told.host).catch(() => {});
-    if (slot.accounts.length || slot.loading.accounts) return;
-    useFleet.getState().refreshAccounts(told.host).catch(() => {});
-  }, [picking, slot?.status, slot?.accounts.length, slot?.loading.accounts]);
+    const fleet = useFleet.getState();
+    fleet.refreshLimits(told.host).catch(() => {});
+    const now = fleet.hosts[told.host];
+    if (now?.accounts.length || now?.loading.accounts) return;
+    fleet.refreshAccounts(told.host).catch(() => {});
+  }, [picking, slot?.status]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** Dragging, by the head to move it and by the top-left corner to resize it.
    *
@@ -322,7 +326,7 @@ export function ChatPanel({ told, place, onPlace, big, onBig, onMinimise, onClos
           {!!picking && (
             <Options
               field={picking} rows={rows} current={chat ? fieldValue(picking, chat) : ''}
-              loading={!!slot?.loading.accounts} source={source}
+              loading={!!slot?.loading.accounts} failed={slot?.accountsError ?? null} source={source}
               onPick={(value) => { void move(picking, value); }}
             />
           )}
@@ -335,7 +339,7 @@ export function ChatPanel({ told, place, onPlace, big, onBig, onMinimise, onClos
         <ChatComposer
           chat={chat} hostKey={told.host} busy={!!busy} sending={sending} compact={!big}
           onSend={say}
-          onInterrupt={() => { interrupt(told.host, told.chatId).catch(() => {}); }}
+          onInterrupt={() => interrupt(told.host, told.chatId)}
           onUpload={(f) => upload(told.host, told.chatId, f)}
         />
       ) : (
@@ -378,11 +382,13 @@ export function ChatPanel({ told, place, onPlace, big, onBig, onMinimise, onClos
  *  the agent starts a fresh session on the other sign-in, and what has been said
  *  is handed over as a recap. A sentence somebody can read before pressing is
  *  worth more than a confirm nobody reads. */
-function Options({ field, rows, current, loading, source, onPick }: {
+function Options({ field, rows, current, loading, failed, source, onPick }: {
   field: Field;
   rows: FieldRow[];
   current: string;
   loading: boolean;
+  /** Why the accounts could not be read, when they could not. */
+  failed: string | null;
   /** The models are drawn as their tool's group, top first and the rest under More. */
   source: FieldSource | null;
   onPick: (value: string) => void;
@@ -433,7 +439,11 @@ function Options({ field, rows, current, loading, source, onPick }: {
         padding: 6, display: 'flex', flexDirection: 'column', gap: 2,
       }}
     >
-      {!rows.length && (
+      {field === 'account_id' && !!failed && !loading ? (
+        <div role="alert" data-accounts-error="" style={{ ...mono, fontSize: 11, color: T.red, padding: 8 }}>
+          {t('fieldSheTheAccountsCouldNot', { accountsError: failed })}
+        </div>
+      ) : !rows.length && (
         <div style={{ ...mono, fontSize: 11, color: T.ink3, padding: 8 }}>
           {loading ? t('chatPaneAskingTheComputer') : t('chatPaneNothingToChoose', { v1: FIELD_LABEL[field].toLowerCase() })}
         </div>

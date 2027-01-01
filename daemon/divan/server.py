@@ -5478,6 +5478,9 @@ class Server:
             self.db.residents.drop_resident(f"chat:{cid}")
             self._presence.pop(f"chat:{cid}", None)
             self.resident_changed(f"chat:{cid}")
+        # An agent whose home this was has none now: its screens are told, so the
+        # next press on it opens a new home rather than this id.
+        homeless = [r["agent_id"] for r in self.db.residents.residents() if r.get("home_chat_id") == cid]
         await self.sessions.drop(cid)
         async with self.db.view_lock:
             unused = self.db.delete_chat(cid)
@@ -5490,6 +5493,8 @@ class Server:
             await workers.run(discard_views, unused)
         await self.broadcast({"seq": None, "chat_id": cid, "event": "chat.deleted",
                               "data": {"id": cid}, "ts": time.time()})
+        for agent_id in homeless:
+            self.resident_changed(agent_id)
         return {}
 
     # How many accepted client ids are remembered in memory. A phone resends
@@ -7267,9 +7272,13 @@ class Server:
         note = " ".join(str(d.get("note") or "").split())
         if decision == "reject" and not note:
             raise Err("bad_card", "say why: the person reads the note")
+        # The request as the admin was shown it (`request.digest`).
+        digest = d.get("digest") or ""
+        if not (isinstance(digest, str) and (not digest or golivemod.DIGEST_RE.match(digest))):
+            raise Err("bad_card", "digest is the one board.item.get gave with the request")
         self._board_write(actor)
         try:
-            await self.golive.decide(card["request_ref"], decision, note)
+            await self.golive.decide(card["request_ref"], decision, note, digest)
         except golivemod.Refused as exc:
             raise Err("request_refused", str(exc))
         # Read straight away, so the card moves now and its activity says who
@@ -7853,6 +7862,8 @@ class Server:
         n = sum(1 for r in self.db.residents.routines(res["agent_id"])
                 if r["enabled"] and r["created_by"] not in residentsmod.HIDDEN)
         home = self.db.get_chat(res["home_chat_id"]) if res.get("home_chat_id") else None
+        if home is not None and home.get("background"):
+            home = None
         look: dict = {}
         if not _agentless(res["agent_id"]):
             try:
@@ -7867,7 +7878,10 @@ class Server:
                 look[k] = res[k]
         if not look.get("label"):
             look["label"] = (home or {}).get("title") or (res["agent_id"] or "").split(":", 1)[-1]
+        # A home that is gone is no home: a screen that opened the id held
+        # would open a chat that is not there. `resident.home` opens a new one.
         return {**residentsmod.public(res), **look, "routines": n,
+                "home_chat_id": home["id"] if home is not None else None,
                 # Deciding on its own routines right now.
                 "settling": res["agent_id"] in self.db.residents.settling(),
                 "last": (home or {}).get("last_preview") or "",
