@@ -162,10 +162,12 @@ def column_for(ticket: dict) -> str:
     The status says most of it; the stage says the rest. A running ticket is In
     Progress while somebody is writing it and in Review while it is being
     checked — a board where "it is being verified" looked exactly like "it is
-    being written" could not answer the one question a board is for. A held
-    ticket is in the backlog: that is what holds it (`after_move`).
+    being written" could not answer the one question a board is for. A ticket
+    put aside (`paused`) is in the backlog: that is what holds it
+    (`after_move`). A blocked one whose question Hermes has is `held` as well,
+    and is not put aside: it stays where its status puts it.
     """
-    if ticket.get("held"):
+    if ticket.get("paused"):
         return "ice_box"
     status = (ticket.get("status") or "").strip()
     if status == "running" and (ticket.get("stage") or "").strip() in REVIEW_STAGES:

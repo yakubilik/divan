@@ -307,7 +307,9 @@ that moves a card closes the gap behind it and opens one where it goes.
 `ice_box`, holds the ticket for as long as it stays there (`ustabasi hold`; a
 running one is stopped, its branch and session kept). Moved to `queued` or
 `in_progress`, the ticket goes on where it was. A held ticket is `held: true`
-with `status: "queued"` in `ustabasi.list`.
+and `paused: true` with `status: "queued"` in `ustabasi.list`; `paused` is the
+one the board files a card in the backlog by, since `held` also marks a blocked
+ticket whose question Hermes still has.
 
 **A card has two faces.** The human face is `title` — one line — and `summary`,
 two or three sentences. The agent face is `goal`, `done_criteria`, `verify_cmd`,
