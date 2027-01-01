@@ -19,7 +19,7 @@ export type Block =
 
 export type Align = 'left' | 'center' | 'right' | null;
 
-const FENCE = /^ {0,3}(`{3,}|~{3,})\s*([^`\s]*)[^`]*$/;
+const FENCE = /^ {0,3}(`{3,}|~{3,})\s*([^`\s\r]*)[^`\r]*\r?$/;
 
 /** The cells of one table row: outer pipes dropped, `\|` kept as a pipe, and a
  *  pipe inside `inline code` not a cell edge. */
@@ -69,13 +69,13 @@ export function blocks(text: string): Block[] {
     if (open) {
       const marker = open[1];
       const lang = open[2] ?? '';
-      const closeRe = marker[0] === '`' ? /^`{3,}$/ : /^~{3,}$/;
+      const closeRe = marker[0] === '`' ? /^ {0,3}(`{3,})[ \t]*\r?$/ : /^ {0,3}(~{3,})[ \t]*\r?$/;
       const body: string[] = [];
       let j = i + 1;
       let closed = false;
       for (; j < lines.length; j++) {
-        const t = lines[j].trim();
-        if (closeRe.test(t) && t.length >= marker.length) { closed = true; break; }
+        const close = lines[j].match(closeRe);
+        if (close && close[1].length >= marker.length) { closed = true; break; }
         body.push(lines[j]);
       }
       flush();

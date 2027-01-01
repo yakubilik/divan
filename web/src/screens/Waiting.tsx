@@ -17,6 +17,7 @@ import { short } from '../lib/compose';
 import { useDivanStore, type DivanView, type MergedCard } from '../lib/divan';
 import { useFleet } from '../lib/fleet';
 import { chatOfTicket, useInbox } from '../lib/inbox';
+import { openHost } from '../lib/project';
 import type { Session } from '../lib/sessions';
 import { headline, personNames, waitingOn, type Plate } from '../lib/waiting';
 import { t } from '../lib/i18n';
@@ -172,8 +173,14 @@ function PlateItem({ plate: p, view, onOpen, onChat, onGone }: {
   plate: Plate; view: DivanView; onOpen: (card: MergedCard) => void;
   onChat?: (host: string, chatId: string) => void; onGone: () => void;
 }) {
-  const host = p.kind === 'card' ? p.session.host : (p.project.hosts[0] ?? '');
-  const pid = p.kind === 'open' ? p.project.ids[host] : null;
+  // An open item is changed on the computer that holds it, which is not always
+  // the product's first.
+  const host = p.kind === 'card' ? p.session.host
+    : ((p.item as { host?: string }).host
+      ?? openHost(p.project, p.item.project_id)
+      ?? (p.project as { openHost?: string | null }).openHost
+      ?? p.project.hosts[0] ?? '');
+  const pid = p.kind === 'open' ? (p.project.ids[host] ?? p.item.project_id ?? null) : null;
   const { busy, error, send } = useSend(host, onGone);
   const [writing, setWriting] = useState(false);
   const [words, setWords] = useState('');

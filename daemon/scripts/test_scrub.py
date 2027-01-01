@@ -46,7 +46,7 @@ PLANTED = {
     "claude-tool": ("github", "ghp_" + A[:36]),
     "claude-pem": ("pem", "-----BEGIN RSA " + "PRIVATE KEY-----\nMIIEfake" + A + "\n-----END RSA PRIVATE KEY-----"),
     "codex-msg": ("google", "AIza" + A[:35]),
-    "codex-env": ("secret", "hunter2" + A[:12]),                       # DB_PASSWORD=… in a command
+    "codex-env": ("password", "hunter2" + A[:12]),                     # DB_PASSWORD=… in a command
     "tool-result": ("stripe", "sk_" + "live_" + A[:24]),
     "home-claude": ("posthog", "phc_" + A[:43]),
     "session-log": ("jwt", "eyJhbGciOiJIUzI1NiJ9." + "eyJzdWIiOiJmYWtlIn0." + A[:20]),

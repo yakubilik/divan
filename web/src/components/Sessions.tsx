@@ -27,6 +27,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useCornerMoved } from '../lib/corner';
 import { ticketNote } from '../lib/actions';
+import { draftText, ticketDraft, unsent, useDrafts } from '../lib/drafts';
 import { useDivanStore, type DivanView } from '../lib/divan';
 import { useFleet } from '../lib/fleet';
 import { clock } from '../lib/overview';
@@ -196,20 +197,27 @@ export function Sessions({ view }: { view: DivanView }) {
  *  reads as an answer that was not sent. */
 function Ask({ session: s }: { session: Session }) {
   const dock = useDock();
-  const [text, setText] = useState('');
+  // The box is the ticket's draft, not this window's: the window goes when it
+  // is put away or another question takes its place, and the words stay.
+  const key = s.ticket == null ? null : ticketDraft(s.host, s.ticket);
+  const text = useDrafts((d) => (key ? draftText(d, key) : ''));
+  const setText = (next: string | ((was: string) => string)) => { if (key) useDrafts.getState().setText(key, next); };
   const [sent, setSent] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const tone = KIND_STATE[s.kind] === 'quiet' ? 'ink3' : KIND_STATE[s.kind] === 'stuck' ? 'red' : 'amber';
 
-  const answer = async (words: string) => {
+  /** `typed` is what was in the box when it went; a pill sends words of its
+   *  own and leaves the box as it is. */
+  const answer = async (words: string, typed?: string) => {
     if (s.ticket == null || busy) return;
     setBusy(true);
     setError(null);
     try {
       await ticketNote(s.host, s.ticket, words);
       setSent((was) => [...was, words]);
-      setText('');
+      // What was typed while it was on its way is the next answer.
+      if (typed != null) setText((was) => unsent(was, typed));
       // The board is what decides this window is gone; ask the machine that
       // holds it rather than waiting out the poll.
       void useDivanStore.getState().load(s.host);
@@ -241,7 +249,7 @@ function Ask({ session: s }: { session: Session }) {
           hostKey={s.host}
           placeholder={busy ? tl('askingSending') : tl('askingReplyTo', { who: s.who })} value={text}
           onChange={setText}
-          onSend={() => { const words = text.trim(); if (words) void answer(words); }}
+          onSend={() => { const words = text.trim(); if (words) void answer(words, text); }}
         />
       )}
     >

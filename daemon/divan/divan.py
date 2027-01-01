@@ -62,6 +62,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+import math
 import os
 import re
 import shutil
@@ -74,6 +75,7 @@ from datetime import datetime
 from typing import Any, Callable
 
 from . import ustabasi as ustabasimod
+from . import utf8
 from .errors import Err
 from .residents import reentrant_lock
 
@@ -156,16 +158,25 @@ IMPORT_COLUMN = STATUS_COLUMN  # the older name, kept for the tests that use it
 REVIEW_STAGES = ("check", "verifier")
 
 
+def status_column(agent_status: str | None) -> str:
+    """The column a card's own status word puts it in: `column_for` as the
+    card knows it, without the ticket's stage."""
+    word = agent_status or "queued"
+    return {"verified": "done", ASKING: "in_progress"}.get(word) or STATUS_COLUMN.get(word, "queued")
+
+
 def column_for(ticket: dict) -> str:
     """Which column a ticket's card belongs in.
 
     The status says most of it; the stage says the rest. A running ticket is In
     Progress while somebody is writing it and in Review while it is being
     checked — a board where "it is being verified" looked exactly like "it is
-    being written" could not answer the one question a board is for. A held
-    ticket is in the backlog: that is what holds it (`after_move`).
+    being written" could not answer the one question a board is for. A ticket
+    put aside (`paused`) is in the backlog: that is what holds it
+    (`after_move`). A blocked one whose question Hermes has is `held` as well,
+    and is not put aside: it stays where its status puts it.
     """
-    if ticket.get("held"):
+    if ticket.get("paused"):
         return "ice_box"
     status = (ticket.get("status") or "").strip()
     if status == "running" and (ticket.get("stage") or "").strip() in REVIEW_STAGES:
@@ -626,10 +637,11 @@ def parse_when(value) -> float | None:
     """
     if value is None or value == "":
         return None
+    unread = ValueError(f"I could not read {value!r} as a date: try 2026-03-01")
     if isinstance(value, bool):
-        raise ValueError(f"I could not read {value!r} as a date: try 2026-03-01")
+        raise unread
     if isinstance(value, (int, float)):
-        return float(value)
+        return _moment(value, unread)
     text = str(value).strip()
     if not text:
         return None
@@ -638,14 +650,32 @@ def parse_when(value) -> float | None:
     elif re.fullmatch(r"\d{4}-\d{2}", text):
         text += "-01"
     try:
-        return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
-    except ValueError:
+        return _moment(datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp(), unread)
+    except (ValueError, OverflowError, OSError):
         pass
     try:
         # A client that has a timestamp and sent it as text.
-        return float(text)
+        return _moment(float(text), unread)
     except ValueError:
-        raise ValueError(f"I could not read {value!r} as a date: try 2026-03-01")
+        raise unread from None
+
+
+#: The moments a date can be: from the first day of year 1 to the last of 9999,
+#: the years `datetime` and every client's date type hold. `inf`, `nan` or a
+#: number past these is no day, and stored it would be a value no answer could
+#: carry as JSON.
+FIRST_MOMENT = -62135596800.0
+LAST_MOMENT = 253402300800.0
+
+
+def _moment(value, unread: ValueError) -> float:
+    try:
+        value = float(value)
+    except OverflowError:
+        raise unread from None
+    if not (math.isfinite(value) and FIRST_MOMENT <= value < LAST_MOMENT):
+        raise unread
+    return value
 
 
 def repo_path(path) -> str:
@@ -730,8 +760,8 @@ def _lines(value) -> list[str]:
     if value is None:
         return []
     if isinstance(value, str):
-        return [l.strip() for l in value.splitlines() if l.strip()]
-    return [str(v).strip() for v in value if str(v).strip()]
+        return [utf8.text(l.strip()) for l in value.splitlines() if l.strip()]
+    return [utf8.text(str(v).strip()) for v in value if str(v).strip()]
 
 
 # ── the company board's values ───────────────────────────────────────────────
@@ -802,7 +832,7 @@ def card_labels(value) -> list[str]:
     for raw in value:
         if not isinstance(raw, str):
             raise ValueError("labels are a list of short words")
-        word = " ".join(raw.split())
+        word = " ".join(utf8.text(raw).split())
         if not word:
             continue
         if len(word) > MAX_LABEL:
@@ -948,16 +978,26 @@ def may(actor: dict, action: str, card: dict | None) -> bool:
     return False
 
 
-def sees(actor: dict, project: dict | None) -> bool:
-    """Whether `actor` may know `project` is on the company board at all.
+def sees(actor: dict, project: dict | None, card: dict | None = None) -> bool:
+    """Whether `actor` may know `project` is on the company board at all, and
+    with `card`, that card on it.
 
     A product set for admins only is, to anybody else, a product that is not
     there: not listed, nothing under it read or written, and every request that
     names it or anything in it is answered as for an id nobody has. `may` is
     about what is done to a card somebody can see; this is asked first, and a
     "no" must read exactly as "no such" to the caller. Pure, like `may`.
+
+    The holding place is on nobody's board: it is listed for the production
+    requests that wait there, and to anybody but the admin a card in it is
+    there only when it is a request or a request's ticket (which `may` then
+    shows to its sender alone). The queue's other tickets in it are the
+    admin's work no product has claimed yet.
     """
-    return project is not None and (not project.get("admins_only") or bool(actor.get("admin")))
+    if project is None or (project.get("admins_only") and not actor.get("admin")):
+        return False
+    return (card is None or bool(actor.get("admin")) or not project.get("hidden")
+            or bool(request_person(card)))
 
 
 def item_view(card: dict, names: dict | None = None, request: dict | None = None) -> dict:
@@ -1721,7 +1761,7 @@ class Board:
         (`PLAN_FIELDS`), checked as `edit_item` checks them; without it a card
         is a task in the backlog.
         """
-        title = (title or "").strip()
+        title = utf8.text(title or "").strip()
         if not title:
             raise ValueError("a card needs a title")
         if column not in COLUMNS:
@@ -1743,7 +1783,7 @@ class Board:
         row = {
             "id": new_id(), "project_id": project_id, "branch_id": b["id"],
             "column": column, "position": 0,
-            "title": title[:MAX_TITLE], "summary": (summary or "").strip()[:MAX_SUMMARY],
+            "title": title[:MAX_TITLE], "summary": utf8.text(summary or "").strip()[:MAX_SUMMARY],
             "goal": (agent.get("goal") or "").strip(),
             "done_criteria": json.dumps(_lines(agent.get("done_criteria"))),
             "verify_cmd": (agent.get("verify_cmd") or "").strip(),
@@ -1977,7 +2017,7 @@ class Board:
         out: dict[str, Any] = {}
         for k, v in fields.items():
             if k in human or k in agent_text:
-                out[k] = (v or "").strip()
+                out[k] = utf8.text(v or "").strip()
             elif k in agent_lists:
                 out[k] = json.dumps(_lines(v))
         if "title" in out:
@@ -2018,12 +2058,12 @@ class Board:
         out: dict[str, Any] = {}
         events: list[tuple[str, dict]] = []
         if "title" in fields:
-            title = " ".join(str(fields["title"] or "").split())
+            title = " ".join(utf8.text(str(fields["title"] or "")).split())
             if not title:
                 raise ValueError("a card needs a title")
             out["title"] = title[:MAX_TITLE]
         if "summary" in fields:
-            out["summary"] = str(fields["summary"] or "").strip()[:MAX_SUMMARY]
+            out["summary"] = utf8.text(str(fields["summary"] or "")).strip()[:MAX_SUMMARY]
         if "ticket_title" in fields:
             out["ticket_title"] = card_ticket_title(fields["ticket_title"])
         if "assignee" in fields:
@@ -2524,15 +2564,15 @@ class Board:
         return self.get_card(card_id)
 
     def placed_by_hand(self, card_id: str, column: str) -> dict | None:
-        """Remember that a person put this card here.
+        """Remember that a person put this card where it is.
 
         The mirror moves a card when the ticket's status means another column,
         and it decides that by comparing the status against `agent_column` —
-        where the mirror last placed it. Writing the column a finger chose into
-        that field is how the board is told "this is not the mirror's to undo":
-        the next poll sees nothing has changed and leaves the card alone, and
-        the first real move — a worker picking the ticket up — takes it from
-        there.
+        where the mirror last placed it. So `column` is the column the ticket's
+        status means now (`status_column`, or `ice_box` for a held one), not the
+        one the finger chose: the next poll then sees nothing has changed and
+        leaves the card under the thumb that put it there, and the first real
+        move — a worker picking the ticket up — takes it from there.
         """
         with self._lock:
             self._c.execute(
@@ -3010,7 +3050,8 @@ class Board:
 
         The holding place comes last, flagged `hidden`: a production request
         whose repository no product owns waits there, and it has to be
-        somewhere the admin can see it. Done reaches back as far as on
+        somewhere the admin can see it. Without `admin`, of its cards only the
+        requests and their tickets (`sees`). Done reaches back as far as on
         `snapshot` (`DONE_WINDOW_S`): the column is this month's, and the
         rest of a product's finished work is history rather than a board.
 
@@ -3019,16 +3060,17 @@ class Board:
         a person's daemon reads them to know which of its clones are the
         product's (`adopt_company`).
         """
+        actor = {"admin": admin}
         with self._lock:
-            shown = [p for p in self.list_projects() if admin or not p["admins_only"]]
+            shown = [p for p in self.list_projects() if sees(actor, p)]
             shown.append(self.unfiled_project())
-            ids = {p["id"] for p in shown}
+            by_id = {p["id"]: p for p in shown}
             recent = time.time() - DONE_WINDOW_S
             # …and further back, what is done in a sprint that is still running,
             # so a long sprint's board and its count agree.
             running = {r[0] for r in self._c.execute("SELECT id FROM sprints WHERE state!='closed'")}
             cards = [c for c in self.cards()
-                     if c["project_id"] in ids
+                     if c["project_id"] in by_id and sees(actor, by_id[c["project_id"]], c)
                      and (c["column"] != "done" or (c["moved_at"] or 0) >= recent
                           or c["sprint_id"] in running)]
         return ([{"id": p["id"], "key": p["key"], "name": p["name"], "slug": p["slug"],
@@ -3554,8 +3596,9 @@ def ticket_spec(card: dict, project: dict) -> dict:
     notes = (face.get("notes") or "").strip()
     if notes:
         card_spec["notes"] = notes
-    return {"title": title, "repo": repo, "base_branch": "main",
-            "card": card_spec}
+    # No base: the queue's own default is the branch the checkout's main
+    # follows (origin/main), else main, and a ticket landed there is pushed.
+    return {"title": title, "repo": repo, "card": card_spec}
 
 
 #: Filing is: read the card, decide, run a subprocess, write the number back —
@@ -3623,7 +3666,10 @@ async def _follow_backlog(board: Board, card: dict,
             await (ustabasimod.release if held else ustabasimod.hold)(int(card["ustabasi_id"]))
             card = board.get_card(card["id"]) or card
             if card["agent_column"] == placed:      # else the mirror moved it, and will again
-                card = board.placed_by_hand(card["id"], column) or card
+                # A held ticket's column is the backlog; one let go goes on in
+                # the status it was held in, which the card still carries.
+                now = status_column(card["agent_status"]) if held else "ice_box"
+                card = board.placed_by_hand(card["id"], now) or card
             return card, None
         except (ValueError, OSError, sqlite3.Error) as exc:
             if warn:
@@ -3669,7 +3715,7 @@ async def after_move(board: Board, card: dict,
         # thumb put it (`agent_column`) until the ticket really moves.
         try:
             await ustabasimod.prioritise(int(card["ustabasi_id"]))
-            board.placed_by_hand(card["id"], "in_progress")
+            board.placed_by_hand(card["id"], status_column(card["agent_status"]))
             card = board.get_card(card["id"]) or card
         except (ValueError, OSError, sqlite3.Error) as exc:
             if warn:

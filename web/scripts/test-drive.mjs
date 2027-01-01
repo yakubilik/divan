@@ -958,7 +958,7 @@ group('the board is Plane, one press away');
   // The computer serves Plane through its own gateway, and says where.
   const realFetch = globalThis.fetch;
   const passes = [];
-  let gate = { base: 'http://100.1.2.3:8791', upstream: 'http://thinkpad:8090' };
+  let gate = { base: 'http://127.0.0.1:8766', upstream: 'http://thinkpad:8090' };
   globalThis.fetch = w.fetch = async (url, init) => {
     if (String(url).endsWith('/plane/pass')) {
       passes.push({ url: String(url), auth: init?.headers?.Authorization });
@@ -975,7 +975,7 @@ group('the board is Plane, one press away');
   // browser from serving it out of its cache.
   const framed = () => (frame()?.getAttribute('src') ?? '').replace(/[?&]divan=[0-9a-z]+$/, '');
   ok('the Board tab of a product is Plane itself, in the page, through the computer',
-    framed() === 'http://100.1.2.3:8791/skola/projects/p1/issues/'
+    framed() === 'http://127.0.0.1:8766/skola/projects/p1/issues/'
     && /[?&]divan=[0-9a-z]+$/.test(frame()?.getAttribute('src') ?? '')
     && !doc.querySelector('section.dv-col'), frame()?.getAttribute('src') ?? text().slice(0, 200));
   ok('…asked for with the device token', passes.length >= 1 && /^Bearer /.test(passes[0].auth ?? ''),
@@ -2784,6 +2784,9 @@ group('Chat and Machine (HANDOVER §4.8, §4.9), and where a branch link leads')
   if (stop) await click(stop);
   const stopped = sent('chat.interrupt', (d) => d.chat_id === 'c1');
   await act(async () => { feed(15, 'turn.done', {}); });
+  // An approval card's answers are pressed once it has been on screen a moment.
+  const { APPROVAL_SETTLE_MS } = await load('src/components/Timeline.js');
+  await act(() => new Promise((r) => setTimeout(r, APPROVAL_SETTLE_MS + 50)));
   await click(find('Allow'));
   const allowed = sent('approval.respond', (d) => d.request_id === 'r9' && d.decision === 'allow');
   const dictate = labelledBtn('Dictate');

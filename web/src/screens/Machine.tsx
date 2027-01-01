@@ -29,6 +29,7 @@ import { Preferences } from './Preferences';
 import { Passwords } from './Passwords';
 import { Card, Row, SectionHeader } from '../ui/divan';
 import { Icon, P } from '../ui/kit';
+import { CallButton } from '../components/Call';
 import { t as tl } from '../lib/i18n';
 
 export interface MachineProps {
@@ -158,7 +159,7 @@ export function Machine(props: MachineProps) {
     (n, k) => n + (hosts[k]?.chats.filter((c) => c.status === 'awaiting_approval').length ?? 0), 0);
   const update = order.some((k) => updateWaiting(hosts[k]?.info?.update));
   const expiring = signInsWanting(
-    signIns(sources(hosts, order), fleet.now, () => '', () => ''));
+    signIns(sources(hosts, held ? [held] : []), fleet.now, () => '', () => ''));
   const quota = quotaVerdict(fleet.quota, thresholds);
   const thin = quota.state === 'warn' || quota.state === 'stop' || quota.state === 'spent';
 
@@ -265,6 +266,8 @@ export function Machine(props: MachineProps) {
                 )}
               </div>
             )}
+
+            {held && <CallButton hostKey={held} />}
 
             <button
               type="button"
@@ -408,9 +411,9 @@ function Page(props: MachineProps & { only: string | null }) {
   if (view === 'update') return <Update />;
   if (view === 'preferences') {
     return props.onSub
-      ? <Preferences section={props.sub} onScreen={screen}
+      ? <Preferences section={props.sub} now={fleet.now} onScreen={screen}
           onSection={(s) => props.onSub!(s === 'general' ? null : s)} />
-      : <Preferences onScreen={screen} />;
+      : <Preferences now={fleet.now} onScreen={screen} />;
   }
   if (view === 'accounts' || view === 'machines') {
     return (

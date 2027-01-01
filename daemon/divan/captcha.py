@@ -45,6 +45,7 @@ import re
 import secrets as _secrets
 import subprocess
 import time
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -346,6 +347,22 @@ def _within(focus: dict | None, box: dict) -> dict | None:
 
 # ── one captcha ──────────────────────────────────────────────────────────────
 
+def site(url: str) -> str:
+    """Where a page is, for the person about to type into it: the host of its
+    address, a `blob:` page's being the one it was made on. "" for an address
+    with no host of its own (about:blank, data:, a file). Never the page's
+    title, which the page writes."""
+    try:
+        u = urllib.parse.urlsplit(url or "")
+        if u.scheme == "blob":
+            u = urllib.parse.urlsplit(u.path)
+        if u.scheme in ("http", "https") and u.hostname:
+            return u.hostname
+    except ValueError:
+        pass
+    return ""
+
+
 def _base(url: str) -> str:
     """An address without its query and fragment."""
     return url.split("#")[0].split("?")[0]
@@ -567,7 +584,8 @@ class Desk:
         return c.public()
 
     async def frame(self, cid: str, width: int = FRAME_W, viewer: str = "") -> dict:
-        """The box as it is now, as a JPEG, and the box it was cut from.
+        """The box as it is now, as a JPEG, the box it was cut from, and the
+        host of the page it is on now (`site`; "" when it has none).
 
         A frame the viewer already has is not sent again: a captcha sits still
         most of the time, and re-sending and re-decoding the same picture a few
@@ -587,6 +605,12 @@ class Desk:
             return {"state": c.state}
         async with c.page.lock:
             vp = await c.page.viewport()
+            # Where the page is now, with every picture of it: a page can move
+            # to another site between two frames and look the same.
+            try:
+                host = site(await c.page.current_url())
+            except Exception:                              # noqa: BLE001 — then nobody can say
+                host = ""
             if c.whole:
                 # A login or a code is the page as it is, never closed in on a
                 # field: the person taps the next one as on a page of their
@@ -614,7 +638,7 @@ class Desk:
                              clip={"x": box["x"] + vp["px"], "y": box["y"] + vp["py"],
                                    "width": box["w"], "height": box["h"], "scale": scale})
             c.box = box
-            digest = hashlib.blake2b(f"{box}".encode() + r["data"].encode(), digest_size=12).hexdigest()
+            digest = hashlib.blake2b(f"{box}|{host}".encode() + r["data"].encode(), digest_size=12).hexdigest()
             now = time.monotonic()
             had = c.sent.get(viewer) if viewer else None
             same = bool(had) and had[0] == digest and now - had[1] < VIEWER_IDLE_S
@@ -630,7 +654,7 @@ class Desk:
         if same:
             await asyncio.sleep(SAME_PAUSE_S)
             return {"state": c.state, "same": True, "frame": c.seq}
-        out = {"state": c.state, "jpeg": r["data"], "w": box["w"], "h": box["h"], "frame": c.seq}
+        out = {"state": c.state, "jpeg": r["data"], "w": box["w"], "h": box["h"], "frame": c.seq, "host": host}
         if c.reason != "captcha":
             out["reason"] = c.reason
             out["focus"] = _within(c.focus, box)

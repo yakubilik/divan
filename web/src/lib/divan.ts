@@ -92,6 +92,16 @@ export interface HostDivan {
 
 export const NO_DIVAN: HostDivan = { snapshot: null, at: null, reachable: false, error: null, old: false };
 
+/** Keep only valid http(s) board addresses. */
+export function httpBoardUrl(raw: string | null | undefined): string {
+  const text = (raw ?? '').trim();
+  if (!text) return '';
+  try {
+    const u = new URL(text);
+    return u.protocol === 'http:' || u.protocol === 'https:' ? text : '';
+  } catch { return ''; }
+}
+
 /** One computer's board (Plane): a link into it, off that computer's own
  *  products. `heard` is whether the computer has answered at all, which is
  *  what tells "no board on it" from "not known yet". Only the computer named
@@ -101,7 +111,8 @@ export function planeOf(snaps: Record<string, HostDivan | undefined>, key: strin
   const snap = key ? snaps[key]?.snapshot : null;
   // A product's link where there is one (a daemon older than the computer's
   // own says only those); a computer with no product yet still has its board.
-  return { link: (snap?.projects ?? []).find((p) => !!p.plane)?.plane || snap?.plane || '', heard: !!snap };
+  const fromProject = (snap?.projects ?? []).map((p) => httpBoardUrl(p.plane)).find((u) => !!u);
+  return { link: fromProject || httpBoardUrl(snap?.plane), heard: !!snap };
 }
 
 /** What a machine's entry becomes when it answers. `at` is this end's clock and
@@ -116,11 +127,12 @@ export function answered(snap: Partial<DivanSnapshot> | null | undefined, at: nu
   return {
     snapshot: {
       machine: snap?.machine ?? '',
-      plane: snap?.plane ?? '',
+      plane: httpBoardUrl(snap?.plane),
       door: snap?.door,
       os: snap?.os, os_version: snap?.os_version, daemon_version: snap?.daemon_version,
       at: typeof snap?.at === 'number' ? snap.at : at,
-      projects: snap?.projects ?? [],
+      projects: (snap?.projects ?? []).map((p) => (
+        p.plane !== undefined ? { ...p, plane: httpBoardUrl(p.plane) } : p)),
       cards: snap?.cards ?? [],
       // The holding place's cards travel apart from the board (`divan.py
       // snapshot`), and a ticket out of a folder no product claims still asks
@@ -246,8 +258,8 @@ export interface MergedProject {
   started_at: number | null;
   /** What has happened to it, dated, oldest first, promises included. */
   milestones: DivanMilestone[];
-  /** …and what it has not done yet, worst first. */
-  open: DivanOpenItem[];
+  /** …and what it has not done yet, worst first, each with the machine it lives on. */
+  open: (DivanOpenItem & { host?: string })[];
   repos: string[];
   /** Its board: the Plane page the first machine that has one named; empty
    *  when none of them has a Plane. */
@@ -392,7 +404,8 @@ export function cardAt(view: Pick<DivanView, 'cards' | 'unfiled'>, host: string,
 /** A card an agent gave up on or was turned down on. Red, and a subset of what
  *  the daemon counts as waiting: it needs a person, and it needs one because
  *  something went wrong rather than because somebody was asked a question. */
-export function stuck(card: { agent_status: string | null }): boolean {
+export function stuck(card: { column?: string; agent_status: string | null }): boolean {
+  if (card.column === 'done') return false;
   return card.agent_status === 'blocked' || card.agent_status === 'failed';
 }
 
@@ -521,9 +534,9 @@ export function merge(list: HostEntry[], now: number): DivanView {
           stage: p.stage || '',
           started_at: p.started_at ?? null,
           milestones: [...(p.milestones || [])],
-          open: [...(p.open_items || [])],
+          open: (p.open_items || []).map((o) => ({ ...o, host: h.key })),
           repos: [...(p.repos || [])],
-          plane: p.plane || '',
+          plane: httpBoardUrl(p.plane),
           hosts: [h.key],
           machines: [h.machine],
           ids: { [h.key]: p.id },
@@ -563,10 +576,8 @@ export function merge(list: HostEntry[], now: number): DivanView {
       if ((newer && p.milestones?.length) || !found.milestones.length) {
         found.milestones = [...(p.milestones || found.milestones)];
       }
-      if ((newer && p.open_items?.length) || !found.open.length) {
-        found.open = [...(p.open_items || found.open)];
-      }
-      found.plane = found.plane || p.plane || '';
+      found.open = [...found.open, ...(p.open_items || []).map((o) => ({ ...o, host: h.key }))];
+      found.plane = found.plane || httpBoardUrl(p.plane);
       found.hosts = [...new Set([...found.hosts, h.key])];
       found.machines = [...new Set([...found.machines, h.machine])];
       found.ids[h.key] = p.id;

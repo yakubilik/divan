@@ -291,13 +291,33 @@ async function main() {
   // ── a computer without calls: the mic is the voice note it always was ─────
   NATIVE.started.length = 0;
   stand(false);
+  const audio = require('expo-audio'), recorder = audio.useAudioRecorder;
+  audio.useAudioRecorder = () => ({ ...recorder(), uri: 'file:///note.m4a', currentTime: 7 });
+  let uploaded, receive;
+  const sentNotes = [];
+  R.store.set({
+    uploadAttachment: (...args) => { uploaded = args; return new Promise((resolve) => { receive = resolve; }); },
+    send: async (...args) => { sentNotes.push(args); },
+  });
   await act(async () => { root = TR.create(h(Conversation, { id: 'chat' })); });
   const record = button('Record a voice note');
   check('a computer without calls keeps the voice-note mic, with no hold on it',
     record.length === 1 && !record[0].props.onLongPress && button('Dictate').length === 0);
   await act(async () => { record[0].props.onPress(); await wait(10); });
   check('…and a tap on it starts no dictation', NATIVE.started.length === 0);
+  const confirm = root.root.findAll((n) => n.props.onPress && n.props.children?.props?.name === 'check')[0];
+  await act(async () => { confirm.props.onPress(); });
+  check('a recording requests an early receipt and waits for the file to arrive',
+    uploaded[0] === 'chat' && uploaded[1] === 'file:///note.m4a' && uploaded[3] === true && !sentNotes.length);
+  await act(async () => { field().props.onChangeText('The next message'); });
+  await act(async () => { receive({ path: '/note.m4a', name: 'note.m4a', transcribing: true }); });
+  const [id, body, [note]] = sentNotes[0];
+  check('the receipt sends one playable note before its words are known and leaves the next draft ready',
+    sentNotes.length === 1 && id === 'chat' && body === 'Voice message' && note.path === '/note.m4a'
+    && note.duration === 7 && note.transcribing && note.use_transcript && !note.transcript
+    && field().props.value === 'The next message' && button('Send').length > 0);
   await act(async () => root.unmount());
+  audio.useAudioRecorder = recorder;
 
   // ── a build without dictation: the same ─────────────────────────────────
   NATIVE.available = false;

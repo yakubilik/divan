@@ -152,6 +152,23 @@ async function main() {
   await unmount(r);
   assert(Login.pendingLogin({ ...prompt, provider: 'codex', url: 'https://auth.openai.com/device', code: 'DUMMY-CODE' }, prompt.account_id));
 
+  // A device sign-in typed into the page ends only by the computer's word: the
+  // page goes at once, and once, rather than saying the sign-in is not pending.
+  const device = { ...prompt, provider: 'codex', url: 'https://auth.openai.com/device', code: 'DUMMY-CODE', needs_code: false };
+  const Router = require('expo-router');
+  const realRouter = Router.useRouter;
+  let backs = 0;
+  Router.useRouter = () => ({ ...realRouter(), back: () => { backs += 1; } });
+  store.setState({ ...initial, ready: true, locked: false, loginPrompt: device, loginDone: null });
+  r = await mount(Login.default);
+  assert.equal(r.root.findAllByType(Browser).length, 1);
+  await update({ loginPrompt: null, loginDone: { account_id: device.account_id, ok: true, detail: 'x', error: null, retryable: false } });
+  await update({ loginDone: { account_id: device.account_id, ok: true, detail: 'x', error: null, retryable: false } });
+  assert.equal(backs, 1, 'the sign-in page closes once when the sign-in is done');
+  assert(!JSON.stringify(r.toJSON()).includes('no longer pending'), 'and never says the sign-in is not pending');
+  await unmount(r);
+  Router.useRouter = realRouter;
+
   // M14/M16: unavailable protection is visibly off; LAN opt-in has an explicit confirmation.
   const lan = [];
   dialogs.length = 0;

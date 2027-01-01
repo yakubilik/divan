@@ -101,6 +101,7 @@ const en = {
   approvalExpired: 'Permission timed out, so it was not run', approvalDropped: 'Dropped when the daemon restarted, so it was not run',
   errorPrefix: 'Error: ', empty: '(empty)', stopped: 'stopped',
   dropHere: 'Drop to attach',
+  voiceTranscribing: 'Sent · Transcribing…',
   fileOpenFailed: 'The file could not be opened',
   photos: 'Photos', camera: 'Camera', video: 'Video', file: 'File', voiceMessage: 'Voice message', noTranscript: 'No transcript (transcription is off on the computer)', noSpeech: 'No speech detected', micDenied: 'Microphone access was not granted.',
   chatMenu: 'Chat', chatSettingsItem: 'Chat settings', moreSettings: 'More settings',
@@ -271,7 +272,7 @@ const en = {
   errCwdOutside: 'That folder is outside the allowed roots', errNoChat: 'That chat no longer exists',
   errNoSuchFolder: 'That folder is not on this computer any more',
   errDeliveryFailed: 'This message could not start. Send it again to retry.',
-  errBusy: 'Too many messages waiting in this chat', errEmptyMessage: 'Empty message', errNoPendingApproval: 'That request is no longer waiting, so nothing was run. Ask the agent to try again.',
+  errBusy: 'The computer is busy with that. Try again shortly.', errEmptyMessage: 'Empty message', errNoPendingApproval: 'That request is no longer waiting, so nothing was run. Ask the agent to try again.',
   errApprovalExpired: 'That request timed out before your answer arrived, so it was not run. Ask the agent to try again.',
   errApprovalDropped: 'That request was dropped when the daemon restarted, so it was not run. Ask the agent to try again.',
   errApprovalAnswered: 'That request was already answered.',
@@ -1197,10 +1198,10 @@ const ERR_KEYS: Record<string, Key> = {
   login_timeout: 'errLoginTimeout', login_incomplete: 'errLoginIncomplete', bad_code: 'errBadCode',
   wrong_account: 'errWrongAccount',
   duplicate_label: 'errDuplicateLabel', empty_label: 'errEmptyLabel',
-  bad_key: 'errBadKey', store_busy: 'errStoreBusy', not_an_agent: 'errNotAnAgent', needs_token: 'errNeedsToken',
+  store_busy: 'errStoreBusy', not_an_agent: 'errNotAnAgent', needs_token: 'errNeedsToken',
   needs_own_account: 'errNeedsOwnAccount',
   unknown_agent: 'errUnknownAgent', agent_not_removable: 'errAgentKeep', key_required: 'errKeyRequired', unknown_method: 'errUnknownMethod',
-  cwd_outside: 'errCwdOutside', no_such_folder: 'errNoSuchFolder', no_chat: 'errNoChat', busy: 'errBusy',
+  cwd_outside: 'errCwdOutside', no_such_folder: 'errNoSuchFolder', no_chat: 'errNoChat',
   empty_message: 'errEmptyMessage', no_pending_approval: 'errNoPendingApproval',
   approval_expired: 'errApprovalExpired', approval_dropped: 'errApprovalDropped', approval_answered: 'errApprovalAnswered',
   terminal_disabled: 'errTerminalDisabled',
@@ -1227,12 +1228,14 @@ const ERR_GENERAL: Record<string, Key> = {
   agent_too_big: 'errAgentTooBig',
   approval_cancelled: 'errApprovalCancelled',
   background_chat: 'errBackgroundChat',
+  busy: 'errBusy',
   bad_agent: 'errBadAgent',
   bad_card: 'errBadCard',
   bad_credentials: 'errBadCredentials',
   bad_data: 'errBadData',
   bad_executor: 'errBadExecutor',
   bad_hours: 'errBadHours',
+  bad_key: 'errBadKey',
   bad_mail_reply: 'errBadMailReply',
   bad_milestone: 'errBadMilestone',
   bad_move: 'errBadMove',
@@ -1279,7 +1282,7 @@ export function errText(code?: string | null, fallback?: string | null): string 
   const general = code ? ERR_GENERAL[code] : undefined;
   const lang = activeLang();
   if (general && lang !== 'en' && packText(lang, general)) return t(general);
-  return fallback || t('error');
+  return fallback || (general ? t(general) : t('error'));
 }
 
 /** What an answer that did not go through says. A request the daemon no longer

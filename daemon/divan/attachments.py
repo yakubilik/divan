@@ -125,8 +125,10 @@ _MAGIC: list[tuple[bytes, str, str]] = [
     (b"OggS", "audio", ".ogg"),
     (b"caff", "audio", ".caf"),
 ]
-# ISO base media: the brand at bytes 8..12 separates a HEIF picture from a
-# video from an audio-only track, all of which carry "ftyp" at byte 4.
+# ISO base media: the brands separate a HEIF picture from a video from an
+# audio-only track, all of which carry "ftyp" at byte 4. The major brand is at
+# bytes 8..12 and the compatible ones follow from byte 16 to the box's end; an
+# M4A recorded as a plain MP4 (`isom`, `mp42`) often says so only there.
 _FTYP = {
     "heic": ("image", ".heic"), "heix": ("image", ".heic"), "heim": ("image", ".heic"),
     "heis": ("image", ".heic"), "hevc": ("image", ".heic"), "hevm": ("image", ".heic"),
@@ -137,22 +139,31 @@ _FTYP = {
 }
 
 
-def sniff(data: bytes) -> tuple[str, str] | None:
-    """(kind, extension) read off the content, or None when it is not media."""
+def sniff(data: bytes, ext: str = "") -> tuple[str, str] | None:
+    """(kind, extension) read off the content, or None when it is not media.
+
+    `ext` is the name's own extension. An MP4 whose brands name no more than
+    the container holds sound or pictures alike, and then a name that says
+    audio or video is believed: a voice note called `.m4a` stays one."""
     if len(data) < 12:
         return None
-    for magic, kind, ext in _MAGIC:
+    for magic, kind, said in _MAGIC:
         if data.startswith(magic):
-            return kind, ext
+            return kind, said
     if data[:4] == b"RIFF":
         if data[8:12] == b"WEBP":
             return "image", ".webp"
         if data[8:12] == b"WAVE":
             return "audio", ".wav"
     if data[4:8] == b"ftyp":
-        brand = data[8:12].decode("ascii", "replace")
-        if brand in _FTYP:
-            return _FTYP[brand]
+        end = min(len(data), int.from_bytes(data[:4], "big"))
+        for at in (8, *range(16, end - 3, 4)):
+            brand = data[at:at + 4].decode("ascii", "replace")
+            if brand in _FTYP:
+                return _FTYP[brand]
+        ext = ext.lower()
+        if KINDS.get(ext) in ("audio", "video"):
+            return KINDS[ext], ext
         return "video", ".mp4"          # isom, mp42 and the rest of the family
     return None
 
@@ -319,6 +330,10 @@ def normalize_image(path: Path) -> Path:
     """HEIC or oversized photos → JPEG ≤ 1600 px so Claude Code's Read (256 KB cap for
     text, image previews OK up to a few MB) can actually look at them.
 
+    The copy is what is returned, and the file as it was uploaded stays beside
+    it: a JPEG has no transparency, no animation and no more than 1600 px, and
+    the agent may need the one the person sent (the upload's `original`).
+
     macOS has `sips` built in; elsewhere Pillow does the same job. Without either
     the file is passed through untouched and the model may not be able to read it."""
     try:
@@ -328,13 +343,31 @@ def normalize_image(path: Path) -> Path:
             return path
         out = path.with_suffix(".jpg") if heic else path.with_name(path.stem + "-web.jpg")
         if _shrink(path, out):
-            if out != path:
-                path.unlink(missing_ok=True)
             return out
         log.warning("no image converter available (install Pillow) — sending %s as is", path.name)
     except Exception as exc:
         log.warning("image normalize failed: %s", exc)
     return path
+
+
+def original_of(att: dict) -> str | None:
+    """The file an uploaded picture was sent as, when the model is given a
+    smaller copy of it (`normalize_image`): a file under the uploads folder,
+    else None."""
+    raw = att.get("original")
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        p = Path(raw).expanduser().resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    return str(p) if UPLOAD_DIR.resolve() in p.parents and p.is_file() else None
+
+
+def original_note(att: dict) -> str:
+    """What the model is told about `original_of`, or ''."""
+    full = original_of(att)
+    return f"a smaller JPEG to look at; the file as it was sent, at full size: {full}" if full else ""
 
 
 def _shrink(src: Path, dst: Path) -> bool:
@@ -355,7 +388,7 @@ def _shrink(src: Path, dst: Path) -> bool:
 def _pillow_resize(src: Path, dst: Path) -> bool:
     """Pillow path, used on Windows and Linux. HEIC needs pillow-heif."""
     try:
-        from PIL import Image
+        from PIL import Image, ImageOps
     except ImportError:
         return False
     try:
@@ -365,7 +398,9 @@ def _pillow_resize(src: Path, dst: Path) -> bool:
         except Exception:
             pass
         with Image.open(src) as im:
-            im = im.convert("RGB")
+            # Turned the way the camera's tag says: the JPEG written here
+            # carries no tag, and a portrait photo would be left on its side.
+            im = ImageOps.exif_transpose(im).convert("RGB")
             im.thumbnail((1600, 1600))
             im.save(dst, "JPEG", quality=82, optimize=True)
         return dst.exists()

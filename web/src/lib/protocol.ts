@@ -89,6 +89,8 @@ export interface Group { id: string; name: string; sort: number; created_at: num
 export interface HostInfo {
   name: string; os: string; os_version: string; daemon_version: string;
   uptime_s: number; active_sessions: number; connected_devices: number;
+  /** Every chat in the database, archived or not, and their summed cost. */
+  total_chats?: number; total_cost_usd?: number;
   /** A computer from before a tool existed does not name it at all. */
   versions: { claude: string | null; codex: string | null; gemini?: string | null };
   roots: string[];

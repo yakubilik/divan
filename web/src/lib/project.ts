@@ -515,6 +515,9 @@ export function metaLine(p: MergedProject, now: number = Date.now() / 1000): str
 export interface OpenRow {
   key: string;
   id: string;
+  host?: string;
+  /** The product's id on the computer that holds this item (`openHost`). */
+  projectId: string;
   title: string;
   body: string;
   state: DivanOpenState;
@@ -550,8 +553,10 @@ export function openRows(p: MergedProject, now: number, ago: Ago): OpenRow[] {
       : OPEN_LABEL[state];
     const at = state === 'done' ? (o.closed_at ?? o.updated_at) : o.created_at;
     return {
-      key: o.id,
+      key: o.host ? `${o.host}:${o.id}` : o.id,
       id: o.id,
+      ...(o.host ? { host: o.host } : {}),
+      projectId: o.project_id,
       title: o.title,
       body: o.body,
       state,
@@ -565,6 +570,14 @@ export function openRows(p: MergedProject, now: number, ago: Ago): OpenRow[] {
       done: state === 'done',
     };
   });
+}
+
+/** The computer that holds an open item, of the ones a product is on: the one
+ *  whose own id for the product the item carries. Each computer makes its own
+ *  ids, so that id names one of them, and a change sent to any other is
+ *  answered "no such item". Null when none of them has that id. */
+export function openHost(p: Pick<MergedProject, 'hosts' | 'ids'>, projectId: string | null | undefined): string | null {
+  return (projectId && p.hosts.find((h) => p.ids[h] === projectId)) || null;
 }
 
 /** How long, in the unit that matters. These are measured in days and weeks —

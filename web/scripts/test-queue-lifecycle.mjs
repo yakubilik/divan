@@ -26,6 +26,22 @@ try {
   const change = (seq, target, state) => event(seq, 'message.delivery', { deliveries: [{ seq: target, state }] });
   let items = [];
   const feed = (e) => { items = apply(items, e); };
+  const note = { kind: 'audio', path: '/dummy/note.m4a', name: 'note.m4a' };
+  feed(event(1, 'message.user', { text: 'Voice message', queued: true, delivery_state: 'pending',
+    attachments: [{ ...note, transcribing: true }] }));
+  feed(user(2, 'After the recording', 'pending'));
+  await act(async () => root.render(h(Timeline, { items, hostKey: 'dummy', chatId: 'dummy', onRespond() {} })));
+  assert(document.body.textContent.includes('Transcribing…'));
+  assert.equal(document.querySelectorAll('button[data-send-now]').length, 0);
+  feed(event(3, 'message.transcribed', { seq: 1, text: 'Spoken once', attachments: [{ ...note, transcript: 'Spoken once' }] }));
+  await badges([false, true]);
+  feed(change(4, 1, 'pending'));
+  await badges([true, true]);
+  feed(change(5, 1, 'running'));
+  await badges([false, true]);
+  assert.equal(document.body.textContent.split('Spoken once').length, 2);
+  assert(!document.body.textContent.includes('Transcribing'));
+  items = [];
   async function badges(expected) {
     assert.deepEqual(items.filter((i) => i.kind === 'user').map((i) => i.queued), expected);
     await act(async () => root.render(h(Timeline, { items, hostKey: 'dummy', onRespond() {} })));

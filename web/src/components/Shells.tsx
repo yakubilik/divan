@@ -20,6 +20,7 @@ export function Shells({ header }: { header: React.ReactNode }) {
   const online = slot?.status === 'online';
   const mine = shells.filter((s) => s.hostKey === key);
   const front = key ? active[key] : undefined;
+  const shown = mine.find((s) => s.id === front);
   // This computer's terminal is off (`terminal` in its config.toml): said in
   // place of a shell, and no tab is made for one.
   const off = key ? refused[key] : undefined;
@@ -85,6 +86,15 @@ export function Shells({ header }: { header: React.ReactNode }) {
             {shells.map((s) => (
               <ShellPane key={s.id} shell={s} visible={s.hostKey === key && s.id === front} />
             ))}
+            {/* A shell the computer would not open draws nothing of its own:
+                what it said is said here, over the empty pane. */}
+            {shown?.state === 'failed' && (
+              <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
+                <span role="alert" data-shell-error={shown.id} style={{ color: MEDIA.ink, fontSize: 13.5, maxWidth: 420, textAlign: 'center' }}>
+                  {shown.error || t('termTheShellDidNot')}
+                </span>
+              </div>
+            )}
             {!mine.length && (
               <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                 <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12, color: MEDIA.inkDim, fontSize: 13.5, maxWidth: 420, textAlign: 'center' }}>
