@@ -72,12 +72,87 @@ def test_a_routine_every_30_minutes_still_tells_at_the_third_failure(tmp_path):
     host.deliver.assert_awaited_once()
 
 
-def test_a_one_off_routine_failing_once_says_nothing_as_before(tmp_path):
+def test_a_one_off_routine_that_fails_is_told_at_once_and_tried_again(tmp_path):
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+    db = DB(tmp_path / "db.sqlite")
+    db.residents.put_resident("agent", home_chat_id="home")
+    host = residents.Host()
+    host.changed, host.deliver = Mock(), AsyncMock()
+    outcomes = iter([residents.Outcome(error="the sign-in expired"), residents.Outcome(error="still expired"),
+                     residents.Outcome(error="expired again")])
+
+    async def start(res, routine, prompt, opened):
+        opened(f"chat-{len(db.residents.runs(routine['id']))}")
+        return "chat"
+
+    async def wait(chat_id, timeout):
+        return next(outcomes)
+    host.start, host.wait = start, wait
+    now = [1_700_000_000.0]
+    sched = residents.Scheduler(db.residents, host, clock=lambda: now[0], settles=False)
     import time
-    at = time.strftime("%Y-%m-%d %H:%M", time.localtime(time.time() + 86400))
-    host, run = _failing(tmp_path, f"at {at}", now=time.time())
-    run()
-    host.deliver.assert_not_awaited()
+    at = time.strftime("%Y-%m-%d %H:%M", time.localtime(now[0] + 3600))
+    routine = sched.add("agent", "Renew", "Renew the certificate.", f"at {at}", kind="task")
+
+    async def fire():
+        now[0] = float(db.residents.routine(routine["id"])["next_run_at"]) + 1
+        assert sched.tick(), "the routine is due"
+        for task in list(sched.tasks.values()):
+            await task
+
+    asyncio.run(fire())
+    # Told of its only run at once, with when it comes back, and armed for then.
+    host.deliver.assert_awaited_once()
+    said = host.deliver.await_args.args
+    assert said[4] == "failed" and "the sign-in expired" in said[3] and "tried again at" in said[3]
+    again = db.residents.routine(routine["id"])
+    assert again["enabled"] == 1 and again["next_run_at"] == now[0] + residents.ONCE_RETRY_S[0]
+    asyncio.run(fire())
+    host.deliver.assert_awaited_once()                  # a retry failing again is not said twice
+    asyncio.run(fire())
+    # Given up after the last retry, and that is said.
+    assert host.deliver.await_count == 2 and "not tried again" in host.deliver.await_args.args[3]
+    gone = db.residents.routine(routine["id"])
+    assert not gone["enabled"] and gone["next_run_at"] is None
+    assert [r["status"] for r in db.residents.runs(routine["id"])] == ["failed"] * 3
+
+
+def test_a_check_still_knows_its_reports_after_many_quiet_runs(tmp_path):
+    db = DB(tmp_path / "db.sqlite")
+    db.residents.put_resident("agent", home_chat_id="home")
+    sched = residents.Scheduler(db.residents, residents.Host(), clock=lambda: 1000.0, settles=False)
+    routine = sched.add("agent", "Certificate", "Check the certificate.", "every 30m")
+    rid = db.residents.claim(routine, 0)
+    db.residents.set_run(rid, status="reported", delivered=1, result="The certificate expires on Friday")
+    for slot in range(1, 15):
+        db.residents.set_run(db.residents.claim(routine, slot), status="quiet" if slot % 3 else "failed")
+    db.residents.claim(routine, 15)                      # the run now starting
+    assert sched._told(routine) == ["The certificate expires on Friday"]
+
+
+def test_a_task_report_is_delivered_whatever_its_last_words(tmp_path):
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+    db = DB(tmp_path / "db.sqlite")
+    db.residents.put_resident("agent", home_chat_id="home")
+    host = residents.Host()
+    host.changed, host.deliver = Mock(), AsyncMock()
+    sched = residents.Scheduler(db.residents, host, clock=lambda: 1000.0, settles=False)
+    task = sched.add("agent", "Quote", "Did the vendor reply?", "daily 09:00", kind="task")
+    check = sched.add("agent", "Inbox", "Anything new?", "daily 09:00")
+    text = "Checked the mail for the quote.\nNo reply."
+
+    async def go():
+        for routine in (task, check):
+            await sched._finish(db.residents.claim(routine, 1), routine, residents.Outcome(text=text))
+        # A task its gate ended is still quiet: there was nothing to run.
+        await sched._finish(db.residents.claim(task, 2), task,
+                            residents.Outcome(text=residents.SILENT_MARKER, gated=True))
+    asyncio.run(go())
+    assert [(c.args[1]["id"], c.args[3]) for c in host.deliver.await_args_list] == [(task["id"], text)]
+    assert [r["status"] for r in db.residents.runs(task["id"])] == ["quiet", "reported"]
+    assert db.residents.runs(check["id"])[0]["status"] == "quiet"
 
 
 def test_a_daily_routine_whose_streak_was_broken_by_a_success_says_nothing(tmp_path):

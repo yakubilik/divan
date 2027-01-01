@@ -62,6 +62,13 @@ def house_style() -> str:
         return ""
 
 
+def divan_cli(python: str | None = None) -> str:
+    """The command an agent runs this computer's `divan` with. `-P` keeps the
+    folder the command is run in off the module path: a chat's folder may hold
+    a `divan` package of its own, and that is not the one to run."""
+    return f"{python or sys.executable} -P -m divan"
+
+
 def secret_line() -> str:
     """How an agent uses a key without it becoming a program's argument, and hands
     one to the person. Another user of the computer reads every running program's
@@ -78,7 +85,7 @@ def secret_line() -> str:
         "Where this computer is set to ask, a call that sends a key waits for the person's approval: "
         "an unattended run should not depend on one. "
         "To give the person a key or password, keep it in the keychain "
-        f"(`… | {sys.executable} -m divan secret put NAME --label 'OpenAI key'`, value on stdin) "
+        f"(`… | {divan_cli()} secret put NAME --label 'OpenAI key'`, value on stdin) "
         "or use an existing `rac-secret-…` item, and write `[secret-share rac-secret-NAME label]` "
         "in your reply: the app shows a chip that copies the value on a tap, for one hour."
     )
@@ -133,7 +140,7 @@ def captcha_line() -> str:
         "a DevTools screenshot that the page shows the sign-in form, and drive the browser headless "
         "at phone size (`--headless=new --window-size=430,900`): a headed one on a sleeping screen "
         "streams nothing. Run "
-        f"`{sys.executable} -m divan handover --reason captcha|login|code` (`--port N` the DevTools "
+        f"`{divan_cli()} handover --reason captcha|login|code` (`--port N` the DevTools "
         "port, `--url-match` part of the tab's address, `--until url:/home` or `selector:CSS` once "
         "done) and wait: they tap and type into the card themselves. You get back only "
         "`outcome: done`, `cancelled` or `timeout`, never what they typed; exit 0 means done, carry "
@@ -195,7 +202,7 @@ def agent_note_line() -> str:
     """How an agent writes to another agent's chat without it reading as the person."""
     return (
         "To message another agent, run "
-        f"`{sys.executable} -m divan chat send --to CHAT_ID --from-chat $DIVAN_CHAT_ID 'text'` "
+        f"`{divan_cli()} chat send --to CHAT_ID --from-chat $DIVAN_CHAT_ID 'text'` "
         "(text '-' reads stdin). It starts a turn in that chat, marked as a note from you: "
         "the app folds it into one line and sends the person no push. Say in the text who you "
         "are and what you need; the other agent reads it as a message. Never send into another "
