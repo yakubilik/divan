@@ -45,6 +45,81 @@ def _answers(port: int) -> bool:
         return False
 
 
+def _listener_mine(port: int, proc: str = "/proc") -> bool | None:
+    """Whether what listens on this TCP port runs as this user. None when
+    nothing does, or when this computer cannot say (Windows)."""
+    uid = os.getuid() if hasattr(os, "getuid") else None
+    if uid is None:
+        return None
+    if sys.platform.startswith("linux"):
+        owners: set[int] = set()
+        for name in ("net/tcp", "net/tcp6"):
+            try:
+                rows = Path(proc, name).read_text().splitlines()[1:]
+            except OSError:
+                continue
+            for row in rows:
+                f = row.split()
+                # local address, remote address, state (0A is LISTEN), ..., uid
+                if len(f) > 7 and f[3] == "0A" and int(f[1].rsplit(":", 1)[1], 16) == port:
+                    owners.add(int(f[7]))
+        return (uid in owners) if owners else None
+    if sys.platform == "darwin":
+        if not _answers(port):
+            return None
+        import subprocess
+        try:
+            r = subprocess.run(["/usr/sbin/lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-Fu"],
+                               capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        # lsof lists only the processes this user may look into: another
+        # user's listener is not in it, even though it answers.
+        return uid in {int(ln[1:]) for ln in r.stdout.splitlines() if ln[:1] == "u" and ln[1:].isdigit()}
+    return None
+
+
+def _own_daemon(port: int) -> None:
+    """Refuse to go on when what answers on the daemon's port is not this
+    user's own process. A command hands the daemon a token it mints; on a
+    computer with other users, any of them may take the port while the daemon
+    is down and keep what is sent to it."""
+    if _listener_mine(port) is False:
+        raise SystemExit(f"What answers on port {port} is not a process of this user, so it is not this "
+                         "user's daemon: nothing was sent to it.")
+
+
+def _open_panel(url: str) -> None:
+    """Open the panel's address in the browser without it becoming a
+    program's argument: it carries a lasting token, and every user of the
+    computer can read a program's arguments. On a Mac it goes to AppleScript
+    on stdin; on Windows to the shell's own call; elsewhere the browser is
+    given a private page, readable by this user alone, that sends it on and is
+    removed a minute later."""
+    import subprocess
+    if sys.platform == "darwin":
+        subprocess.run(["/usr/bin/osascript", "-"], input=f'open location "{url}"\n', text=True,
+                       capture_output=True, timeout=30)
+        return
+    if sys.platform == "win32":
+        os.startfile(url)        # noqa: S606 - ShellExecute, no command line of its own
+        return
+    import html
+    import tempfile
+    import webbrowser
+    where = os.environ.get("XDG_RUNTIME_DIR") or None
+    folder = tempfile.mkdtemp(prefix="divan-panel-", dir=where if where and os.path.isdir(where) else None)
+    page = Path(folder) / "open.html"
+    fd = os.open(page, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(f'<!doctype html><meta http-equiv="refresh" content="0;url={html.escape(url)}">'
+                f"<script>location.replace({json.dumps(url)})</script>")
+    webbrowser.open(page.as_uri())
+    subprocess.Popen([sys.executable, "-c", "import shutil, sys, time; time.sleep(60); shutil.rmtree(sys.argv[1], True)",
+                      folder], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+
+
 async def _serve_board(server) -> None:
     # Binding here keeps a collision on the optional board port from making
     # uvicorn exit the process that also serves chats.
@@ -482,6 +557,7 @@ def cmd_handover(args: argparse.Namespace) -> None:
             "chat_id": os.environ.get("DIVAN_CHAT_ID") or None}
 
     async def run() -> dict:
+        _own_daemon(cfg.port)
         dev, token = cfg.add_device("cli")
         try:
             uri = f"ws://127.0.0.1:{cfg.port}/ws?token={token}"
@@ -603,6 +679,8 @@ def cmd_web(args: argparse.Namespace) -> None:
     # in. The device is marked as the tunnel's, which is the only door its
     # token opens; otherwise it is a device like any other — its own line in
     # `devices`, revocable on its own.
+    if not args.at:
+        _own_daemon(cfg.port)
     dev, token = cfg.add_device(args.name, tunnel=bool(args.at))
     host, port = (args.at, 443) if args.at else ("127.0.0.1", cfg.port)
     scheme = "https" if args.at else "http"
@@ -618,8 +696,7 @@ def cmd_web(args: argparse.Namespace) -> None:
               "\naddress along with every other. Add the browser's address to"
               "\n~/.divan/config.toml first — see docs/TUNNEL.md.")
     if not args.no_open and not args.at:
-        import webbrowser
-        webbrowser.open(url)
+        _open_panel(url)
 
 
 def cmd_preview(args: argparse.Namespace) -> None:
@@ -701,7 +778,10 @@ def cmd_peer(args: argparse.Namespace) -> None:
 
     `add` takes the link `divan pair` printed on that computer, proves it by
     connecting with it, and keeps it in peers.json. The token is never printed
-    back: `list` shows names and addresses only.
+    back: `list` shows names and addresses only. The link carries a lasting
+    token, so it is read from stdin (`-` or no link given), or asked for
+    without an echo at a terminal, rather than taken as an argument, which
+    every user of the computer can read with `ps`.
     """
     from . import fleet, link_peer
     cfg = Config.load()
@@ -731,10 +811,11 @@ def cmd_peer(args: argparse.Namespace) -> None:
     if owner and names and owner not in names:
         print(f"no such person: {owner}", file=sys.stderr)
         sys.exit(2)
+    text = _peer_link(args.target)
     from . import link
     identity = link.link_dir() / "identity.pem"
     try:
-        fields = asyncio.run(fleet.register(args.target, link.Identity.load().fp if identity.exists() else ""))
+        fields = asyncio.run(fleet.register(text, link.Identity.load().fp if identity.exists() else ""))
     except fleet.PeerError as exc:
         print(f"{exc.code}: {exc}", file=sys.stderr)
         sys.exit(2)
@@ -751,6 +832,25 @@ def cmd_peer(args: argparse.Namespace) -> None:
     if replaced is not None:
         asyncio.run(fleet.retire(replaced, old_pem, peers))
     print(f"{'re-paired' if replaced else 'registered'} {peer.name} ({peer.id}) at {peer.addr}")
+
+
+def _peer_link(target: str) -> str:
+    """The pairing link for `peer add`: from stdin or a prompt that does not
+    echo it; an argument still works, with a word about `ps`."""
+    if target and target != "-":
+        print("note: a link given as an argument is readable by every user of this computer while the "
+              "command runs; next time give it on stdin: divan peer add < link.txt", file=sys.stderr)
+        return target
+    if sys.stdin is not None and sys.stdin.isatty():
+        import getpass
+        text = getpass.getpass("The link `divan pair` printed on the other computer: ")
+    else:
+        text = sys.stdin.readline() if sys.stdin is not None else ""
+    text = text.strip()
+    if not text:
+        print("no link: give the one `divan pair` printed on stdin (divan peer add < link.txt)", file=sys.stderr)
+        sys.exit(2)
+    return text
 
 
 class _Local(Exception):
@@ -976,6 +1076,7 @@ async def _protocol(cfg: Config, typ: str, data: dict) -> dict:
     is a key nobody knows is there.
     """
     import websockets
+    _own_daemon(cfg.port)
     dev, token = cfg.add_device("cli", cli=True)
     try:
         uri = f"ws://127.0.0.1:{cfg.port}/ws?token={token}"
@@ -1189,6 +1290,7 @@ class _Link:
 
 async def _demo_seed(cfg: Config, folder: Path) -> dict:
     import websockets
+    _own_daemon(cfg.port)
     dev, token = cfg.add_device("cli")
     made = {"project": 0, "cards": 0, "chat": 0}
     try:
@@ -1504,7 +1606,9 @@ def main() -> None:
     s.set_defaults(fn=cmd_demo_seed)
     s = sub.add_parser("peer", help="the other computers this one shows in the panel")
     s.add_argument("what", choices=["add", "list", "remove"])
-    s.add_argument("target", nargs="?", default="", help="add: the link `divan pair` or `divan pair --link` printed; remove: the peer id")
+    s.add_argument("target", nargs="?", default="",
+                   help="remove: the peer id. add: - (or nothing) reads the link `divan pair` or "
+                        "`divan pair --link` printed from stdin, or asks for it at a terminal")
     s.add_argument("--owner", help="whose credential it is (a name in `people`); default the first")
     s.add_argument("--replace", metavar="ID", help="add: the row this is another way to reach, which keeps its id")
     s.set_defaults(fn=cmd_peer)

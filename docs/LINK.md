@@ -342,9 +342,13 @@ come through the door too, so that the two need no network in common. On this
 one, `divan pair --link`; on the other:
 
 ```bash
-divan peer add 'divan://link?…'                # a new row
-divan peer add --replace <id> 'divan://link?…' # the row it had on the tailnet
+divan peer add                  # a new row; paste the link when asked
+divan peer add --replace <id>   # the row it had on the tailnet
+pbpaste | divan peer add -      # or the link on stdin
 ```
+
+The link is read from stdin or asked for without an echo, never taken as
+an argument: every user of a computer can read a program's arguments.
 
 The other daemon then does what a phone does (`daemon/divan/link_peer.py`): a
 key of its own, in `~/.divan/link/peers/`, the pin checked before a byte is

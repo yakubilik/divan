@@ -478,8 +478,8 @@ computers and relays to them (`daemon/divan/fleet.py`).
   `divan pair` printed (or its QR JSON), connects with it before anything is
   written, and keeps the credential in `~/.divan/peers.json` (mode 600). Pairing
   the same address again replaces the credential and keeps the row's id. `divan
-  peer add <link>`, `divan peer list` and `divan peer remove <id>` do the same
-  from a shell. Being on the tailnet makes nothing a peer. A link-door code
+  peer add` (the link on stdin, or asked for at a terminal), `divan peer list`
+  and `divan peer remove <id>` do the same from a shell. Being on the tailnet makes nothing a peer. A link-door code
   (`divan pair --link`) is taken as well: the peer is then reached through its
   door (`docs/LINK.md`), and its `host` and `port` are a loopback port of this
   daemon's; `addr` is the door's. `--replace <id>` keeps an existing row.
