@@ -88,6 +88,26 @@ UPLOAD_DIR = CONFIG_DIR / "uploads"
 SCRATCH_DIR = CONFIG_DIR / "scratch"
 
 
+def private_home() -> None:
+    """The home, made if missing, and this user's alone (0700) however it was
+    made: it holds every chat. `mkdir(mode=...)` does not change a folder that
+    is already there, and the installer or the first log line may have made
+    this one with the umask's mode."""
+    CONFIG_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    owner_only(CONFIG_DIR, 0o700)
+
+
+def owner_only(path: Path, mode: int) -> None:
+    """Give `path` `mode` when it lets anybody but its owner in. A path this
+    user does not own is left as it is, and so is one on a system without
+    such modes."""
+    try:
+        if os.stat(path).st_mode & 0o077:
+            os.chmod(path, mode)
+    except OSError:
+        pass
+
+
 def chat_scratch_name(chat_id: str) -> str:
     """The name of the chat's folder under the scratch root: one path part, never `..`."""
     return re.sub(r"[^A-Za-z0-9_.-]", "_", chat_id).strip(".") or "chat"

@@ -185,10 +185,13 @@ export const answerBoardItem = (key: string, itemId: string, text: string) =>
   call<{ item: BoardItem; event: BoardEvent }>(key, 'board.answer', { item_id: itemId, text });
 
 /** The admin's decision on a production request. The computer gives the tool
- *  that makes it two minutes, so the answer is waited for a little longer. */
-export const decideBoardRequest = (key: string, itemId: string, decision: 'approve' | 'reject', note: string) =>
+ *  that makes it two minutes, so the answer is waited for a little longer.
+ *  `digest` is the request's as it was shown (`BoardRequest.digest`): an
+ *  approval of a request changed since is refused. */
+export const decideBoardRequest = (key: string, itemId: string, decision: 'approve' | 'reject', note: string,
+                                   digest = '') =>
   call<{ item: BoardItem }>(key, 'board.request.decide',
-    { item_id: itemId, decision, ...(note ? { note } : {}) }, 130_000);
+    { item_id: itemId, decision, ...(note ? { note } : {}), ...(digest ? { digest } : {}) }, 130_000);
 
 /** A planning write to the company board: the backlog's drag, the sprints and
  *  the meetings (docs/PROTOCOL.md, *The company board*). */

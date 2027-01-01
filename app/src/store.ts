@@ -4,7 +4,8 @@ import * as LocalAuthentication from 'expo-local-authentication';
 import { Directory, File, Paths } from 'expo-file-system';
 import { useCallback, useSyncExternalStore } from 'react';
 import { callOnce, client, httpBase, type ConnStatus } from './ws';
-import { addressOf, reach, ready as reachable, sameComputer, unreach, callHost } from './reach';
+import { addressOf, onSuspendLinks, reach, ready as reachable, sameComputer, suspendLinks, unreach, callHost } from './reach';
+import { IMPORT_TIMEOUT_MS } from './signin-cleanup';
 import { activeLang, errText, langVersionNow, onLang, setComputerLang, setLangPref, t as tt, type Key, type LangPref } from './i18n';
 import { dismissChatNotifications } from './push';
 import type { AccountSharing, Agent, AgentLooks, BoardItem, BoardItemDetail, BoardSame, BoardSnapshot, Catalog, Chat, CliAccount, DivanCard, DivanCardDetail, DivanColumn, DivanExecutor, DivanSnapshot, LimitWindow, LimitsEvent, PoolAccount, PoolSettings, UpdateStatus, Provider, Defaults, Group, HostConfig, HostInfo, LoginDone, LoginPrompt, Project, RacEvent, QueueNotice, Resident, RunPage, TicketReport, ToolStatus, UstabasiSnapshot } from './protocol';
@@ -86,7 +87,10 @@ export const HISTORY_STORAGE: HistoryStorage = {
  *  flight below: nothing a screen draws, and `forgetChat` needs it too. */
 export const history = new History({ storage: HISTORY_STORAGE });
 /** Write what is waiting, now: the app is leaving the foreground. */
-export function saveHistoryNow(): Promise<void> { return history.flush(); }
+export function saveHistoryNow(): Promise<void> {
+  suspendLinks();
+  return history.flush();
+}
 
 /** How a chat row draws the agent it runs as. */
 /** `image` (a data URI) is the agent's own picture, drawn in place of its glyph. */
@@ -292,8 +296,8 @@ interface State {
    *  Queued starts nothing. Which machine it goes to and what it carries are
    *  `src/compose.ts`'s; what is here is the pair of requests it takes — the
    *  card, and then that machine's board again, so the board the phone lands on
-   *  already has it. */
-  createCard: (what: { host: string; card: Filing }) => Promise<void>;
+   *  already has it. Answers with the card as it was written. */
+  createCard: (what: { host: string; card: Filing }) => Promise<DivanCard>;
   /** A page of what the agent on a ticket has printed. Nothing of it is kept
    *  here: the log is a river and only the page being read is worth holding,
    *  which is the screen's business and not the store's. */
@@ -697,6 +701,14 @@ export const useStore = create<State>((set, get) => {
       void SecureStore.setItemAsync(HOSTS_KEY, storedHosts(hosts)).catch(() => {});
       void history.forgetHost(id);
     }
+  }));
+
+  // Leaving the foreground drops cached loopback ports (`reach.ts`); stop a
+  // linked computer's socket retries too so nothing dials the old port before
+  // `foreground` opens and proves a new listener.
+  unsubs.push(onSuspendLinks(() => {
+    if (redial) { clearTimeout(redial); redial = null; }
+    if (get().host?.link) client.disconnect();
   }));
 
   async function afterConnect(attempt = 0): Promise<void> {
@@ -2279,6 +2291,7 @@ export const useStore = create<State>((set, get) => {
       // done. Best effort and only that machine: the board is already right
       // without it, and a quiet one's read runs to the timeout.
       void get().loadDivan(host);
+      return made;
     },
 
     noteTicket: async (id, text) => {
@@ -2311,9 +2324,11 @@ export const useStore = create<State>((set, get) => {
 
     importSignIn: async (accountId, credentials) => {
       // The blob is a bearer credential: it is passed straight through and
-      // never kept in the store or on disk.
+      // never kept in the store or on disk. The computer answers once it has
+      // proved the sign-in with a turn of the tool, which it gives 90 seconds:
+      // the phone waits longer than that.
       const r = await client.call<CliAccount & { verified: boolean; verify_error: string | null }>(
-        'account.import', { account_id: accountId, credentials });
+        'account.import', { account_id: accountId, credentials }, IMPORT_TIMEOUT_MS);
       // The import result owns transfer progress; a list refresh cannot undo it.
       void get().loadAccounts().catch(() => {});
       return r;

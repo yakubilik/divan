@@ -10,12 +10,13 @@ import * as ScreenOrientation from 'expo-screen-orientation';
 import * as Clipboard from 'expo-clipboard';
 import { useStore, useT } from '../src/store';
 import { client } from '../src/ws';
-import { addressOf } from '../src/reach';
+import { addressOf, useAddressOf } from '../src/reach';
 import { useColors } from '../src/theme';
 import { Icon, Spinner, Text, TextInput } from '../src/components/ui';
 import { alert } from '../src/components/overlay';
 import {
-  CLIPBOARD_MAX, COPY_SETTLE_MS, clipboardMods, controlBlocker, type ScreenCaps,
+  CLIPBOARD_MAX, COPY_SETTLE_MS, FRAME_IDLE_MS, FRAME_STALL_MS, FULL_FRAME, WATCHDOG_MS, bankWheel, clipboardMods,
+  controlBlocker, frameWidth, nextBudget, nextTap, tapActions, type FrameBudget, type ScreenCaps, type TapRun,
 } from '../src/screen';
 
 /** The computer's screen, in your hand.
@@ -39,9 +40,6 @@ import {
  *  right-click, and how far it can travel before it stops being a tap at all. */
 const LONG_PRESS_MS = 450;
 const TAP_SLOP = 8;
-/** Wheel notches per point of two-finger travel. One notch is 120 on Windows;
- *  a finger moving a centimetre should turn into a line or two, not a page. */
-const WHEEL_PER_PT = 3;
 /** How far two fingers have to disagree before it is a pinch, and how far they
  *  have to travel together before it is anything at all. */
 const PINCH_SLOP = 14;
@@ -133,8 +131,14 @@ export default function Screen() {
   const tick = useRef(0);
   const alive = useRef(true);
 
-  const at = host && addressOf(host);
+  const at = useAddressOf(host);
   const base = at ? `http://${at.host}:${at.port}` : null;
+  useEffect(() => {
+    if (!base) {
+      askedAt.current = 0;
+      setSlots([null, null]);
+    }
+  }, [base]);
 
   // Which slot is on screen, in a ref as well as in state. `nextFrame` is
   // called from a timer set before the state has settled, and reading `front`
@@ -143,29 +147,40 @@ export default function Screen() {
   // another frame. Two pictures in and the view froze while input kept working,
   // which is exactly what it looked like from the phone.
   const frontRef = useRef(0);
+  // When the last picture was drawn, and when the one on its way was asked for
+  // (0: none is).
   const lastAt = useRef(0);
+  const askedAt = useRef(0);
+  // How big and how sharp the next picture is asked for: smaller after a slow
+  // one, back up after quick ones.
+  const budget = useRef<FrameBudget>(FULL_FRAME);
 
   const nextFrame = useCallback(() => {
-    if (!alive.current || !base || !host) return;
+    const nowAt = host && addressOf(host);
+    if (!alive.current || !nowAt || !host) return;
+    const nowBase = `http://${nowAt.host}:${nowAt.port}`;
     tick.current += 1;
     // As many pixels as the phone can actually draw, and more again when zoomed
     // in. A 1280-wide frame stretched across a 3440-wide desktop is mush, and
     // the grab is no slower for the extra — JPEG straight out of the capture
-    // costs about the same at any size.
+    // costs about the same at any size. The line it comes down is another
+    // matter, and `budget` is how it is heard.
     const b = boxRef.current;
-    const want = (b ? PixelRatio.getPixelSizeForLayoutSize(b.width) : 1280) * Math.min(xfRef.current.s, 2);
-    const w = Math.max(640, Math.min(3840, Math.round(want)));
-    const uri = `${base}/screen.jpg?token=${encodeURIComponent(host.token)}&w=${w}&q=72`
+    const w = frameWidth(b ? PixelRatio.getPixelSizeForLayoutSize(b.width) : 1280, xfRef.current.s, budget.current);
+    const uri = `${nowBase}/screen.jpg?token=${encodeURIComponent(host.token)}&w=${w}&q=${budget.current.q}`
       + `&display=${encodeURIComponent(displayRef.current)}&t=${tick.current}`;
     const back = frontRef.current === 0 ? 1 : 0;
+    askedAt.current = Date.now();
     setSlots((s) => (back === 1 ? [s[0], uri] : [uri, s[1]]));
   }, [base, host]);
 
   // Each frame asks for the next one once it has arrived, so the phone never
   // queues requests it cannot draw — a slow link simply runs at fewer frames a
-  // second instead of falling further behind with every one.
+  // second, and on smaller ones, instead of falling further behind with every one.
   const onFrame = useCallback(() => {
     if (!alive.current) return;
+    if (askedAt.current) budget.current = nextBudget(budget.current, Date.now() - askedAt.current);
+    askedAt.current = 0;
     frontRef.current = frontRef.current === 0 ? 1 : 0;
     setFront(frontRef.current);
     setError(null);
@@ -175,17 +190,21 @@ export default function Screen() {
 
   // A chain is only as good as its weakest link, and this one is a picture
   // loading. A frame that never arrives and never errors — a dropped request on
-  // a sleeping radio — ends the stream silently. Ask again if nothing has been
-  // drawn for a while; the cost of one extra request is nothing next to a view
-  // that has quietly stopped.
+  // a sleeping radio — ends the stream silently. So a picture still on its way
+  // after FRAME_STALL_MS is asked for again, smaller, and a chain with nothing
+  // on its way is started again. A picture that is merely slow is left to
+  // arrive: asking again for it starts its download over.
   useEffect(() => {
     if (!caps?.view) return;
     const t = setInterval(() => {
-      if (lastAt.current && Date.now() - lastAt.current > 4000) {
-        lastAt.current = Date.now();
+      const now = Date.now();
+      if (askedAt.current ? now - askedAt.current > FRAME_STALL_MS
+        : !!lastAt.current && now - lastAt.current > FRAME_IDLE_MS) {
+        if (askedAt.current) budget.current = nextBudget(budget.current, Infinity);
+        lastAt.current = now;
         nextFrame();
       }
-    }, 2000);
+    }, WATCHDOG_MS);
     return () => clearInterval(t);
   }, [caps?.view, nextFrame]);
 
@@ -295,12 +314,14 @@ export default function Screen() {
     // The long press has already sent its right-click: the rest of this touch
     // sends nothing, or the lift lands as a left-click on the menu it opened.
     menued: false,
-    wheelY: 0, wheelX: 0, two: false,
-    // What the second finger found when it arrived, and what the pair of them
-    // turned out to mean.
-    startDist: 0, startMidX: 0, startMidY: 0,
+    wheel: { x: 0, y: 0 }, two: false,
+    // What the second finger found when it arrived, where the pair of them
+    // were at the last move, and what they turned out to mean.
+    startDist: 0, startMidX: 0, startMidY: 0, lastMidX: 0, lastMidY: 0,
     startS: 1, startTx: 0, startTy: 0,
     mode: null as null | 'zoom' | 'pan' | 'wheel',
+    // The taps of a double- or triple-click so far.
+    taps: null as TapRun | null,
   }).current;
   const fitRef = useRef<Fit | null>(null);
   fitRef.current = fit(box, aspect);
@@ -323,7 +344,11 @@ export default function Screen() {
     y: t.pageY - origin.current.y,
   }), []);
 
-  const norm = useCallback((px: number, py: number) => {
+  /** A point on the canvas as 0..1 across the computer's screen, or null off
+   *  the picture. `edge` holds it to the picture's edge instead: a drag that
+   *  goes past the picture takes the pointer to the edge of the screen and
+   *  lets go there, not wherever it started. */
+  const norm = useCallback((px: number, py: number, edge = false) => {
     const f = fitRef.current;
     const b = boxRef.current;
     const v = xfRef.current;
@@ -335,9 +360,24 @@ export default function Screen() {
     const uy = cy + (py - cy - v.ty) / v.s;
     const x = (ux - f.x) / f.w;
     const y = (uy - f.y) / f.h;
+    if (edge) return { x: Math.max(0, Math.min(1, x)), y: Math.max(0, Math.min(1, y)) };
     if (x < 0 || x > 1 || y < 0 || y > 1) return null;
     return { x, y };
   }, []);
+
+  /** Two fingers are down: what they are about is measured from here. */
+  const seedTwo = (t0: { pageX: number; pageY: number }, t1: { pageX: number; pageY: number }) => {
+    const a = local(t0), b2 = local(t1);
+    gesture.two = true;
+    gesture.mode = null;
+    gesture.startDist = Math.hypot(a.x - b2.x, a.y - b2.y);
+    gesture.startMidX = gesture.lastMidX = (a.x + b2.x) / 2;
+    gesture.startMidY = gesture.lastMidY = (a.y + b2.y) / 2;
+    gesture.startS = xfRef.current.s;
+    gesture.startTx = xfRef.current.tx;
+    gesture.startTy = xfRef.current.ty;
+    gesture.wheel = { x: 0, y: 0 };
+  };
 
   const controllable = !!caps?.control && !!caps?.enabled;
   const blocker = controlBlocker(caps, T);
@@ -357,16 +397,19 @@ export default function Screen() {
     onPanResponderGrant: (e) => {
       const t = e.nativeEvent;
       const at = local(t);
-      gesture.two = (t.touches?.length ?? 1) > 1;
+      gesture.two = false;
       gesture.startX = at.x;
       gesture.startY = at.y;
       gesture.startAt = Date.now();
       gesture.moved = false;
       gesture.dragging = false;
       gesture.menued = false;
-      gesture.wheelY = 0;
-      gesture.wheelX = 0;
+      gesture.wheel = { x: 0, y: 0 };
       gesture.mode = null;
+      // Two fingers usually land in the same instant, and then there is no
+      // move on which the second one arrives: they are measured from here.
+      const [t0, t1] = t.touches ?? [];
+      if (t0 && t1) seedTwo(t0, t1);
       if (gesture.two || !controllableRef.current) return;
       // Resting a finger is a right-click. It fires on the timer rather than on
       // release so it feels like the platform's own long-press.
@@ -398,16 +441,7 @@ export default function Screen() {
           // The second finger has just landed. Seed from here rather than from
           // wherever the first one started, and let go of any drag in progress
           // — a drag that ends in a pinch never meant to be a drag.
-          gesture.two = true;
-          gesture.mode = null;
-          gesture.startDist = dist;
-          gesture.startMidX = midX;
-          gesture.startMidY = midY;
-          gesture.startS = xfRef.current.s;
-          gesture.startTx = xfRef.current.tx;
-          gesture.startTy = xfRef.current.ty;
-          gesture.wheelY = 0;
-          gesture.wheelX = 0;
+          seedTwo(t0, t1);
           if (gesture.dragging && controllableRef.current) send({ kind: 'up', button: 'left' });
           gesture.dragging = false;
           if (gesture.longTimer) { clearTimeout(gesture.longTimer); gesture.longTimer = null; }
@@ -423,6 +457,14 @@ export default function Screen() {
             gesture.mode = xfRef.current.s > 1.01 ? 'pan' : 'wheel';
           else return;
         }
+        // How far the pair went since the last move, or since they landed on
+        // the move that decided what they meant. The responder's own dx and dy
+        // are the travel since the touch began, and adding those up on every
+        // move turned a short swipe into pages.
+        const stepX = midX - gesture.lastMidX;
+        const stepY = midY - gesture.lastMidY;
+        gesture.lastMidX = midX;
+        gesture.lastMidY = midY;
 
         if (gesture.mode === 'zoom' && box && gesture.startDist > 0) {
           const s = Math.max(1, Math.min(MAX_ZOOM, gesture.startS * (dist / gesture.startDist)));
@@ -448,16 +490,13 @@ export default function Screen() {
         if (gesture.mode === 'wheel') {
           if (!controllableRef.current) return;
           // Wheel notches are whole numbers, so travel is banked until there is
-          // one to send rather than rounded away on every frame.
-          gesture.wheelY += g.dy * WHEEL_PER_PT;
-          gesture.wheelX += g.dx * WHEEL_PER_PT;
-          const dy = Math.trunc(gesture.wheelY / 120) * 120;
-          const dx = Math.trunc(gesture.wheelX / 120) * 120;
-          if (dy || dx) {
-            gesture.wheelY -= dy;
-            gesture.wheelX -= dx;
+          // one to send rather than rounded away on every frame: the page moves
+          // as far as the fingers did.
+          const w = bankWheel(gesture.wheel, stepX, stepY);
+          gesture.wheel = w.bank;
+          if (w.dy || w.dx) {
             const p = norm(gesture.startMidX, gesture.startMidY);
-            send({ kind: 'scroll', dy, dx: -dx, ...(p ?? {}) });
+            send({ kind: 'scroll', dy: w.dy, dx: w.dx, ...(p ?? {}) });
           }
         }
         return;
@@ -469,16 +508,15 @@ export default function Screen() {
       if (!controllableRef.current) return;
       if (!gesture.moved) return;
       if (gesture.longTimer) { clearTimeout(gesture.longTimer); gesture.longTimer = null; }
-      const here = local(e.nativeEvent);
-      const p = norm(here.x, here.y);
-      if (!p) return;
       if (!gesture.dragging) {
         const from = norm(gesture.startX, gesture.startY);
         if (!from) return;
         gesture.dragging = true;
         send({ kind: 'down', button: 'left', x: from.x, y: from.y });
       }
-      send({ kind: 'move', x: p.x, y: p.y });
+      const here = local(e.nativeEvent);
+      const p = norm(here.x, here.y, true);
+      if (p) send({ kind: 'move', x: p.x, y: p.y });
     },
     onPanResponderRelease: (e) => {
       if (gesture.longTimer) { clearTimeout(gesture.longTimer); gesture.longTimer = null; }
@@ -490,15 +528,22 @@ export default function Screen() {
         return;
       }
       const up = local(e.nativeEvent);
-      const p = norm(up.x, up.y) ?? norm(gesture.startX, gesture.startY);
-      if (!p) return;
       if (gesture.dragging) {
-        send({ kind: 'up', button: 'left', x: p.x, y: p.y });
-      } else {
-        Haptics.selectionAsync().catch(() => {});
-        send({ kind: 'click', button: 'left', x: p.x, y: p.y });
+        // Let go where the finger did, held to the picture's edge.
+        const p = norm(up.x, up.y, true);
+        send({ kind: 'up', button: 'left', ...(p ?? {}) });
+        gesture.dragging = false;
+        gesture.taps = null;
+        return;
       }
-      gesture.dragging = false;
+      // A tap: where it lifted, or where it landed if that was off the picture.
+      const here = norm(up.x, up.y) ? up : { x: gesture.startX, y: gesture.startY };
+      const run = nextTap(gesture.taps, Date.now(), here.x, here.y);
+      const p = norm(run.x, run.y);
+      if (!p) return;
+      gesture.taps = run;
+      Haptics.selectionAsync().catch(() => {});
+      send(...tapActions(run.n, p.x, p.y));
     },
     onPanResponderTerminate: () => {
       if (gesture.longTimer) { clearTimeout(gesture.longTimer); gesture.longTimer = null; }
@@ -545,6 +590,9 @@ export default function Screen() {
             }}
             onLoadEnd={() => { if (i !== front) onFrame(); }}
             onError={() => {
+              // Often a line too slow for the picture: the next one is smaller.
+              askedAt.current = 0;
+              budget.current = nextBudget(budget.current, Infinity);
               setError(T('scrCouldNotRead'));
               setTimeout(() => nextFrame(), 1500);
             }}

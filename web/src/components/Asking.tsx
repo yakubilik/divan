@@ -17,8 +17,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useCornerMoved } from '../lib/corner';
 import { ticketNote } from '../lib/actions';
 import {
-  PHASE_WORD, pending, phase, points, sync, useAsking, type Pending, type Phase, type Thread,
+  PHASE_WORD, answerDraft, pending, phase, points, sync, useAsking, type Drafted, type Pending, type Phase, type Thread,
 } from '../lib/asking';
+import { draftText, unsent, useDrafts } from '../lib/drafts';
 import { cardAt, useDivanStore, type DivanView } from '../lib/divan';
 import { useFleet } from '../lib/fleet';
 import { useAnswered } from '../lib/first-pass';
@@ -70,10 +71,18 @@ const ROOMY = 1100;
 export function useAskingRoom(view: DivanView): number {
   const state = useAsking();
   const hosts = useFleet((s) => s.hosts);
-  const open = useMemo(() => sync(state, pending(view, hosts), view, Date.now() / 1000, hosts).threads.length > 0,
-    [state, view, hosts]);
+  const drafted = useDrafted();
+  const open = useMemo(() => sync(state, pending(view, hosts), view, Date.now() / 1000, hosts, drafted).threads.length > 0,
+    [state, view, hosts, drafted]);
   const vp = useViewport();
   return open && vp.width >= ROOMY ? 24 + SIZE.panel + 30 + 16 : 0;
+}
+
+/** Which threads have an answer typed and not sent: those stay open when
+ *  their question is settled somewhere else, so the words are not lost. */
+function useDrafted(): Drafted {
+  const typed = useDrafts((s) => s.text);
+  return useMemo(() => (id: string) => !!typed[answerDraft(id)]?.trim(), [typed]);
 }
 
 export function Asking({ view }: { view: DivanView }) {
@@ -81,13 +90,14 @@ export function Asking({ view }: { view: DivanView }) {
   const asking = useMemo(() => pending(view, hosts), [view, hosts]);
   const state = useAsking();
   const vp = useViewport();
+  const drafted = useDrafted();
   // Narrower than ROOMY the window floats over the page: the chat's box under
   // it keeps its send disc clear (`lib/corner.ts`).
   useCornerMoved();
 
   // What is asking now, folded into what is open. The same answer twice is the
   // same state (`sync`), so a poll that changed nothing does nothing.
-  useEffect(() => { useAsking.getState().sync(asking, view, hosts); }, [asking, view, hosts]);
+  useEffect(() => { useAsking.getState().sync(asking, view, hosts, undefined, drafted); }, [asking, view, hosts, drafted]);
   // What asks comes from two places — a ticket's question from the boards, a
   // chat waiting to be allowed something from the chat lists — so on a
   // refresh the windows and their tabs are drawn once both are in, not a tab
@@ -161,7 +171,11 @@ function TicketThread({ thread: t, place, view, live }: {
 }) {
   const hosts = useFleet((s) => s.hosts);
   const state = useAsking();
-  const [text, setText] = useState('');
+  // Kept by the thread, not by this window: it is unmounted whenever another
+  // tab is opened or it is put away.
+  const key = answerDraft(t.id);
+  const text = useDrafts((s) => draftText(s, key));
+  const setText = (next: string | ((was: string) => string)) => useDrafts.getState().setText(key, next);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const end = useRef<HTMLDivElement | null>(null);
@@ -186,14 +200,17 @@ function TicketThread({ thread: t, place, view, live }: {
     return () => cancelAnimationFrame(f);
   }, [t.lines.length, p, place.height, place.width]);
 
-  const answer = async (words: string) => {
+  /** `typed` is what was in the box when it went; a pill sends words of its
+   *  own and leaves the box as it is. */
+  const answer = async (words: string, typed?: string) => {
     if (t.ticket == null || busy) return;
     setBusy(true);
     setError(null);
     try {
       await ticketNote(t.host, t.ticket, words);
       useAsking.getState().said(t.id, words);
-      setText('');
+      // What was typed while it was on its way is the next answer.
+      if (typed != null) setText((was) => unsent(was, typed));
       // The board is what says the ticket has taken it; ask the machine that
       // holds it rather than waiting out the poll. The window stays.
       void useDivanStore.getState().load(t.host);
@@ -226,7 +243,7 @@ function TicketThread({ thread: t, place, view, live }: {
           hostKey={t.host}
           placeholder={busy ? tl('askingSending') : tl('askingReplyTo', { who: t.who })} value={text}
           onChange={setText}
-          onSend={() => { const words = text.trim(); if (words) void answer(words); }}
+          onSend={() => { const words = text.trim(); if (words) void answer(words, text); }}
         />
       )}
     >

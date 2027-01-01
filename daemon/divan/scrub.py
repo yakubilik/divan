@@ -14,8 +14,12 @@ a folder of session notes, say — is listed in config.toml:
 A file is rewritten only after every key in it is in the keychain, through a
 temp file and a rename, so a reader sees the old file or the new one and never
 half of each; a JSONL line that changes is parsed and dumped again, so it is
-still one JSON object. A file touched in the last ten minutes belongs to a live
-session and is left for the next run. The database is changed in one
+still one JSON object. A `.log` is the exception: it is written over in place,
+because the process that writes it keeps it open and would go on writing to
+the old file after a rename. A file touched in the last ten minutes belongs to
+a live session and is left for the next run. In a chat's scratch folder, its
+TMPDIR, only the transcript handed to another tool is read: the rest is the
+agent's own work. The database is changed in one
 transaction with secure_delete on, then checkpointed, so the old payloads are
 not left in free pages or the WAL.
 
@@ -41,7 +45,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import secrets
+from . import secrets, utf8
 from .keychain import hint as keychain_hint
 
 LIVE_SECONDS = 600
@@ -60,6 +64,14 @@ def _transcript(path: Path) -> bool:
     if path.suffix in (".jsonl", ".log"):
         return True
     return path.suffix == ".txt" and path.parent.name == "tool-results"
+
+
+def _handoff(path: Path) -> bool:
+    """In a chat's scratch folder, only the transcript the daemon copied there
+    for the tool the chat moved to (`handoff-<provider>-<name>`): the rest is
+    the agent's own work in progress (a clone, a data set), which is not a
+    record of anything and is never rewritten."""
+    return path.name.startswith("handoff-") and _transcript(path)
 
 
 def _notes(path: Path) -> bool:
@@ -97,20 +109,25 @@ def extra_paths(home: Path) -> list[Path]:
 
 def targets(home: Path) -> list[Path]:
     """Every transcript and log, once each, symlinks not followed."""
-    roots = [
-        (_rac(home), _transcript, {"uploads", "agent-store"}),
-        (home / ".claude" / "projects", _transcript, set()),
-        (home / ".codex" / "sessions", lambda p: p.suffix == ".jsonl", set()),
+    # (root, which files, folders right under it left out, how deep: None is all the way)
+    roots: list[tuple[Path, object, set[str], int | None]] = [
+        (_rac(home), _transcript, {"uploads", "agent-store", "scratch"}, None),
+        # A chat's own folder and nothing below it: that is where a handoff lies.
+        (_rac(home) / "scratch", _handoff, set(), 1),
+        (home / ".claude" / "projects", _transcript, set(), None),
+        (home / ".codex" / "sessions", lambda p: p.suffix == ".jsonl", set(), None),
     ]
-    roots += [(p, _notes, set()) for p in extra_paths(home)]
+    roots += [(p, _notes, set(), None) for p in extra_paths(home)]
     seen: set[str] = set()
     out: list[Path] = []
-    for root, wanted, skip_dirs in roots:
+    for root, wanted, skip_dirs, depth in roots:
         if not root.is_dir():
             continue
         for dirpath, dirnames, filenames in os.walk(root):
             if Path(dirpath) == root:
                 dirnames[:] = [d for d in dirnames if d not in skip_dirs]
+            if depth is not None and len(Path(dirpath).relative_to(root).parts) >= depth:
+                dirnames[:] = []
             for name in sorted(filenames):
                 p = Path(dirpath) / name
                 if name.startswith(".") or not wanted(p):
@@ -142,10 +159,13 @@ def targets(home: Path) -> list[Path]:
 
 _LITERALS = ("sk-", "_live_", "_test_", "AKIA", "ASIA", "ghp_", "gho_", "ghu_", "ghs_", "ghr_",
              "github_pat_", "AIza", "re_", "phc_", "phx_", "sntry", "xox", "eyJ", "PRIVATE KEY")
-_NAMES = ("apikey", "api_key", "api-key", "secret", "token", "passw", "pwd",
+_NAMES = ("apikey", "api_key", "api-key", "secret", "token", "passw", "pwd", "gmail",
           "accesskey", "access_key", "access-key", "sudo", "unlock-keychain") + secrets.SAID_STEMS
+# `pw=…`, `pass: …`, `"pass": "…"`: two words too short to look for alone.
+_SHORT_NAMES = re.compile(r"(?i)(?<![a-z0-9])(?:pw|pass)['\"]?\s*[:=]")
 # What the detector is; when it changes, everything already marked clean is read again.
-_RULES = hashlib.sha256(repr(([f.pattern.pattern for f in secrets.FAMILIES], _LITERALS, _NAMES))
+_RULES = hashlib.sha256(repr(([f.pattern.pattern for f in secrets.FAMILIES], _LITERALS, _NAMES,
+                              _SHORT_NAMES.pattern))
                         .encode()).hexdigest()[:16]
 _TELEGRAM = re.compile(r":[A-Za-z0-9_\-]{35}")
 _LONG = 512
@@ -169,6 +189,8 @@ def _maybe(s: str) -> bool:
         return True
     low = s.lower()
     if any(x in low for x in _NAMES):
+        return True
+    if ("pw" in low or "pass" in low) and _SHORT_NAMES.search(s):
         return True
     return ":" in s and _TELEGRAM.search(s) is not None
 
@@ -373,6 +395,34 @@ def _write(path: Path, data: bytes, before: os.stat_result) -> bool:
     return True
 
 
+def _write_in_place(path: Path, data: bytes, before: os.stat_result) -> bool:
+    """`_write` for a log: the same file written over, unless it changed
+    since `before`.
+
+    A log is kept open by the process writing it — the daemon's own, the
+    ones launchd or a holder gives a child as its stdout and stderr — and
+    that process goes on writing to the file it opened. A new file put in
+    its place by a rename would get none of those lines, and they would go
+    with the old one. Written over, the path and the open file stay one
+    file, and what is appended next lands after the masked text.
+    """
+    fd = os.open(path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        now = os.fstat(fd)
+        if (now.st_ino, now.st_size, now.st_mtime_ns) != (before.st_ino, before.st_size, before.st_mtime_ns):
+            return False
+        os.lseek(fd, 0, os.SEEK_SET)
+        view = memoryview(data)
+        while view:
+            view = view[os.write(fd, view):]
+        os.ftruncate(fd, len(data))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    return True
+
+
 def scrub_file(run: Run, path: Path, now: float) -> os.stat_result | None:
     """Scan (and with --apply, rewrite) one file. Its stat after, or None if left."""
     st = path.stat()
@@ -391,7 +441,8 @@ def scrub_file(run: Run, path: Path, now: float) -> os.stat_result | None:
         changed = c.changed
     if not changed:
         return st
-    if not _write(path, new.encode("utf-8", errors="surrogateescape"), st):
+    write = _write_in_place if path.suffix == ".log" else _write
+    if not write(path, new.encode("utf-8", errors="surrogateescape"), st):
         run.skipped.append(str(path))
         return None
     run.changed.append(where)
@@ -401,7 +452,11 @@ def scrub_file(run: Run, path: Path, now: float) -> os.stat_result | None:
 # ── the database ──────────────────────────────────────────────────────────────
 
 def _dumps(obj, **kw) -> str:
-    """JSON as the CLIs write it; a lone surrogate, which UTF-8 cannot hold, escaped."""
+    """JSON as the CLIs write it; a lone surrogate, which UTF-8 cannot hold, escaped.
+
+    For a file, which keeps the bytes that were not UTF-8 as they were (read
+    and written with `surrogateescape`). A row of the database is written
+    with `utf8.dumps`: SQLite takes no such byte either."""
     out = json.dumps(obj, ensure_ascii=False, **kw)
     try:
         out.encode("utf-8", errors="surrogateescape")
@@ -446,7 +501,7 @@ def scrub_db(run: Run, path: Path, after_seq: int = 0, wal_pending: bool = False
                 if c.changed and not _ids_kept(obj, masked):
                     run.errors.append(f"{where}: event {seq}: masking would break an id; left as it was")
                     continue
-                new = _dumps(masked) if c.changed else payload
+                new = utf8.dumps(masked) if c.changed else payload
             if c.changed:
                 updates.append(("events", "payload", payload, new, seq))
         for cid, title, preview, at in con.execute(

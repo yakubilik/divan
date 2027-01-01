@@ -14,7 +14,7 @@ import { Text } from '../src/components/text';
 import { alert, measure, openMenu } from '../src/components/overlay';
 import { ModelGroups, modelMenuItems, tilde } from '../src/components/pickers';
 import { planName } from '../src/components/limits';
-import type { Provider, ProviderDefaults } from '../src/protocol';
+import type { CliAccount, Provider, ProviderDefaults } from '../src/protocol';
 import { PROVIDERS, TOOL_NAMES } from '../src/protocol';
 
 /** Which tool runs a turn, under which model, at what effort and with what it
@@ -112,10 +112,20 @@ function Body() {
     const current = useStore.getState().defaults;
     void setDefaults({ provider: p, model: d.model, effort: d.effort ?? 'high', perm_mode: d.perm_mode, byProvider: { ...(current.byProvider ?? {}), [p]: { ...current.byProvider?.[p], ...d } } });
   }
+  /** A choice is shown at once and kept only once the chat has taken it: the
+   *  defaults for new chats learn it then, and a refusal puts the sheet back
+   *  to what the chat is on. */
   function apply(next: Partial<{ provider: Provider; model: string; effort: string | null; perm_mode: string }>) {
     const p = { provider, model, effort, perm_mode: perm, ...next };
-    remember(p.provider, { model: p.model, effort: p.effort, perm_mode: p.perm_mode });
-    void updateChat(id!, p).catch((e) => alert(T('couldNotSave'), e.message));
+    updateChat(id!, p).then(() => {
+      remember(p.provider, { model: p.model, effort: p.effort, perm_mode: p.perm_mode });
+    }, (e) => {
+      const now = useStore.getState().chats[id!];
+      if (now) {
+        setProvider(now.provider); setModel(now.model); setEffort(now.effort ?? null); setPerm(now.perm_mode ?? DEFAULT_PERM);
+      }
+      alert(T('couldNotSave'), e.message);
+    });
   }
 
   /** A model of another tool switches the tool, with the effort and mode last
@@ -147,7 +157,10 @@ function Body() {
   useEffect(() => { if (!chat) close(); }, [chat]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const online = conn === 'online';
-  const accountValue = chat?.account_id ?? '';
+  // The chat names the sign-in it runs on by its real id, the computer's own
+  // included, once one has been chosen; a chat that never chose one is on the
+  // computer's own.
+  const onAccountRow = (a: CliAccount) => (chat?.account_id ? a.id === chat.account_id : a.is_default);
   const mark = (on: boolean) => (on ? <Icon name="check" size={18} color={t.ink} /> : undefined);
   return (
     <ScrollView bounces={false} contentContainerStyle={{ paddingTop: 14, paddingHorizontal: 16,
@@ -197,7 +210,7 @@ function Body() {
                     title={a.is_default ? T('useDefaultAccount') : a.label}
                     note={a.logged_in ? a.detail : T('notSignedIn')}
                     onPress={a.logged_in || a.is_default ? () => onAccount(key || null) : undefined}
-                    right={mark(key === accountValue)} />
+                    right={mark(onAccountRow(a))} />
                 );
               })}
             </Group>

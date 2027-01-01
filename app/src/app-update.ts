@@ -8,7 +8,8 @@ import app from '../app.json';
  *  every return to the foreground (components/update-wall.tsx). The answer is
  *  one of three, and only `behind` changes anything: an app that cannot tell
  *  (offline, a non-200, a body without a version, a version it cannot read)
- *  opens exactly as it would have without asking. */
+ *  opens exactly as it would have without asking. A newer version that needs a
+ *  later iOS than the phone has is `current`: there is nothing to update to. */
 export type Verdict =
   | { kind: 'behind'; store: StorePage }
   | { kind: 'current' }
@@ -57,6 +58,9 @@ export async function checkStore(
     const newer = isNewer(hit?.version, own);
     if (newer === null) return { kind: 'unknown' };
     if (!newer) return { kind: 'current' };
+    // A release this phone's iOS is too old for cannot be installed here: the
+    // version running is the newest this phone can have.
+    if (isNewer(hit.minimumOsVersion, String(Platform.Version)) === true) return { kind: 'current' };
     return { kind: 'behind', store: {
       id: Number.isInteger(hit.trackId) ? hit.trackId : null,
       url: typeof hit.trackViewUrl === 'string' && hit.trackViewUrl.startsWith('https://') ? hit.trackViewUrl : null,

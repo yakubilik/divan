@@ -6,7 +6,7 @@ import { cost, duration, shortPath, tokens } from '../lib/format';
 import type { Field } from './FieldSheet';
 import type { Chat } from '../lib/protocol';
 import type { Item } from '../lib/timeline';
-import { t as tl } from '../lib/i18n';
+import { sendError, t as tl } from '../lib/i18n';
 
 const W = 340;
 
@@ -134,11 +134,12 @@ export function ChatDetails({ chat, items, busy, liveTokens, accountLabel, accou
   /** 0–1 of the fullest window that account last reported, if it reports any. */
   accountUsage: number | null;
   onEdit: (field: Field) => void;
-  onInterrupt: () => void;
+  onInterrupt: () => unknown;
   onPopOut: () => void;
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const [stopError, setStopError] = useState('');
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
       // the button that opens this sits outside it; without the guard its own click
@@ -303,7 +304,11 @@ export function ChatDetails({ chat, items, busy, liveTokens, accountLabel, accou
         display: 'flex', flexDirection: 'column', gap: 8,
       }}>
         <button
-          type="button" onClick={onInterrupt} disabled={!busy}
+          type="button" disabled={!busy}
+          onClick={() => {
+            setStopError('');
+            Promise.resolve(onInterrupt()).catch((e: any) => setStopError(sendError(e)));
+          }}
           style={{
             height: 36, borderRadius: R.btn, fontSize: 13, fontWeight: 600, cursor: busy ? 'pointer' : 'default',
             display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8,
@@ -315,6 +320,7 @@ export function ChatDetails({ chat, items, busy, liveTokens, accountLabel, accou
           <Icon path={P.stop} size={13} color={busy ? C.danger : C.faint} />
           {tl('chatCompStop')}
         </button>
+        {!!stopError && <div role="alert" style={{ fontSize: 12, color: C.danger }}>{stopError}</div>}
         <button
           type="button" onClick={onPopOut} disabled={!chat}
           style={{

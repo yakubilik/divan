@@ -637,7 +637,10 @@ export interface Dictation {
   interim: string;
   /** The box is the dictation's while it runs over `/talk`, as it is on the
    *  phone: words arrive several times a second, and one typed among them
-   *  would be written over or twice. */
+   *  would be written over or twice. With every engine it is also the
+   *  dictation's while words not committed yet are drawn in it: a key typed
+   *  then would write those words into the draft, and the phrase's own answer
+   *  would add them again. */
   locked: boolean;
   /** The dictation is this box's. False while another chat's last words are
    *  still being waited for: the microphone is taken, the box is not. */
@@ -1122,6 +1125,6 @@ export function useDictation({ onCommit, names = [], keep = [], whisper, scopeKe
   };
   const here = active.current.scopeKey === scopeKey;
   return { state, engine, seconds, interim: here ? interim : '', here,
-    locked: here && engine === 'talk' && (state === 'listening' || state === 'thinking'),
+    locked: here && ((engine === 'talk' && (state === 'listening' || state === 'thinking')) || !!interim),
     writing, error, availability: avail, listens: canListen(!!whisper), needsConsent, allowCloud, start, stop, cancel };
 }

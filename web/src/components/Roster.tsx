@@ -169,6 +169,20 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 export const ROSTER_RETRY_MS = 2000;
 export const ROSTER_POLL_MS = 30_000;
 
+/** The chat an agent opens on: its home, asked of the computer every time.
+ *  The id the roster holds may name a chat that has been deleted since, and
+ *  `resident.home` answers with the chat that is there, opening a new one
+ *  where it is gone. When the computer cannot be asked, the held id is used
+ *  only if that chat is still in the list. */
+async function homeOf(call: (key: string, type: string, data?: Record<string, any>) => Promise<any>,
+                      hostKey: string, r: Resident, chats: readonly { id: string }[]): Promise<string | null> {
+  try {
+    return (await call(hostKey, 'resident.home', { agent_id: r.agent_id }))?.chat_id ?? null;
+  } catch {
+    return r.home_chat_id && chats.some((c) => c.id === r.home_chat_id) ? r.home_chat_id : null;
+  }
+}
+
 function useRosterRefresh(keys: readonly (string | null | undefined)[]): void {
   const hosts = useFleet((s) => s.hosts);
   const refreshResidents = useFleet((s) => s.refreshResidents);
@@ -232,11 +246,7 @@ export function Roster({ hostKey, selected, onOpen }: {
   const waiting = residents.filter((r) => stateOf(r) === 'needs_you').length;
 
   const open = async (r: Resident) => {
-    let cid = r.home_chat_id;
-    if (!cid) {
-      try { cid = (await call<{ chat_id: string }>(hostKey, 'resident.home', { agent_id: r.agent_id })).chat_id; }
-      catch { return; }
-    }
+    const cid = await homeOf(call, hostKey, r, slot.chats);
     if (cid) onOpen(hostKey, cid);
   };
 
@@ -802,10 +812,7 @@ export function AgentsStrip({ onChat }: { onChat?: (host: string, chatId: string
     .sort((a, b) => RANK[stateOf(a.r)] - RANK[stateOf(b.r)]);
   if (!all.length) return null;
   const open = async (k: string, r: Resident) => {
-    let cid = r.home_chat_id;
-    if (!cid) {
-      try { cid = (await call<{ chat_id: string }>(k, 'resident.home', { agent_id: r.agent_id })).chat_id; } catch { return; }
-    }
+    const cid = await homeOf(call, k, r, hosts[k]?.chats ?? []);
     if (cid) onChat?.(k, cid);
   };
   const attention = all.filter(({ r }) => ['needs_you', 'failed', 'news'].includes(stateOf(r))).length;
