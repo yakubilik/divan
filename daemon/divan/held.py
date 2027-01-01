@@ -91,7 +91,26 @@ ENV_DIR = "DIVAN_HELD_DIR"
 #: …and whether the daemon wants a CLI that is still running, not the tail of one
 #: that exited: it is starting a turn, not taking back what a restart left.
 ENV_FRESH = "DIVAN_HELD_FRESH"
-_OURS = (ENV_KEY, ENV_DIALECT, ENV_CLI, ENV_DIR, ENV_FRESH)
+ENV_ORIG_PP = "DIVAN_HELD_ORIG_PYTHONPATH"
+_PP_UNSET = "__DIVAN_UNSET__"
+_DAEMON_DIR = str(Path(__file__).resolve().parents[1])
+_OURS = (ENV_KEY, ENV_DIALECT, ENV_CLI, ENV_DIR, ENV_FRESH, ENV_ORIG_PP)
+
+
+def _safe_pythonpath(existing: str | None) -> str:
+    kept = [p for p in (existing or "").split(os.pathsep) if p and os.path.isabs(p)]
+    return os.pathsep.join(dict.fromkeys([_DAEMON_DIR, *kept]))
+
+
+def _cli_env() -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if k not in _OURS}
+    if ENV_ORIG_PP in os.environ:
+        orig = os.environ[ENV_ORIG_PP]
+        if orig == _PP_UNSET:
+            env.pop("PYTHONPATH", None)
+        else:
+            env["PYTHONPATH"] = orig
+    return env
 
 
 def enabled() -> bool:
@@ -259,7 +278,7 @@ def relay_script() -> str:
     d = held_dir() / "bin"
     d.mkdir(exist_ok=True)
     p = d / "relay"
-    body = f'#!/bin/sh\nexec "{sys.executable}" -m divan.held relay "$@"\n'
+    body = f'#!/bin/sh\nexec "{sys.executable}" -P -m divan.held relay "$@"\n'
     try:
         if p.read_text() == body:
             return str(p)
@@ -273,8 +292,11 @@ def relay_script() -> str:
 
 
 def relay_env(key: str, dialect: str, cli: str, fresh: bool = False) -> dict[str, str]:
+    orig = os.environ.get("PYTHONPATH")
     return {ENV_KEY: key, ENV_DIALECT: dialect, ENV_CLI: cli, ENV_DIR: str(held_dir()),
-            ENV_FRESH: "1" if fresh else ""}
+            ENV_FRESH: "1" if fresh else "",
+            ENV_ORIG_PP: _PP_UNSET if orig is None else orig,
+            "PYTHONPATH": _safe_pythonpath(orig)}
 
 
 def fingerprint(cli: str, args: list[str], cwd: str, env: dict) -> str:
@@ -810,7 +832,7 @@ class Holder:
                 await self.stop("orphaned")
 
     async def run(self) -> int:
-        env = {k: v for k, v in os.environ.items() if k not in _OURS}
+        env = _cli_env()
         self.proc = await asyncio.create_subprocess_exec(
             *self.argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE, env=env, limit=LIMIT)
@@ -931,9 +953,14 @@ async def _gone(key: str, timeout: float = 10) -> None:
 
 def _spawn_holder(key: str, dialect: str, fp: str, argv: list[str]) -> None:
     errlog = open(held_dir() / f"{key}.log", "ab")
-    subprocess.Popen([sys.executable, "-m", "divan.held", "hold", key, dialect, fp, "--", *argv],
+    env = dict(os.environ)
+    if ENV_ORIG_PP not in env:
+        orig = env.get("PYTHONPATH")
+        env[ENV_ORIG_PP] = _PP_UNSET if orig is None else orig
+    env["PYTHONPATH"] = _safe_pythonpath(env.get("PYTHONPATH"))
+    subprocess.Popen([sys.executable, "-P", "-m", "divan.held", "hold", key, dialect, fp, "--", *argv],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errlog,
-                     cwd=os.getcwd(), env=dict(os.environ), start_new_session=True,
+                     cwd=os.getcwd(), env=env, start_new_session=True,
                      close_fds=True)
     errlog.close()
 
@@ -1092,7 +1119,7 @@ def main(argv: list[str]) -> int:
         dialect = os.environ.get(ENV_DIALECT) or "claude"
         cli = os.environ.get(ENV_CLI) or ""
         if not os.environ.get(ENV_KEY) or not cli or _passthrough(dialect, args):
-            env = {k: v for k, v in os.environ.items() if k not in _OURS}
+            env = _cli_env()
             os.execvpe(cli or "claude", [cli or "claude", *args], env)
         return asyncio.run(relay(args))
     return 2
