@@ -911,11 +911,17 @@ def _nag_leftovers(conn, cfg: dict) -> None:
     every = float(cfg.get("leftover_nag_minutes") or 5) * 60
     now = db.now()
     for row in rows:
+        _tx_begin(conn)
         tid = int(row["key"].split(":", 1)[1])
-        state = json.loads(row["value"] or "{}")
+        raw_val = db.meta_get(conn, row["key"])
+        if raw_val is None:
+            _tx_commit(conn)
+            continue
+        state = json.loads(raw_val or "{}")
         t = db.get(conn, tid)
         if t is None:
             conn.execute("DELETE FROM meta WHERE key=?", (row["key"],))
+            _tx_commit(conn)
             continue
         live_run = reap.descendants(procs, [t["pid"]]) if ticket_is_live(t) else set()
         alive = {}
@@ -928,8 +934,11 @@ def _nag_leftovers(conn, cfg: dict) -> None:
             if state.get("nagged_at") and not db.meta_get(conn, _ignored_key(tid)):
                 notify.send(f"#{tid} ✅ {t['title'][:70]} — {words.say('notify.leftover_cleared')}",
                             conn=conn, ticket_id=tid, kind="leftover_cleared", title=t["title"])
-            db.event(conn, tid, "leftover", "every held leftover process is gone")
+                _tx_begin(conn)
+            if db.get(conn, tid) is not None:
+                db.event(conn, tid, "leftover", "every held leftover process is gone")
             conn.execute("DELETE FROM meta WHERE key=?", (row["key"],))
+            _tx_commit(conn)
             continue
         state["procs"] = {pid: rec for pid, (p, rec) in alive.items()}
         due = [(p.pid, p.age, rec) for p, rec in alive.values()
@@ -937,9 +946,15 @@ def _nag_leftovers(conn, cfg: dict) -> None:
         last = state.get("nagged_at")
         if due and not db.meta_get(conn, _ignored_key(tid)) and (not last or now - float(last) >= every):
             notify.send(leftover_message(t, due), conn=conn, ticket_id=tid, kind="leftover", title=t["title"])
+            _tx_begin(conn)
+            if db.get(conn, tid) is None:
+                conn.execute("DELETE FROM meta WHERE key=?", (row["key"],))
+                _tx_commit(conn)
+                continue
             state["nagged_at"] = now
             state["sent"] = int(state.get("sent") or 0) + 1
         db.meta_set(conn, row["key"], json.dumps(state))
+        _tx_commit(conn)
 
 
 # ---------------------------------------------------------------- simulators a ticket leaves behind
@@ -3961,11 +3976,31 @@ def remote_base(repo: str, base: str) -> tuple[str, str] | None:
     return None
 
 
+def _landing_cancelled(conn, t) -> str | None:
+    """Why landing `t` must stop after a lock release, or None while `t` still owns the landing."""
+    if conn is None:
+        return None
+    cur = db.get(conn, t["id"])
+    if cur is None:
+        return "merge aborted: ticket is deleted"
+    if cur["status"] in ("cancelled", "held"):
+        return f"merge aborted: ticket is {cur['status']}"
+    if cur["status"] != t["status"] or cur["stage"] != t["stage"]:
+        return f"merge aborted: ticket moved to {cur['status']}/{cur['stage']}"
+    return None
+
+
 def _merge(conn, t, cfg: dict, allowed: list[str]) -> str:
     """Merge the ticket branch into base_branch in the main checkout. Only ever called after the
     independent verifier passed. Refuses (and says why) instead of touching a diverted repo, one
     in the middle of another operation, or a dirty file the merge would overwrite. A base that
     is a remote branch (`origin/main`) is published by a push instead (`_land_on_remote`)."""
+    if conn is not None:
+        cur = db.get(conn, t["id"])
+        if cur is not None:
+            t = cur
+        else:
+            conn = None
     red_check = _last_check_red(conn, t)
     if red_check is not None:
         return f"merge refused: the last mechanical check failed (exit {red_check[0]})"
@@ -3982,12 +4017,10 @@ def _merge(conn, t, cfg: dict, allowed: list[str]) -> str:
     if _git(t["worktree"], "status", "--porcelain", check=False).strip():
         return "merge skipped: worktree has uncommitted changes (worker left work outside commits)"
 
-    _tx_commit(conn)
     held = _merge_base_into_branch(conn, t, cfg)
     _tx_begin(conn)
-    cur = db.get(conn, t["id"])
-    if cur is None or cur["status"] in ("cancelled", "held"):
-        return f"merge aborted: ticket is {cur['status'] if cur else 'deleted'}"
+    if aborted := _landing_cancelled(conn, t):
+        return aborted
     if held:
         return held
 
@@ -3997,12 +4030,15 @@ def _merge(conn, t, cfg: dict, allowed: list[str]) -> str:
     # file it does not touch and leaves it exactly as it was. So git is asked, and only its
     # own "would be overwritten" refusal — which it gives before writing anything, staged
     # changes included — counts as the checkout being busy. LC_ALL=C keeps that text English.
+    mmsg = merge_message(repo, base, branch, t["id"])
     _tx_commit(conn)
     r = subprocess.run(["git", "-C", repo, "merge", "--no-ff", "--no-edit", "-m",
-                        merge_message(repo, base, branch, t["id"]), branch], capture_output=True,
+                        mmsg, branch], capture_output=True,
                        encoding="utf-8", errors="replace", env={**os.environ, "LC_ALL": "C"})
     if r.returncode != 0 and "would be overwritten by merge" in (r.stderr + r.stdout):
         _tx_begin(conn)
+        if aborted := _landing_cancelled(conn, t):
+            return aborted
         files = [l.strip() for l in (r.stderr + r.stdout).splitlines() if l.startswith(("\t", "  "))]
         return (f"merge skipped: {repo} has uncommitted changes the merge would overwrite"
                 + (f" ({', '.join(files)})" if files else ""))
@@ -4010,19 +4046,26 @@ def _merge(conn, t, cfg: dict, allowed: list[str]) -> str:
         files = _git(repo, "diff", "--name-only", "--diff-filter=U", check=False).split()
         subprocess.run(["git", "-C", repo, "merge", "--abort"], capture_output=True)
         _tx_begin(conn)
+        if aborted := _landing_cancelled(conn, t):
+            return aborted
         return (f"merge failed (aborted, {base} untouched): conflicts in "
                 f"{', '.join(files) or (r.stderr or r.stdout).strip()[:200]}")
+    _tx_begin(conn)
+    if aborted := _landing_cancelled(conn, t):
+        return aborted
     sha = _git(repo, "rev-parse", "--short", "HEAD").strip()
     msg = f"merged into {base} ({sha})"
     if "push" in allowed:
+        _tx_commit(conn)
         p = subprocess.run(["git", "-C", repo, "push", "origin", base], capture_output=True,
                            encoding="utf-8", errors="replace")
         msg += "; pushed" if p.returncode == 0 else f"; push failed: {(p.stderr or p.stdout).strip()[:200]}"
         _tx_begin(conn)
+        if aborted := _landing_cancelled(conn, t):
+            return aborted
         if p.returncode == 0:
             _start_ci_watch(conn, t, cfg, _git(repo, "rev-parse", "HEAD").strip())
         return msg
-    _tx_begin(conn)
     return msg
 
 
@@ -4084,13 +4127,18 @@ def _settle_merge(conn, t, cfg: dict, tip: str, back_to: str) -> bool:
     except OSError as e:
         code, said = 1, repr(e)
     _tx_begin(conn)
-    if (code == 0 and not _operation_in_progress(wt)
+    if _landing_cancelled(conn, t) is not None:
+        if Path(wt).is_dir():
+            _git(wt, "reset", "--hard", "--quiet", back_to, check=False)
+        return False
+    if (code == 0 and Path(wt).is_dir() and not _operation_in_progress(wt)
             and not _git(wt, "status", "--porcelain", check=False).strip()
             and not _git(wt, "log", "--oneline", f"HEAD..{tip}", check=False).strip()):
         if said.strip():
             db.event(conn, t["id"], "merge", f"`{cmd}`: {said.strip()[-1500:]}")
         return True
-    _git(wt, "reset", "--hard", "--quiet", back_to, check=False)
+    if Path(wt).is_dir():
+        _git(wt, "reset", "--hard", "--quiet", back_to, check=False)
     log(f"#{t['id']} `{cmd}` did not settle the merge of {base}: {' '.join(said.split())[-300:]}")
     return False
 
@@ -4123,7 +4171,11 @@ def _merge_base_into_branch(conn, t, cfg: dict) -> str | None:
     files = _git(wt, "diff", "--name-only", "--diff-filter=U", check=False).splitlines()
     if r.returncode == 0:
         _settle_merge(conn, t, cfg, tip, _git(wt, "rev-parse", "HEAD").strip())
+        if aborted := _landing_cancelled(conn, t):
+            return aborted
     elif not (files and _settle_merge(conn, t, cfg, tip, before)):
+        if aborted := _landing_cancelled(conn, t):
+            return aborted
         subprocess.run(["git", "-C", wt, "merge", "--abort"], capture_output=True)
         return (f"merge blocked: {base} moved on and conflicts with the branch in "
                 f"{', '.join(files) or 'files git did not name'}; {base} untouched")
@@ -4212,43 +4264,45 @@ def _land_on_remote(conn, t, cfg: dict, remote: str, rbranch: str) -> str:
         return "merge skipped: worktree has uncommitted changes (worker left work outside commits)"
     _tx_commit(conn)
     err = _fetch_base(wt, remote, rbranch)
+    _tx_begin(conn)
+    if aborted := _landing_cancelled(conn, t):
+        return aborted
     if err:
-        _tx_begin(conn)
         return f"merge failed ({base} untouched): could not fetch {base}: {err}"
     for _ in range(REMOTE_PUSH_TRIES):
-        _tx_commit(conn)
         held = _merge_base_into_branch(conn, t, cfg)
         _tx_begin(conn)
-        cur = db.get(conn, t["id"])
-        if cur is None or cur["status"] in ("cancelled", "held"):
-            return f"merge aborted: ticket is {cur['status'] if cur else 'deleted'}"
+        if aborted := _landing_cancelled(conn, t):
+            return aborted
         if held:
             return held
         head = _git(wt, "rev-parse", "HEAD").strip()
         _tx_commit(conn)
         code, refused = _remote_git(wt, "push", remote, f"{head}:refs/heads/{rbranch}")
+        _tx_begin(conn)
+        if aborted := _landing_cancelled(conn, t):
+            return aborted
         if code == 0:
-            _tx_begin(conn)
             # the push moved <remote>/<rbranch> here too, so `branch_merged` and the
             # worktree's removal see the ticket in its base without another fetch
             _start_ci_watch(conn, t, cfg, head)
             return (f"merged into {base} ({head[:7]}): pushed to {remote} as a fast-forward; "
                     f"the main checkout is left to its updater")
+        _tx_commit(conn)
         err = _fetch_base(wt, remote, rbranch)
+        _tx_begin(conn)
+        if aborted := _landing_cancelled(conn, t):
+            return aborted
         if err:
-            _tx_begin(conn)
             return (f"merge failed ({base} untouched): {remote} refused the push ({refused}) "
                     f"and {base} could not be fetched again: {err}")
         if subprocess.run(["git", "-C", wt, "merge-base", "--is-ancestor", base, "HEAD"],
                           capture_output=True).returncode == 0:
-            _tx_begin(conn)
             # the remote has not moved past the branch: it refused for a reason of its own
             return f"merge failed ({base} untouched): {remote} refused the push: {refused}"
-        _tx_begin(conn)
         db.event(conn, t["id"], "merge", f"push to {base} refused, {base} moved on meanwhile ({refused}); "
                                          f"merging it in again, never forcing")
         log(f"#{t['id']} {base} moved on during the push; merging it in again")
-    _tx_begin(conn)
     return f"merge failed ({base} untouched): {base} moved on during each of {REMOTE_PUSH_TRIES} pushes"
 
 
@@ -5243,14 +5297,21 @@ def _check_ci(conn, cfg: dict) -> None:
     the local CI queue instead of reporting an unverified/billing-refused GitHub failure."""
     _reap_local_ci(conn, cfg)
     in_local = _local_ci_tickets(conn, cfg)
-    for t in conn.execute("SELECT * FROM tickets WHERE ci_since IS NOT NULL AND ci_result IS NULL").fetchall():
-        if int(t["id"]) in in_local:
+    for snap in conn.execute("SELECT * FROM tickets WHERE ci_since IS NOT NULL AND ci_result IS NULL").fetchall():
+        if int(snap["id"]) in in_local:
             continue
         try:
-            runs = _ci_runs(cfg, t["repo"], t["ci_sha"], f"#{t['id']}")
+            _tx_commit(conn)
+            runs = _ci_runs(cfg, snap["repo"], snap["ci_sha"], f"#{snap['id']}")
+            _tx_begin(conn)
+            t = db.get(conn, snap["id"])
+            if t is None or not t["ci_since"] or t["ci_result"] is not None:
+                _tx_commit(conn)
+                continue
             timed_out = db.now() - t["ci_since"] >= float(cfg.get("ci_watch_minutes", 45)) * 60
             done = bool(runs) and all(r.get("status") == "completed" for r in runs)
             if not (done or timed_out):
+                _tx_commit(conn)
                 continue
             gh_failed, runs = runs is None, runs or []
             mins = int((db.now() - t["ci_since"]) // 60)
@@ -5258,7 +5319,11 @@ def _check_ci(conn, cfg: dict) -> None:
             if lci:
                 cannot_why = _github_cannot_run(cfg, t["repo"], runs, mins, gh_failed)
                 if cannot_why:
-                    _queue_local_ci(conn, cfg, lci, t, t["ci_sha"], cannot_why)
+                    _tx_begin(conn)
+                    t = db.get(conn, snap["id"])
+                    if t is not None and t["ci_since"] and t["ci_result"] is None:
+                        _queue_local_ci(conn, cfg, lci, t, t["ci_sha"], cannot_why)
+                    _tx_commit(conn)
                     continue
             result = []
             for r in runs:
@@ -5278,7 +5343,9 @@ def _check_ci(conn, cfg: dict) -> None:
                             + f"\n\n{notify.detail_line(t['id'])}",
                             conn=conn, ticket_id=t["id"], kind="ci", title=t["title"])
         except Exception as e:  # noqa: BLE001
-            log(f"#{t['id']} error while watching CI: {e!r}")
+            log(f"#{snap['id']} error while watching CI: {e!r}")
+        _tx_commit(conn)
+    _tx_begin(conn)
     # after the watches, so a commit one of them just handed to local CI counts as queued
     _check_outside_pushes(conn, cfg)
 
@@ -5709,31 +5776,39 @@ def _check_held_checkouts(conn, cfg: dict) -> None:
     for row in conn.execute("SELECT key FROM meta WHERE key LIKE 'checkout_held:%'").fetchall():
         if row["key"].split(":", 1)[1] not in held:
             conn.execute("DELETE FROM meta WHERE key=?", (row["key"],))
-    now = db.now()
     for repo, tickets in held.items():
-        waiting = [t for t in tickets if _checkout_held(t)]
+        _tx_begin(conn)
+        waiting = [cur for w in tickets if (cur := db.get(conn, w["id"])) is not None and _checkout_held(cur)]
         if not waiting:
+            _tx_commit(conn)
             continue                    # only back from a base check; nobody to name yet
+        now = db.now()
         state = _held_state(conn, repo)
         outcome = state.get("outcome") or ""
         ids = ", ".join(f"#{t['id']}" for t in waiting)
         if not state.get("pushed"):
             notify.send(_held_message(repo, outcome, waiting), conn=conn, kind="checkout_held",
                         title=words.say("notify.held_title", folder=Path(repo).name))
+            _tx_begin(conn)
             state["pushed"] = now
             for t in waiting:
-                db.event(conn, t["id"], "notify", f"one push for {Path(repo).name} ({ids}): checkout busy")
+                if db.get(conn, t["id"]) is not None:
+                    db.event(conn, t["id"], "notify", f"one push for {Path(repo).name} ({ids}): checkout busy")
             log(f"checkout of {repo} holds {ids}; told the owner once")
         elif _held_reminder_due(cfg, state, now):
             notify.send(_held_message(repo, outcome, waiting, reminder=True), conn=conn, kind="checkout_held",
                         title=words.say("notify.held_title", folder=Path(repo).name))
+            _tx_begin(conn)
             state["reminded"] = time.strftime("%Y-%m-%d", time.localtime(now))
             for t in waiting:
-                db.event(conn, t["id"], "reminder", f"daily reminder for {Path(repo).name} ({ids}): checkout busy")
+                if db.get(conn, t["id"]) is not None:
+                    db.event(conn, t["id"], "reminder", f"daily reminder for {Path(repo).name} ({ids}): checkout busy")
             log(f"checkout of {repo} still holds {ids}; daily reminder")
         else:
+            _tx_commit(conn)
             continue
         db.meta_set(conn, _held_key(repo), json.dumps(state))
+        _tx_commit(conn)
 
 
 # ---------------------------------------------------------------- merged by hand
@@ -5759,16 +5834,21 @@ def _hand_merge_sha(repo: str, branch: str, base: str) -> str:
 
 
 def _close_hand_merged(conn) -> None:
-    for t in db.all_tickets(conn, ("blocked", "queued")):
-        if not (_held_at_merge(t) and t["branch"]):
+    for snap in db.all_tickets(conn, ("blocked", "queued")):
+        _tx_begin(conn)
+        t = db.get(conn, snap["id"])
+        if t is None or t["status"] not in ("blocked", "queued") or not (_held_at_merge(t) and t["branch"]):
+            _tx_commit(conn)
             continue
         try:
             if not branch_merged(t["repo"], t["branch"], t["base_branch"]):
+                _tx_commit(conn)
                 continue
             # a branch with nothing of its own is "merged" too; if the work is still sitting
             # uncommitted in the worktree, closing would throw it away with the worktree
             if t["worktree"] and Path(t["worktree"]).is_dir() and _git(
                     t["worktree"], "status", "--porcelain", check=False).strip():
+                _tx_commit(conn)
                 continue
             sha = _hand_merge_sha(t["repo"], t["branch"], t["base_branch"])
             db.update(conn, t["id"], status="done", pid=None, finished_at=db.now(), escalation=None,
@@ -5781,6 +5861,7 @@ def _close_hand_merged(conn) -> None:
                         conn=conn, ticket_id=t["id"], kind="done", title=t["title"])
         except Exception as e:  # noqa: BLE001
             log(f"#{t['id']} error while looking for a hand merge: {e!r}")
+        _tx_commit(conn)
 
 
 def _base_check_pending(t) -> bool:
@@ -5987,6 +6068,10 @@ def _finish_red(conn, t, cfg: dict, out: dict) -> None:
     reds, _ = red.read(_red_check(t)[1])
     if verdict == "main":
         _ring_the_base(conn, t, list(reds))
+        _tx_begin(conn)
+        t = db.get(conn, t["id"])
+        if t is None or t["status"] != "running" or t["stage"] != "triage":
+            return
         if _only_the_bases(t, reds):
             for what in reds:
                 db.event(conn, t["id"], "red-main", red.key(t, what))
@@ -6000,6 +6085,10 @@ def _finish_red(conn, t, cfg: dict, out: dict) -> None:
     if verdict == "flaky":
         for what in reds:
             _flaky(conn, t, what)
+        _tx_begin(conn)
+        t = db.get(conn, t["id"])
+        if t is None or t["status"] != "running" or t["stage"] != "triage":
+            return
     _requeue(conn, t, "check", next_round=False, note=None, source="triage")
 
 
@@ -6190,14 +6279,19 @@ def _finish_done(conn, t, cfg: dict, verdict: dict) -> None:
     n = len(commits.splitlines()) if commits else 0
     merge_line = ""
     if "merge" in allowed:
+        landing_row = None
         try:
             if _wait_for_landing(conn, t):
                 return
-            outcome = _merge(conn, t, cfg, allowed)
+            landing_row = db.get(conn, t["id"])
+            if landing_row is None:
+                return
+            outcome = _merge(conn, landing_row, cfg, allowed)
         except Exception as e:  # noqa: BLE001
             _tx_begin(conn)
             outcome = f"merge failed: {e!r}"
-        if outcome.startswith("merge aborted:"):
+        _tx_begin(conn)
+        if outcome.startswith("merge aborted:") or _landing_cancelled(conn, landing_row or t):
             return
         if outcome.startswith("merge failed") and NET_RE.search(outcome) and not net.up():
             if not held:
@@ -6672,6 +6766,10 @@ def handle_finished(conn, t, cfg: dict) -> None:
         base = f" with {t['base_branch']} merged in" if _base_check_pending(t) else ""
         db.event(conn, t["id"], "check", f"verify_cmd {'passed' if code == 0 else f'failed ({code})'}{base}")
         _note_flaky(conn, t, run_dir)
+        _tx_begin(conn)
+        t = db.get(conn, t["id"])
+        if t is None or t["status"] != "running" or t["stage"] != "check":
+            return
         if code == 0:
             _check_passed(conn, t, cfg)
             return
@@ -7339,22 +7437,33 @@ def reminder_due(conn, t, cfg: dict, now: float) -> int | None:
 
 def _check_reminders(conn, cfg: dict) -> None:
     """Keep asking while a red ticket sits unanswered. One message per pass at most."""
-    now = db.now()
-    for t in db.all_tickets(conn, ("blocked", "failed")):
+    for snap in db.all_tickets(conn, ("blocked", "failed")):
+        _tx_begin(conn)
+        t = db.get(conn, snap["id"])
+        now = db.now()
+        if t is None:
+            _tx_commit(conn)
+            continue
         n = reminder_due(conn, t, cfg, now)
         if not n:
+            _tx_commit(conn)
             continue
         anchor = reminder_anchor(conn, t) or now
+        total = reminders_for(t, cfg)
+        waiting = _fmt_wait(now - anchor)
         msg = notify.escalation_message(
             t["id"], t["title"], t["status"],
             t["ask"] or t["escalation"] or words.say("notify.no_detail_recorded"),
-            reminder=n, reminder_max=reminders_for(t, cfg), waiting=_fmt_wait(now - anchor))
+            reminder=n, reminder_max=total, waiting=waiting)
         notify.send(msg, conn=conn, ticket_id=t["id"], kind="reminder", title=t["title"])
-        total = reminders_for(t, cfg)
-        db.event(conn, t["id"], "reminder", words.say("events.reminder", n=n, total=total,
-                                                      waiting=_fmt_wait(now - anchor))
-                 + (words.say("events.reminder_device") if _needs_device(t) else ""))
-        log(f"#{t['id']} reminder {n}/{total} ({t['status']}, {_fmt_wait(now - anchor)} unanswered)")
+        _tx_begin(conn)
+        cur = db.get(conn, snap["id"])
+        if cur is not None and cur["status"] in ("blocked", "failed") and not _answered_since(cur, anchor):
+            db.event(conn, cur["id"], "reminder", words.say("events.reminder", n=n, total=total,
+                                                            waiting=waiting)
+                     + (words.say("events.reminder_device") if _needs_device(cur) else ""))
+            log(f"#{cur['id']} reminder {n}/{total} ({cur['status']}, {waiting} unanswered)")
+        _tx_commit(conn)
 
 
 def _reminders_are_over(conn, t, cfg: dict, now: float) -> str | None:
@@ -7389,19 +7498,29 @@ def _check_last_call(conn, cfg: dict) -> None:
     quiet was deliberate — reminder spam is worse — but silence and forgetting look identical
     from a phone, so the run ends with a sentence that says which it is.
     """
-    now = db.now()
-    for t in db.all_tickets(conn, ("blocked", "failed")):
+    for snap in db.all_tickets(conn, ("blocked", "failed")):
+        _tx_begin(conn)
+        t = db.get(conn, snap["id"])
+        now = db.now()
+        if t is None or t["status"] not in ("blocked", "failed"):
+            _tx_commit(conn)
+            continue
         why = _reminders_are_over(conn, t, cfg, now)
         anchor = reminder_anchor(conn, t)
         if not why or db.notifications_since(conn, t["id"], "last_call", anchor):
+            _tx_commit(conn)
             continue
         notify.send(
             f"#{t['id']} 🔕 {t['title']} — {words.say('notify.last_call', why=why)}\n"
             f"{notify.one_line(notify.questions_cut(t['escalation'] or words.say('notify.no_detail')), 220)}\n\n"
             f"{words.say('notify.last_call_how', id=t['id'])}",
             conn=conn, ticket_id=t["id"], kind="last_call", title=t["title"])
-        db.event(conn, t["id"], "last_call", words.say("events.last_call", why=why))
-        log(f"#{t['id']} reminders over ({why})")
+        _tx_begin(conn)
+        cur = db.get(conn, snap["id"])
+        if cur is not None and cur["status"] in ("blocked", "failed") and not _answered_since(cur, anchor):
+            db.event(conn, cur["id"], "last_call", words.say("events.last_call", why=why))
+            log(f"#{cur['id']} reminders over ({why})")
+        _tx_commit(conn)
 
 
 def _check_red_digest(conn, cfg: dict) -> None:
@@ -7433,15 +7552,22 @@ def _check_red_digest(conn, cfg: dict) -> None:
 
 
 def _check_deadlines(conn) -> None:
-    now = db.now()
-    for t in db.all_tickets(conn, ("queued", "running")):
-        if t["deadline_at"] and now > t["deadline_at"] and not db.meta_get(conn, f"deadline_notified_{t['id']}"):
-            db.meta_set(conn, f"deadline_notified_{t['id']}", "1")
-            db.event(conn, t["id"], "deadline", words.say("events.deadline"))
-            notify.send(f"#{t['id']} ⏰ {t['title']} — "
-                        + words.say("notify.deadline", status=t["status"], stage=t["stage"], round=t["round"])
-                        + f"\n\n{notify.answer_line(t['id'])}\n{notify.detail_line(t['id'])}",
-                        conn=conn, ticket_id=t["id"], kind="deadline", title=t["title"])
+    for snap in db.all_tickets(conn, ("queued", "running")):
+        _tx_begin(conn)
+        t = db.get(conn, snap["id"])
+        now = db.now()
+        if (t is None or t["status"] not in ("queued", "running")
+                or not t["deadline_at"] or now <= t["deadline_at"]
+                or db.meta_get(conn, f"deadline_notified_{t['id']}")):
+            _tx_commit(conn)
+            continue
+        db.meta_set(conn, f"deadline_notified_{t['id']}", "1")
+        db.event(conn, t["id"], "deadline", words.say("events.deadline"))
+        notify.send(f"#{t['id']} ⏰ {t['title']} — "
+                    + words.say("notify.deadline", status=t["status"], stage=t["stage"], round=t["round"])
+                    + f"\n\n{notify.answer_line(t['id'])}\n{notify.detail_line(t['id'])}",
+                    conn=conn, ticket_id=t["id"], kind="deadline", title=t["title"])
+        _tx_commit(conn)
 
 
 # ---------------------------------------------------------------- deliveries
@@ -8953,6 +9079,12 @@ def tick() -> None:
         _tx_begin(conn)
         db.meta_set(conn, "last_tick", db.now())
         _tx_commit(conn)
+        # Warm any signed-in Gemini account's usage cache before per-ticket transactions start,
+        # so `account_limits` inside ticket handlers never needs to release `BEGIN IMMEDIATE`.
+        for a in gemini_accounts(cfg):
+            until = db.meta_get(conn, f"limit_until:{a['name']}")
+            if not (until and db.now() < float(until)):
+                _gemini_usage_state(cfg, a)
         for snap in db.all_tickets(conn, ("running",)):
             _tx_begin(conn)
             t = db.get(conn, snap["id"])

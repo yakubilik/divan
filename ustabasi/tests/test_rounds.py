@@ -228,6 +228,36 @@ class RoundsTest(LoopCase):
                                        edited_card, [{"from": "verifier", "text": "Verifier round 1 failed"}], v_r1)
         self.assertIn("rewritten second item", p_edit.split("NOT CHECKED LAST ROUND", 1)[1])
 
+        # Deleting the leading met criterion via `edit --criteria` shifts an unmet criterion to
+        # position 1 instead of dropping it or keeping the deleted criterion under ALREADY PASSED.
+        v_two = {
+            "verdict": "fail",
+            "round": 1,
+            "done_criteria": ["first item", "second item"],
+            "findings": [
+                {"criterion": "1. first item", "status": "met", "detail": "ok"},
+                {"criterion": "2. second item", "status": "unmet", "detail": "broken"},
+            ],
+            "defects": [],
+            "missing_tests": [],
+        }
+        shifted_card = {"goal": "g", "done_criteria": ["second item", "third item"], "verify_cmd": "pytest"}
+        p_shift = prompts.worker_prompt({"round": 2, "title": "t", "worktree": "/w", "branch": "b", "base_branch": "main"},
+                                        shifted_card, [{"from": "verifier", "text": "Verifier round 1 failed"}], v_two)
+        round_sec = p_shift.split("=== THIS ROUND", 1)[1].split("=== RULES ===", 1)[0]
+        self.assertNotIn("first item", round_sec)
+        self.assertIn("1. second item: unmet — broken", round_sec.split("OPEN", 1)[1])
+        self.assertIn("third item", round_sec.split("NOT CHECKED LAST ROUND", 1)[1])
+
+        # Shrinking the criteria list drops out-of-range numbered findings even on older verdicts.
+        v_legacy = {k: v for k, v in v_r1.items() if k != "done_criteria"}
+        shrunk_card = {"goal": "g", "done_criteria": ["first item"], "verify_cmd": "pytest"}
+        p_shrunk = prompts.worker_prompt({"round": 2, "title": "t", "worktree": "/w", "branch": "b", "base_branch": "main"},
+                                         shrunk_card, [{"from": "verifier", "text": "Verifier round 1 failed"}], v_legacy)
+        shrunk_sec = p_shrunk.split("=== THIS ROUND", 1)[1].split("=== RULES ===", 1)[0]
+        self.assertIn("1. first item", shrunk_sec)
+        self.assertNotIn("second item", shrunk_sec)
+
         # Round 3 started by a red mechanical check in round 2: does not call round 1's verdict the whole job
         # or cite a non-existent `verifier round 2`.
         p_r3 = prompts.worker_prompt(

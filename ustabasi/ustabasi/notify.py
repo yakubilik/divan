@@ -22,6 +22,7 @@ Mac in the report, the verdict and the notes, where the next agent still reads t
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -233,6 +234,14 @@ def send(text: str, *, conn=None, ticket_id: int | None = None, kind: str = "not
             _warn(f"could not record the chat-first {kind} for #{ticket_id}: {e!r}; sending it out")
             return send(text, conn=conn, ticket_id=ticket_id, kind=kind, title=title, phone=True)
         return True
+    had_ticket = False
+    if ticket_id is not None:
+        with contextlib.suppress(Exception):
+            if conn is not None:
+                had_ticket = db.get(conn, ticket_id) is not None
+            else:
+                with db.tx() as c:
+                    had_ticket = db.get(c, ticket_id) is not None
     was_in_tx = bool(conn is not None and conn.in_transaction)
     if was_in_tx:
         conn.commit()
@@ -248,14 +257,16 @@ def send(text: str, *, conn=None, ticket_id: int | None = None, kind: str = "not
                 conn.execute("BEGIN IMMEDIATE")
             if tried and not ok:
                 _mark_offline(conn)
-            db.record_notification(conn, ticket_id, kind, text, paths)
+            if not (had_ticket and db.get(conn, ticket_id) is None):
+                db.record_notification(conn, ticket_id, kind, text, paths)
             if not was_in_tx:
                 conn.commit()
         else:
             with db.tx() as c:
                 if tried and not ok:
                     _mark_offline(c)
-                db.record_notification(c, ticket_id, kind, text, paths)
+                if not (had_ticket and db.get(c, ticket_id) is None):
+                    db.record_notification(c, ticket_id, kind, text, paths)
     except Exception as e:  # noqa: BLE001  — a bookkeeping failure must not swallow the alert
         _warn(f"could not record the attempt: {e!r}")
     return ok

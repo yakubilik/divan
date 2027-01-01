@@ -880,6 +880,9 @@ def cmd_delete(a) -> None:
                 supervisor.remove_worktree(t["repo"], t["worktree"])
         conn.execute("DELETE FROM events WHERE ticket_id=?", (a.id,))
         conn.execute("DELETE FROM notifications WHERE ticket_id=?", (a.id,))
+        conn.execute("DELETE FROM meta WHERE key IN (?, ?, ?, ?, ?)",
+                     (f"landing_wait:{a.id}", f"check_wait:{a.id}", f"leftover:{a.id}",
+                      f"leftover_ignored:{a.id}", f"deadline_notified_{a.id}"))
         conn.execute("DELETE FROM tickets WHERE id=?", (a.id,))
     print(f"#{a.id} deleted"
           + (f"; kept the branch {kept}" if kept else ""))

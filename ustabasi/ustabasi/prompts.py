@@ -365,30 +365,59 @@ def _round_block(ticket, card: dict, verdict: dict | None, notes: list[dict] | N
     from .supervisor import _FINDING_INDEX, _plain, uncovered_criteria
     findings = [f for f in (verdict.get("findings") or []) if isinstance(f, dict)]
     criteria = [str(c).strip() for c in (card.get("done_criteria") or []) if str(c).strip()]
-    prior_criteria = verdict.get("done_criteria")
-    prior_set = {str(c).strip() for c in prior_criteria} if isinstance(prior_criteria, list) else None
-    rewritten_nums: set[int] = set()
-    for idx, c in enumerate(criteria, 1):
-        if ": settled by the owner " in c:
-            continue
-        if prior_set is not None and c not in prior_set:
-            rewritten_nums.add(idx)
+    prior_raw = verdict.get("done_criteria")
+    prior_list = [str(c).strip() for c in prior_raw if str(c).strip()] if isinstance(prior_raw, list) else None
+    used_nums: set[int] = set()
     active_findings = []
     for f in findings:
         label = str(f.get("criterion") or "")
         m = _FINDING_INDEX.match(label)
         if m:
             num = int(m.group(1))
-            if num in rewritten_nums:
-                want = _plain(criteria[num - 1]) if 1 <= num <= len(criteria) else ""
-                got = _plain(label)
-                if not (want and (want in got or (len(got) >= 12 and got in want))):
+            if prior_list is not None:
+                if not (1 <= num <= len(prior_list)):
                     continue
-            elif prior_set is None and 1 <= num <= len(criteria) and ": settled by the owner " not in criteria[num - 1]:
-                rest = _plain(label[m.end():])
-                want = _plain(criteria[num - 1])
-                if rest and want and not (set(rest.split()) & set(want.split())):
-                    continue
+                old_c = prior_list[num - 1]
+                if (1 <= num <= len(criteria) and num not in used_nums
+                        and (criteria[num - 1] == old_c
+                             or (": settled by the owner " in criteria[num - 1]
+                                 and len(prior_list) == len(criteria)))):
+                    used_nums.add(num)
+                    active_findings.append(f)
+                else:
+                    new_num = next((i for i, c in enumerate(criteria, 1)
+                                    if i not in used_nums and c == old_c), None)
+                    if new_num is not None:
+                        used_nums.add(new_num)
+                        active_findings.append({**f, "criterion": f"{new_num}. {criteria[new_num - 1]}"})
+                continue
+            if not (1 <= num <= len(criteria)):
+                continue
+            if ": settled by the owner " in criteria[num - 1]:
+                used_nums.add(num)
+                active_findings.append(f)
+                continue
+            rest = _plain(label[m.end():])
+            want = _plain(criteria[num - 1])
+            got = _plain(label)
+            if not rest or (want and (want in got or (len(rest) >= 12 and rest in want))):
+                used_nums.add(num)
+                active_findings.append(f)
+            else:
+                new_num = next((i for i, c in enumerate(criteria, 1)
+                                if i not in used_nums and _plain(c)
+                                and (_plain(c) in got or (len(rest) >= 12 and rest in _plain(c)))), None)
+                if new_num is not None:
+                    used_nums.add(new_num)
+                    active_findings.append({**f, "criterion": f"{new_num}. {criteria[new_num - 1]}"})
+            continue
+        got = _plain(label)
+        if prior_list is not None:
+            matches_current = any(_plain(c) and (_plain(c) in got or (len(got) >= 12 and got in _plain(c)))
+                                  for c in criteria)
+            settled_inplace = len(prior_list) == len(criteria) and any(": settled by the owner " in c for c in criteria)
+            if not matches_current and not settled_inplace:
+                continue
         active_findings.append(f)
 
     passed = [f.get("criterion", "") for f in active_findings if f.get("status") == "met"]
