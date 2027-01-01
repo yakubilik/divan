@@ -322,10 +322,8 @@ def _asked(path: str) -> list[dict] | None:
     home, not of the shared temp folder, where another user could leave a
     settings or MCP file in a folder above it; and the CLI is told to read no
     settings file and no MCP server but its own."""
-    from ..config import CONFIG_DIR
-    below = CONFIG_DIR / "tmp"
-    below.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=below, ignore_cleanup_errors=True) as home:
+    from ..config import private_tmp
+    with tempfile.TemporaryDirectory(dir=private_tmp(), ignore_cleanup_errors=True) as home:
         env = {k: v for k, v in os.environ.items() if not k.startswith(("ANTHROPIC_", "CLAUDE_"))}
         env.update(HOME=home, USERPROFILE=home, CLAUDE_CONFIG_DIR=home)
         try:

@@ -24,6 +24,7 @@ from pathlib import Path
 import tomllib
 
 from . import tools
+from .config import private_tmp
 from .processes import owned
 
 log = logging.getLogger("rac.naming")
@@ -120,8 +121,9 @@ async def call(text: str, system: str, env: dict[str, str], *,
     cli = await tools.find_cli_async(provider)
     if not cli:
         return None
-    # An empty folder to run in: a project's CLAUDE.md is no part of the question.
-    with tempfile.TemporaryDirectory(prefix="rac-name-") as cwd:
+    # An empty folder to run in: a project's CLAUDE.md is no part of the
+    # question, nor a file another user left in a folder above it.
+    with tempfile.TemporaryDirectory(prefix="rac-name-", dir=private_tmp(), ignore_cleanup_errors=True) as cwd:
         if provider == "codex":
             # Keep the selected login, but load neither project instructions
             # nor any of its MCP servers for a sidebar label. Config overrides

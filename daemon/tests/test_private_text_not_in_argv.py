@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
 
-from divan import hermes, naming, tools
+from divan import config, hermes, naming, tools
 from divan.providers.base import ProviderConfig
 from divan.providers.claude import ClaudeProvider, appended
 from divan.providers.codex import CodexProvider
@@ -44,19 +44,31 @@ def _script(path: Path, body: str) -> str:
     return str(path)
 
 
-@pytest.mark.parametrize("provider", ["claude", "codex"])
-def test_a_title_or_a_meeting_note_is_asked_on_stdin(tmp_path, monkeypatch, provider):
+def _named(tmp_path, monkeypatch, provider: str) -> tuple[str | None, dict]:
     seen = tmp_path / "seen.json"
     answer = ('print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "Numbers"}}))'
               if provider == "codex" else 'print(json.dumps({"result": "Numbers"}))')
-    cli = _script(tmp_path / provider, "import json, sys\n"
-                  f"json.dump({{'argv': sys.argv[1:], 'stdin': sys.stdin.read()}}, open({str(seen)!r}, 'w'))\n"
-                  + answer + "\n")
+    cli = _script(tmp_path / provider, "import json, os, sys\n"
+                  "json.dump({'argv': sys.argv[1:], 'stdin': sys.stdin.read(), 'cwd': os.getcwd()}, "
+                  f"open({str(seen)!r}, 'w'))\n" + answer + "\n")
     monkeypatch.setattr(naming.tools, "find_cli", lambda name: cli)
     got = asyncio.run(naming.call(SAID, "Name this chat.", {"CODEX_HOME": str(tmp_path)}, provider=provider))
-    run = json.loads(seen.read_text())
+    return got, json.loads(seen.read_text())
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex"])
+def test_a_title_or_a_meeting_note_is_asked_on_stdin(tmp_path, monkeypatch, provider):
+    got, run = _named(tmp_path, monkeypatch, provider)
     assert got == "Numbers" and run["stdin"] == SAID
     assert _nowhere_in(run["argv"], SAID)
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex"])
+def test_a_title_is_asked_in_a_folder_of_the_daemons_own_home(tmp_path, monkeypatch, provider):
+    # Not the shared temp folder: a CLI reads settings and MCP files from the
+    # folders above the one it runs in, and any user may write there.
+    _, run = _named(tmp_path, monkeypatch, provider)
+    assert Path(run["cwd"]).resolve().parent == (config.CONFIG_DIR / "tmp").resolve()
 
 
 def test_a_claude_chat_is_told_its_memory_in_a_file_only_its_user_reads(tmp_path):
