@@ -766,6 +766,11 @@ class DB:
         r = self._one(self._CHATS + " WHERE chats.id=?", (cid,))
         return _chat_row(r) if r else None
 
+    def chat_totals(self) -> tuple[int, float]:
+        """(chat_count, total_cost_usd) across every chat, archived or not."""
+        r = self._one("SELECT COUNT(*) AS n, COALESCE(SUM(total_cost_usd), 0.0) AS cost FROM chats")
+        return (int(r["n"]), float(r["cost"] or 0.0)) if r else (0, 0.0)
+
     def file_chat(self, cid: str) -> None:
         """Put a chat under the product it is work on (`filing`).
 

@@ -60,6 +60,8 @@ function html(node) {
   // The focus mark where the password field is in this picture.
   fixture.FRAME.focus = { x: 0.21, y: 0.47, w: 0.62, h: 0.1, secret: true };
   fixture.stand();
+  // The site the page is on now, as the computer names it with each picture.
+  fixture.WS.host = 'login.shop.example';
   let tree;
   await act(async () => { tree = TR.create(h(R.theme.ForceScheme, { scheme: 'dark' }, h(Conversation, { id: 'c1' }))); });
   const card = () => tree.root.findAll((n) => n.type === fixture.HandoverCard && n.props.id === 'hl')[0];

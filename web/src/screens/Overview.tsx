@@ -154,6 +154,7 @@ export function Overview({
       <div style={{ flex: 1, minWidth: 0, overflowY: 'auto' }}>
         <div className="dv-page">
           <Ticket
+            key={idOf(open)}
             card={open} project={project} index={view.projects.indexOf(project)} now={view.now}
             onProject={() => { onCard?.(null); onTab?.('overview'); }}
           />

@@ -199,7 +199,8 @@ def test_a_failed_commit_is_held_until_origin_moves_or_someone_asks(env, repos):
     assert u.failed["sha"] == bad
     last = [e for e in announced if e["event"] == "update.available"][-1]
     assert last["error"] == u.state["error"]
-    assert any("failed" in b for b in u.blockers())
+    # Held for the loop, not for a person: nothing stands in the way of asking.
+    assert not any("failed" in b for b in u.blockers())
 
     # A person asking is an attempt, held or not.
     async def by_hand():

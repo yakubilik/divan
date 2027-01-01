@@ -31,7 +31,7 @@ import { outOfQuota, spent, waiting, type DivanView, type HostView, type MergedC
 import { executorWord } from './overview';
 import { executorFace } from './sessions';
 import type { Chat, CliAccount, DivanExecutor, LimitWindow, Provider } from './protocol';
-import { EXECUTORS, type State, type Tone } from './theme';
+import { EXECUTORS, type Tone } from './theme';
 import { locale as uiLocale, t as tl } from './i18n';
 
 /** How long ago, in whole words — the panel's own `uptime` where a duration is
@@ -60,81 +60,6 @@ export const ACTION_LABEL: Record<MachineAction, string> = {
   get terminal() { return tl('shellTerminal'); }, get screen() { return tl('shellScreen'); }, get folders() { return tl('shellFolders'); },
   get retry() { return tl('tryAgain'); }, get remove() { return tl('remove'); },
 };
-
-/** One machine, as the table reads it. */
-export interface MachineLine {
-  /** The key it was paired under, which is what an action names. */
-  key: string;
-  /** Its own name for itself, in mono. */
-  machine: string;
-  /** The grey line under it: `Mac Studio M2 Ultra · macOS 15.1`. Empty where the
-   *  machine has never said what it is. */
-  detail: string;
-  state: State;
-  /** `reachable`, `unreachable`, `never answered`. */
-  says: string;
-  tone: Tone;
-  /** `12s ago`, or nothing at all where it never has. */
-  contact: string;
-  /** `3 tasks`, `1 · unknown`, `idle`. */
-  running: string;
-  /** How much of its plan today is gone — the frame's `quota use today`.
-   *  `not measured` on a machine that measures none: a table with nothing to
-   *  put in a cell says so in words, it does not draw a dash. */
-  quota: string;
-  quotaTone: Tone;
-  actions: MachineAction[];
-  /** The row washed in its state, which is what the frame does to the machine
-   *  that cannot be reached. */
-  wash: boolean;
-}
-
-export function machineLines(view: DivanView, ago: Ago, t: Thresholds): MachineLine[] {
-  return view.hosts.map((h) => {
-    const never = h.missing && h.age == null;
-    const state: State = h.reachable ? 'running' : never ? 'quiet' : 'asking';
-    return {
-      key: h.key,
-      machine: h.machine,
-      detail: [[h.os, h.osVersion].filter(Boolean).join(' '), h.error]
-        .filter(Boolean).join(' · '),
-      state,
-      says: h.reachable ? tl('wordReachable') : never ? tl('machineNeverAnswered') : tl('wordUnreachable'),
-      tone: h.reachable ? 'run' : never ? 'ink3' : 'amber',
-      contact: h.age == null ? '' : tl('agoWords', { ago: ago(h.age) }),
-      running: runningWords(h),
-      // Spent is not 100% used: a machine with nothing left says so in words.
-      quota: outOfQuota(h) ? tl('machineNoneLeft')
-        : h.quota?.left == null ? tl('machineNotMeasured') : pct(1 - h.quota.left),
-      quotaTone: hostQuotaTone(h, t),
-      // Remove on every card: the online one too, which is the one a person
-      // most often means to unpair (it used to be a side menu away).
-      actions: h.reachable ? ['terminal', 'screen', 'folders', 'remove'] : ['retry', 'remove'],
-      wash: !h.reachable && !never,
-    };
-  });
-}
-
-/** What a machine is running, and whether that is still true. A machine that
- *  has gone quiet was running something when it was last heard and nobody can
- *  say what it is doing now, which is the frame's `1 · unknown`. */
-function runningWords(h: HostView): string {
-  if (h.missing) return tl('wordUnknown');
-  if (!h.running) return h.reachable ? tl('wordIdle') : `0 · ${tl('wordUnknown')}`;
-  const tasks = h.running === 1 ? tl('oneTask') : tl('nTasks', { n: h.running });
-  return h.reachable ? tasks : `${h.running} · ${tl('wordUnknown')}`;
-}
-
-/** Which tone one machine's plan is read in — the thresholds applied to one
- *  computer rather than to the fleet, because it is one computer's row. */
-function hostQuotaTone(h: HostView, t: Thresholds): Tone {
-  if (!h.quota || h.stale || h.quota.unknown) return 'ink3';
-  if (h.quota.spent) return 'red';
-  if (h.quota.left == null) return 'ink3';
-  if (h.quota.left <= t.stop) return 'red';
-  if (h.quota.left <= t.warn) return 'amber';
-  return 'ink2';
-}
 
 // ── 2 · the executors (Web15 W13, Web14 W10) ────────────────────────────────
 
@@ -577,14 +502,17 @@ export interface AdminSource {
   update: boolean;
   version: string;
   roots: number;
-  /** How many sign-ins every paired computer has between them, and null while
-   *  no computer has answered `account.list` yet — which is not zero. A daemon
-   *  always reports at least its own two, so an empty list is a question nobody
-   *  has asked rather than a computer with nothing signed in. */
+  /** How many sign-ins this computer has, and null while it has not answered
+   *  `account.list` yet — which is not zero. A daemon always reports at least
+   *  its own built-in entries, so an empty list is a question nobody has asked
+   *  rather than a computer with nothing signed in. */
   signIns: number | null;
   wantingSignIns: number;
   chats: number;
   spend: number;
+  /** True when the daemon did not report full database totals and older
+   *  archived pages have not been loaded into `slot.chats`. */
+  partial?: boolean;
   folders: number;
 }
 
@@ -605,7 +533,9 @@ export function adminLines(s: AdminSource, cost: (n: number) => string): AdminLi
       key: 'logs',
       title: tl('machineAgentLogs'),
       note: tl('machineEveryStepEveryAgent'),
-      says: s.chats === 1 ? tl('oneSession') : tl('nSessions', { n: s.chats }),
+      says: s.partial
+        ? tl('nSessions', { n: `${s.chats}+` })
+        : (s.chats === 1 ? tl('oneSession') : tl('nSessions', { n: s.chats })),
       tone: 'ink3',
       action: tl('machineOpen'),
       goes: 'terminal',
@@ -644,7 +574,7 @@ export function adminLines(s: AdminSource, cost: (n: number) => string): AdminLi
       key: 'spend',
       title: tl('machineWhatThisHasCost'),
       note: tl('machineEverySessionThisComputer'),
-      says: cost(s.spend),
+      says: s.partial ? `${cost(s.spend)}+` : cost(s.spend),
       tone: 'ink3',
       action: tl('machineOpen'),
       goes: 'terminal',

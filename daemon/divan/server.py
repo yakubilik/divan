@@ -5040,6 +5040,8 @@ class Server:
         if d.get("lang") in DEVICE_LANGS:
             dev.lang = d["lang"]
         self.cfg.save()
+        if ws is not None:
+            await self._replay_account_logins(dev, ws)
         await self.learn_transcription()
         return {"host": await self.host_info_async(), "catalog": await self.catalog_async(),
                 "device": {"id": dev.id, "name": dev.name, "push_approval": dev.push_approval,
@@ -5857,10 +5859,20 @@ class Server:
         if len(live) >= acct.MAX_LOGINS:
             raise Err("too_many_logins", "too many sign-ins are already in progress")
 
+        state: dict[str, Any] = {
+            "device_id": getattr(dev, "id", None), "ws": ws, "prompt": None, "done": None,
+            "done_at": 0.0, "replayed_done": False,
+        }
+
         async def emit(kind: str, payload: dict) -> None:
-            # Only the phone that asked; never written to the event table.
-            await self.send_to(ws, {"type": "event", "event": kind, "chat_id": None,
-                                    "seq": None, "data": payload, "ts": time.time()})
+            # Only the device that asked; never written to the event table.
+            if kind == "account.login.prompt":
+                state["prompt"] = payload
+            elif kind == "account.login.done":
+                state["done"] = payload
+                state["done_at"] = time.time()
+            await self.send_to(state["ws"], {"type": "event", "event": kind, "chat_id": None,
+                                             "seq": None, "data": payload, "ts": time.time()})
 
         email = str(d.get("email") or "").strip()[:200]
         method = str(d.get("method") or "").strip() or acct.default_method(a.provider)
@@ -5897,6 +5909,7 @@ class Server:
 
         s = acct.LoginSession(a, emit, email=email, method=method, api_key=key,
                               captchas=self.captchas, install=install, keep_key=keep_key)
+        s._login_state = state  # type: ignore[attr-defined]
         self.logins[a.id] = s
         await s.start()
         return {"started": True, "provider": a.provider, "needs_code": s.needs_code}
@@ -5916,12 +5929,40 @@ class Server:
         return a, ok, why
 
     @account_operation
-    async def h_account_login_submit(self, dev: Device, d: dict) -> dict:
+    async def h_account_login_submit(self, dev: Device, d: dict, ws: WebSocket | None = None) -> dict:
         s = self.logins.get(d.get("account_id", ""))
         if s is None or s.done:
             raise Err("no_pending_login", "no sign-in is waiting for a code")
+        state = getattr(s, "_login_state", None)
+        if ws is not None and state and state.get("device_id") == getattr(dev, "id", None):
+            state["ws"] = ws
         await s.submit_code(str(d.get("code") or ""))
         return {}
+
+    async def _replay_account_logins(self, dev: Device, ws: WebSocket) -> None:
+        dev_id = getattr(dev, "id", None)
+        logins = getattr(self, "logins", None)
+        if not dev_id or not logins:
+            return
+        now = time.time()
+        for s in list(logins.values()):
+            state = getattr(s, "_login_state", None)
+            if not state or state.get("device_id") != dev_id:
+                continue
+            old_ws = state.get("ws")
+            state["ws"] = ws
+            if old_ws is ws:
+                continue
+            if state.get("done") is not None:
+                if not state.get("replayed_done") and now - float(state.get("done_at") or 0) < 900:
+                    state["replayed_done"] = True
+                    await self.send_to(ws, {"type": "event", "event": "account.login.done",
+                                            "chat_id": None, "seq": None,
+                                            "data": state["done"], "ts": now})
+            elif not s.done and state.get("prompt") is not None:
+                await self.send_to(ws, {"type": "event", "event": "account.login.prompt",
+                                        "chat_id": None, "seq": None,
+                                        "data": state["prompt"], "ts": now})
 
     @account_operation
     async def h_account_login_cancel(self, dev: Device, d: dict) -> dict:
@@ -7583,6 +7624,8 @@ class Server:
             "default_lang": self.cfg.default_lang if self.cfg.default_lang in DEVICE_LANGS else None,
             "active_sessions": self.sessions.active_count(),
             "connected_devices": len(self.clients),
+            "total_chats": (totals := self.db.chat_totals() if hasattr(getattr(self, "db", None), "chat_totals") else (0, 0.0))[0],
+            "total_cost_usd": totals[1],
             "lan": list(self.lan_addrs),
             "versions": self._versions, "roots": self.cfg.allowed_roots,
             # Where a new chat opens when nothing more specific was chosen —

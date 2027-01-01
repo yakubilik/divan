@@ -220,6 +220,12 @@ export const useDrafts = create<DraftState>((set, get) => ({
  *  hand out chat ids independently. */
 export const draftKey = (hostKey: string, chatId: string): string => `${hostKey}/${chatId}`;
 
+/** …and which ticket an answer being typed to it belongs to, wherever it is
+ *  typed: the Dashboard's window, the Work board's or the ticket's own. One
+ *  ticket has one draft, and a window that is put away, pushed into a tab or
+ *  opened on another ticket leaves it where it was. */
+export const ticketDraft = (hostKey: string, ticket: number): string => `ticket/${hostKey}/${ticket}`;
+
 export const draftText = (s: DraftState, key: string): string => s.text[key] ?? '';
 export const draftAttached = (s: DraftState, key: string): any[] => s.attached[key] ?? NONE;
 

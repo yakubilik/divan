@@ -73,6 +73,31 @@ class RedactTest(unittest.TestCase):
         self.assertEqual(redact.scrub_text("the token is hunter2andthensome"),
                          f"the token is {redact.MASK}")
 
+    def test_a_credential_after_a_header_a_flag_a_quoted_label_or_in_a_url_goes(self):
+        hexed = "9f8e7d6c5b4a3928" * 4          # lowercase hex, which elsewhere reads as a digest
+        for line, value in (
+            (f"Authorization: Bearer {hexed}", hexed),
+            ("Authorization: Bearer tok_9a8b7c6d5e4f3a2b", "tok_9a8b7c6d5e4f3a2b"),
+            ('curl -H "Authorization: Bearer ab/cdEF+gh/ij=="', "ab/cdEF+gh/ij=="),
+            (f"Authorization: token {hexed}", hexed),
+            ('{"password": "hunter2andthensome"}', "hunter2andthensome"),
+            (f'{{"client_secret": "{hexed}"}}', hexed),
+            (f"--token {hexed}", hexed),
+            ("mysql --password hunter2x -h db", "hunter2x"),
+            ("postgres://app:hunter2x@db.internal/app", "hunter2x"),
+        ):
+            out = redact.scrub_text(line)
+            self.assertNotIn(value, out, f"{value!r} survived in {line!r}")
+            self.assertIn(redact.MASK, out)
+
+    def test_a_long_line_of_near_misses_is_read_quickly(self):
+        import time
+        for unit in ("__token", "token", "-----BEGIN RSA " + "PRIVATE KEY-----\n", "--token-x "):
+            line = (unit * (20000 // len(unit) + 1))[:20000]
+            began = time.process_time()
+            redact.scrub_text(line)
+            self.assertLess(time.process_time() - began, 0.1, unit)
+
     def test_a_pem_block_goes_whole(self):
         pem = ("-----BEGIN RSA " + "PRIVATE KEY-----\nMIIEow...\nlines\n-----END RSA PRIVATE KEY-----")
         self.assertEqual(redact.scrub_text(f"key:\n{pem}\nthat is it"), f"key:\n{redact.MASK}\nthat is it")

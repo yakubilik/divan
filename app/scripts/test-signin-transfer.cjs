@@ -115,6 +115,39 @@ const move = async () => {
   assert.equal(button().props.title, 'moveButton');
   await unmount();
 
+  // The import's answer is lost, and the computer went on and signed in: the
+  // move is finished, the source cleaned up, not called failed.
+  verified = true;
+  const settled = async () => { for (let i = 0; i < 8; i++) await new Promise(setImmediate); };
+  const answered = R.state().importSignIn;
+  R.store.set({ accounts: [],
+    importSignIn: async () => { imports++; throw Object.assign(Error('No answer in time'), { code: 'offline' }); },
+    loadAccounts: async () => { R.store.set({ accounts: [{ id: 'target-account', provider: 'claude', logged_in: true, detail: 'x' }] }); } });
+  const cleaned = calls.filter((c) => c.type === 'account.transfer_cleanup').length;
+  await mount();
+  await move();
+  await TR.act(settled);
+  assert.equal(notices.at(-1)[0], 'moveDone', 'a sign-in that landed without an answer is moved');
+  assert.equal(calls.filter((c) => c.type === 'account.transfer_cleanup').length, cleaned + 1);
+  assert.equal(saved.size, 0);
+  await unmount();
+
+  // Left while it works: its end does not close the screen gone to instead.
+  const Router = require('expo-router');
+  const realRouter = Router.useRouter;
+  let backs = 0, land;
+  Router.useRouter = () => ({ ...realRouter(), back: () => { backs += 1; } });
+  R.store.set({ accounts: [], loadAccounts: async () => {},
+    importSignIn: () => new Promise((done) => { land = () => done({ verified: true }); }) });
+  await mount();
+  await move();
+  await unmount();
+  await TR.act(async () => { land(); await settled(); });
+  assert.equal(notices.at(-1)[0], 'moveDone');
+  assert.equal(backs, 0, 'a move that ends after the screen was left goes back from nothing');
+  Router.useRouter = realRouter;
+  R.store.set({ importSignIn: answered });
+
   const pending = { sourceHostId: source.id, sourceHostName: source.name,
     sourceComputer: cleanupComputer(source), sourceAccountId: account.id, targetAccountId: 'target-account', cleanupToken };
   assert.equal(cleanupSource(pending, [{ ...source, link: { fp: 'different-pin' } }]), undefined);

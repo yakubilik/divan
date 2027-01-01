@@ -25,7 +25,7 @@ const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost/' });
 Object.assign(globalThis, { window: dom.window, document: dom.window.document, HTMLElement: dom.window.HTMLElement, localStorage: dom.window.localStorage, IS_REACT_ACT_ENVIRONMENT: true });
 const { createElement: h, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
-const { Timeline } = await import(pathToFileURL(join(out, 'src/components/Timeline.js')));
+const { Timeline, APPROVAL_SETTLE_MS } = await import(pathToFileURL(join(out, 'src/components/Timeline.js')));
 const { apply } = await import(pathToFileURL(join(out, 'src/lib/timeline.js')));
 const root = createRoot(document.getElementById('root'));
 
@@ -49,6 +49,8 @@ const pending = apply([], request('p'));
 let failure = null;
 const err = (code, message) => Object.assign(new Error(message), { code });
 await act(async () => root.render(h(Timeline, { hostKey: 'test', items: pending, onRespond: async () => { throw failure; } })));
+// A card that has just come up takes no answer for a moment.
+await act(() => new Promise((r) => setTimeout(r, APPROVAL_SETTLE_MS + 50)));
 const allow = async () => {
   const el = [...document.querySelectorAll('button')].find((b) => b.textContent === 'Allow');
   assert.ok(el, 'Allow button');
