@@ -4,7 +4,7 @@ import * as LocalAuthentication from 'expo-local-authentication';
 import { Directory, File, Paths } from 'expo-file-system';
 import { useCallback, useSyncExternalStore } from 'react';
 import { callOnce, client, httpBase, type ConnStatus } from './ws';
-import { addressOf, reach, ready as reachable, sameComputer, unreach, callHost } from './reach';
+import { addressOf, onSuspendLinks, reach, ready as reachable, sameComputer, suspendLinks, unreach, callHost } from './reach';
 import { IMPORT_TIMEOUT_MS } from './signin-cleanup';
 import { activeLang, errText, langVersionNow, onLang, setComputerLang, setLangPref, t as tt, type Key, type LangPref } from './i18n';
 import { dismissChatNotifications } from './push';
@@ -87,7 +87,10 @@ export const HISTORY_STORAGE: HistoryStorage = {
  *  flight below: nothing a screen draws, and `forgetChat` needs it too. */
 export const history = new History({ storage: HISTORY_STORAGE });
 /** Write what is waiting, now: the app is leaving the foreground. */
-export function saveHistoryNow(): Promise<void> { return history.flush(); }
+export function saveHistoryNow(): Promise<void> {
+  suspendLinks();
+  return history.flush();
+}
 
 /** How a chat row draws the agent it runs as. */
 /** `image` (a data URI) is the agent's own picture, drawn in place of its glyph. */
@@ -698,6 +701,14 @@ export const useStore = create<State>((set, get) => {
       void SecureStore.setItemAsync(HOSTS_KEY, storedHosts(hosts)).catch(() => {});
       void history.forgetHost(id);
     }
+  }));
+
+  // Leaving the foreground drops cached loopback ports (`reach.ts`); stop a
+  // linked computer's socket retries too so nothing dials the old port before
+  // `foreground` opens and proves a new listener.
+  unsubs.push(onSuspendLinks(() => {
+    if (redial) { clearTimeout(redial); redial = null; }
+    if (get().host?.link) client.disconnect();
   }));
 
   async function afterConnect(attempt = 0): Promise<void> {

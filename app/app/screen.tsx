@@ -10,7 +10,7 @@ import * as ScreenOrientation from 'expo-screen-orientation';
 import * as Clipboard from 'expo-clipboard';
 import { useStore, useT } from '../src/store';
 import { client } from '../src/ws';
-import { addressOf } from '../src/reach';
+import { addressOf, useAddressOf } from '../src/reach';
 import { useColors } from '../src/theme';
 import { Icon, Spinner, Text, TextInput } from '../src/components/ui';
 import { alert } from '../src/components/overlay';
@@ -131,8 +131,14 @@ export default function Screen() {
   const tick = useRef(0);
   const alive = useRef(true);
 
-  const at = host && addressOf(host);
+  const at = useAddressOf(host);
   const base = at ? `http://${at.host}:${at.port}` : null;
+  useEffect(() => {
+    if (!base) {
+      askedAt.current = 0;
+      setSlots([null, null]);
+    }
+  }, [base]);
 
   // Which slot is on screen, in a ref as well as in state. `nextFrame` is
   // called from a timer set before the state has settled, and reading `front`
@@ -150,7 +156,9 @@ export default function Screen() {
   const budget = useRef<FrameBudget>(FULL_FRAME);
 
   const nextFrame = useCallback(() => {
-    if (!alive.current || !base || !host) return;
+    const nowAt = host && addressOf(host);
+    if (!alive.current || !nowAt || !host) return;
+    const nowBase = `http://${nowAt.host}:${nowAt.port}`;
     tick.current += 1;
     // As many pixels as the phone can actually draw, and more again when zoomed
     // in. A 1280-wide frame stretched across a 3440-wide desktop is mush, and
@@ -159,7 +167,7 @@ export default function Screen() {
     // matter, and `budget` is how it is heard.
     const b = boxRef.current;
     const w = frameWidth(b ? PixelRatio.getPixelSizeForLayoutSize(b.width) : 1280, xfRef.current.s, budget.current);
-    const uri = `${base}/screen.jpg?token=${encodeURIComponent(host.token)}&w=${w}&q=${budget.current.q}`
+    const uri = `${nowBase}/screen.jpg?token=${encodeURIComponent(host.token)}&w=${w}&q=${budget.current.q}`
       + `&display=${encodeURIComponent(displayRef.current)}&t=${tick.current}`;
     const back = frontRef.current === 0 ? 1 : 0;
     askedAt.current = Date.now();
