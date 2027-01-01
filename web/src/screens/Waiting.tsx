@@ -15,10 +15,11 @@ import { useState } from 'react';
 import { commentOpenItem, moveCard, setOpenItem, ticketNote } from '../lib/actions';
 import { short } from '../lib/compose';
 import { useDivanStore, type DivanView, type MergedCard } from '../lib/divan';
+import { useFleet } from '../lib/fleet';
 import { chatOfTicket, useInbox } from '../lib/inbox';
 import { openHost } from '../lib/project';
 import type { Session } from '../lib/sessions';
-import { headline, waitingOn, type Plate } from '../lib/waiting';
+import { headline, personNames, waitingOn, type Plate } from '../lib/waiting';
 import { t } from '../lib/i18n';
 
 export function Waiting({ view, onCard, onChat }: {
@@ -27,7 +28,9 @@ export function Waiting({ view, onCard, onChat }: {
   /** What was answered from here: gone from the page the moment it was sent,
    *  and back only if the board stamps a new question on that card. */
   const [done, setDone] = useState<string[]>([]);
-  const w = waitingOn(view);
+  const hosts = useFleet((s) => s.hosts);
+  const me = Object.fromEntries(Object.entries(hosts).map(([k, slot]) => [k, personNames(slot)]));
+  const w = waitingOn(view, me);
   const keep = <T extends { id: string; age?: number | null }>(list: T[], at: (x: T) => string) =>
     list.filter((x) => !done.includes(at(x)));
   const stamp = (s: Session) => `${s.id}@${s.at ?? ''}`;
@@ -173,8 +176,11 @@ function PlateItem({ plate: p, view, onOpen, onChat, onGone }: {
   // An open item is changed on the computer that holds it, which is not always
   // the product's first.
   const host = p.kind === 'card' ? p.session.host
-    : (openHost(p.project, p.item.project_id) ?? p.project.hosts[0] ?? '');
-  const pid = p.kind === 'open' ? p.project.ids[host] : null;
+    : ((p.item as { host?: string }).host
+      ?? openHost(p.project, p.item.project_id)
+      ?? (p.project as { openHost?: string | null }).openHost
+      ?? p.project.hosts[0] ?? '');
+  const pid = p.kind === 'open' ? (p.project.ids[host] ?? p.item.project_id ?? null) : null;
   const { busy, error, send } = useSend(host, onGone);
   const [writing, setWriting] = useState(false);
   const [words, setWords] = useState('');

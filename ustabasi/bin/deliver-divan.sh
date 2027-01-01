@@ -14,9 +14,11 @@
 set -eu
 # The Divan checkout this file is in, unless DIVAN_REPO says otherwise. DIVAN_DEVICE is the
 # phone's devicectl id (`xcrun devicectl list devices`); there is no default, a phone is yours.
+# A delivery runs with an allowlisted environment, so it is set in the delivery's own command
+# (`/usr/bin/env DIVAN_DEVICE=<id> /bin/sh .../deliver-divan.sh`, config.example.json).
 REPO=${DIVAN_REPO:-$(cd "$(dirname "$0")/../.." && pwd)}
 OUT=${DIVAN_BUILD_DIR:-${USTABASI_STATE_DIR:-$HOME/projects/.ustabasi}/builds/divan}
-DEVICE=${DIVAN_DEVICE:?set DIVAN_DEVICE to the devicectl id of the phone}
+DEVICE=${DIVAN_DEVICE:?set DIVAN_DEVICE to the devicectl id of the phone, in the delivery command (/usr/bin/env DIVAN_DEVICE=<id> /bin/sh deliver-divan.sh)}
 install_app() {
   if xcrun devicectl --timeout 120 device install app --device "$DEVICE" "$OUT/Divan.app"; then
     echo "INSTALLED on $DEVICE"

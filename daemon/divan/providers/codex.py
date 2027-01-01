@@ -329,7 +329,7 @@ class CodexProvider(Provider):
 
     def _developer_instructions(self) -> str:
         bypass = BYPASS_LINE if self.cfg.perm_mode == "bypass" else None
-        return "\n\n".join(p for p in (self.cfg.preamble, bypass, self.cfg.agent_prompt) if p)
+        return "\n\n".join(p for p in (self.cfg.preamble, bypass, self.cfg.agent_prompt, self.cfg.style) if p)
 
     async def _ensure(self) -> None:
         if self._proc is not None and self._proc.returncode is None:
@@ -360,7 +360,7 @@ class CodexProvider(Provider):
         if self.cfg.chat_id and held.enabled():
             key = self.cfg.chat_id
             env.update(held.relay_env(self.cfg.chat_id, "codex", cli))
-            argv = [sys.executable, "-m", "divan.held", "relay", "app-server", *extra]
+            argv = [sys.executable, "-P", "-m", "divan.held", "relay", "app-server", *extra]
         self._proc = await asyncio.create_subprocess_exec(
             *argv,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,

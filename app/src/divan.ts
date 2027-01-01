@@ -87,6 +87,15 @@ export const NO_DIVAN: HostDivan = { snapshot: null, at: null, reachable: false,
  *  The shape is filled in here rather than trusted, because a daemon one version
  *  older than this screen is an ordinary thing to be paired with and a missing
  *  list must read as an empty one, not crash a dashboard. */
+function httpBoardUrl(raw: string | null | undefined): string {
+  const text = (raw ?? '').trim();
+  if (!text) return '';
+  try {
+    const u = new URL(text);
+    return u.protocol === 'http:' || u.protocol === 'https:' ? text : '';
+  } catch { return ''; }
+}
+
 export function answered(snap: Partial<DivanSnapshot> | null | undefined, at: number): HostDivan {
   return {
     snapshot: {
@@ -94,8 +103,10 @@ export function answered(snap: Partial<DivanSnapshot> | null | undefined, at: nu
       door: snap?.door,
       os: snap?.os, os_version: snap?.os_version, daemon_version: snap?.daemon_version,
       at: typeof snap?.at === 'number' ? snap.at : at,
-      projects: snap?.projects ?? [],
+      projects: (snap?.projects ?? []).map((p) => (
+        p.plane !== undefined ? { ...p, plane: httpBoardUrl(p.plane) } : p)),
       cards: snap?.cards ?? [],
+      unfiled: snap?.unfiled ?? [],
       agents: snap?.agents ?? [],
       quota: snap?.quota ?? null,
       activity: snap?.activity ?? {},
@@ -387,6 +398,7 @@ export interface DivanView {
   hosts: HostView[];
   projects: MergedProject[];
   cards: MergedCard[];
+  unfiled: MergedCard[];
   agents: MergedAgent[];
   totals: Totals;
   quota: MergedQuota;
@@ -417,7 +429,8 @@ export function waiting(card: { column: string; agent_status: string | null; exe
 /** A card an agent gave up on or was turned down on. Red, and a subset of the
  *  above: it needs a person, and it needs one because something went wrong
  *  rather than because somebody was asked a question. */
-export function stuck(card: { agent_status: string | null }): boolean {
+export function stuck(card: { column?: string; agent_status: string | null }): boolean {
+  if (card.column === 'done') return false;
   return card.agent_status === 'blocked' || card.agent_status === 'failed';
 }
 
@@ -494,6 +507,7 @@ export function merge(list: HostEntry[], now: number): DivanView {
   }
 
   const cards: MergedCard[] = [];
+  const unfiled: MergedCard[] = [];
   const agents: MergedAgent[] = [];
   for (const e of list) {
     const h = byId.get(e.id)!;
@@ -502,6 +516,10 @@ export function merge(list: HostEntry[], now: number): DivanView {
     for (const c of snap.cards) {
       cards.push({ ...c, host: h.id, hostName: h.name, machine: (c.machine || '').trim() || h.machine,
                    projectKey: keyOf.get(`${h.id}:${c.project_id}`) ?? '', stale: h.stale });
+    }
+    for (const c of snap.unfiled ?? []) {
+      unfiled.push({ ...c, host: h.id, hostName: h.name, machine: (c.machine || '').trim() || h.machine,
+                     projectKey: '', stale: h.stale });
     }
     for (const a of snap.agents) {
       agents.push({ ...a, host: h.id, hostName: h.name, machine: (a.machine || '').trim() || h.machine,
@@ -515,6 +533,7 @@ export function merge(list: HostEntry[], now: number): DivanView {
   for (const e of list) {
     const h = byId.get(e.id)!;
     for (const p of e.state.snapshot?.projects ?? []) {
+      if (p.hidden) continue;
       const key = projectKey(p);
       const found = byKey.get(key);
       if (!found) {
@@ -528,7 +547,7 @@ export function merge(list: HostEntry[], now: number): DivanView {
           milestones: [...(p.milestones || [])].sort((a, b) => a.at - b.at),
           open: (p.open_items || []).map((o) => ({ ...o, host: h.id })),
           repos: [...(p.repos || [])],
-          plane: p.plane || '',
+          plane: httpBoardUrl(p.plane),
           hosts: [h.id],
           machines: [h.machine],
           ids: { [h.id]: p.id },
@@ -567,7 +586,7 @@ export function merge(list: HostEntry[], now: number): DivanView {
       found.open = [...found.open, ...(p.open_items || []).map((o) => ({ ...o, host: h.id }))];
       found.updated_at = Math.max(found.updated_at, p.updated_at || 0);
       found.repos = [...new Set([...found.repos, ...(p.repos || [])])].sort();
-      found.plane = found.plane || p.plane || '';
+      found.plane = found.plane || httpBoardUrl(p.plane);
       found.hosts = [...new Set([...found.hosts, h.id])];
       found.machines = [...new Set([...found.machines, h.machine])];
       found.ids[h.id] = p.id;
@@ -646,9 +665,10 @@ export function merge(list: HostEntry[], now: number): DivanView {
   // machine is unreachable, and nothing but a person changes it. What cannot be
   // carried over is what an agent is *doing*, which is why running and unknown
   // are two counters and not one.
+  const all = [...cards, ...unfiled];
   const totals: Totals = {
-    needsYou: cards.filter(waiting).length,
-    stuck: cards.filter(stuck).length,
+    needsYou: all.filter(waiting).length,
+    stuck: all.filter(stuck).length,
     running: agents.filter((a) => !a.unknown && !stopped.has(a.host)).length,
     unknown: agents.filter((a) => a.unknown).length,
     queued: cards.filter((c) => c.column === 'queued').length,
@@ -664,7 +684,7 @@ export function merge(list: HostEntry[], now: number): DivanView {
       : [...history.values()].reduce((n, a) => n + (a.today || 0), 0),
   };
 
-  return { hosts, projects, cards, agents, totals, quota: fleetQuota(hosts), now };
+  return { hosts, projects, cards, unfiled, agents, totals, quota: fleetQuota(hosts), now };
 }
 
 /** The branches of a product that is on two machines. A branch is a face of the

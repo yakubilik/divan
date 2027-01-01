@@ -6,7 +6,7 @@ import { useNavGuard } from '../src/nav';
 import { useDivanView } from '../src/queue';
 import { short } from '../src/compose';
 import {
-  actions, buckets, executorFace, headline, source, type Bucketed, type Doing, type Entry, type Item,
+  actions, buckets, executorFace, headline, personNames, source, type Bucketed, type Doing, type Entry, type Item,
   type OpenEntry,
 } from '../src/waiting';
 import { Button, Pill, SectionHeader } from '../src/components/divan';
@@ -40,8 +40,10 @@ export default function Waiting() {
   const answerCard = useStore((s) => s.answerCard);
   const moveCard = useStore((s) => s.moveCard);
   const openItem = useStore((s) => s.openItem);
+  const people = useStore((s) => s.people);
+  const hostInfo = useStore((s) => s.hostInfo);
 
-  const groups = buckets(view);
+  const groups = buckets(view, personNames({ people, info: hostInfo }));
   const title = headline(groups).map((p) => T(p.key, p.params)).join(', ');
   const empty = !groups.length;
 
@@ -54,7 +56,8 @@ export default function Waiting() {
     else router.replace('/chat');
   };
 
-  const run = async (id: string, machine: string, work: () => Promise<unknown>, done?: string) => {
+  /** Whether the write arrived: a comment box gives its words back when it did not. */
+  const run = async (id: string, machine: string, work: () => Promise<unknown>, done?: string): Promise<boolean> => {
     setBusy((had) => ({ ...had, [id]: { sending: true } }));
     try {
       await work();
@@ -65,10 +68,12 @@ export default function Waiting() {
         if (done) next[id] = { done }; else delete next[id];
         return next;
       });
+      return true;
     } catch (e: any) {
       // A machine that did not answer is the one thing this page must say out
       // loud: an answer that silently did not arrive is worse than none.
       setBusy((had) => ({ ...had, [id]: { error: e?.message ?? machine } }));
+      return false;
     }
   };
 
@@ -168,7 +173,7 @@ function OpenRow({ entry, state, onDone, onComment }: {
   entry: OpenEntry;
   state?: { sending?: boolean; error?: string; done?: string };
   onDone: () => void;
-  onComment: (text: string) => Promise<void>;
+  onComment: (text: string) => Promise<boolean>;
 }) {
   const T = useT();
   const router = useRouter();
@@ -201,9 +206,15 @@ function OpenRow({ entry, state, onDone, onComment }: {
           onSend={() => {
             const text = words.trim();
             if (!text) return;
+            // The box empties as the words go, and has them back, open, when the
+            // computer did not take them: a comment that did not arrive is not lost.
             setWords('');
             router.setParams({ comment: '' });
-            void onComment(text);
+            void onComment(text).then((sent) => {
+              if (sent) return;
+              setWords(text);
+              router.setParams({ comment: key });
+            });
           }} />
       ) : null} />
   );

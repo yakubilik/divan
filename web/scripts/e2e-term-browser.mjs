@@ -44,7 +44,7 @@ function ok(name, cond, detail) {
   console.error(`  ✗ ${name}${detail ? `\n    ${detail}` : ''}`);
 }
 
-const browser = spawn(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--remote-debugging-port=0',
+const browser = spawn(chrome, ['--headless=new', '--use-mock-keychain', '--disable-gpu', '--no-first-run', '--remote-debugging-port=0',
   `--user-data-dir=${profile}`, '--window-size=1440,900', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
 const endpoint = await new Promise((done) => {
   let buf = '';

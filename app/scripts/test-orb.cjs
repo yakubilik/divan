@@ -192,16 +192,43 @@ const OLD = [
 ];
 for (const [file, re] of OLD) ok(`${file}: no Spinner where an agent works`, !re.test(src(file)));
 
-// The loading that is not an agent keeps its Spinner, place for place. The
-// chat screen's third is the mic button while dictation opens or finishes.
-const KEPT = {
-  'app/chat/[id].tsx': 3, 'app/chat/index.tsx': 1, 'app/login-web.tsx': 2, 'app/move-signin.tsx': 2,
-  'app/office.tsx': 1, 'app/screen.tsx': 1, 'app/ticket/[id].tsx': 3, 'app/ticket-about/[id].tsx': 1,
-  'src/components/chat.tsx': 2, 'src/components/plane.tsx': 1,
-};
-for (const [file, n] of Object.entries(KEPT)) {
-  const got = (src(file).match(/<Spinner\b/g) || []).length;
-  ok(`${file}: its ${n} non-agent Spinner${n > 1 ? 's' : ''} unchanged`, got === n, String(got));
+// The loading that is not an agent keeps its Spinner, place for place. Each
+// place is found by what it waits on (the state it shows for, or the words
+// beside it) with a Spinner within a few lines of it, so a Spinner that goes
+// missing is noticed, while one moved into a variable next to its words, or a
+// new one elsewhere in the file, is not a failure here.
+const NEAR = 300;
+const KEPT = [
+  ['app/chat/[id].tsx', 'older messages loading', 'loadingEarlier ?'],
+  ['app/chat/[id].tsx', 'an attachment uploading', 'length: uploading'],
+  ['app/chat/[id].tsx', 'the mic while dictation opens or finishes', "dictation.phase === 'opening' || dictation.phase === 'finishing'"],
+  ['app/chat/index.tsx', 'a new chat starting', 'starting ?'],
+  ['app/login-web.tsx', 'the sign-in page loading', 'renderLoading='],
+  ['app/login-web.tsx', 'the caught code being sent', "T('loginCodeCaught')"],
+  ['app/move-signin.tsx', 'the source machine being read', "T('moveLoadingHost')"],
+  ['app/move-signin.tsx', 'the step in progress', "state === 'now' ?"],
+  ['app/office.tsx', 'the office page loading', 'loading && ('],
+  ['app/screen.tsx', 'screen sharing turning on', "T('scrTurnOn')"],
+  ['app/ticket/[id].tsx', 'the ticket loading', "state === 'loading' ?"],
+  ['app/ticket/[id].tsx', 'a reply being sent', 'name="arrow_upward"'],
+  ['app/ticket/[id].tsx', 'a run starting', "T('wsStarting')"],
+  ['app/ticket-about/[id].tsx', 'the page loading', "state === 'loading' ?"],
+  ['src/components/chat.tsx', 'a message being sent', "T('outSending')"],
+  ['src/components/chat.tsx', 'a tool that has not answered', 'pending ?'],
+  ['src/components/plane.tsx', 'the page loading', 'loading && ('],
+];
+/** Whether some place of `marker` in `text` has a Spinner within NEAR characters of it. */
+function spinnerNear(text, marker) {
+  for (let at = text.indexOf(marker); at >= 0; at = text.indexOf(marker, at + 1)) {
+    if (/<Spinner\b/.test(text.slice(Math.max(0, at - NEAR), at + marker.length + NEAR))) return true;
+  }
+  return false;
+}
+for (const [file, what, marker] of KEPT) {
+  const text = src(file);
+  const kept = text.includes(marker) && spinnerNear(text, marker);
+  ok(`${file}: keeps its Spinner for ${what}`, kept,
+    kept ? '' : text.includes(marker) ? `no Spinner near ${marker}` : `${marker} is not in the file`);
 }
 
 // ── the vendored copy is upstream's ─────────────────────────────────────────

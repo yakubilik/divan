@@ -109,6 +109,98 @@ class PauseEtaTest(LoopCase):
         self.assertNotIn("PAUSED", self.cli("ls"))
 
 
+class OneAccountTest(LoopCase):
+    """An account that is limited or signed out holds the tickets bound to it, those pinned to
+    it and the one waiting out its short window, and no other: the rest of the queue runs on
+    the accounts that are free."""
+
+    def setUp(self):
+        super().setUp()
+        self._cfg(auth_second_try_seconds=0,
+                  claude_accounts=[{"name": "a", "dir": str(self.tmp / "acct-a")},
+                                   {"name": "b", "dir": str(self.tmp / "acct-b")}])
+
+    def account_of(self, tid: int) -> str:
+        return self.last_run_cmd(tid, "worker")["env"]["USTABASI_ACCOUNT"]
+
+    def assert_the_rest_runs_on_b(self, held: int, env=None) -> None:
+        other = self.ticket()
+        self.cli("tick", env=env)
+        self.assertNotIn("PAUSED", self.cli("ls"))
+        self.assertIn("[queued", self.status(held))
+        self.assertIn("[running", self.status(other))
+        self.assertEqual(self.account_of(other), "b")
+        self.wait_for_run_to_end(other, "worker")
+
+    def test_a_pinned_ticket_waits_for_its_limited_account_and_the_others_start(self):
+        pinned = self.ticket(account="a")
+        self.limit_account("a")
+        self.assert_the_rest_runs_on_b(pinned)
+        self.assertFalse(list((self.state / "runs").glob(f"{pinned}-*/r*-worker-*")), "the pinned one never ran")
+
+    def test_a_limit_hit_by_a_pinned_ticket_pauses_nothing_else(self):
+        pinned = self.ticket(account="a")
+        env = {**self.env, "FAKE_WORKER_MODE": "limit_real", "FAKE_LIMIT_ACCOUNT": "a",
+               "FAKE_RESETS_AT": str(int(time.time()) + 3 * 3600)}
+        self.tick_and_settle(pinned, env=env)
+        self.cli("tick", env=env)
+        self.assertIn("pinned to it", self.cli("show", str(pinned), "--events", "50"))
+        self.assert_the_rest_runs_on_b(pinned, env)
+
+    def test_a_short_window_is_waited_out_by_its_own_ticket_alone(self):
+        tid = self.ticket()
+        reset = int(time.time()) + 10 * 60
+        env = {**self.env, "FAKE_WORKER_MODE": "limit_real", "FAKE_LIMIT_ACCOUNT": "a",
+               "FAKE_RESETS_AT": str(reset)}
+        self.tick_and_settle(tid, env=env)
+        self.cli("tick", env=env)
+        self.assertIn("waiting it out", self.cli("show", str(tid), "--events", "50"))
+        self.assertAlmostEqual(self.ticket_row(tid)["wake_at"], reset + 120, delta=5)
+        self.assert_the_rest_runs_on_b(tid, env)
+
+    def test_a_pinned_ticket_whose_account_signed_out_pauses_nothing_else(self):
+        pinned = self.ticket(account="a")
+        env = {**self.env, "FAKE_WORKER_MODE": "signed_out", "FAKE_LIMIT_ACCOUNT": "a"}
+        self.tick_and_settle(pinned, env=env)
+        self.cli("tick", env=env)
+        self.assertIn("pinned to it and waits", self.cli("show", str(pinned), "--events", "50"))
+        self.assert_the_rest_runs_on_b(pinned, env)
+
+
+class OneSharedAccountTest(LoopCase):
+    """One account the unpinned tickets share (a) beside one kept for the tickets pinned to it
+    (p, `pinned_only`): a limit on a holds the unpinned tickets, and the pinned one still runs."""
+
+    def setUp(self):
+        super().setUp()
+        self._cfg(claude_accounts=[{"name": "a", "dir": str(self.tmp / "acct-a")},
+                                   {"name": "p", "dir": str(self.tmp / "acct-p"), "pinned_only": True}])
+
+    def assert_only_the_pinned_one_runs(self, unpinned: int, pinned: int, env=None) -> None:
+        self.cli("tick", env=env)
+        self.assertIn("PAUSED", self.cli("ls"))
+        self.assertIn("[queued", self.status(unpinned))
+        self.assertIn("[running", self.status(pinned))
+        self.assertEqual(self.last_run_cmd(pinned, "worker")["env"]["USTABASI_ACCOUNT"], "p")
+        self.wait_for_run_to_end(pinned, "worker")
+
+    def test_a_short_window_on_the_shared_account_leaves_a_pinned_ticket_running(self):
+        tid = self.ticket()
+        env = {**self.env, "FAKE_WORKER_MODE": "limit_real", "FAKE_LIMIT_ACCOUNT": "a",
+               "FAKE_RESETS_AT": str(int(time.time()) + 10 * 60)}
+        self.tick_and_settle(tid, env=env)
+        pinned = self.ticket(account="p")
+        self.assert_only_the_pinned_one_runs(tid, pinned, env)
+        self.assertIn("waiting it out", self.cli("show", str(tid), "--events", "50"))
+
+    def test_an_unpinned_ticket_with_no_account_does_not_hold_the_pinned_one_behind_it(self):
+        tid = self.ticket()
+        pinned = self.ticket(account="p")
+        self.limit_account("a")
+        self.assert_only_the_pinned_one_runs(tid, pinned)
+        self.assertFalse(list((self.state / "runs").glob(f"{tid}-*/r*-worker-*")), "the unpinned one ran")
+
+
 class SignedOutTest(LoopCase):
     """An account that cannot sign in is the account's problem, not the ticket's.
 

@@ -107,3 +107,50 @@ def test_chat_metadata_is_masked_too(home):
         conn.execute("UPDATE chats SET cwd = ?", (dummy,))
     for result in (mb.list_chats(), mb.read_chat("abcd1111"), mb.chat_result("abcd1111")):
         assert "sk-ant-api03-" not in json.dumps(result)
+
+
+def test_awaiting_approval_stopped_turns_and_long_answer_tail(home):
+    with sqlite3.connect(home / "db.sqlite") as conn:
+        conn.execute("INSERT INTO chats VALUES ('wait3333', 'needs ok', 'claude', 'awaiting_approval', 0, '/z',"
+                     " '', '', 'Bash: rm -rf build', 1, 30, NULL)")
+        conn.execute("INSERT INTO events (chat_id, type, payload, ts) VALUES (?,?,?,?)",
+                     ("wait3333", "message.user", json.dumps({"text": "clean build"}), 1))
+
+        conn.execute("INSERT INTO chats VALUES ('stop4444', 'halted', 'claude', 'idle', 0, '/z',"
+                     " '', '', 'Stopped', 1, 25, NULL)")
+        conn.execute("INSERT INTO events (chat_id, type, payload, ts) VALUES (?,?,?,?)",
+                     ("stop4444", "message.user", json.dumps({"text": "refactor"}), 1))
+        conn.execute("INSERT INTO events (chat_id, type, payload, ts) VALUES (?,?,?,?)",
+                     ("stop4444", "message.assistant", json.dumps({"text": "starting work"}), 2))
+        conn.execute("INSERT INTO events (chat_id, type, payload, ts) VALUES (?,?,?,?)",
+                     ("stop4444", "turn.done", json.dumps({"stop_reason": "interrupted"}), 3))
+
+        conn.execute("INSERT INTO chats VALUES ('long5555', 'long report', 'claude', 'idle', 0, '/z',"
+                     " '', '', 'done', 1, 15, NULL)")
+        conn.execute("INSERT INTO events (chat_id, type, payload, ts) VALUES (?,?,?,?)",
+                     ("long5555", "message.user", json.dumps({"text": "investigate"}), 1))
+        secret = "sk-ant-api03-" + "C" * 90
+        early = "early progress " * 400 + secret + " middle " * 500
+        conclusion = "FINAL REPORT: everything verified and green."
+        conn.execute("INSERT INTO events (chat_id, type, payload, ts) VALUES (?,?,?,?)",
+                     ("long5555", "message.assistant", json.dumps({"text": early}), 2))
+        conn.execute("INSERT INTO events (chat_id, type, payload, ts) VALUES (?,?,?,?)",
+                     ("long5555", "message.assistant", json.dumps({"text": conclusion}), 3))
+        conn.execute("INSERT INTO events (chat_id, type, payload, ts) VALUES (?,?,?,?)",
+                     ("long5555", "turn.done", json.dumps({"stop_reason": "end_turn"}), 4))
+
+    running_ids = [c["id"] for c in mb.list_chats(running_only=True)["chats"]]
+    assert "wait3333" in running_ids and "abcd2222" in running_ids
+    waiting = mb.chat_result("wait3333")
+    assert waiting["state"] == "waiting for the user's approval"
+    assert waiting["chat"]["running"] is True and waiting["chat"]["awaiting_approval"] is True
+
+    stopped = mb.chat_result("stop4444")
+    assert stopped["state"] == "stopped"
+    assert stopped["answer"] == "starting work"
+
+    long_res = mb.chat_result("long5555")
+    assert long_res["state"] == "finished"
+    assert long_res["answer"].endswith(conclusion)
+    assert "earlier characters" in long_res["answer"]
+    assert "sk-ant-api03-" not in long_res["answer"]

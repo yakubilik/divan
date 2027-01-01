@@ -36,8 +36,8 @@ import { useFleet } from '../lib/fleet';
 import { WorkChat } from '../components/WorkChat';
 import { cancelTicket, prioritiseTicket, restartTicket } from '../lib/actions';
 import {
-  COLUMNS, PRESETS, boardColumns, cardMeta, columnOf, finished, flights, headLine, matches, moveOf,
-  nothing, projectCounts, reorder, spanOf, tintOf, within,
+  COLUMNS, PRESETS, boardColumns, cardMeta, closedLimitFor, columnOf, finished, flights, headLine, matches,
+  missingClosed, moveOf, nothing, projectCounts, reorder, spanOf, tintOf, within,
   type ColumnKey, type Flight, type QueueSnap,
 } from '../lib/work';
 import { t as tl } from '../lib/i18n';
@@ -63,7 +63,28 @@ const here = () => (typeof location === 'undefined' ? '' : location.pathname + l
 export interface WorkLayout { range: string | null; search: string; project: string | null }
 
 /** What the queue said to the last thing asked of a card. */
-interface Said { tone: 'ok' | 'error' | 'refused' | 'starting'; text: string }
+interface Said { tone: 'ok' | 'error' | 'refused' | 'starting'; text: string; at?: number; ran?: boolean }
+
+const DEFAULT_CLOSED_LIMIT = 200;
+
+type SnapWithTotal = QueueSnap & { closed_total?: number };
+
+function needsMoreClosed(snap: SnapWithTotal | null | undefined, from: number, searching: boolean): number | null {
+  const total = snap?.closed_total ?? 0;
+  const tickets = snap?.tickets ?? [];
+  const closed = tickets.filter((t) => t.status === 'done' || t.status === 'cancelled');
+  if (total <= closed.length) return null;
+  const oldest = closed.reduce((m, t) => Math.min(m, t.finished_at || t.updated_at || Infinity), Infinity);
+  const ids = new Set(tickets.map((t) => t.id));
+  const depCut = tickets.some((t) => {
+    const dep = (t as { depends_on?: number | null }).depends_on;
+    return t.status === 'queued' && !!dep && !ids.has(dep);
+  });
+  return depCut || searching || oldest >= from ? total : null;
+}
+
+const didStartRun = (f: Flight, s: Said): boolean =>
+  Boolean(s.ran || f.phase === 'running' || (s.at != null && (f.ticket.started_at ?? 0) >= s.at));
 
 /** A card put down in another column whose move the queue has not answered
  *  yet: drawn there as a ghost wearing `word`, its status still the queue's. */
@@ -115,6 +136,16 @@ export function Work({ onOpen, layout, onLayout }: {
   const out = useRef<Record<string, number>>({});
   const asked = useRef<Record<string, number>>({});
   const drawn = useRef<Record<string, number>>({});
+  const closedLimit = useRef<Record<string, number>>({});
+  const wantClosed = useRef({ from: 0, searching: false });
+
+  const searching = !!shown.search.trim();
+  const rangeClosedLimit = useMemo(
+    () => closedLimitFor(shown.range, searching),
+    [shown.range, searching],
+  );
+  const rangeLimitRef = useRef(rangeClosedLimit);
+  rangeLimitRef.current = rangeClosedLimit;
 
   /** Read one computer's queue now, whatever else is out: what `reload` does
    *  once a move has been answered, because a poll already in flight was asked
@@ -123,13 +154,21 @@ export function Work({ onOpen, layout, onLayout }: {
     const n = (asked.current[key] ?? 0) + 1;
     asked.current[key] = n;
     out.current[key] = (out.current[key] ?? 0) + 1;
+    const limit = Math.max(rangeLimitRef.current, closedLimit.current[key] ?? DEFAULT_CLOSED_LIMIT);
+    closedLimit.current[key] = limit;
     const fresh = () => n > (drawn.current[key] ?? 0);
-    return call(key, 'ustabasi.list', {})
+    return call(key, 'ustabasi.list', { closed_limit: limit })
       .then((snap) => {
         if (!fresh()) return;
         drawn.current[key] = n;
-        setSnaps((had) => ({ ...had, [key]: snap as QueueSnap }));
+        const got = snap as SnapWithTotal;
+        setSnaps((had) => ({ ...had, [key]: got }));
         setErrors((had) => { const { [key]: _gone, ...rest } = had; return rest; });
+        const want = needsMoreClosed(got, wantClosed.current.from, wantClosed.current.searching);
+        if (want != null && want > limit) {
+          closedLimit.current[key] = want;
+          queueMicrotask(() => { void read(key); });
+        }
       })
       // An older daemon has no such handler, and a computer with no queue
       // has nothing in flight: either way it adds no cards.
@@ -156,14 +195,29 @@ export function Work({ onOpen, layout, onLayout }: {
   }, []);
 
   const span = spanOf(shown.range, now);
+  wantClosed.current = { from: span.from, searching };
+  useEffect(() => {
+    for (const key of onlineKey ? onlineKey.split('|') : []) {
+      const want = needsMoreClosed(snaps[key] as SnapWithTotal | null | undefined, span.from, searching);
+      const askedFor = closedLimit.current[key] ?? DEFAULT_CLOSED_LIMIT;
+      if (want != null && want > askedFor) {
+        closedLimit.current[key] = Math.max(want, rangeClosedLimit);
+        void read(key);
+      }
+    }
+  }, [onlineKey, snaps, span.from, searching, rangeClosedLimit, read]);
+
   const all = useMemo(
     () => online.flatMap((k) => [...flights(k, snaps[k], now), ...finished(k, snaps[k], now)]),
     [online, snaps, now]);
-  // The days and the search narrow the board; the project picker is counted
-  // over what those two leave, and narrows it last.
+  const allQueued = useMemo(
+    () => boardColumns(all).find((g) => g.key === 'queued')?.rows ?? [],
+    [all]);
+  // The days and the search narrow the board; on the default 7-day board open
+  // tickets stay visible regardless of how long they have waited without moving.
   const found = useMemo(
-    () => all.filter((f) => within(f, span) && matches(f, shown.search)),
-    [all, span.from, span.end, shown.search]);
+    () => all.filter((f) => ((shown.range === null && !f.ended) || within(f, span)) && matches(f, shown.search)),
+    [all, shown.range, span.from, span.end, shown.search]);
   const rows = useMemo(
     () => (shown.project ? found.filter((f) => f.project === shown.project) : found),
     [found, shown.project]);
@@ -172,7 +226,11 @@ export function Work({ onOpen, layout, onLayout }: {
   const answered = online.filter((k) => snaps[k] !== undefined || errors[k]);
   const reading = online.length > 0 && answered.length === 0;
   const silent = online.length > 0 && answered.length === online.length && online.every((k) => errors[k]);
-  const narrowed = !!shown.search.trim() || !!shown.project;
+  const narrowed = searching || !!shown.project;
+  const omitted = useMemo(
+    () => missingClosed(online.map((k) => snaps[k]), span, searching),
+    [online, snaps, span, searching],
+  );
 
   // The scroll this address was left at, put back once the cards are drawn.
   const pane = useRef<HTMLDivElement>(null);
@@ -214,8 +272,8 @@ export function Work({ onOpen, layout, onLayout }: {
             {!online.length ? tl('workNoComputerIsConnected')
               : reading ? tl('workReadingEveryQueue')
               : silent ? tl('workNoQueueAnswered')
-              : rows.length ? headLine(rows, shown.range)
-              : narrowed ? tl('workNothingHereMatches') : nothing(shown.range)}
+              : rows.length ? headLine(rows, shown.range, omitted)
+              : narrowed ? tl('workNothingHereMatches') : nothing(shown.range, omitted)}
           </p>
           <div className="dv-work-bar" data-work-bar="">
             <Dates range={shown.range} first={span.first} last={span.last}
@@ -228,7 +286,7 @@ export function Work({ onOpen, layout, onLayout }: {
           </div>
         </section>
 
-        <Board groups={groups} now={now} onOpen={onOpen} chat={chat} onPress={(f) => setChat(f.key)} reload={read} />
+        <Board groups={groups} allQueued={allQueued} now={now} onOpen={onOpen} chat={chat} onPress={(f) => setChat(f.key)} reload={read} />
       </div>
       {/* One window per ticket: an answer still on its way to one card, and
           what it says when it lands, are never shown on the next. */}
@@ -243,16 +301,84 @@ export function Work({ onOpen, layout, onLayout }: {
 
 // ── the three pickers ───────────────────────────────────────────────────────
 
+function validTypedDate(value: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  return !!m && Number(m[1]) >= 1970;
+}
+
 function Dates({ range, first, last, onRange }: {
   range: string | null; first: string; last: string; onRange: (r: string | null) => void;
 }) {
   const preset = PRESETS.some((p) => p.key === range);
-  const span = (a: string, b: string) => {
-    if (!a || !b) return;
-    onRange(a <= b ? `${a}..${b}` : `${b}..${a}`);
+  const [draftFrom, setDraftFrom] = useState<string | null>(null);
+  const [draftTo, setDraftTo] = useState<string | null>(null);
+  const box = useRef<HTMLDivElement>(null);
+  const latest = useRef({ first, last, draftFrom, draftTo, onRange });
+  latest.current = { first, last, draftFrom, draftTo, onRange };
+
+  useEffect(() => {
+    setDraftFrom(null);
+    setDraftTo(null);
+  }, [range, first, last]);
+
+  const commit = useCallback((a: string, b: string) => {
+    setDraftFrom(null);
+    setDraftTo(null);
+    if (!validTypedDate(a) || !validTypedDate(b)) return;
+    latest.current.onRange(a <= b ? `${a}..${b}` : `${b}..${a}`);
+  }, []);
+
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const onFocusOut = (e: FocusEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target || target.tagName !== 'INPUT') return;
+      const { first: f0, last: l0, draftFrom: df, draftTo: dt } = latest.current;
+      if (df === null && dt === null) return;
+      const a = df ?? f0;
+      const b = dt ?? l0;
+      if (validTypedDate(a) && validTypedDate(b)) commit(a, b);
+      else { setDraftFrom(null); setDraftTo(null); }
+    };
+    el.addEventListener('focusout', onFocusOut);
+    return () => el.removeEventListener('focusout', onFocusOut);
+  }, [commit]);
+
+  const changeFrom = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const a = e.target.value;
+    const b = draftTo ?? last;
+    const focused = e.target.ownerDocument?.activeElement === e.target;
+    if (validTypedDate(a) && validTypedDate(b) && (a <= b || !focused)) {
+      commit(a, b);
+      return;
+    }
+    setDraftFrom(a);
   };
+
+  const changeTo = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const a = draftFrom ?? first;
+    const b = e.target.value;
+    const focused = e.target.ownerDocument?.activeElement === e.target;
+    if (validTypedDate(a) && validTypedDate(b) && (a <= b || !focused)) {
+      commit(a, b);
+      return;
+    }
+    setDraftTo(b);
+  };
+
+  const onKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== 'Enter') return;
+    const a = draftFrom ?? first;
+    const b = draftTo ?? last;
+    if (validTypedDate(a) && validTypedDate(b)) {
+      e.preventDefault();
+      commit(a, b);
+    }
+  };
+
   return (
-    <div className="dv-work-dates" data-work-dates="" role="group" aria-label={tl('workDays')}>
+    <div ref={box} className="dv-work-dates" data-work-dates="" role="group" aria-label={tl('workDays')}>
       <div className="dv-seg" role="group" aria-label={tl('workPreset')}>
         {PRESETS.map((p) => (
           <button key={p.label} type="button" className="dv-hit" aria-pressed={preset && p.key === range}
@@ -261,11 +387,11 @@ function Dates({ range, first, last, onRange }: {
           </button>
         ))}
       </div>
-      <input type="date" aria-label={tl('workFrom')} data-work-from="" value={first} max={last}
-        onChange={(e) => span(e.target.value, last)} />
+      <input type="date" aria-label={tl('workFrom')} data-work-from="" value={draftFrom ?? first}
+        onChange={changeFrom} onKeyDown={onKey} />
       <span className="dv-meta" aria-hidden="true">–</span>
-      <input type="date" aria-label={tl('workTo')} data-work-to="" value={last} min={first}
-        onChange={(e) => span(first, e.target.value)} />
+      <input type="date" aria-label={tl('workTo')} data-work-to="" value={draftTo ?? last}
+        onChange={changeTo} onKeyDown={onKey} />
     </div>
   );
 }
@@ -315,8 +441,9 @@ function Projects({ chosen, counts, total, onPick }: {
 
 const TITLE = Object.fromEntries(COLUMNS.map((c) => [c.key, c.title])) as Record<ColumnKey, string>;
 
-function Board({ groups, now, onOpen, chat, onPress, reload }: {
+function Board({ groups, allQueued, now, onOpen, chat, onPress, reload }: {
   groups: { key: string; title: string; rows: Flight[] }[];
+  allQueued?: Flight[];
   now: number;
   /** A card's heading pressed: the ticket's own page. */
   onOpen?: (host: string, id: number) => void;
@@ -337,7 +464,32 @@ function Board({ groups, now, onOpen, chat, onPress, reload }: {
   const lift = useRef<Lift | null>(null);
   /** A drag just ended on this card: the click that follows it is not a press. */
   const dropped = useRef<string | null>(null);
-  const queued = groups.find((g) => g.key === 'queued')?.rows ?? [];
+  const visibleQueued = groups.find((g) => g.key === 'queued')?.rows ?? [];
+  const queued = allQueued ?? visibleQueued;
+
+  useEffect(() => {
+    if (!asking) return;
+    const target = groups.flatMap((g) => g.rows).find((x) => x.key === asking);
+    if (!target || target.phase !== 'running') setAsking(null);
+  }, [asking, groups]);
+
+  useEffect(() => {
+    const every = groups.flatMap((g) => g.rows);
+    let changed = false;
+    const next: Record<string, Said> = { ...said };
+    for (const f of every) {
+      const s = next[f.key];
+      if (!s || s.tone !== 'starting') continue;
+      if (f.phase === 'running' && !s.ran) {
+        next[f.key] = { ...s, ran: true };
+        changed = true;
+      } else if (f.ended && didStartRun(f, s)) {
+        delete next[f.key];
+        changed = true;
+      }
+    }
+    if (changed) setSaid(next);
+  }, [groups, said]);
 
   const say = (key: string, s: Said) => setSaid((had) => ({ ...had, [key]: s }));
   /** A card picked up again forgets what was said about the last move. */
@@ -359,7 +511,7 @@ function Board({ groups, now, onOpen, chat, onPress, reload }: {
    *  went out before the move — and the card settles wherever that snapshot
    *  puts it, saying what the queue said. Refused, the ghost goes and the card
    *  says why. One move a card at a time. */
-  const ask = useCallback(async (f: Flight, to: ColumnKey, word: string, go: () => Promise<string>, after: Said['tone'] = 'ok') => {
+  const ask = useCallback(async (f: Flight, to: ColumnKey, word: string, go: () => Promise<string>, after: Said['tone'] | Partial<Said> = 'ok') => {
     if (moving.current.has(f.key)) return;
     moving.current.add(f.key);
     unsay(f.key);
@@ -373,7 +525,7 @@ function Board({ groups, now, onOpen, chat, onPress, reload }: {
       return;
     }
     await reload(f.host);
-    settle(f.key, { tone: after, text });
+    settle(f.key, typeof after === 'string' ? { tone: after, text } : { tone: 'ok', ...after, text });
   }, [reload]);
 
   const cancel = (f: Flight) => ask(f, 'cancelled', tl('workCancelling'), async () =>
@@ -382,8 +534,12 @@ function Board({ groups, now, onOpen, chat, onPress, reload }: {
     ((await restartTicket(f.host, f.ticket.id))?.message || '').trim() || tl('ticketBackInQueueMsg', { id: f.ticket.id }));
   /** First in line, which is what starting a ticket is: the queue decides
    *  when a slot takes it, and its next pass is within a minute. */
-  const start = (f: Flight) => ask(f, 'running', tl('wStarting'), async () =>
-    ((await prioritiseTicket(f.host, f.ticket.id, 0))?.message || '').trim(), 'starting');
+  const start = (f: Flight) => {
+    const at = Date.now() / 1000;
+    return ask(f, 'running', tl('wStarting'), async () =>
+      ((await prioritiseTicket(f.host, f.ticket.id, 0))?.message || '').trim(),
+      { tone: 'starting', at, ran: f.phase === 'running' });
+  };
   const place = (f: Flight, index: number) => {
     const calls = reorder(queued, f, index);
     if (!calls.length) return;
@@ -430,6 +586,21 @@ function Board({ groups, now, onOpen, chat, onPress, reload }: {
     .filter((el) => el.getAttribute('data-work-row') !== key)
     .filter((el) => { const r = el.getBoundingClientRect(); return r.top + r.height / 2 < y; }).length;
 
+  const dropIndexInFullQueue = (f: Flight, visibleIndex: number): number => {
+    if (visibleIndex <= 0) return 0;
+    const visRest = visibleQueued.filter((x) => x.key !== f.key);
+    const fullRest = queued.filter((x) => x.key !== f.key);
+    if (!visRest.length) return 0;
+    if (visibleIndex < visRest.length) {
+      const below = visRest[visibleIndex];
+      const at = fullRest.findIndex((x) => x.key === below.key);
+      return at >= 0 ? at : fullRest.length;
+    }
+    const above = visRest[visRest.length - 1];
+    const at = fullRest.findIndex((x) => x.key === above.key);
+    return at >= 0 ? at + 1 : fullRest.length;
+  };
+
   function end(e: PointerEvent | null) {
     const l = lift.current;
     if (!l) return;
@@ -446,7 +617,7 @@ function Board({ groups, now, onOpen, chat, onPress, reload }: {
     // Put down nowhere: it goes back where it was, and nothing is asked.
     if (!col) return;
     const to = col.getAttribute('data-work-column') as ColumnKey;
-    move(l.f, to, to === 'queued' ? indexAt(col, e.clientY, l.f.key) : 0);
+    move(l.f, to, to === 'queued' ? dropIndexInFullQueue(l.f, indexAt(col, e.clientY, l.f.key)) : 0);
   }
 
   function drag(e: PointerEvent) {
@@ -522,11 +693,20 @@ function Board({ groups, now, onOpen, chat, onPress, reload }: {
     const out: { label: string; to: ColumnKey; index?: number }[] = [];
     const col = columnOf(f);
     if (col === 'queued') {
-      const i = queued.findIndex((x) => x.key === f.key);
+      const visIdx = visibleQueued.findIndex((x) => x.key === f.key);
+      const fullRest = queued.filter((x) => x.key !== f.key);
       if (reorder(queued, f, 0).length) out.push({ label: tl('workTopOfQueued'), to: 'queued', index: 0 });
-      if (i > 1 && reorder(queued, f, i - 1).length) out.push({ label: tl('workUpOne'), to: 'queued', index: i - 1 });
-      if (i >= 0 && i < queued.length - 1 && reorder(queued, f, i + 1).length) {
-        out.push({ label: tl('workDownOne'), to: 'queued', index: i + 1 });
+      if (visIdx > 0) {
+        const above = visibleQueued[visIdx - 1];
+        const upAt = fullRest.findIndex((x) => x.key === above.key);
+        if (upAt > 0 && reorder(queued, f, upAt).length) out.push({ label: tl('workUpOne'), to: 'queued', index: upAt });
+      }
+      if (visIdx >= 0 && visIdx < visibleQueued.length - 1) {
+        const below = visibleQueued[visIdx + 1];
+        const downAt = fullRest.findIndex((x) => x.key === below.key) + 1;
+        if (downAt > 0 && reorder(queued, f, downAt).length) {
+          out.push({ label: tl('workDownOne'), to: 'queued', index: downAt });
+        }
       }
     }
     for (const c of COLUMNS) {
@@ -540,7 +720,7 @@ function Board({ groups, now, onOpen, chat, onPress, reload }: {
 
   return (
     <div className="dv-board" data-work-board="" ref={board}>
-      <div className="dv-board-cols" style={{ gridTemplateColumns: 'repeat(7, minmax(180px, 1fr))', minWidth: 7 * 180 + 6 * 16 }}>
+      <div className="dv-board-cols" style={{ gridTemplateColumns: 'repeat(7, minmax(180px, 1fr))', minWidth: 7 * 180 + 6 * 16, alignItems: 'stretch' }}>
         {shown.map((g) => (
           <section key={g.key} className="dv-col" aria-label={g.title} data-work-column={g.key}
             data-dropping={lifted?.over === g.key ? 'true' : undefined}>
@@ -549,7 +729,8 @@ function Board({ groups, now, onOpen, chat, onPress, reload }: {
               <span className="dv-meta" style={{ marginLeft: 0 }} data-work-count="">{g.rows.length}</span>
             </div>
             {g.rows.map((f) => {
-              const s = said[f.key];
+              const rawSaid = said[f.key];
+              const s = rawSaid && !(rawSaid.tone === 'starting' && f.ended && didStartRun(f, rawSaid)) ? rawSaid : undefined;
               const p = pending[f.key];
               const up = lifted?.key === f.key ? lifted : null;
               const opts = menu === f.key ? options(f) : [];
@@ -603,14 +784,19 @@ function Board({ groups, now, onOpen, chat, onPress, reload }: {
                         onPick={(o) => move(f, o.to, o.index)} />
                     )}
                   </div>
-                  {asking === f.key && (
+                  {asking === f.key && f.phase === 'running' && (
                     <div className="dv-confirm" role="group" aria-label={tl('workCancel', { id: f.ticket.id })} data-work-confirm=""
                       style={{ marginTop: 0, padding: 0 }}>
                       <p>{tl('workIsRunningCancelIt', { id: f.ticket.id })}</p>
                       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                         <button type="button" className="dv-btn dv-hit" onClick={() => setAsking(null)}>{tl('workKeepItRunning')}</button>
                         <button type="button" className="dv-btn dv-btn--ghost dv-btn--danger dv-hit"
-                          onClick={() => { setAsking(null); void cancel(f); }}>
+                          onClick={() => {
+                            setAsking(null);
+                            const m = moveOf(f, 'cancelled');
+                            if (m.kind === 'refuse') { say(f.key, { tone: 'refused', text: m.reason }); return; }
+                            if (m.kind === 'cancel') void cancel(f);
+                          }}>
                           {tl('workCancelIt')}
                         </button>
                       </div>

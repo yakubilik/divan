@@ -780,6 +780,61 @@ function Failure({ item }: { item: Extract<Item, { kind: 'error' }> }) {
   );
 }
 
+const TOOL_TITLE: Record<string, string> = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' };
+
+function SwitchNote({ item, hostKey }: { item: Extract<Item, { kind: 'switch' }>; hostKey: string }) {
+  const accounts = useFleet((s) => s.hosts[hostKey]?.accounts);
+  const nameOf = (id: string | null | undefined) => {
+    if (!id) return '';
+    const found = accounts?.find((a) => a.id === id);
+    return found?.label || found?.detail || id;
+  };
+  const toName = nameOf(item.to);
+  const tool = item.provider ? (TOOL_TITLE[item.provider] ?? item.provider) : '';
+  const label = tool && toName ? `${tool} · ${toName}` : (toName || tool);
+  const fromName = nameOf(item.from);
+  const back = item.until != null
+    ? new Date(item.until * 1000).toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit', hour12: false })
+    : null;
+  return (
+    <div
+      role={item.to ? undefined : 'status'}
+      data-pool-switch={item.to ? 'moved' : 'exhausted'}
+      style={{
+        marginRight: 32, display: 'flex', alignItems: 'center', gap: 8,
+        borderTop: `1px solid ${C.border}`, borderBottom: `1px solid ${C.border}`,
+        padding: '7px 0', fontSize: 12.5, lineHeight: '18px', color: C.mute,
+      }}
+    >
+      <Icon path={P.branch} size={14} color={C.mute} />
+      <div style={{ flex: 1, minWidth: 0 }}>
+        {item.to ? (
+          <>
+            {tl('poolMovedTo')}
+            <strong style={{ color: C.text, fontWeight: 600 }}>{label || item.to}</strong>
+            {fromName ? `: ${item.reason === 'auth' ? tl('poolSignedOut', { from: fromName }) : tl('poolReached', { from: fromName, window: item.window || tl('limPlan') })}` : ''}
+          </>
+        ) : (back ? tl('poolExhaustedUntil', { time: back }) : tl('poolExhausted'))}
+      </div>
+    </div>
+  );
+}
+
+function LearnedNote({ item }: { item: Extract<Item, { kind: 'learned' }> }) {
+  return (
+    <div
+      data-hermes-learned=""
+      style={{
+        marginRight: 32, display: 'flex', alignItems: 'center', gap: 8,
+        padding: '4px 0', fontSize: 12.5, lineHeight: '18px', color: C.mute,
+      }}
+    >
+      <Icon path={P.pencil} size={13} color={C.mute} />
+      <div style={{ flex: 1, minWidth: 0 }}>{tl('hermesLearned')}{item.actions.join(' · ')}</div>
+    </div>
+  );
+}
+
 type Respond = (requestId: string, d: 'allow' | 'allow_session' | 'deny', response?: ApprovalResponse) => unknown;
 
 /** One thing in the conversation, and the only part of it that redraws.
@@ -848,6 +903,8 @@ const Row = memo(function Row({ item, prevTs, hostKey, chatId, onRespond, onSend
       {item.kind === 'handover' && <HandoverCard hostKey={hostKey} item={item} />}
       {item.kind === 'turn' && <TurnSummary item={item} />}
       {item.kind === 'error' && <Failure item={item} />}
+      {item.kind === 'switch' && <SwitchNote item={item} hostKey={hostKey} />}
+      {item.kind === 'learned' && <LearnedNote item={item} />}
     </div>
   );
 });
@@ -877,10 +934,9 @@ const Steps = memo(function Steps({ steps, live, lang, prevTs, link }: {
   const gap = prevTs == null || steps[0].ts - prevTs > 1800;
   // One entry per ticket: a command run twice over the same card, or a replay
   // that hands the same output back, is still one card.
-  const filed = link ? steps.flatMap((s) => {
-    const f = s.kind === 'tool' && !s.isError ? filedBy(s.output) : null;
-    return f ? [f] : [];
-  }).filter((f, i, all) => all.findIndex((g) => g.id === f.id) === i) : [];
+  const filed = link ? steps.flatMap((s) => (
+    s.kind === 'tool' && !s.isError ? filedBy(s.output) : []
+  )).filter((f, i, all) => all.findIndex((g) => g.id === f.id) === i) : [];
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }} data-steps={steps.length}>
       {gap && <Divider ts={steps[0].ts} />}
@@ -921,8 +977,8 @@ const Steps = memo(function Steps({ steps, live, lang, prevTs, link }: {
                   })}
                 >
                   <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>{f.name}</span>
-                  <span style={{ color: C.ok, flexShrink: 0 }}>+{f.add}</span>
-                  {f.del > 0 && <span style={{ color: C.danger, flexShrink: 0 }}>−{f.del}</span>}
+                  {f.add != null && <span style={{ color: C.ok, flexShrink: 0 }}>+{f.add}</span>}
+                  {f.del != null && f.del > 0 && <span style={{ color: C.danger, flexShrink: 0 }}>−{f.del}</span>}
                 </button>
               ))}
             </div>
@@ -983,10 +1039,9 @@ export function Timeline({ items, hostKey, chatId, onRespond, onSend, onSendNow,
   // What is said about each ticket this chat filed. The stand-in below changes
   // only when that does — a card moved, a ticket started or ended — so a row
   // redraws for its own news and not for every render of the screen above.
-  const filedIds = useMemo(() => [...new Set(items.flatMap((it) => {
-    const f = it.kind === 'tool' && !it.isError ? filedBy(it.output) : null;
-    return f ? [f.id] : [];
-  }))], [items]);
+  const filedIds = useMemo(() => [...new Set(items.flatMap((it) => (
+    it.kind === 'tool' && !it.isError ? filedBy(it.output).map((f) => f.id) : []
+  )))], [items]);
   const told = tickets ? JSON.stringify(filedIds.map((id) => tickets.describe(id))) : '';
   const link = useMemo<TicketLink | null>(() => (tickets ? {
     open: (id) => ticketsNow.current?.open(id),

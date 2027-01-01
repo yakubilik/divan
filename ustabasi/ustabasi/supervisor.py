@@ -560,7 +560,8 @@ def auto_clean_reason(t) -> str | None:
     if t["status"] == "done":
         if not (t["branch"] and branch_merged(t["repo"], t["branch"], t["base_branch"])):
             return f"{t['branch']} is not merged into {t['base_branch']}"
-        if Path(t["worktree"]).is_dir() and _git(t["worktree"], "status", "--porcelain", check=False).strip():
+        if Path(t["worktree"]).is_dir() and uncommitted_files(t["worktree"]):
+            # a branch with nothing of its own is "merged" too, and its work may be all in here
             return "worktree has uncommitted changes"
     return None
 
@@ -1929,6 +1930,27 @@ def pick_account(conn, cfg: dict, card: dict | None = None, gemini: bool = True,
     return _free_gemini(cfg, limits, folder) if gemini else None
 
 
+def _waits_for_its_account(card: dict) -> bool:
+    """Is this ticket pinned to an account (`"account"` on the card)? Then that account being
+    limited or signed out stops this ticket alone: it waits for it, whatever the other accounts
+    are doing, and never pauses the tickets that run on the shared ones."""
+    return bool((card or {}).get("account"))
+
+
+def on_shared_accounts(cfg: dict, card: dict | None, stage: str) -> bool:
+    """Does this stage of the ticket run on the accounts every unpinned ticket shares, the
+    ones a queue pause (`paused_until`) is about? Not a check, which runs no agent; not a
+    ticket pinned to an account of its own; not a role on a Gemini model of its own, which
+    waits for a Gemini account by itself."""
+    return stage != "check" and not _waits_for_its_account(card) and not gemini_role(cfg, card, stage)
+
+
+def shared_pause(conn) -> float | None:
+    """Until when the tickets on the shared accounts wait (`paused_until`), None when they do not."""
+    until = db.meta_get(conn, "paused_until")
+    return float(until) if until and db.now() < float(until) else None
+
+
 def _free_gemini(cfg: dict, limits: dict, folder: str | None, want: str | None = None) -> dict | None:
     """The first Gemini account a run may use now (`pick_account`): signed in, not limited, not
     `pinned_only` unless it is the pinned one (`want`), with no agy folder of its own that would
@@ -2971,9 +2993,13 @@ def start_stage(conn, t, cfg: dict) -> None:
         report = json.loads(t["report"]) if t["report"] else {}
         if t["triage_kind"] == "ceiling":
             verdict = json.loads(t["verdict"]) if t["verdict"] else {}
+            red_failure = _last_check_red(conn, t)
+            if red_failure is None and _ended_red(t):
+                rc, rout, _ = _red_check(t)
+                red_failure = (rc, _failing_excerpt(rout))
             prompt = prompts.ceiling_prompt(t, card, notes, report, verdict, cfg["max_rounds"],
                                             retry_used=_ceiling_retry_used(t), owner_language=cfg["owner_language"],
-                                            check_failure=_last_check_red(conn, t))
+                                            check_failure=red_failure)
             argv, env = _claude_argv(cfg, "triage", prompts.ceiling_schema(cfg["owner_language"]), card, account)
         else:
             # only what triage may settle: a key or a spend is never put in front of it (#115)
@@ -2989,12 +3015,14 @@ def start_stage(conn, t, cfg: dict) -> None:
     elif stage == "check":
         cmd = card.get("verify_cmd")
         if not cmd:
-            db.update(conn, t["id"], stage="verifier", status="queued")
+            db.update(conn, t["id"], stage="verifier", status="queued", red_round=0)
             db.event(conn, t["id"], "check", "no verify_cmd, skipping to verifier")
             t = db.get(conn, t["id"])
-            if pick_account(conn, cfg, card, folder=t["worktree"] or t["repo"], role="verifier") is None:
-                # no account for it now (a verifier on a Gemini model, no Gemini account free):
-                # it waits in the queue, where the next pass holds it, rather than fail to start
+            if ((shared_pause(conn) and on_shared_accounts(cfg, card, "verifier"))
+                    or pick_account(conn, cfg, card, folder=t["worktree"] or t["repo"], role="verifier") is None):
+                # no account for it now (a verifier on a Gemini model, no Gemini account free;
+                # the shared accounts paused): it waits in the queue, where the next pass holds
+                # it, rather than fail to start
                 return
             start_stage(conn, t, cfg)
             return
@@ -3990,6 +4018,26 @@ def _landing_cancelled(conn, t) -> str | None:
     return None
 
 
+def uncommitted_files(wt: str) -> list[str]:
+    """What the worktree holds that no commit on its branch does: changed, staged and new
+    files, the ones git ignores left out. A new file counts as much as an edit: the check and
+    the verifier ran with it there, and a merge, a push or the removal of the worktree would
+    go on without it."""
+    out = _git(wt, "status", "--porcelain", check=False)
+    return [line[3:] for line in out.splitlines() if len(line) > 3]
+
+
+def _uncommitted_refusal(wt: str) -> str | None:
+    """The refusal of a landing whose worktree has work outside commits, naming it; None when
+    every file the worker left is committed or ignored."""
+    left = uncommitted_files(wt)
+    if not left:
+        return None
+    more = f" and {len(left) - 5} more" if len(left) > 5 else ""
+    return (f"merge skipped: worktree has uncommitted changes (worker left work outside commits: "
+            f"{', '.join(left[:5])}{more})")
+
+
 def _merge(conn, t, cfg: dict, allowed: list[str]) -> str:
     """Merge the ticket branch into base_branch in the main checkout. Only ever called after the
     independent verifier passed. Refuses (and says why) instead of touching a diverted repo, one
@@ -4014,8 +4062,9 @@ def _merge(conn, t, cfg: dict, allowed: list[str]) -> str:
     busy = _operation_in_progress(repo)
     if busy:
         return f"merge skipped: {repo} is in the middle of a {busy}"
-    if _git(t["worktree"], "status", "--porcelain", check=False).strip():
-        return "merge skipped: worktree has uncommitted changes (worker left work outside commits)"
+    left = _uncommitted_refusal(t["worktree"])
+    if left:
+        return left
 
     held = _merge_base_into_branch(conn, t, cfg)
     _tx_begin(conn)
@@ -4260,8 +4309,9 @@ def _land_on_remote(conn, t, cfg: dict, remote: str, rbranch: str) -> str:
     if red_check is not None:
         return f"merge refused: the last mechanical check failed (exit {red_check[0]})"
     wt, base = t["worktree"], t["base_branch"]
-    if _git(wt, "status", "--porcelain", check=False).strip():
-        return "merge skipped: worktree has uncommitted changes (worker left work outside commits)"
+    left = _uncommitted_refusal(wt)
+    if left:
+        return left
     _tx_commit(conn)
     err = _fetch_base(wt, remote, rbranch)
     _tx_begin(conn)
@@ -5950,6 +6000,8 @@ def _wait_for_landing(conn, t) -> bool:
 
 def _check_passed(conn, t, cfg: dict) -> None:
     """The check found nothing against this ticket: on to the merge or the verifier."""
+    if t["red_round"]:
+        db.update(conn, t["id"], red_round=0)      # the red check that ended a round is behind it
     if _base_check_pending(t):
         _finish_base_check(conn, t, cfg, 0, "")
         return
@@ -6142,7 +6194,7 @@ def _check_failed(conn, t, cfg: dict, why: str, headline: str, output: str) -> N
                                      f"then {why}, so nothing was merged")
         return
     _bounce(conn, t, cfg, f"Mechanical check `{cmdline}` {why}. Output tail:\n{output[-2500:]}",
-            headline=[f"mechanical check `{cmdline}` {headline}"], source="supervisor")
+            headline=[f"mechanical check `{cmdline}` {headline}"], source="supervisor", red=True)
 
 
 #: how the event of a red-on-load rerun starts; one per round
@@ -6457,20 +6509,20 @@ def _account_signed_out(conn, t, cfg: dict, used: str, stage: str) -> None:
             notify.send(f"#{t['id']} " + words.say("notify.auth_gemini_waits", used=used, stage=stage, fix=fix),
                         conn=conn, ticket_id=t["id"], kind="auth", title=t["title"])
         return
+    if not nxt and _waits_for_its_account(card):
+        db.event(conn, t["id"], "auth", f"account {used} cannot sign in; the ticket is pinned to it and "
+                                        f"waits, the other tickets carry on")
+        log(f"#{t['id']} account {used} cannot sign in; pinned to it, so it waits")
+        if first:
+            notify.send(f"#{t['id']} " + words.say("notify.auth_pinned", used=used, stage=stage, fix=fix),
+                        conn=conn, ticket_id=t["id"], kind="auth", title=t["title"])
+        return
     if nxt:
         db.event(conn, t["id"], "auth", f"account {used} cannot sign in; switching to {nxt['name']}")
         log(f"#{t['id']} account {used} cannot sign in; next runs use {nxt['name']}")
         if first:
             notify.send(f"#{t['id']} " + words.say("notify.auth_moved", used=used, next=nxt["name"], stage=stage,
                                                    fix=fix, minutes=cfg["auth_retry_minutes"]),
-                        conn=conn, ticket_id=t["id"], kind="auth", title=t["title"])
-        return
-    if card.get("account"):
-        db.event(conn, t["id"], "auth", f"account {used} cannot sign in; ticket is pinned to {used}, waiting")
-        log(f"#{t['id']} account {used} cannot sign in; waits for its pinned account {used}")
-        if first:
-            notify.send(f"#{t['id']} " + words.say("notify.auth_pinned_waits", used=used, stage=stage,
-                                                   until=notify.when(until), fix=fix),
                         conn=conn, ticket_id=t["id"], kind="auth", title=t["title"])
         return
     until = _shared_limit_until(conn, cfg, until)
@@ -6598,9 +6650,17 @@ def handle_finished(conn, t, cfg: dict) -> None:
         own_model = gemini_role(cfg, card, stage)
         pinned = bool(card.get("account"))
         # a window that reopens in a few minutes is worth waiting for: switching accounts
-        # means moving the session across, and waiting costs nothing but the wait.
-        if until - db.now() <= cfg["limit_wait_minutes"] * 60 and not again and not own_model and not pinned:
-            db.meta_set(conn, "paused_until", until)
+        # means moving the session across, and waiting costs nothing but the wait. It is this
+        # ticket that waits, for the account its session is on, while another Claude account
+        # runs the rest. Only when this ticket runs on the shared accounts and none of their
+        # Claude ones is free do the other tickets on them wait with it (`paused_until`),
+        # rather than carry on to Gemini over a short window; a pinned ticket, a role on a
+        # Gemini model of its own and a check run meanwhile.
+        if until - db.now() <= cfg["limit_wait_minutes"] * 60 and not again and not own_model:
+            if not _waits_for_its_account(card) and pick_account(conn, cfg, gemini=False) is None:
+                db.meta_set(conn, "paused_until", until)
+            else:
+                db.update(conn, t["id"], wake_at=until)
             db.event(conn, t["id"], "limit", words.say("events.limit_wait", used=used, what=what, until=hhmm))
             log(f"#{t['id']} {what} on {used} until {hhmm}; waiting rather than switching")
             notify.send(f"#{t['id']} " + words.say("notify.limit_wait", what=what_phone, used=used, until=hhmm,
@@ -6634,6 +6694,13 @@ def handle_finished(conn, t, cfg: dict) -> None:
                                                    until=hhmm, moved=moved),
                         conn=conn, ticket_id=t["id"], kind="limit", title=t["title"])
             return
+        if _waits_for_its_account(card):
+            db.event(conn, t["id"], "limit", words.say("events.limit_pinned", used=used, what=what, until=hhmm))
+            log(f"#{t['id']} {what} on {used} until {hhmm}; pinned to it, so it waits")
+            notify.send(f"#{t['id']} " + words.say("notify.limit_pinned", what=what_phone, used=used, until=hhmm,
+                                                   stage=stage),
+                        conn=conn, ticket_id=t["id"], kind="limit", title=t["title"])
+            return
         if own_model:
             model = resolve_model(cfg, card, stage)
             db.event(conn, t["id"], "limit", words.say("events.limit_own", used=used, what=what, until=hhmm,
@@ -6641,13 +6708,6 @@ def handle_finished(conn, t, cfg: dict) -> None:
             log(f"#{t['id']} {what} on {used} until {hhmm}; {stage} waits for a Gemini account")
             notify.send(f"#{t['id']} " + words.say("notify.limit_own_model", what=what_phone, used=used,
                                                    until=hhmm, stage=stage, model=model),
-                        conn=conn, ticket_id=t["id"], kind="limit", title=t["title"])
-            return
-        if pinned:
-            db.event(conn, t["id"], "limit", words.say("events.limit_pinned", used=used, what=what, until=hhmm))
-            log(f"#{t['id']} {what} on {used} until {hhmm}; waits for its pinned account")
-            notify.send(f"#{t['id']} " + words.say("notify.limit_pinned", what=what_phone, used=used,
-                                                   until=hhmm, stage=stage),
                         conn=conn, ticket_id=t["id"], kind="limit", title=t["title"])
             return
         until = _shared_limit_until(conn, cfg, until)
@@ -6800,9 +6860,9 @@ def handle_finished(conn, t, cfg: dict) -> None:
         unmet = [f for f in out.get("findings", []) if f.get("status") != "met"]
         defects = [str(d) for d in out.get("defects", []) if str(d).strip()]
         advisory = [str(m) for m in out.get("missing_tests", []) if str(m).strip()]
-        # a defect or an unmet criterion fails the ticket whatever the verdict field says:
-        # the code review lists bugs there, and a `pass` beside either would merge incomplete
-        # or broken work
+        # a defect or a criterion that is not `met` fails the ticket whatever the verdict field
+        # says: the code review lists bugs there, and a `pass` beside one would merge the bug,
+        # or the unfinished criterion, with the finding dropped unread
         card_criteria = list(json.loads(t["card"]).get("done_criteria") or [])
         passing = not defects and not unmet and (out.get("verdict") == "pass" or bool(out.get("findings")))
         if not passing:
@@ -6988,16 +7048,22 @@ def _stuck_line(found: list[str]) -> str:
 
 
 def _bounce(conn, t, cfg: dict, note: str, *, headline: list[str] | None = None,
-            source: str = "verifier") -> None:
+            source: str = "verifier", red: bool = False) -> None:
     """Send the ticket back to the worker for another round, or escalate when out of rounds.
 
     `note` is the agent surface and keeps every detail. `headline` is the same news for
     The owner in case this was the last round: one line per finding, no pasted transcript.
+    `red` says the round ended on its own red mechanical check: out of rounds, the check's
+    output stays on the ticket for the lead (and a retry round) to read, and the round is
+    marked as one that does not merge as it stands (`_ended_red`).
     """
     if t["round"] >= cfg["max_rounds"]:
         if note:
             db.add_note(conn, t["id"], note, source)
         found = [str(h).strip() for h in (headline or []) if str(h).strip()]
+        if red:
+            db.update(conn, t["id"], red_round=t["round"])
+            t = db.get(conn, t["id"])
         _to_ceiling_triage(conn, t, cfg, found)
         return
     _requeue(conn, t, "worker", next_round=True, note=note, source=source)
@@ -7006,16 +7072,23 @@ def _bounce(conn, t, cfg: dict, note: str, *, headline: list[str] | None = None,
 
 # ---------------------------------------------------------------- out of rounds
 
+def _ended_red(t) -> bool:
+    """Did this round run out of rounds on its own red mechanical check (`_bounce`)? Its
+    work does not merge as it stands, whatever an earlier verdict said."""
+    return bool(t["red_round"]) and t["red_round"] == t["round"]
+
+
 def _ceiling_found(t, conn=None) -> list[str]:
-    """The last verdict's findings (or the red check) as one-liners, the shape `_bounce` builds them in."""
-    if conn is not None:
-        red_check = _last_check_red(conn, t)
-        if red_check is not None:
-            cmdline = json.loads(t["card"]).get("verify_cmd")
-            return [f"mechanical check `{cmdline}` fails with exit {red_check[0]}"]
+    """The last verdict's findings as one-liners, the shape `_bounce` builds them in, behind
+    the red check when the round ended on one: the verdict is then an earlier round's."""
     v = json.loads(t["verdict"] or "{}")
     found = [f.get("criterion") or f.get("detail") for f in v.get("findings", []) if f.get("status") != "met"]
     found += [f"defect: {d}" for d in v.get("defects", [])]
+    red_check = _last_check_red(conn, t) if conn is not None else None
+    if red_check is not None or _ended_red(t):
+        code = red_check[0] if red_check is not None else _red_check(t)[0]
+        cmd = json.loads(t["card"]).get("verify_cmd")
+        found.insert(0, f"mechanical check `{cmd}` fails with exit {code}")
     return [str(h).strip() for h in found if str(h).strip()]
 
 
@@ -7051,15 +7124,25 @@ def _to_ceiling_triage(conn, t, cfg: dict, found: list[str]) -> None:
 
 
 def _finish_ceiling(conn, t, cfg: dict, out: dict) -> None:
-    """accept -> merged as it stands; retry -> one narrowed round, once; ask -> the owner, one question."""
+    """accept -> merged as it stands; retry -> one narrowed round, once; ask -> the owner, one question.
+
+    A round that ended on its own red check is never accepted: red work does not merge, and
+    an accept of it is the one retry when that is still there (its brief is the check), the
+    owner's question otherwise."""
     decision = str(out.get("decision") or "").strip()
     reason = notify.one_line(out.get("reason", ""), 240)
     red_check = _last_check_red(conn, t)
-    if decision == "accept" and red_check is not None:
-        db.event(conn, t["id"], "triage",
-                 f"refused accept: the last mechanical check failed (exit {red_check[0]}); escalating instead")
-        log(f"#{t['id']} ceiling triage asked to accept over a red check (exit {red_check[0]}); escalating")
-        decision = "ask"
+    red_code = red_check[0] if red_check is not None else (_red_check(t)[0] if _ended_red(t) else None)
+    red = decision == "accept" and red_code is not None
+    if red:
+        cmd = json.loads(t["card"]).get("verify_cmd")
+        decision = "ask" if _ceiling_retry_used(t) else "retry"
+        db.event(conn, t["id"], "triage", f"accept refused: round {t['round']} ended on a red `{cmd}`, and red "
+                                          f"work does not merge; {'the owner decides' if decision == 'ask' else 'one narrowed round'}")
+        log(f"#{t['id']} ceiling triage asked to accept over a red check (exit {red_code}); "
+            f"{'escalating' if decision == 'ask' else 'retrying once'}")
+        out = {**out, "note": f"Make `{cmd}` pass (the note that starts `Mechanical check` has its output). "
+                              "Everything else is out of scope.", "question": ""}
     if decision == "retry" and _ceiling_retry_used(t):
         db.event(conn, t["id"], "triage", "asked for a second retry; the budget is one, so this is an ask")
         decision = "ask"
@@ -7068,7 +7151,10 @@ def _finish_ceiling(conn, t, cfg: dict, out: dict) -> None:
         return
     db.update(conn, t["id"], triage={"kind": "ceiling", "decision": decision, "reason": reason,
                                      "round": t["round"]}, crashes=0)
-    db.add_note(conn, t["id"], f"Lead, after {t['round']} rounds: {decision} — {reason}", "triage")
+    lead_head = (f"Lead, after {t['round']} rounds: {decision} "
+                 f"(refused accept: the last mechanical check failed, exit {red_code})"
+                 if red else f"Lead, after {t['round']} rounds: {decision}")
+    db.add_note(conn, t["id"], f"{lead_head} — {reason}", "triage")
     if decision == "accept":
         db.event(conn, t["id"], "triage", f"accepted after {t['round']} rounds: {reason}")
         log(f"#{t['id']} ceiling triage: accept")
@@ -7081,8 +7167,10 @@ def _finish_ceiling(conn, t, cfg: dict, out: dict) -> None:
         _requeue(conn, t, "worker", next_round=True, note="Scope for this extra round (from the lead): " + brief,
                  source="triage")
         return
-    question = notify.one_line(out.get("question", ""), 200) or ("" if red_check is not None else reason)
-    db.event(conn, t["id"], "triage", f"left for the owner: {question or reason}")
+    # an accept that was refused has no question of its own, and its reason argues for the
+    # merge: the owner gets the usual choice of a ticket out of rounds instead
+    question = notify.one_line(out.get("question", ""), 200) or (None if red_code is not None else reason)
+    db.event(conn, t["id"], "triage", f"left for the owner: {question or 'go on, narrow it or drop it'}")
     log(f"#{t['id']} ceiling triage: ask")
     _escalate_ceiling(conn, t, _ceiling_found(t, conn), question or None)
 
@@ -9043,12 +9131,26 @@ def _at_work(t, cfg: dict) -> bool:
     return db.now() - printed < cfg["stale_minutes"] * 60 or _group_busy(t["pid"], cfg)
 
 
+def _has_an_account(conn, cfg: dict, t) -> bool:
+    """Could this queued ticket's next stage get an account now? A check runs no agent and
+    needs none; one on the shared accounts has none while the queue is paused; any other has
+    the one `pick_account` would give it."""
+    if t["stage"] == "check":
+        return True
+    card = json.loads(t["card"])
+    if shared_pause(conn) and on_shared_accounts(cfg, card, t["stage"]):
+        return False
+    return pick_account(conn, cfg, card, gemini=t["stage"] != "triage",
+                        folder=t["worktree"] or t["repo"], role=t["stage"]) is not None
+
+
 def _check_jam(conn, cfg: dict) -> None:
     """Work is there, nothing holds it, and nothing has moved for `jam_minutes`: wake Hermes,
-    once until something moves again."""
+    once until something moves again. A ticket waiting for a usage window (no account it may
+    use is free) is held, not jammed."""
     minutes = float(cfg.get("jam_minutes") or 0)
     stuck = [t for t in db.all_tickets(conn, ("running", "queued"))
-             if t["status"] == "running" or not hold_reason(conn, t)]
+             if t["status"] == "running" or (not hold_reason(conn, t) and _has_an_account(conn, cfg, t))]
     if minutes <= 0 or not stuck or any(_at_work(t, cfg) for t in stuck):
         return
     last = conn.execute(f"SELECT MAX(ts) FROM events WHERE kind IN ({','.join('?' * len(PROGRESS))})",
@@ -9178,8 +9280,12 @@ def tick() -> None:
         if offline is not None:
             log(f"network down since {notify.when(offline)}; nothing started")
             return
-        paused_until = db.meta_get(conn, "paused_until")
-        paused = bool(paused_until and db.now() < float(paused_until))
+        # A queue pause holds the tickets that run on the shared accounts (`on_shared_accounts`)
+        # until a usage window reopens; a ticket pinned to a free account, a role on a Gemini
+        # model of its own and a check start as ever.
+        _tx_begin(conn)
+        paused = shared_pause(conn)
+        _tx_commit(conn)
         if paused:
             # a queue pause is the "no account to give triage" case found one step earlier,
             # and a ticket already waiting for triage would otherwise sit on a block nobody
@@ -9197,10 +9303,11 @@ def tick() -> None:
                         if t is not None and t["status"] == "queued" and t["stage"] == "triage":
                             _triage_failed(conn, t, "queue paused: no Claude account available")
                 _tx_commit(conn)
-            log(f"paused until {notify.when(float(paused_until))}")
-        elif paused_until:
+            log(f"paused until {notify.when(paused)} for the tickets on the shared accounts")
+        else:
             _tx_begin(conn)
-            db.meta_set(conn, "paused_until", None)
+            if db.meta_get(conn, "paused_until"):
+                db.meta_set(conn, "paused_until", None)
             _tx_commit(conn)
         # after the pause, so a paused queue on a full disk still frees its triage tickets;
         # before any start, and only starts: everything above (reaping, merges) runs as usual
@@ -9228,9 +9335,6 @@ def tick() -> None:
                 _tx_commit(conn)
                 continue            # _retry_merges' business, above
             card = json.loads(t["card"])
-            if paused and t["stage"] != "check" and not gemini_role(cfg, card, t["stage"]) and not card.get("account"):
-                _tx_commit(conn)
-                continue
             hold = hold_reason(conn, t)
             if not hold and t["stage"] == "check":
                 holder = check_lock_wait(conn, cfg, t)
@@ -9242,6 +9346,8 @@ def tick() -> None:
                     hold = f"check waits for {build}"
             if not hold and t["stage"] in LOAD_GATED_STAGES:
                 hold = load_gate(cfg, running, load)
+            if not hold and paused and on_shared_accounts(cfg, json.loads(t["card"]), t["stage"]):
+                hold = f"{t['stage']} waits for the shared accounts (paused until {notify.when(paused)})"
             if hold:
                 # not a block: skipped, not broken out of, so the tickets behind it still run
                 _tx_commit(conn)
@@ -9265,17 +9371,22 @@ def tick() -> None:
                     _tx_commit(conn)
                     held.append(f"#{t['id']} {t['stage']} waits for a Gemini account")
                     continue
-                if card.get("account"):
+                if _waits_for_its_account(card):
+                    # pinned to an account that is limited: that account holds this ticket
+                    # and no other, the tickets behind it run on the accounts still free
                     _tx_commit(conn)
-                    held.append(f"#{t['id']} waits for account {card['account']}")
+                    held.append(f"#{t['id']} waits for account {card.get('account')}")
                     continue
+                # nothing free for the tickets on the shared accounts: they wait, from here on
+                # in this pass too, and a pinned ticket or an own-model role behind them still starts
                 pause_to = _shared_limit_until(conn, cfg)
                 _tx_begin(conn)
                 if pause_to:
                     db.meta_set(conn, "paused_until", pause_to)
-                    paused = True
+                    paused = pause_to
                 _tx_commit(conn)
-                log("all shared accounts limited; unpinned tickets paused")
+                log("all shared accounts limited; only pinned tickets and own-model roles start")
+                held.append(f"#{t['id']} {t['stage']} waits for the shared accounts")
                 continue
             _tx_begin(conn)
             t = db.get(conn, snap["id"])

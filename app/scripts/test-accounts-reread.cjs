@@ -6,28 +6,36 @@ const assert = require('node:assert/strict');
 require('./render-chat.cjs');
 const { useStore } = require('../src/store.ts');
 const { client } = require('../src/ws.ts');
+// A wait nobody ends would let the loop drain and node leave with 0, so the
+// file fails unless it reaches its last line.
+process.exitCode = 1;
 let asked = 0;
-let answer = () => {};
+const waiting = [];
 client.call = (type) => {
   assert.equal(type, 'account.list');
   asked++;
   return new Promise((resolve) => {
-    answer = () => resolve({ accounts: [{ id: 'default-claude', provider: 'claude', logged_in: true }] });
+    waiting.push(() => resolve({ accounts: [{ id: 'default-claude', provider: 'claude', logged_in: true }] }));
   });
 };
+/** Every ask still out gets its answer, so a second one cannot hang the file. */
+const answer = () => { for (const go of waiting.splice(0)) go(); };
 (async () => {
   const { loadAccounts } = useStore.getState();
   const first = loadAccounts();
   const second = loadAccounts({ recent: true });
+  assert.equal(asked, 1, 'two overlapping asks are one account.list');
   answer();
   await Promise.all([first, second]);
-  assert.equal(asked, 1, 'two overlapping asks are one account.list');
   assert.equal(useStore.getState().accounts.length, 1);
-  await loadAccounts({ recent: true });
+  const recent = loadAccounts({ recent: true });
   assert.equal(asked, 1, 'a picker opened a moment after an answer takes it');
+  answer();
+  await recent;
   const plain = loadAccounts();
+  assert.equal(asked, 2, 'a plain ask still asks');
   answer();
   await plain;
-  assert.equal(asked, 2, 'a plain ask still asks');
   console.log('PASS overlapping sign-in reads share one account.list, and a fresh answer stands for a picker');
+  process.exitCode = 0;
 })().catch((e) => { console.error(e); process.exitCode = 1; });

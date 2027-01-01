@@ -27,6 +27,7 @@ from __future__ import annotations
 import importlib
 import os
 import subprocess
+import tempfile
 import sys
 from pathlib import Path
 
@@ -299,6 +300,47 @@ def main() -> int:
     hook = Path("scripts/hooks/pre-push")
     check("the hook is tracked and executable", hook.exists() and os.access(hook, os.X_OK))
     check("and it scans the pushed commit", "audit.py --rev" in hook.read_text())
+
+    print("\nthe hook reads every commit a push publishes, not only its tip")
+    with tempfile.TemporaryDirectory() as tmp:
+        toy = Path(tmp)
+        who = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
+
+        def g(*args: str) -> str:
+            return subprocess.run(["git", "-C", tmp, *args], check=True, capture_output=True,
+                                  text=True, env=who).stdout.strip()
+
+        def commit(path: str, text: str, message: str) -> str:
+            (toy / path).parent.mkdir(parents=True, exist_ok=True)
+            (toy / path).write_text(text)
+            g("add", "-A")
+            g("commit", "-qm", message)
+            return g("rev-parse", "HEAD")
+
+        g("init", "-q", "-b", "main")
+        commit("scripts/audit.py", Path("scripts/audit.py").read_text(), "the scanner")
+        commit("scripts/hooks/pre-push", hook.read_text(), "the hook")
+        leaked = commit("notes.txt", "key AKIAIOSFODNN7EXAMPLE\n", "a key")
+        tip = commit("notes.txt", "nothing here\n", "the key taken out")
+        zero = "0" * 40
+
+        def push(remote_sha: str) -> subprocess.CompletedProcess:
+            return subprocess.run(["sh", "scripts/hooks/pre-push", "origin", "https://example.invalid/toy"],
+                                  cwd=tmp, env=who, capture_output=True, text=True,
+                                  input=f"refs/heads/main {tip} refs/heads/main {remote_sha}\n")
+
+        alone = subprocess.run([sys.executable, "scripts/audit.py", "--rev", tip], cwd=tmp,
+                               capture_output=True, text=True)
+        check("the tip alone is clean", alone.returncode == 0, alone.stdout[-300:])
+        first = push(zero)
+        check("a key one commit wrote and the next took out is refused, naming that commit",
+              first.returncode != 0 and f"[commit {leaked[:12]}] notes.txt:1" in first.stderr,
+              first.stderr[-400:])
+        g("update-ref", "refs/remotes/origin/main", leaked)
+        again = push(leaked)
+        check("a commit the remote already has is not read again", again.returncode == 0,
+              again.stderr[-400:])
 
     print("\nthe language allowlist covers exactly these files")
     allowed = sorted(audit.ALLOW)

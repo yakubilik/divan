@@ -127,13 +127,22 @@ def new_id() -> str:
 
 
 def _chat_row(r: sqlite3.Row) -> dict:
-    """A chat as the clients get it: `bg` is stored as JSON and sent as a list."""
+    """A chat as the clients get it: `bg` and `done_times` are stored as JSON."""
     d = dict(r)
     try:
         bg = json.loads(d.get("bg") or "[]")
     except (TypeError, ValueError):
         bg = []
     d["bg"] = bg if isinstance(bg, list) else []
+    raw_times = d.get("done_times")
+    if raw_times is None:
+        d["done_times"] = None
+    else:
+        try:
+            parsed = json.loads(raw_times)
+            d["done_times"] = [float(x) for x in parsed] if isinstance(parsed, list) else None
+        except (TypeError, ValueError):
+            d["done_times"] = None
     return d
 
 
@@ -448,6 +457,11 @@ class DB:
             "WHERE d.chat_id=? AND d.client_id=?", (chat_id, client_id))
         return {"attachments": [], **json.loads(row["payload"]), **dict(row)} if row else None
 
+    def chat_of_client(self, client_id: str) -> str | None:
+        """The chat a client's message id was delivered to, whichever it is."""
+        row = self._one("SELECT chat_id FROM deliveries WHERE client_id=?", (client_id,))
+        return row[0] if row else None
+
     def finish_voice(self, chat_id: str, seq: int, text: str, files: list[dict]) -> dict | None:
         """Update history and append the change for readers past the receipt,
         in one transaction. A stopped or deleted message stays stopped."""
@@ -677,8 +691,8 @@ class DB:
                               # many messages had been sent when it was last looked at (`naming`)
                               ("title_by", "TEXT"), ("named_at", "INTEGER DEFAULT 0"),
                               # what the chat is working on, in a line, and what has
-                              # been done in it, a line each (`recap`)
-                              ("task", "TEXT"), ("done", "TEXT"),
+                              # been done in it, a line each (`recap`), with when each first appeared
+                              ("task", "TEXT"), ("done", "TEXT"), ("done_times", "TEXT"),
                               # the list's lights (`mark_chat`): when a turn last
                               # ended and whether it failed, when somebody last
                               # looked, and what the chat left running in the
@@ -935,7 +949,8 @@ class DB:
             self._c.commit()
         return self.get_chat(cid)
 
-    def recap_chat(self, cid: str, task: str, done: list[str]) -> dict | None:
+    def recap_chat(self, cid: str, task: str, done: list[str],
+                   *, now: float | None = None) -> dict | None:
         """Write down what a chat is for and what came of it (`recap`).
 
         Without touching `updated_at`, for the reason `file_chat` gives: being
@@ -944,8 +959,28 @@ class DB:
         task = utf8.text(secret_values.scrub(task))
         done = [utf8.text(secret_values.scrub(d)) for d in done]
         with self._lock:
-            self._c.execute("UPDATE chats SET task=?, done=? WHERE id=?",
-                            (task, "\n".join(done), cid))
+            # Unchanged lines keep the timestamp they first appeared at; lines
+            # from before timestamps existed keep 0.0.
+            stamp = time.time() if now is None else float(now)
+            row = self._one("SELECT done, done_times FROM chats WHERE id=?", (cid,))
+            had_times: dict[str, float] = {}
+            if row is not None:
+                old_lines = [l.strip() for l in (row["done"] or "").split("\n") if l.strip()]
+                old_raw = row["done_times"]
+                old_list: list[float] | None = None
+                if old_raw is not None:
+                    try:
+                        parsed = json.loads(old_raw)
+                        if isinstance(parsed, list):
+                            old_list = [float(x) for x in parsed]
+                    except (TypeError, ValueError):
+                        old_list = None
+                for idx, line in enumerate(old_lines):
+                    if line not in had_times:
+                        had_times[line] = old_list[idx] if old_list is not None and idx < len(old_list) else 0.0
+            times = [had_times.get(d.strip(), stamp) for d in done]
+            self._c.execute("UPDATE chats SET task=?, done=?, done_times=? WHERE id=?",
+                            (task, "\n".join(done), json.dumps(times), cid))
             self._c.commit()
         return self.get_chat(cid)
 

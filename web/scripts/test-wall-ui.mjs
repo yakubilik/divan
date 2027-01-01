@@ -60,7 +60,7 @@ writeFileSync(join(out, 'wall.html'),
 // ── drive it ────────────────────────────────────────────────────────────────
 
 const browser = spawn(chrome, [
-  '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+  '--headless=new', '--use-mock-keychain', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
   '--remote-debugging-port=0', '--user-data-dir=' + join(out, 'chrome-profile'),
   'about:blank',
 ], { stdio: ['ignore', 'ignore', 'pipe'] });

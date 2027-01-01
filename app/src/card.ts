@@ -61,8 +61,9 @@ export const OPENS_ON: Face = 'human';
 export function find(view: DivanView, id: string, host?: string | null): MergedCard | null {
   const wanted = (id || '').trim();
   if (!wanted) return null;
-  return view.cards.find((c) => c.id === wanted && (!host || c.host === host))
-    ?? view.cards.find((c) => c.id === wanted)
+  const all = [...view.cards, ...(view.unfiled ?? [])];
+  return all.find((c) => c.id === wanted && (!host || c.host === host))
+    ?? all.find((c) => c.id === wanted)
     ?? null;
 }
 
@@ -580,7 +581,7 @@ export function asking(card: MergedCard, ticket: Ticket | null | undefined, said
   if (said.some((s) => s.at >= at)) return null;
   const text = ((ticket?.ask || '').trim() || (ticket?.escalation || '').trim()
     || (card.agent_detail || '').trim() || card.title).trim();
-  return { text, answers: card.ustabasi_id == null ? [] : answers(text), stuck: !asks };
+  return { text, answers: card.ustabasi_id == null ? [] : answers(text, card.host), stuck: !asks };
 }
 
 /** A question that was answered from this phone, so the status word can say so
@@ -642,5 +643,5 @@ export const HANDS: (DivanExecutor | null)[] = ['coding_agent', 'assistant', 'hu
  *  Divan), and the route then draws the run as a conversation instead. */
 export function cardForTicket(view: DivanView, ticket: number, host: string | null | undefined): MergedCard | null {
   if (!Number.isFinite(ticket) || !host) return null;
-  return view.cards.find((c) => c.ustabasi_id === ticket && c.host === host) ?? null;
+  return [...view.cards, ...(view.unfiled ?? [])].find((c) => c.ustabasi_id === ticket && c.host === host) ?? null;
 }

@@ -150,8 +150,11 @@ interface ParticlePack { alternative?: string; yes_no?: string; not_yes_no?: str
  *
  *  Empty for anything that does not fit, which is the screen's signal to offer
  *  the reply box instead. */
-export function answers(question: string): string[] {
-  const text = (question || '').replace(/\s+/g, ' ').trim();
+const SINGLE_LINE = (s: string) => !/[\r\n\x00-\x1f\x7f\u2028\u2029]/.test(s);
+
+export function answers(question: string, hostId?: string | null): string[] {
+  const raw = String(question || '');
+  const text = raw.replace(/\s+/g, ' ').trim();
   if (!text.endsWith('?')) return [];
   // The last sentence only: the lines before it are the worker explaining
   // itself, and the choice is the thing it ends on.
@@ -163,14 +166,17 @@ export function answers(question: string): string[] {
   // halves are the answers. A plain yes-or-no offers only the yes: it is the
   // one answer safe to put on a button, since a no is rarely just a no — "not
   // yet", "not like that" — and the box under the pill is where that gets said.
-  const tr = pack<ParticlePack>('tr', 'app/waiting');
+  const tr = pack<ParticlePack>('tr', 'app/waiting', hostId);
   const alt = packRegex(tr?.alternative)?.exec(body);
   if (alt && alt[1] && alt[2]) {
     const pair = [alt[1].trim(), alt[2].trim()];
-    return pair.some((p) => p.length < 2 || p.length > ANSWER_CHARS) ? [] : pair.map(capital);
+    return pair.some((p) => p.length < 2 || p.length > ANSWER_CHARS || !SINGLE_LINE(p)) ? [] : pair.map(capital);
   }
   const notYesNo = packRegex(tr?.not_yes_no);
-  if (tr?.yes && packRegex(tr.yes_no)?.test(body) && !(notYesNo && notYesNo.test(body))) return [tr.yes];
+  const rawYes = typeof tr?.yes === 'string' ? tr.yes : '';
+  const yes = rawYes.trim();
+  if (yes && rawYes === yes && yes.length <= ANSWER_CHARS && SINGLE_LINE(yes)
+      && packRegex(tr?.yes_no)?.test(body) && !(notYesNo && notYesNo.test(body))) return [yes];
   if (OPENER.test(body)) return [];
   const parts = body.split(OR);
   if (parts.length !== 2) return [];
@@ -237,7 +243,7 @@ export interface Item {
 export function items(view: DivanView): Item[] {
   const at = new Map(view.projects.map((p, i) => [p.key, i]));
   const out: Item[] = [];
-  for (const card of view.cards) {
+  for (const card of [...view.cards, ...(view.unfiled ?? [])]) {
     const kind = kindOf(card);
     if (!kind) continue;
     const index = at.has(card.projectKey) ? at.get(card.projectKey)! : -1;
@@ -245,7 +251,7 @@ export function items(view: DivanView): Item[] {
     out.push({
       card,
       kind,
-      project: view.projects[index]?.name ?? card.branch,
+      project: view.projects[index]?.name ?? ((card.repo || '').split('/').filter(Boolean).pop() || card.branch),
       projectKey: card.projectKey,
       index,
       machine: card.machine,
@@ -256,7 +262,7 @@ export function items(view: DivanView): Item[] {
       asked: said.trim().endsWith('?'),
       // A card that is yours carries a title and no question: there is nobody
       // on the other end of an answer to it.
-      answers: kind === 'yours' ? [] : answers(said),
+      answers: kind === 'yours' ? [] : answers(said, card.host),
     });
   }
   return out.sort((a, b) => KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind)
@@ -366,13 +372,33 @@ export interface OpenEntry {
   age: number | null;
 }
 
+export type Me = string | readonly (string | null | undefined)[] | null | undefined;
+
+/** The names and keys a computer knows the current person by. */
+export function personNames(slot?: {
+  people?: { names?: readonly string[]; me?: string | null } | null;
+  info?: { owner_name?: string | null } | null;
+} | null): string[] {
+  if (!slot) return [];
+  const me = slot.people?.me?.trim() || '';
+  const names = slot.people?.names ?? [];
+  const admin = !me || !names.length || me === names[0];
+  const owner = admin ? (slot.info?.owner_name?.trim() || '') : '';
+  return [me, owner, !names.length && admin ? 'owner' : ''].filter(Boolean);
+}
+
 /** Whose a Still open item is: done is nobody's; one with a person named on it
  *  is that person's, and on this page only when that person is you; one with
  *  nobody named is yours unless it is waiting on somebody. */
-export function mine(item: DivanOpenItem): boolean {
+export function mine(item: DivanOpenItem, me?: Me): boolean {
   if (item.state === 'done') return false;
   const owner = (item.owner || '').trim();
-  if (owner) return /^(yakup|you|me)$/i.test(owner);
+  if (owner) {
+    const low = owner.toLowerCase();
+    if (low === 'you' || low === 'me') return true;
+    const list = typeof me === 'string' ? [me] : (me ?? []);
+    return list.some((n) => !!n && n.trim().toLowerCase() === low);
+  }
   return item.state !== 'waiting';
 }
 
@@ -389,10 +415,10 @@ export interface Bucketed {
 /** The three groups, oldest first in each, a group with nothing in it left
  *  out. On your plate is the cards that are yours and the Still open items
  *  nobody else has been named for. */
-export function buckets(view: DivanView): Bucketed[] {
+export function buckets(view: DivanView, me?: Me): Bucketed[] {
   const oldest = (a: Entry, b: Entry) => (b.age ?? -1) - (a.age ?? -1);
   const cards: Entry[] = items(view).map((item) => ({ kind: 'card', id: `${item.card.host}:${item.card.id}`, item, age: item.age }));
-  const open: Entry[] = view.projects.flatMap((p, index) => p.open.filter((o) => mine(o)).map((item) => ({
+  const open: Entry[] = view.projects.flatMap((p, index) => p.open.filter((o) => mine(o, me)).map((item) => ({
     kind: 'open' as const, id: `${item.host}:${item.id}`, age: item.created_at ? Math.max(0, view.now - item.created_at) : null,
     open: { id: item.id, host: item.host, projectId: p.ids[item.host] ?? item.project_id, project: p.name, index,
             item, age: item.created_at ? Math.max(0, view.now - item.created_at) : null },

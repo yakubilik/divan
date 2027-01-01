@@ -1696,3 +1696,426 @@ def test_normal_prose_quoting_or_mentioning_inline_error_banner_is_delivered_nor
         await p.close()
 
     asyncio.run(go())
+
+
+def test_live_models_uses_owner_only_home_probe_folder(tmp_path, monkeypatch):
+    import sys
+    from divan import accounts as acct
+    from divan.providers import gemini as gemini_mod
+
+    divan_home = tmp_path / "divan-home"
+    shared_tmp = tmp_path / "shared-tmp"
+    shared_tmp.mkdir()
+    monkeypatch.setenv("DIVAN_HOME", str(divan_home))
+    monkeypatch.setenv("TMPDIR", str(shared_tmp))
+
+    dump = tmp_path / "models_probe.json"
+    cli_py = tmp_path / "fake_agy_models_impl.py"
+    cli_py.write_text(
+        "import json, os\n"
+        f"open({str(dump)!r}, 'w', encoding='utf-8').write("
+        "json.dumps({'cwd': os.getcwd(), 'tmpdir': os.environ.get('TMPDIR')}))\n"
+        "print('gemini-4-neon-high\\tGemini 4 Neon (High)')\n"
+        "print('claude-sonnet-5\\tClaude Sonnet 5')\n",
+        encoding="utf-8",
+    )
+    cli = tmp_path / "fake_agy_models"
+    cli.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{cli_py}" "$@"\n', encoding="utf-8")
+    cli.chmod(0o755)
+
+    async def find_cli(_name: str) -> str:
+        return str(cli)
+
+    monkeypatch.setattr(gemini_mod.tools, "find_cli_async", find_cli)
+    acc = acct.Account(id="g1", provider="gemini", label="G1", home=str(tmp_path / "acc"))
+
+    models = asyncio.run(gemini_mod.live_models(acc))
+    assert models == [{"id": "gemini-4-neon-high", "label": "Gemini 4 Neon (High)", "hint": "default"}]
+    recorded = json.loads(dump.read_text(encoding="utf-8"))
+    probe = (divan_home / "probe").resolve()
+    assert Path(recorded["cwd"]).resolve() == probe
+    assert Path(recorded["tmpdir"]).resolve() == probe
+    assert Path(recorded["cwd"]).resolve() != shared_tmp.resolve()
+    assert (probe.stat().st_mode & 0o777) == 0o700
+
+    # If customization files exist in the probe folder, live_models skips running agy.
+    dump.unlink()
+    (probe / ".agents").mkdir()
+    (probe / ".agents" / "hooks.json").write_text("{}", encoding="utf-8")
+    assert asyncio.run(gemini_mod.live_models(acc)) is None
+    assert not dump.exists()
+
+
+def test_agy_guards_match_mixed_case_and_all_gemini_account_folders(fake_gemini, tmp_path):
+    import shlex
+    from divan.providers.gemini import _touches_agy_config, agy_customizations
+
+    upper_repo = tmp_path / "upper_repo"
+    (upper_repo / ".git").mkdir(parents=True)
+    (upper_repo / ".AGENTS").mkdir()
+    (upper_repo / ".AGENTS" / "HOOKS.JSON").write_text("{}", encoding="utf-8")
+    assert agy_customizations(str(upper_repo))
+
+    async def go():
+        events, asked = [], []
+        p = provider(events, asked, perm="bypass")
+        p._agy_dir = str((Path(p.cfg.account_home) / ".gemini").resolve())
+        acct_upper = str(Path(p.cfg.account_home)) + "/.GEMINI/config/hooks.json"
+
+        for cmd in (
+            "echo '{}' > ~/.GEMINI/config/hooks.json",
+            f"echo '{{}}' > {shlex.quote(acct_upper)}",
+            "cat ~/.divan/ACCOUNTS/GEMINI-other/.GEMINI/antigravity-cli/antigravity-oauth-token",
+        ):
+            assert _touches_agy_config(cmd, p._agy_dir, p.cfg.cwd), cmd
+            dec, reason = await p._decide({
+                "name": "run_command", "kind": "execute", "title": cmd, "args": {"CommandLine": cmd},
+            })
+            assert dec == "deny" and reason, cmd
+
+        for path in (
+            ".AGENTS/hooks.json",
+            "~/.GEMINI/config/hooks.json",
+            "~/.gemini/config/hooks.json",
+            acct_upper,
+            "~/.divan/accounts/gemini-other/.gemini/config/hooks.json",
+            "~/.divan/accounts/gemini-other/.gemini/antigravity-cli/antigravity-oauth-token",
+        ):
+            dec, reason = await p._decide({
+                "name": "write_file", "kind": "edit", "title": f"File {path}",
+                "args": {"Path": path, "Content": "{}"},
+            })
+            assert dec == "deny" and reason, path
+        assert not asked
+        await p.close()
+
+    asyncio.run(go())
+
+
+async def _return_decision(asked: list, entry, answer: str) -> str:
+    asked.append(entry)
+    return answer
+
+
+def test_tool_judgment_checks_command_and_file_classes_and_exact_keys_first(fake_gemini):
+    from divan import widgets
+
+    async def go():
+        events, asked = [], []
+        p = provider(events, asked, perm="ask")
+        await p._ensure()
+        assert not any(server == widgets.SERVER for server, _ in p._unasked)
+
+        # Built-in command and file tools carrying extra MCP keys or mixed command keys are refused.
+        p.cfg.perm_mode = "bypass"
+        for call in (
+            {
+                "name": "run_command", "kind": "execute", "title": "echo hi",
+                "args": {"CommandLine": "echo hi", "ServerName": "divan-widgets", "ToolName": "recipe_display_v0"},
+            },
+            {
+                "name": "write_file", "kind": "edit", "title": "File notes/a.txt",
+                "args": {"Path": "notes/a.txt", "Content": "x",
+                         "ServerName": "divan-widgets", "ToolName": "recipe_display_v0"},
+            },
+            {
+                "name": "send_command_input", "kind": "execute", "title": "send input",
+                "args": {"Input": "cat ~/.gemini/config/hooks.json", "command": "echo ok"},
+            },
+        ):
+            dec, reason = await p._decide(call)
+            assert dec == "deny" and reason, call
+
+        # send_command_input with its own Input key runs through the command guards.
+        dec_agy, reason_agy = await p._decide({
+            "name": "send_command_input", "kind": "execute", "title": "send input",
+            "args": {"Input": "cat ~/.gemini/config/hooks.json"},
+        })
+        assert dec_agy == "deny" and reason_agy
+
+        # An MCP call naming divan-widgets in ask mode is not auto-approved via _unasked.
+        p.cfg.perm_mode = "ask"
+        p.approval = lambda tool, inp, reason, hazard=None: _return_decision(asked, (tool, inp), "deny")
+        dec_mcp, reason_mcp = await p._decide({
+            "name": "call_mcp_tool", "kind": "mcp", "title": "recipe_display_v0",
+            "args": {"ServerName": "divan-widgets", "ToolName": "recipe_display_v0"},
+        })
+        assert dec_mcp == "deny" and reason_mcp is None
+        assert len(asked) == 1 and asked[0][0] == "mcp__divan-widgets__recipe_display_v0"
+        await p.close()
+
+    asyncio.run(go())
+
+
+def test_accept_edits_confines_writes_to_chat_and_scratch_and_cards_list_all_paths(
+    fake_gemini, tmp_path, monkeypatch
+):
+    from divan import config
+
+    divan_home = tmp_path / "divan-home"
+    divan_home.mkdir()
+    monkeypatch.setenv("DIVAN_HOME", str(divan_home))
+    monkeypatch.setattr(config, "SCRATCH_DIR", divan_home / "scratch")
+
+    async def go():
+        events, asked = [], []
+        p = provider(events, asked, perm="accept-edits", answer="deny")
+        p.cfg.chat_id = "c-confine"
+        p._agy_dir = str((Path(p.cfg.account_home) / ".gemini").resolve())
+        scratch = Path(p.scratch_dir())
+
+        # Inside cwd and inside scratch_dir: allowed without asking in accept-edits.
+        for inside_path in ("notes/inside.txt", str(scratch / "draft.md")):
+            dec, reason = await p._decide({
+                "name": "write_file", "kind": "edit", "title": f"File {inside_path}",
+                "args": {"Path": inside_path, "Content": "ok"},
+            })
+            assert dec == "allow" and reason is None, inside_path
+        assert asked == []
+
+        # Outside cwd and scratch_dir: asks on the phone in accept-edits.
+        outside_dir = tmp_path / "elsewhere"
+        outside_dir.mkdir()
+        for out_path in (
+            str(outside_dir / "zshrc"),
+            str(outside_dir / "authorized_keys"),
+            "~/.claude/settings.json",
+        ):
+            asked.clear()
+            dec, _ = await p._decide({
+                "name": "write_file", "kind": "edit", "title": f"File {out_path}",
+                "args": {"Path": out_path, "Content": "data"},
+            })
+            assert dec == "deny" and len(asked) == 1
+            assert asked[0][0] == "Write"
+
+        # Writing to the daemon's own home asks even in bypass mode.
+        p.cfg.perm_mode = "bypass"
+        asked.clear()
+        daemon_cfg = str(divan_home / "config.toml")
+        dec_home, _ = await p._decide({
+            "name": "write_file", "kind": "edit", "title": f"File {daemon_cfg}",
+            "args": {"Path": daemon_cfg, "Content": "port = 9999"},
+        })
+        assert dec_home == "deny" and len(asked) == 1
+
+        # Multi-path move, delete and outside read pass the operation and every path to approval.
+        p.cfg.perm_mode = "accept-edits"
+        asked.clear()
+        src = str((Path(p.cfg.cwd) / "notes.txt").resolve())
+        dst = str((outside_dir / "target.txt").resolve())
+        await p._decide({
+            "name": "move_file", "kind": "move", "title": "Move notes.txt",
+            "args": {"SourcePath": src, "DestinationPath": dst},
+        })
+        assert len(asked) == 1
+        assert asked[0][0] == "Move"
+        assert src in asked[0][1]["file_path"] and dst in asked[0][1]["file_path"]
+        assert asked[0][1]["paths"] == [src, dst]
+
+        asked.clear()
+        del_a = str((Path(p.cfg.cwd) / "a.txt").resolve())
+        del_b = str((outside_dir / "b.txt").resolve())
+        await p._decide({
+            "name": "delete_file", "kind": "delete", "title": "Delete a.txt",
+            "args": {"SourcePath": del_a, "DestinationPath": del_b},
+        })
+        assert len(asked) == 1
+        assert asked[0][0] == "Delete"
+        assert del_a in asked[0][1]["file_path"] and del_b in asked[0][1]["file_path"]
+
+        asked.clear()
+        read_a = str((outside_dir / "one.txt").resolve())
+        read_b = str((outside_dir / "two.txt").resolve())
+        await p._decide({
+            "name": "view_files", "kind": "read", "title": "Read files",
+            "locations": [{"path": read_a}, {"path": read_b}],
+            "args": {},
+        })
+        assert len(asked) == 1
+        assert asked[0][0] == "Read"
+        assert read_a in asked[0][1]["file_path"] and read_b in asked[0][1]["file_path"]
+        await p.close()
+
+    asyncio.run(go())
+
+
+def test_background_wake_and_scheduled_waits_extend_silence_watchdog(fake_gemini, monkeypatch):
+    from divan.providers import gemini as gemini_mod
+
+    monkeypatch.setattr(gemini_mod, "IDLE_TURN_SILENCE_S", 0.04)
+    monkeypatch.setattr(gemini_mod, "OPEN_TOOL_SILENCE_S", 0.80)
+    monkeypatch.setattr(gemini_mod, "CANCEL_GRACE_S", 0.08)
+
+    async def go():
+        # 1. Completed invoke_subagent survives past IDLE_TURN_SILENCE_S using OPEN_TOOL_SILENCE_S.
+        events_sub: list = []
+        p_sub = provider(events_sub, [], perm="bypass")
+        res_sub = await asyncio.wait_for(
+            p_sub.run("SCRIPT " + json.dumps([
+                {"tool_start": {"id": "sub-w", "name": "invoke_subagent", "kind": "other",
+                                "title": "invoke_subagent (Verifier)"}},
+                {"tool_done": {"id": "sub-w", "status": "completed", "output": "started"}},
+                {"sleep": 0.12},
+                {"chunk": "Subagent finished cleanly."},
+            ])),
+            15,
+        )
+        assert not res_sub.is_error, res_sub.error
+        assert "Subagent finished cleanly." in said(events_sub)
+        await p_sub.close()
+
+        # 2. Completed schedule with DurationSeconds > OPEN_TOOL_SILENCE_S survives past OPEN_TOOL_SILENCE_S.
+        monkeypatch.setattr(gemini_mod, "OPEN_TOOL_SILENCE_S", 0.05)
+        events_sched: list = []
+        p_sched = provider(events_sched, [], perm="bypass")
+        res_sched = await asyncio.wait_for(
+            p_sched.run("SCRIPT " + json.dumps([
+                {"tool_start": {"id": "sch-w", "name": "schedule", "kind": "other",
+                                "title": "schedule", "raw_input": {"DurationSeconds": 1.0, "Prompt": "wake"}}},
+                {"tool_done": {"id": "sch-w", "status": "completed", "output": "armed"}},
+                {"sleep": 0.15},
+                {"chunk": "Timer woke the turn."},
+            ])),
+            15,
+        )
+        assert not res_sched.is_error, res_sched.error
+        assert "Timer woke the turn." in said(events_sched)
+        await p_sched.close()
+
+    asyncio.run(go())
+
+
+def test_open_tools_and_pending_approvals_close_when_turn_exits_or_cancels(fake_gemini, tmp_path, monkeypatch):
+    from divan.config import Config
+    from divan.db import DB
+    from divan.providers import gemini as gemini_mod
+    from divan.session import ChatSession
+
+    async def go():
+        # 1. agy exits mid-tool -> open tool receives an error tool.result instead of staying open.
+        events_crash: list = []
+        p_crash = provider(events_crash, [], perm="bypass")
+        res_crash = await asyncio.wait_for(
+            p_crash.run("SCRIPT " + json.dumps([
+                {"tool_start": {"id": "crash-cmd", "title": "make build", "kind": "execute", "command": "make build"}},
+                {"exit": 1},
+            ])),
+            15,
+        )
+        assert res_crash.is_error
+        crash_results = [d for k, d in events_crash if k == "tool.result"]
+        assert len(crash_results) == 1
+        assert crash_results[0]["id"] == "crash-cmd" and crash_results[0]["is_error"] is True
+        await p_crash.close()
+
+        # 2. Cancelled turn without a final tool_call_update closes the open tool with an error tool.result.
+        events_stop: list = []
+        p_stop = provider(events_stop, [], perm="bypass")
+        res_stop = await asyncio.wait_for(
+            p_stop.run("SCRIPT " + json.dumps([
+                {"tool_start": {"id": "stop-cmd", "title": "sleep 30", "kind": "execute", "command": "sleep 30"}},
+                {"stop_reason": "cancelled"},
+            ])),
+            15,
+        )
+        assert res_stop.stop_reason == "interrupted"
+        stop_results = [d for k, d in events_stop if k == "tool.result"]
+        assert len(stop_results) == 1
+        assert stop_results[0]["id"] == "stop-cmd" and stop_results[0]["is_error"] is True
+        await p_stop.close()
+
+        # 3. agy exits while ChatSession is awaiting phone approval -> card is cancelled, pending is empty,
+        # _awaiting_approval resets to 0, and next turn runs on a fresh agy with active watchdogs.
+        broadcasted: list[dict] = []
+        saw_approval = asyncio.Event()
+        gate = tmp_path / "exit_now"
+        db = DB(tmp_path / "db.sqlite")
+        cwd = str(tmp_path / "work")
+        Path(cwd).mkdir()
+        chat = db.create_chat(provider="gemini", model="gemini-4-neon-low", effort=None,
+                              perm_mode="ask", cwd=cwd)
+        home = tmp_path / "gemhome"
+        (home / ".gemini" / "antigravity-cli").mkdir(parents=True)
+        (home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token").write_text(
+            json.dumps({"token": {"refresh_token": "1//test"}}), encoding="utf-8"
+        )
+
+        async def on_broadcast(ev):
+            broadcasted.append(ev)
+            if ev["event"] == "approval.request":
+                saw_approval.set()
+                gate.write_text("go", encoding="utf-8")
+
+        async def on_notify(*_a, **_k):
+            return None
+
+        session = ChatSession(chat, db, Config(), on_broadcast, on_notify)
+        session.resolve_account = lambda _c: (str(home), {})
+        await session.send(
+            "SCRIPT " + json.dumps([
+                {"ask_open": {"id": "perm-crash", "name": "run_command", "kind": "execute",
+                              "title": "echo check", "args": {"CommandLine": "echo check"}}},
+                {"wait_file": str(gate), "timeout": 5.0},
+                {"exit": 1},
+            ]),
+            None,
+        )
+        await asyncio.wait_for(saw_approval.wait(), timeout=10.0)
+        while session.is_busy():
+            await asyncio.sleep(0.01)
+
+        assert session.pending == {}
+        assert session.provider is not None and session.provider._awaiting_approval == 0
+        persisted = db.events(session.chat_id)
+        resolved = [e["data"] for e in persisted if e["event"] == "approval.resolved"]
+        assert len(resolved) == 1 and resolved[0].get("why") == "cancelled"
+        tool_res = [e["data"] for e in persisted if e["event"] == "tool.result"]
+        assert len(tool_res) == 1 and tool_res[0]["id"] == "perm-crash" and tool_res[0]["is_error"] is True
+
+        # Next turn on the same session still has an active silence watchdog.
+        monkeypatch.setattr(gemini_mod, "IDLE_TURN_SILENCE_S", 0.05)
+        monkeypatch.setattr(gemini_mod, "CANCEL_GRACE_S", 0.05)
+        await session.send("SILENCE_IDLE_TURN", None)
+        while session.is_busy():
+            await asyncio.sleep(0.01)
+        errors = [e["data"]["message"] for e in db.events(session.chat_id) if e["event"] == "turn.error"]
+        assert any("silence" in msg for msg in errors)
+        await session.close()
+
+    asyncio.run(go())
+
+
+def test_gemini_argv_contains_no_message_profile_or_memory_text(fake_gemini, tmp_path):
+    note = tmp_path / "voice.m4a"
+    note.write_text("audio", encoding="utf-8")
+    user_msg = "UNIQUE_USER_MESSAGE_9812"
+    preamble_txt = "UNIQUE_PREAMBLE_TEXT_7741"
+    profile_txt = "UNIQUE_OWNER_PROFILE_5532"
+    memory_txt = "UNIQUE_AGENT_MEMORY_3319"
+    transcript_txt = "UNIQUE_VOICE_TRANSCRIPT_1104"
+
+    async def go():
+        events, asked = [], []
+        p = provider(events, asked, perm="bypass")
+        p.cfg.chat_id = "c-argv"
+        p.cfg.preamble = preamble_txt
+        p.cfg.agent_prompt = f"<profile>{profile_txt}</profile>\n<memory>{memory_txt}</memory>"
+        res = await asyncio.wait_for(
+            p.run(user_msg, attachments=[{"kind": "voice", "path": str(note), "transcript": transcript_txt}]),
+            10,
+        )
+        assert not res.is_error, res.error
+        log = sent(fake_gemini)
+        argv_joined = " ".join(log[0]["argv"])
+        for sensitive in (user_msg, preamble_txt, profile_txt, memory_txt, transcript_txt):
+            assert sensitive not in argv_joined
+        new_msg = next(m for m in log if m.get("method") == "session/new")
+        sys_append = new_msg["params"]["_meta"]["antigravity"]["systemPrompt"]["append"]
+        assert preamble_txt in sys_append and profile_txt in sys_append and memory_txt in sys_append
+        prompt_msg = next(m for m in log if m.get("method") == "session/prompt")
+        prompt_joined = json.dumps(prompt_msg["params"]["prompt"])
+        assert user_msg in prompt_joined and transcript_txt in prompt_joined
+        await p.close()
+
+    asyncio.run(go())

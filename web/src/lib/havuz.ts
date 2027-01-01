@@ -93,8 +93,19 @@ type Load = { state: 'loading' } | { state: 'missing' } | { state: 'ok'; host: s
 let cache: { at: number; load: Load } | null = null;
 const listeners = new Set<(l: Load) => void>();
 
+function safeFileUrl(host: string, path: string): string {
+  try { return fileUrl(host, path); } catch { return ''; }
+}
+
+function validCache(): { at: number; load: Load } | null {
+  if (cache?.load.state === 'ok' && !useFleet.getState().hosts[cache.load.host]) {
+    cache = null;
+  }
+  return cache;
+}
+
 async function readFrom(host: string): Promise<PoolSnapshot | null> {
-  const url = fileUrl(host, HAVUZ_FILE);
+  const url = safeFileUrl(host, HAVUZ_FILE);
   if (!url) return null;
   try {
     const r = await fetch(url, { cache: 'no-store' });
@@ -122,13 +133,20 @@ async function refresh(): Promise<void> {
  *  older than a minute, so a pool changed since stays one reload away. */
 export function usePool(): Load {
   const ready = useFleet((s) => s.ready);
-  const n = useFleet((s) => s.order.length);
-  const [load, setLoad] = useState<Load>(cache?.load ?? { state: 'loading' });
+  const keys = useFleet((s) => s.order.join('\n'));
+  const hosts = useFleet((s) => s.hosts);
+  const n = keys ? keys.split('\n').length : 0;
+  const [load, setLoad] = useState<Load>(() => validCache()?.load ?? { state: 'loading' });
   useEffect(() => {
     listeners.add(setLoad);
-    if (ready && n && (!cache || Date.now() - cache.at > 60_000)) void refresh();
+    const cur = validCache();
+    if (!cur) setLoad(ready && !n ? { state: 'missing' } : { state: 'loading' });
+    if (ready && n && (!cur || Date.now() - cur.at > 60_000)) void refresh();
     return () => { listeners.delete(setLoad); };
-  }, [ready, n]);
+  }, [ready, keys, n]);
+  if (load.state === 'ok' && !hosts[load.host]) {
+    return ready && !n ? { state: 'missing' } : { state: 'loading' };
+  }
   return load;
 }
 
@@ -136,7 +154,7 @@ export function usePool(): Load {
  *  of its gallery, which shows the thing, else its repository card. */
 export function thumbUrl(host: string, tool: PoolTool): string {
   const first = tool.gallery?.[0]?.path ?? tool.thumb;
-  return first ? fileUrl(host, first) : '';
+  return first ? safeFileUrl(host, first) : '';
 }
 
 export interface Shot { src: string; from: string; alt: string }
@@ -144,7 +162,7 @@ export interface Shot { src: string; from: string; alt: string }
 /** Every picture of a tool, in order, as the page shows them. The repository
  *  card comes only where there is nothing better. */
 export function shotsOf(host: string, tool: PoolTool): Shot[] {
-  const g = (tool.gallery ?? []).map((x) => ({ src: fileUrl(host, x.path), from: x.from, alt: x.alt || tool.name }));
+  const g = (tool.gallery ?? []).map((x) => ({ src: safeFileUrl(host, x.path), from: x.from, alt: x.alt || tool.name }));
   if (g.length) return g.filter((x) => !!x.src);
-  return tool.thumb ? [{ src: fileUrl(host, tool.thumb), from: 'repository', alt: tool.name }].filter((x) => !!x.src) : [];
+  return tool.thumb ? [{ src: safeFileUrl(host, tool.thumb), from: 'repository', alt: tool.name }].filter((x) => !!x.src) : [];
 }

@@ -6,7 +6,7 @@ import { Dot, Icon, P, mono } from '../ui/kit';
 import { AgentOrb } from '../ui/orb';
 import { ORB_CONNECTING, orbOfCount } from '../lib/orb';
 import { ago, foldSearch, titleParts, uptime } from '../lib/format';
-import { hostAddr, hostName, useFleet, type HostSlot } from '../lib/fleet';
+import { hostAddr, hostName, putChat, useFleet, type HostSlot } from '../lib/fleet';
 import { createGroup, deleteChat, deleteGroup, renameGroup, updateChat } from '../lib/actions';
 import { hasChatDrag, hasSectionDrag, readChatDrag, readSectionDrag, setChatDrag, setSectionDrag } from '../lib/dnd';
 import { DeleteChatDialog } from './ChatMenu';
@@ -625,7 +625,10 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
       patch.project_id = s.projectId;
     }
     if (s.key === '__loose' && (chat?.project_id || !chat?.project_set)) patch.project_id = '';
-    if (Object.keys(patch).length) tryIt(() => updateChat(s.hostKey, drag.chatId, patch));
+    if (Object.keys(patch).length) {
+      tryIt(() => updateChat(s.hostKey, drag.chatId, patch)
+        .then((c) => { if (c?.id) putChat(s.hostKey, c); }));
+    }
   };
 
   /** Where a dragged heading would land: this side of that section. */
@@ -896,7 +899,8 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
                   selected={selected === c.id && selectedHost === s.hostKey}
                   onPick={() => onSelect(s.hostKey, c.id)}
                   onDrag={canGroup || dragOut ? (dt) => setChatDrag(dt, { hostKey: s.hostKey, chatId: c.id }) : undefined}
-                  onArchive={() => tryIt(() => updateChat(s.hostKey, c.id, { archived: c.archived ? 0 : 1 }))}
+                  onArchive={() => tryIt(() => updateChat(s.hostKey, c.id, { archived: c.archived ? 0 : 1 })
+                    .then((next) => { if (next?.id) putChat(s.hostKey, next); }))}
                   onDelete={() => setAsking({ what: 'delete-chat', hostKey: s.hostKey, id: c.id, name: c.title })}
                   under={project ? c.project ?? null : s.kind === 'project' ? s.title : undefined}
                   heading={s.title}
@@ -946,13 +950,13 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
       {asking?.what === 'delete' && (
         <DeleteGroupDialog
           name={asking.name}
-          onDelete={() => tryIt(() => deleteGroup(asking.hostKey, asking.id))}
+          onDelete={() => { setFailed(null); return deleteGroup(asking.hostKey, asking.id); }}
           onClose={() => setAsking(null)}
         />
       )}
       {asking?.what === 'delete-chat' && (
         <DeleteChatDialog
-          onDelete={() => tryIt(() => deleteChat(asking.hostKey, asking.id))}
+          onDelete={() => { setFailed(null); return deleteChat(asking.hostKey, asking.id); }}
           onClose={() => setAsking(null)}
         />
       )}

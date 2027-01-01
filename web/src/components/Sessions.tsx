@@ -161,7 +161,13 @@ export function Sessions({ view }: { view: DivanView }) {
               key={s.id} open={open} label={s.card.title}
               lead={<ExecutorBadge executor={s.face} size={20} />}
               title={open ? tl('askingPutAway', { title: s.card.title }) : `${s.who} ${s.says} — ${s.card.title}`}
-              onClick={() => (open ? dock.minimise(s.id) : dock.restore(s.id))}
+              onClick={() => {
+                if (open) { dock.minimise(s.id); return; }
+                if (mine.panels.length >= PANELS) {
+                  told.minimise(idOfTold(mine.panels[mine.panels.length - 1]));
+                }
+                dock.raise(s.id);
+              }}
             />
           ))}
           {more > 0 && <DockMore n={more} title={tl('sessionsMoreWaitingOnYou', { more })} />}

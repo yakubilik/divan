@@ -1,7 +1,8 @@
 """Tiny terminal client for smoke-testing the daemon.
 
   python scripts/client.py --token TOKEN [--host 127.0.0.1] "prompt"
-Auto-allows approvals when --auto-allow is set; otherwise asks on stdin.
+Shows the events of its own chat only. With --auto-allow it allows that chat's requests
+by itself, except a dangerous one, which it asks about on stdin like every request without.
 """
 import argparse
 import asyncio
@@ -10,6 +11,17 @@ import sys
 import time
 
 import websockets
+
+
+def ours(m, chat_id):
+    """An event this client acts on: its own chat's, or the daemon's own (no chat). Every
+    client hears every chat, and another chat's requests are not this one's to answer."""
+    return m.get("chat_id") is None or (chat_id is not None and m.get("chat_id") == chat_id)
+
+
+def auto_decision(d, auto_allow):
+    """What --auto-allow answers by itself, or None to ask the person."""
+    return "allow" if auto_allow and not d.get("danger") else None
 
 
 async def main():
@@ -39,6 +51,8 @@ async def main():
             await ws.send(json.dumps({"id": rid, "type": typ, "data": data}))
             return await fut
 
+        mine = None                    # the chat's id, once it is created or resumed
+
         async def reader():
             async for raw in ws:
                 m = json.loads(raw)
@@ -46,6 +60,8 @@ async def main():
                     fut = pending.pop(m["id"])
                     (fut.set_result(m["data"]) if m["type"] == "ok"
                      else fut.set_exception(RuntimeError(m["data"]["message"])))
+                    continue
+                if not ours(m, mine):
                     continue
                 kind, d = m.get("event"), m.get("data") or {}
                 if kind == "text.delta":
@@ -56,9 +72,8 @@ async def main():
                     print(f"   ↳ {'ERR ' if d['is_error'] else ''}{d['output'][:200]!r}")
                 elif kind == "approval.request":
                     print(f"\n[approval] {d['preview']}  danger={d['danger']}")
-                    if a.auto_allow:
-                        decision = "allow"
-                    else:                      # off-thread: input() would stall the loop
+                    decision = auto_decision(d, a.auto_allow)
+                    if decision is None:       # off-thread: input() would stall the loop
                         answer = await asyncio.to_thread(input, "allow/allow_session/deny> ")
                         decision = answer.strip() or "deny"
                     # Answer without waiting for the acknowledgement. This *is* the
@@ -84,6 +99,7 @@ async def main():
         else:
             chat = await call("chat.create", {"provider": a.provider, "model": a.model,
                                               "perm_mode": a.perm, "cwd": a.cwd, "effort": "low"})
+        mine = chat["id"]
         print(f"[chat] {chat['id']} cwd={chat['cwd']} model={chat['model']} perm={chat['perm_mode']}")
         t0 = time.time()
         await call("chat.send", {"chat_id": chat["id"], "text": a.prompt})
@@ -92,4 +108,5 @@ async def main():
         rt.cancel()
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())

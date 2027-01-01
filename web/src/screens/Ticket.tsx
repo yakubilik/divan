@@ -42,6 +42,7 @@ import { RunLog } from '../components/RunLog';
 import { Report } from '../components/Report';
 import { MicButton, MicNote, useMic } from '../components/Mic';
 import { appendSpeech } from '../lib/dictate';
+import { useFleet } from '../lib/fleet';
 import { useDivanStore, type MergedCard, type MergedProject } from '../lib/divan';
 import type { DivanCardFull, DivanExecutor } from '../lib/protocol';
 import type { Ticket as QueueTicket } from '../lib/ustabasi';
@@ -78,11 +79,23 @@ export interface TicketProps {
 
 /** The page, and the one request it makes. Asked for when the page opens,
  *  again when the board says the card has moved on, and after anything this
- *  page did to the queue. */
+ *  page did to the queue. Keyed per card so moving straight from one card to
+ *  another never carries over edits, live notes or the previous card's brief. */
 export function Ticket(props: TicketProps) {
+  return <TicketLoaded key={`${props.card.host}:${props.card.id}`} {...props} />;
+}
+
+function TicketLoaded(props: TicketProps) {
   const { card } = props;
   const [got, setGot] = useState<Opened>(NOTHING);
   const [tick, setTick] = useState(0);
+  const online = useFleet((s) => s.hosts[card.host]?.status === 'online');
+  const wasOnline = useRef(online);
+
+  useEffect(() => {
+    if (online && !wasOnline.current) setTick((n) => n + 1);
+    wasOnline.current = online;
+  }, [online]);
 
   useEffect(() => {
     let mine = true;
@@ -95,12 +108,12 @@ export function Ticket(props: TicketProps) {
       })
       .catch((e) => {
         if (!mine) return;
-        setGot({ full: null, ticket: null, error: e?.message ?? FAILED });
+        setGot((was) => ({ ...was, error: e?.message ?? FAILED() }));
       });
     return () => { mine = false; };
   }, [card.host, card.id, card.updated_at, tick]);
 
-  const running = got.ticket?.status === 'running';
+  const running = got.ticket?.status === 'running' || card.agent_status === 'running';
   useEffect(() => {
     if (!running) return;
     const timer = setInterval(() => setTick((n) => n + 1), RUNNING_POLL_MS);
@@ -110,11 +123,21 @@ export function Ticket(props: TicketProps) {
   return <TicketPage {...props} opened={got} onChanged={() => setTick((n) => n + 1)} />;
 }
 
+interface WroteField {
+  value: string;
+  from: string;
+  at: number | undefined;
+}
+
 /** …and the page itself: a render of what is in hand and nothing else. */
-export function TicketPage({
+export function TicketPage(props: TicketProps & { opened?: Opened; onChanged?: () => void }) {
+  return <TicketPageBody key={`${props.card.host}:${props.card.id}`} {...props} />;
+}
+
+function TicketPageBody({
   card, project, now, onProject, opened: got = NOTHING, onChanged,
 }: TicketProps & { opened?: Opened; onChanged?: () => void }) {
-  const [wrote, setWrote] = useState<{ title?: string; summary?: string }>({});
+  const [wrote, setWrote] = useState<{ title?: WroteField; summary?: WroteField }>({});
   const [failed, setFailed] = useState<string | null>(null);
   const [whole, setWhole] = useState(false);
   const [long, setLong] = useState(false);
@@ -127,7 +150,20 @@ export function TicketPage({
   const [answered, setAnswered] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const say = useRef<HTMLInputElement | null>(null);
-  const run = useRun(card.host, card.ustabasi_id);
+  const run = useRun(card.host, card.ustabasi_id, got.ticket);
+  const face = human(card);
+  const baseSummary = face.bare ? '' : face.summary;
+  const keepTitle = !!wrote.title && face.title === wrote.title.from && card.updated_at === wrote.title.at;
+  const keepSummary = !!wrote.summary && baseSummary === wrote.summary.from && card.updated_at === wrote.summary.at;
+
+  useEffect(() => {
+    if ((wrote.title && !keepTitle) || (wrote.summary && !keepSummary)) {
+      setWrote((was) => ({
+        title: keepTitle ? was.title : undefined,
+        summary: keepSummary ? was.summary : undefined,
+      }));
+    }
+  }, [wrote.title, wrote.summary, keepTitle, keepSummary]);
 
   const refresh = () => {
     void useDivanStore.getState().load(card.host);
@@ -136,12 +172,18 @@ export function TicketPage({
 
   const write = async (fields: { title?: string; summary?: string }) => {
     setFailed(null);
-    setWrote((was) => ({ ...was, ...fields }));
+    setWrote((was) => ({
+      title: fields.title !== undefined ? { value: fields.title, from: face.title, at: card.updated_at } : was.title,
+      summary: fields.summary !== undefined ? { value: fields.summary, from: baseSummary, at: card.updated_at } : was.summary,
+    }));
     try {
       await updateCard(card.host, card.id, fields);
       void useDivanStore.getState().load(card.host);
     } catch (e: any) {
-      setWrote({});
+      setWrote((was) => ({
+        title: fields.title !== undefined ? undefined : was.title,
+        summary: fields.summary !== undefined ? undefined : was.summary,
+      }));
       setFailed(e?.message ?? FAILED());
     }
   };
@@ -190,7 +232,6 @@ export function TicketPage({
     }
   };
 
-  const face = human(card);
   const ask = question(card, got.ticket);
   const askedAt = `${card.agent_status}:${card.agent_status_at ?? ''}`;
   const asking = !!ask && answered !== askedAt;
@@ -217,13 +258,13 @@ export function TicketPage({
             </span>
           </div>
           <h1 className="dv-ticket-title">
-            <Writable value={wrote.title ?? face.title} label={t('ticketTheCardSTitle')}
+            <Writable value={keepTitle ? wrote.title!.value : face.title} label={t('ticketTheCardSTitle')}
               onSave={(text) => void write({ title: text })} />
           </h1>
           <h3 className="dv-ticket-head" id="t-description">{t('boardDescription')}</h3>
           <div className="dv-ticket-body">
             <Writable
-              value={wrote.summary ?? (face.bare ? '' : face.summary)}
+              value={keepSummary ? wrote.summary!.value : baseSummary}
               placeholder={t('ticketNobodyHasWrittenThe')}
               label={t('ticketWhatThisCardIs')} multiline
               onSave={(text) => void write({ summary: text })}
@@ -321,6 +362,11 @@ export function TicketPage({
         {card.ustabasi_id != null && (
           <Queue host={card.host} id={card.ustabasi_id} ticket={got.ticket} onChanged={refresh} />
         )}
+        {!!got.error && !!(got.full || got.ticket) && (
+          <p className="dv-meta" data-refresh-error="" style={{ margin: '0 4px', color: 'var(--red)' }}>
+            {t('ticketDidNotHandThe', { machine: card.machine, error: got.error })}
+          </p>
+        )}
       </aside>
     </div>
   );
@@ -369,18 +415,20 @@ function SayBox({ inputRef, hostKey, busy, onSend }: {
  *  card with none both say so inside it. */
 function AgentFace({ got, machine }: { got: Opened; machine: string }) {
   const said = brief(got.full, got.ticket);
-  const loading = !got.full && !got.error;
+  const have = !!(got.full || got.ticket);
+  const loading = !have && !got.error;
   return (
     <details className="dv-glass dv-agent" data-agent-face="">
       <summary className="dv-hit">
         <span>{t('ticketAgentFace')}</span>
         <span className="dv-meta" style={{ marginLeft: 'auto' }}>{t('ticketGoalDoneWhenTests')}</span>
       </summary>
-      {got.error ? (
+      {!!got.error && (
         <p className="dv-agent-quiet">{t('ticketDidNotHandThe', { machine, error: got.error })}</p>
-      ) : loading ? (
+      )}
+      {loading ? (
         <p className="dv-agent-quiet">{t('ticketAskingForIt', { machine })}</p>
-      ) : said.empty ? (
+      ) : !have ? null : said.empty ? (
         <p className="dv-agent-quiet">{t('ticketNobodyHasWrittenAn')}</p>
       ) : (
         <dl>

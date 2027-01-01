@@ -97,6 +97,14 @@ export function useBrand(): number {
   );
 }
 
+/** Forget the stored brand. */
+export function clearBrand(): void {
+  if (!usable(current)) return;
+  current = NONE;
+  try { localStorage.removeItem(KEY); } catch { /* private mode: this tab only */ }
+  changed();
+}
+
 /** Tests: forget the brand, or install one. Nothing is written. */
 export function resetBrand(next: BrandAnswer = NONE): void {
   current = next;

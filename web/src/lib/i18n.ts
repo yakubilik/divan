@@ -214,7 +214,7 @@ const en = {
   errCwdOutside: 'That folder is outside the allowed roots', errNoChat: 'That chat no longer exists',
   errNoSuchFolder: 'That folder is not on this computer any more',
   errDeliveryFailed: 'This message could not start. Send it again to retry.',
-  errBusy: 'Too many messages waiting in this chat', errEmptyMessage: 'Empty message', errNoPendingApproval: 'That request is no longer waiting, so nothing was run. Ask the agent to try again.',
+  errBusy: 'The computer is busy with that. Try again shortly.', errEmptyMessage: 'Empty message', errNoPendingApproval: 'That request is no longer waiting, so nothing was run. Ask the agent to try again.',
   errApprovalExpired: 'That request timed out before your answer arrived, so it was not run. Ask the agent to try again.',
   errApprovalDropped: 'That request was dropped when the daemon restarted, so it was not run. Ask the agent to try again.',
   errApprovalAnswered: 'That request was already answered.',
@@ -379,6 +379,20 @@ const en = {
   chatCompCloseMenu: 'Close menu',
   chatCompAttachFile: 'Attach file',
   chatCompPhoto: 'Photo',
+  chatCompSecret: 'Secret',
+  secretSlash: '/secret',
+  secretSlashAliases: '/secret,/password',
+  secretSlashHint: 'Send a masked password or key',
+  secretModalTitle: 'Send a secret',
+  secretModalLabel: 'Label (optional)',
+  secretModalLabelPlaceholder: 'e.g. GitHub token, Instagram password',
+  secretModalValue: 'Secret',
+  secretModalValuePlaceholder: 'Type or paste the password or key',
+  secretModalHint: 'Saved directly to this computer\u2019s keychain. Never written to drafts or chat history.',
+  secretModalSend: 'Send',
+  secretModalShow: 'Show secret',
+  secretModalHide: 'Hide secret',
+  secretModalFailed: 'Could not save the secret',
   chatCompYouCanAlreadyType: 'You can already type the next message…',
   chatCompMessage: 'Message {folder}…',
   chatCompStop: 'Stop',
@@ -2197,6 +2211,14 @@ const en = {
   withCode: ' with {code}',
   oneStep: '1 step',
   nSteps: '{n} steps',
+  poolExhausted: 'Every sign-in is out of plan. This turn will stop when the limit does.',
+  poolExhaustedUntil: 'Every sign-in is out of plan until {time}. This turn will stop when the limit does.',
+  poolMovedTo: 'Moved to ',
+  poolReached: '{from} reached its {window} limit',
+  poolSignedOut: '{from} could not sign in',
+  limPlan: 'plan',
+  hermesLearned: 'Hermes learned: ',
+  workOlderFinishedNotLoaded: '{n} older finished not loaded',
   wordShell: 'shell',
 };
 export type Key = keyof typeof en;
@@ -2362,11 +2384,11 @@ const ERR_KEYS: Record<string, Key> = {
   login_timeout: 'errLoginTimeout', login_incomplete: 'errLoginIncomplete', bad_code: 'errBadCode',
   wrong_account: 'errWrongAccount',
   duplicate_label: 'errDuplicateLabel', empty_label: 'errEmptyLabel',
-  bad_key: 'errBadKey', store_busy: 'errStoreBusy', not_an_agent: 'errNotAnAgent',
+  store_busy: 'errStoreBusy', not_an_agent: 'errNotAnAgent',
   needs_token: 'errNeedsToken',
   needs_own_account: 'errNeedsOwnAccount',
   unknown_agent: 'errUnknownAgent', agent_not_removable: 'errAgentKeep', key_required: 'errKeyRequired', unknown_method: 'errUnknownMethod',
-  cwd_outside: 'errCwdOutside', no_such_folder: 'errNoSuchFolder', no_chat: 'errNoChat', busy: 'errBusy',
+  cwd_outside: 'errCwdOutside', no_such_folder: 'errNoSuchFolder', no_chat: 'errNoChat',
   empty_message: 'errEmptyMessage', no_pending_approval: 'errNoPendingApproval',
   approval_expired: 'errApprovalExpired', approval_dropped: 'errApprovalDropped', approval_answered: 'errApprovalAnswered',
   terminal_disabled: 'errTerminalDisabled',
@@ -2393,12 +2415,14 @@ const ERR_GENERAL: Record<string, Key> = {
   agent_too_big: 'errAgentTooBig',
   approval_cancelled: 'errApprovalCancelled',
   background_chat: 'errBackgroundChat',
+  busy: 'errBusy',
   bad_agent: 'errBadAgent',
   bad_card: 'errBadCard',
   bad_credentials: 'errBadCredentials',
   bad_data: 'errBadData',
   bad_executor: 'errBadExecutor',
   bad_hours: 'errBadHours',
+  bad_key: 'errBadKey',
   bad_mail_reply: 'errBadMailReply',
   bad_milestone: 'errBadMilestone',
   bad_move: 'errBadMove',
@@ -2442,7 +2466,7 @@ export function errText(code?: string | null, fallback?: string | null): string 
   const general = code ? ERR_GENERAL[code] : undefined;
   const lang = activeLang();
   if (general && lang !== 'en' && packText(lang, general)) return t(general);
-  return fallback || t('error');
+  return fallback || (general ? t(general) : t('error'));
 }
 
 /** What an answer that did not go through says. A request the daemon no longer

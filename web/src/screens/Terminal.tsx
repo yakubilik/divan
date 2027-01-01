@@ -177,8 +177,8 @@ function metaLine(chat: Chat, t: Tail, now: number): string {
     return [
       t.turn.costUsd != null ? cost(t.turn.costUsd) : null,
       t.turn.durationMs != null ? duration(t.turn.durationMs) : null,
-      used != null ? `${tokens(used)} tok` : null,
-    ].filter(Boolean).join(' · ') || 'finished';
+      used != null ? tl('nTokens', { n: tokens(used) }) : null,
+    ].filter(Boolean).join(' · ') || tl('shellEnded');
   }
   return chat.last_preview ? '' : tl('terminalNothingHasRunHere');
 }
@@ -220,10 +220,12 @@ function conversation(chat: Chat, t: Tail, log: ChatLog): Line[] {
     if (live) out.push({ side: 'note', text: live, color: T.ink3, code: !!t.running });
   }
   if (t.approval) {
+    const color = t.approval.danger ? PHASE.error.color : PHASE.approval.color;
     out.push({
-      side: 'note', code: true, color: PHASE.approval.color,
+      side: 'note', code: true, color,
       text: tildeAll(t.approval.preview) || t.approval.tool,
     });
+    if (t.approval.reason) out.push({ side: 'note', color, text: t.approval.reason });
   }
   if (t.phase === 'error' && t.error) {
     out.push({ side: 'note', text: t.error, color: T.red, code: true });
@@ -264,12 +266,13 @@ function TileButton({ icon, title, tone, onClick }: {
   );
 }
 
-function Tile({ chat, hostKey, hostName, log, tail: t, now, onPeek, onDelete, onDismiss, onRename, onDragStart }: {
+function Tile({ chat, hostKey, hostName, log, tail: t, now, onPeek, onDelete, onDismiss, onRename, onError, onDragStart }: {
   chat: Chat; hostKey: string; hostName: string; log: ChatLog; tail: Tail; now: number;
   onPeek: () => void;
   onDelete: () => void;
   onDismiss: () => void;
   onRename: (title: string) => void;
+  onError: (message: string) => void;
   onDragStart: (e: React.DragEvent) => void;
 }) {
   const [hot, setHot] = useState(false);
@@ -287,9 +290,10 @@ function Tile({ chat, hostKey, hostName, log, tail: t, now, onPeek, onDelete, on
   const ph = PHASE[t.phase];
   const shown = conversation(chat, t, log).slice(-LINES);
 
-  const answer = (d: 'allow' | 'deny') => {
+  const deny = () => {
     if (!t.approval) return;
-    respond(hostKey, chat.id, t.approval.requestId, d).catch(() => {});
+    respond(hostKey, chat.id, t.approval.requestId, 'deny')
+      .catch((e) => onError(e?.message ?? tl('terminalThatDidNotWork')));
   };
 
   return (
@@ -356,9 +360,9 @@ function Tile({ chat, hostKey, hostName, log, tail: t, now, onPeek, onDelete, on
               if (e.key === 'Escape') { e.preventDefault(); setDraft(null); }
             }}
             style={{
-              flex: 1, minWidth: 0, fontSize: 13.5, fontWeight: 600, color: T.ink,
+              flex: 1, minWidth: 0, font: 'inherit', fontSize: 13.5, fontWeight: 600, color: T.ink,
               background: T.bg, border: `1px solid ${T.amber}`, borderRadius: RADIUS.mark,
-              outline: 'none', padding: '2px 6px', font: 'inherit', caretColor: T.amber,
+              outline: 'none', padding: '2px 6px', caretColor: T.amber,
             }}
           />
         )}
@@ -436,12 +440,12 @@ function Tile({ chat, hostKey, hostName, log, tail: t, now, onPeek, onDelete, on
           ...mono, flex: 1, minWidth: 0, fontSize: 11, color: T.ink3,
           whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
         }}>{metaLine(chat, t, now)}</span>
-        {/* Answering from the tile is the point of the mode: the thing worth
-            crossing the room for is a chat that stopped to ask. */}
+        {/* Answering from the tile opens the chat where the whole request is
+            shown; denying from here stops propagation so it stays on the wall. */}
         {t.approval && (structuredInput(t.approval.input) ? <Button small face="amber" label={tl('terminalAnswerRequest')} onClick={onPeek} /> : (
-          <span style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
-            <Button small face="outline" label={tl('deny')} onClick={() => answer('deny')} />
-            <Button small face="amber" label={tl('allow')} onClick={() => answer('allow')} />
+          <span onClick={(e) => e.stopPropagation()} style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+            <Button small face="outline" label={tl('deny')} onClick={deny} />
+            <Button small face="amber" label={tl('terminalAnswerRequest')} onClick={onPeek} />
           </span>
         ))}
       </div>
@@ -566,6 +570,15 @@ export function Terminal({ onPeek, onNewChat, ticket = null, view, source: held,
   // the order someone arranged, and nothing a chat does moves it.
   const byKey = useMemo(() => new Map(entries.map((e) => [tileKey(e), e])), [entries]);
 
+  // Unmounted tiles release their live readers so filtered chats do not keep
+  // background subscriptions, while their last settled tail stays here so
+  // phase counts and tabs survive the 8-chat log cache.
+  const kept = useRef<Map<string, ChatLog>>(new Map());
+  useEffect(() => {
+    const on = new Set(wall);
+    for (const k of kept.current.keys()) if (!on.has(k)) kept.current.delete(k);
+  }, [wall]);
+
   const ordered = useMemo(() => wall
     .map((k) => byKey.get(k))
     // A key with no chat behind it is usually a computer that is asleep, not a
@@ -574,8 +587,15 @@ export function Terminal({ onPeek, onNewChat, ticket = null, view, source: held,
     // to be offline when this screen was opened.
     .filter((e): e is Entry => !!e)
     .map((e) => {
-      const log = logs[logKey(e.hostKey, e.chat.id)] ?? emptyLog();
-      return { ...e, log, tail: readTail(e.chat, log) };
+      const k = logKey(e.hostKey, e.chat.id);
+      const live = logs[k];
+      const settled = !!live && !live.loading
+        && (live.firstSeq !== undefined || live.items.length > 0 || live.seq > 0 || live.error !== null);
+      if (settled) kept.current.set(k, { ...live, items: live.items.slice(-8) });
+      const log = live && (settled || live.items.length > 0 || !kept.current.has(k))
+        ? live
+        : (kept.current.get(k) ?? live ?? emptyLog());
+      return { ...e, log, tail: readTail(e.chat, log), seen: settled || kept.current.has(k) };
     }), [wall, byKey, logs]);
 
   const rows = useMemo(() => {
@@ -621,6 +641,19 @@ export function Terminal({ onPeek, onNewChat, ticket = null, view, source: held,
   };
 
   const tiles = filter === 'all' ? rows : rows.filter((r) => r.tail.phase === filter);
+  const mountedKeys = useMemo(() => new Set(tiles.map(tileKey)), [tiles]);
+  const unseenKey = source !== 'chats' ? '' : ordered
+    .filter((r) => !r.seen && !mountedKeys.has(tileKey(r)) && hosts[r.hostKey]?.status === 'online')
+    .map(tileKey)
+    .join('\n');
+  useEffect(() => {
+    if (!unseenKey) return;
+    const releases = unseenKey.split('\n').map((k) => {
+      const at = k.lastIndexOf('/');
+      return useLogs.getState().retain(k.slice(0, at), k.slice(at + 1));
+    });
+    return () => { for (const release of releases) release(); };
+  }, [unseenKey]);
 
   /** Chats that exist but are not up. What "Add" would put up, and the reason
    *  the button is not there once the wall holds everything. */
@@ -817,6 +850,7 @@ export function Terminal({ onPeek, onNewChat, ticket = null, view, source: held,
                     onPeek={() => onPeek(r.hostKey, r.chat.id)}
                     onRename={(title) => updateChat(r.hostKey, r.chat.id, { title })
                       .catch((e) => flash(e?.message ?? tl('terminalThatDidNotWork')))}
+                    onError={(message) => flash(message)}
                     onDelete={() => setConfirm(r)}
                     onDismiss={() => takeDown(key, r.chat.title)}
                   />

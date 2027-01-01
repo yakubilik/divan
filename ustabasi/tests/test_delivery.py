@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -484,6 +485,28 @@ class ConfigTest(unittest.TestCase):
         self.assertIn("device install app --device", text)
         self.assertIn(supervisor.INSTALL_PENDING, text)
         self.assertEqual(subprocess.run(["sh", "-n", str(script)]).returncode, 0)
+
+    def test_the_example_names_the_phone_in_the_commands_a_delivery_runs(self):
+        """A delivery gets the allowlisted environment of wrap.run_env, so a DIVAN_DEVICE the
+        owner exported stays behind: the example's commands carry the phone themselves."""
+        from unittest import mock
+        from isolate import DIVAN_CHECKOUT, example_config
+        from ustabasi import wrap
+        d = supervisor.delivery_for(example_config(), str(DIVAN_CHECKOUT), "main")
+        self.assertEqual(d["install_cmd"], d["cmd"] + ["--install-only"])
+        tmp = Path(tempfile.mkdtemp(prefix="ustabasi-phone-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / "builds" / "divan" / "Divan.app").mkdir(parents=True)
+        log = tmp / "xcrun.jsonl"
+        outside = {**os.environ, "USTABASI_STATE_DIR": str(tmp), "FAKE_XCRUN_LOG": str(log),
+                   "DIVAN_DEVICE": "exported-in-the-shell"}
+        with mock.patch.dict(os.environ, outside, clear=True):
+            env = wrap.run_env({"env": {"USTABASI_DELIVERY_TICKETS": "7"}})
+        r = subprocess.run(d["install_cmd"], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        install = [c for c in map(json.loads, log.read_text().splitlines()) if "install" in c]
+        self.assertEqual(len(install), 1, log.read_text())
+        self.assertEqual(install[0][install[0].index("--device") + 1], "<phone-devicectl-id>")
 
     def test_paths_match_by_directory(self):
         self.assertTrue(supervisor.touches(["app/src/x.ts"], ["app/"]))

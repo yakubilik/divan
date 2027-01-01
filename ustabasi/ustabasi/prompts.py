@@ -984,26 +984,35 @@ CEILING_SCHEMA = ceiling_schema("en")
 
 def ceiling_prompt(ticket, card: dict, notes: list[dict], report: dict | None, verdict: dict | None,
                    max_rounds: int, retry_used: bool, owner_language: str = "en",
-                   check_failure: tuple[int, str] | None = None) -> str:
+                   check_failure: tuple[int, str] | None = None,
+                   red_check: int | None = None) -> str:
     """The lead's look at a ticket that ran out of rounds, before the owner hears of it.
 
     30 Sep 2026: #57 filled three rounds and went to the owner's phone as a list of verifier
     findings. They read it three times and asked what was being asked of them; nothing was —
     the work was done and the last objection was the scope of one check. That is a
-    decision, and it does not need them."""
+    decision, and it does not need them.
+
+    `check_failure` (or `red_check`) carries the exit code and failing excerpt of the last
+    round's own mechanical check when that round ended on it: the verdict shown is then an
+    earlier round's, and accept is not offered."""
+    if check_failure is None and red_check is not None:
+        check_failure = (red_check, "")
     diff_cmd = f'git diff "$(git merge-base {ticket["base_branch"]} HEAD)"'
     if check_failure is not None:
         check_code, check_excerpt = check_failure
         vround = (verdict or {}).get("round")
         verdict_head = (f"=== VERIFIER'S EARLIER VERDICT (round {vround}, not this round) ==="
                         if vround else "=== VERIFIER'S EARLIER VERDICT (none for this round) ===")
-        opening = (f"RAN OUT OF ROUNDS. The ticket below has been through {max_rounds} rounds and its latest "
-                   f"mechanical check FAILED (exit {check_code}). Any verifier verdict below is from an earlier "
-                   "round (or empty if no round passed the check). Before the owner is told, you decide whether "
-                   "one narrowed retry can fix the failure or the owner must be asked. You are the lead here, not "
-                   f"the worker: read the card, the failing check output, the worker's last report and the diff "
-                   f"(`{diff_cmd}` and `git status` in the worktree), and pick retry or ask (`accept` is not "
-                   "available while the latest check is red).")
+        opening = (f"RAN OUT OF ROUNDS. The ticket below has been through {max_rounds} worker/verifier rounds "
+                   "and in the last one its own mechanical check failed "
+                   f"(`{card.get('verify_cmd') or '(none configured)'}` exited {check_code}; the note that "
+                   "starts `Mechanical check` and the block below have its output). The verdict below is from "
+                   "an earlier round, before that check (or empty if no round passed the check). Before the "
+                   "owner is told, you decide whether one narrowed retry can fix the failure or the owner must "
+                   "be asked. You are the lead here, not the worker: read the card, the failing check output, "
+                   f"the worker's last report and the diff (`{diff_cmd}` and `git status` in the worktree), "
+                   "and pick retry or ask (`accept` is not available while the latest check is red).")
         check_section = [
             "",
             f"=== LATEST MECHANICAL CHECK (FAILED, exit {check_code}) ===",
@@ -1011,8 +1020,9 @@ def ceiling_prompt(ticket, card: dict, notes: list[dict], report: dict | None, v
             "failing output:",
             check_excerpt or "(no output captured)",
         ]
-        accept_line = (f"1. ACCEPT — NOT AVAILABLE: the latest mechanical check failed (exit {check_code}), so "
-                       "the branch cannot be merged as it stands. Choose retry or ask.")
+        accept_line = ("1. ACCEPT — NOT AVAILABLE THIS TIME: the last mechanical check is red "
+                       f"(exit {check_code}), and red work does not merge, whatever the criteria and the "
+                       "verdict say. Choose retry or ask.")
     else:
         verdict_head = "=== VERIFIER'S LAST VERDICT ==="
         opening = (f"RAN OUT OF ROUNDS. The ticket below has been through {max_rounds} worker/verifier rounds "
@@ -1042,8 +1052,12 @@ def ceiling_prompt(ticket, card: dict, notes: list[dict], report: dict | None, v
              "",
              "=== THE THREE OUTCOMES ===",
              accept_line,
-             "2. RETRY — one concrete thing the card asked for is genuinely not there, or a real bug the verifier showed is still in the code, and one more round with a narrow brief would close it. `note` is that brief: name exactly what to close and say that everything else is out of scope. "
-             + ("NOT AVAILABLE THIS TIME: the retry has already been spent on this ticket, so choose accept or ask; a real bug still in the code is an ask." if retry_used else "One retry per ticket."),
+             "2. RETRY — one concrete thing the card asked for is genuinely not there, or a real bug the verifier showed is still in the code"
+             + (", or the red check is this change's to fix" if check_failure is not None else "")
+             + ", and one more round with a narrow brief would close it. `note` is that brief: name exactly what to close and say that everything else is out of scope. "
+             + (("NOT AVAILABLE THIS TIME: the retry has already been spent on this ticket, so this is an ask." if check_failure is not None else
+                 "NOT AVAILABLE THIS TIME: the retry has already been spent on this ticket, so choose accept or ask; a real bug still in the code is an ask.")
+                if retry_used else "One retry per ticket."),
              "3. ASK — the ticket cannot be closed without a choice only the owner can make: a trade-off, a spend, a change of scope the owner has to agree to, a product decision, or whether to merge with a real bug still in the code once the retry is spent. `question` is ONE sentence in " + language_name(owner_language) + ", asked straight at them, answerable in one line from a phone. Findings, file paths and what was tried do not go in the question.",
              "",
              "=== RULES ===",

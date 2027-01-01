@@ -37,7 +37,7 @@ export const PLUS_DISC = 34;
  *  the phone the + sits under the text, about two discs below the box's top.
  *  Far enough apart that four droplets at rest do not run together. */
 const FAN = [
-  { x: 0, y: -2.75 }, { x: 1.4, y: -3.05 }, { x: 2.8, y: -3.05 }, { x: 4.2, y: -2.75 },
+  { x: 0, y: -2.75 }, { x: 1.35, y: -3.05 }, { x: 2.7, y: -3.1 }, { x: 4.05, y: -3.05 }, { x: 5.4, y: -2.75 },
 ];
 
 const OPEN = { duration: 560, easing: Easing.bezier(0.34, 1.56, 0.64, 1) };
@@ -66,7 +66,7 @@ export function PlusMenu({ at, open, actions, closeLabel, onClose, onClosed, onP
   /** The +'s top-left corner on the layer. */
   at: { x: number; y: number };
   open: boolean;
-  /** At most four. */
+  /** At most five. */
   actions: PlusAction[];
   closeLabel: string;
   onClose: () => void;
@@ -75,7 +75,7 @@ export function PlusMenu({ at, open, actions, closeLabel, onClose, onClosed, onP
   onPick: (a: PlusAction) => void;
 }) {
   const c = useColors();
-  const p = [useSharedValue(0), useSharedValue(0), useSharedValue(0), useSharedValue(0)];
+  const p = [useSharedValue(0), useSharedValue(0), useSharedValue(0), useSharedValue(0), useSharedValue(0)];
   const turn = useSharedValue(0);
   const n = Math.min(actions.length, FAN.length);
 

@@ -50,6 +50,36 @@ class RoundsTest(LoopCase):
         worker = (self.state / "runs" / f"{tid}-r2-worker.prompt").read_text()
         self.assertIn("an empty upload overwrites the saved file", worker)
 
+    def test_a_criterion_not_met_fails_the_round_even_beside_a_pass(self):
+        tid = self.ticket()
+        env = {**self.env, "FAKE_VERIFIER_MODE": "pass_with_unmet"}
+        self.run_until(tid, ["[done", "[blocked", "[failed"], ticks=60, env=env)
+        show = self.cli("show", str(tid), "--events", "100")
+        self.assertIn("[done", self.status(tid), show)
+        self.assertEqual(self.ticket_row(tid)["round"], 2, show)
+        worker = (self.state / "runs" / f"{tid}-r2-worker.prompt").read_text()
+        self.assertIn("no test reads feature.txt", worker)
+
+    def test_out_of_rounds_on_a_red_check_the_lead_cannot_accept_it(self):
+        """The last round's check failed and the verdict on file is an earlier round's (here
+        none): the lead reads the check, and its accept is a retry, then the owner's."""
+        self.cfg_rounds(1)
+        tid = self.ticket(verify_cmd="echo 'FAIL: test_upload' && false")
+        env = {**self.env, "FAKE_CEILING_MODE": "accept"}
+        self.run_until(tid, ["[done", "[blocked", "[failed"], ticks=60, env=env)
+        show = self.cli("show", str(tid), "--events", "200")
+        self.assertIn("[blocked", self.status(tid), show)
+        self.assertEqual(self.ticket_row(tid)["round"], 2, show)
+        self.assertEqual(show.count("accept refused"), 2, show)
+        self.assertNotIn("merged into", show)
+        lead = (self.state / "runs" / f"{tid}-r1-triage.prompt").read_text()
+        self.assertIn("in the last one its own mechanical check failed", lead)
+        self.assertIn("ACCEPT — NOT AVAILABLE THIS TIME: the last mechanical check is red", lead)
+        self.assertIn("FAIL: test_upload", lead)
+        retry = (self.state / "runs" / f"{tid}-r2-worker.prompt").read_text()
+        self.assertIn("Make `echo 'FAIL: test_upload' && false` pass", retry)
+        self.assertIn("mechanical check", self.ticket_row(tid)["escalation"])
+
     def test_a_pass_sent_back_over_a_defect_is_stored_as_a_fail(self):
         # `show`, the panel and the lead out of rounds read the stored verdict
         self.cfg_rounds(1)

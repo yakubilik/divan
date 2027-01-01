@@ -69,7 +69,7 @@ socket, not as the device connecting and disconnecting.
 | `host.git` | `{paths?}` | `{repos: {<path>: {is_git, branch, dirty, staged, untracked, subject, author, committed_at}}}` — read-only git status, for the desktop panel's project grid. Without `paths`, every allowed project. Runs in a thread pool behind a 20 s cache. `host.projects` does not carry this: the phone's folder picker would have to wait on dozens of git calls every time it opened. |
 | `device.prefs` | `{push_approval?, push_done?, push_token?, lang?}` | the device's current preferences. `lang` is the same as in `hello`, sent when the language is changed in the client's settings |
 | `device.revoke_self` | – | `{}` after revoking this device's token; clients wait for this acknowledgement before closing the socket and forgetting the pairing. An unconfirmed request is not proof of revocation; offline forgetting is local only |
-| `pair.phone` | – | `{link, expires_at, expires_in, svg, phone_paired}` — a link pairing code for a phone, as `divan pair --link` prints it (`divan://link?…`, see *The link door*), and that link as a QR code in SVG, dark on a white ground, for the panel to show as an image. Good once, for `expires_in` seconds (ten minutes) from when it was made; `expires_at` is the same moment on this computer's clock, and a client asks again shortly before it, since its own clock may not agree. Every answer is a new code; an expired one is swept when the next is made. `phone_paired` is whether a phone is paired here already (a device the app said `hello` from, or one with a push token). A tunnel whose carrier did not open is left out of the link and does not count as a way. `link_off` when the link door is not open, which does not change until the computer is set up and restarted, so a client does not keep asking; `link_unreachable` when the computer has neither an address nor a relay nor a tunnel a phone could use, which may pass (a computer that started before its network), so a client asks again later |
+| `pair.phone` | – | `{link, expires_at, expires_in, svg, phone_paired}` — a link pairing code for a phone, as `divan pair --link` prints it (`divan://link?…`, see *The link door*), and that link as a QR code in SVG, dark on a white ground, for the panel to show as an image. Good once, for `expires_in` seconds (ten minutes) from when it was made, and while the device that asked for it is still paired; `expires_at` is the same moment on this computer's clock, and a client asks again shortly before it, since its own clock may not agree. Every answer is a new code; an expired one is swept when the next is made, and a revoked device's unused codes are dropped with it. `phone_paired` is whether a phone is paired here already (a device the app said `hello` from, or one with a push token). A tunnel whose carrier did not open is left out of the link and does not count as a way. `link_off` when the link door is not open, which does not change until the computer is set up and restarted, so a client does not keep asking; `link_unreachable` when the computer has neither an address nor a relay nor a tunnel a phone could use, which may pass (a computer that started before its network), so a client asks again later |
 | `preview.open` | `{port, keep_prefix?}` | `{port, base, path, url, ticket, expires_at, keep_prefix, listening}` — a link that shows a dev server on this computer's loopback through this door (`docs/PREVIEW.md`). `path` is `/preview/<port>/?t=<ticket>`, and `url` is that path on `preview_host`, the hostname previews are served on and the panel never is (`https://` for a tunnel device, `http://<host>:<daemon port>` for any other); the panel's own host refuses `/preview/`. Good once, for ten minutes, for the asking device and through the door it uses (a tunnel device's only through the tunnel). Opening it sets an HttpOnly cookie for `/preview/<port>/`, twelve hours, that every later request and WebSocket of the preview is let in by; revoking the device ends it. `keep_prefix: true` asks the dev server for `/preview/<port>/<path>` unchanged (a server started with that base path) rather than `/<path>`. `listening` is whether anything answers on the port now. A port outside `preview_ports` is `forbidden`; no `preview_host` configured is `previews_off` |
 | `lang.get` | `{lang, names?}` | `{lang, packs: {name: data}}` — the language pack a client reads its words of another language from (the repository holds English only; the packs live on the computer, `$DIVAN_LANG_DIR` or `<DIVAN_HOME>/lang`, see `daemon/divan/lang.py`). `names` lists packs such as `app/tts-words` or `web/steps`; without it every pack under `app/` and `web/` is sent. Only those two areas are served, and a name outside them is refused. A pack the computer does not have is left out, so a computer with no pack answers `packs: {}`: a client that has no pack stays in English, and one that already holds a pack from another computer keeps it (an empty answer never replaces a pack) |
 | `brand.get` | `{have?}` | `{version, brand, assets}` — the computer's white-label brand pack, if it has one (`$DIVAN_BRAND_DIR`, else `<DIVAN_HOME>/brand`, else the machine's shared `/Users/Shared/divan/brand`; see `daemon/divan/brand.py` and [BRANDING.md](BRANDING.md)). `brand` holds `name?`, `short_name?`, `tagline?`, `tokens?: {light?, dark?: {token: colour}}`, `fonts?: {ui?, mono?: {weight: ref}}`, `icons?: {name: ref}` and `logo?: {mark?, favicon?: ref}`; every `ref` (`font:ui-400`, `icon:search`, `logo:mark`) is a key of `assets`, whose values are `data:` URIs (fonts up to 512 KB, icons 32 KB, logos 256 KB, 2 MB in all). Values the daemon does not understand are left out one by one. `version` is a hash of the whole pack; a client that sends the `have` it holds gets an empty `brand` back while it is still current. A computer with no pack answers `{version: "", brand: {}, assets: {}}`: a client that has no brand draws Divan's own, and one that keeps a brand from another computer, or from the last launch, keeps it (an empty answer never replaces a brand) |
@@ -84,6 +84,7 @@ socket, not as the device connecting and disconnecting.
 | `chat.interrupt` | `{chat_id}` | – |
 | `chat.send_now` | `{chat_id, seq}` | `{ok, steered}` — run a queued user message (`message.user` with `queued: true` at `seq`) immediately: removes it from the queue, emits `message.delivery` (`state: "running"`), and either steers it into the running turn (`steered: true`) when the provider supports steering or stops the running turn and starts this message next while keeping the rest of the queue in order behind it (`steered: false`). `no_chat`, `not_queued` |
 | `chat.seen` | `{chat_id}` | `{chat}` — somebody is looking at the chat, on any screen: `seen_at` is stamped and every screen gets a `chat.updated`, so the list's "finished, not seen" light goes out on the phone and the panel alike. Nothing is stamped or broadcast when nothing has ended since the last look. `updated_at` does not move. A `chat.send` from a device counts as a look too |
+| `secret.put` | `{value, kind?}` | `{service, placeholder}` — keep a secret typed into the masked composer box directly in the login keychain (`rac-secret-<kind>-<hash>`, `kind` is `password` or `secret`, defaulting to `password`) and return only its placeholder for `chat.send`. Never logged and never an event; registered in `secret_values` at once so anything that later prints the value is blanked. `empty_secret` on an empty value, `keychain_refused` when the keychain refuses |
 | `approval.respond` | `{chat_id, request_id, decision: allow \| allow_session \| deny \| cancel, response?}` | – |
 | `limits.get` | `{fresh?}` | `{accounts: {<account_id>: [window, …]}}` — the last word on every plan. With `fresh`, every Claude sign-in is asked of the service first (at most once per three minutes each) |
 | `pool.get` | `{provider?}` | `{settings, accounts}` — see *The account pool* |
@@ -283,8 +284,9 @@ from a shell with `divan project create | update`.
 **A card the board cannot place is not lost and does not become a product.** The
 mirror below files the coding queue's tickets, and a ticket may name a folder no
 product owns. It goes to the one hidden holding row every database is migrated
-with: in no project list, in no dashboard count, on nobody's board, and carried
-on `divan.snapshot` as `unfiled` so that it can be seen and filed. It moves onto
+with: in no project list, in no project's count and on nobody's board, carried
+on `divan.snapshot` as `unfiled` so that it can be seen, answered when waiting
+on a person (counted in `needsYou` and `stuck`), and filed. It moves onto
 a real board on the first poll after a product claims its path. Which product a
 ticket belongs to is read off the **path** before the name — the ticket in
 `~/projects/babysee/app` is babysee's because babysee owns that folder — and no
@@ -309,7 +311,13 @@ that moves a card closes the gap behind it and opens one where it goes.
 `ice_box`, holds the ticket for as long as it stays there (`ustabasi hold`; a
 running one is stopped, its branch and session kept). Moved to `queued` or
 `in_progress`, the ticket goes on where it was. A held ticket is `held: true`
-with `status: "queued"` in `ustabasi.list`.
+and `paused: true` with `status: "queued"` in `ustabasi.list`; `paused` is the
+one the board files a card in the backlog by, since `held` also marks a blocked
+ticket whose question Hermes still has. `ustabasi.list` also takes an optional
+`closed_limit` (default 30) capping how many finished (`done` or `cancelled`)
+tickets are returned alongside all open and failed ones, reports `closed_total`
+on the reply, and carries `depends_status` on a ticket with `depends_on` (the
+dependency's status before trimming, or `"missing"`).
 
 **A card has two faces.** The human face is `title` — one line — and `summary`,
 two or three sentences. The agent face is `goal`, `done_criteria`, `verify_cmd`,
@@ -929,6 +937,9 @@ CLI's task type (`local_agent`, `local_bash`, `local_workflow`, …). `bg` is em
 the CLI closes and when the daemon starts. A row is lit, worst news first: awaiting
 approval, running, background work, then `done_at > seen_at` (green, or red when
 `done_failed`). An idle session with background work under three hours old is not reaped.
+Alongside `task` and `done`, `done_times` records the timestamp (in seconds) when
+each line of `done` first appeared, kept across recaps so a product's Today section
+lists only lines completed since midnight.
 
 ## Passwords
 
@@ -997,7 +1008,7 @@ only inside the region the phone was shown.
 | `handover.open` | `{reason?, port?, url_match?, selector?, until?, whole?, timeout_s?, wait?}` | the handover, below; with `wait`, answered only when it ended. The command's own call; `chat_id` is taken from its `DIVAN_CHAT_ID` |
 | `handover.list` | `{}` | `{handovers: [handover]}` — the open ones |
 | `handover.frame` | `{id, width?, viewer?}` | `{state, jpeg, w, h, frame, host, reason?, focus?}`, or `{state, same: true, frame}` when this view already has that picture, or `{state}` once closed. `viewer` is the asking view's own key (a card, a full screen, the card again after a reopen; a new one each time a view starts asking), so a new view of a still page is sent its picture; without it the view is the device, as for app builds from before it, and a device that has not asked for 3 s is sent the picture again. `w`/`h` are the region shown, in CSS pixels. `host` is the host of the page's address as it is when the picture is taken (a `blob:` page's is the one it was made on), `""` when it has none; a page that moves to another host is sent its picture again even when it looks the same, and clients name the page by this, never by its title. For a login or a code, `focus` is the focused field in 0..1 across the region and whether it is a password field (`{x, y, w, h, secret}`), or null; never its value |
-| `handover.input` | `{id, actions, frame?}` | `{ok}`. `actions`: `{type: "tap", x, y}`, `{type: "drag", points: [[x, y, ms], …]}` (0..1 across the frame's region), `{type: "text", text}` (at most 1024 characters an action), `{type: "key", key: "Enter"\|"Backspace"\|"Tab", shift?}` (`shift` with Tab goes back a field; a daemon from before it goes forward), `{type: "scroll", x, y, dx, dy}` (the mouse wheel at that spot, `dx`/`dy` in CSS pixels, at most 3000 each way; a daemon from before it ignores it). At most 20 actions a call; a client sends its calls one after another, since the daemon answers them side by side. `frame` holds a tap, a drag or a scroll to the picture it was made on; keys and text go to the focused field, so a client sends them with no `frame` and a call of only those is never refused for one. After a scroll the page is left where it was scrolled, rather than the focused field being brought back into the window, until a tap or a key |
+| `handover.input` | `{id, actions, frame?, host?}` | `{ok}`. `actions`: `{type: "tap", x, y}`, `{type: "drag", points: [[x, y, ms], …]}` (0..1 across the frame's region), `{type: "text", text}` (at most 1024 characters an action), `{type: "key", key: "Enter"\|"Backspace"\|"Tab", shift?}` (`shift` with Tab goes back a field; a daemon from before it goes forward), `{type: "scroll", x, y, dx, dy}` (the mouse wheel at that spot, `dx`/`dy` in CSS pixels, at most 3000 each way; a daemon from before it ignores it). At most 20 actions a call; a client sends its calls one after another, since the daemon answers them side by side. `frame` holds a tap, a drag or a scroll to the picture it was made on; keys and text go to the focused field, so a client sends them with no `frame` and a call of only those is never refused for one. `host` is the `host` of the frame the person acted on: when the tab has moved to another host since, the call is refused (`stale_frame`) and a fresh frame is sent next. After a scroll the page is left where it was scrolled, rather than the focused field being brought back into the window, until a tap or a key |
 | `handover.finish` | `{id, cancel?}` | the handover — the person says it is done (or gives up) before the page does |
 
 A handover is `{id, chat_id, reason, url, title, state, outcome, created,
@@ -1246,6 +1257,14 @@ until `message.transcribed` arrives or delivery is cancelled or fails. The
 recording stays playable when no words are found. Later sends in that chat
 keep their order. Other uploads and older daemons return any transcript in
 the upload response and need no later event.
+
+`POST /voice-note?voice=1&id=<recording id>` (multipart: `file`) is for a
+recording made while the app is not running, by the iPhone's Action button. It
+opens a new chat with Hermes, sends the recording in it as above and returns
+`{chat_id}`. `provider`, `model`, `effort` and `account_id` in the query are the phone's remembered choices for a new chat; one the computer no
+longer offers is dropped. The same `id` again returns the same chat and sends
+nothing. The model is told the message was spoken from outside the app, and the
+end of its turn is pushed however quick the answer was.
 
 ## HTTP: files, both directions
 

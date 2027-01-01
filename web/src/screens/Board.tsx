@@ -202,6 +202,7 @@ function Drawn({ hostKey, name, offline, live, board, open, onOpen, covered, onE
             {t('machineIsNotAnswering', { name })}
           </p>
         )}
+        {!!live.refused && <p role="alert" className="dv-meta" style={{ color: 'var(--red)', margin: '0 24px 8px' }}>{live.refused}</p>}
         <div className="dv-cb-page">
           {tab === 'summary' && <Summary key={project.id} {...plan} onComplete={setCompleting} onOpenItem={setWaitingOn}
             onKind={(kind) => set(kindPage(kind))}
@@ -373,7 +374,7 @@ const same = (a: FaceProps, b: FaceProps): boolean => (
 /** Given to the queue and not taken: said on the icon while the item stands in
  *  In progress with nothing running. */
 const refusedWhy = (item: BoardItem, unfiled: Record<string, string>): string | undefined => (
-  item.column === 'in_progress' && item.status !== 'running' ? unfiled[item.id] : undefined);
+  item.status !== 'running' ? unfiled[item.id] : undefined);
 
 const propsFor = ({ board, unfiled, hidden, drag }: Faces, item: BoardItem, state?: BoardState, items: readonly BoardItem[] = []): FaceProps => ({
   item, hidden, lift: mayLift(board.you, item), admin: board.admin.name, mine: board.you.admin, why: refusedWhy(item, unfiled),

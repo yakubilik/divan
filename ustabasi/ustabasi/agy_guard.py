@@ -762,13 +762,17 @@ def decide(payload: dict, role: str, claude_dir: Path, home: str) -> dict:
     calls = claude_calls(payload.get("toolCall") or {}, cwd)
     if calls is None:
         return {"decision": "deny", "reason": "no file or folder this call acts on could be read from it"}
-    # agy runs with the account's folder as HOME: its own agy folder is not the worker's to change
+    # agy runs with the account's folder as HOME: its own agy folder is not the worker's to change,
+    # and neither is any other one — the computer's own ~/.gemini, another Gemini account's —
+    # by a file tool any more than by a command. The variants hold the folder a symlinked
+    # .gemini points at, which is where a resolved file path lands.
     agy_dir = str(Path(os.environ.get("HOME") or "/nonexistent").resolve() / ".gemini")
+    agy_variants = _agy_dir_variants(agy_dir)
     for tool, tool_input, at in calls:
         if tool == "Bash" and _touches_agy_config(tool_input["command"], agy_dir, at):
             return {"decision": "deny", "reason": "the account's own agy folder is not the run's to touch"}
-        if tool in ("Write", "Edit") and (tool_input["file_path"] + "/").startswith(agy_dir + "/"):
-            return {"decision": "deny", "reason": "the account's own agy folder is not the run's to change"}
+        if tool in ("Write", "Edit") and _path_touches_agy(tool_input["file_path"], agy_variants, at):
+            return {"decision": "deny", "reason": "an agy folder is not the run's to change"}
     groups, deadline = pre_tool_hooks(claude_dir), time.monotonic() + DEADLINE_S
     for tool, tool_input, at in calls:
         why = refusal(tool, tool_input, at, cwd, groups, home, deadline)

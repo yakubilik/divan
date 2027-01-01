@@ -171,10 +171,12 @@ def column_for(ticket: dict) -> str:
     The status says most of it; the stage says the rest. A running ticket is In
     Progress while somebody is writing it and in Review while it is being
     checked — a board where "it is being verified" looked exactly like "it is
-    being written" could not answer the one question a board is for. A held
-    ticket is in the backlog: that is what holds it (`after_move`).
+    being written" could not answer the one question a board is for. A ticket
+    put aside (`paused`) is in the backlog: that is what holds it
+    (`after_move`). A blocked one whose question Hermes has is `held` as well,
+    and is not put aside: it stays where its status puts it.
     """
-    if ticket.get("held"):
+    if ticket.get("paused"):
         return "ice_box"
     status = (ticket.get("status") or "").strip()
     if status == "running" and (ticket.get("stage") or "").strip() in REVIEW_STAGES:
@@ -2991,8 +2993,9 @@ class Board:
         out of a folder this computer's board knows nothing about is a card in
         the holding place, and it travels here so that it can be seen and filed
         rather than quietly waiting in a project nobody made. It is deliberately
-        *not* in `projects`: it is in no count, no dashboard total and no
-        product's board, because a strange folder is not a product.
+        *not* in `projects`: it is in no project's count and on no product's
+        board, because a strange folder is not a product, though a question or a
+        stopped run on it still counts among what needs a person.
 
         `activity` is what git says about the repositories those products own —
         the one thing on the answer that is not the board. It is keyed by path

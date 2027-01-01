@@ -119,11 +119,11 @@ if role == "worker" and os.environ.get("FAKE_GEMINI_MODE") == "hung_command":
         "tool_info": {"name": "run_command", "parameters": {"CommandLine": cmd_text}},
     }})
     child_code = (
-        "import os, subprocess, time\n"
+        "import json, os, subprocess, time\n"
         "lines = [str(os.getpid())]\n"
-        "b = os.environ.get('FAKE_HUNG_BROWSER_BIN')\n"
+        "b = os.environ.get('FAKE_HUNG_BROWSER')\n"
         "if b:\n"
-        "    bp = subprocess.Popen([b, '300'])\n"
+        "    bp = subprocess.Popen([*json.loads(b), '300'])\n"
         "    lines.append(str(bp.pid))\n"
         "pf = os.environ.get('FAKE_HUNG_PIDFILE')\n"
         "if pf:\n"

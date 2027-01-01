@@ -18,7 +18,7 @@
  *  `design/divan/frames/12-web12-*.html` and `13-web13-*.html`.
  */
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { panelFonts } from './panel-fonts.mjs';
@@ -54,6 +54,31 @@ const { DARK, LIGHT, MEDIA, ON_COLOUR, EXECUTORS } =
     return import(`file://${join(out, 'theme.mjs')}`);
   })();
 
+// The token sheet's own names (`divan-tokens.css`), which `.dv-*` classes read:
+// `{ '--glass-1': '#202125', … }` for each theme, as the sheet writes them. The
+// night block is also the sheet's default.
+const SHEET = (() => {
+  const css = readFileSync(join(web, 'src/styles/divan-tokens.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const block = (head) => {
+    const at = css.indexOf(head);
+    if (at < 0) return {};
+    const body = css.slice(css.indexOf('{', at) + 1, css.indexOf('}', at));
+    return Object.fromEntries([...body.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
+  };
+  const base = block('.dv-root {');
+  const night = block('.dv-root[data-theme="dark"] {');
+  return { dark: { ...base, ...night }, light: { ...base, ...night, ...block('.dv-root[data-theme="light"] {') } };
+})();
+
+// The frames the harness names, in the order it draws them: its `SCREENS` and
+// then its `OVERLAYS`.
+const NAMED = (() => {
+  const src = readFileSync(join(web, 'scripts/divan-ui-harness.tsx'), 'utf8');
+  const from = src.indexOf('const SCREENS');
+  const to = src.indexOf('\n];', src.indexOf('const OVERLAYS'));
+  return from < 0 || to < 0 ? [] : [...src.slice(from, to).matchAll(/^  \['(\w+)',/gm)].map((m) => m[1]);
+})();
+
 // ── build the page ──────────────────────────────────────────────────────────
 
 execFileSync(join(web, 'node_modules', '.bin', 'esbuild'), [
@@ -76,12 +101,14 @@ writeFileSync(join(out, 'ui-harness.html'),
   + 'font-family:-apple-system,system-ui,sans-serif}'
   // As the panel's own index.html has it: a button takes its words' colour.
   + 'button{font:inherit;color:inherit}</style></head>'
-  + '<body><div id="root"></div><script src="./ui-harness.js"></script></body></html>');
+  // …and its root the way index.html writes it, which the token sheet and the
+  // components sheet style under.
+  + '<body><div id="root" class="dv-root dv-ambient"></div><script src="./ui-harness.js"></script></body></html>');
 
 // ── drive it ────────────────────────────────────────────────────────────────
 
 const browser = spawn(chrome, [
-  '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+  '--headless=new', '--use-mock-keychain', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
   '--remote-debugging-port=0', '--user-data-dir=' + join(out, 'chrome-profile'),
   '--window-size=1440,900', 'about:blank',
 ], { stdio: ['ignore', 'ignore', 'pipe'] });
@@ -152,11 +179,13 @@ function asRgb(value) {
   return `rgba(${nums.slice(0, 3).join(', ')}, ${a})`;
 }
 
-/** Every colour a theme is allowed to have resolved to, as Chrome spells it. */
-function allowed(tokens) {
+/** Every colour a theme is allowed to have resolved to, as Chrome spells it:
+ *  the panel's table, and the token sheet's colours for the same theme. */
+function allowed(tokens, sheet) {
   const own = [ON_COLOUR,
                ...Object.values(EXECUTORS).map((e) => e.fill).filter(Boolean),
-               ...Object.values(MEDIA)];
+               ...Object.values(MEDIA),
+               ...Object.values(sheet).flatMap((v) => v.match(/#[0-9a-f]{3,6}\b|rgba?\([^)]*\)/gi) ?? [])];
   const set = new Set([...Object.entries(tokens).filter(([k]) => k !== 'scheme').map(([, v]) => asRgb(v)),
                        ...own.map(asRgb),
                        'rgba(0, 0, 0, 0)', 'transparent']);
@@ -199,6 +228,18 @@ try {
     ok('every name in the table is declared on the document, with this theme’s value',
       wrong.length === 0, wrong.map(([n, v]) => `${n}: ${v || 'nothing'}`).join(', '));
 
+    // The token sheet's names are declared on the app root, under `.dv-root`
+    // and its theme, which is what every `.dv-*` class reads them from.
+    const sheet = SHEET[scheme];
+    const onRoot = await evaluate(`
+      const cs = getComputedStyle(document.getElementById('root'));
+      return ${JSON.stringify(Object.keys(sheet))}.map((n) => [n, cs.getPropertyValue(n).trim()]);
+    `);
+    const unset = onRoot.filter(([n, v]) => v.replace(/\s+/g, ' ') !== sheet[n].replace(/\s+/g, ' '));
+    ok('every name in the token sheet is declared on the app root, with this theme’s value',
+      Object.keys(sheet).length > 20 && unset.length === 0,
+      unset.map(([n, v]) => `${n}: ${v || 'nothing'} (sheet: ${sheet[n]})`).join(', '));
+
     const resolved = await evaluate(`
       const out = { strayed: [], screens: [], painted: 0, where: {} };
       // The panel and the gallery, and not the page around them: html carries
@@ -224,14 +265,15 @@ try {
         .map((el) => getComputedStyle(el).boxShadow).filter((s) => s && s !== 'none'))];
       return out;
     `);
-    const palette = allowed(tokens);
+    const palette = allowed(tokens, SHEET[scheme]);
     const strayed = resolved.strayed.filter((v) => !palette.has(v));
     ok('every colour the browser resolved on every screen is one of this theme’s',
       strayed.length === 0, strayed.slice(0, 8).map((v) => `${v} — ${resolved.where[v]}`).join('\n    '));
     ok('…and there were enough of them for that to mean something',
       resolved.painted > 2000, String(resolved.painted));
     ok('every screen and every panel it opens is on the page',
-      resolved.screens.length === 27, resolved.screens.join(', '));
+      NAMED.length > 0 && JSON.stringify(resolved.screens) === JSON.stringify(NAMED),
+      `drawn: ${resolved.screens.join(', ')}\n    named: ${NAMED.join(', ')}`);
     ok('the page itself is the theme’s own background',
       resolved.body === asRgb(tokens.bg), resolved.body);
     const shadowStray = resolved.shadows
@@ -404,7 +446,8 @@ try {
 
   // The page is still on the light theme from the loop above, and a screen — as
   // opposed to the gallery — carries no theme of its own, which is the panel's
-  // own arrangement: one attribute on `<html>` and everything follows.
+  // own arrangement: the theme module writes the attribute on `<html>` and on
+  // the app root, and everything follows.
   console.log('── the switch, in a browser');
   const switched = await evaluate(`
     const cards = [...document.querySelectorAll('[data-screen] div')]
@@ -413,11 +456,12 @@ try {
     const before = getComputedStyle(card).backgroundColor;
     const beforeVar = getComputedStyle(document.documentElement).getPropertyValue('--dv-bg').trim();
     document.documentElement.dataset.theme = 'dark';
+    document.getElementById('root').dataset.theme = 'dark';
     const after = getComputedStyle(card).backgroundColor;
     const afterVar = getComputedStyle(document.documentElement).getPropertyValue('--dv-bg').trim();
     return { before, after, beforeVar, afterVar, cards: cards.length };
   `);
-  ok('one attribute repaints the page', switched.beforeVar === LIGHT.bg && switched.afterVar === DARK.bg,
+  ok('the theme switch repaints the page', switched.beforeVar === LIGHT.bg && switched.afterVar === DARK.bg,
     JSON.stringify(switched));
   ok('…and every card on every screen with it',
     switched.cards > 5 && switched.before === asRgb(LIGHT.s1) && switched.after === asRgb(DARK.s1),

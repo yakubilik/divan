@@ -237,11 +237,13 @@ const CALM = view([EASY]);
           area: '', sort: 0, comments: [], created_at: NOW - age, updated_at: NOW, closed_at: null });
         const v = view([paired('h1', 'studio', { reachable: true, at: NOW, snapshot: snapshot('studio', {
           projects: [{ ...project('Hush'), open_items: [item('o1', 'todo', '', HOUR), item('o2', 'waiting', 'Bedirhan', 9 * HOUR),
-                                                         item('o3', 'done', '', 9 * HOUR), item('o4', 'blocked', 'Yakup', 3 * HOUR)] }],
+                                                         item('o3', 'done', '', 9 * HOUR), item('o4', 'blocked', 'Sam', 3 * HOUR)] }],
           cards: [card('s2', { project: 'Hush-id', executor: 'human', moved: NOW - 2 * HOUR, title: 'Write the email' })] }) })]);
-        const plate = W.buckets(v)[0];
+        const plate = W.buckets(v, 'Sam')[0];
+        const other = W.buckets(v, 'Alex')[0];
         return plate.bucket === 'plate'
           && eq(plate.entries.map((e) => (e.kind === 'open' ? e.open.id : e.item.card.id)), ['o4', 's2', 'o1'])
+          && eq(other.entries.map((e) => (e.kind === 'open' ? e.open.id : e.item.card.id)), ['s2', 'o1'])
           && eq(W.headline([plate]), [{ key: 'waitTasks', params: { n: 3 } }])
           && plate.entries[0].open.projectId === 'Hush-id' && plate.entries[0].open.host === 'h1';
       })()],
@@ -350,7 +352,7 @@ const Waiting = require(path.join(root, 'app/waiting.tsx')).default;
 const Dashboard = require(path.join(root, 'app/dashboard.tsx')).Dashboard;
 
 /** What the screen finds in the store, and what it did with it. */
-const sent = { notes: [], moves: [], open: [] };
+const sent = { notes: [], moves: [], open: [], tried: [] };
 function draw(scheme, hosts, o = {}) {
   R.store.reset();
   if (!o.keep) R.params.reset();
@@ -358,6 +360,7 @@ function draw(scheme, hosts, o = {}) {
   sent.notes = [];
   sent.moves = [];
   sent.open = [];
+  sent.tried = [];
   let drafts = o.drafts ?? {};
   R.store.set({
     drafts, setDraft: (key, patch) => { drafts = { ...drafts, [key]: { ...(drafts[key] ?? {}), ...patch } }; R.store.set({ drafts }); },
@@ -370,10 +373,12 @@ function draw(scheme, hosts, o = {}) {
     host: hosts.length ? { id: hosts[0].id } : null,
     conn: 'online', loadDivan() {},
     answerCard: async (what, text) => {
+      sent.tried.push({ ...what, text });
       if (o.fail) throw new Error('wsTimeout');
       sent.notes.push({ ...what, text });
     },
     moveCard: async (what) => {
+      sent.tried.push(what);
       if (o.fail) throw new Error('wsTimeout');
       sent.moves.push(what);
     },
@@ -550,8 +555,8 @@ for (const scheme of ['dark', 'light']) {
   draw('dark', [STUDIO, MINI], { fail: true });
   press('Keep our 3 attempts');
   checks.push(
-    ['a send that never arrived leaves the card where it was, and sends nothing',
-      eq(sent.notes, []) && eq(sent.moves, []) && eq(R.nav.pushed(), [])],
+    ['a send that never arrived was tried once, and leaves the page where it was',
+      sent.tried.length === 1 && sent.tried[0].text === 'Keep our 3 attempts' && eq(R.nav.pushed(), [])],
     ['…and is caught by the screen rather than thrown at it',
       /catch \(e: any\) \{/.test(src('app/waiting.tsx'))
       && /setBusy\(\(had\) => \(\{ \.\.\.had, \[id\]: \{ error:/.test(src('app/waiting.tsx'))],

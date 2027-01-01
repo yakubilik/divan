@@ -88,7 +88,7 @@ try {
         .replace('<div id="d"></div>', '<div id="d"></div><script>window.ReactNativeWebView={postMessage:function(m){parent.said(m);}};</script>'), name === 'full');
       const file = path.join(tmp, `${name}-${scheme}.html`);
       fs.writeFileSync(file, html);
-      const args = ['--headless', '--disable-gpu', '--no-sandbox', `--user-data-dir=${path.join(tmp, 'profile')}`,
+      const args = ['--headless', '--use-mock-keychain', '--disable-gpu', '--no-sandbox', `--user-data-dir=${path.join(tmp, 'profile')}`,
                     '--virtual-time-budget=10000', `--window-size=${WIDTH},700`];
       let saw = null;
       // Virtual time in the headless shell now and then ends before the
