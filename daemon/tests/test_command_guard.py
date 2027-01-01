@@ -147,3 +147,13 @@ def test_a_tool_output_is_read_as_far_as_it_is_kept():
     key = "sk-" + "ant-api03-" + "AbCdEfGhIjKlMnOpQrStUvWx"
     out = security.redact("x " * 1995 + key + " y" * 500_000, keep=4000)
     assert out == "x " * 1995 + "••••••" + " y" * 2
+
+
+def test_keys_one_after_another_are_blanked_however_far_the_output_runs():
+    # About the size of a 4096-bit RSA key each.
+    body = "\n".join(f"MIIJ{i:02d}Ab1+" + "Zq9/" * 14 for i in range(50))
+    key = "-----BEGIN RSA " + "PRIVATE KEY-----\n" + body + "\n-----END RSA " + "PRIVATE KEY-----\n"
+    out = security.redact(key * 4 + "4 keys read\n", keep=4000)
+    assert out == "••••••\n" * 4 + "4 keys read\n"
+    # A key file printed in part: no END line.
+    assert security.redact("head says:\n" + key[:1500]) == "head says:\n••••••"

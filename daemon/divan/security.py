@@ -1238,16 +1238,12 @@ SECRET_PATTERNS = [f.pattern for f in FAMILIES]
 # PEM block of a 4096-bit RSA key reaches.
 _CUT_MARGIN = 8192
 
+# A private key block whose END line is not in the text (a tool printed part of
+# a key file): from its BEGIN line on, everything a key block is written with.
+_OPEN_PEM = re.compile(r"-----BEGIN [A-Z0-9 ]{0,64}PRIVATE KEY-----[A-Za-z0-9+/=\s:,\\\-]*+")
 
-def redact(text: str, keep: int | None = None) -> str:
-    """`text` with every key blanked. `keep`: the caller keeps only that many
-    characters, so only those, and a margin for a key the cut runs through,
-    are looked through: a tool that prints megabytes costs what its first
-    page does."""
-    if not text:
-        return text
-    if keep is not None:
-        text = text[:keep + _CUT_MARGIN]
+
+def _blanked(text: str) -> str:
     # The values of the keychain items the daemon knows (secret_values.py): a
     # plain password has no shape for the families to find.
     text = secret_values.scrub(text)
@@ -1257,8 +1253,27 @@ def redact(text: str, keep: int | None = None) -> str:
         out.append("••••••")
         pos = h.end
     out.append(text[pos:])
-    done = "".join(out)
-    return done if keep is None else done[:keep]
+    return _OPEN_PEM.sub("••••••", "".join(out))
+
+
+def redact(text: str, keep: int | None = None) -> str:
+    """`text` with every key blanked. `keep`: the caller keeps only that many
+    characters, so only the start of `text` is looked through, as far as gives
+    that many blanked characters and a margin more: a key the cut runs through
+    then starts past what is kept, however many keys before it shrank to a
+    blank. A tool that prints megabytes costs what its first pages do; one
+    that prints little but keys, about what reading it all once does."""
+    if not text:
+        return text
+    if keep is None:
+        return _blanked(text)
+    limit = keep + _CUT_MARGIN
+    while True:
+        done = _blanked(text[:limit])
+        if limit >= len(text) or len(done) >= keep + _CUT_MARGIN:
+            return done[:keep]
+        # Further by as much as the text read shrank, and four times as far at least.
+        limit = max(limit * 4, limit * (keep + _CUT_MARGIN) // max(len(done), 1))
 
 
 # Files the phone must never be handed even when they sit inside an allowed
