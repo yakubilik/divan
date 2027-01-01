@@ -289,7 +289,7 @@ export class RacClient {
     const url = wsUrl(host, port, token);
     const door = lan && lan.host && lan.deviceId && lan.host !== host
       ? { host: lan.host, port, token, deviceId: lan.deviceId } : null;
-    const deviceId = knownDevices.get(token) ?? (isPrivateLanHost(host) ? lan?.deviceId : undefined) ?? null;
+    const deviceId = (isPrivateLanHost(host) ? lan?.deviceId : undefined) || knownDevices.get(token) || null;
     // Same target and a live socket → nothing to do (init() can run twice under Fast Refresh).
     if (this.wanted && this.url === url && this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       this.lan = door;
@@ -373,7 +373,8 @@ export class RacClient {
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) return;
     if (this.lan && !this.skipLan) { void this.openLan(this.lan); return; }
     const t = this.target;
-    if (t && (isPrivateLanHost(t.host) || (!isLoopbackHost(t.host) && !overTunnel(t.host) && t.deviceId != null))) {
+    const deviceId = t ? (t.deviceId || knownDevices.get(t.token) || null) : null;
+    if (t && (isPrivateLanHost(t.host) || (!isLoopbackHost(t.host) && !overTunnel(t.host) && deviceId != null))) {
       void this.openVerifiedTarget(t);
       return;
     }
@@ -385,16 +386,17 @@ export class RacClient {
     const gen = ++this.dialGen;
     const lanOnly = isPrivateLanHost(t.host);
     const door: Door = lanOnly ? 'lan' : 'tailnet';
+    const deviceId = t.deviceId || knownDevices.get(t.token) || null;
     this.setStatus('connecting');
     this.dials++;
-    if (!t.deviceId) {
+    if (!deviceId) {
       this.recordFailure(lanOnly ? 'lan-proof' : 'proof');
       this.skipLan = false;
       this.setStatus('offline');
       this.scheduleRetry();
       return;
     }
-    const proof = await lanProof(t.host, t.port, t.token, t.deviceId, lanOnly ? LAN_PROOF_MS : CONNECT_TIMEOUT_MS);
+    const proof = await lanProof(t.host, t.port, t.token, deviceId, lanOnly ? LAN_PROOF_MS : CONNECT_TIMEOUT_MS);
     if (gen !== this.dialGen || !this.wanted || this.ws) return;
     if (proof !== 'ok') {
       const fail: DialFail = lanOnly ? proof
@@ -424,23 +426,23 @@ export class RacClient {
       return;
     }
     this.dials--;   // the dial below counts itself
-    this.dial(wsUrl(lan.host, lan.port, lan.token), 'lan', LAN_CONNECT_MS);
+    this.dial(wsUrl(lan.host, lan.port, lan.token), 'lan', LAN_CONNECT_MS, true);
   }
 
-  private dial(url: string, door: Door, limitMs: number) {
+  private dial(url: string, door: Door, limitMs: number, fallback = false) {
     const gen = ++this.dialGen;
     this.dials++;
     this.setStatus('connecting');
     const failed = (kind: 'timeout' | 'error') => {
-      if (door === 'lan') {
+      if (door === 'lan' && fallback) {
         this.recordFailure(kind === 'timeout' ? 'lan-timeout' : 'lan-error');
         this.skipLan = true;
         this.setStatus('offline');
         this.open();
         return;
       }
-      this.recordFailure(kind);
-      // The tailnet failed too: give the LAN door another go on the next dial.
+      this.recordFailure(door === 'lan' ? (kind === 'timeout' ? 'lan-timeout' : 'lan-error') : kind);
+      // The primary target failed too: give the LAN door another go on the next dial.
       this.skipLan = false;
       this.setStatus('offline');
       this.scheduleRetry();

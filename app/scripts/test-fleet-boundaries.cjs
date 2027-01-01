@@ -33,6 +33,20 @@ function wsSandbox() {
   let now = 1_000_000, next = 1;
   const pending = new Map();
   const add = (f, ms, every) => { const id = next++; pending.set(id, { at: now + ms, f, every }); return id; };
+  const advance = async (ms) => {
+    const until = now + ms;
+    for (;;) {
+      const due = [...pending.entries()].filter(([, t]) => t.at <= until).sort((a, b) => a[1].at - b[1].at)[0];
+      if (!due) break;
+      const [id, t] = due;
+      now = t.at;
+      if (t.every) t.at += t.every; else pending.delete(id);
+      t.f();
+      await flush();
+    }
+    now = until;
+    await flush();
+  };
   const sockets = [];
   const fetches = [];
   const lan = { answer: () => Promise.reject(new Error('no proof')) };
@@ -42,6 +56,8 @@ function wsSandbox() {
     send(raw) { this.sent.push(JSON.parse(raw)); }
     close() { this.closed = true; this.readyState = 3; }
     open() { this.readyState = 1; this.onopen?.(); }
+    drop(code = 1006) { this.readyState = 3; this.onclose?.({ code }); }
+    failHandshake() { this.onerror?.(); }
     reply(id, data = {}) { this.onmessage?.({ data: JSON.stringify({ id, type: 'ok', data }) }); }
   }
   const RealDate = Date;
@@ -61,7 +77,7 @@ function wsSandbox() {
   const req = (name) => require(name.startsWith('.') ? path.join(root, 'src', name + '.ts') : name);
   vm.runInContext(`(function (exports, require, module) {${js}\n})`, ctx)(mod.exports, req, mod);
   return {
-    sockets, fetches, lan,
+    sockets, fetches, lan, advance,
     RacClient: mod.exports.RacClient,
     callOnce: mod.exports.callOnce,
     rememberDevice: mod.exports.rememberDevice,
@@ -230,11 +246,26 @@ async function main() {
     const altQuantRe = L.packRegex('(a|aa)+$', '');
     const backrefRe = L.packRegex('(a+)\\1+$', '');
 
+    // Persistent storage across a restart keeps per-host isolation after forgetPacks.
+    let persisted = null;
+    const disk = { read: async () => persisted, write: (raw) => { persisted = raw; } };
     L.resetPacks({});
-    check('lang: packs are isolated per host, bounded by name and size, and forgotten on host removal',
+    await L.keepPacksIn(disk);
+    L.setPacks('tr', { 'app/call': { greeting: 'Disk-H1' } }, 'h1');
+    L.setPacks('tr', { 'app/call': { greeting: 'Disk-H2' } }, 'h2');
+    L.forgetPacks('h1');
+    L.resetPacks({});
+    await L.keepPacksIn(disk);
+    const diskH1AfterRestart = L.pack('tr', 'app/call', 'h1');
+    const diskH2AfterRestart = L.pack('tr', 'app/call', 'h2')?.greeting;
+    await L.keepPacksIn({ read: async () => null, write() {} });
+
+    L.resetPacks({});
+    check('lang: packs are isolated per host, bounded by name and size, and forgotten across restarts',
       h1Call === 'From-H1' && !h1Unknown && h1Strings?.ok === 'Short' && h1Strings?.huge === undefined
-      && h2Call === 'From-H2' && !h1AfterForget && h2StillThere === 'From-H2',
-      { h1Call, h1Unknown, h1Strings, h2Call, h1AfterForget, h2StillThere });
+      && h2Call === 'From-H2' && !h1AfterForget && h2StillThere === 'From-H2'
+      && !diskH1AfterRestart && diskH2AfterRestart === 'Disk-H2',
+      { h1Call, h1Unknown, h1Strings, h2Call, h1AfterForget, h2StillThere, diskH1AfterRestart, diskH2AfterRestart });
     check('lang & waiting: packRegex refuses backtracking patterns and waiting.answers bounds pills per host',
       safeRe instanceof RegExp && nestedRe === null && altQuantRe === null && backrefRe === null
       && JSON.stringify(ansH1) === JSON.stringify(['Approve-H1'])
@@ -329,6 +360,52 @@ async function main() {
       && peerBlockedOnMismatch && peerOpenedOnMatch
       && onceSkippedSocket && onceGot?.ok === 1,
       { noIdBlocked, badProofBlocked, goodLanOpened, peerBlockedOnMismatch, peerOpenedOnMatch, onceSkippedSocket, onceGot });
+
+    // Primary private LAN target whose WebSocket handshake fails after /lan/proof
+    // backs off via scheduleRetry() instead of re-dialling in a tight loop.
+    const s5 = wsSandbox();
+    s5.rememberDevice('tok-lan-primary', 'dev-lan-primary');
+    s5.lan.answer = proofFor('tok-lan-primary');
+    const c5 = new s5.RacClient();
+    c5.connect('192.168.1.77', 8790, 'tok-lan-primary');
+    await flush();
+    s5.sockets[0].failHandshake();
+    await flush();
+    const backedOff = s5.sockets.length === 1 && s5.fetches.length === 1 && c5.status === 'offline';
+    await s5.advance(249);
+    const stillWaiting = s5.sockets.length === 1 && s5.fetches.length === 1;
+    await s5.advance(2);
+    const retriedAfterBackoff = s5.fetches.length === 2 && s5.sockets.length === 2;
+    c5.disconnect();
+    check('ws: a primary private LAN target backs off with scheduleRetry when its WebSocket handshake fails',
+      backedOff && stillWaiting && retriedAfterBackoff,
+      { backedOff, stillWaiting, retriedAfterBackoff, fetches: s5.fetches.length, sockets: s5.sockets.length });
+
+    // Older tailnet pairing without an initial deviceId picks up rememberDevice()
+    // learned from hello and verifies /lan/proof on reconnect.
+    const s6 = wsSandbox();
+    const c6 = new s6.RacClient();
+    c6.connect('100.64.0.12', 8803, 'tok-legacy');
+    await flush();
+    const initialDialWithoutId = s6.fetches.length === 0 && s6.sockets.length === 1;
+    s6.sockets[0].open();
+    await flush();
+    s6.rememberDevice('tok-legacy', 'dev-learned');
+    s6.lan.answer = proofFor('other-service');
+    s6.sockets[0].drop(1006);
+    await s6.advance(260);
+    const reconnectCheckedAndRefused = s6.fetches.length === 1
+      && s6.fetches[0].startsWith('http://100.64.0.12:8803/lan/proof?device=dev-learned&nonce=')
+      && s6.sockets.length === 1;
+    s6.lan.answer = proofFor('tok-legacy');
+    await s6.advance(510);
+    const reconnectOpenedOnceVerified = s6.fetches.length === 2
+      && s6.sockets.length === 2
+      && s6.sockets[1].url.startsWith('ws://100.64.0.12:8803/ws?token=tok-legacy');
+    c6.disconnect();
+    check('ws: a tailnet connection that learns its deviceId after connect verifies /lan/proof on reconnect',
+      initialDialWithoutId && reconnectCheckedAndRefused && reconnectOpenedOnceVerified,
+      { initialDialWithoutId, reconnectCheckedAndRefused, reconnectOpenedOnceVerified });
   }
 }
 
