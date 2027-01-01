@@ -64,25 +64,52 @@ def _typed_value(value: str) -> bool:
     return len(v) >= 4 and v[0] not in "/~$-<{[(%`\\" and "://" not in v
 
 
+# A value written as code rather than typed: a call or an index on a dotted or
+# underscored name (`bcrypt.hashpw(pw`, `os.environ["PW"]`, `get_password(user)`)
+# or a word called with nothing (`input()`).
+_CODE = re.compile(r"(?:[A-Za-z_]\w*\.)+[A-Za-z_]\w*[(\[]|[A-Za-z]\w*_\w*[(\[]|[a-z]+\(\)$")
+
+
 def _password_like(value: str) -> bool:
-    """A value someone typed as a password, not a word, a path or a shell expansion.
+    """A value someone typed as a password, not a word, a path, a shell expansion
+    or a line of code.
 
     It has a digit or a symbol in it (a full stop or an underscore does not
     count: `process.env.DB_PASSWORD` is a name), and it passes `_typed_value`.
     """
-    return _typed_value(value) and any(not (c.isalpha() or c in "._") for c in value.rstrip(".,;:)"))
+    return (_typed_value(value) and any(not (c.isalpha() or c in "._") for c in value.rstrip(".,;:)"))
+            and not _CODE.match(value))
 
 
 # How a password's value is written after the word that names it: in quotes,
-# up to the same quote again, with any sign in it but a space; or bare, up to
-# the next space, where a full stop, comma or bracket at its end is the
-# sentence's. Either way at most 256 characters: a run of text holding the word
-# many times is then read in the same time from each of them, instead of once
-# to its end from each.
+# up to the same quote again, with any sign in it but a space, the quote then
+# closing it where a word ends; or bare, up to the next space, with any sign in
+# it (what `_bare` gives back at its end is the sentence's). Either way at most
+# 256 characters: a run of text holding the word many times is then read in
+# the same time from each of them, instead of once to its end from each.
 _PW_VALUE = (
     r"(?P<q>['\"])?"
-    r"(?P<v>(?(q)(?:(?!(?P=q))\S){1,256}|(?>[^\s'\"]{0,255}[^\s'\".,;:)])))"
-    r"(?(q)(?:(?P=q)|(?=\s|$))|(?>[.,;:)]*)['\"]?(?=\s|$))")
+    r"(?P<v>(?(q)(?>(?:(?!(?P=q))\S){1,256})|(?>\S{1,256})))"
+    r"(?(q)(?:(?P=q)(?=[\s,;:.)\]}'\"]|$)|(?=\s|$))|(?=\s|$))")
+
+
+def _bare(value: str) -> str:
+    """A bare value without what closes the sentence or the text around it: a
+    full stop, comma, semicolon or colon at its end, a `)` no `(` in it opened,
+    a quote no quote of its kind in it opened. `Pa55(word)` and `Tr0ub4dor'3`
+    stay whole; `(password: Hunter22!).` gives `Hunter22!`."""
+    while value:
+        c = value[-1]
+        if c in ".,;:":
+            value = value[:-1]
+        elif c == ")" and value.count(")") > value.count("("):
+            value = value[:-1]
+        elif c in "'\"" and value.count(c) % 2:
+            value = value[:-1]
+        else:
+            break
+    return value
+
 
 # A name that holds a key: up to 64 name characters either side of the word,
 # starting where a name starts (never after `_` or `-` inside one).
@@ -264,6 +291,12 @@ def find(text: str) -> list[Hit]:
         for m in fam.pattern.finditer(text):
             start, end = m.span(group)
             value = m.group(group)
+            # A bare value, or a quoted one whose quote never closed.
+            if "q" in fam.pattern.groupindex and (not m.group("q") or text[end:end + 1] != m.group("q")):
+                value = _bare(value)
+                end = start + len(value)
+                if not value:
+                    continue
             if fam.mixed and not _mixed(value):
                 continue
             if fam.check is not None and not fam.check(value):

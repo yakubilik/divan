@@ -91,16 +91,20 @@ def test_reading_account_tokens_from_divan_config_is_refused():
 # password, and a full stop or comma at the end of a bare value is the sentence's.
 PASSWORDS = [
     "Hunter22!",
-    "Correct-Horse-9-Battery!With#Many$Signs%2026^And&More*Of(Them)_",
+    "Correct-Horse-9-Battery!With#Many$Signs%2026^And&More*Of(Them)",
     "p@ss:w0rd;x,y.z",
     "a<b>c[1]{2}|3~4^5`6?7+8=9",
     "\u00e9t\u00e9-\u00f8l-\u00df9-\u00f1",
     "back\\slash/and/slash9",
+    "Tr0ub4dor'3",
+    "Ali'nin-2026!",
+    "Tr0ub4dorHorse'3",
+    "Pa55(word)",
 ]
 WAYS = [
     ("password: {}", ""), ("the password is {}", " now"), ("DB_PASSWORD={}", ""),
     ('password: "{}"', ""), ('{{"password": "{}", "user": "me"}}', ""), ("pass={}", " ok"),
-    ("mysql --db-password={}", " -h db"), ("pwd: {}", ""),
+    ("mysql --db-password={}", " -h db"), ("pwd: {}", ""), ("(password: {}).", ""),
 ]
 
 
@@ -136,6 +140,15 @@ def test_a_password_with_half_an_emoji_is_kept():
     kc = _Keychain()
     got = secrets.capture(f"password: {value}", kc)
     assert list(kc.stored.values()) == [value] and value not in got.text
+
+
+@pytest.mark.parametrize("text", [
+    "password_hash = bcrypt.hashpw(pw, salt)",
+    "passwordConfirm: input()",
+    "password = get_password(user)",
+])
+def test_a_line_of_code_after_a_password_name_is_not_a_password(text):
+    assert secrets.find(text) == []
 
 
 @pytest.mark.parametrize("text", [
