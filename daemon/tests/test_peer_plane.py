@@ -1,12 +1,18 @@
 """Local fixtures for the selected peer's Office and Plane routes."""
 import asyncio
+import time
+import tomllib
 from types import SimpleNamespace
+from urllib.parse import parse_qsl, urlsplit
 
 import httpx
+import tomli_w
 from fastapi import FastAPI
 from starlette.requests import Request
 
-from divan import peer_plane, plane_gateway as gw
+from divan import config, peer_plane, plane_gateway as gw, server as servermod
+from divan.config import Config
+from divan.security import ACCESS_EMAIL
 from divan.server import Server
 
 
@@ -39,29 +45,36 @@ def test_peer_board_keeps_remote_identity_paths_and_sessions(monkeypatch):
         second = SimpleNamespace(id="second", host="desk.invalid", port=8790,
                                  token="dummy-second", link=None)
         cfg = SimpleNamespace(devices={"browser": dev})
-        server = SimpleNamespace(plane_key=b"dummy-gateway-key", cfg=cfg,
-                                 _still_paired=lambda key: paired.get(key, False),
-                                 _peer_for=lambda device, key: {"desk": peer, "second": second}.get(key) if device is dev else None)
+        server = SimpleNamespace(
+            plane_key=b"dummy-gateway-key", cfg=cfg,
+            _still_paired=lambda key: paired.get(key, False),
+            _peer_for=lambda device, key: {"desk": peer, "second": second}.get(key) if device is dev else None,
+        )
         remote_dev = SimpleNamespace(id="remote-device")
         authenticated = []
+
         def device(auth, cf):
             authenticated.append(auth)
             assert auth in ("Bearer dummy-peer", "Bearer dummy-second") and cf is None
             return remote_dev
+
         remote = SimpleNamespace(
             plane_key=b"dummy-remote-key", _device=device,
             cfg=SimpleNamespace(plane={"url": "http://plane.invalid"}, person_of=lambda key: "Reader"),
-            plane_holder=lambda key: "Reader" if paired.get(key) else None)
+            plane_holder=lambda key: "Reader" if paired.get(key) else None,
+        )
+        endpoint = peer_plane.Endpoint(remote)
         app = FastAPI()
-        app.mount("/plane/forward", peer_plane.Endpoint(remote))
+        app.mount("/plane/forward", endpoint)
         calls = []
+        session_reads = []
         original = httpx.AsyncClient
+
         async def handler(request):
             if request.url.host == "desk.invalid":
                 async with original(transport=httpx.ASGITransport(app=app), base_url="http://desk.invalid") as client:
                     response = await client.request(request.method, str(request.url),
                                                     headers=request.headers, content=await request.aread())
-                    # MockTransport expects unread streaming content for aiter_raw.
                     return httpx.Response(response.status_code, headers=response.headers,
                                           stream=httpx.ByteStream(response.content))
             assert request.url.host == "plane.invalid"
@@ -69,8 +82,15 @@ def test_peer_board_keeps_remote_identity_paths_and_sessions(monkeypatch):
             assert "authorization" not in request.headers
             assert "divan_" not in request.headers.get("cookie", "")
             if request.url.path == "/workspace/":
-                return httpx.Response(200, headers={"content-type": "text/html"},
+                return httpx.Response(200, headers={"content-type": "text/html",
+                                                    "cache-control": "public, max-age=3600"},
                                       stream=httpx.ByteStream(b"<html><head></head><body>Board</body></html>"))
+            if request.url.path == "/assets/root-abc.js":
+                return httpx.Response(200, headers={"content-type": "text/javascript",
+                                                    "cache-control": "public, max-age=31536000, immutable",
+                                                    "expires": "Wed, 21 Oct 2030 07:28:00 GMT",
+                                                    "set-cookie": "divan_plane=spoofed; Path=/"},
+                                      stream=httpx.ByteStream(b"window.ok=1;"))
             if request.url.path == "/api/users/me/" and "session-id" not in request.headers.get("cookie", ""):
                 return httpx.Response(401, stream=httpx.ByteStream(b"sign in"))
             if request.url.path == "/api/private/":
@@ -80,61 +100,171 @@ def test_peer_board_keeps_remote_identity_paths_and_sessions(monkeypatch):
                                       "set-cookie": "session-id=dummy-session; Path=/; HttpOnly"},
                                       stream=httpx.ByteStream(b""))
             return httpx.Response(200, stream=httpx.ByteStream(b'{"ok":true}'))
+
+        def read_session(person):
+            session_reads.append(person)
+            return None
+
         monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: original(
             **{**kw, "transport": httpx.MockTransport(handler)}))
-        monkeypatch.setattr(gw, "stored_session", lambda person: None)
+        monkeypatch.setattr(gw, "stored_session", read_session)
         boards = peer_plane.Boards(server, None, ["http://gateway.invalid:8790"])
-        async with original(transport=httpx.ASGITransport(app=boards),
-                            base_url="http://gateway.invalid:8791") as browser:
-            pass_value = peer_plane.ticket(server, "desk", "browser")
-            result = await browser.get("/workspace/", params={peer_plane.PARAM: pass_value, "view": "all"})
-            assert result.status_code == 303 and result.headers["location"].startswith("/workspace/?view=all&divan_peer_context=")
-            result = await browser.get(result.headers["location"])
-            assert result.status_code == 200 and "Board" in result.text
-            assert 'data-divan-peer' in result.text
-            assert peer_plane.CONTEXT not in calls[-1][1]
-            assert "gateway.invalid:8790" in result.headers["content-security-policy"]
-            assert calls[-1][1] == "/workspace/"
-            result = await browser.get("/api/users/me/")
-            assert (result.status_code, result.text) == (401, "sign in")
-            result = await browser.get("/api/private/")
-            assert (result.status_code, result.text) == (403, "access denied")
-            result = await browser.get("/login/")
-            assert result.headers["location"] == "http://gateway.invalid:8791/workspace/"
-            assert "peer_desk_session-id=" in result.headers["set-cookie"]
-            browser.cookies.set("session-id", "dummy-local-session")
-            result = await browser.post("/api/workspace/settings/", json={"name": "Fixture"},
-                                        headers={"origin": "http://gateway.invalid:8791"})
-            assert result.status_code == 200
-            assert calls[-1][0:2] == ("POST", "/api/workspace/settings/")
-            assert calls[-1][2]["cookie"] == "session-id=dummy-session"
-            assert calls[-1][2]["origin"] == "http://plane.invalid"
-            assert b"Fixture" in calls[-1][3]
-            first_context = browser.cookies.get(peer_plane.COOKIE)
-            second_context = gw._mint(server.plane_key, "peer-pass", "second", "browser", 100, None)
-            browser.cookies.clear()
-            browser.cookies.set(peer_plane.COOKIE, second_context)
-            await browser.get("/workspace/", headers={"x-divan-board-pass": first_context})
-            assert authenticated[-1] == "Bearer dummy-peer", "An existing document keeps its own target"
-            await browser.get("/workspace/")
-            assert authenticated[-1] == "Bearer dummy-second", "A new document follows the selected board"
-            local = peer_plane.LocalBoard("http://plane.invalid", server.plane_key, [], session_for=lambda p: None)
-            boards.local = local
-            browser.cookies.set(gw.PASS_COOKIE, gw.mint(server.plane_key, "Reader", device="browser"))
-            browser.cookies.set("peer_desk_session-id", "dummy-remote-session")
-            try:
+        try:
+            async with original(transport=httpx.ASGITransport(app=boards),
+                                base_url="http://gateway.invalid:8791") as browser:
+                pass_value = peer_plane.ticket(server, "desk", "browser", nonce="nonce-1")
+                # Without the browser's ticket-nonce cookie, a ticket link is refused.
+                unpaired_trade = await browser.get("/workspace/", params={peer_plane.PARAM: pass_value, "view": "all"})
+                assert unpaired_trade.status_code == 401
+                browser.cookies.set(peer_plane.ticket_cookie("desk"), "nonce-1")
+                result = await browser.get("/workspace/", params={peer_plane.PARAM: pass_value, "view": "all"})
+                assert result.status_code == 303
+                loc = result.headers["location"]
+                assert loc.startswith("/workspace/?view=all&divan_peer_context=desk.")
+                # Replaying the same ticket is refused even if the cookie were restored.
+                browser.cookies.set(peer_plane.ticket_cookie("desk"), "nonce-1")
+                assert (await browser.get("/workspace/", params={peer_plane.PARAM: pass_value})).status_code == 401
+
+                first_context = dict(parse_qsl(urlsplit(loc).query))[peer_plane.CONTEXT]
+                held_pass = browser.cookies.get(peer_plane.pass_cookie("desk"))
+                assert held_pass and held_pass not in loc
+                result = await browser.get(loc)
+                assert result.status_code == 200 and "Board" in result.text
+                assert "data-divan-peer" in result.text
+                assert first_context in result.text and held_pass not in result.text
+                assert peer_plane.CONTEXT not in calls[-1][1]
+                assert "gateway.invalid:8790" in result.headers["content-security-policy"]
+                assert calls[-1][1] == "/workspace/"
+
+                # Static assets from peers never carry public cache headers or divan_* cookies.
+                asset = await browser.get("/assets/root-abc.js", headers={"x-divan-board-pass": first_context})
+                assert asset.status_code == 200
+                assert asset.headers["cache-control"] == "no-store"
+                assert "expires" not in asset.headers
+                assert "divan_plane=" not in asset.headers.get("set-cookie", "")
+                # ServiceWorker script registration is refused on peer boards.
+                sw = await browser.get("/assets/root-abc.js",
+                                       headers={"x-divan-board-pass": first_context, "service-worker": "script"})
+                assert sw.status_code == 403
+
+                h_ctx = {"x-divan-board-pass": first_context}
+                result = await browser.get("/api/users/me/", headers=h_ctx)
+                assert (result.status_code, result.text) == (401, "sign in")
+                result = await browser.get("/api/private/", headers=h_ctx)
+                assert (result.status_code, result.text) == (403, "access denied")
+                result = await browser.get("/login/", headers={"referer": "http://gateway.invalid:8791" + loc})
+                assert result.headers["location"] == "http://gateway.invalid:8791/workspace/"
+                assert "peer_desk_session-id=" in result.headers["set-cookie"]
+                browser.cookies.set("session-id", "dummy-local-session")
+                result = await browser.post("/api/workspace/settings/", json={"name": "Fixture"},
+                                            headers={"origin": "http://gateway.invalid:8791", **h_ctx})
+                assert result.status_code == 200
+                assert calls[-1][0:2] == ("POST", "/api/workspace/settings/")
+                assert calls[-1][2]["cookie"] == "session-id=dummy-session"
+                assert calls[-1][2]["origin"] == "http://plane.invalid"
+                assert b"Fixture" in calls[-1][3]
+                # Session lookup is cached across requests on Endpoint's reused PlaneGateway.
+                assert session_reads == ["Reader"]
+
+                # Outside client without the browser's HttpOnly cookie cannot use the context tag or raw pass.
+                async with original(transport=httpx.ASGITransport(app=boards),
+                                    base_url="http://gateway.invalid:8791") as outsider:
+                    for val in (first_context, held_pass):
+                        assert (await outsider.get("/workspace/", headers={"x-divan-board-pass": val})).status_code == 401
+                        assert (await outsider.get("/workspace/", params={peer_plane.CONTEXT: val})).status_code == 401
+
+                # Opening a second peer in another tab keeps each peer's HttpOnly pass and selector independent.
+                second_pass = gw._mint(server.plane_key, "peer-pass", "second", "browser", 100, None)
+                second_context = peer_plane.context_for(server.plane_key, "second", second_pass)
+                browser.cookies.set(peer_plane.pass_cookie("second"), second_pass)
+                await browser.get("/workspace/", headers={"x-divan-board-pass": first_context})
+                assert authenticated[-1] == "Bearer dummy-peer", "An existing document keeps its own target"
+                await browser.get("/workspace/", headers={"x-divan-board-pass": second_context})
+                assert authenticated[-1] == "Bearer dummy-second", "The second tab uses its own target"
+                # A contextless fetch from a clean frame does not fall back to another peer's cookie.
+                assert (await browser.get("/workspace/")).status_code == 401
+
+                # Local board isolation: unsigned "local" or empty context cannot select LocalBoard.
+                local = peer_plane.LocalBoard("http://plane.invalid", server.plane_key, [],
+                                              session_for=lambda p: "local-secret-session")
+                boards.local = local
+                local_ticket = gw.ticket(server.plane_key, "Reader", "browser")
+                enter_local = await browser.get("/workspace/", params={gw.TICKET_PARAM: local_ticket})
+                assert enter_local.status_code == 303
+                local_loc = enter_local.headers["location"]
+                local_ctx = dict(parse_qsl(urlsplit(local_loc).query))[peer_plane.CONTEXT]
+                assert local_ctx.startswith("local.")
+                browser.cookies.set("peer_desk_session-id", "dummy-remote-session")
+                try:
+                    before = len(authenticated)
+                    assert (await browser.get("/workspace/", headers={"x-divan-board-pass": "local"})).status_code == 401
+                    assert (await browser.get("/workspace/", params={peer_plane.CONTEXT: "local"})).status_code == 401
+                    assert (await browser.get("/workspace/")).status_code == 401
+                    result = await browser.get("/workspace/", headers={"x-divan-board-pass": local_ctx})
+                    assert result.status_code == 200 and "data-divan-peer" in result.text
+                    assert len(authenticated) == before
+                    assert "peer_" not in calls[-1][2].get("cookie", "")
+                finally:
+                    await local.client.aclose()
+
+                # Dot segments and prefix escapes are rejected before reaching the peer or Plane.
+                before_calls = len(calls)
+                before_auth = len(authenticated)
+                for bad in ("/../../files", "/%2e%2e/%2e%2e/files", "/../forward%2F@other.invalid/x"):
+                    r = await browser.get("/workspace/", headers={"x-divan-board-pass": first_context},
+                                          extensions={})
+                    assert r.status_code == 200
+                    sent = []
+
+                    async def recv_empty():
+                        return {"type": "http.request", "body": b"", "more_body": False}
+
+                    async def collect(msg):
+                        sent.append(msg)
+
+                    await boards({
+                        "type": "http", "method": "GET", "path": bad, "raw_path": bad.encode("latin-1"),
+                        "query_string": b"", "scheme": "http", "client": ("127.0.0.1", 50000),
+                        "headers": [
+                            (b"host", b"gateway.invalid:8791"),
+                            (b"x-divan-board-pass", first_context.encode("latin-1")),
+                            (b"cookie", f"{peer_plane.pass_cookie('desk')}={held_pass}".encode("latin-1")),
+                        ],
+                    }, recv_empty, collect)
+                    assert sent[0]["status"] == 400
+                assert len(authenticated) == before_auth + 3  # only the 3 valid /workspace/ checks above
+
+                # Direct Endpoint call with encoded slash after prefix is rejected with 400.
+                ep_sent = []
+
+                async def ep_recv():
+                    return {"type": "http.request", "body": b"", "more_body": False}
+
+                async def ep_send(msg):
+                    ep_sent.append(msg)
+
+                await endpoint({
+                    "type": "http", "method": "GET",
+                    "path": "/plane/forward/@other.invalid/x",
+                    "raw_path": b"/plane/forward%2F@other.invalid/x",
+                    "root_path": "/plane/forward", "query_string": b"", "scheme": "http",
+                    "client": ("127.0.0.1", 50000),
+                    "headers": [
+                        (b"authorization", b"Bearer dummy-peer"),
+                        (b"x-divan-board-origin", b"http://gateway.invalid:8791"),
+                    ],
+                }, ep_recv, ep_send)
+                assert ep_sent[0]["status"] == 400
+                assert len(calls) == before_calls + 3
+
+                # Revocation of the gateway device closes its board without a network call.
                 before = len(authenticated)
-                result = await browser.get("/workspace/", headers={"x-divan-board-pass": "local"})
-                assert result.status_code == 200 and 'data-divan-peer' in result.text
+                paired["browser"] = False
+                assert (await browser.get("/workspace/", headers={"x-divan-board-pass": first_context})).status_code == 401
                 assert len(authenticated) == before
-                assert "peer_" not in calls[-1][2].get("cookie", "")
-            finally:
-                await local.client.aclose()
-            # Revocation of the gateway device closes its board without a network call.
-            before = len(authenticated)
-            paired["browser"] = False
-            assert (await browser.get("/workspace/")).status_code == 401
-            assert len(authenticated) == before
+        finally:
+            await boards.aclose()
+            await endpoint.aclose()
     asyncio.run(run())
 
 
@@ -146,12 +276,14 @@ def test_office_peer_dynamic_requests_replace_only_the_browser_credential(monkey
         server._device = lambda auth, cf, token: dev if token == "dummy-browser" else None
         server._peer_for = lambda device, key: peer if device is dev and key == "desk" else None
         calls = []
+
         async def handler(request):
             calls.append(request)
             assert request.headers["authorization"] == "Bearer dummy-peer"
             assert "token" not in request.url.params
             return httpx.Response(200, headers={"content-type": "application/json"},
                                   stream=httpx.ByteStream(b'{"chats":[]}'))
+
         original = httpx.AsyncClient
         monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: original(
             **{**kw, "transport": httpx.MockTransport(handler)}))
@@ -179,25 +311,31 @@ def test_peer_pass_uses_gateway_address_and_gateway_bound_ticket(monkeypatch):
         server.plane_key = b"dummy-key"
         server._device = lambda *args: dev
         server._peer_for = lambda *args: peer
+        server.link_peers = SimpleNamespace(listening=lambda *args: True)
         original = httpx.AsyncClient
         capability = {"forward": True}
+
         def handler(request):
             assert request.url.path == "/plane/pass"
             assert request.headers["authorization"] == "Bearer dummy-peer"
             return httpx.Response(200, json={"base": "http://desk.invalid:8791",
                                            "upstream": "http://private-plane.invalid", "ticket": "dummy-remote-ticket",
                                            **capability})
+
         monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: original(
             **{**kw, "transport": httpx.MockTransport(handler)}))
         app = FastAPI()
         app.get("/peer/{peer_id}/{rest:path}")(server.peer_http)
         async with original(transport=httpx.ASGITransport(app=app), base_url="http://gateway.invalid:8790") as client:
-            result = (await client.get("/peer/desk/plane/pass")).json()
+            resp = await client.get("/peer/desk/plane/pass")
+            result = resp.json()
             assert result["base"] == "http://gateway.invalid:8791"
             assert result["upstream"] == "http://private-plane.invalid"
             assert result["ticket_param"] == peer_plane.PARAM
             assert result["forward"] is True
             assert gw.pass_of(server.plane_key, result["ticket"], kind="peer-ticket") == ("desk", "browser")
+            assert peer_plane.ticket_cookie("desk") + "=" in resp.headers["set-cookie"]
+            assert "HttpOnly" in resp.headers["set-cookie"]
             for advertised in ({}, {"forward": False}):
                 capability.clear()
                 capability.update(advertised)
@@ -216,7 +354,7 @@ def test_direct_pass_advertises_forwarding_without_changing_direct_tickets():
     async def run():
         server = Server.__new__(Server)
         server.cfg = SimpleNamespace(port=8790, plane={"url": "http://plane.invalid/"},
-                                     person_of=lambda key: "Reader")
+                                     person_of=lambda key: "Reader", refresh_tunnel=lambda: False)
         server.plane_key = b"dummy-key"
         server._device = lambda *args: SimpleNamespace(id="browser")
         request = Request({"type": "http", "scheme": "http", "server": ("desk.invalid", 8790),
@@ -235,22 +373,29 @@ def test_direct_pass_advertises_forwarding_without_changing_direct_tickets():
 def test_peer_board_websockets_keep_the_selected_path_and_close(monkeypatch):
     async def run():
         calls, sockets = [], []
+
         class Socket:
             subprotocol = None
+
             def __init__(self):
                 self.sent, self.closed = [], False
+
             async def close(self):
                 self.closed = True
+
             async def send(self, value):
                 self.sent.append(value)
+
             async def __aiter__(self):
                 yield "dummy-update"
                 await asyncio.Event().wait()
+
         async def connect(url, **options):
             calls.append((url, options))
             socket = Socket()
             sockets.append(socket)
             return socket
+
         monkeypatch.setattr(gw.websockets, "connect", connect)
         monkeypatch.setattr(gw, "stored_session", lambda person: None)
         dev = SimpleNamespace(id="browser")
@@ -259,35 +404,180 @@ def test_peer_board_websockets_keep_the_selected_path_and_close(monkeypatch):
                                  _still_paired=lambda key: True, _peer_for=lambda *args: peer)
         boards = peer_plane.Boards(server, None, [])
         value = gw._mint(server.plane_key, "peer-pass", "desk", "browser", 100, None)
+        ctx = peer_plane.context_for(server.plane_key, "desk", value)
         scope = {"type": "websocket", "path": "/live/", "raw_path": b"/live/", "scheme": "ws",
                  "headers": [(b"host", b"gateway.invalid:8791"),
-                             (b"cookie", f"{peer_plane.COOKIE}={value}".encode())],
-                 "query_string": b"room=fixture", "client": ("127.0.0.1", 1234)}
+                             (b"cookie", f"{peer_plane.pass_cookie('desk')}={value}".encode())],
+                 "query_string": f"room=fixture&{peer_plane.CONTEXT}={ctx}".encode(),
+                 "client": ("127.0.0.1", 1234)}
+
         async def invoke(app, scope):
             messages = iter([{"type": "websocket.connect"},
                              {"type": "websocket.receive", "text": "dummy-message"},
                              {"type": "websocket.disconnect"}])
+
             async def receive():
                 await asyncio.sleep(0)
                 return next(messages)
+
             sent = []
+
             async def send(message):
                 sent.append(message)
+
             await app(scope, receive, send)
             assert sent[0]["type"] == "websocket.accept"
             assert sockets[-1].sent == ["dummy-message"] and sockets[-1].closed
-        await invoke(boards, scope)
-        assert calls[-1][0] == "ws://desk.invalid:8790/plane/forward/live/?room=fixture"
-        headers = dict(calls[-1][1]["additional_headers"])
-        assert headers["Authorization"] == "Bearer dummy-peer"
-        remote = SimpleNamespace(plane_key=b"dummy-remote-key", _device=lambda *args: dev,
-                                 cfg=SimpleNamespace(plane={"url": "http://plane.invalid"}, person_of=lambda key: "Reader"),
-                                 plane_holder=lambda key: "Reader")
-        await invoke(peer_plane.Endpoint(remote), {
-            **scope, "path": "/plane/forward/live/", "raw_path": b"/plane/forward/live/",
-            "root_path": "/plane/forward",
-            "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()],
-        })
-        assert calls[-1][0] == "ws://plane.invalid/live/?room=fixture"
-        assert "authorization" not in dict(calls[-1][1]["additional_headers"])
+
+        try:
+            await invoke(boards, scope)
+            assert calls[-1][0] == "ws://desk.invalid:8790/plane/forward/live/?room=fixture"
+            headers = dict(calls[-1][1]["additional_headers"])
+            assert headers["Authorization"] == "Bearer dummy-peer"
+            remote = SimpleNamespace(
+                plane_key=b"dummy-remote-key", _device=lambda *args: dev,
+                cfg=SimpleNamespace(plane={"url": "http://plane.invalid"}, person_of=lambda key: "Reader"),
+                plane_holder=lambda key: "Reader",
+            )
+            ep = peer_plane.Endpoint(remote)
+            try:
+                await invoke(ep, {
+                    **scope, "path": "/plane/forward/live/", "raw_path": b"/plane/forward/live/",
+                    "query_string": b"room=fixture",
+                    "root_path": "/plane/forward",
+                    "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()],
+                })
+                assert calls[-1][0] == "ws://plane.invalid/live/?room=fixture"
+                assert "authorization" not in dict(calls[-1][1]["additional_headers"])
+            finally:
+                await ep.aclose()
+        finally:
+            await boards.aclose()
+    asyncio.run(run())
+
+
+def test_peer_board_passes_respect_live_tunnel_lists_lock_and_doors(tmp_path, monkeypatch):
+    async def run():
+        home = tmp_path / "home"
+        home.mkdir()
+        for mod in (config, servermod):
+            monkeypatch.setattr(mod, "CONFIG_DIR", home, raising=False)
+        monkeypatch.setattr(config, "CONFIG_PATH", home / "config.toml")
+        monkeypatch.setattr(config, "LOG_DIR", home / "logs")
+
+        cfg = Config.load()
+        local_dev, _ = cfg.add_device("local-browser")
+        tunnel_dev, _ = cfg.add_device("tunnel-browser", tunnel=True)
+
+        def write_cfg(**patch):
+            raw = tomllib.loads(config.CONFIG_PATH.read_text())
+            before = config.CONFIG_PATH.stat().st_mtime_ns
+            config.CONFIG_PATH.write_text(tomli_w.dumps({**raw, **patch}))
+            if config.CONFIG_PATH.stat().st_mtime_ns <= before:
+                import os as _os
+                _os.utime(config.CONFIG_PATH, ns=(before + 1, before + 1))
+
+        write_cfg(
+            plane={"public": "https://plane.example.dev"},
+            tunnel_allow_ips=["203.0.113.4"],
+            tunnel_access_team="divan-test",
+            tunnel_access_aud="aud-1",
+            tunnel_access_emails=["alice@example.com"],
+        )
+        srv = Server(Config.load())
+        peer = SimpleNamespace(id="desk", host="desk.invalid", port=8790,
+                               token="dummy-peer", link=None, owner=None)
+        monkeypatch.setattr(srv.peers, "get", lambda key: peer if key == "desk" else None)
+
+        original = httpx.AsyncClient
+
+        async def handler(request):
+            return httpx.Response(200, headers={"content-type": "text/plain"},
+                                  stream=httpx.ByteStream(b"ok"))
+
+        monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: original(
+            **{**kw, "transport": httpx.MockTransport(handler)}))
+        boards = peer_plane.Boards(srv, None, ["https://*.example.dev"])
+        try:
+            tok_var = ACCESS_EMAIL.set("alice@example.com")
+            try:
+                tok = peer_plane.ticket(srv, "desk", tunnel_dev.id,
+                                        email=ACCESS_EMAIL.get(), nonce="nonce-t")
+            finally:
+                ACCESS_EMAIL.reset(tok_var)
+
+            async def ask(headers, query=b""):
+                sent = []
+
+                async def recv():
+                    return {"type": "http.request", "body": b"", "more_body": False}
+
+                async def send(msg):
+                    sent.append(msg)
+
+                await boards({
+                    "type": "http", "method": "GET", "path": "/workspace/", "raw_path": b"/workspace/",
+                    "query_string": query, "scheme": "https", "client": ("127.0.0.1", 50000),
+                    "headers": headers,
+                }, recv, send)
+                return sent[0]
+
+            host_h = (b"host", b"plane.example.dev")
+            via_h = (b"cf-connecting-ip", b"198.51.100.22")
+            nonce_cookie = (b"cookie", f"{peer_plane.ticket_cookie('desk')}=nonce-t".encode())
+
+            # Tunnel ticket refused off the tunnel.
+            assert (await ask([host_h, nonce_cookie], f"{peer_plane.PARAM}={tok}".encode()))["status"] == 401
+            # Traded through the tunnel, it succeeds.
+            traded = await ask([host_h, via_h, nonce_cookie], f"{peer_plane.PARAM}={tok}".encode())
+            assert traded["status"] == 303
+            hdrs = traded["headers"]
+            loc = next(v for k, v in hdrs if k == b"location").decode()
+            ctx = dict(parse_qsl(urlsplit(loc).query))[peer_plane.CONTEXT]
+            set_cookies = [v.decode() for k, v in hdrs if k == b"set-cookie"]
+            pass_val = next(c for c in set_cookies if c.startswith(peer_plane.pass_cookie("desk") + "=")).split(";", 1)[0].split("=", 1)[1]
+            req_headers = [host_h, via_h,
+                           (b"cookie", f"{peer_plane.pass_cookie('desk')}={pass_val}".encode()),
+                           (b"x-divan-board-pass", ctx.encode())]
+
+            assert (await ask(req_headers))["status"] == 200
+            # Tunnel pass refused off the tunnel.
+            assert (await ask([h for h in req_headers if h != via_h]))["status"] == 401
+            # Local device pass refused through the tunnel.
+            local_pass = gw._mint(srv.plane_key, "peer-pass", "desk", local_dev.id, gw.PASS_TTL_S, None)
+            local_ctx = peer_plane.context_for(srv.plane_key, "desk", local_pass)
+            assert (await ask([
+                host_h, via_h,
+                (b"cookie", f"{peer_plane.pass_cookie('desk')}={local_pass}".encode()),
+                (b"x-divan-board-pass", local_ctx.encode()),
+            ]))["status"] == 401
+
+            # Removing the email from tunnel_access_emails cuts off peer board access immediately.
+            write_cfg(tunnel_access_emails=["someone-else@example.com"])
+            assert (await ask(req_headers))["status"] == 401
+            write_cfg(tunnel_access_emails=["alice@example.com"])
+            assert (await ask(req_headers))["status"] == 200
+
+            # Locking the tunnel IP cuts off peer board access immediately.
+            lkey = srv.cfg.tunnel_key("198.51.100.22")
+            srv.tunnel_lock.until[lkey] = time.time() + 600
+            assert (await ask(req_headers))["status"] == 401
+            srv.tunnel_lock.unlock(lkey)
+            assert (await ask(req_headers))["status"] == 200
+
+            # Without Access configured, removing IP from tunnel_allow_ips cuts off peer board access immediately.
+            write_cfg(tunnel_access_team="", tunnel_access_aud="", tunnel_access_emails=[],
+                      tunnel_allow_ips=["203.0.113.4"])
+            ip_pass = gw._mint(srv.plane_key, "peer-pass", "desk", tunnel_dev.id, gw.PASS_TTL_S, None)
+            ip_ctx = peer_plane.context_for(srv.plane_key, "desk", ip_pass)
+            ip_headers = [
+                host_h, (b"cf-connecting-ip", b"203.0.113.4"),
+                (b"cookie", f"{peer_plane.pass_cookie('desk')}={ip_pass}".encode()),
+                (b"x-divan-board-pass", ip_ctx.encode()),
+            ]
+            assert (await ask(ip_headers))["status"] == 200
+            write_cfg(tunnel_allow_ips=[])
+            assert (await ask(ip_headers))["status"] == 401
+        finally:
+            await boards.aclose()
     asyncio.run(run())

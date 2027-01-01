@@ -3919,7 +3919,7 @@ class Server:
         from .plane_sync import labels
         local = (LocalBoard(upstream, self.plane_key, ancestors, session_for=plane_gw.stored_session,
                               labels=labels(self.cfg.plane), via=plane_gw.via_of(self.cfg.plane),
-                              holder_of=self.plane_holder)
+                              holder_of=self.plane_holder, door_of=self.board_door)
                  if upstream.startswith(("http://", "https://")) else None)
         return Boards(self, local, ancestors)
 
@@ -3929,6 +3929,40 @@ class Server:
         device is no longer paired. A pass outlived a revoke by twelve hours."""
         if not self._still_paired(device_id):
             return None
+        self.cfg.refresh_tunnel()
+        return self.cfg.person_of(device_id) or ""
+
+    def board_door(self, device_id: str, via: str | None, email: str | None) -> str | None:
+        """Whose a board ticket or pass is, if its device and current tunnel rules still admit it."""
+        if not device_id:
+            return None
+        self.cfg.reload_devices()
+        self.cfg.refresh_tunnel()
+        dev = self.cfg.devices.get(device_id)
+        if dev is None:
+            return None
+        if via is None:
+            if dev.tunnel:
+                return None
+        else:
+            if not dev.tunnel:
+                return None
+            if self.tunnel_lock.locked_until(self.cfg.tunnel_key(via)) is not None:
+                return None
+            listed = self.cfg.tunnel_allows(via)
+            want = self.cfg.tunnel_access()
+            if want is None:
+                if not listed:
+                    return None
+            else:
+                doors, emails = want
+                if email is None or not any(a and TunnelAccess.TEAM.fullmatch(t) for t, a in doors):
+                    return None
+                signs_in = bool(emails) and all(t and a for t, a in doors)
+                if not listed and not signs_in:
+                    return None
+                if emails and email not in emails:
+                    return None
         return self.cfg.person_of(device_id) or ""
 
     async def plane_pass(self, request: Request, authorization: str = Header(default=""),
@@ -3938,12 +3972,14 @@ class Server:
         for a pass of its own host, bound to this device). Only a device
         through the whole door gets one."""
         dev = self._device(authorization, cf_connecting_ip)
+        self.cfg.refresh_tunnel()
         person = self.cfg.person_of(dev.id) or ""
         upstream = str(self.cfg.plane.get("url") or "").strip().rstrip("/")
         if not upstream:
             return {"base": "", "upstream": "", "forward": False}
+        email = ACCESS_EMAIL.get() if cf_connecting_ip else None
         return {"base": self._plane_base(request, cf_connecting_ip), "upstream": upstream,
-                "ticket": plane_gw.ticket(self.plane_key, person, dev.id),
+                "ticket": plane_gw.ticket(self.plane_key, person, dev.id, email=email),
                 "forward": upstream.startswith(("http://", "https://"))}
 
     def _plane_base(self, request: Request, cf_connecting_ip: str | None) -> str:
@@ -4649,13 +4685,25 @@ class Server:
                 if remote.get("forward") is not True:
                     return JSONResponse({"base": "", "upstream": remote.get("upstream", ""),
                                          "forward": False}, headers={"Cache-Control": "no-store"})
-                from .peer_plane import ticket
-                return JSONResponse({
-                    "base": self._plane_base(request, request.headers.get("cf-connecting-ip")),
+                import secrets as _secrets
+                from .peer_plane import ticket, ticket_cookie
+                cf_ip = request.headers.get("cf-connecting-ip")
+                base = self._plane_base(request, cf_ip)
+                nonce = _secrets.token_hex(16)
+                email = ACCESS_EMAIL.get() if cf_ip else None
+                out = JSONResponse({
+                    "base": base,
                     "upstream": remote.get("upstream", ""),
                     "forward": True,
-                    "ticket": ticket(self, peer.id, dev.id), "ticket_param": "divan_peer_pass",
+                    "ticket": ticket(self, peer.id, dev.id, email=email, nonce=nonce),
+                    "ticket_param": "divan_peer_pass",
                 }, headers={"Cache-Control": "no-store"})
+                dom = (plane_gw.shared_domain(request.url.hostname or "", urlsplit(base).hostname or "")
+                       if cf_ip and base else "")
+                out.set_cookie(ticket_cookie(peer.id), nonce, max_age=plane_gw.TICKET_TTL_S,
+                               path="/", domain=dom or None, httponly=True, samesite="lax",
+                               secure=bool(cf_ip) or request.url.scheme == "https")
+                return out
             finally:
                 await r.aclose()
                 await client.aclose()
