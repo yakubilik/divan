@@ -7,12 +7,16 @@ import stat
 import subprocess
 import tempfile
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from divan import accounts as acct
+from divan.config import Config
 from divan.providers import gemini
+from divan.server import Server
 
 SIGNED_IN = {
     "claude": json.dumps({"loggedIn": True, "authMethod": "claude.ai", "email": "dummy@example.com",
@@ -87,13 +91,63 @@ def test_a_sign_in_being_made_is_not_taken_as_working_when_the_cli_gives_no_stat
     assert not acct._cred_path(a).exists()
 
 
+def test_an_installed_browser_sign_in_is_not_signed_out_by_a_slow_status(tmp_path, monkeypatch):
+    async def find_async(name):
+        return "/dummy/" + name
+
+    for fn in ("_keychain_delete", "_keychain_read"):
+        monkeypatch.setattr(acct, fn, lambda *_: None)
+    monkeypatch.setattr(acct, "_keychain_exists", lambda *_: False)
+    monkeypatch.setattr(acct.tools, "find_cli", lambda name: "/dummy/" + name)
+    monkeypatch.setattr(acct.tools, "find_cli_async", find_async)
+    monkeypatch.setattr(acct.subprocess, "run", printed(SIGNED_IN["claude"]))
+
+    a = acct.Account("claude-0a1b2c", "claude", "Work", home=str(tmp_path / "work"))
+    dest = acct._signin_identity(a)
+    staged = Path(a.home) / ".divan-login"
+    staged.mkdir(parents=True, mode=0o700)
+    (staged / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {"accessToken": "dummy"}}))
+    (staged / "verified-request.json").write_text(json.dumps({
+        "provider": "claude", "method": "subscription", "email": "", "destination": dest}))
+
+    s = object.__new__(Server)
+    s.cfg = Config(people={})
+    s.cfg.save = Mock()
+    s.accounts = {a.id: a}
+    s.logins = {}
+    s.sessions = SimpleNamespace(sessions={})
+    s.captchas = None
+    s._replace_account_quota = Mock()
+    s._refresh_account_chats = AsyncMock()
+    s.send_to = AsyncMock()
+    dev = SimpleNamespace(id="d1", name="Dummy phone", tunnel=False)
+
+    asyncio.run(s.h_account_login(dev, {"account_id": a.id, "method": "subscription"}, None))
+    installed = s.accounts[a.id]
+    before = known(installed)
+    assert before[0] is True
+    monkeypatch.setattr(acct.subprocess, "run", NO_STATUS["timed out"])
+    acct.refresh(installed)
+    assert known(installed) == before
+
+
 @pytest.mark.parametrize("command", ["usage", "models"])
 def test_agy_runs_in_a_private_empty_folder(tmp_path, monkeypatch, command):
+    home = tmp_path / "divan-home"
+    other_tmp = tmp_path / "other-tmp"
+    other_tmp.mkdir()
+    monkeypatch.setattr(acct, "CONFIG_DIR", home)
+    monkeypatch.setenv("TMPDIR", str(other_tmp))
+    monkeypatch.setattr(tempfile, "tempdir", str(other_tmp))
     seen = {}
 
     def look(cwd):
-        st = os.stat(cwd)
-        seen.update(cwd=cwd, mode=stat.S_IMODE(st.st_mode), owner=st.st_uid, empty=not os.listdir(cwd))
+        path = Path(cwd).resolve()
+        parent = path.parent
+        st, pst = os.stat(path), os.stat(parent)
+        seen.update(cwd=path, parent=parent,
+                    mode=stat.S_IMODE(st.st_mode), parent_mode=stat.S_IMODE(pst.st_mode),
+                    owner=st.st_uid, parent_owner=pst.st_uid, empty=not os.listdir(path))
 
     account = acct.Account("g1", "gemini", "Gemini", home=str(tmp_path / "g1"))
     if command == "usage":
@@ -115,7 +169,11 @@ def test_agy_runs_in_a_private_empty_folder(tmp_path, monkeypatch, command):
         monkeypatch.setattr(gemini.tools, "find_cli_async", find)
         monkeypatch.setattr(gemini.asyncio, "create_subprocess_exec", spawn)
         asyncio.run(gemini.live_models(account))
-    shared = os.path.realpath(tempfile.gettempdir())
-    assert seen and os.path.realpath(seen["cwd"]) != shared
-    assert seen["mode"] == 0o700 and seen["owner"] == os.getuid() and seen["empty"]
-    assert not os.path.exists(seen["cwd"])
+    home_real = home.resolve()
+    shared = Path(tempfile.gettempdir()).resolve()
+    assert seen and seen["cwd"].is_relative_to(home_real)
+    assert seen["parent"] == (home_real / "agy-workdir")
+    assert not seen["cwd"].is_relative_to(shared)
+    assert seen["mode"] == 0o700 and seen["parent_mode"] == 0o700
+    assert seen["owner"] == os.getuid() and seen["parent_owner"] == os.getuid() and seen["empty"]
+    assert not seen["cwd"].exists()

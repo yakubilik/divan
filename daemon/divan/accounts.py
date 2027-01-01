@@ -185,10 +185,15 @@ def agy_env(acc: Account) -> dict[str, str]:
 
 @contextmanager
 def agy_workdir():
-    """A private, empty folder (0700), made afresh and removed after, for an
-    agy command that runs outside any project: agy reads the folder it runs in
-    for project settings and customizations."""
-    with tempfile.TemporaryDirectory(prefix="divan-agy-") as folder:
+    """A private, empty folder (0700) inside the daemon's own home, made afresh
+    and removed after, for an agy command that runs outside any project: agy
+    reads the folder it runs in and its parents for project settings and
+    customizations."""
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    base = CONFIG_DIR / "agy-workdir"
+    base.mkdir(exist_ok=True, mode=0o700)
+    base.chmod(0o700)
+    with tempfile.TemporaryDirectory(prefix="divan-agy-", dir=base) as folder:
         yield folder
 
 

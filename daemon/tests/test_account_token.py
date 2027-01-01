@@ -191,17 +191,24 @@ def test_a_token_that_could_not_be_kept_is_tried_again_without_another_browser_s
         first = await wait_for(s, "account.login.done")
         staged = Path(a.home) / ".divan-login" / acct.STAGED_TOKEN
         assert staged.stat().st_mode & 0o077 == 0          # kept for this user alone
+        first_ends = json.loads(staged.read_text())["expires_at"]
         s.sessions.sessions.pop("c1", None)
+        monkeypatch.setenv("FAKE_OFFLINE", "1")
+        await s.h_account_login(dev, {"account_id": a.id, "method": "token"}, None)
+        second = await wait_for(s, "account.login.done", 2)
+        assert not second["ok"] and second["error_code"] == "login_incomplete"
+        assert json.loads(staged.read_text())["expires_at"] == first_ends
         monkeypatch.delenv("FAKE_OFFLINE", raising=False)
         await s.h_account_login(dev, {"account_id": a.id, "method": "token"}, None)
-        return first, await wait_for(s, "account.login.done", 2)
+        return first, first_ends, await wait_for(s, "account.login.done", 3)
 
     made = time.time()
-    first, second = asyncio.run(go())
+    first, first_ends, third = asyncio.run(go())
     assert not first["ok"] and first["retryable"]
     assert first["error_code"] == ("busy" if why == "a chat is busy on it" else "login_incomplete")
     kept = s.accounts[a.id]
-    assert second["ok"] and kept.api_key == TOKEN and kept.logged_in
+    assert third["ok"] and kept.api_key == TOKEN and kept.logged_in
+    assert kept.key_expires_at == first_ends
     assert runs.read_text().splitlines() == ["setup-token"]       # the browser was opened once
     assert made + acct.TOKEN_LIFE_S - 5 < kept.key_expires_at < made + acct.TOKEN_LIFE_S + 60
     assert len([e for e in events(s) if e.get("event") == "account.login.prompt"]) == 1
