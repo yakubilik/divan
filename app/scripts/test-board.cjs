@@ -320,6 +320,25 @@ for (const scheme of ['dark', 'light']) {
       B.createOf(admin, d(admin, { agent: true, title: turkish })).title === turkish
       && !('ticket_title' in B.createOf(admin, d(admin, { agent: true, title: turkish })))],
   );
+  // A product planning in sprints: its board is the active sprint's.
+  const planned = { ...admin, sprints: [
+    { id: 's1', project_id: 'p1', name: 'Sprint 1', state: 'closed', seq: 1 },
+    { id: 's2', project_id: 'p1', name: 'Sprint 2', state: 'active', seq: 2 },
+    { id: 's3', project_id: 'p1', name: 'Sprint 3', state: 'planned', seq: 3 }] };
+  const onBoard = B.createOf(planned, d(planned, { column: 'done' }));
+  const fromBacklog = B.createOf(planned, d(planned, { column: 'done' }), 'backlog');
+  const made = { ...F.snapshot().items[0], id: 'new', project_id: 'p1', kind: 'task', cancelled: false,
+    column: onBoard.column, sprint_id: onBoard.sprint_id };
+  checks.push(
+    ['an item written on the board of a product with an active sprint goes into that sprint, and is on the board it was written on',
+      onBoard.sprint_id === 's2' && onBoard.column === 'done'
+      && B.columnView({ ...planned, items: [made] }, 'p1', B.NO_FILTER, 'done').items.some((i) => i.id === 'new')],
+    ['…one written from the backlog goes into no sprint, and is not offered Done, which the backlog does not list',
+      !('sprint_id' in fromBacklog) && fromBacklog.column === 'ice_box'
+      && !B.landings(planned, false, 'backlog').includes('done')],
+    ['…and one written on a product with no sprint names none',
+      !('sprint_id' in B.createOf(admin, d(admin)))],
+  );
 }
 
 {

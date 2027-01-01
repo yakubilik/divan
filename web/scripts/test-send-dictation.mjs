@@ -1068,6 +1068,57 @@ try {
   assert.ok(trackStops > beforeStop);
   assert.equal(mic.state, 'idle');
 
+  console.log('the box is the dictation’s while words not committed yet are drawn in it');
+  delete Recognizer.available;
+  delete Recognizer.install;
+  speech.setDictateEngine('browser');
+  speech.setCloudSpeechAllowed(true);
+  await render(h(Probe, { scope: 'interim' }));
+  await act(async () => mic.start());
+  const hearing = recognizers.at(-1);
+  assert.equal(mic.locked, false);
+  const interim = Object.assign([{ transcript: 'open the' }], { isFinal: false });
+  await act(async () => hearing.onresult({ resultIndex: 0, results: [interim] }));
+  assert.equal(mic.interim, 'open the');
+  assert.equal(mic.locked, true, 'a key typed now would write the interim words into the draft');
+  await act(async () => hearing.result('open the branch'));
+  assert.equal(mic.interim, '');
+  assert.equal(mic.locked, false);
+  await act(async () => mic.cancel());
+
+  console.log('two uploads at once: Send waits for both, and each lands in its own slot');
+  transport = async () => ({ accepted: true, queued: false });
+  await setDraft('');
+  const ups = [];
+  const uploadSends = [];
+  await render(h(ChatComposer, { ...base,
+    onUpload: (file) => { const d = deferred(); ups.push({ file, d }); return d.promise; },
+    onSend: async (text, files) => { uploadSends.push(files.map((f) => f.path)); } }));
+  const picker = doc.querySelector('input[name="attachments"]');
+  const pick = async (name) => {
+    Object.defineProperty(picker, 'files', { value: [new File(['dummy'], name, { type: 'text/plain' })], configurable: true });
+    await act(async () => picker.dispatchEvent(new Event('change', { bubbles: true })));
+  };
+  await pick('small.txt');
+  await pick('large.txt');
+  assert.equal(ups.length, 2);
+  await act(async () => ups[0].d.resolve({ path: '/dummy/small.txt', name: 'small.txt' }));
+  assert.equal(sendButton().disabled, true, 'the second upload is still on its way');
+  await click(sendButton());
+  assert.equal(ups.length, 2, 'nothing is uploaded a second time');
+  await act(async () => ups[1].d.resolve({ path: '/dummy/large.txt', name: 'large.txt' }));
+  assert.equal(sendButton().disabled, false);
+  await click(sendButton());
+  assert.deepEqual(uploadSends, [['/dummy/small.txt', '/dummy/large.txt']]);
+  assert.deepEqual(useDrafts.getState().attached[draft] ?? [], [], 'both left the tray with the message');
+
+  console.log('a stop that did not reach the computer says so under the box');
+  await render(h(ChatComposer, { ...base, busy: true, onSend: async () => {},
+    onInterrupt: () => Promise.reject(Object.assign(new Error('offline'), { code: 'offline' })) }));
+  await click(doc.querySelector('button[aria-label="Stop"]'));
+  await tick();
+  assert.match(doc.body.textContent, /Could not send/);
+
   console.log('all send and dictation regressions passed');
 } finally {
   await act(async () => root.unmount());

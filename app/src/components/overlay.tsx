@@ -98,7 +98,8 @@ export function measure(ref: React.RefObject<View | null>): Promise<Rect> {
   });
 }
 
-export function MenuHost() {
+/** `hidden`: drawn nothing while something must cover the app (the lock). */
+export function MenuHost({ hidden = false }: { hidden?: boolean } = {}) {
   const c = useColors();
   const win = useWindowDimensions();
   const [spec, set] = useState<MenuSpec | null>(null);
@@ -111,7 +112,7 @@ export function MenuHost() {
     fade.setValue(0);
     Animated.timing(fade, { toValue: 1, duration: 140, easing: Easing.out(Easing.quad), useNativeDriver: true }).start();
   }, [spec?.anchor, fade]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (!spec) return null;
+  if (!spec || hidden) return null;
 
   const width = Math.min(spec.width ?? 236, Math.max(0, win.width - 24));
   const gap = spec.preview ? 12 : 8;
@@ -227,7 +228,8 @@ export function prompt(opts: {
   }));
 }
 
-export function DialogHost() {
+/** `hidden`: the dialog is kept, and drawn again once it is false. */
+export function DialogHost({ hidden = false }: { hidden?: boolean } = {}) {
   const c = useColors();
   const [spec, set] = useState<DialogSpec | null>(null);
   const [value, setValue] = useState('');
@@ -251,7 +253,7 @@ export function DialogHost() {
     const t = setTimeout(() => input.current?.focus(), 350);
     return () => clearTimeout(t);
   }, [spec]);
-  if (!spec) return null;
+  if (!spec || hidden) return null;
 
   const close = () => { Keyboard.dismiss(); noteClosed(); set(null); };
   async function confirm() {

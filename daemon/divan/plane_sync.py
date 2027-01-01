@@ -102,7 +102,7 @@ def spec_for(item: dict, repo: str) -> dict:
     from .divan import METHOD_CONSTRAINTS
     title = str(item.get("name") or "").strip()
     goal = _text(item.get("description_html")) or title
-    return {"title": title, "repo": repo, "base_branch": "main",
+    return {"title": title, "repo": repo,
             "card": {"goal": goal, "done_criteria": [title], "verify_cmd": None,
                      "constraints": list(METHOD_CONSTRAINTS), "allowed": []}}
 

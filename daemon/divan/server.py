@@ -41,7 +41,7 @@ from .supervisor import supervisor
 from .updater import Updater
 from .config import CONFIG_DIR, Config, DB_PATH, SEEN_ADDRS_MAX, UPLOAD_DIR, Device, chat_scratch
 from .db import DB
-from . import agent_memory, askpass, hermes, secret_share, secret_values, vault as vaultmod, vault_lock
+from . import agent_memory, askpass, hermes, secret_share, secret_values, utf8, vault as vaultmod, vault_lock
 from .talk.service import TalkService, can_run as talk_can_run
 from . import lang as langmod
 from . import brand as brandmod
@@ -1366,7 +1366,7 @@ class Server:
             return None
         copy = chat_scratch(chat["id"]) / f"handoff-gemini-{chat['id']}.md"
         try:
-            copy.write_text("\n\n".join(lines) + "\n", encoding="utf-8")
+            copy.write_text("\n\n".join(lines) + "\n", encoding="utf-8", errors="replace")
         except OSError as exc:
             log.warning("chat %s: could not write its transcript: %s", chat["id"], exc)
             return None
@@ -2446,10 +2446,9 @@ class Server:
                 # enforce the old turn without redrawing the new account.
                 return
         # Nothing a client is sent holds the value of a keychain item the daemon knows.
-        msg = json.dumps({"type": "event", "event": event["event"], "chat_id": event.get("chat_id"),
+        msg = utf8.dumps({"type": "event", "event": event["event"], "chat_id": event.get("chat_id"),
                           "seq": event.get("seq"), "data": secret_values.scrub_obj(event.get("data")),
-                          "ts": event.get("ts")},
-                         ensure_ascii=False, default=str)
+                          "ts": event.get("ts")}, default=str)
         if (event.get("event") == "turn.done" and event.get("chat_id")
                 and "num_turns" in (event.get("data") or {})):
             # A turn the tool ran worked on this sign-in (a stopped or
@@ -2513,7 +2512,9 @@ class Server:
                      else str(payload.get("type")))
         if scrub:
             payload = secret_values.scrub_obj(payload)
-        self._enqueue(ws, json.dumps(payload, ensure_ascii=False, default=str), urgent, label)
+        # Written the way UTF-8 can hold it: half of a surrogate pair in a stored
+        # value goes out escaped rather than failing the writer and the socket.
+        self._enqueue(ws, utf8.dumps(payload, default=str), urgent, label)
 
     def _mark_dropped(self, ws: WebSocket, why: str) -> None:
         c = self.conns.get(ws)
@@ -2939,7 +2940,7 @@ class Server:
             target_dir = UPLOAD_DIR / safe_chat
             target_dir.mkdir(parents=True, exist_ok=True)
             head = file.file.read(UPLOAD_CHUNK)
-            found = sniff(head[:64])
+            found = sniff(head[:64], ext)
             kind, real_ext = found or (KINDS.get(ext, "file"), ext)
             suffix = real_ext if found and KINDS.get(ext) != kind else ext
             # Exclusive creation also covers concurrent uploads of the same name.
@@ -2956,11 +2957,17 @@ class Server:
                     if size > UPLOAD_MAX:
                         raise HTTPException(413, "file too large")
                     out.write(chunk)
+            original = None
             if kind == "image":
-                target = normalize_image(target)
-                created.append(target)
+                shown = normalize_image(target)
+                if shown != target:
+                    created.append(shown)
+                    original, target = target, shown
             result = {"path": str(target), "name": target.name, "size": target.stat().st_size, "kind": kind,
                       "url": f"/files?path={target}"}
+            if original is not None:
+                # The file as it was sent, beside the copy the model reads.
+                result["original"] = str(original)
             if kind == "audio":
                 shape = peaks(target)
                 if shape:
@@ -4717,7 +4724,9 @@ class Server:
             while True:
                 raw = await ws.receive_text()
                 try:
-                    req = json.loads(raw)
+                    # Half of a surrogate pair (`"\\ud83d"`) is no text anything
+                    # here can store or send: it is U+FFFD from here on.
+                    req = utf8.loads(raw)
                 except json.JSONDecodeError:
                     continue
                 # Valid JSON is not yet a request: a list, a number or a `type`
@@ -5469,6 +5478,9 @@ class Server:
             self.db.residents.drop_resident(f"chat:{cid}")
             self._presence.pop(f"chat:{cid}", None)
             self.resident_changed(f"chat:{cid}")
+        # An agent whose home this was has none now: its screens are told, so the
+        # next press on it opens a new home rather than this id.
+        homeless = [r["agent_id"] for r in self.db.residents.residents() if r.get("home_chat_id") == cid]
         await self.sessions.drop(cid)
         async with self.db.view_lock:
             unused = self.db.delete_chat(cid)
@@ -5481,6 +5493,8 @@ class Server:
             await workers.run(discard_views, unused)
         await self.broadcast({"seq": None, "chat_id": cid, "event": "chat.deleted",
                               "data": {"id": cid}, "ts": time.time()})
+        for agent_id in homeless:
+            self.resident_changed(agent_id)
         return {}
 
     # How many accepted client ids are remembered in memory. A phone resends
@@ -6803,7 +6817,7 @@ class Server:
         card = self.db.divan.get_card(str(d.get("item_id") or ""), agent=True)
         # An item of a product this caller may not know of is no item: said
         # before `may`, so the two refusals cannot tell a hidden one from none.
-        if card is None or not divanmod.sees(actor, self.db.divan.get_project(card["project_id"])):
+        if card is None or not divanmod.sees(actor, self.db.divan.get_project(card["project_id"]), card):
             raise Err("no_such_item", "no such item")
         if not divanmod.may(actor, action, card):
             raise Err("not_allowed", f"you may not {action} this item")
@@ -7258,9 +7272,13 @@ class Server:
         note = " ".join(str(d.get("note") or "").split())
         if decision == "reject" and not note:
             raise Err("bad_card", "say why: the person reads the note")
+        # The request as the admin was shown it (`request.digest`).
+        digest = d.get("digest") or ""
+        if not (isinstance(digest, str) and (not digest or golivemod.DIGEST_RE.match(digest))):
+            raise Err("bad_card", "digest is the one board.item.get gave with the request")
         self._board_write(actor)
         try:
-            await self.golive.decide(card["request_ref"], decision, note)
+            await self.golive.decide(card["request_ref"], decision, note, digest)
         except golivemod.Refused as exc:
             raise Err("request_refused", str(exc))
         # Read straight away, so the card moves now and its activity says who
@@ -7844,6 +7862,8 @@ class Server:
         n = sum(1 for r in self.db.residents.routines(res["agent_id"])
                 if r["enabled"] and r["created_by"] not in residentsmod.HIDDEN)
         home = self.db.get_chat(res["home_chat_id"]) if res.get("home_chat_id") else None
+        if home is not None and home.get("background"):
+            home = None
         look: dict = {}
         if not _agentless(res["agent_id"]):
             try:
@@ -7858,7 +7878,10 @@ class Server:
                 look[k] = res[k]
         if not look.get("label"):
             look["label"] = (home or {}).get("title") or (res["agent_id"] or "").split(":", 1)[-1]
+        # A home that is gone is no home: a screen that opened the id held
+        # would open a chat that is not there. `resident.home` opens a new one.
         return {**residentsmod.public(res), **look, "routines": n,
+                "home_chat_id": home["id"] if home is not None else None,
                 # Deciding on its own routines right now.
                 "settling": res["agent_id"] in self.db.residents.settling(),
                 "last": (home or {}).get("last_preview") or "",

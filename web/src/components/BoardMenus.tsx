@@ -279,7 +279,11 @@ const FIELD: Record<FilterField, { label: Key; lead: ReactNode }> = {
 interface FilterChoice { value: string; label: string; lead?: ReactNode }
 
 function choicesOf(field: FilterField, people: BoardPerson[], labels: string[]): FilterChoice[] {
-  if (field === 'kind') return KINDS.map((k) => ({ value: k, label: kindName(k), lead: <KindGlyph kind={k} /> }));
+  // The Board and the Backlog filtered here draw no epics (`onBoard`): those are
+  // the Roadmap's, so a filter for them would match nothing.
+  if (field === 'kind') {
+    return KINDS.filter((k) => k !== 'epic').map((k) => ({ value: k, label: kindName(k), lead: <KindGlyph kind={k} /> }));
+  }
   if (field === 'state') {
     return BOARD_STATES.map((s) => ({ value: s, label: stateName(s), lead: <StateGlyph icon={COLUMN_ICON[s]} /> }));
   }
