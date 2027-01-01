@@ -56,7 +56,16 @@ const MINIMAL = {
   translation_display_v0: [{ source_text: 'Hello', translated_text: 'Bonjour' }, 'Bonjour'],
 };
 const names = Object.keys(MINIMAL);
-check('every widget the server offers has a card', names.length === 13 && names.every((n) => W.widgetName(P + n) === n));
+// The daemon's own list of the cards it offers, read off its `TOOLS` table.
+const served = (() => {
+  const py = fs.readFileSync(path.join(root, '..', 'daemon', 'divan', 'widgets.py'), 'utf8');
+  const start = py.indexOf('TOOLS: dict');
+  return [...py.slice(start, py.indexOf('\n}\n', start)).matchAll(/^    "(\w+)": \(/gm)].map((m) => m[1]);
+})();
+check('every widget the server offers has a card',
+  served.length > 0 && JSON.stringify([...names].sort()) === JSON.stringify([...served].sort())
+  && names.every((n) => W.widgetName(P + n) === n),
+  `server: ${served.join(' ')}\n     cards: ${names.join(' ')}`);
 
 for (const [name, [input, word]] of Object.entries(MINIMAL)) {
   check(`${name}: drawable from its minimal input`, W.widgetOf(P + name, input, true) === name);

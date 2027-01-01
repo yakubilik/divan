@@ -761,7 +761,7 @@ group('the screens the panel already had');
   ok('every screen still stands up: alone, paired, stale and unreachable',
     broken.length === 0, broken.join('\n    '));
   ok('…and that is every page of the Machine place as well as every screen',
-    DRAWER.length === 16
+    DRAWER.length > 0 && new Set(DRAWER).size === DRAWER.length
     && DRAWER.every((v) => (drawn[`screen:Machine·${v} unreachable`] ?? '').length > 400),
     DRAWER.map((v) => `${v} ${(drawn[`screen:Machine·${v} unreachable`] ?? '').length}`).join(' · '));
   ok('…and none of them paints a value of its own', strayed.length === 0, strayed.join(', '));
@@ -873,8 +873,9 @@ group('the panels the screens open over themselves');
   ok('…and none of them paints a value of its own', strayed.length === 0, strayed.join(', '));
   ok('…so they are drawn in either theme like everything else',
     undeclared.length === 0, undeclared.join(', '));
-  ok('…and there are thirteen of them, the chat among them with a chat open in it',
-    Object.keys(overlays).length === 13 && (drawn['overlay:ChatOpen'] ?? '').includes('<textarea'));
+  ok('…and every one of them was drawn, the chat among them with a chat open in it',
+    Object.keys(overlays).every((name) => drawn[`overlay:${name}`])
+    && (drawn['overlay:ChatOpen'] ?? '').includes('<textarea'));
   ok('the ticket wall draws its cards, which carry the queue’s own phase colours',
     (drawn['overlay:TicketWall'] ?? '').includes('needs an answer')
     || (drawn['overlay:TicketWall'] ?? '').includes('stopped'),

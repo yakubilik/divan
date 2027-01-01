@@ -192,17 +192,29 @@ const OLD = [
 ];
 for (const [file, re] of OLD) ok(`${file}: no Spinner where an agent works`, !re.test(src(file)));
 
-// The loading that is not an agent keeps its Spinner, place for place. The
-// chat screen's third is the mic button while dictation opens or finishes.
-const KEPT = {
-  'app/chat/[id].tsx': 3, 'app/chat/index.tsx': 1, 'app/login-web.tsx': 2, 'app/move-signin.tsx': 2,
-  'app/office.tsx': 1, 'app/screen.tsx': 1, 'app/ticket/[id].tsx': 3, 'app/ticket-about/[id].tsx': 1,
-  'src/components/chat.tsx': 2, 'src/components/plane.tsx': 1,
-};
-for (const [file, n] of Object.entries(KEPT)) {
-  const got = (src(file).match(/<Spinner\b/g) || []).length;
-  ok(`${file}: its ${n} non-agent Spinner${n > 1 ? 's' : ''} unchanged`, got === n, String(got));
-}
+// The loading that is not an agent keeps its Spinner, place for place: each
+// place by what it waits on, so a Spinner that goes missing is noticed and a
+// new one elsewhere in the same file is not a failure here.
+const KEPT = [
+  ['app/chat/[id].tsx', 'older messages loading', /ListFooterComponent=\{loadingEarlier \? \(\s*<View[^>]*><Spinner\b/],
+  ['app/chat/[id].tsx', 'an attachment uploading', /length: uploading[\s\S]{0,300}?<Spinner\b/],
+  ['app/chat/[id].tsx', 'the mic while dictation opens or finishes', /dictation\.phase === 'opening' \|\| dictation\.phase === 'finishing'\s*\?\s*<Spinner\b/],
+  ['app/chat/index.tsx', 'a new chat starting', /\{starting \? <Spinner\b/],
+  ['app/login-web.tsx', 'the sign-in page loading', /renderLoading=\{\(\) => \(\s*<View[^>]*><Spinner\b/],
+  ['app/login-web.tsx', 'the caught code being sent', /\{sending \? \(\s*<View[^>]*>\s*<Spinner\b/],
+  ['app/move-signin.tsx', 'the source machine being read', /\{scanning \? \(\s*<View[^>]*>\s*<Spinner\b/],
+  ['app/move-signin.tsx', 'the step in progress', /state === 'now' \? <View[^>]*><Spinner\b/],
+  ['app/office.tsx', 'the office page loading', /\{loading && \(\s*<View[^>]*>\s*<Spinner\b/],
+  ['app/screen.tsx', 'screen sharing turning on', /\{busy \? <Spinner\b/],
+  ['app/ticket/[id].tsx', 'the ticket loading', /alignItems: 'center', justifyContent: 'center' \}\}><Spinner size=\{22\}/],
+  ['app/ticket/[id].tsx', 'a reply being sent', /\{busy \? <Spinner\b/],
+  ['app/ticket/[id].tsx', 'a run starting', /run\.loading && !run\.turns\.length[\s\S]{0,200}?<Spinner\b/],
+  ['app/ticket-about/[id].tsx', 'the page loading', /alignItems: 'center', justifyContent: 'center' \}\}><Spinner size=\{22\}/],
+  ['src/components/chat.tsx', 'a message being sent', /out === 'sending' && \([\s\S]{0,200}?<Spinner\b/],
+  ['src/components/chat.tsx', 'a tool that has not answered', /\{pending \? <Spinner \/>/],
+  ['src/components/plane.tsx', 'the page loading', /\{loading && \(\s*<View[^>]*>\s*<Spinner\b/],
+];
+for (const [file, what, re] of KEPT) ok(`${file}: keeps its Spinner for ${what}`, re.test(src(file)));
 
 // ── the vendored copy is upstream's ─────────────────────────────────────────
 // Each file against its SHA-256 at the vendored commit (VENDORED.md), with the

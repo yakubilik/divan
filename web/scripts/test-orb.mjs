@@ -163,19 +163,32 @@ ok('RunLog\'s live line and TicketChat\'s running step no longer turn a Spinner'
   !/<Spinner size=\{11\} \/>\s*<span[^>]*>(working…|\{t\('runLogWorking'\)\})/.test(src('src/components/RunLog.tsx'))
   && !/step\.state === 'running' \? <Spinner/.test(src('src/components/TicketChat.tsx')));
 
-// Loading that is not an agent keeps its Spinner, place for place. The chat
-// box's send disc, with its spinner, is `SendButton` now.
-const KEPT = {
-  'src/components/ChatComposer.tsx': 2, 'src/components/SendButton.tsx': 1,
-  'src/components/ChatView.tsx': 1, 'src/components/Mic.tsx': 2,
-  'src/components/RunLog.tsx': 2, 'src/components/TicketChat.tsx': 1,
-  'src/screens/Fleet.tsx': 1, 'src/screens/Onboarding.tsx': 2, 'src/screens/Preferences.tsx': 4,
-  'src/screens/Screen.tsx': 1, 'src/screens/Update.tsx': 1, 'src/screens/Ustabasi.tsx': 1,
-};
-for (const [file, n] of Object.entries(KEPT)) {
-  const got = (src(file).match(/<Spinner\b/g) || []).length;
-  ok(`${file}: its ${n} non-agent Spinner${n > 1 ? 's' : ''} unchanged`, got === n, `${got}`);
-}
+// Loading that is not an agent keeps its Spinner, place for place: each place
+// by what it waits on, so a Spinner that goes missing is noticed and a new one
+// elsewhere in the same file is not a failure here. The chat box's send disc,
+// with its spinner, is `SendButton` now.
+const KEPT = [
+  ['src/components/ChatComposer.tsx', 'the attachment tray while busy', /\{busy && <Spinner\b/],
+  ['src/components/ChatComposer.tsx', 'dictation installing', /mic\.state === 'installing' && \(\s*<div[^>]*>\s*<Spinner\b/],
+  ['src/components/SendButton.tsx', 'a message being sent', /mode === 'sending' \? <Spinner\b/],
+  ['src/components/ChatView.tsx', 'the chat loading', /log\.loading && !log\.items\.length && \(\s*<div[^>]*><Spinner\b/],
+  ['src/components/Mic.tsx', 'the mic opening', /waiting \|\| mic\.state === 'opening'\s*\? <Spinner\b/],
+  ['src/components/Mic.tsx', 'dictation installing', /mic\.state !== 'installing'\) return null;[\s\S]{0,200}?<Spinner\b/],
+  ['src/components/RunLog.tsx', 'a run starting', /run\.loading && !run\.turns\.length[\s\S]{0,200}?<Spinner\b/],
+  ['src/components/RunLog.tsx', 'a tool call with no answer yet', /\{running \? <Spinner\b/],
+  ['src/components/TicketChat.tsx', 'a reply being sent', /\{busy \? <Spinner\b/],
+  ['src/screens/Fleet.tsx', 'a refresh in progress', /\{busy \? <Spinner\b/],
+  ['src/screens/Onboarding.tsx', 'the daemon being checked', /probe\.state === 'checking' \? <Spinner\b/],
+  ['src/screens/Onboarding.tsx', 'the connection being made', /s3 === 'active' \? <Spinner\b/],
+  ['src/screens/Preferences.tsx', 'a sign-in sheet waiting', /function Waiting\([\s\S]{0,300}?<Spinner\b/],
+  ['src/screens/Preferences.tsx', 'the sign-in finishing', /<Spinner\b[^>]*\/>\{' '\}\{t\('preferenWaitingForYouTo'\)\}/],
+  ['src/screens/Preferences.tsx', 'the sign-in being prepared', /<Spinner\b[^>]*\/>\{' '\}\{t\('preferenPreparingTheSignIn'\)\}/],
+  ['src/screens/Preferences.tsx', 'the accounts loading', /slot\.loading\.accounts && <Spinner\b/],
+  ['src/screens/Screen.tsx', 'the first frame of a shared screen', /live && !slots\[front\] && !error && \(\s*<div[^>]*><Spinner\b/],
+  ['src/screens/Update.tsx', 'the machines being read', /\{working \? <Spinner\b/],
+  ['src/screens/Ustabasi.tsx', 'the queue being read', /<Spinner\b[^>]*\/>\{' '\}\{tl\('ustabasiReadingTheQueue'\)\}/],
+];
+for (const [file, what, re] of KEPT) ok(`${file}: keeps its Spinner for ${what}`, re.test(src(file)));
 ok('the kit\'s Spinner itself is unchanged', /export function Spinner\(\{ size = 14, color = C\.accent \}/.test(src('src/ui/kit.tsx'))
   && /animation: 'rac-spin 0\.8s linear infinite'/.test(src('src/ui/kit.tsx')));
 
