@@ -91,7 +91,7 @@ async function main() {
   // ── a change longer than the card ─────────────────────────────────────────
   await section('a change longer than the card', async () => {
     const content = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join('\n');
-    await draw(card({ tool: 'Write', input: { file_path: '/Users/someone/.zshrc', content }, preview: 'Write /Users/someone/.zshrc', cwd: '/r/walk' }));
+    await draw(card({ tool: 'Write', input: { file_path: '/Users/you/.zshrc', content }, preview: 'Write /Users/you/.zshrc', cwd: '/r/walk' }));
     const cutDiff = words();
     await act(async () => { pressable(withText('Show 22 more'))[0].props.onPress(); });
     check('a change longer than the card says how many lines are left and opens whole, and a file outside the chat folder is named in full',
