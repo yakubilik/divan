@@ -96,6 +96,7 @@ export function answered(snap: Partial<DivanSnapshot> | null | undefined, at: nu
       at: typeof snap?.at === 'number' ? snap.at : at,
       projects: snap?.projects ?? [],
       cards: snap?.cards ?? [],
+      unfiled: snap?.unfiled ?? [],
       agents: snap?.agents ?? [],
       quota: snap?.quota ?? null,
       activity: snap?.activity ?? {},
@@ -387,6 +388,7 @@ export interface DivanView {
   hosts: HostView[];
   projects: MergedProject[];
   cards: MergedCard[];
+  unfiled: MergedCard[];
   agents: MergedAgent[];
   totals: Totals;
   quota: MergedQuota;
@@ -494,6 +496,7 @@ export function merge(list: HostEntry[], now: number): DivanView {
   }
 
   const cards: MergedCard[] = [];
+  const unfiled: MergedCard[] = [];
   const agents: MergedAgent[] = [];
   for (const e of list) {
     const h = byId.get(e.id)!;
@@ -502,6 +505,10 @@ export function merge(list: HostEntry[], now: number): DivanView {
     for (const c of snap.cards) {
       cards.push({ ...c, host: h.id, hostName: h.name, machine: (c.machine || '').trim() || h.machine,
                    projectKey: keyOf.get(`${h.id}:${c.project_id}`) ?? '', stale: h.stale });
+    }
+    for (const c of snap.unfiled ?? []) {
+      unfiled.push({ ...c, host: h.id, hostName: h.name, machine: (c.machine || '').trim() || h.machine,
+                     projectKey: '', stale: h.stale });
     }
     for (const a of snap.agents) {
       agents.push({ ...a, host: h.id, hostName: h.name, machine: (a.machine || '').trim() || h.machine,
@@ -515,6 +522,7 @@ export function merge(list: HostEntry[], now: number): DivanView {
   for (const e of list) {
     const h = byId.get(e.id)!;
     for (const p of e.state.snapshot?.projects ?? []) {
+      if (p.hidden) continue;
       const key = projectKey(p);
       const found = byKey.get(key);
       if (!found) {
@@ -646,9 +654,10 @@ export function merge(list: HostEntry[], now: number): DivanView {
   // machine is unreachable, and nothing but a person changes it. What cannot be
   // carried over is what an agent is *doing*, which is why running and unknown
   // are two counters and not one.
+  const all = [...cards, ...unfiled];
   const totals: Totals = {
-    needsYou: cards.filter(waiting).length,
-    stuck: cards.filter(stuck).length,
+    needsYou: all.filter(waiting).length,
+    stuck: all.filter(stuck).length,
     running: agents.filter((a) => !a.unknown && !stopped.has(a.host)).length,
     unknown: agents.filter((a) => a.unknown).length,
     queued: cards.filter((c) => c.column === 'queued').length,
@@ -664,7 +673,7 @@ export function merge(list: HostEntry[], now: number): DivanView {
       : [...history.values()].reduce((n, a) => n + (a.today || 0), 0),
   };
 
-  return { hosts, projects, cards, agents, totals, quota: fleetQuota(hosts), now };
+  return { hosts, projects, cards, unfiled, agents, totals, quota: fleetQuota(hosts), now };
 }
 
 /** The branches of a product that is on two machines. A branch is a face of the

@@ -281,8 +281,9 @@ from a shell with `divan project create | update`.
 **A card the board cannot place is not lost and does not become a product.** The
 mirror below files the coding queue's tickets, and a ticket may name a folder no
 product owns. It goes to the one hidden holding row every database is migrated
-with: in no project list, in no dashboard count, on nobody's board, and carried
-on `divan.snapshot` as `unfiled` so that it can be seen and filed. It moves onto
+with: in no project list, in no project's count and on nobody's board, carried
+on `divan.snapshot` as `unfiled` so that it can be seen, answered when waiting
+on a person (counted in `needsYou` and `stuck`), and filed. It moves onto
 a real board on the first poll after a product claims its path. Which product a
 ticket belongs to is read off the **path** before the name — the ticket in
 `~/projects/babysee/app` is babysee's because babysee owns that folder — and no

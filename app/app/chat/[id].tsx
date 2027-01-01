@@ -710,9 +710,14 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
 
   // HANDOVER §4.8: the cards this conversation filed.
   const view = useDivanView();
-  const cardsNow = useRef(view.cards);
-  cardsNow.current = view.cards;
-  const openTicket = (n: number) => go(() => router.push(ticketRoute(cardsNow.current, n)));
+  const hostId = host?.id ?? null;
+  const hostCards = useMemo(() => {
+    const all = [...view.cards, ...(view.unfiled ?? [])];
+    return hostId ? all.filter((c) => c.host === hostId) : all;
+  }, [view.cards, view.unfiled, hostId]);
+  const cardsNow = useRef(hostCards);
+  cardsNow.current = hostCards;
+  const openTicket = (n: number) => go(() => router.push(ticketRoute(cardsNow.current, n, hostId)));
   // A ticket filed with no board card says its own status in the queue, so the
   // queue is asked while this chat has filed anything — once for the screen.
   const filesTickets = useMemo(() => (events ?? []).some((e: any) =>
@@ -725,7 +730,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   const queueWords = useMemo(() => (queue?.tickets ?? []).map((t) => `${t.id}:${t.status}:${t.round}`).join(','), [queue]);
   // …and the same for a board card a ticket has: its column and its agent's
   // status (the ring and pill), its title and its latest detail (the dropdown).
-  const boardWords = useMemo(() => cardWords(view.cards), [view.cards]);
+  const boardWords = useMemo(() => cardWords(hostCards), [hostCards]);
   const links = (results: any[]) => {
     const rows = results.map((r) => (r && !r.is_error ? filedBy(r.output) : null))
       // A folded run can file the same ticket twice: one card for it.
@@ -782,7 +787,8 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
         <View style={{ gap: 8 }}>
           {widgetOf(item.data.tool, item.data.input, !!item.result && !item.result.is_error) ? (
             <CardBoundary fallback={<ToolCard id={item.data.id} tool={item.data.tool} input={item.data.input} result={item.result} />}>
-              <Widget tool={item.data.tool} input={item.data.input} shown answer={answers.get(item.data.id)}
+              <Widget id={`${hostId ?? ''}:${id ?? ''}:${item.data.id ?? ''}`}
+                tool={item.data.tool} input={item.data.input} shown answer={answers.get(item.data.id)}
                 onSend={async (t) => {
                   try { await send(id!, t, []); }
                   catch (e: any) { alert(T('notSent'), e?.message || T('error')); throw e; }

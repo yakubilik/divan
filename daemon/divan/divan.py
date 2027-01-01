@@ -2953,8 +2953,9 @@ class Board:
         out of a folder this computer's board knows nothing about is a card in
         the holding place, and it travels here so that it can be seen and filed
         rather than quietly waiting in a project nobody made. It is deliberately
-        *not* in `projects`: it is in no count, no dashboard total and no
-        product's board, because a strange folder is not a product.
+        *not* in `projects`: it is in no project's count and on no product's
+        board, because a strange folder is not a product, though a question or a
+        stopped run on it still counts among what needs a person.
 
         `activity` is what git says about the repositories those products own —
         the one thing on the answer that is not the board. It is keyed by path

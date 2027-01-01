@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { PROVIDERS, type CliAccount, type Provider, type ProviderCatalog } from './protocol';
 
 /** Every model a chat can be on: the list every client reads, and the older
@@ -21,10 +22,23 @@ export function modelEffort(cat: ProviderCatalog | null | undefined, model: stri
 }
 
 export function chatLimits(provider: string, turns: string, budget: string) {
-  return provider === 'claude' ? {
-    max_turns: turns.trim() ? Number(turns) : null,
-    max_budget_usd: budget.trim() ? Number(budget.replace('$', '')) : null,
-  } : {};
+  if (provider !== 'claude') return {};
+  const rawTurns = turns.trim();
+  let max_turns: number | null = null;
+  if (rawTurns) {
+    const n = Number(rawTurns);
+    if (!Number.isInteger(n) || n <= 0) throw new Error(t('errInvalidLimit'));
+    max_turns = n;
+  }
+  const rawBudget = budget.trim();
+  let max_budget_usd: number | null = null;
+  if (rawBudget) {
+    const cleaned = rawBudget.replace(/^\$/, '').trim().replace(',', '.');
+    const n = cleaned ? Number(cleaned) : NaN;
+    if (!Number.isFinite(n) || n <= 0) throw new Error(t('errInvalidLimit'));
+    max_budget_usd = n;
+  }
+  return { max_turns, max_budget_usd };
 }
 
 type Model = ProviderCatalog['models'][number];

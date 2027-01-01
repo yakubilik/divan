@@ -150,8 +150,11 @@ interface ParticlePack { alternative?: string; yes_no?: string; not_yes_no?: str
  *
  *  Empty for anything that does not fit, which is the screen's signal to offer
  *  the reply box instead. */
-export function answers(question: string): string[] {
-  const text = (question || '').replace(/\s+/g, ' ').trim();
+const SINGLE_LINE = (s: string) => !/[\r\n\x00-\x1f\x7f\u2028\u2029]/.test(s);
+
+export function answers(question: string, hostId?: string | null): string[] {
+  const raw = String(question || '');
+  const text = raw.replace(/\s+/g, ' ').trim();
   if (!text.endsWith('?')) return [];
   // The last sentence only: the lines before it are the worker explaining
   // itself, and the choice is the thing it ends on.
@@ -163,14 +166,17 @@ export function answers(question: string): string[] {
   // halves are the answers. A plain yes-or-no offers only the yes: it is the
   // one answer safe to put on a button, since a no is rarely just a no — "not
   // yet", "not like that" — and the box under the pill is where that gets said.
-  const tr = pack<ParticlePack>('tr', 'app/waiting');
+  const tr = pack<ParticlePack>('tr', 'app/waiting', hostId);
   const alt = packRegex(tr?.alternative)?.exec(body);
   if (alt && alt[1] && alt[2]) {
     const pair = [alt[1].trim(), alt[2].trim()];
-    return pair.some((p) => p.length < 2 || p.length > ANSWER_CHARS) ? [] : pair.map(capital);
+    return pair.some((p) => p.length < 2 || p.length > ANSWER_CHARS || !SINGLE_LINE(p)) ? [] : pair.map(capital);
   }
   const notYesNo = packRegex(tr?.not_yes_no);
-  if (tr?.yes && packRegex(tr.yes_no)?.test(body) && !(notYesNo && notYesNo.test(body))) return [tr.yes];
+  const rawYes = typeof tr?.yes === 'string' ? tr.yes : '';
+  const yes = rawYes.trim();
+  if (yes && rawYes === yes && yes.length <= ANSWER_CHARS && SINGLE_LINE(yes)
+      && packRegex(tr?.yes_no)?.test(body) && !(notYesNo && notYesNo.test(body))) return [yes];
   if (OPENER.test(body)) return [];
   const parts = body.split(OR);
   if (parts.length !== 2) return [];
@@ -237,7 +243,7 @@ export interface Item {
 export function items(view: DivanView): Item[] {
   const at = new Map(view.projects.map((p, i) => [p.key, i]));
   const out: Item[] = [];
-  for (const card of view.cards) {
+  for (const card of [...view.cards, ...(view.unfiled ?? [])]) {
     const kind = kindOf(card);
     if (!kind) continue;
     const index = at.has(card.projectKey) ? at.get(card.projectKey)! : -1;
@@ -245,7 +251,7 @@ export function items(view: DivanView): Item[] {
     out.push({
       card,
       kind,
-      project: view.projects[index]?.name ?? card.branch,
+      project: view.projects[index]?.name ?? ((card.repo || '').split('/').filter(Boolean).pop() || card.branch),
       projectKey: card.projectKey,
       index,
       machine: card.machine,
@@ -256,7 +262,7 @@ export function items(view: DivanView): Item[] {
       asked: said.trim().endsWith('?'),
       // A card that is yours carries a title and no question: there is nobody
       // on the other end of an answer to it.
-      answers: kind === 'yours' ? [] : answers(said),
+      answers: kind === 'yours' ? [] : answers(said, card.host),
     });
   }
   return out.sort((a, b) => KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind)

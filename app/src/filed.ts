@@ -27,8 +27,12 @@ export function filedBy(output: string | null | undefined): Filed | null {
 
 /** Where a filed ticket opens on the phone: its card where a board has one,
  *  and the bare ticket where none does. */
-export function ticketRoute(cards: { id: string; host: string; ustabasi_id: number | null }[], id: number): string {
-  const card = cards.find((c) => c.ustabasi_id === id);
+export function ticketRoute(
+  cards: { id: string; host: string; ustabasi_id: number | null }[],
+  id: number,
+  host?: string | null,
+): string {
+  const card = cards.find((c) => c.ustabasi_id === id && (host == null || c.host === host));
   return card ? `/card/${card.id}?host=${card.host}&from=chat` : `/ticket/${id}?from=chat`;
 }
 
@@ -44,11 +48,12 @@ export function ticketRoute(cards: { id: string; host: string; ustabasi_id: numb
  *  "Queued" long after it was merged). */
 export function filedLabel(
   id: number,
-  cards: { ustabasi_id: number | null; column: DivanColumn }[],
+  cards: { ustabasi_id: number | null; column: DivanColumn; host?: string }[],
   snapshot: { tickets: { id: number; status: TicketStatus }[] } | null | undefined,
   T: (key: Key, params?: Record<string, string | number>) => string,
+  host?: string | null,
 ): string {
-  const card = cards.find((c) => c.ustabasi_id === id);
+  const card = cards.find((c) => c.ustabasi_id === id && (host == null || c.host === host));
   const column = card ? COLUMN_LABEL[shown(card.column)] : undefined;
   if (column) return T(column);
   const ticket = snapshot?.tickets?.find((t) => t.id === id);
