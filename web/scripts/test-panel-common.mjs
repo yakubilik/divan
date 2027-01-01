@@ -757,7 +757,7 @@ try {
     const chatOlder = { ...chatNew, id: 'c-older', title: 'Older chat', updated_at: 150 };
 
     const hostEl = document.getElementById('root');
-    const r = createRoot(hostEl);
+    let r = createRoot(hostEl);
     try {
       // Failed delete keeps DeleteChatDialog open and shows the error.
       let closed = false;
@@ -880,6 +880,21 @@ try {
 
         await React.act(async () => { r.render(React.createElement(B.App)); });
         await tick(60);
+        assert.equal(dom.window.location.pathname, '/chats/c-new');
+
+        // Reloading on an existing older chat honours that chat instead of jumping to c-new.
+        await React.act(async () => { r.unmount(); });
+        dom.window.history.replaceState(null, '', '/chats/c-older');
+        const rOlder = createRoot(hostEl);
+        await React.act(async () => { rOlder.render(React.createElement(B.App)); });
+        await tick(30);
+        assert.equal(dom.window.location.pathname, '/chats/c-older');
+        await React.act(async () => { rOlder.unmount(); });
+
+        dom.window.history.replaceState(null, '', '/chats/c-new');
+        r = createRoot(hostEl);
+        await React.act(async () => { r.render(React.createElement(B.App)); });
+        await tick(30);
         assert.equal(dom.window.location.pathname, '/chats/c-new');
 
         // Open menu -> Delete chat -> fails first: dialog stays open with error, address stays /chats/c-new.

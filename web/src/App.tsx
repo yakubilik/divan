@@ -236,16 +236,17 @@ export function App() {
     const onWanted = wanted && fleet.hosts[wanted]?.chats.some((c) => c.id === chatId);
     const key = onWanted ? wanted : (wanted && fleet.hosts[wanted]?.unheard?.chats ? null : hostOfChat(chatId));
     if (key) {
-      chatHonoured.current = true;
+      // `chatHonoured` flips on the render that receives `sel`, so the
+      // newest-chat effect below does not take over in this commit pass.
       // The chat is the page that was opened, not a step from it.
       landing.current = true;
       select(key, chatId);
       return;
     }
-    if (fleet.order.every((k) => !fleet.hosts[k]?.unheard?.chats)) {
+    if (fleet.order.length > 0 && !fleet.pending && fleet.order.every((k) => !fleet.hosts[k]?.unheard?.chats)) {
       chatHonoured.current = true;
     }
-  }, [fleet.ready, fleet.hosts, fleet.order, sel, hostOfChat]);
+  }, [fleet.ready, fleet.pending, fleet.hosts, fleet.order, sel, hostOfChat]);
 
   // …and the same for a card: a link to one is a link to a card on whichever
   // machine has it, and which machine that is cannot be known until that
