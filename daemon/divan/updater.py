@@ -555,9 +555,8 @@ class Updater:
             out.append("unpushed commits")
         if not self.is_idle():
             out.append("a turn is running")
-        if self.failed:
-            out.append(f"the update to {self.failed.get('commit')} failed; "
-                       "waiting for a newer commit")
+        # A commit that would not install holds the loop only (`tick`): a
+        # person may still ask for it, and the reason is in `error`.
         return out
 
     def _held_reason(self) -> str:
@@ -1118,6 +1117,9 @@ class Updater:
             await self.announce({"event": "update.available", **self.state})
             if self.state["auto"]:
                 blocked = self.blockers()
+                if self.failed:
+                    blocked.append(f"the update to {self.failed.get('commit')} failed; "
+                                   "waiting for a newer commit")
                 if blocked:
                     log.info("update available (%d behind%s) but held: %s",
                              behind, ", panel stale" if web_todo else "",
