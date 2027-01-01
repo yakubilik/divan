@@ -20,6 +20,8 @@ import { SendButton } from '../../src/components/send-button';
 import { Icon, SmallButton, Spinner, Text, TextInput } from '../../src/components/ui';
 import { alert, measure, openMenu, prompt, replaceMenu, type MenuItem } from '../../src/components/overlay';
 import { PlusMenu, type PlusAction } from '../../src/components/plus-menu';
+import { SecretSheet } from '../../src/components/secret-sheet';
+import { formatSecretMessage, matchSecretPrefix, parseSecretCommand, secretCommandLabel, secretCommands } from '../../src/secret-input';
 import { GalleryProvider } from '../../src/components/media';
 import { isPhoto } from '../../src/media-size';
 import { CardBoundary, Widget } from '../../src/components/widget';
@@ -154,6 +156,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   // (null when they are all back in), and whether they are going out.
   const [plusAt, setPlusAt] = useState<{ x: number; y: number } | null>(null);
   const [plusOpen, setPlusOpen] = useState(false);
+  const [secretBox, setSecretBox] = useState<{ label: string; fromSlash: boolean } | null>(null);
   const [boxSize, setBoxSize] = useState({ width: 0, height: 0 });
   const scheme = useScheme();
   const plusRef = useRef<View>(null);
@@ -499,11 +502,30 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
     });
   }
   useEffect(() => () => sendWatch.current?.stop(), []);
+  const secretCmds = secretCommands(T('secretSlashAliases'));
+  const openSecret = (label = '', fromSlash = false) => {
+    if (fromSlash) clearComposer();
+    setSecretBox({ label, fromSlash });
+  };
+  async function sendSecret(placeholder: string, label: string) {
+    const draft = secretBox?.fromSlash ? '' : box.current.text;
+    const atts = box.current.pending;
+    const body = formatSecretMessage(placeholder, label, draft);
+    clearComposer(); setPending([]);
+    spokenTo.current = true;
+    await sendNow(body, atts);
+  }
   async function onSend() {
     // A voice note kept from a failed upload goes with this message.
     if (voice) { await sendVoice(voice); return; }
     const t = text.trim();
     if (!t && pending.length === 0) return;
+    const slash = parseSecretCommand(t, secretCmds);
+    if (slash) {
+      if (!online) { alert(T('noConnection'), T('secretOffline')); return; }
+      openSecret(slash.label, true);
+      return;
+    }
     const atts = pending;
     clearComposer(); setPending([]);
     spokenTo.current = true;
@@ -561,6 +583,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
     { key: 'camera', label: T('camera'), icon: 'photo_camera', run: takePhoto },
     { key: 'video', label: T('video'), icon: 'videocam', run: pickVideo },
     { key: 'file', label: T('file'), icon: 'draft', run: pickFile },
+    { key: 'secret', label: T('secret'), icon: 'lock', run: () => openSecret('', false) },
   ];
 
   // ── voice ──────────────────────────────────────────────────────────────
@@ -969,6 +992,22 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
 
       {/* Composer */}
       <View style={{ paddingHorizontal: 10, paddingBottom: composerBottom, gap: 8 }}>
+        {!recording && !dictation.active && online && matchSecretPrefix(text, secretCmds) && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`${T('secretSlash')} ${T('secretSlashHint')}`}
+            onPress={() => openSecret(secretCommandLabel(text, secretCmds), true)}
+            style={{
+              alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 8,
+              backgroundColor: c.card, borderWidth: 1, borderColor: c.lineStrong,
+              borderRadius: 14, paddingHorizontal: 12, paddingVertical: 8,
+            }}
+          >
+            <Icon name="lock" size={16} color={c.muted} />
+            <Text mono style={{ fontSize: 13, fontWeight: '600' }}>{T('secretSlash')}</Text>
+            <Text style={{ fontSize: 13, color: c.text2 }}>{T('secretSlashHint')}</Text>
+          </Pressable>
+        )}
         {(pending.length > 0 || uploading > 0 || !!voice) && (
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center', paddingHorizontal: 4, paddingTop: 6 }}>
             {/* A picture waiting to be sent is shown as the picture. The name of
@@ -1126,6 +1165,14 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
             onPick={(a) => { setPlusOpen(false); void a.run(); }} />
         )}
       </View>
+
+      {secretBox && (
+        <SecretSheet
+          initialLabel={secretBox.label}
+          onClose={() => setSecretBox(null)}
+          onSend={sendSecret}
+        />
+      )}
 
       {/* What is about to happen if the finger lets go. Drawn over everything
           and touchable by nothing: a drag in flight belongs to the system. */}
