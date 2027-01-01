@@ -826,7 +826,10 @@ class PlaneGateway:
                               if d and not d.lower().startswith("frame-ancestors"))
                 if not v:
                     continue
-            if lk == "location" and v.startswith(self.upstream):
+            if lk == "location" and (
+                v == self.upstream
+                or v.startswith((self.upstream + "/", self.upstream + "?", self.upstream + "#"))
+            ):
                 v = origin + v[len(self.upstream):]
             out.append((lk.encode("latin-1"), v.encode("latin-1")))
         out.append((b"content-security-policy",

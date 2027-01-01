@@ -107,6 +107,7 @@ export async function copyForAMinute(source: string | Promise<string>): Promise<
         throw err;
       },
     );
+    blob.catch(() => {});
     try {
       await navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })]);
       if (hasErr) throw sourceErr;

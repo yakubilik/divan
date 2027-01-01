@@ -337,6 +337,46 @@ try {
   });
   assert.equal(written.at(-1), '', 'Clipboard is cleared on the first press after a minute');
 
+  // Promise-backed copyForAMinute propagates secret_expired / secret_not_shared so ShareChip marks itself expired.
+  for (const code of ['secret_expired', 'secret_not_shared']) {
+    B.useFleet.setState({
+      call: async (_host, type) => {
+        assert.equal(type, 'secret.copy');
+        await new Promise((r) => realSetTimeout(r, 10));
+        const err = new Error(code);
+        err.code = code;
+        throw err;
+      },
+    });
+    const svc = `rac-secret-${code.replace(/_/g, '-')}`;
+    await React.act(async () => {
+      root.render(
+        React.createElement(
+          B.ShareContext.Provider,
+          { value: { hostKey: 'alpha', chatId: 'c1', sentAt: nowSec } },
+          React.createElement(B.ShareChip, { key: svc, service: svc, label: 'Expiring key' }),
+        ),
+      );
+    });
+    const expBtn = () => w.document.querySelector(`button[data-share="${svc}"]`);
+    assert.equal(expBtn().disabled, false);
+    await React.act(async () => {
+      inGesture = true;
+      expBtn().click();
+      inGesture = false;
+      await new Promise((r) => realSetTimeout(r, 30));
+    });
+    assert.equal(expBtn().disabled, true, `ShareChip disables after ${code}`);
+    assert.match(expBtn().textContent, /expired/);
+  }
+  B.useFleet.setState({
+    call: async (_host, type, data) => {
+      assert.equal(type, 'secret.copy');
+      await new Promise((r) => realSetTimeout(r, 10));
+      return { value: `val-for-${data.service}` };
+    },
+  });
+
   // Insecure origin fallback: first click fetches over the socket (gesture expired for execCommand),
   // second click copies synchronously from held memory inside the gesture.
   Object.defineProperty(w, 'isSecureContext', { value: false, configurable: true });
@@ -440,8 +480,10 @@ try {
   assert.equal(gammaProj.planeHost, null);
 
   const passRequests = [];
-  globalThis.fetch = w.fetch = async (url) => {
+  const passOpts = [];
+  globalThis.fetch = w.fetch = async (url, opts) => {
     passRequests.push(String(url));
+    passOpts.push(opts);
     if (String(url).startsWith('http://beta.invalid:8790/')) {
       return {
         ok: true, status: 200,
@@ -470,6 +512,8 @@ try {
   });
   await React.act(async () => { await new Promise((r) => realSetTimeout(r, 20)); });
   assert.equal(passRequests.at(-1), 'http://beta.invalid:8790/plane/pass');
+  assert.notEqual(passOpts.at(-1)?.credentials, 'include', 'Cross-origin board pass request stays compatible with wildcard CORS');
+  assert.equal(passOpts.at(-1)?.headers?.Authorization, 'Bearer tok-b');
   const betaFrame = w.document.querySelector('iframe[data-plane]');
   assert.ok(betaFrame, 'Beta product board frames through Beta gateway');
   assert.equal(new URL(betaFrame.src).origin, 'http://beta.invalid:8791');

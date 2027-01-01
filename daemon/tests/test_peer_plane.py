@@ -82,9 +82,56 @@ def test_peer_board_keeps_remote_identity_paths_and_sessions(monkeypatch):
             assert "authorization" not in request.headers
             assert "divan_" not in request.headers.get("cookie", "")
             if request.url.path == "/workspace/":
-                return httpx.Response(200, headers={"content-type": "text/html",
-                                                    "cache-control": "public, max-age=3600"},
-                                      stream=httpx.ByteStream(b"<html><head></head><body>Board</body></html>"))
+                return httpx.Response(
+                    200,
+                    headers={"content-type": "text/html", "cache-control": "public, max-age=3600"},
+                    stream=httpx.ByteStream(
+                        b'<html><head><link rel="stylesheet" href="/assets/app.css">'
+                        b'<script type="module" src="/assets/entry.js"></script></head><body>Board</body></html>'
+                    ),
+                )
+            if request.url.path in ("/assets/entry.js", "/assets/chunk-1.js", "/assets/chunk-2.js"):
+                return httpx.Response(
+                    200,
+                    headers={"content-type": "text/javascript"},
+                    stream=httpx.ByteStream(f"export default '{request.url.path}';".encode()),
+                )
+            if request.url.path == "/assets/app.css":
+                return httpx.Response(
+                    200,
+                    headers={"content-type": "text/css"},
+                    stream=httpx.ByteStream(b"@font-face { src: url('/fonts/inter.woff2'); }"),
+                )
+            if request.url.path == "/fonts/inter.woff2":
+                return httpx.Response(
+                    200,
+                    headers={"content-type": "font/woff2"},
+                    stream=httpx.ByteStream(b"WOFF2"),
+                )
+            if request.url.path == "/assets/missing.js":
+                return httpx.Response(
+                    200,
+                    headers={"content-type": "text/html"},
+                    stream=httpx.ByteStream(b"<html><head></head><body>Fallback</body></html>"),
+                )
+            if request.url.path == "/start/":
+                return httpx.Response(
+                    302,
+                    headers={"location": "http://plane.invalid/workspace/?tab=issues#top"},
+                    stream=httpx.ByteStream(b""),
+                )
+            if request.url.path == "/relative-start/":
+                return httpx.Response(
+                    302,
+                    headers={"location": "/workspace/?tab=rel"},
+                    stream=httpx.ByteStream(b""),
+                )
+            if request.url.path == "/external-oauth/":
+                return httpx.Response(
+                    302,
+                    headers={"location": "https://idp.example.org/oauth/authorize?client_id=1"},
+                    stream=httpx.ByteStream(b""),
+                )
             if request.url.path == "/assets/root-abc.js":
                 return httpx.Response(200, headers={"content-type": "text/javascript",
                                                     "cache-control": "public, max-age=31536000, immutable",
@@ -147,13 +194,64 @@ def test_peer_board_keeps_remote_identity_paths_and_sessions(monkeypatch):
                                        headers={"x-divan-board-pass": first_context, "service-worker": "script"})
                 assert sw.status_code == 403
 
+                # Browser ES module sub-imports and CSS font subresources carry the asset's own URL in Referer.
+                chunk1 = await browser.get(
+                    "/assets/chunk-1.js",
+                    headers={"referer": "http://gateway.invalid:8791/assets/entry.js", "sec-fetch-dest": "script"},
+                )
+                assert chunk1.status_code == 200 and "/assets/chunk-1.js" in chunk1.text
+                chunk2 = await browser.get(
+                    "/assets/chunk-2.js",
+                    headers={"referer": "http://gateway.invalid:8791/assets/chunk-1.js", "sec-fetch-dest": "script"},
+                )
+                assert chunk2.status_code == 200 and "/assets/chunk-2.js" in chunk2.text
+                font = await browser.get(
+                    "/fonts/inter.woff2",
+                    headers={"referer": "http://gateway.invalid:8791/assets/app.css", "sec-fetch-dest": "font"},
+                )
+                assert font.status_code == 200 and font.content == b"WOFF2"
+                missing_js = await browser.get(
+                    "/assets/missing.js",
+                    headers={"referer": "http://gateway.invalid:8791/assets/entry.js", "sec-fetch-dest": "script"},
+                )
+                assert missing_js.status_code == 404 and "data-divan-peer" not in missing_js.text
+                api_from_js_ref = await browser.get(
+                    "/api/users/me/",
+                    headers={"referer": "http://gateway.invalid:8791/assets/entry.js", "sec-fetch-dest": "empty"},
+                )
+                assert api_from_js_ref.status_code == 401
+
+                # Same-origin Plane 302 redirects keep the board selector while external OAuth redirects stay untouched.
+                panel_referer = {"referer": "http://gateway.invalid:8790/"}
+                redir = await browser.get(
+                    f"/start/?{peer_plane.CONTEXT}={first_context}",
+                    headers=panel_referer,
+                )
+                assert redir.status_code == 302
+                assert redir.headers["location"] == (
+                    f"http://gateway.invalid:8791/workspace/?tab=issues&{peer_plane.CONTEXT}={first_context}#top"
+                )
+                followed = await browser.get(
+                    urlsplit(redir.headers["location"]).path + "?" + urlsplit(redir.headers["location"]).query,
+                    headers=panel_referer,
+                )
+                assert followed.status_code == 200 and "Board" in followed.text
+                ext_redir = await browser.get(
+                    f"/external-oauth/?{peer_plane.CONTEXT}={first_context}",
+                    headers=panel_referer,
+                )
+                assert ext_redir.status_code == 302
+                assert ext_redir.headers["location"] == "https://idp.example.org/oauth/authorize?client_id=1"
+
                 h_ctx = {"x-divan-board-pass": first_context}
                 result = await browser.get("/api/users/me/", headers=h_ctx)
                 assert (result.status_code, result.text) == (401, "sign in")
                 result = await browser.get("/api/private/", headers=h_ctx)
                 assert (result.status_code, result.text) == (403, "access denied")
                 result = await browser.get("/login/", headers={"referer": "http://gateway.invalid:8791" + loc})
-                assert result.headers["location"] == "http://gateway.invalid:8791/workspace/"
+                assert result.headers["location"] == (
+                    f"http://gateway.invalid:8791/workspace/?{peer_plane.CONTEXT}={first_context}"
+                )
                 assert "peer_desk_session-id=" in result.headers["set-cookie"]
                 browser.cookies.set("session-id", "dummy-local-session")
                 result = await browser.post("/api/workspace/settings/", json={"name": "Fixture"},
@@ -199,11 +297,51 @@ def test_peer_board_keeps_remote_identity_paths_and_sessions(monkeypatch):
                     before = len(authenticated)
                     assert (await browser.get("/workspace/", headers={"x-divan-board-pass": "local"})).status_code == 401
                     assert (await browser.get("/workspace/", params={peer_plane.CONTEXT: "local"})).status_code == 401
+                    assert (await browser.get("/workspace/", params={gw.TICKET_PARAM: "invalid"})).status_code == 401
                     assert (await browser.get("/workspace/")).status_code == 401
-                    result = await browser.get("/workspace/", headers={"x-divan-board-pass": local_ctx})
+                    result = await browser.get(local_loc, headers=panel_referer)
                     assert result.status_code == 200 and "data-divan-peer" in result.text
                     assert len(authenticated) == before
                     assert "peer_" not in calls[-1][2].get("cookie", "")
+
+                    # Local board 302 redirects (upstream-absolute and path-relative) and module/CSS subresources work.
+                    local_redir = await browser.get(
+                        f"/start/?{peer_plane.CONTEXT}={local_ctx}",
+                        headers=panel_referer,
+                    )
+                    assert local_redir.status_code == 302
+                    assert local_redir.headers["location"] == (
+                        f"http://gateway.invalid:8791/workspace/?tab=issues&{peer_plane.CONTEXT}={local_ctx}#top"
+                    )
+                    local_rel = await browser.get(
+                        f"/relative-start/?{peer_plane.CONTEXT}={local_ctx}",
+                        headers=panel_referer,
+                    )
+                    assert local_rel.status_code == 302
+                    assert local_rel.headers["location"] == f"/workspace/?tab=rel&{peer_plane.CONTEXT}={local_ctx}"
+                    local_followed = await browser.get(local_rel.headers["location"], headers=panel_referer)
+                    assert local_followed.status_code == 200 and "Board" in local_followed.text
+
+                    # Even if another peer tab becomes active afterwards, local module/CSS subresources stay on LocalBoard.
+                    await browser.get(loc)
+                    assert authenticated[-1] == "Bearer dummy-peer"
+                    before_local_sub = len(authenticated)
+                    l_chunk1 = await browser.get(
+                        "/assets/chunk-1.js",
+                        headers={"referer": "http://gateway.invalid:8791/assets/entry.js", "sec-fetch-dest": "script"},
+                    )
+                    assert l_chunk1.status_code == 200 and "/assets/chunk-1.js" in l_chunk1.text
+                    l_chunk2 = await browser.get(
+                        "/assets/chunk-2.js",
+                        headers={"referer": "http://gateway.invalid:8791/assets/chunk-1.js", "sec-fetch-dest": "script"},
+                    )
+                    assert l_chunk2.status_code == 200 and "/assets/chunk-2.js" in l_chunk2.text
+                    l_font = await browser.get(
+                        "/fonts/inter.woff2",
+                        headers={"referer": "http://gateway.invalid:8791/assets/app.css", "sec-fetch-dest": "font"},
+                    )
+                    assert l_font.status_code == 200 and l_font.content == b"WOFF2"
+                    assert len(authenticated) == before_local_sub, "Local subresources stay on LocalBoard"
                 finally:
                     await local.client.aclose()
 

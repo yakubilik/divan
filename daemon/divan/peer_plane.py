@@ -5,8 +5,10 @@ paired device; the peer authenticates the gateway's own credential on every
 request and applies its usual Plane session and work-item rules.
 """
 import asyncio
+from collections import OrderedDict
 import hmac
 import json
+import re
 import time
 from http.cookiejar import DefaultCookiePolicy
 from urllib.parse import parse_qsl, unquote, urlencode, urlsplit
@@ -29,6 +31,44 @@ _PEER_CACHE_SKIP = {
     b"cloudflare-cdn-cache-control", b"surrogate-control",
     b"service-worker-allowed", b"clear-site-data",
 }
+_REDIRECT_STATUSES = {301, 302, 303, 307, 308}
+_CODE_STYLE_EXTS = (".js", ".mjs", ".cjs", ".css")
+_SUBRESOURCE_EXTS = (
+    ".js", ".mjs", ".cjs", ".css", ".map", ".wasm",
+    ".woff2", ".woff", ".ttf", ".otf", ".eot",
+    ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".ico", ".cur",
+    ".mp4", ".webm", ".ogg", ".mp3", ".wav",
+)
+_NON_SUBRESOURCE_DESTS = {"document", "iframe", "frame", "object", "embed"}
+_HTML_ASSET_RE = re.compile(
+    r"""(?:src|href)\s*=\s*["'](/[^"'?#\s]+\.(?:js|mjs|cjs|css))(?:\?[^"']*)?["']""",
+    re.IGNORECASE,
+)
+
+
+def _pin_location(location: str, public_origin: str, ctx: str) -> str:
+    """Carry the board selector across same-origin redirects from Plane."""
+    if not location or not ctx or location.startswith(("\\\\", "/\\")):
+        return location
+    loc = urlsplit(location)
+    pub = urlsplit(public_origin)
+    if loc.scheme:
+        if (loc.scheme.lower(), loc.netloc.lower()) != (pub.scheme.lower(), pub.netloc.lower()):
+            return location
+        prefix = f"{loc.scheme}://{loc.netloc}"
+        path = loc.path or "/"
+    elif loc.netloc:
+        if loc.netloc.lower() != pub.netloc.lower():
+            return location
+        prefix = f"//{loc.netloc}"
+        path = loc.path or "/"
+    else:
+        prefix = ""
+        path = loc.path
+    q = [(k, v) for k, v in parse_qsl(loc.query, keep_blank_values=True) if k != CONTEXT]
+    q.append((CONTEXT, ctx))
+    frag = f"#{loc.fragment}" if loc.fragment else ""
+    return f"{prefix}{path}?{urlencode(q)}{frag}"
 
 
 def ticket_cookie(peer_id: str) -> str:
@@ -139,28 +179,80 @@ class LocalBoard(gw.PlaneGateway):
         if not pin:
             local_pass = gw._cookies(h.get("cookie", "")).get(gw.PASS_COOKIE, "")
             pin = context_for(self.key, "local", local_pass) if local_pass else "local"
+        subresource_only = bool(scope.get("divan_subresource_only"))
+        note_asset = scope.get("divan_note_asset")
+        note_html = scope.get("divan_note_html")
+        public = self._origin(scope, h)
+        secure = "; Secure" if public.startswith("https://") else ""
         start = None
+        blocked_html = False
         chunks = []
 
         async def pinned(message):
-            nonlocal start
-            if message["type"] == "http.response.start" and message["status"] == 200 and any(
-                k == b"content-type" and v.startswith(b"text/html") for k, v in message["headers"]):
-                start = message
-            elif start is not None and message["type"] == "http.response.body":
+            nonlocal start, blocked_html
+            if message["type"] == "http.response.start":
+                hdrs = list(message["headers"])
+                ct = next((v.lower() for k, v in hdrs if k == b"content-type"), b"")
+                is_html = ct.startswith(b"text/html")
+                if subresource_only and is_html:
+                    blocked_html = True
+                    await send({
+                        "type": "http.response.start",
+                        "status": 404,
+                        "headers": [
+                            (b"content-type", b"text/plain; charset=utf-8"),
+                            (b"cache-control", b"no-store"),
+                        ],
+                    })
+                    await send({"type": "http.response.body", "body": b"Not found."})
+                    return
+                if not subresource_only and message["status"] in _REDIRECT_STATUSES:
+                    rewrote = False
+                    updated = []
+                    for k, v in hdrs:
+                        if k == b"location":
+                            new_loc = _pin_location(v.decode("latin-1"), public, pin)
+                            if new_loc != v.decode("latin-1"):
+                                rewrote = True
+                                v = new_loc.encode("latin-1")
+                        updated.append((k, v))
+                    if rewrote:
+                        updated = [(k, v) for k, v in updated if k not in (b"cache-control", b"expires")]
+                        updated.append((b"cache-control", b"no-store"))
+                    hdrs = updated
+                hdrs = [(k, v) for k, v in hdrs if k != b"referrer-policy"]
+                hdrs.append((b"referrer-policy", b"same-origin"))
+                if message["status"] == 200 and note_asset and (
+                    b"javascript" in ct or ct.startswith(b"text/css")
+                    or scope.get("path", "").lower().endswith(_CODE_STYLE_EXTS)
+                ):
+                    note_asset(scope.get("path", "/"))
+                message = {**message, "headers": hdrs}
+                if message["status"] == 200 and is_html:
+                    start = message
+                    return
+                await send(message)
+                return
+            if blocked_html and message["type"] == "http.response.body":
+                return
+            if start is not None and message["type"] == "http.response.body":
                 chunks.append(message.get("body", b""))
                 if not message.get("more_body"):
-                    body = pin_page(b"".join(chunks).decode("utf-8", "replace"), pin).encode()
-                    start["headers"] = [(k, v) for k, v in start["headers"]
-                                        if k not in (b"content-length", b"referrer-policy")]
-                    start["headers"].extend([
-                        (b"content-length", str(len(body)).encode()),
-                        (b"referrer-policy", b"same-origin"),
-                    ])
-                    await send(start)
+                    html_text = b"".join(chunks).decode("utf-8", "replace")
+                    if note_html:
+                        note_html(html_text)
+                    body = pin_page(html_text, pin).encode()
+                    hdrs = [(k, v) for k, v in start["headers"] if k != b"content-length"]
+                    hdrs.append((b"content-length", str(len(body)).encode()))
+                    if "." in pin:
+                        hdrs.append((
+                            b"set-cookie",
+                            f"{COOKIE}={pin}; Max-Age={gw.PASS_TTL_S}; Path=/; HttpOnly; SameSite=Lax{secure}".encode("latin-1"),
+                        ))
+                    await send({**start, "headers": hdrs})
                     await send({"type": "http.response.body", "body": body})
-            else:
-                await send(message)
+                return
+            await send(message)
         await super()._http(scope, receive, pinned, h, session, handed)
 
 
@@ -169,6 +261,125 @@ class Boards:
         self.server, self.local, self.ancestors = server, local, ancestors
         self._clients: dict[tuple[str, str, bool], tuple[asyncio.AbstractEventLoop, httpx.AsyncClient]] = {}
         self._spent: dict[str, float] = {}
+        self._asset_contexts: OrderedDict[tuple[str, str], str] = OrderedDict()
+
+    def _cookie_devices(self, cookies: dict[str, str]) -> tuple[str, ...]:
+        devs: set[str] = set()
+        local_val = cookies.get(gw.PASS_COOKIE)
+        if local_val:
+            claims = gw.pass_claims(self.server.plane_key, local_val, kind="pass")
+            if claims is not None:
+                devs.add(claims[1])
+        for k, v in cookies.items():
+            if k.startswith(PASS_COOKIE_PREFIX):
+                claims = gw.pass_claims(self.server.plane_key, v, kind="peer-pass")
+                if claims is not None:
+                    devs.add(claims[1])
+        return tuple(sorted(devs))
+
+    def _valid_selector(self, selector: str, cookies: dict[str, str],
+                        h: dict[str, str]) -> tuple[str, str] | None:
+        if not selector or "." not in selector:
+            return None
+        target, _, _ = selector.partition(".")
+        if target == "local":
+            if not self.local:
+                return None
+            local_pass = cookies.get(gw.PASS_COOKIE, "")
+            if not local_pass or not hmac.compare_digest(
+                selector, context_for(self.server.plane_key, "local", local_pass)
+            ):
+                return None
+            if self.local._admitted(local_pass, kind="pass", h=h) is None:
+                return None
+            if self.local.door_of is None and self.local.holder_of is None:
+                claims = gw.pass_claims(self.server.plane_key, local_pass, kind="pass")
+                still_paired = getattr(self.server, "_still_paired", None)
+                if claims and claims[1] and still_paired is not None and not still_paired(claims[1]):
+                    return None
+            return "local", local_pass
+        pass_value = cookies.get(pass_cookie(target), "")
+        if not pass_value or not hmac.compare_digest(
+            selector, context_for(self.server.plane_key, target, pass_value)
+        ):
+            return None
+        peer = self.peer_for(pass_value, h=h)
+        if peer is None or peer.id != target:
+            return None
+        return target, pass_value
+
+    def note_asset(self, cookies: dict[str, str], path: str, selector: str) -> None:
+        if not path or "." not in selector:
+            return
+        clean = "/" + path.lstrip("/")
+        if clean.startswith(("/api/", "/auth/")):
+            return
+        is_local = selector.startswith("local.")
+        local_pass = cookies.get(gw.PASS_COOKIE, "")
+        live_local = (context_for(self.server.plane_key, "local", local_pass)
+                      if local_pass else "")
+        for dev_id in self._cookie_devices(cookies):
+            key = (dev_id, clean)
+            if not is_local and live_local:
+                prev = self._asset_contexts.get(key, "")
+                if prev and hmac.compare_digest(prev, live_local):
+                    continue
+            self._asset_contexts[key] = selector
+            self._asset_contexts.move_to_end(key)
+            while len(self._asset_contexts) > 1024:
+                self._asset_contexts.popitem(last=False)
+
+    def note_html_assets(self, cookies: dict[str, str], html_text: str, selector: str) -> None:
+        for asset_path in _HTML_ASSET_RE.findall(html_text):
+            self.note_asset(cookies, asset_path, selector)
+
+    def _subresource_selector(self, scope, h: dict[str, str], ref,
+                              cookies: dict[str, str]) -> str:
+        """Module sub-imports and CSS subresources carry the script or sheet's
+        own URL in Referer without the document's query string."""
+        if scope["type"] != "http" or scope.get("method") not in ("GET", "HEAD"):
+            return ""
+        if h.get("sec-fetch-dest") in _NON_SUBRESOURCE_DESTS:
+            return ""
+        host = (h.get("host") or "").lower()
+        if not host or ref.netloc.lower() != host:
+            return ""
+        path = scope.get("path") or ""
+        raw_path = scope.get("raw_path") or path.encode("latin-1")
+        if not path.startswith("/") or path.startswith(("/api/", "/auth/")) or _has_dot_segment(raw_path, path):
+            return ""
+        ref_path = ref.path or ""
+        if (not ref_path.startswith("/") or ref_path.startswith(("/api/", "/auth/"))
+                or _has_dot_segment(ref_path.encode("latin-1"), ref_path)):
+            return ""
+        if not (path.lower().endswith(_SUBRESOURCE_EXTS) or gw.ASSET.fullmatch(path) is not None):
+            return ""
+        devs = self._cookie_devices(cookies)
+        if not devs:
+            return ""
+        for dev_id in devs:
+            cand = self._asset_contexts.get((dev_id, ref_path), "")
+            if cand and self._valid_selector(cand, cookies, h) is not None:
+                return cand
+        if not ref_path.lower().endswith(_CODE_STYLE_EXTS):
+            return ""
+        cand = cookies.get(COOKIE, "")
+        if cand and self._valid_selector(cand, cookies, h) is not None:
+            return cand
+        candidates: list[str] = []
+        if self.local and gw.PASS_COOKIE in cookies:
+            lp = cookies[gw.PASS_COOKIE]
+            c = context_for(self.server.plane_key, "local", lp)
+            if self._valid_selector(c, cookies, h) is not None:
+                candidates.append(c)
+        for k, v in cookies.items():
+            if k.startswith(PASS_COOKIE_PREFIX):
+                pid = k[len(PASS_COOKIE_PREFIX):]
+                if pid:
+                    c = context_for(self.server.plane_key, pid, v)
+                    if self._valid_selector(c, cookies, h) is not None:
+                        candidates.append(c)
+        return candidates[0] if len(candidates) == 1 else ""
 
     def _spend(self, nonce: str) -> bool:
         now = time.monotonic()
@@ -263,6 +474,8 @@ class Boards:
             })
             response.set_cookie(pass_cookie(peer_id), pass_value, max_age=gw.PASS_TTL_S,
                                 httponly=True, samesite="lax", secure=secure)
+            response.set_cookie(COOKIE, ctx, max_age=gw.PASS_TTL_S,
+                                httponly=True, samesite="lax", secure=secure)
             response.delete_cookie(ticket_cookie(peer_id), path="/")
             if "cf-connecting-ip" in h:
                 board_host = (h.get("host") or "").split(":")[0].lower()
@@ -271,7 +484,13 @@ class Boards:
                     response.delete_cookie(ticket_cookie(peer_id), path="/", domain=parent)
             return await response(scope, receive, send)
         # Entering the local board mints a local document selector bound to its pass.
-        if any(k == gw.TICKET_PARAM for k, _ in pairs) and self.local:
+        local_tickets = [v for k, v in pairs if k == gw.TICKET_PARAM]
+        if (local_tickets and scope["type"] == "http" and scope["method"] == "GET"
+                and self.local
+                and self.local._admitted(local_tickets[-1], kind="ticket", h=h) is not None):
+            public = origin(scope, h)
+            secure_attr = "; Secure" if public.startswith("https:") else ""
+
             async def local_send(message):
                 if message["type"] == "http.response.start":
                     hdrs = list(message.get("headers", []))
@@ -283,51 +502,56 @@ class Boards:
                                 local_pass = raw_cookie.split(";", 1)[0].split("=", 1)[1]
                     if local_pass and message.get("status") == 303:
                         ctx = context_for(self.server.plane_key, "local", local_pass)
-                        updated = []
-                        for hk, hv in hdrs:
-                            if hk.lower() == b"location":
-                                loc = urlsplit(hv.decode("latin-1"))
-                                q = [(qk, qv) for qk, qv in parse_qsl(loc.query, keep_blank_values=True)
-                                     if qk != CONTEXT]
-                                q.append((CONTEXT, ctx))
-                                hv = ((loc.path or "/") + "?" + urlencode(q)).encode("latin-1")
-                            updated.append((hk, hv))
-                        hdrs = updated
-                    hdrs.append((b"set-cookie", f"{COOKIE}=; Max-Age=0; Path=/".encode()))
+                        hdrs = [
+                            (hk, _pin_location(hv.decode("latin-1"), public, ctx).encode("latin-1"))
+                            if hk.lower() == b"location" else (hk, hv)
+                            for hk, hv in hdrs
+                        ]
+                        hdrs.append((
+                            b"set-cookie",
+                            f"{COOKIE}={ctx}; Max-Age={gw.PASS_TTL_S}; Path=/; HttpOnly; SameSite=Lax{secure_attr}".encode("latin-1"),
+                        ))
+                    else:
+                        hdrs.append((b"set-cookie", f"{COOKIE}=; Max-Age=0; Path=/".encode()))
                     message = {**message, "headers": hdrs}
                 await send(message)
             return await self.local(scope, receive, local_send)
-        contexts = [v for k, v in pairs if k == CONTEXT]
-        ref = urlsplit(h.get("referer", ""))
-        if not contexts and ref.netloc == h.get("host"):
-            contexts = [v for k, v in parse_qsl(ref.query) if k == CONTEXT]
-        selector = h.get("x-divan-board-pass") or (contexts[-1] if contexts else "")
-        scope = {**scope, "query_string": urlencode([(k, v) for k, v in pairs
-                                                    if k not in (PARAM, CONTEXT)]).encode("latin-1")}
-        if not selector or "." not in selector:
-            return await reject(scope, receive, send, 401)
-        target, _, _ = selector.partition(".")
-        if target == "local":
-            if not self.local:
-                return await reject(scope, receive, send, 401)
-            local_pass = cookies.get(gw.PASS_COOKIE, "")
-            if not local_pass or not hmac.compare_digest(
-                selector, context_for(self.server.plane_key, "local", local_pass)
-            ):
-                return await reject(scope, receive, send, 401)
-            return await self.local({**scope, "divan_board_context": selector}, receive, send)
-        pass_value = cookies.get(pass_cookie(target), "")
-        if not pass_value or not hmac.compare_digest(
-            selector, context_for(self.server.plane_key, target, pass_value)
+        if local_tickets and scope["type"] == "http" and scope["method"] == "GET" and not any(
+            k == CONTEXT for k, _ in pairs
         ):
             return await reject(scope, receive, send, 401)
+        contexts = [v for k, v in pairs if k == CONTEXT]
+        ref = urlsplit(h.get("referer", ""))
+        if not contexts and ref.netloc.lower() == (h.get("host") or "").lower():
+            contexts = [v for k, v in parse_qsl(ref.query) if k == CONTEXT]
+        selector = h.get("x-divan-board-pass") or (contexts[-1] if contexts else "")
+        subresource_only = False
+        if not selector:
+            selector = self._subresource_selector(scope, h, ref, cookies)
+            subresource_only = bool(selector)
+        scope = {**scope, "query_string": urlencode([
+            (k, v) for k, v in pairs if k not in (PARAM, CONTEXT, gw.TICKET_PARAM)
+        ]).encode("latin-1")}
+        checked = self._valid_selector(selector, cookies, h)
+        if checked is None:
+            return await reject(scope, receive, send, 401)
+        target, pass_value = checked
+        if target == "local":
+            local_scope = {
+                **scope,
+                "divan_board_context": selector,
+                "divan_subresource_only": subresource_only,
+                "divan_note_asset": lambda p: self.note_asset(cookies, p, selector),
+                "divan_note_html": lambda html: self.note_html_assets(cookies, html, selector),
+            }
+            return await self.local(local_scope, receive, send)
         peer = self.peer_for(pass_value, h=h)
         if peer is None or peer.id != target:
             return await reject(scope, receive, send, 401)
         if peer.link and not self.server.link_peers.listening(peer):
             return await reject(scope, receive, send, 502)
         bridge = Bridge(self, peer, pass_value, selector, origin(scope, h))
-        await bridge(scope, receive, send)
+        await bridge({**scope, "divan_subresource_only": subresource_only}, receive, send)
 
 
 def origin(scope, headers):
@@ -408,6 +632,8 @@ class Bridge(gw.PlaneGateway):
                 "path": forward_raw_path.decode("latin-1"),
             }
             return await self._ws(ws_scope, receive, send, h)
+        subresource_only = bool(scope.get("divan_subresource_only"))
+        cookies = gw._cookies(h.get("cookie", ""))
         async def body():
             while True:
                 msg = await receive()
@@ -422,13 +648,38 @@ class Bridge(gw.PlaneGateway):
         except httpx.HTTPError:
             return await reject(scope, receive, send, 502)
         try:
+            ct_low = response.headers.get("content-type", "").lower()
+            is_html = ct_low.startswith("text/html")
+            if subresource_only and is_html:
+                await Response("Not found.", status_code=404,
+                               headers={"Cache-Control": "no-store"})(scope, receive, send)
+                return
             headers = self._response_headers(response.headers.multi_items(), self.public)
-            if response.status_code == 200 and response.headers.get("content-type", "").startswith("text/html"):
-                page = pin_page((await response.aread()).decode("utf-8", "replace"), self.context).encode()
-                headers = [(k, v) for k, v in headers if k not in
-                           (b"content-length", b"content-encoding", b"referrer-policy")]
-                headers += [(b"content-length", str(len(page)).encode()),
-                            (b"referrer-policy", b"same-origin")]
+            if not subresource_only and response.status_code in _REDIRECT_STATUSES:
+                headers = [
+                    (k, _pin_location(v.decode("latin-1"), self.public, self.context).encode("latin-1"))
+                    if k == b"location" else (k, v)
+                    for k, v in headers
+                ]
+            headers = [(k, v) for k, v in headers if k != b"referrer-policy"]
+            headers.append((b"referrer-policy", b"same-origin"))
+            if response.status_code == 200 and (
+                "javascript" in ct_low or ct_low.startswith("text/css")
+                or scope.get("path", "").lower().endswith(_CODE_STYLE_EXTS)
+            ):
+                self.boards.note_asset(cookies, scope.get("path", "/"), self.context)
+            if response.status_code == 200 and is_html:
+                html_text = (await response.aread()).decode("utf-8", "replace")
+                self.boards.note_html_assets(cookies, html_text, self.context)
+                page = pin_page(html_text, self.context).encode()
+                headers = [(k, v) for k, v in headers if k not in (b"content-length", b"content-encoding")]
+                headers.append((b"content-length", str(len(page)).encode()))
+                if "." in self.context:
+                    secure_attr = "; Secure" if self.public.startswith("https://") else ""
+                    headers.append((
+                        b"set-cookie",
+                        f"{COOKIE}={self.context}; Max-Age={gw.PASS_TTL_S}; Path=/; HttpOnly; SameSite=Lax{secure_attr}".encode("latin-1"),
+                    ))
                 await send({"type": "http.response.start", "status": 200, "headers": headers})
                 await send({"type": "http.response.body", "body": page})
                 return
