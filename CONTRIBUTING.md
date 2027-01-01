@@ -137,10 +137,13 @@ If you moved or renamed anything under `docs/`, that last one is the check that
 notices. `scripts/test_check_links.py` is the checker's own test, and it is the
 one to run if you touch the checker.
 
-`cd web && npm run test:ui` drives a real browser over the DevTools protocol —
-typing a note, folding the paperwork open, and the wall itself in portrait and on
-a desk. It needs a Chrome on the machine (`CHROME=/path/to/chrome`), so it is not
-in CI. Run it if you touch the ustabasi screen.
+`cd web && npm run test:ui` drives a real browser over the DevTools protocol:
+every `web/scripts/test-*-ui.mjs`, which between them cover the board, the
+composer, the panes, the chat head, the media, the themes, the usage figures,
+the language check and the ustabasi wall, with the layout jsdom cannot see. It
+needs a Chrome on the machine (`CHROME=/path/to/chrome`), so it is neither in CI
+nor a part of `scripts/check.sh`. Run it, or the one file of the screen, when
+you change how a screen of the panel looks or what it does.
 
 `app/scripts/ustabasi.flow.yaml` is the same idea for the phone, driven by
 [Maestro](https://maestro.mobile.dev) on a real build: open the wall, find the
