@@ -74,6 +74,9 @@ ID_RE = re.compile(r"^[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$")
 REPO_RE = divanmod.REPO_NAME
 
 DECISIONS = ("approve", "reject")
+#: What names a request as it was read (`requests list --json`): an approval
+#: that carries it is refused by the tool if the request has changed since.
+DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
 
 #: Where a request's card goes when its state changes. `queued` is the column
 #: its ticket's status puts it in, once the ticket is on the card.
@@ -122,6 +125,7 @@ def parse(out: str) -> dict:
             "what_and_why": _text(r.get("what_and_why"), 20000),
             "preview_note": _text(r.get("preview_note"), 2000),
             "state": state, "note": _text(r.get("note"), MAX_NOTE), "ticket": ticket,
+            "digest": r["digest"] if isinstance(r.get("digest"), str) and DIGEST_RE.match(r["digest"]) else "",
         })
     return {"projects": projects, "requests": requests,
             "branch_prefix": _text(raw.get("branch_prefix"), 100) or BRANCH_PREFIX}
@@ -318,12 +322,21 @@ class GoLive:
                 self._said = None
             return True
 
-    async def decide(self, ref: str, decision: str, note: str = "") -> str:
-        """`requests approve|reject ID [--note NOTE]`: what the tool printed,
-        or `Refused` with its own words. One decision at a time."""
+    async def decide(self, ref: str, decision: str, note: str = "", digest: str = "") -> str:
+        """`requests approve|reject ID [--note NOTE] [--digest D]`: what the
+        tool printed, or `Refused` with its own words. One decision at a time.
+
+        An approval is of the request as it was shown: `digest` is the one the
+        caller was given with it (`block`), else the one of the last read, and
+        the tool refuses when request.json or the bundle has changed since."""
         if decision not in DECISIONS:
             raise ValueError("a decision is approve or reject")
+        if digest and not DIGEST_RE.match(digest):
+            raise ValueError("a digest is 64 hex digits")
         args = ["requests", decision, ref] + (["--note", note] if note else [])
+        seen = digest or (self.requests.get(ref) or {}).get("digest", "")
+        if decision == "approve" and seen:
+            args += ["--digest", seen]
         async with self._deciding:
             return await self._run(args, DECIDE_TIMEOUT_S)
 
@@ -340,6 +353,7 @@ class GoLive:
                 "title": (r or {}).get("title") or card["title"],
                 "what_and_why": (r or {}).get("what_and_why", ""),
                 "preview_note": (r or {}).get("preview_note", ""),
+                "digest": (r or {}).get("digest", ""),
                 "state": r["state"] if r else rec.get("state"),
                 "note": r["note"] if r else (rec.get("note") or ""),
                 "ticket": r["ticket"] if r else rec.get("ticket")}

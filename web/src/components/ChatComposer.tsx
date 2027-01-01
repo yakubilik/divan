@@ -135,7 +135,9 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
   intent?: Record<string, any>;
   /** Resolves only after the computer acknowledges the send. */
   onSend: (text: string, attachments: any[], clientId: string) => Promise<unknown>;
-  onInterrupt: () => void;
+  /** Stops the turn; a rejection is said under the box, since the agent goes
+   *  on working when the stop did not reach the computer. */
+  onInterrupt: () => unknown;
   onUpload?: (file: File) => Promise<any>;
   placeholder?: string;
   autoFocus?: boolean;
@@ -150,7 +152,18 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
     useDrafts.getState().setText(key, next);
   const setPending = (next: any[] | ((was: any[]) => any[])) =>
     useDrafts.getState().setAttached(key, next);
-  const [uploading, setUploading] = useState(false);
+  // Uploads on their way, counted by the draft they belong to: two files added
+  // one after the other are two uploads, and the first to finish does not mean
+  // the other has; the box stays mounted while the chat under it changes, and
+  // one chat's upload is not another's.
+  const [uploads, setUploads] = useState<Record<string, number>>({});
+  const uploading = (uploads[key] ?? 0) > 0;
+  const counted = (k: string, by: number) => setUploads((was) => {
+    const n = (was[k] ?? 0) + by;
+    const next = { ...was };
+    if (n > 0) next[k] = n; else delete next[k];
+    return next;
+  });
   const [failure, setFailure] = useState<{ key: string; message: string } | null>(null);
   const choiceError = useDrafts((s) => s.choiceErrors[key]);
   const error = choiceError ?? (failure?.key === key ? failure.message : null);
@@ -179,9 +192,9 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
   });
   const listening = mic.state === 'listening';
   // The words the engine has not committed yet are shown where they are going
-  // to land rather than beside it, so there is one place to read. Typing takes
-  // them over: `onChange` writes whatever is in the box, interim included —
-  // where there is typing: over `/talk` the box is the dictation's (`locked`).
+  // to land rather than beside it, so there is one place to read. While they
+  // are drawn the box is the dictation's (`locked`): `onChange` would write
+  // them into the draft, and their phrase would then add them a second time.
   const shown = mic.interim ? appendSpeech(text, mic.interim) : text;
   const dictating = mic.here && mic.state !== 'idle';
   const wave = waveMode(dictating ? mic.state : 'idle');
@@ -206,15 +219,18 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
     setPending((p) => appendAttachments(p, additions));
     if (!chat || !onUpload) return;
     if (!immediate.length) { setError(null); return; }
-    setUploading(true);
+    // The draft these files were added to, whatever the box shows by the time
+    // they are up.
+    const into = key;
+    counted(into, 1);
     setError(null);
     try {
       for (const a of immediate) {
         const uploaded = await onUpload(a.file);
-        setPending((p) => p.map((item) => item === a ? uploaded : item));
+        useDrafts.getState().setAttached(into, (p) => p.map((item) => item === a ? uploaded : item));
       }
     } catch (e: any) { setError(e?.message ?? t('uploadFailed')); }
-    finally { setUploading(false); }
+    finally { counted(into, -1); }
   };
 
   // A screenshot on the clipboard is a file, not text — nothing lands in the
@@ -261,6 +277,11 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
     el.style.height = '0px';
     el.style.height = `${Math.max(disc, Math.min(tallest, el.scrollHeight))}px`;
   }, [shown, disc, tallest, wave]);
+
+  const stop = () => {
+    setError(null);
+    Promise.resolve(onInterrupt()).catch((e: any) => setError(sendError(e)));
+  };
 
   const submit = async () => {
     if (submitting.current || sending || uploading || choiceError) return;
@@ -392,7 +413,7 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
         <SendButton
           size={disc} glyph={compact ? 14 : 16}
           mode={sending || starting ? 'sending' : stops ? 'stop' : armed ? 'send' : 'idle'}
-          onClick={stops ? onInterrupt : submit}
+          onClick={stops ? stop : submit}
           disabled={starting || uploading || sending || !!choiceError || (!busy && !ready && !dictating)}
           label={stops ? t('chatCompStop') : t('divanSend')}
         />

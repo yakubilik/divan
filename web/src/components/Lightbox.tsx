@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { MEDIA, R } from '../lib/theme';
+import { createPortal } from 'react-dom';
+import { MEDIA, R, useTheme } from '../lib/theme';
 import { Icon, P, mono } from '../ui/kit';
 import { t } from '../lib/i18n';
 
@@ -55,12 +56,22 @@ function Media({ shot }: { shot: Shot }) {
  *  threw away the chat behind it and handed the person a bare file on a
  *  localhost URL; here the chat is still there when they close it, and the
  *  photos and videos of one message can be stepped through without going back
- *  and forth. */
-export function Lightbox({ shots, start, onClose }: {
-  shots: Shot[]; start: number; onClose: () => void;
-}) {
+ *  and forth.
+ *
+ *  Drawn on the body, as a diagram's full size is: a chat in a pane of the
+ *  Panes screen or in the floating window sits in a layer of its own, and the
+ *  panes after it and their dividers would be drawn over the picture. */
+export function Lightbox(props: LightboxProps) {
+  return createPortal(<LightboxView {...props} />, document.body);
+}
+
+type LightboxProps = { shots: Shot[]; start: number; onClose: () => void };
+
+/** What the lightbox draws, wherever it is put. */
+export function LightboxView({ shots, start, onClose }: LightboxProps) {
   const [i, setI] = useState(Math.min(Math.max(start, 0), Math.max(shots.length - 1, 0)));
   const many = shots.length > 1;
+  const { scheme } = useTheme();
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -78,6 +89,7 @@ export function Lightbox({ shots, start, onClose }: {
 
   return (
     <div
+      className="dv-root" data-theme={scheme} data-lightbox=""
       onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}
       style={{
         position: 'fixed', inset: 0, zIndex: 60, background: MEDIA.backdrop,

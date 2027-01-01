@@ -251,6 +251,47 @@ for (const scheme of ['dark', 'light']) {
   );
 }
 
+// ── 3b · a sentence keeps its place when the log under it changes ───────────
+
+{
+  const mine = { id: 's1', at: NOW - 30, text: 'batch the commit, 100 at a time', after: OPEN.turns.length };
+  // The ticket is started again and its log begins anew: the sentence was said
+  // before any of it, so it is the first line, not the last.
+  const again = C.took({ ...OPEN, said: [mine] }, detail({ events: FIRST, reset: true }), NOW);
+  const restarted = C.live(again.turns, again.said, again.stamps, true);
+  // A log past the number of turns kept loses its oldest: the sentence stays
+  // between the same two steps, with the ten new ones after it.
+  const many = (from, n) => Array.from({ length: n }, (_, i) => [
+    { k: 'tool', id: `x${from + i}`, name: 'Bash', input: { command: `echo ${from + i}` } },
+    { k: 'result', id: `x${from + i}`, text: 'ok', error: false }]).flat();
+  const full = C.took(C.opening('q3', 'h1'), detail({ events: many(0, 199) }), NOW - 5);
+  const later = C.took({ ...full, said: [{ ...mine, after: full.turns.length }] }, detail({ events: many(199, 10) }), NOW);
+  const lines = C.live(later.turns, later.said, later.stamps, true);
+  const at = lines.findIndex((l) => l.mine);
+  checks.push(
+    ['a sentence said before the run started again is drawn above its new steps',
+      restarted[0].mine === true && restarted.filter((l) => l.mine).length === 1],
+    ['…and one said before the oldest steps were dropped stays before the steps that came after it',
+      later.turns.length === 200 && at === lines.length - 11],
+  );
+}
+
+// ── 3c · a card the queue is checking is In Progress, by name ───────────────
+
+{
+  const checking = card('q9', { column: 'review', status: 'testing', moved: NOW - 5 * MIN, title: 'Checked card' });
+  const view = M.merge([paired('h1', 'studio', { reachable: true, at: NOW - 10,
+    snapshot: snapshot('studio', { at: NOW - 10, projects: [project('Quire')], cards: [card('q3'), checking] }) })], NOW);
+  const mc = view.cards.find((x) => x.id === 'q9');
+  const row = C.side(view, mc, M.project(view, 'quire'), () => '5 min').find((r) => r.key === 'column');
+  const moved = C.trail(mc).find((m) => m.said.key === 'caMoved');
+  checks.push(
+    ['a card in the queue’s review column says In Progress, and its place there, on its Column row and in its activity',
+      row.word === 'bdInProgress' && eq(row.note, { key: 'caInColumn', params: { n: 2 } })
+      && moved && moved.col === 'bdInProgress'],
+  );
+}
+
 // ── 4 · which machine it runs on ────────────────────────────────────────────
 
 {

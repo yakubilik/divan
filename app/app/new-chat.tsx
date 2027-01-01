@@ -16,6 +16,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { aboutOf } from '../src/roster';
 import { useStore, useT } from '../src/store';
+import { errText } from '../src/i18n';
 import { useColors } from '../src/theme';
 import { Button, Icon, Label, Rule, Segmented, Skeleton, Text, TextInput } from '../src/components/ui';
 import { alert, prompt } from '../src/components/overlay';
@@ -67,6 +68,12 @@ function Body() {
   const [agentTouched, setAgentTouched] = useState(false);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [agentsLoading, setAgentsLoading] = useState(false);
+  // Why the list of agents could not be read, said where the list goes: an
+  // empty list would look like a folder with no agents.
+  const [agentsError, setAgentsError] = useState<string | null>(null);
+  // Which provider, sign-in and folder the list in hand was read for; only a
+  // list read for the ones chosen now can say that a picked agent is not there.
+  const [agentsFor, setAgentsFor] = useState<string | null>(null);
   // A heading's + on the chat list opens this already where that heading is —
   // its folder, and under a group that group, under a product that product —
   // as the web's onNewChatIn does.
@@ -119,24 +126,36 @@ function Body() {
   // Nothing picked here and no heading's folder: the computer's default, the
   // one the pen, the first word and the web panel open new chats in too.
   const effectiveCwd = cwd || freshCwd(hostInfo);
+  const agentsKey = `${provider}|${account}|${effectiveCwd}`;
 
   // Which agents exist depends on the account (its folder holds the installed
   // ones) and on the folder (a project can carry its own), so it is asked again
   // when either changes. The daemon resolves shared agents for Codex.
   useEffect(() => {
+    setAgentsFor(null);
     if (conn !== 'online') { setAgents([]); return; }
     let alive = true;
     setAgents([]);
+    setAgentsError(null);
     setAgentsLoading(true);
+    const asked = agentsKey;
     listAgents(account || null, effectiveCwd, provider)
-      .then((list) => { if (alive) setAgents(list); })
-      .catch(() => { if (alive) setAgents([]); })
+      .then((list) => { if (alive) { setAgents(list); setAgentsFor(asked); } })
+      .catch((e) => { if (alive) { setAgents([]); setAgentsError(errText(e?.code, e?.message)); } })
       .finally(() => { if (alive) setAgentsLoading(false); });
     return () => { alive = false; };
   }, [provider, account, effectiveCwd, conn, listAgents]);
 
   const agentList = useMemo(() => agents.filter((a) => a.installed), [agents]);
   const agent = agentList.find((a) => a.id === agentId) ?? null;
+  // An agent picked here that the folder or sign-in chosen since does not
+  // have: the choice goes, and the remembered agent applies again, rather than
+  // the chat quietly opening with none.
+  useEffect(() => {
+    if (agentsFor !== agentsKey || !agentId || agent) return;
+    setAgentId(null);
+    setAgentTouched(false);
+  }, [agentList, agentsFor]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (agentTouched || agentsLoading || !agentList.length) return;
     if (defaults.lastAgent === null) return;
@@ -191,7 +210,9 @@ function Body() {
       void setDefaults({
         provider, model, effort: effort ?? 'high', perm_mode: perm,
         byProvider: { ...defaults.byProvider, [provider]: { model, effort, perm_mode: perm, account_id: account || null } },
-        ...(agentTouched ? { lastAgent: agent ? agent.id : null } : {}),
+        // "No agent" is a choice kept for later chats; an agent that could not
+        // be had here is not.
+        ...(agentTouched && (agent || agentId === null) ? { lastAgent: agent ? agent.id : null } : {}),
       });
       close(() => router.push(`/chat/${chat.id}`));
     } catch (e: any) {
@@ -235,6 +256,9 @@ function Body() {
               onChange={(id) => { setAgentTouched(true); setAgentId(id || null); }} />
             {agentsLoading && !agentList.length && (
               <Text style={{ fontSize: 12.5, color: c.muted, paddingHorizontal: 4 }}>{T('ncReadingAgents')}</Text>
+            )}
+            {!!agentsError && (
+              <Text accessibilityRole="alert" style={{ fontSize: 12.5, color: c.danger, paddingHorizontal: 4 }}>{agentsError}</Text>
             )}
           </View>
         )}
@@ -316,7 +340,10 @@ function Body() {
         </View>}
 
         <View style={{ marginTop: 'auto', paddingTop: 20, paddingBottom: insets.bottom + 6 }}>
-          <Button title={T('startChat')} onPress={() => void start()} disabled={busy || agentsLoading || !cat || !effectiveCwd} />
+          {/* Not with an agent picked that the list could not confirm: the chat
+              would open without it. */}
+          <Button title={T('startChat')} onPress={() => void start()}
+            disabled={busy || agentsLoading || !cat || !effectiveCwd || (!!agentId && !agent)} />
         </View>
       </ScrollView>
     </View>

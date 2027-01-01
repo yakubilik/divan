@@ -20,6 +20,7 @@ import { hostKey, useFleet } from '../lib/fleet';
 import type { HostConfig } from '../lib/protocol';
 import { copyText } from '../lib/clipboard';
 import { refusalText } from '../lib/refusal';
+import { httpBase } from '../lib/ws';
 import { t as tl } from '../lib/i18n';
 
 type StepState = 'done' | 'active' | 'todo';
@@ -35,11 +36,24 @@ interface Probe {
 const INSTALL = 'cd daemon && ./install.sh';
 const PAIR = 'divan pair --name Panel';
 
+function initialHost(): string {
+  return (typeof location !== 'undefined' && location.hostname) || '127.0.0.1';
+}
+
+function initialPort(): string {
+  if (typeof location !== 'undefined' && location.hostname) {
+    if (location.port) return location.port;
+    if (location.protocol === 'https:') return '443';
+    if (location.protocol === 'http:') return '80';
+  }
+  return '8790';
+}
+
 /** Alive, and the version if the browser is allowed to read the answer.
  *  A `no-cors` request still resolves when the daemon replies and only
  *  rejects when nothing is listening — which is the question being asked. */
 async function probeHealth(host: string, port: number): Promise<Probe> {
-  const url = `http://${host}:${port}/health`;
+  const url = `${httpBase(host, port)}/health`;
   try {
     const r = await fetch(url, { cache: 'no-store' });
     const j = await r.json();
@@ -146,12 +160,16 @@ function Field({ label, value, onChange, placeholder, secret, width }: {
   );
 }
 
-export function Onboarding({ onPaired }: { onPaired: () => void }) {
+export function Onboarding({ onPaired, onConnecting }: {
+  onPaired: () => void;
+  onConnecting?: () => void;
+}) {
   const addHost = useFleet((s) => s.addHost);
+  const removeHost = useFleet((s) => s.removeHost);
   const hosts = useFleet((s) => s.hosts);
 
-  const [host, setHost] = useState('127.0.0.1');
-  const [port, setPort] = useState('8790');
+  const [host, setHost] = useState(initialHost);
+  const [port, setPort] = useState(initialPort);
   const [token, setToken] = useState('');
   const [name, setName] = useState('');
   const [deviceId, setDeviceId] = useState<string | undefined>(undefined);
@@ -211,6 +229,10 @@ export function Onboarding({ onPaired }: { onPaired: () => void }) {
     setPasteNonce((n) => n + 1);
   };
 
+  const status = pairedKey ? hosts[pairedKey]?.status ?? 'connecting' : null;
+  const info = pairedKey ? hosts[pairedKey]?.info ?? null : null;
+  const failed = status === 'unauthorized' || status === 'offline';
+
   const connect = () => {
     if (!validAddr) { setError(tl('onboardiAddressIsMissing')); return; }
     if (!token.trim()) { setError(tl('onboardiNoTokenPasteThe')); return; }
@@ -218,13 +240,15 @@ export function Onboarding({ onPaired }: { onPaired: () => void }) {
       host: host.trim(), port: portNum, token: token.trim(),
       name: name.trim() || host.trim(), device_id: deviceId,
     };
+    const nextKey = hostKey(cfg);
     setError(null);
-    setPairedKey(hostKey(cfg));
+    onConnecting?.();
+    if (pairedKey && pairedKey !== nextKey && status !== 'online') {
+      void removeHost(pairedKey);
+    }
+    setPairedKey(nextKey);
     addHost(cfg);
   };
-
-  const status = pairedKey ? hosts[pairedKey]?.status ?? 'connecting' : null;
-  const info = pairedKey ? hosts[pairedKey]?.info ?? null : null;
 
   // The panel is usable the moment the socket is up; the "ready" step is drawn
   // for a beat first so the flow visibly finishes rather than snapping away.
@@ -234,7 +258,7 @@ export function Onboarding({ onPaired }: { onPaired: () => void }) {
     return () => window.clearTimeout(id);
   }, [status]);
 
-  const s1: StepState = probe.state === 'up' ? 'done' : 'active';
+  const s1: StepState = probe.state === 'up' || status === 'online' ? 'done' : 'active';
   const s2: StepState = pairedKey ? 'done' : probe.state === 'up' ? 'active' : 'todo';
   const s3: StepState = status === 'online' ? 'done' : pairedKey ? 'active' : 'todo';
   const done = [s1, s2, s3].filter((s) => s === 'done').length;
@@ -346,7 +370,7 @@ export function Onboarding({ onPaired }: { onPaired: () => void }) {
             </span>
             <Button
               label={tl('pairConnect')} onClick={connect}
-              disabled={!token.trim() || !validAddr || !!pairedKey}
+              disabled={!token.trim() || !validAddr || (!!pairedKey && !failed)}
             />
           </div>
         </Step>
@@ -354,6 +378,7 @@ export function Onboarding({ onPaired }: { onPaired: () => void }) {
         <Step
           n={3} state={s3} title={tl('onboardiReady')}
           aside={status === 'online' ? <Tag label={tl('onboardiConnected')} tone="run" />
+            : failed ? <Tag label={tl('offline')} tone={status === 'unauthorized' ? 'red' : 'amber'} />
             : s3 === 'active' ? <Spinner size={13} color={T.ink3} /> : null}
         >
           {!pairedKey ? (
@@ -371,11 +396,13 @@ export function Onboarding({ onPaired }: { onPaired: () => void }) {
           ) : (
             <div style={{
               fontSize: 13.5, lineHeight: 1.5,
-              color: status === 'unauthorized' ? T.red : T.ink3,
+              color: status === 'unauthorized' ? T.red : status === 'offline' ? T.amber : T.ink3,
             }}>
               {status === 'unauthorized'
                 ? refusalText(pairedKey ? hosts[pairedKey]?.refusal : null).long
-                : tl('onboardiConnecting')}
+                : status === 'offline'
+                  ? tl('machinesThatComputerCouldNot')
+                  : tl('onboardiConnecting')}
             </div>
           )}
         </Step>

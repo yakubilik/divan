@@ -4,7 +4,8 @@ import * as LocalAuthentication from 'expo-local-authentication';
 import { Directory, File, Paths } from 'expo-file-system';
 import { useCallback, useSyncExternalStore } from 'react';
 import { callOnce, client, httpBase, type ConnStatus } from './ws';
-import { addressOf, reach, ready as reachable, sameComputer, unreach, callHost } from './reach';
+import { addressOf, onSuspendLinks, reach, ready as reachable, sameComputer, suspendLinks, unreach, callHost } from './reach';
+import { IMPORT_TIMEOUT_MS } from './signin-cleanup';
 import { activeLang, errText, langVersionNow, onLang, setComputerLang, setLangPref, t as tt, type Key, type LangPref } from './i18n';
 import { dismissChatNotifications } from './push';
 import type { AccountSharing, Agent, AgentLooks, BoardItem, BoardItemDetail, BoardSame, BoardSnapshot, Catalog, Chat, CliAccount, DivanCard, DivanCardDetail, DivanColumn, DivanExecutor, DivanSnapshot, LimitWindow, LimitsEvent, PoolAccount, PoolSettings, UpdateStatus, Provider, Defaults, Group, HostConfig, HostInfo, LoginDone, LoginPrompt, Project, RacEvent, QueueNotice, Resident, RunPage, TicketReport, ToolStatus, UstabasiSnapshot } from './protocol';
@@ -86,7 +87,10 @@ export const HISTORY_STORAGE: HistoryStorage = {
  *  flight below: nothing a screen draws, and `forgetChat` needs it too. */
 export const history = new History({ storage: HISTORY_STORAGE });
 /** Write what is waiting, now: the app is leaving the foreground. */
-export function saveHistoryNow(): Promise<void> { return history.flush(); }
+export function saveHistoryNow(): Promise<void> {
+  suspendLinks();
+  return history.flush();
+}
 
 /** How a chat row draws the agent it runs as. */
 /** `image` (a data URI) is the agent's own picture, drawn in place of its glyph. */
@@ -98,7 +102,18 @@ export interface LiveText { segment: number; text: string; final?: boolean }
 export interface TurnProgress { output_tokens: number; open_tools: number }
 /** How long until a linked computer's local port is asked for again. */
 const REDIAL_MS = 5000;
-export interface StoredHost extends HostConfig { id: string; historyDenied?: boolean }
+/** How often the account of a sign-in is read while its own events cannot
+ *  reach this phone (`watchLogin`). */
+export const LOGIN_WATCH_MS = 4000;
+/** Longer than the computer gives an installer (`tools.py INSTALL_TIMEOUT`):
+ *  its answer comes only once the installation is over. */
+export const INSTALL_WAIT_MS = 16 * 60_000;
+export interface StoredHost extends HostConfig {
+  id: string; historyDenied?: boolean;
+  /** The local-network address the LAN shortcut was turned on for. The
+   *  consent covers that address only: another one is asked about again. */
+  lanAt?: string | null;
+}
 type RemovedHost = { id: string; removed: true };
 /** How the chat list is laid out. `grouped` keeps the project/group sections;
  *  `flat` is one list, newest first. A preference, not a computed thing — the
@@ -281,8 +296,8 @@ interface State {
    *  Queued starts nothing. Which machine it goes to and what it carries are
    *  `src/compose.ts`'s; what is here is the pair of requests it takes — the
    *  card, and then that machine's board again, so the board the phone lands on
-   *  already has it. */
-  createCard: (what: { host: string; card: Filing }) => Promise<void>;
+   *  already has it. Answers with the card as it was written. */
+  createCard: (what: { host: string; card: Filing }) => Promise<DivanCard>;
   /** A page of what the agent on a ticket has printed. Nothing of it is kept
    *  here: the log is a river and only the page being read is worth holding,
    *  which is the screen's business and not the store's. */
@@ -362,7 +377,8 @@ interface State {
   foreground: () => void;
   switchHost: (id: string) => Promise<void>;
   removeHost: (id: string, localOnly?: boolean) => Promise<void>;
-  setLanTrusted: (id: string, trusted: boolean) => Promise<void>;
+  /** `at` is the address the person was shown; the one known now otherwise. */
+  setLanTrusted: (id: string, trusted: boolean, at?: string | null) => Promise<void>;
   setDefaults: (d: Partial<Defaults>) => Promise<void>;
   /** The folder new chats open in, on the computer — for the web panel too.
    *  Null goes back to its first root. */
@@ -687,6 +703,14 @@ export const useStore = create<State>((set, get) => {
     }
   }));
 
+  // Leaving the foreground drops cached loopback ports (`reach.ts`); stop a
+  // linked computer's socket retries too so nothing dials the old port before
+  // `foreground` opens and proves a new listener.
+  unsubs.push(onSuspendLinks(() => {
+    if (redial) { clearTimeout(redial); redial = null; }
+    if (get().host?.link) client.disconnect();
+  }));
+
   async function afterConnect(attempt = 0): Promise<void> {
     const host = get().activeHostId;
     try {
@@ -696,6 +720,8 @@ export const useStore = create<State>((set, get) => {
       if (get().activeHostId !== host || get().host?.historyDenied) return;
       set({ hostInfo: hello.host, catalog: hello.catalog, device: hello.device ?? null });
       if (host) learnDoor(host, hello.host);
+      // A sign-in that began on an earlier socket is read off its account.
+      if (signingIn && signingIn.link !== get().linkGen && (get().loginBusy || get().loginSubmitting)) watchLogin();
       // Turkish is the one other language the phone speaks; its words are the
       // computer's (lang.ts). A daemon from before lang.get just says no.
       client.call<{ packs: Record<string, Pack> }>('lang.get', { lang: 'tr' })
@@ -831,7 +857,7 @@ export const useStore = create<State>((set, get) => {
         set((ev.data?.mail && !ev.data?.finishing && !ev.data?.captcha_id) || (s.loginPrompt?.mail && !ev.data?.mail)
           ? { loginPrompt: ev.data, loginSubmitting: false } : { loginPrompt: ev.data });
         return;
-      case 'account.login.done': set({ loginDone: ev.data, loginPrompt: null, loginBusy: false, loginSubmitting: false }); return;
+      case 'account.login.done': endLoginWatch(); set({ loginDone: ev.data, loginPrompt: null, loginBusy: false, loginSubmitting: false }); return;
       case 'tool.install.output': set({ installLog: (s.installLog + ev.data.line).slice(-4000) }); return;
       case 'groups.changed': set({ groups: ev.data.groups }); saveListSoon(); return;
       case 'chats.changed': { const chats: Record<string, Chat> = {}; for (const c of ev.data.chats as Chat[]) chats[c.id] = c; set({ chats }); saveListSoon(); return; }
@@ -1009,9 +1035,12 @@ export const useStore = create<State>((set, get) => {
     const st = get(), live = st.live[id];
     let stale = !!live && !busy;
     if (live && busy) {
-      const lastSaid = events.map((e) => e.event).lastIndexOf('message.assistant');
+      // The live segment was finished while the socket was away if its final
+      // form is anywhere in this turn, not only last: a tool closes a segment,
+      // and the next ones may have been written after it.
       const lastAsked = events.map((e) => e.event).lastIndexOf('message.user');
-      stale = lastSaid > lastAsked && events[lastSaid].data?.segment === live.segment;
+      stale = events.some((e, i) => i > lastAsked && e.event === 'message.assistant'
+        && e.data?.segment === live.segment);
     }
     return {
       busy: { ...st.busy, [id]: busy },
@@ -1118,14 +1147,64 @@ export const useStore = create<State>((set, get) => {
     set({ events: {}, live: {}, busy: {}, loadedChats: {}, truncated: {}, earlier: {}, switching: false, ...extra } as any);
   }
 
-  /** The LAN door of a stored computer, when it has told us one. */
+  /** The address a LAN consent covers. A pairing that agreed before the
+   *  address was kept with the consent covers the address it had then. */
+  function lanConsented(h: StoredHost): string | null {
+    if (h.lanTrusted !== true) return null;
+    return (h.lanAt !== undefined ? h.lanAt : h.lan) ?? null;
+  }
+
+  /** The LAN door of a stored computer, when it has told us one and the
+   *  person agreed to that address. */
   function lanOf(h: StoredHost): { host: string; deviceId: string } | null {
-    return h.lanTrusted === true && h.lan && h.device_id ? { host: h.lan, deviceId: h.device_id } : null;
+    const at = lanConsented(h);
+    return at && h.lan === at && h.device_id ? { host: at, deviceId: h.device_id } : null;
   }
 
   /** A linked computer whose local port could not be opened, tried again. */
   let redial: ReturnType<typeof setTimeout> | null = null;
   let switchTurn = 0;
+
+  /** The sign-in open on this phone: its account, the socket it began on
+   *  (`linkGen`), and how that account stood when it began. */
+  let signingIn: { account: string; host: string | null; link: number; wasIn: boolean; detail: string } | null = null;
+  let loginWatch: ReturnType<typeof setTimeout> | null = null;
+  function endLoginWatch() {
+    signingIn = null;
+    if (loginWatch) clearTimeout(loginWatch);
+    loginWatch = null;
+  }
+
+  /** The computer sends a sign-in's prompts and its result to the socket that
+   *  started it. Once that socket is replaced — the app went to the background
+   *  for the sign-in page, or the connection dropped — nothing of it arrives
+   *  here any more, though the sign-in goes on and may finish. So its account
+   *  is read instead, on a slow clock, while the sign-in is open on this screen:
+   *  signed in now, where it was not (or as somebody else) when it began, is
+   *  the sign-in done. */
+  function watchLogin() {
+    if (loginWatch || !signingIn) return;
+    const step = async () => {
+      loginWatch = null;
+      const w = signingIn;
+      const st = get();
+      if (!w || !(st.loginBusy || st.loginSubmitting) || st.activeHostId !== w.host || st.conn !== 'online') return;
+      try {
+        const r = await client.call<{ accounts: CliAccount[]; sharing?: AccountSharing | null }>('account.list', {});
+        if (signingIn !== w || get().activeHostId !== w.host) return;
+        const a = r.accounts?.find((x) => x.id === w.account);
+        if (a?.logged_in && (!w.wasIn || a.detail !== w.detail)) {
+          endLoginWatch();
+          set({ accounts: r.accounts, accountSharing: r.sharing ?? null, accountsLoaded: true, loginPrompt: null,
+                loginDone: { account_id: a.id, ok: true, detail: a.detail, error: null, retryable: false },
+                loginBusy: false, loginSubmitting: false });
+          return;
+        }
+      } catch { /* the next look, or the next socket */ }
+      if (signingIn === w && !loginWatch) loginWatch = setTimeout(() => void step(), LOGIN_WATCH_MS);
+    };
+    void step();
+  }
 
   /** The stored computers have been read (`init`). */
   function loaded(): Promise<void> {
@@ -1162,9 +1241,14 @@ export const useStore = create<State>((set, get) => {
     const h = get().host;
     if (!h || !h.device_id || h.link) return;
     const lan: string | null = Array.isArray(info?.lan) && typeof info.lan[0] === 'string' ? info.lan[0] : null;
-    client.setLan(h.lanTrusted === true && lan ? { host: lan, deviceId: h.device_id } : null);
-    if ((h.lan ?? null) === lan) return;
-    const hosts = get().hosts.map((x) => (x.id === h.id ? { ...x, lan } : x));
+    const covered = lanConsented(h);
+    // Another network, or another address on it: the consent was for the one
+    // the person saw. It is not used, and the question is asked again.
+    const moved = h.lanTrusted === true && !!lan && lan !== covered;
+    client.setLan(!moved && lan && lan === covered ? { host: lan, deviceId: h.device_id } : null);
+    if ((h.lan ?? null) === lan && !moved) return;
+    const hosts = get().hosts.map((x) => (x.id === h.id
+      ? { ...x, lan, ...(moved ? { lanTrusted: undefined, lanAt: undefined } : {}) } : x));
     void persistHosts(hosts, get().activeHostId).catch(() => {});
   }
 
@@ -1203,6 +1287,7 @@ export const useStore = create<State>((set, get) => {
     clearRosterRetry();
     inFlightOpen.clear();
     client.disconnect();
+    endLoginWatch();
     set({ loginPrompt: null, loginDone: null, loginBusy: false, loginSubmitting: false });
     if (keepList) {
       // Hold on to `chats`/`groups` — they are what is on screen — and drop
@@ -1287,6 +1372,22 @@ export const useStore = create<State>((set, get) => {
   function isActive(h: StoredHost): boolean {
     const on = get().host;
     return h.id === get().activeHostId || (!!on && on.token === h.token && on.port === h.port);
+  }
+
+  /** Move what is kept under a computer's old id to the id it was paired
+   *  again under. Each part on its own: one that cannot be saved is logged
+   *  and does not undo the pairing, which is already stored. */
+  async function carryOver(from: string, to: string) {
+    await outbox.rehost(from, to).catch((e) => console.warn('outbox: could not move to the new pairing', e));
+    const byHost = get().defaultsByHost;
+    if (byHost[from]) {
+      const moved = { ...byHost, [to]: byHost[to] ?? byHost[from] };
+      delete moved[from];
+      await persistDefaults(moved).catch((e) => console.warn('defaults: could not move to the new pairing', e));
+    }
+    if (get().prefs.launchHost === from) {
+      await get().setPrefs({ launchHost: to }).catch((e) => console.warn('prefs: could not move to the new pairing', e));
+    }
   }
 
   async function persistDefaults(byHost: DefaultsByHost) {
@@ -1399,9 +1500,14 @@ export const useStore = create<State>((set, get) => {
         if ((old.id === id || sameComputer(old, cfg)) && old.historyDenied) await history.forgetHost(old.id);
       }
       // one entry per computer — re-pairing the same one replaces its token
+      const replaced = get().hosts.filter((h) => h.id !== id && sameComputer(h, cfg)).map((h) => h.id);
       const hosts = [...get().hosts.filter((h) => h.id !== id && !sameComputer(h, cfg)), { ...cfg, id, lanTrusted: cfg.lanTrusted ?? false }];
       outbox.allowHost(id);
       await persistHosts(hosts, id);
+      // A new pairing of the same computer has a new id. What the phone keeps
+      // under the old one is about that computer, and moves to the new id:
+      // messages still waiting to go, its defaults, the launch choice.
+      for (const old of replaced) await carryOver(old, id);
       connectTo(hosts.find((h) => h.id === id)!);
     },
 
@@ -1416,8 +1522,9 @@ export const useStore = create<State>((set, get) => {
       connectTo(h, true);
     },
 
-    setLanTrusted: async (id, trusted) => {
-      const hosts = get().hosts.map((h) => h.id === id ? { ...h, lanTrusted: trusted } : h);
+    setLanTrusted: async (id, trusted, at) => {
+      const hosts = get().hosts.map((h) => h.id === id
+        ? { ...h, lanTrusted: trusted, lanAt: trusted ? (at !== undefined ? at : h.lan ?? null) : undefined } : h);
       await persistHosts(hosts, get().activeHostId);
       if (get().host?.id === id) { client.disconnect(); dial(get().host!); }
     },
@@ -1561,6 +1668,12 @@ export const useStore = create<State>((set, get) => {
       if (get().host?.historyDenied || get().host?.token !== owner?.token) return;
       const chats: Record<string, Chat> = {};
       for (const c of r.chats as Chat[]) chats[c.id] = c;
+      // A chat open on a screen stays, though the answer holds only the newest
+      // page of the archive: an older archived one being read is not gone. One
+      // the computer really deleted is dropped when its screen asks for it.
+      if (!get().switching) {
+        for (const id of screens) if (!chats[id] && get().chats[id]) chats[id] = get().chats[id];
+      }
       const archived = (r.chats as Chat[]).filter((c) => c.archived);
       archiveCursor = archived.length ? Math.min(...archived.map((c) => c.updated_at)) : null;
       set({ archiveMore: archived.length >= ARCHIVE_PAGE });
@@ -2123,12 +2236,16 @@ export const useStore = create<State>((set, get) => {
       // moment this returns — and the whole point of the screen the answer came
       // from is that the card stops waiting once it has been answered. Only the
       // machine that was written to: asking the other three would be three
-      // requests about a thing that did not change.
+      // requests about a thing that did not change. A poll already out is
+      // about the board before the note (`wrote`): its answer is not drawn,
+      // and the read after the write goes out beside it.
+      polls.wrote(what.host);
       await get().loadDivan(what.host);
     },
 
     handCard: async (what, executor) => {
       await onHost(what.host, 'divan.card.executor', { card_id: what.card, executor });
+      polls.wrote(what.host);
       await get().loadDivan(what.host);
     },
 
@@ -2138,11 +2255,13 @@ export const useStore = create<State>((set, get) => {
         ...(d.set ? { set: d.set } : {}),
         ...(d.comment != null ? { comment: d.comment, who: 'you' } : {}),
       });
+      polls.wrote(what.host);
       await get().loadDivan(what.host);
     },
 
     setAdminsOnly: async (what, adminsOnly) => {
       await onHost(what.host, 'divan.project.update', { project_id: what.project, admins_only: adminsOnly });
+      polls.wrote(what.host);
       await get().loadDivan(what.host);
     },
 
@@ -2153,6 +2272,7 @@ export const useStore = create<State>((set, get) => {
       const at = what.position == null ? {} : { position: what.position };
       const r = await onHost(what.host, 'divan.card.move',
                              { card_id: what.card, column: what.column, ...at }) as Moved;
+      polls.wrote(what.host);
       await get().loadDivan(what.host);
       return { error: r?.error || '' };
     },
@@ -2171,6 +2291,7 @@ export const useStore = create<State>((set, get) => {
       // done. Best effort and only that machine: the board is already right
       // without it, and a quiet one's read runs to the timeout.
       void get().loadDivan(host);
+      return made;
     },
 
     noteTicket: async (id, text) => {
@@ -2203,9 +2324,11 @@ export const useStore = create<State>((set, get) => {
 
     importSignIn: async (accountId, credentials) => {
       // The blob is a bearer credential: it is passed straight through and
-      // never kept in the store or on disk.
+      // never kept in the store or on disk. The computer answers once it has
+      // proved the sign-in with a turn of the tool, which it gives 90 seconds:
+      // the phone waits longer than that.
       const r = await client.call<CliAccount & { verified: boolean; verify_error: string | null }>(
-        'account.import', { account_id: accountId, credentials });
+        'account.import', { account_id: accountId, credentials }, IMPORT_TIMEOUT_MS);
       // The import result owns transfer progress; a list refresh cannot undo it.
       void get().loadAccounts().catch(() => {});
       return r;
@@ -2221,12 +2344,17 @@ export const useStore = create<State>((set, get) => {
     },
 
     startLogin: async (accountId, opts) => {
+      endLoginWatch();
+      const before = get().accounts.find((a) => a.id === accountId);
+      signingIn = { account: accountId, host: get().activeHostId, link: get().linkGen,
+                    wasIn: !!before?.logged_in, detail: before?.detail ?? '' };
       set({ loginPrompt: null, loginDone: null, loginBusy: true, loginSubmitting: false });
       try {
         return await client.call('account.login', {
           account_id: accountId, email: opts?.email ?? null,
           method: opts?.method ?? null, api_key: opts?.api_key ?? null });
       } catch (e) {
+        endLoginWatch();
         set({ loginBusy: false });
         throw e;
       }
@@ -2243,6 +2371,7 @@ export const useStore = create<State>((set, get) => {
     },
 
     cancelLogin: async (accountId) => {
+      if (signingIn?.account === accountId) endLoginWatch();
       await client.call('account.login.cancel', { account_id: accountId }).catch(() => {});
       set({ loginPrompt: null, loginDone: null, loginBusy: false, loginSubmitting: false });
     },
@@ -2285,14 +2414,21 @@ export const useStore = create<State>((set, get) => {
 
     installTool: async (provider) => {
       set({ installLog: '' });
-      await client.call('tool.install', { provider });
-      await get().loadTools();
-      await get().loadAccounts().catch(() => {});
+      try {
+        await client.call('tool.install', { provider }, INSTALL_WAIT_MS);
+      } finally {
+        // Installed, failed or cut off: what is on the computer now is read
+        // either way, so the list does not go on saying what it said before.
+        await get().loadTools().catch(() => {});
+        await get().loadAccounts().catch(() => {});
+      }
     },
 
     createGroup: async (name) => {
       const g = await client.call<Group>('group.create', { name });
-      set({ groups: [...get().groups, g] });
+      // The computer tells every socket about the new list (`groups.changed`)
+      // before it answers, so the group is usually in hand already.
+      set({ groups: get().groups.some((x) => x.id === g.id) ? get().groups : [...get().groups, g] });
       return g;
     },
 

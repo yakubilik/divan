@@ -138,6 +138,9 @@ export function useBoardItem(host: string | null, id: string): { board: HostBoar
   const loadBoardItem = useStore((s) => s.loadBoardItem);
   const rev = board.snap?.rev;
   const live = unfinished(open?.detail?.item);
+  // A read that failed while the socket was away is made again when it is
+  // back, though the board's number did not move meanwhile.
+  const online = useStore((s) => s.conn) === 'online';
 
   useFocusEffect(useCallback(() => {
     if (!host) return;
@@ -145,7 +148,7 @@ export function useBoardItem(host: string | null, id: string): { board: HostBoar
     if (!live) return;
     const timer = setInterval(() => void loadBoardItem(host, id), BOARD_POLL_MS);
     return () => clearInterval(timer);
-  }, [host, id, rev, live, loadBoardItem]));
+  }, [host, id, rev, live, online, loadBoardItem]));
 
   return { board, open };
 }
@@ -173,13 +176,18 @@ export function useNow(everyMs = 5000): number {
  *
  *  It stops asking when the run is over and there is nothing more to read.
  *  A finished run is a finished file: polling it is asking the same question
- *  of the same bytes every three seconds for as long as the page is open. */
+ *  of the same bytes every three seconds for as long as the page is open.
+ *  Until the ticket moves: a new stage, a new round, a start — what the queue
+ *  says of it (`runKey`) — may be a new run, and the asking starts again. */
 export function useRun(ticketId: number): {
   turns: Turn[]; live: boolean; loading: boolean; silence: RunSilence; jumped: boolean;
 } {
   const conn = useStore((s) => s.conn);
   const readRun = useStore((s) => s.readRun);
   const online = conn === 'online';
+  const moved = useStore((s) => runKey(s.ustabasi?.tickets.find((t) => t.id === ticketId)));
+  const movedNow = useRef(moved);
+  movedNow.current = moved;
 
   const [list, setList] = useState<Turn[]>([]);
   const [live, setLive] = useState(false);
@@ -196,6 +204,9 @@ export function useRun(ticketId: number): {
   const numbered = useRef(0);
   const over = useRef(false);
   const busy = useRef(false);
+  /** The run the turns on screen are from. A page of another one is its
+   *  start, not a jump ahead. */
+  const runName = useRef<string | null>(null);
   /** Whether anything has been read for this ticket yet. A page that starts
    *  again is an ordinary first open the first time and a jump every time
    *  after — the reader had fallen more than a page behind. */
@@ -208,6 +219,7 @@ export function useRun(ticketId: number): {
     numbered.current = 0;
     over.current = false;
     opened.current = false;
+    runName.current = null;
     setList([]);
     setJumped(false);
     setLoading(true);
@@ -216,6 +228,7 @@ export function useRun(ticketId: number): {
   const poll = useCallback(async () => {
     if (!online || busy.current || over.current || !Number.isFinite(ticketId)) return;
     busy.current = true;
+    const asked = movedNow.current;
     try {
       const page = await readRun(ticketId, cursor.current);
       cursor.current = page.cursor;
@@ -232,11 +245,13 @@ export function useRun(ticketId: number): {
       const { turns: more, answers, next } = turns(page.events || [], numbered.current);
       numbered.current = next;
       setList((had) => trim(attach([...(fresh ? [] : had), ...more], answers)));
-      if (fresh && opened.current) setJumped(true);
+      const another = !!page.run && page.run !== runName.current;
+      if (page.run) runName.current = page.run;
+      if (fresh && opened.current) setJumped(!another);
       opened.current = true;
       // Nothing is going to be appended to a run that has ended, and the file
-      // has been read to its end.
-      if (!page.live && page.caught_up) over.current = true;
+      // has been read to its end — unless the ticket moved while this was out.
+      if (!page.live && page.caught_up && movedNow.current === asked) over.current = true;
     } catch (e: any) {
       // A poll that failed against a run already on screen changes nothing: the
       // turns are still the turns, and replacing them with "the queue did not
@@ -249,14 +264,24 @@ export function useRun(ticketId: number): {
     }
   }, [online, readRun, ticketId]);
 
+  // The ticket moved on since the log was read to its end: a run may have
+  // begun, so the log is asked for again.
+  useEffect(() => { over.current = false; }, [moved]);
+
   useFocusEffect(useCallback(() => {
     void poll();
     const timer = setInterval(() => { void poll(); }, RUN_POLL_MS);
     const sub = AppState.addEventListener('change', (st) => { if (st === 'active') void poll(); });
     return () => { clearInterval(timer); sub.remove(); };
-  }, [poll]));
+  }, [poll, moved]));
 
   return { turns: list, live, loading, silence: quiet, jumped };
+}
+
+/** What the queue says of a ticket that changes when a run of it may begin or
+ *  end: its status, its stage, its round and when it last started. */
+export function runKey(t: Ticket | undefined): string {
+  return t ? [t.status, t.stage, t.round, t.started_at ?? '', t.round_started_at ?? ''].join('|') : '';
 }
 
 /** One card, opened, kept up to date while the page is open: its brief, its

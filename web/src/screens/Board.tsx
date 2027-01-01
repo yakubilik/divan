@@ -27,7 +27,7 @@ import {
   Backlog, CompleteDialog, MeetingDialog, Meetings, Roadmap, SprintDialog, SprintPicker, Sprints, Summary,
 } from '../components/BoardPlan';
 import {
-  COLUMN_ICON, LIST_STATES, NO_FILTER, face, groupsOf, labelsFor, landing, listed, mayLift, needsSomebody, priorityName, stateIcon,
+  COLUMN_ICON, LIST_STATES, face, groupsOf, labelsFor, landing, listed, mayLift, needsSomebody, priorityName, stateIcon,
   stateName,
   type BoardGroup, type BoardProperty, type BoardState,
 } from '../lib/board';
@@ -36,9 +36,10 @@ import { hasCardDrag, setCardDrag } from '../lib/dnd';
 import { hostName, useFleet } from '../lib/fleet';
 import { t } from '../lib/i18n';
 import { boardPrefs, usePrefs, type BoardPrefs } from '../lib/prefs';
-import { ALL, TABS, boardSprint, kindOf, meetingsOf, onBoard, sprintsOf, tabName, type BoardTab } from '../lib/plan';
+import { ALL, TABS, boardSprint, kindOf, kindPage, meetingsOf, onBoard, sprintsOf, tabName, type BoardTab } from '../lib/plan';
 import type { BoardItem, BoardKind, BoardSnapshot, BoardSprint } from '../lib/protocol';
 import { dialable } from '../lib/ws';
+import { T } from '../lib/theme';
 import { EmptyState, Monogram } from '../ui/divan';
 
 /** Tried and not answering, which is not the same as not asked yet, and kept
@@ -83,11 +84,11 @@ export function Board({ hostKey, ...opening }: { hostKey: string } & Opening) {
       : bare(<div style={{ flex: 1 }} data-board="loading" />);
   }
   if (!live.board.projects.length) return bare(<EmptyState title={t('overviewNoProductsYet')} />);
-  return <Drawn hostKey={hostKey} live={live} board={live.board} {...opening} />;
+  return <Drawn hostKey={hostKey} name={name} offline={away || live.none === 'failed'} live={live} board={live.board} {...opening} />;
 }
 
-function Drawn({ hostKey, live, board, open, onOpen, covered, onExpand }: {
-  hostKey: string; live: BoardLive; board: BoardSnapshot;
+function Drawn({ hostKey, name, offline, live, board, open, onOpen, covered, onExpand }: {
+  hostKey: string; name: string; offline: boolean; live: BoardLive; board: BoardSnapshot;
 } & Opening) {
   const stored = usePrefs((s) => s.boards[hostKey]);
   const prefs = useMemo(() => boardPrefs(stored), [stored]);
@@ -196,9 +197,14 @@ function Drawn({ hostKey, live, board, open, onOpen, covered, onExpand }: {
             </div>
           </div>
         )}
+        {offline && (
+          <p role="status" data-board-offline="" className="dv-meta" style={{ margin: '10px 0 0', color: T.amber }}>
+            {t('machineIsNotAnswering', { name })}
+          </p>
+        )}
         <div className="dv-cb-page">
           {tab === 'summary' && <Summary key={project.id} {...plan} onComplete={setCompleting} onOpenItem={setWaitingOn}
-            onKind={(kind) => set({ tab: 'backlog', filter: { ...NO_FILTER, kind: [kind] } })}
+            onKind={(kind) => set(kindPage(kind))}
             onMeeting={(id) => set({ tab: 'meetings', meeting: id })} />}
           {tab === 'backlog' && <Backlog key={project.id} {...plan} filter={prefs.filter} onComplete={setCompleting}
             onEditSprint={(s) => setSprintEdit({ sprint: s })}

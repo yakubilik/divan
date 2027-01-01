@@ -17,7 +17,9 @@
  *     screen over the card, the card back from it, the chat opened again —
  *     against a stand-in daemon that skips a picture the asking view has, as
  *     captcha.py does (by the view's `viewer` key, by device without one);
- *   · a card that closes under a finger lets the list scroll again.
+ *   · a card that closes under a finger lets the list scroll again;
+ *   · the card and the full screen name the site the page is on now, as each
+ *     frame says it, and never the page's title.
  *
  *  Run: node scripts/test-chat-handover.cjs
  */
@@ -33,7 +35,7 @@ const root = path.join(__dirname, '..');
 // `WS.picture`, and a view that was already sent it is told `same`, with no
 // picture. A view is this one phone and the `viewer` key a view names itself
 // by, or the phone alone when none is named (an app from before the key).
-const WS = { calls: [], frames: 0, picture: 'AAAA', sent: new Map(), listeners: new Set() };
+const WS = { calls: [], frames: 0, picture: 'AAAA', host: undefined, sent: new Map(), listeners: new Set() };
 const FRAME = { state: 'open', jpeg: 'AAAA', w: 480, h: 360, frame: 7, reason: 'login',
                 focus: { x: 0.3, y: 0.4, w: 0.4, h: 0.08, secret: true } };
 const client = {
@@ -44,7 +46,7 @@ const client = {
       const view = data?.viewer ? `phone/${data.viewer}` : 'phone';
       if (WS.sent.get(view) === WS.picture) return Promise.resolve({ state: 'open', same: true, frame: 7 });
       WS.sent.set(view, WS.picture);
-      return Promise.resolve({ ...FRAME, jpeg: WS.picture });
+      return Promise.resolve({ ...FRAME, jpeg: WS.picture, ...(WS.host !== undefined ? { host: WS.host } : {}) });
     }
     return Promise.resolve({ ok: true });
   },
@@ -118,6 +120,7 @@ function stand(events = EVENTS) {
   WS.frames = 0;
   WS.picture = 'AAAA';
   WS.sent.clear();
+  WS.host = undefined;
   R.store.set({
     hosts: [{ id: 'h1', name: 'navi-mac', host: '100.64.0.1', port: 8765 }],
     ready: true, locked: false, authAvailable: true, activeHostId: 'h1', host: { id: 'h1', name: 'navi-mac', token: 't' }, conn: 'online',
@@ -397,6 +400,36 @@ const ready = (async () => {
     }
   }
 
+  // ── 3b · where the page is ───────────────────────────────────────────────
+  // The page the card opened at has moved to another site, and its title names
+  // the first one: the card and the full screen say where it is now.
+  {
+    const said = (node) => node.findAll((n) => typeof n.props?.children === 'string').map((n) => n.props.children);
+    stand([...EVENTS.slice(0, 5), ev(6, 'handover.open', { handover_id: 'hl', reason: 'login',
+      url: 'https://shop.example/login', title: 'shop.example', deadline: NOW + 600 })]);
+    WS.host = 'look-alike.example.net';
+    const tree = await openChat();
+    const onCard = said(cardOf(tree));
+    R.params.reset();
+    R.params.set({ id: 'ab12', reason: 'login' });
+    const CaptchaScreen = require(path.join(root, 'app/captcha.tsx')).default;
+    let scr;
+    await act(async () => { scr = TR.create(h(R.theme.ForceScheme, { scheme: 'dark' }, h(CaptchaScreen))); });
+    await flush();
+    await wait(300);
+    const onScreen = said(scr.root);
+    // A page with no host of its own is said to be nowhere known.
+    WS.host = '';
+    WS.picture = 'BBBB';
+    await wait(300);
+    const nowhere = said(scr.root);
+    checks.push(['where: the card and the full screen name the host the page is on now, never its title, and "Unknown" for none',
+      onCard.includes('look-alike.example.net') && !onCard.includes('shop.example')
+      && onScreen.includes('look-alike.example.net') && !onScreen.includes('shop.example')
+      && nowhere.includes(T('cUnknown')) && !nowhere.includes('look-alike.example.net')]);
+    await act(async () => { scr.unmount(); tree.unmount(); });
+  }
+
   // ── 4 · a push opens the chat at the card ────────────────────────────────
   {
     const tap = P.tapFromPush({ kind: 'handover', handover_id: 'hl', reason: 'login', chat_id: 'c1', device_id: 'd1' });
@@ -448,7 +481,7 @@ const ready = (async () => {
   }
 })();
 
-module.exports = { ready, checks, stand, FRAME, HandoverCard };
+module.exports = { ready, checks, stand, FRAME, WS, HandoverCard };
 
 if (require.main === module) {
   ready.then(() => {

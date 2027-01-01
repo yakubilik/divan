@@ -76,9 +76,9 @@ function stand(fleet = BUSY, o = {}) {
     listAgents: async () => [{ id: 'hermes', name: 'hermes', label: 'Hermes', installed: true }],
     createChat: async (d) => { calls.push(['chat.create', d]); return { id: 'new1' }; },
     send: async (id, text) => { calls.push(['chat.send', { id, text }]); },
-    createCard: async (w) => { calls.push(['divan.card.create', w]); },
+    createCard: async (w) => { calls.push(['divan.card.create', w]); return { id: 'c9', ...w.card }; },
     answerCard: async (w, text) => { calls.push(['ustabasi.note', { ...w, text }]); },
-    moveCard: async (w) => { calls.push(['divan.card.move', w]); return { error: null }; },
+    moveCard: async (w) => { calls.push(['divan.card.move', w]); return { error: o.moved ?? null }; },
     compose: draft,
     setCompose: (patch) => { draft = { ...draft, ...patch }; R.store.set({ compose: draft }); },
   });
@@ -121,11 +121,47 @@ const checks = [];
     await flush();
     filed.push({ column, calls, pushed: R.nav.pushed(), menus: R.menus.all().length });
   }
+  // Start now writes the card for the coding agent and then moves it into In
+  // Progress, which is the move that files it with the queue.
+  const wrote = (f, column) => f.calls[0][0] === 'divan.card.create'
+    && f.calls[0][1].host === 'h1' && f.calls[0][1].card.project_id === 'Quire-id'
+    && f.calls[0][1].card.title === 'write the retry doc' && f.calls[0][1].card.column === column;
   checks.push(['Ice Box files the card into Ice Box and Start now into In Progress, starting no chat and asking nothing',
-    filed.every((f) => f.calls.length === 1 && f.calls[0][0] === 'divan.card.create'
-      && f.calls[0][1].host === 'h1' && f.calls[0][1].card.project_id === 'Quire-id'
-      && f.calls[0][1].card.title === 'write the retry doc' && f.calls[0][1].card.column === f.column
-      && f.pushed.length === 0 && f.menus === 0)]);
+    filed[0].calls.length === 1 && wrote(filed[0], 'ice_box')
+    && filed[1].calls.length === 2 && wrote(filed[1], 'queued') && filed[1].calls[0][1].card.executor === 'coding_agent'
+    && filed[1].calls[1][0] === 'divan.card.move'
+    && JSON.stringify(filed[1].calls[1][1]) === JSON.stringify({ card: 'c9', host: 'h1', column: 'in_progress' })
+    && filed.every((f) => f.pushed.length === 0 && f.menus === 0)]);
+
+  // A Start now the queue refused is still written down, and the line under
+  // the box says so. The line is the screen's own state, so this one is drawn
+  // live rather than as markup.
+  {
+    const TR = require('react-test-renderer');
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    const quiet = console.error;
+    console.error = (...a) => { if (!/react-test-renderer is deprecated|multiple renderers/.test(String(a[0]))) quiet(...a); };
+    stand(BUSY, { moved: 'the queue is off' });
+    let live;
+    await TR.act(async () => { live = TR.create(h(Dashboard)); });
+    // The harness notes every press and field as it draws; the last is the live one.
+    const latest = (list, ok) => list.filter(ok).pop();
+    // The harness's store redraws nothing by itself; each step redraws.
+    const redraw = () => TR.act(async () => { live.update(h(Dashboard)); });
+    await TR.act(async () => { latest(R.presses(), (x) => x.text === 'cmNow').press(); });
+    await redraw();
+    const field = live.root.findAll((n) => n.props.accessibilityLabel === 'cmLabel'
+      && typeof n.props.onChangeText === 'function').pop();
+    await TR.act(async () => { field.props.onChangeText('@quire write the retry doc'); });
+    await redraw();
+    await TR.act(async () => { latest(R.presses(), label('cmSend')).press(); await flush(); });
+    const shown = JSON.stringify(live.toJSON());
+    checks.push(['a Start now the queue did not take says that it could not start, and why',
+      calls.map((c) => c[0]).join(',') === 'divan.card.create,divan.card.move'
+      && shown.includes('couldNotStart: the queue is off') && !shown.includes('cmFiled')]);
+    await TR.act(async () => { live.unmount(); });
+    console.error = quiet;
+  }
 
   // 3 · the four chips
   const home = stand();

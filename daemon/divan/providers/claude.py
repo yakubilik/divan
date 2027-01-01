@@ -31,6 +31,7 @@ from claude_agent_sdk import (
 from ..config import UPLOAD_DIR, language_name
 from ..security import MONEY, asked, destructive_reason, prints_secret, redact
 from .. import accounts, agents, held, legacy, widgets
+from .. import attachments as attachmod
 from . import claude_models
 from .settings import model_effort
 from .base import EXPIRED, EXPIRED_TO_AGENT, Provider, ProviderConfig, TurnResult, is_auth_failure
@@ -1400,6 +1401,8 @@ def describe_attachments(attachments: list[dict]) -> str:
         extra = ""
         if kind == "audio":
             extra = " (voice message; its transcript is the user's message text above)"
+        elif kind == "image" and attachmod.original_note(a):
+            extra = f" ({attachmod.original_note(a)})"
         elif kind == "video":
             extra = " (video; extract frames with `ffmpeg -i <path> -vf fps=1 frame_%03d.png` if you need to look at it)"
         lines.append(f"- [{kind}] {a['path']}{extra}")

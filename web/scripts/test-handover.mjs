@@ -132,6 +132,38 @@ for (const [state, line] of [['done', /Signed in/], ['timeout', /Nobody came in 
   assert.match(said(), line);
 }
 
+// ── where the page is ───────────────────────────────────────────────────────
+const { where } = await import(pathToFileURL(join(out, 'src/components/Handover.js')));
+assert.equal(where('blob:https://bank.example/9f1c2e'), 'bank.example', 'a blob page is where it was made');
+assert.equal(where('https://accounts.google.com.evil.example/x'), 'accounts.google.com.evil.example');
+const untitled = apply([], ev('handover.open', { handover_id: 'h2', reason: 'login', url: 'data:text/html,<p>hi</p>',
+  title: 'accounts.google.com', deadline: 0 }, 1));
+await act(async () => root.render(h(Timeline, { hostKey: 'test', items: untitled, onRespond: async () => {} })));
+assert.ok(!said().includes('accounts.google.com'), 'the page’s own title is never said where its host goes');
+assert.match(said(), /unknown/);
+
+// ── done, once the computer has it ──────────────────────────────────────────
+const { useFleet } = await import(pathToFileURL(join(out, 'src/lib/fleet.js')));
+const finished = [];
+let reach = false;
+useFleet.setState({ call: async (key, type, data) => {
+  if (type !== 'handover.finish') throw new Error(`not asked for here: ${type}`);
+  finished.push(data);
+  if (!reach) throw Object.assign(new Error('That computer did not answer'), { code: 'timeout' });
+  return {};
+} });
+await act(async () => root.render(h(Timeline, { hostKey: 'test', items, onRespond: async () => {} })));
+const doneButton = () => [...document.querySelectorAll('[data-handover-card="h1"] button')].find((b) => b.textContent.trim() === 'Done');
+await act(async () => { doneButton().click(); await new Promise((r) => setTimeout(r, 0)); });
+assert.equal(finished.length, 1);
+assert.ok(document.querySelector('[data-handover-card="h1"]'), 'a Done that did not reach the computer leaves the card open');
+assert.ok(document.querySelector('[data-handover-card="h1"] [role="alert"]'), '…says so');
+assert.equal(doneButton().disabled, false, '…and can be pressed again');
+reach = true;
+await act(async () => { doneButton().click(); await new Promise((r) => setTimeout(r, 0)); });
+assert.ok(!document.querySelector('[data-handover-card]'), 'one that reached it closes the card');
+assert.match(said(), /Signed in/);
+
 await act(async () => root.unmount());
 dom.window.close();
 rmSync(out, { recursive: true, force: true });

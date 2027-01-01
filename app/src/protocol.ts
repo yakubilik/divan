@@ -816,6 +816,9 @@ export interface BoardRequest {
   ref: string; person: string; id: string; repo: string; branch: string; title: string;
   what_and_why: string; preview_note: string;
   state: BoardItem['request_state']; note: string; ticket: number | null;
+  /** The request as it was read: an approval that carries it is refused when
+   *  the request has changed since. Empty from a computer that does not say. */
+  digest?: string;
 }
 
 export interface BoardItemDetail {

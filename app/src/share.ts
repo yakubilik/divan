@@ -6,10 +6,11 @@
 // link somewhere inside them, which is how Instagram and X hand a post over.
 // The app then opens a chat the way the pen on the chat list does
 // (`openFresh` in `src/fresh-chat.ts`: the remembered tool, model and sign-in,
-// the computer's default folder, Hermes by the sheet's agent rule) and sends
-// the link as its first message, which is what Hermes's social-link-reader
-// skill reads. Which account the chat runs on is the computer's pool's
-// business, as it is for every other chat.
+// the computer's default folder, Hermes by the sheet's agent rule) with the
+// link in its box. Nothing is sent: the link waits there, and the person
+// sends it or does not. Sent, it is what Hermes's social-link-reader skill
+// reads. Which account the chat runs on is the computer's pool's business, as
+// it is for every other chat.
 //
 // A share can arrive before the app can act on it: on a cold start the hosts
 // are not out of the keychain yet, Face ID has not been answered, the socket is
@@ -61,10 +62,26 @@ export function shareLink(p: { url?: string; text?: string }, scheme = 'divan'):
   return `${scheme}://share?${k}=${encodeURIComponent(v)}`;
 }
 
-/** The first message of the chat a link opens: the link itself, as a person
- *  pasting it would send it. */
+/** What the chat a link opens has in its box: the link itself, as a person
+ *  pasting it would write it. */
 export function shareMessage(url: string): string {
   return url;
+}
+
+/** Words waiting for a chat's box, by chat id, until its screen opens and
+ *  takes them. */
+const boxes = new Map<string, string>();
+
+/** Leave `text` in the box of the chat about to open. */
+export function fillBox(chat: string, text: string): void {
+  boxes.set(chat, text);
+}
+
+/** What was left for this chat's box, once; null when nothing was. */
+export function takeBox(chat: string): string | null {
+  const text = boxes.get(chat) ?? null;
+  boxes.delete(chat);
+  return text;
 }
 
 /** What the app is, as far as acting on a share goes. */
@@ -164,16 +181,12 @@ export class Shares {
 /** The one pen the deep link fills and the root layout empties. */
 export const shares = new Shares();
 
-/** Open the chat a shared link asks for: a fresh chat (`openFresh`), then the
- *  link as its first message. The send goes through the outbox, so once the
- *  chat exists the link is on the phone's disk until the computer has it. */
-export async function openShared(url: string, deps: FreshDeps & {
-  send: (id: string, text: string) => Promise<void>;
-}): Promise<Chat> {
+/** Open the chat a shared link asks for: a fresh chat (`openFresh`), and the
+ *  words its box opens with. Nothing is sent to it. */
+export async function openShared(url: string, deps: FreshDeps): Promise<{ chat: Chat; text: string }> {
   const chat = await openFresh(deps);
   if (!chat) throw new Error(t('shNoFolder'));
-  await deps.send(chat.id, shareMessage(url));
-  return chat;
+  return { chat, text: shareMessage(url) };
 }
 
 /** What the app is asked to say about a share. */
@@ -191,12 +204,12 @@ export function receive(pen: Shares, p: SharedParams | null | undefined, say: (s
   return s;
 }
 
-/** One attempt at the link in the pen: opened in a fresh chat if the app can,
- *  held (and said so, when it is time) if it cannot, and put back with the
- *  reason said if the computer refused. What the root layout runs on every
- *  change that could let a held link through. */
-export async function deliver(pen: Shares, st: ShareState & FreshDeps & { send: (id: string, text: string) => Promise<void> }, out: {
-  opened: (chat: Chat) => void;
+/** One attempt at the link in the pen: a fresh chat opened with the link in
+ *  its box if the app can, held (and said so, when it is time) if it cannot,
+ *  and put back with the reason said if the computer refused. What the root
+ *  layout runs on every change that could let a held link through. */
+export async function deliver(pen: Shares, st: ShareState & FreshDeps, out: {
+  opened: (chat: Chat, text: string) => void;
   say: (s: ShareSay) => void;
 }): Promise<'opened' | 'held' | 'none' | 'failed'> {
   const url = pen.take(st);
@@ -207,7 +220,8 @@ export async function deliver(pen: Shares, st: ShareState & FreshDeps & { send: 
     return 'held';
   }
   try {
-    out.opened(await openShared(url, st));
+    const { chat, text } = await openShared(url, st);
+    out.opened(chat, text);
     return 'opened';
   } catch (e: any) {
     pen.putBack(url);

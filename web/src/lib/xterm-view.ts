@@ -62,7 +62,7 @@ export async function createView(el: HTMLElement): Promise<TermView> {
   });
 
   return {
-    write: (data) => term.write(data),
+    write: (data, done) => term.write(data, done),
     onData: (fn) => { term.onData(fn); },
     onResize: (fn) => { term.onResize(fn); },
     fit: () => {

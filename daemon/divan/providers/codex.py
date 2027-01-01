@@ -22,6 +22,7 @@ from typing import Any
 from ..errors import Err
 from ..security import asked, destructive_reason, prints_secret, redact
 from .. import held, hermes, legacy, tools, structured_approval, widgets
+from .. import attachments as attachmod
 from .base import Provider, ProviderConfig, TurnResult
 from .settings import model_effort
 from .strength import version
@@ -682,6 +683,9 @@ class CodexProvider(Provider):
                 raise ValueError("An attachment is no longer available.")
             if a.get("kind") == "image":
                 inputs.append({"type": "localImage", "path": str(path)})
+                if attachmod.original_note(a):
+                    inputs.append({"type": "text", "text_elements": [],
+                                   "text": f"Attachment [image]: {path} ({attachmod.original_note(a)})"})
             else:
                 text = f"Attachment [{a.get('kind') or 'file'}]: {path}"
                 if a.get("transcript"):

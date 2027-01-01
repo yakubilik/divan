@@ -78,7 +78,7 @@ case "$(uname -s)" in
   Darwin)
     LABEL="com.yakup.divan"
     PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
-    mkdir -p "$HOME/Library/LaunchAgents" "$DIVAN_HOME/logs"
+    mkdir -p "$HOME/Library/LaunchAgents" "$DIVAN_HOME/logs" && chmod 700 "$DIVAN_HOME"
     cat > "$PLIST" <<PLIST_EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -107,7 +107,7 @@ PLIST_EOF
       SKIP_SERVICE=1
     fi
     UNIT="$HOME/.config/systemd/user/$NAME.service"
-    mkdir -p "$(dirname "$UNIT")" "$DIVAN_HOME/logs"
+    mkdir -p "$(dirname "$UNIT")" "$DIVAN_HOME/logs" && chmod 700 "$DIVAN_HOME"
     cat > "$UNIT" <<UNIT_EOF
 [Unit]
 Description=divan daemon

@@ -3,6 +3,10 @@ import type { HostConfig } from './protocol';
 import { callHost } from './reach';
 import { t } from './i18n';
 
+/** How long a moved sign-in's import is waited for: the computer proves it
+ *  with a turn of the tool, which it gives 90 seconds, before it answers. */
+export const IMPORT_TIMEOUT_MS = 150_000;
+
 /** Only bookkeeping is persisted; exported credentials never leave memory. */
 export type SignInCleanup = {
   sourceHostId: string;

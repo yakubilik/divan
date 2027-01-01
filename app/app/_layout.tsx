@@ -14,8 +14,8 @@ import { Button, Icon, Text } from '../src/components/ui';
 import { DialogHost, MenuHost } from '../src/components/overlay';
 import { getOpenChat, jumpInChat, protectChat, registerForPush } from '../src/push';
 import { follow, inOpenChat, Taps } from '../src/tap';
-import { CONNECT_GRACE_MS, deliver, shares } from '../src/share';
-import { alert } from '../src/components/overlay';
+import { CONNECT_GRACE_MS, deliver, fillBox, shares } from '../src/share';
+import { alert, closeMenu, Layer } from '../src/components/overlay';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import { skipLaunch } from '../src/launch';
 import { LanConsent } from '../src/components/lan-consent';
@@ -79,9 +79,10 @@ export default function RootLayout() {
 
   /* A link shared to Divan from another app's share sheet. `app/share.tsx`
    * puts it in the pen; it is taken out here the first time the app is ready,
-   * unlocked and talking to a computer, and opened in a fresh chat the way the
-   * pen opens one. Until then it is held and, if that takes longer than a
-   * reconnect, the person is told so (src/share.ts). */
+   * unlocked and talking to a computer, and a fresh chat is opened the way the
+   * pen opens one, with the link in its box for the person to send. Until then
+   * it is held and, if that takes longer than a reconnect, the person is told
+   * so (src/share.ts). */
   const conn = useStore((s) => s.conn);
   const hostInfo = useStore((s) => s.hostInfo);
   const paired = useStore((s) => !!s.host);
@@ -93,7 +94,7 @@ export default function RootLayout() {
     const st = useStore.getState();
     try {
       await deliver(shares, { ...st, paired: !!st.host, createChat: st.createChat as any }, {
-        opened: (chat) => { protectChat(chat.id); follow({ chat: chat.id }, router); },
+        opened: (chat, text) => { fillBox(chat.id, text); protectChat(chat.id); follow({ chat: chat.id }, router); },
         say: (s) => {
           if (s.kind === 'pair') alert(T('sharePair'), T('sharePairBody'));
           else if (s.kind === 'connect') alert(T('shareWait'), T('shareWaitBody', { host: st.host?.name ?? '' }));
@@ -164,6 +165,10 @@ export default function RootLayout() {
   }, [init, setPushToken, lock, router, deliverTap]);
 
   useEffect(() => { if (ready && locked) void unlock(); }, [ready, locked, unlock]);
+  // A menu open when the app locks is put away; it was about what the lock now
+  // covers. A dialog waits behind the lock and comes back when it is lifted.
+  const shut = ready && locked;
+  useEffect(() => { if (shut) closeMenu(); }, [shut]);
 
   /* Development only: a route to open once the app is up, given as a launch
    * argument (`xcrun simctl launch <udid> <bundle> -DivanRoute /diagram-fixtures`).
@@ -283,10 +288,12 @@ export default function RootLayout() {
         {/* Notes from another agent as one collapsed line, for the simulator. */}
         <Stack.Screen name="note-fixtures" />
       </Stack>
-      {ready && locked && <LockScreen onUnlock={() => void unlock()} />}
       <LanConsent />
-      <MenuHost />
-      <DialogHost />
+      <MenuHost hidden={shut} />
+      <DialogHost hidden={shut} />
+      {/* On the window, over every sheet, full-screen page, menu and dialog:
+          what is open when the app locks stays under it. */}
+      {shut && <LockScreen onUnlock={() => void unlock()} />}
       {/* An app the App Store has a newer version of is held here, over all of
           it, until it is updated (src/app-update.ts). */}
       <UpdateWall />
@@ -299,7 +306,8 @@ function LockScreen({ onUnlock }: { onUnlock: () => void }) {
   const T = useT();
   const insets = useSafeAreaInsets();
   return (
-    <View style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, backgroundColor: c.bg, paddingTop: insets.top }}>
+    <Layer onRequestClose={() => {}}>
+    <View accessibilityViewIsModal style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, backgroundColor: c.bg, paddingTop: insets.top }}>
       <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 18, paddingHorizontal: 40 }}>
         <View style={{ width: 84, height: 84, borderRadius: 42, backgroundColor: c.fill, alignItems: 'center', justifyContent: 'center' }}>
           <Icon name="lock" size={38} />
@@ -310,5 +318,6 @@ function LockScreen({ onUnlock }: { onUnlock: () => void }) {
         <Button title={T('unlockBtn')} onPress={onUnlock} />
       </View>
     </View>
+    </Layer>
   );
 }
