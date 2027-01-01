@@ -1419,7 +1419,7 @@ has no date says nothing about one rather than guessing.
 
 | type | data | returns |
 |---|---|---|
-| `account.list` | – | `{accounts: [{id, provider, label, logged_in, detail, plan, imported, has_key, expires_at, shared_with, is_default}], sharing?: {people}}` — `sharing` only where `account.share` would be answered (see *Sharing a sign-in*) |
+| `account.list` | – | `{accounts: [{id, provider, label, logged_in, detail, plan, imported, has_key, expires_at, shared_with, is_default}], sharing?: {people}}` — `sharing` only where `account.share` would be answered (see *Sharing a sign-in*). A CLI whose status command gives no answer (it times out, cannot be started, or prints no status) leaves an account with what it last said |
 | `account.create` | `{provider, label, account_id?}` | account. `account_id` (the provider, `-` and hex) is a shared sign-in's id on the admin's daemon; `bad_request` when taken |
 | `account.login` | `{account_id, method?, email?, api_key?}` | `{started, provider, needs_code}` — the prompt goes **only to the asking socket**. `method` is one of the tool's `login_methods` ids, the first by default |
 | `account.login.submit` | `{account_id, code}` | – (Claude, and Gemini's `google` method: the code Google's page shows at the end) |
@@ -1653,6 +1653,21 @@ computer's browser does not drive it as it does a `subscription` sign-in: the
 consent page waits on an invisible hCaptcha check that a driven browser does not
 clear.) The token itself never leaves the daemon: no event, error or log line
 carries it.
+
+`setup-token` prints the token once. A token sign-in is refused with `busy`
+before the page opens while a chat on the account is working (a turn, or its
+naming, recap, review or note). A token that still cannot be kept when it
+arrives (such a chat started meanwhile: `busy`), or whose check could not be
+made (no answer in time, no connection: `login_incomplete`), is kept in the
+account's own folder, readable by the daemon's user alone, and the next
+`account.login` with the token method for that account tries it again without
+opening the page (its `account.login.done` can come before the request's
+answer). One the service refused is dropped. A sign-in made any other way
+discards it.
+
+Replacing a Claude sign-in (any browser method, `account.import`) keeps the
+OAuth sign-ins of the account's MCP servers, which the CLI stores beside its
+login.
 
 ### Sharing a sign-in
 

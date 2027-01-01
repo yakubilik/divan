@@ -906,9 +906,11 @@ class LoginSession:
         # The token method's store: (token, expires_at) -> (account, ok, why),
         # the server's own path for a pasted key.
         self.keep_key = keep_key
-        # The token `claude setup-token` printed, once whole; and the lines of
-        # it while they arrive, which never reach `lines` (or any log).
+        # The token `claude setup-token` printed, once whole, and when it runs
+        # out; and the lines of it while they arrive, which never reach
+        # `lines` (or any log).
         self._token: str | None = None
+        self._token_ends: float | None = None
         self._token_buf: list[str] | None = None
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self._candidate: Account | None = None
@@ -973,8 +975,13 @@ class LoginSession:
             except (OSError, ValueError):
                 request = None
             # The identity reads the keychain (a `security` run): off the loop.
-            if request == await asyncio.to_thread(self._signin_request):
-                # Only a verified attempt for this identity may skip login.
+            staged = (await asyncio.to_thread(_staged_token, home)) if self.method == "token" else None
+            if (request == await asyncio.to_thread(self._signin_request)
+                    and (self.method != "token" or staged)):
+                # Only a verified attempt for this identity may skip login, or
+                # a token `setup-token` printed for it that could not be kept.
+                if staged:
+                    self._token, self._token_ends = staged
                 self._keep_candidate = True
                 await self._finish()
                 return
@@ -1387,23 +1394,55 @@ class LoginSession:
     async def _keep_token(self) -> None:
         """`claude setup-token` stores nothing itself: the token it printed
         is the sign-in, kept the way a pasted one is, with the year it
-        has to run."""
+        has to run.
+
+        It is printed once. Where it cannot be kept yet (a chat on the account
+        is busy) or its check could not be made (no answer in time, no
+        connection), it stays in the staged home (`_stage_token`), and the
+        next sign-in with the token method for this account tries it again
+        instead of asking for another. One the service refused is dropped."""
         self._feed(b"\n")                 # a last line the CLI left unended
-        await complete_on_cancel(asyncio.to_thread(self._cleanup_candidate))
         token, self._token = self._token, None
-        if not token:
-            return
+        again = False
+        if token:
+            ends = self._token_ends or time.time() + TOKEN_LIFE_S
+            try:
+                account, ok, why = await complete_on_cancel(self.keep_key(token, ends))
+            except (Err, OSError) as exc:
+                ok, self.error_code, why = False, getattr(exc, "code", "bad_key"), str(exc)
+                again = self.error_code == "busy"
+            else:
+                # Not checked is not refused: it is the sign-in left undone.
+                self.error_code = None if ok else "login_incomplete" if ok is None else "bad_key"
+                again = ok is None
+            self.ok = bool(ok)
+            if self.ok:
+                self.account = account
+            else:
+                self.error = (why or "the service did not accept that token").replace(token, "[token]")
+            if again:
+                again = await complete_on_cancel(asyncio.to_thread(self._stage_token, token, ends))
+                log.info("login account=%s: the token is kept for the next try: %s", self.account.id, again)
+        self._keep_candidate = again
+        await complete_on_cancel(asyncio.to_thread(self._cleanup_candidate))
+
+    def _stage_token(self, token: str, ends: float) -> bool:
+        """Keep a printed token in the staged home, readable by this user
+        alone, with the request it answers; False where it could not be."""
+        if self._candidate is None:
+            return False
+        home = Path(self._candidate.home)
         try:
-            account, self.ok, why = await complete_on_cancel(
-                self.keep_key(token, time.time() + TOKEN_LIFE_S))
-        except (Err, OSError) as exc:
-            self.ok, self.error_code, why = False, getattr(exc, "code", "bad_key"), str(exc)
-        else:
-            self.error_code = None if self.ok else "bad_key"
-        if self.ok:
-            self.account = account
-        else:
-            self.error = (why or "the service did not accept that token").replace(token, "[token]")
+            home.mkdir(parents=True, mode=0o700, exist_ok=True)
+            path = home / STAGED_TOKEN
+            path.unlink(missing_ok=True)
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump({"token": token, "expires_at": ends}, fh)
+            (home / "verified-request.json").write_text(json.dumps(self._signin_request()))
+        except (OSError, Err):
+            return False
+        return True
 
     def _signin_request(self) -> dict:
         return {"provider": self.account.provider, "method": self.method,
@@ -1456,6 +1495,21 @@ SHARED_CODEX = ["config.toml", "AGENTS.md", "prompts", "skills"]
 # (providers/gemini.py), and its plugins, hooks and MCP servers would bring
 # their own past Divan's approvals.
 SHARED_GEMINI: list[str] = []
+
+
+#: Where a printed token waits in the staged home for its next try (`_stage_token`).
+STAGED_TOKEN = "setup-token.json"
+
+
+def _staged_token(home: Path) -> tuple[str, float] | None:
+    """The token a token sign-in kept for another try in `home`, and when it
+    runs out; None where there is none."""
+    try:
+        data = json.loads((home / STAGED_TOKEN).read_text(encoding="utf-8"))
+        token, ends = data["token"], float(data["expires_at"])
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    return (token, ends) if isinstance(token, str) and is_oauth_token(token) and ends > time.time() else None
 
 
 def _link_shared(provider: str, home: Path) -> None:
@@ -2076,11 +2130,14 @@ def check_api_key(key: str, provider: str = "claude") -> tuple[bool, str]:
         return False, str(exc)[:120]
 
 
-def login_with_key(acc: Account, key: str, expires_at: float | None = None) -> tuple[Account, bool, str]:
+def login_with_key(acc: Account, key: str, expires_at: float | None = None) -> tuple[Account, bool | None, str]:
     """Sign in with a key. Claude reads it from the environment, so it is kept
     with the account; Codex has a command that stores it itself — and that
     command wants the key piped in, not typed at a terminal. `expires_at` is
-    when a token made here stops working; a pasted one has none."""
+    when a token made here stops working; a pasted one has none.
+
+    The middle of the answer is None, not False, where a `setup-token` token
+    could not be checked at all (`verify_signed_in`): it may well work."""
     key = clean_key(key)
     if not key:
         raise Err("key_required", "paste the key for that sign-in method")
@@ -2094,7 +2151,7 @@ def login_with_key(acc: Account, key: str, expires_at: float | None = None) -> t
                                 auth_failed_at=None, auth_lapsed_at=None, expected_email=None)
             ok, why = verify_signed_in(candidate)
             if not ok:
-                return acc, False, why or "the service did not accept that token"
+                return acc, ok, why or "the service did not accept that token"
             refresh(candidate)
         candidate.home = acc.home
         return candidate, True, ""
@@ -2139,12 +2196,23 @@ def set_api_key(acc: Account, key: str) -> Account:
 #: What the CLI says when the account is signed in but out of usage: "You've
 #: hit your 5-hour limit · resets 2:10am", "… monthly spend limit …".
 USAGE_LIMIT_RE = re.compile(r"hit your [\w -]*limit|usage limit|spend limit", re.I)
+#: What a CLI says when it could not reach its service at all: "API Error:
+#: Can't reach the API server (ENOTFOUND)". It says nothing about a sign-in.
+NET_LOST_RE = re.compile(
+    r"ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ECONNRESET|ECONNREFUSED|ETIMEDOUT"
+    r"|can't reach the API server|connection error|network issue|error sending request"
+    r"|stream disconnected|getaddrinfo|could not resolve host|fetch failed", re.I)
 
 
-def verify_signed_in(acc: Account, timeout: int = 90) -> tuple[bool, str]:
+def verify_signed_in(acc: Account, timeout: int = 90) -> tuple[bool | None, str]:
     """Ask the CLI to actually talk to the service. `auth status` only reads a
     local file, so it reports a revoked or rotated token as a healthy login;
-    only a real round-trip proves a copied sign-in works."""
+    only a real round-trip proves a copied sign-in works.
+
+    (True, "") where the service took the sign-in, (False, why) where it
+    refused it, and (None, why) where it could not be asked: the CLI did not
+    answer in time, could not be run, or could not reach the service. That
+    last says nothing about the sign-in either way."""
     if acc.provider == "gemini":
         # Nothing short of a model turn tells a revoked Google token from a
         # good one, and that spends the plan; the first turn is the check.
@@ -2163,11 +2231,13 @@ def verify_signed_in(acc: Account, timeout: int = 90) -> tuple[bool, str]:
         # it would throw away a token `setup-token` printed once.
         if USAGE_LIMIT_RE.search(out):
             return True, ""
+        if NET_LOST_RE.search(out):
+            return None, out.splitlines()[-1][:160]
         return False, out.splitlines()[-1][:160] if out else "the tool refused the sign-in"
     except subprocess.TimeoutExpired:
-        return False, "the tool did not answer in time"
+        return None, "the tool did not answer in time"
     except Exception as exc:
-        return False, str(exc)[:160]
+        return None, str(exc)[:160]
 
 
 # ── a token for the people of a shared Mac ────────────────────────────────

@@ -5829,6 +5829,7 @@ class Server:
             if not key:
                 raise Err("key_required", "paste the key for that sign-in method")
             a, ok, why = await self._keep_key(a, key, previous_identity)
+            ok = bool(ok)
             log.info("key sign-in account=%s ok=%s", a.id, ok)
             await emit("account.login.done", {
                 "account_id": a.id, "ok": ok, "detail": a.detail,
@@ -5850,6 +5851,13 @@ class Server:
             # Minutes later: the account as it is now, renamed or not.
             return await self._keep_key(self.accounts.get(a.id, a), token, previous_identity, expires_at)
 
+        if method == "token":
+            # What `setup-token` prints is kept only once nothing is working
+            # on the account; said before the browser opens, not after.
+            if a.id in getattr(self, "_credential_writes", set()):
+                raise Err("busy", self.REPLACING)
+            if self._credential_busy(self._credential_users(a)):
+                raise Err("busy", self.CHATS_BUSY)
         s = acct.LoginSession(a, emit, email=email, method=method, api_key=key,
                               captchas=self.captchas, install=install, keep_key=keep_key)
         self.logins[a.id] = s
@@ -7320,30 +7328,45 @@ class Server:
             # name the previous destination, so they cannot restore that login.
             log.exception("could not remove superseded sign-in staging for %s", account.id)
 
+    def _credential_users(self, account: acct.Account) -> list:
+        """Every chat session that runs on this sign-in, or would next."""
+        owner = f"{account.provider}:{account.id}"
+        affected = []
+        for live in self.sessions.sessions.values():
+            chat = self.db.get_chat(live.chat_id)
+            if (live._provider_owner == owner or live._provider_quota_owner == owner
+                    or (chat is not None and live._session_owner(chat) == owner)):
+                affected.append(live)
+        return affected
+
+    REPLACING = "This sign-in is already being replaced."
+    CHATS_BUSY = "Finish or stop this account's active chats before replacing its sign-in."
+
+    @staticmethod
+    def _credential_busy(affected: list) -> bool:
+        """Whether anything is working on these sessions' sign-in: a turn, or
+        a chat's naming, recap, review or note."""
+        return any((live.is_busy() and live._wake is None)
+                   or any(task is not None and not task.done() for task in
+                          (live._renaming, live._recapping, live._reviewing, live._noting))
+                   for live in affected)
+
     @asynccontextmanager
     async def _credential_write(self, account: acct.Account):
         """No CLI may write an old identity over a newly installed sign-in."""
         writing = self.__dict__.setdefault("_credential_writes", set())
         if account.id in writing:
-            raise Err("busy", "This sign-in is already being replaced.")
+            raise Err("busy", self.REPLACING)
         writing.add(account.id)
         affected = []
         try:
-            owner = f"{account.provider}:{account.id}"
-            for live in self.sessions.sessions.values():
-                chat = self.db.get_chat(live.chat_id)
-                if (live._provider_owner == owner or live._provider_quota_owner == owner
-                        or (chat is not None and live._session_owner(chat) == owner)):
-                    affected.append(live)
-            if any((live.is_busy() and live._wake is None)
-                   or any(task is not None and not task.done() for task in
-                          (live._renaming, live._recapping, live._reviewing, live._noting))
-                   for live in affected):
-                raise Err("busy", "Finish or stop this account's active chats before replacing its sign-in.")
+            affected = self._credential_users(account)
+            if self._credential_busy(affected):
+                raise Err("busy", self.CHATS_BUSY)
             for live in affected:
                 async with live.lock:
                     if live.is_busy() and live._wake is None:
-                        raise Err("busy", "Finish or stop this account's active chats before replacing its sign-in.")
+                        raise Err("busy", self.CHATS_BUSY)
                     await live._rebuild()
                     live.dirty = True
             yield
