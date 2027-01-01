@@ -7,6 +7,18 @@ import type { PoolView } from '../lib/protocol';
 import { Card, Choice, SectionHeader } from '../ui/divan';
 import { mono } from '../ui/kit';
 
+/** When a sign-in that is out comes back, with the day when it is not today:
+ *  the weekday within the week, the date after that. A weekly window can keep
+ *  a sign-in away for days. */
+function backAt(at: number, now = Date.now()): string {
+  const d = new Date(at * 1000);
+  const time = d.toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit' });
+  if (d.toDateString() === new Date(now).toDateString()) return time;
+  const day = at * 1000 - now < 6 * 86_400_000 ? d.toLocaleDateString(uiLocale(), { weekday: 'short' })
+    : d.toLocaleDateString(uiLocale(), { day: 'numeric', month: 'short' });
+  return `${day} ${time}`;
+}
+
 /** The pool: what happens when a sign-in runs out mid-turn.
  *
  *  It is the one setting on this page that is about *tomorrow morning* rather
@@ -128,8 +140,7 @@ function HostPool({ hostKey, slot }: {
           ))}
           {!!blocked.length && (
             <div style={{ ...mono, fontSize: 11.5, color: T.ink3 }}>
-              {blocked.map((a) => t('poolIsOut', { label: a.label, v1: a.until ? ` until ${new Date(a.until * 1000)
-                .toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit' })}` : '' }))
+              {blocked.map((a) => t('poolIsOut', { label: a.label, v1: a.until ? ` until ${backAt(a.until)}` : '' }))
                 .join(' · ')}
             </div>
           )}

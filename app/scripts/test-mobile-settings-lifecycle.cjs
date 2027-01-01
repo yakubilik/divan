@@ -156,6 +156,21 @@ async function main() {
     await unmount();
   }
 
+  // A sign-in kept away by a weekly window says the day it comes back.
+  {
+    reset();
+    const back = new Date(); back.setDate(back.getDate() + 3); back.setHours(14, 0, 0, 0);
+    const until = Math.floor(back.getTime() / 1000);
+    const blocked = { account_id: 'claude-second', provider: 'claude', label: 'Second', blocked: true, window: 'seven_day',
+      until, utilization: 1, on_overage: false, spending: false, step: null, margin: 0, strict: false, unknown: false };
+    store.setState({ pool: { enabled: true, threshold: 0.99 }, poolAccounts: [blocked] });
+    await mount(Pool);
+    const day = back.toLocaleDateString(require('../src/i18n.ts').locale(), { weekday: 'short' });
+    const shown = JSON.stringify(root.toJSON());
+    assert(shown.includes(`blocked until ${day} 14:00`), 'the row names the weekday, not the clock alone');
+    await unmount();
+  }
+
   // The merged account refresh still cleans up abandoned sign-ins, but a
   // response from before Add cannot remove the account just created.
   for (const signedIn of [false, true]) {
