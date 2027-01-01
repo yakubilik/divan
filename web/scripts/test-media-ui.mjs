@@ -113,7 +113,7 @@ function ok(name, cond, detail) {
 
 try {
   browser = spawn(chrome, [
-    '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+    '--headless=new', '--use-mock-keychain', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
     '--autoplay-policy=no-user-gesture-required', '--mute-audio',
     '--remote-debugging-port=0', '--user-data-dir=' + join(out, 'chrome-profile'),
     'about:blank',

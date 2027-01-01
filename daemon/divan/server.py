@@ -41,7 +41,7 @@ from .supervisor import supervisor
 from .updater import Updater
 from .config import CONFIG_DIR, Config, DB_PATH, SEEN_ADDRS_MAX, UPLOAD_DIR, Device, chat_scratch
 from .db import DB
-from . import agent_memory, askpass, hermes, secret_share, secret_values, utf8, vault as vaultmod, vault_lock
+from . import agent_memory, askpass, hermes, secret_share, secret_values, secrets, utf8, vault as vaultmod, vault_lock
 from .talk.service import TalkService, can_run as talk_can_run
 from . import lang as langmod
 from . import brand as brandmod
@@ -4867,6 +4867,28 @@ class Server:
                            scrub=typ not in UNSCRUBBED_TYPES)
 
     # ── handlers ───────────────────────────────────────────────────────────
+    async def h_secret_put(self, dev: Device, d: dict) -> dict:
+        """Keep a secret typed into the masked composer box directly in the
+        login keychain and return only its placeholder. Never logged, never an
+        event; registered in `secret_values` at once so anything that later
+        prints it is blanked."""
+        value = d.get("value")
+        if not isinstance(value, str) or not value:
+            raise Err("empty_secret", "secret value is empty")
+        kind = str(d.get("kind") or "password")
+        if kind not in ("password", "secret"):
+            kind = "password"
+        service = secrets.service_for(kind, value)
+        kc = getattr(self, "secret_keychain", None) or secrets.default_keychain()
+        try:
+            await asyncio.to_thread(kc.store, service, value)
+        except secrets.KeychainError as exc:
+            raise Err("keychain_refused", str(exc)) from None
+        secret_values.watch(service)
+        secret_values.set_value(service, value)
+        log.info("secret %s stored from %s", service, dev.name)
+        return {"service": service, "placeholder": secrets.placeholder(kind, service, True, value)}
+
     async def h_secret_copy(self, dev: Device, d: dict) -> dict:
         """The value of a key an agent shared in this chat (`secret_share.py`),
         for the phone's clipboard. Answered on this socket only: never logged,

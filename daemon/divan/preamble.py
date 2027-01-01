@@ -29,7 +29,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from . import askpass, keychain, residents
+from . import askpass, keychain, lang, residents
 from .config import language_name
 
 log = logging.getLogger("rac.preamble")
@@ -60,6 +60,42 @@ def house_style() -> str:
     except OSError as exc:            # a missing style file must not cost a session
         log.warning("house style unreadable (%s); continuing without it", exc)
         return ""
+
+
+def language_style(code: str | None) -> dict:
+    """The optional `<lang>/daemon/style.json` pack for local tone examples and
+    per-turn reminders, kept out of this English-only repository."""
+    code = str(code or "").strip().lower()
+    if not code or code == "en":
+        return {}
+    return lang.load(code, "daemon/style")
+
+
+def style_block(cfg=None) -> str:
+    """The `<house-style>` block placed at the very end of every provider's
+    system prompt so recency works for style rather than burying it under
+    rules and memory. Empty when `house_style.md` cannot be read."""
+    style = house_style()
+    if not style:
+        return ""
+    extra = language_style(getattr(cfg, "language", "")).get("prompt")
+    parts = [style]
+    if isinstance(extra, str) and extra.strip():
+        parts.append(extra.strip())
+    return "\n".join(["<house-style>", "\n\n".join(parts), "</house-style>"])
+
+
+def style_reminder(language_code: str | None = "", detected_language: str | None = None) -> str:
+    """One short line reminding a model of plain-prose style right before a
+    turn (Gemini has no UserPromptSubmit hook, and long contexts dilute system
+    instructions). Uses the language pack's `reminder` when present."""
+    pack_line = language_style(language_code).get("reminder")
+    if isinstance(pack_line, str) and pack_line.strip():
+        return " ".join(pack_line.split())
+    name = language_name(str(language_code or "")) or detected_language
+    lead = f"Reply in plain spoken {name} like texting a teammate." if name else "Reply in plain spoken prose like texting a teammate."
+    return (f"{lead} Replace em-dashes and semicolons with commas or periods, "
+            "use no bold text or bold bullet labels, and skip filler or ticket-ID dumps.")
 
 
 def divan_cli(python: str | None = None) -> str:
@@ -271,7 +307,7 @@ def language_line(cfg) -> str:
             "a code host keep that repository's own language rule.")
 
 
-def build(cfg, pc, tool: str = "claude") -> str:
+def build(cfg, pc, tool: str = "claude", *, include_style: bool = True) -> str:
     """The preamble for one session: where it is, then how to talk.
 
     `cfg` is the daemon's Config, `pc` the ProviderConfig for this chat.
@@ -365,7 +401,8 @@ def build(cfg, pc, tool: str = "claude") -> str:
         "thing at all. Read the one that applies before starting, not after.",
         "</session-context>",
     ]
-    style = house_style()
-    if style:
-        lines += ["", "<house-style>", style, "</house-style>"]
+    if include_style:
+        style = style_block(cfg)
+        if style:
+            lines += ["", style]
     return "\n".join(lines)
