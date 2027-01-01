@@ -25,7 +25,7 @@ import { HOME } from '../src/shell';
 import { em, RADIUS, useTokens } from '../src/theme';
 import { AGENT, backlogSections, BOARD_COLUMNS, sprintsOf, BOARD_LABEL, boardHost, COLUMN_ICON, columnView, createOf, filtering,
          heldItems, holding, labelsOn, landing, landings, newItem, NO_FILTER, NOBODY, OPENS_ON, PRIORITIES, PRIORITY_LABEL,
-         productOn, products, toggled, withBoard, type BoardFilter, type Held, type NewItem } from '../src/board';
+         productOn, products, toggled, withBoard, type BoardFace, type BoardFilter, type Held, type NewItem } from '../src/board';
 import type { BoardItem, BoardProject, BoardSnapshot, DivanColumn } from '../src/protocol';
 
 const one = (v: string | string[] | undefined): string | null => (Array.isArray(v) ? v[0] : v) || null;
@@ -152,6 +152,7 @@ export default function BoardScreen() {
       )}
       {sheet === 'create' && snap && host && draft && (
         <CreateSheet snap={snap} host={host} draft={draft} onDraft={setDraft} onClose={() => setSheet(null)}
+          face={face === 'backlog' && !!project && sprintsOf(snap, project.id).length > 0 ? 'backlog' : 'board'}
           onMade={(item) => {
             setSheet(null);
             setDraft(null);
@@ -265,8 +266,10 @@ function FilterSheet({ snap, items, filter, onChange, onClose }: {
 }
 
 /** Quick create: a title, and what the item is in one row of chips. */
-function CreateSheet({ snap, host, draft: d, onDraft, onMade, onClose }: {
+function CreateSheet({ snap, host, draft: d, face, onDraft, onMade, onClose }: {
   snap: BoardSnapshot; host: string; draft: NewItem;
+  /** The face it is written from, which decides its sprint (`createOf`). */
+  face: BoardFace;
   onDraft: (d: NewItem) => void; onMade: (item: BoardItem) => void; onClose: () => void;
 }) {
   const t = useTokens();
@@ -275,9 +278,9 @@ function CreateSheet({ snap, host, draft: d, onDraft, onMade, onClose }: {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const put = (patch: Partial<NewItem>) => { setErr(null); onDraft({ ...d, ...patch }); };
-  const ready = createOf(snap, d);
-  const may = landings(snap, d.agent);
-  const column = landing(snap, d);
+  const ready = createOf(snap, d, face);
+  const may = landings(snap, d.agent, face);
+  const column = landing(snap, d, face);
   const project = snap.projects.find((p) => p.id === d.project) ?? null;
   const person = snap.people.find((p) => p.key === d.person) ?? null;
 
