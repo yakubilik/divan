@@ -940,6 +940,31 @@ def test_import_replaces_cli_preferred_identity_safely(monkeypatch, tmp_path, fl
     assert list(Path(a.home).iterdir()) == [acct._cred_path(a)]
 
 
+@pytest.mark.parametrize('store', ['file', 'keychain'])
+@pytest.mark.parametrize('flow', ['sign-in', 'import'])
+def test_signing_in_again_keeps_the_accounts_mcp_sign_ins(monkeypatch, tmp_path, store, flow):
+    a = acct.Account('a', 'claude', 'Dummy', home=str(tmp_path / 'active'))
+    servers = {'dummy-server|0a1b': {'serverName': 'dummy-server', 'accessToken': 'dummy-mcp'}}
+    old = {'claudeAiOauth': {'accessToken': 'dummy-old', 'expiresAt': 1}, 'mcpOAuth': servers}
+    new = {'claudeAiOauth': {'accessToken': 'dummy-new', 'expiresAt': 2}}
+    keychain = {}
+    if store == 'file':
+        acct._write_credentials(a, old)
+    else:
+        keychain[acct.keychain_service(a)] = json.dumps(old)
+    monkeypatch.setattr(acct, '_keychain_read', keychain.get)
+    monkeypatch.setattr(acct, '_keychain_exists', lambda service: service in keychain)
+    monkeypatch.setattr(acct, '_keychain_delete', lambda service: keychain.pop(service, None))
+    monkeypatch.setattr(acct, 'verify_signed_in', Mock(return_value=(True, '')))
+    if flow == 'sign-in':
+        acct._install_credentials(a, new)      # what a finished browser sign-in installs
+    else:
+        acct.verified_import(a, new)
+    stored = json.loads(acct._cred_path(a).read_text())
+    assert stored['claudeAiOauth'] == new['claudeAiOauth'] and stored['mcpOAuth'] == servers
+    assert not keychain and acct.export_credentials(a) == new
+
+
 @pytest.mark.parametrize('key', ['sk-ant-oat-dummy', 'dummy-api-key'])
 @pytest.mark.parametrize('outcome', ['success', 'rejected', 'error', 'cancelled'])
 def test_environment_key_validation_does_not_access_keychain(monkeypatch, tmp_path, key, outcome):

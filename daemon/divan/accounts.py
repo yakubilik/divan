@@ -1922,12 +1922,41 @@ def _write_credentials(acc: Account, blob: dict) -> None:
         raise Err("credentials_locked", "the tool is using that file — close it and try again")
 
 
+def _mcp_signins(acc: Account) -> dict:
+    """The sign-ins of MCP servers that a Claude account's credential store
+    keeps beside its own login (`mcpOAuth`), from the file and the keychain
+    item both; the keychain's where they name the same server, as the CLI
+    reads that one first."""
+    raws = []
+    try:
+        raws.append(_cred_path(acc).read_text(encoding="utf-8"))
+    except OSError:
+        pass
+    raws.append(_keychain_read(keychain_service(acc)) or "")
+    found: dict = {}
+    for raw in raws:
+        try:
+            kept = json.loads(raw).get("mcpOAuth")
+        except (ValueError, AttributeError):
+            continue
+        if isinstance(kept, dict):
+            found.update(kept)
+    return found
+
+
 def _install_credentials(acc: Account, blob: dict) -> None:
     # The CLI prefers Keychain to the file, even when it names another login.
     # Install the file before removing that item; a failed write must leave
     # the active login alone. If removal fails, restore the previous file too.
     if acc.provider == "gemini":
         write_gemini_settings(acc)
+    if acc.provider == "claude":
+        # The store holds the account's MCP servers' sign-ins too, and a login
+        # does not carry them (`export_credentials`): the new login goes in
+        # beside them rather than over them.
+        servers = _mcp_signins(acc)
+        if servers:
+            blob = {**blob, "mcpOAuth": {**servers, **(blob.get("mcpOAuth") or {})}}
     service = keychain_service(acc)
     if acc.provider != "claude" or not _keychain_exists(service):
         _write_credentials(acc, blob)
