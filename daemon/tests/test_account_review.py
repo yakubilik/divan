@@ -1,6 +1,7 @@
 """Account selection regressions with dummy credentials and in-memory providers."""
 import asyncio
 import json
+import time
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,7 +12,7 @@ import pytest
 from divan import accounts as acct, pool, session as sessions
 from divan.config import Config
 from divan.db import DB
-from divan.providers.base import ProviderConfig, TurnResult
+from divan.providers.base import QUOTA_HOLD_S, ProviderConfig, TurnResult
 from divan.providers.codex import CodexError, CodexProvider
 from divan.server import Server
 from divan.session import ChatSession
@@ -476,6 +477,46 @@ def test_codex_structured_auth_failures_and_usage_reset(tmp_path):
             assert (await p.run('Turn')).auth_failed is auth
         p._call = no_usage
         assert not (await p.run('Recovered')).auth_failed
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize('refused', ['in the turn', 'at the request'])
+def test_a_spent_codex_sign_in_is_recorded_and_skipped_until_it_resets(host, tmp_path, refused):
+    async def go():
+        host.accounts['cx'] = acct.Account('cx', 'codex', 'Codex', home=str(tmp_path / 'cx'),
+                                           logged_in=True, created_at=1)
+        host.accounts['cy'] = acct.Account('cy', 'codex', 'Other', home=str(tmp_path / 'cy'),
+                                           logged_in=True, created_at=2)
+        p = codex(tmp_path)
+
+        async def emit(kind, data, persist):
+            if kind == 'limits':     # what the session does with a provider's report
+                host._remember_limits({'event': 'limits', 'data': {**data, 'account_id': 'cx'}})
+        p.emit = emit
+        p._ensure = AsyncMock()
+        p.close = AsyncMock()
+        now = time.time()
+        week = now + 3 * 86400
+        err = {'message': "You've hit your usage limit. Try again later.", 'codexErrorInfo': 'usageLimitExceeded'}
+
+        async def in_the_turn(method, params):
+            await p._notification('account/rateLimits/updated', {'rateLimits': {
+                'limitId': 'codex',
+                'primary': {'usedPercent': 40, 'windowDurationMins': 300, 'resetsAt': int(now) + 3600},
+                'secondary': {'usedPercent': 100, 'windowDurationMins': 10080, 'resetsAt': int(week)}}})
+            await p._notification('error', {'error': err, 'willRetry': False})
+            await p._notification('turn/completed', {'turn': {'status': 'failed', 'error': err}})
+            return {'turn': {'id': 'dummy'}}
+        p._call = in_the_turn if refused == 'in the turn' else AsyncMock(side_effect=CodexError(err))
+        result = await p.run('Dummy')
+        assert result.is_error and sessions.LIMIT_BLIP_RE.search(result.error)
+        # Its own reset where Codex said when; an hour where it did not.
+        back = int(week) if refused == 'in the turn' else now + QUOTA_HOLD_S
+        st = host.pool.state('cx', 'codex')
+        assert st.blocked and abs(st.until - back) < 5, st
+        assert host.pool.candidates('codex') == ['cy']
+        assert host.db.load_limits()['cx']           # written down, not only in memory
+        assert not host.pool.state('cx', 'codex', back + 60).blocked
     asyncio.run(go())
 
 

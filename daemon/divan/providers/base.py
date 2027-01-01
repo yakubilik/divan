@@ -111,6 +111,13 @@ AUTH_FAILED_MARKERS = ("failed to authenticate", "oauth session expired",
                        "can't use your claude subscription")
 
 
+# A refusal for the plan's usage that says nothing of when it ends is held as
+# the sign-in's five-hour window being spent for this long: the pool moves the
+# chats on it and leaves it until then, and a reading with real figures, where
+# the tool gives one, goes over it.
+QUOTA_HOLD_S = 3600
+
+
 def is_auth_failure(text: str | None) -> bool:
     t = (text or "").lower()
     return any(m in t for m in AUTH_FAILED_MARKERS)
