@@ -38,10 +38,17 @@ export const reasonOf = (raw?: string | null): HandoverReason => (raw === 'login
 export const HO_TITLE: Record<HandoverReason, Key> = { captcha: 'hoCaptcha', login: 'hoLogin', code: 'hoCode' };
 const ICON: Record<HandoverReason, string> = { captcha: P.shield, login: P.key, code: P.key };
 
-/** Where the page is, said short: its host, else its title. */
-export function where(url?: string, title?: string): string {
-  const m = /^[a-z]+:\/\/([^/:?#]+)/i.exec(url ?? '');
-  return m?.[1] ?? (title ?? '');
+/** Where the page is, said short: the host of its address, read by the
+ *  browser's own parser (a `blob:` page is where it was made). The page's title
+ *  is never said here, since the page writes it: an address with no host of
+ *  its own is "unknown". */
+export function where(url?: string): string {
+  try {
+    let u = new URL(url ?? '');
+    if (u.protocol === 'blob:') u = new URL(u.pathname);
+    if ((u.protocol === 'https:' || u.protocol === 'http:') && u.hostname) return u.hostname;
+  } catch { /* not an address */ }
+  return t('wordUnknown');
 }
 
 interface Frame {
@@ -121,12 +128,22 @@ function useHandover(hostKey: string, id: string, rpc: 'handover' | 'captcha', w
     (e: any) => setError(errText(e?.code, e?.message))), [call, hostKey, id, rpc]);
   const send = useCallback((actions: any[]) => queue(actions, frameRef.current?.frame), [queue]);
 
-  const finish = useCallback((cancel: boolean) => {
-    call(hostKey, `${rpc}.finish`, { id, cancel }).catch(() => {});
+  // Over once the computer has it: until then the agent is still waiting, so a
+  // press that did not reach it says so and leaves the buttons to press again.
+  // One it no longer holds is over either way.
+  const [finishing, setFinishing] = useState(false);
+  const finish = useCallback(async (cancel: boolean) => {
+    setFinishing(true);
+    setError(null);
+    try {
+      await call(hostKey, `${rpc}.finish`, { id, cancel });
+    } catch (e: any) {
+      if (e?.code !== 'no_captcha') { setError(errText(e?.code, e?.message)); setFinishing(false); return; }
+    }
     end(cancel ? 'cancelled' : 'solved');
   }, [call, hostKey, id, rpc, end]);
 
-  return { frame, ended, error, send, finish };
+  return { frame, ended, error, send, finish, finishing };
 }
 
 /** The page, live, with the way out under it. */
@@ -365,8 +382,8 @@ export function HandoverView({ hostKey, id, rpc = 'handover', reason: given, ful
         )}
         <span style={{ flex: 1 }} />
         {!!onOpenChat && <Btn kind="quiet" onClick={onOpenChat}>{t('approvalGoToTheChat')}</Btn>}
-        <Btn onClick={() => v.finish(true)}>{t('capGiveUp')}</Btn>
-        <Btn kind="primary" onClick={() => v.finish(false)}>{t('capDone')}</Btn>
+        <Btn disabled={v.finishing} onClick={() => void v.finish(true)}>{t('capGiveUp')}</Btn>
+        <Btn kind="primary" disabled={v.finishing} onClick={() => void v.finish(false)}>{t('capDone')}</Btn>
       </div>
     </div>
   );
@@ -411,7 +428,7 @@ export function HandoverCard({ hostKey, item }: { hostKey: string; item: Extract
   const [over, setOver] = useState<string | null>(null);
   const [full, setFull] = useState(false);
   const reason = reasonOf(item.reason);
-  const place = where(item.url, item.title);
+  const place = where(item.url);
   const done = item.closed ?? over;
   const ended = (state: string) => setOver(state === 'solved' ? 'done' : state === 'timeout' ? 'timeout' : 'cancelled');
 

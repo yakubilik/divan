@@ -785,7 +785,7 @@ export function App() {
   useEffect(() => {
     let alive = true;
     const hand = (hostKey: string, d: any): Hand => ({
-      hostKey, id: String(d.id), chatId: String(d.chat_id), reason: d.reason ?? 'captcha', place: pageAt(d.url, d.title),
+      hostKey, id: String(d.id), chatId: String(d.chat_id), reason: d.reason ?? 'captcha', place: pageAt(d.url),
     });
     const ask = (key: string) => {
       const before = new Set([...seenHandsRef.current].filter((k) => k.slice(0, k.lastIndexOf('/')) === key));
@@ -821,7 +821,7 @@ export function App() {
       }
       setHands((q) => (q.some((h) => h.hostKey === key && h.id === id) ? q : [...q, hand(key, d)]));
       if (document.hidden && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-        const shown = new Notification(t(HO_TITLE[reasonOf(d.reason)]), { body: pageAt(d.url, d.title), tag: `handover-${id}` });
+        const shown = new Notification(t(HO_TITLE[reasonOf(d.reason)]), { body: pageAt(d.url), tag: `handover-${id}` });
         shown.onclick = () => { window.focus(); openRef.current(key, chatId); shown.close(); };
       }
     });
