@@ -27,7 +27,7 @@
 // empty the page: the human face is read off the merged view, which keeps a
 // silent machine's last answer, so only the two faces that need the machine
 // itself say it is not answering.
-import { column, type DivanView, type MergedCard, type MergedProject } from './divan';
+import { column, shown, type DivanView, type MergedCard, type MergedProject } from './divan';
 import { clock, executorKey, type Ago, type Said } from './dashboard';
 import { answers, executorFace } from './waiting';
 import { arranged, mark, type Mark } from './board';
@@ -100,7 +100,8 @@ export interface Head {
 
 export function head(view: DivanView, card: MergedCard, project: MergedProject | null,
                      ticket: Ticket | null, ago: Ago): Head {
-  const list = project && arranged(card.column) ? column(project, card.column) : [];
+  const col = shown(card.column);
+  const list = project && arranged(col) ? column(project, col) : [];
   const at = list.findIndex((c) => c.id === card.id && c.host === card.host);
   const branch = project?.branches.find((b) => b.kind === card.branch);
   const seen = view.hosts.find((h) => h.id === card.host);
@@ -109,8 +110,8 @@ export function head(view: DivanView, card: MergedCard, project: MergedProject |
     branch: branch?.name || card.branch || '',
     key: card.ustabasi_id != null ? `#${card.ustabasi_id}` : short(card.id),
     title: card.title,
-    column: card.column,
-    columnLabel: COLUMN_KEY[card.column],
+    column: col,
+    columnLabel: COLUMN_KEY[col],
     mark: mark(card, view.now, ago),
     progress: progress(ticket),
     place: at < 0 ? null : at + 1,
@@ -121,7 +122,8 @@ export function head(view: DivanView, card: MergedCard, project: MergedProject |
 
 /** What each column is called. The board's own words (`src/board.ts`), read
  *  through a table of this file's own so that the head does not have to import a
- *  board to name one column. */
+ *  board to name one column. Looked up with the column a person sees
+ *  (`divan.ts` `shown`): a card the queue is checking is In Progress here. */
 const COLUMN_KEY: Record<DivanColumn, Key> = {
   ice_box: 'bdIceBox', queued: 'bdQueued', in_progress: 'bdInProgress', done: 'bdDone',
 };
@@ -261,7 +263,7 @@ export function trail(card: MergedCard): Moment[] {
     }
   }
   if (card.moved_at && card.moved_at - (card.created_at || 0) > 1) {
-    out.push({ at: card.moved_at, said: { key: 'caMoved' }, col: COLUMN_KEY[card.column] });
+    out.push({ at: card.moved_at, said: { key: 'caMoved' }, col: COLUMN_KEY[shown(card.column)] });
   }
   if (card.created_at) out.push({ at: card.created_at, said: { key: 'caMade' } });
   return out.sort((a, b) => b.at - a.at);
@@ -414,10 +416,13 @@ export function took(prev: Open, got: DivanCardDetail, at: number): Open {
   const { turns: more, answers, next } = turns(page.events || [], from);
   const stamped = prev.loading || !more.length ? prev.stamps
     : { ...prev.stamps, ...Object.fromEntries(more.map((t) => [t.id, at])) };
+  const joined = attach([...(fresh ? [] : prev.turns), ...more], answers);
+  const kept = trim(joined);
   return {
     ...prev,
     detail: got,
-    turns: trim(attach([...(fresh ? [] : prev.turns), ...more], answers)),
+    turns: kept,
+    said: rebased(prev.said, fresh, joined.length - kept.length),
     stamps: fresh ? {} : stamped,
     live: !!page.live,
     silence: quiet,
@@ -427,6 +432,15 @@ export function took(prev: Open, got: DivanCardDetail, at: number): Open {
     cursor: page.cursor,
     numbered: next,
   };
+}
+
+/** A sentence's place is a count of the turns on screen, so it moves with
+ *  them: down by as many as were trimmed off the front, and to the top of a
+ *  log that started again (another run of the ticket), which it was said
+ *  before. */
+function rebased(said: Say[], fresh: boolean, dropped: number): Say[] {
+  if (!said.length || (!fresh && dropped <= 0)) return said;
+  return said.map((s) => ({ ...s, after: fresh ? 0 : Math.max(0, s.after - dropped) }));
 }
 
 /** …and when it does not answer: exactly what it was, plus the reason. Only a
@@ -597,11 +611,12 @@ export interface SideRow {
 export function side(view: DivanView, card: MergedCard, project: MergedProject | null,
                      ago: Ago): SideRow[] {
   const branch = project?.branches.find((b) => b.kind === card.branch);
-  const list = project && arranged(card.column) ? column(project, card.column) : [];
+  const col = shown(card.column);
+  const list = project && arranged(col) ? column(project, col) : [];
   const at = list.findIndex((c) => c.id === card.id && c.host === card.host);
   const seen = view.hosts.find((h) => h.id === card.host);
   return [
-    { key: 'column', label: 'tkColumn', word: COLUMN_KEY[card.column],
+    { key: 'column', label: 'tkColumn', word: COLUMN_KEY[col],
       note: at < 0 ? null : { key: 'caInColumn', params: { n: at + 1 } } },
     { key: 'executor', label: 'caExecutor', word: executorKey(card.executor) },
     { key: 'machine', label: 'tkMachine', text: card.machine, mono: true, warn: card.stale,
