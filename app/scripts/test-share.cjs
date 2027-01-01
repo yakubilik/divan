@@ -5,8 +5,8 @@
  *       with no link at all — which are turned away out loud and open nothing.
  *    2. The chat it opens: `chat.create` on what the pen would have opened
  *       (remembered tool, model, sign-in, the computer's default folder, Hermes
- *       by the sheet's agent rule — `src/fresh-chat.ts`), then the link as
- *       `chat.send`, the first message.
+ *       by the sheet's agent rule — `src/fresh-chat.ts`), with the link in its
+ *       box and nothing sent: no `chat.send` until the person presses Send.
  *    3. A share that arrives before the app can act on it: on a cold start,
  *       with no computer paired, with the computer not answering. The link is
  *       held, the person is told (once, and only after a reconnect's grace),
@@ -92,8 +92,9 @@ function rig(o = {}) {
     send: async (id, text) => { calls.push(['chat.send', { id, text }]); },
     ...o.st,
   };
-  const out = { opened: (c) => opened.push(c.id), say: (s) => said.push(s) };
-  return { pen, calls, said, opened, st, out,
+  const boxed = [];
+  const out = { opened: (c, text) => { opened.push(c.id); boxed.push({ id: c.id, text }); }, say: (s) => said.push(s) };
+  return { pen, calls, said, opened, boxed, st, out,
     deliver: () => S.deliver(pen, st, out),
     receive: (p) => S.receive(pen, p, (s) => said.push(s)),
     later: (ms) => { now += ms; },
@@ -109,9 +110,9 @@ const HERMES_CHAT = { provider: 'claude', model: 'sonnet', effort: 'low', perm_m
     const r = rig();
     r.receive({ text: `Check out this reel by @divan.app ${IG}` });
     const res = await r.deliver();
-    check(`chat: a shared Instagram link opens one chat.create on the pen's defaults with agent_id hermes, then chat.send with the link, and opens that chat — ${JSON.stringify(r.calls)}`,
-      res === 'opened' && eq(r.made(), [HERMES_CHAT]) && eq(r.sent(), [{ id: 'n1', text: IG }])
-      && r.calls.map(([m]) => m).join() === 'agent.list,chat.create,chat.send' && eq(r.opened, ['n1']) && r.said.length === 0);
+    check(`chat: a shared Instagram link opens one chat.create on the pen's defaults with agent_id hermes, and opens that chat with the link in its box and nothing sent — ${JSON.stringify(r.calls)}`,
+      res === 'opened' && eq(r.made(), [HERMES_CHAT]) && eq(r.boxed, [{ id: 'n1', text: IG }]) && r.sent().length === 0
+      && r.calls.map(([m]) => m).join() === 'agent.list,chat.create' && eq(r.opened, ['n1']) && r.said.length === 0);
     const again = await r.deliver();
     check('chat: the link is spent once its chat is open — asking again opens nothing', again === 'none' && r.made().length === 1);
     r.receive({ text: `Check out this reel by @divan.app ${IG}` });
@@ -125,7 +126,7 @@ const HERMES_CHAT = { provider: 'claude', model: 'sonnet', effort: 'low', perm_m
     await r.deliver();
     const d = r.made()[0] ?? {};
     check(`chat: the agent is the pen's rule, not a second one — after "No agent" none is asked for — ${JSON.stringify(r.calls)}`,
-      d.agent_id === undefined && !r.calls.some(([m]) => m === 'agent.list') && eq(r.sent(), [{ id: 'n1', text: 'https://youtu.be/dQw4w9WgXcQ' }]));
+      d.agent_id === undefined && !r.calls.some(([m]) => m === 'agent.list') && eq(r.boxed, [{ id: 'n1', text: 'https://youtu.be/dQw4w9WgXcQ' }]));
     check('chat: the chat request names no account the remembered one does not, so the pool still picks (no second picker)',
       d.account_id === 'a2' && !('pool' in d));
   }
@@ -154,8 +155,8 @@ const HERMES_CHAT = { provider: 'claude', model: 'sonnet', effort: 'low', perm_m
     r.st.conn = 'online';
     r.st.hostInfo = HOST_INFO;
     const res = await r.deliver();
-    check(`offline: once connected the held link opens its Hermes chat and is sent as the first message — ${JSON.stringify(r.calls)}`,
-      res === 'opened' && eq(r.made(), [HERMES_CHAT]) && eq(r.sent(), [{ id: 'n1', text: IG }]) && r.pen.held === null);
+    check(`offline: once connected the held link opens its Hermes chat with the link in the box, unsent — ${JSON.stringify(r.calls)}`,
+      res === 'opened' && eq(r.made(), [HERMES_CHAT]) && eq(r.boxed, [{ id: 'n1', text: IG }]) && r.sent().length === 0 && r.pen.held === null);
   }
   {
     // Cold start: not ready / locked says nothing and keeps the link.
@@ -179,7 +180,7 @@ const HERMES_CHAT = { provider: 'claude', model: 'sonnet', effort: 'low', perm_m
     Object.assign(r.st, { paired: true, conn: 'online', hostInfo: HOST_INFO });
     const res = await r.deliver();
     check(`unpaired: a link shared to a phone with no computer says "pair first" at once, is kept, and opens after pairing — ${JSON.stringify(r.said)}`,
-      told && res === 'opened' && eq(r.sent(), [{ id: 'n1', text: IG }]));
+      told && res === 'opened' && eq(r.boxed, [{ id: 'n1', text: IG }]));
   }
   {
     // Refused chat.create: put back, the reason said, the next try opens it.
@@ -191,7 +192,7 @@ const HERMES_CHAT = { provider: 'claude', model: 'sonnet', effort: 'low', perm_m
     const retry = await r.deliver();
     check(`refused: a chat.create the computer refuses keeps the link and says why; Try again opens it — ${JSON.stringify({ res, said: r.said, retry })}`,
       res === 'failed' && held === IG && eq(r.said, [{ kind: 'failed', message: 'No such folder: /r/home' }])
-      && retry === 'opened' && eq(r.sent(), [{ id: 'n2', text: IG }]));
+      && retry === 'opened' && eq(r.boxed, [{ id: 'n2', text: IG }]));
     r.receive({ url: 'https://x.com/a/status/1' });
     r.pen.discard();
     check('refused: Discard drops the link, on purpose', r.pen.held === null);

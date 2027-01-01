@@ -48,8 +48,9 @@ export const SUMMARY_LINES = 3;
 export const LINE_HEIGHT = 24;
 
 /** Where a new card goes (HANDOVER §4.5): Ice Box, the default and the
- *  someday pile; Queued, next up; or Start now, straight into In Progress,
- *  which starts the work. One segment, then Create — nothing to approve. */
+ *  someday pile; Queued, next up; or Start now, into In Progress on the
+ *  coding agent, which files it with the queue (`fileCard`). One segment, then
+ *  Create — nothing to approve. */
 export type Landing = Extract<DivanColumn, 'ice_box' | 'queued' | 'in_progress'>;
 
 /** The segment, in its order. */
@@ -114,18 +115,53 @@ export function draft(title: string, summary: string): Draft {
 
 /** What `divan.card.create` is asked for, and nothing else.
  *
- *  Four fields. No `executor`, no `agent`, no branch and no repository: the
- *  daemon defaults the branch and requires none of the rest, and a field this
- *  screen guessed at would be an agent face nobody wrote. */
+ *  Four fields for a pile. No `agent`, no branch and no repository: the daemon
+ *  defaults the branch and requires none of the rest, and a field this screen
+ *  guessed at would be an agent face nobody wrote. Start now names one thing
+ *  more, the coding agent, because starting is asking it to do the work; the
+ *  card is written into Queued and then moved, since the move into In
+ *  Progress is what files a card with the queue (`server.py
+ *  h_divan_card_move`). */
 export interface Filing {
   project_id: string;
   title: string;
   summary: string;
   column: Landing;
+  executor?: 'coding_agent';
 }
 
 export function filing(w: Writer, d: Draft, into: Landing | 'in_progress'): Filing {
-  return { project_id: w.project, title: d.title, summary: d.summary, column: into };
+  const card = { project_id: w.project, title: d.title, summary: d.summary };
+  return into === 'in_progress'
+    ? { ...card, column: 'queued', executor: 'coding_agent' }
+    : { ...card, column: into };
+}
+
+/** Where a filed card is, and why it did not start when it was meant to. */
+export interface Filed {
+  card: DivanCard;
+  column: Landing;
+  /** What stopped Start now, in the computer's words; '' when nothing did. */
+  error: string;
+}
+
+/** File a card, and for Start now start it: written, then moved into In
+ *  Progress, which hands it to the queue. The move always stands and the
+ *  filing may not (no queue on that computer, the queue saying no), so what
+ *  the computer said is handed back to be shown. A card whose move never
+ *  arrived is still written, in Queued, and that is said too. */
+export async function fileCard(act: {
+  createCard: (what: { host: string; card: Filing }) => Promise<DivanCard>;
+  moveCard: (what: { card: string; host: string; column: DivanColumn }) => Promise<{ error: string }>;
+}, w: Writer, d: Draft, into: Landing): Promise<Filed> {
+  const card = await act.createCard({ host: w.host, card: filing(w, d, into) });
+  if (into !== 'in_progress') return { card, column: into, error: '' };
+  try {
+    const moved = await act.moveCard({ card: card.id, host: w.host, column: 'in_progress' });
+    return { card, column: 'in_progress', error: moved?.error || '' };
+  } catch (e: any) {
+    return { card, column: 'queued', error: e?.message || String(e) };
+  }
 }
 
 /** The card the machine just made, put on the board this phone is holding.

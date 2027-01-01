@@ -211,20 +211,29 @@ async function landed() {
 
 const NewTicket = require(path.join(root, 'app/new-ticket.tsx')).default;
 
-/** Every filing the screen asked for since the last `draw`. */
+/** Every filing the screen asked for since the last `draw`, every move after
+ *  one, and every dialog it put up. What a move answers is `moveAnswer`: the
+ *  computer's `error`, or a throw for a move that never arrived. */
 let filed = [];
+let moves = [];
+let dialogs = [];
+let moveAnswer = async () => ({ error: '' });
+const overlay = require('../src/components/overlay');
 
 function draw(scheme, hosts, params, props) {
   R.store.reset();
   R.params.reset();
   R.nav.reset();
   filed = [];
+  moves = [];
+  dialogs = [];
   R.store.set({
     hosts: hosts.map((e) => ({ id: e.id, name: e.name })),
     divan: Object.fromEntries(hosts.map((e) => [e.id, e.state])),
     host: hosts.length ? { id: hosts[0].id } : null,
     conn: 'online', loadDivan() {},
-    createCard: async (what) => { filed.push(what); },
+    createCard: async (what) => { filed.push(what); return { ...MADE, id: `made-${filed.length}`, column: what.card.column }; },
+    moveCard: async (what) => { moves.push(what); return moveAnswer(what); },
   });
   R.params.set(params);
   return R.render(scheme, h(NewTicket, props));
@@ -312,7 +321,24 @@ async function pressed() {
   R.pressOn('ntCreate');
   await settle();
   const started = filed.slice();
+  const startMoves = moves.slice();
   const landedOn = R.nav.replaced();
+  const startQuiet = dialogs.length === 0;
+
+  // The queue would not take it: the card is in In Progress, and that is said.
+  moveAnswer = async () => ({ error: 'ustabasi is not installed here' });
+  draw('dark', [STUDIO, MINI], { project: 'quire', into: 'in_progress' }, { opening: 'Start the webhook retries' });
+  R.pressOn('ntCreate');
+  await settle();
+  const refused = { landed: R.nav.replaced(), dialogs: dialogs.slice() };
+
+  // The move never arrived: the card is still written, in Queued, and that is said.
+  moveAnswer = async () => { throw new Error('studio did not answer'); };
+  draw('dark', [STUDIO, MINI], { project: 'quire', into: 'in_progress' }, { opening: 'Start the webhook retries' });
+  R.pressOn('ntCreate');
+  await settle();
+  const lost = { landed: R.nav.replaced(), dialogs: dialogs.slice(), filed: filed.length };
+  moveAnswer = async () => ({ error: '' });
 
   draw('dark', [STUDIO, MINI], { project: 'quire' }, {});
   R.pressOn('ntCreate');
@@ -330,11 +356,20 @@ async function pressed() {
                                      summary: 'Studios keep asking to download their list.',
                                      column: 'ice_box' } }])
       && eq(where, ['/dashboard?project=quire&tab=board&col=ice_box'])],
-    ['…into Queued when that segment is chosen, and straight into In Progress on Start now',
+    ['…into Queued when that segment is chosen, with no one named to do it',
       chosen.into === 'queued' && queued.length === 1 && queued[0].card.column === 'queued'
-      && queued[0].card.summary === ''
-      && started.length === 1 && started[0].card.column === 'in_progress'
-      && eq(landedOn, ['/dashboard?project=quire&tab=board&col=in_progress'])],
+      && queued[0].card.summary === '' && !('executor' in queued[0].card)],
+    ['Start now writes the card for the coding agent and moves it into In Progress, which files it with the queue, and lands there',
+      eq(started, [{ host: 'h1', card: { project_id: ON_STUDIO, title: 'Start the webhook retries', summary: '',
+                                         column: 'queued', executor: 'coding_agent' } }])
+      && eq(startMoves, [{ card: 'made-1', host: 'h1', column: 'in_progress' }])
+      && eq(landedOn, ['/dashboard?project=quire&tab=board&col=in_progress']) && startQuiet],
+    ['…and when the queue does not take it, the board comes up with a dialog saying why',
+      eq(refused.landed, ['/dashboard?project=quire&tab=board&col=in_progress'])
+      && eq(refused.dialogs, [{ title: 'couldNotStart', message: 'ustabasi is not installed here' }])],
+    ['…and when the move never arrives, the card is on the board in Queued, and that is said too',
+      lost.filed === 1 && eq(lost.landed, ['/dashboard?project=quire&tab=board&col=queued'])
+      && eq(lost.dialogs, [{ title: 'couldNotStart', message: 'studio did not answer' }])],
     ['a card with no title is not filed',
       nothing.length === 0],
     ['what is in the box is what is filed, past the limit the line counts against',
@@ -372,11 +407,16 @@ const ready = (async () => {
   const late = new Promise((_, no) => {
     timer = setTimeout(() => no(new Error('a section never finished')), 20000);
   });
+  // The screen's dialogs are recorded for the length of this file, and the
+  // app's own are back for whatever runs beside it.
+  const realAlert = overlay.alert;
+  overlay.alert = (title, message) => { dialogs.push({ title, message }); };
   try {
     await Promise.race([pressed(), late]);
   } catch (e) {
     checks.push([`every section of this file ran to the end (${e.message})`, false]);
   } finally {
+    overlay.alert = realAlert;
     if (timer) clearTimeout(timer);
   }
 })();

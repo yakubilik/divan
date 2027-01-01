@@ -48,7 +48,7 @@ import uvicorn
 from uvicorn.protocols.http.h11_impl import H11Protocol
 
 from . import divan as divanmod
-from . import lang, secret_values
+from . import lang, secret_values, utf8
 from .errors import Err
 from .security import safe_socket
 
@@ -342,7 +342,8 @@ class Rpc:
         if self.shut:
             raise Err("not_allowed", "this socket is closed")
         try:
-            req = json.loads(body)
+            # As on the panel's socket: half of a surrogate pair is U+FFFD.
+            req = utf8.loads(body)
         except (ValueError, RecursionError):
             raise Err("bad_request", "the body is not JSON") from None
         typ = req.get("type") if isinstance(req, dict) else None

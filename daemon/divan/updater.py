@@ -449,7 +449,8 @@ class Updater:
                  announce: Callable[[dict], Awaitable[None]],
                  request_restart: Callable[[], None],
                  record: Callable[[dict], None] | None = None,
-                 last_update: dict | None = None):
+                 last_update: dict | None = None,
+                 held: Callable[[list[str]], None] | None = None):
         self.cfg = cfg
         self.is_idle = is_idle
         self.announce = announce
@@ -459,6 +460,9 @@ class Updater:
         # it goes. Handed in rather than opened here: the updater has no
         # business knowing there is a database.
         self.record = record or (lambda entry: None)
+        # Told at every pass of the loop what keeps a waiting update from
+        # being applied; an empty list when nothing does.
+        self.held = held or (lambda why: None)
         self.root = repo_root()
         self.state: dict = {
             "repo": self.root is not None,
@@ -1113,13 +1117,16 @@ class Updater:
         await self.check()
         behind = self.state.get("behind", 0)
         web_todo = panel_needs_build(self.state.get("web") or {})
+        blocked: list[str] = []
+        if self.state["auto"] and (behind > 0 or web_todo):
+            blocked = self.blockers()
+            if self.failed:
+                blocked.append(f"the update to {self.failed.get('commit')} failed; "
+                               "waiting for a newer commit")
+        self.held(blocked)
         if behind > 0 or web_todo:
             await self.announce({"event": "update.available", **self.state})
             if self.state["auto"]:
-                blocked = self.blockers()
-                if self.failed:
-                    blocked.append(f"the update to {self.failed.get('commit')} failed; "
-                                   "waiting for a newer commit")
                 if blocked:
                     log.info("update available (%d behind%s) but held: %s",
                              behind, ", panel stale" if web_todo else "",

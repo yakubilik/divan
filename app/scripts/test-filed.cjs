@@ -39,6 +39,9 @@ const snap = (...tickets) => ({ available: true, tickets, queue: {} });
     && L([card(5, 'done')], null) === 'Done'
     && L([card(5, 'queued')], snap(ticket(5, 'running'))) === 'Queued']);
 
+  checks.push(['a card under review reads In Progress, the column it is drawn in',
+    L([card(5, 'review')], snap(ticket(5, 'running'))) === 'In Progress']);
+
   const words = {
     queued: 'queued', running: 'working', done: 'done', cancelled: 'cancelled', blocked: 'waiting on you',
   };
