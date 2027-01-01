@@ -5,7 +5,7 @@
  *
  *  A daemon from before planning sends no sprints, no meetings and no kinds: its
  *  items are tasks in the backlog, and every tab says so by being empty. */
-import { stateOf, underway } from './board';
+import { NO_FILTER, stateOf, underway, type BoardFilter } from './board';
 import { locale, t, type Key } from './i18n';
 import type { BoardItem, BoardKind, BoardMeeting, BoardSnapshot, BoardSprint } from './protocol';
 
@@ -45,6 +45,11 @@ export function boardSprint(picked: string, sprints: readonly BoardSprint[]): Bo
 
 /** What the Board tab and the backlog draw: no epics, which live on the roadmap. */
 export const onBoard = (item: BoardItem): boolean => kindOf(item) !== 'epic';
+
+/** Where a type pressed under the Summary's By type leads: the Backlog showing
+ *  only that type, and for epics — which the Backlog never draws — the Roadmap. */
+export const kindPage = (kind: BoardKind): { tab: BoardTab; filter?: BoardFilter } => (
+  kind === 'epic' ? { tab: 'roadmap' } : { tab: 'backlog', filter: { ...NO_FILTER, kind: [kind] } });
 
 /** The daemon's order (`divan.plan_order`): the unplaced first, newest on top,
  *  then the placed by rank. */
@@ -101,12 +106,18 @@ export function moment(at: number | null): string {
 /** Whole days from `now` to `end`, never below zero. */
 export const daysLeft = (end: number | null, now: number): number => (end == null ? 0 : Math.max(0, Math.ceil((end - now) / DAY)));
 
-/** A date as an `<input type=date>` has it, and back. */
+/** A date as an `<input type=date>` has it, and back. The year has its four
+ *  digits whatever it is: a field refuses `2-12-31`. */
 export const dayValue = (at: number | null | undefined): string => {
   if (at == null) return '';
   const d = new Date(at * 1000);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return `${String(d.getFullYear()).padStart(4, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
+
+/** A day somebody could mean for a plan: within fifty years of now. A year
+ *  being typed passes through `0002` and `0202` on its way to `2027`. */
+export const plausibleDay = (at: number, now = Date.now() / 1000): boolean => (
+  Math.abs(new Date(at * 1000).getFullYear() - new Date(now * 1000).getFullYear()) <= 50);
 export const minuteValue = (at: number | null | undefined): string => {
   if (at == null) return '';
   const d = new Date(at * 1000);
@@ -124,10 +135,16 @@ export const fromValue = (value: string): number | null => {
 
 export type Zoom = 'weeks' | 'months';
 
+/** How far before today the roadmap may start, in weeks. */
+const LOOK_BACK: Record<Zoom, number> = { weeks: 2, months: 4 };
+
 /** The stretch the roadmap draws: from the Monday on or before the earliest of
- *  today and the epics, for six weeks or three months. */
+ *  today and the epics, for six weeks or three months — but never so far back
+ *  that today and what is planned after it fall off the end: one epic begun
+ *  months ago would otherwise be all the page showed. Its bar starts at the
+ *  left edge instead. */
 export function roadmapRange(now: number, zoom: Zoom, from: number | null): { start: number; end: number } {
-  const first = Math.min(now, from ?? now) - 7 * DAY;
+  const first = Math.max(Math.min(now, from ?? now), now - LOOK_BACK[zoom] * 7 * DAY) - 7 * DAY;
   const d = new Date(first * 1000);
   d.setHours(0, 0, 0, 0);
   d.setDate(d.getDate() - ((d.getDay() + 6) % 7));

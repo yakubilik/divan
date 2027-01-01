@@ -33,7 +33,7 @@ import { copyText } from '../lib/clipboard';
 import { appendSpeech } from '../lib/dictate';
 import { activeLang, errText, locale, t } from '../lib/i18n';
 import { HOME, pathOf } from '../lib/nav';
-import { KINDS, dayValue, fromValue, kindName, kindOf, sprintsOf } from '../lib/plan';
+import { KINDS, dayValue, fromValue, kindName, kindOf, plausibleDay, sprintsOf } from '../lib/plan';
 import type { BoardChange, BoardItem, BoardItemDetail, BoardKind, BoardPriority, BoardRequest, BoardSnapshot } from '../lib/protocol';
 import { STATE_MARK, T } from '../lib/theme';
 import { EmptyState, Monogram, Pill } from '../ui/divan';
@@ -452,8 +452,7 @@ function Planning({ item, board, may, onChange }: {
   const glyph = <KindGlyph kind={kind} />;
   const date = (key: 'start_at' | 'due_at', label: string) => (
     <Property label={label}>
-      {may ? <input type="date" className="dv-cb-date" value={dayValue(item[key])} aria-label={label}
-        onChange={(e) => onChange({ [key]: fromValue(e.target.value) })} />
+      {may ? <DayField at={item[key]} label={label} onChange={(at) => onChange({ [key]: at })} />
         : <Said text={dayValue(item[key]) || t('none')} quiet={item[key] == null} />}
     </Property>
   );
@@ -492,6 +491,29 @@ function Planning({ item, board, may, onChange }: {
       </Property>
     </>}
   </>);
+}
+
+/** A day of the plan, sent once it has been typed: when the field is left,
+ *  on Enter, or when the item is closed with it changed. A browser reports a
+ *  change for every part of the date typed, so a year on its way to `2027`
+ *  passes `0002`, and one part cleared empties the whole value; neither is a
+ *  day anybody meant. A half-typed date, or one whose year is not plausible, is
+ *  put back to the stored day; a field emptied whole clears it. */
+function DayField({ at, label, onChange }: { at: number | null | undefined; label: string; onChange: (at: number | null) => void }) {
+  const stored = dayValue(at);
+  const field = useRef<HTMLInputElement>(null);
+  const send = useRef<(el: HTMLInputElement, leaving?: boolean) => void>(() => {});
+  send.current = (el, leaving = false) => {
+    const next = el.validity.badInput ? undefined : fromValue(el.value);
+    if (next === undefined || (next != null && !plausibleDay(next))) { if (!leaving) el.value = stored; return; }
+    if (el.value !== stored) onChange(next);
+  };
+  // A layout effect, whose cleanup runs while the field is still held.
+  useLayoutEffect(() => () => { if (field.current) send.current(field.current, true); }, []);
+  // Keyed by the stored day: one written from anywhere else is drawn.
+  return <input key={stored} ref={field} type="date" className="dv-cb-date" defaultValue={stored} aria-label={label}
+    onBlur={(e) => send.current(e.currentTarget)}
+    onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); send.current(e.currentTarget); } }} />;
 }
 
 export function Property({ label, children }: { label: string; children: ReactNode }) {
