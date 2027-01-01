@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { PROVIDERS, type CliAccount, type Provider, type ProviderCatalog } from './protocol';
 
 /** Every model a chat can be on: the list every client reads, and the older
@@ -20,10 +21,30 @@ export function modelEffort(cat: ProviderCatalog | null | undefined, model: stri
     : efforts.includes('high') ? 'high' : efforts[0] ?? null;
 }
 
+function parseTurns(raw: string): number | null {
+  const s = raw.trim();
+  if (!s) return null;
+  const n = Number(s);
+  if (!/^\d+$/.test(s) || !Number.isSafeInteger(n) || n <= 0) throw new Error(t('errInvalidLimit'));
+  return n;
+}
+
+function parseBudget(raw: string): number | null {
+  const s = raw.trim();
+  if (!s) return null;
+  // A regional decimal keypad enters a comma; either separator names the same amount.
+  const clean = s.replace(/^\$\s*/, '').replace(',', '.');
+  const n = Number(clean);
+  if (!clean || !/^(?:\d+(?:\.\d+)?|\.\d+|\d+\.)$/.test(clean) || !Number.isFinite(n) || n <= 0) {
+    throw new Error(t('errInvalidLimit'));
+  }
+  return n;
+}
+
 export function chatLimits(provider: string, turns: string, budget: string) {
   return provider === 'claude' ? {
-    max_turns: turns.trim() ? Number(turns) : null,
-    max_budget_usd: budget.trim() ? Number(budget.replace('$', '')) : null,
+    max_turns: parseTurns(turns),
+    max_budget_usd: parseBudget(budget),
   } : {};
 }
 

@@ -15,6 +15,11 @@ assert.equal(modelEffort(catalog.codex, 'next', null), 'minimal');
 assert.equal(modelEffort(catalog.codex, 'next', 'minimal'), 'minimal');
 assert.deepEqual(chatLimits('codex', '3', '2.50'), {});
 assert.deepEqual(chatLimits('claude', '3', '$2.50'), { max_turns: 3, max_budget_usd: 2.5 });
+assert.deepEqual(chatLimits('claude', '', '5,50'), { max_turns: null, max_budget_usd: 5.5 });
+assert.deepEqual(chatLimits('claude', '  ', '$2,50'), { max_turns: null, max_budget_usd: 2.5 });
+for (const [turns, budget] of [['0', ''], ['2,5', ''], ['', '.'], ['', ','], ['', '$'], ['', '0'], ['', '1,2,3']]) {
+  assert.throws(() => chatLimits('claude', turns, budget), /Limits must be positive finite numbers/);
+}
 const NewChat = require('../app/new-chat.tsx').default;
 const Settings = require('../app/chat-settings.tsx').default;
 const ModelSheet = require('../app/model-sheet.tsx').default;
@@ -123,6 +128,13 @@ async function main() {
       const field = tree.root.findAll((n) => n.props.placeholder === 'Chat name' && typeof n.props.onChangeText === 'function')[0];
       await act(async () => { field.props.onChangeText('Picked by hand'); });
       assert.equal((await press()).title, 'Picked by hand', 'a title typed by hand is sent');
+      const budgetField = tree.root.findAll((n) => n.props.keyboardType === 'decimal-pad' && typeof n.props.onChangeText === 'function')[0];
+      await act(async () => { budgetField.props.onChangeText('5,50'); });
+      assert.equal((await press()).max_budget_usd, 5.5, 'a decimal-comma budget saves its numeric amount');
+      const beforeInvalid = sent.length;
+      await act(async () => { budgetField.props.onChangeText(','); });
+      await press();
+      assert.equal(sent.length, beforeInvalid, 'an unparsable budget does not send a save');
       await act(async () => { tree.unmount(); });
     }
     // A tool none of the model groups is for, the demo's, still lists its model.
