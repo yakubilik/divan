@@ -34,7 +34,10 @@ try {
   assert(document.body.textContent.includes('Transcribing…'));
   assert.equal(document.querySelectorAll('button[data-send-now]').length, 0);
   feed(event(3, 'message.transcribed', { seq: 1, text: 'Spoken once', attachments: [{ ...note, transcript: 'Spoken once' }] }));
-  feed(change(4, 1, 'running'));
+  await badges([false, true]);
+  feed(change(4, 1, 'pending'));
+  await badges([true, true]);
+  feed(change(5, 1, 'running'));
   await badges([false, true]);
   assert.equal(document.body.textContent.split('Spoken once').length, 2);
   assert(!document.body.textContent.includes('Transcribing'));
