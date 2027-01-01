@@ -747,14 +747,15 @@ try {
   {
     const alerts = [];
     dom.window.alert = (msg) => { alerts.push(String(msg)); };
+    const nowSec = Math.floor(Date.now() / 1000);
     const chatNew = {
       id: 'c-new', title: 'Newest chat', group_id: null, owner: null, provider: 'claude',
       model: 'opus', effort: 'high', perm_mode: 'default', cwd: '/w',
       provider_session_id: null, account_id: null, status: 'idle', last_preview: 'latest',
       max_turns: null, max_budget_usd: null, total_cost_usd: 0, pinned: 0, archived: 0,
-      created_at: 100, updated_at: 200, project_id: null, project: null, project_set: 0,
+      created_at: nowSec - 100, updated_at: nowSec - 10, project_id: null, project: null, project_set: 0,
     };
-    const chatOlder = { ...chatNew, id: 'c-older', title: 'Older chat', updated_at: 150 };
+    const chatOlder = { ...chatNew, id: 'c-older', title: 'Older chat', updated_at: nowSec - 20 };
 
     const hostEl = document.getElementById('root');
     let r = createRoot(hostEl);
@@ -807,9 +808,11 @@ try {
       // Full App in /chats: opening a deleted chat's URL falls back to the newest chat;
       // deleting the open newest chat skips it while chat.deleted is still on its way,
       // opens the next newest chat, and replaces the URL.
-      const chatOldest = { ...chatNew, id: 'c-oldest', title: 'Oldest chat', updated_at: 120 };
+      const chatOldest = { ...chatNew, id: 'c-oldest', title: 'Oldest chat', group_id: 'g-work', updated_at: nowSec - 30 };
       dom.window.history.replaceState(null, '', '/chats/missing-chat-id');
       let failDelete = true;
+      let updateError = '';
+      let interruptError = '';
       let appSock = null;
       const prevWS = globalThis.WebSocket;
       class AppWS {
@@ -826,24 +829,27 @@ try {
           const reply = (data) => setTimeout(() => {
             if (this.readyState === 1) this.onmessage?.({ data: JSON.stringify({ id: req.id, type: 'ok', data }) });
           }, 0);
+          const fail = (message) => setTimeout(() => {
+            if (this.readyState === 1) {
+              this.onmessage?.({
+                data: JSON.stringify({ id: req.id, type: 'error', data: { code: 'error', message } }),
+              });
+            }
+          }, 0);
           if (req.type === 'hello') return reply({ host: { name: 'Studio' }, catalog: null });
-          if (req.type === 'chat.list') return reply({ chats: [chatNew, chatOlder, chatOldest], groups: [] });
+          if (req.type === 'chat.list') {
+            return reply({ chats: [chatNew, chatOlder, chatOldest], groups: [{ id: 'g-work', name: 'Work' }] });
+          }
           if (req.type === 'host.projects') return reply({ projects: [] });
           if (req.type === 'resident.list') return reply({ residents: [] });
           if (req.type === 'limits.get') return reply({ accounts: {} });
           if (req.type === 'fleet.list') return reply({ peers: [] });
           if (req.type === 'lang.get') return reply({ packs: {} });
           if (req.type === 'brand.get') return reply({ version: '', brand: {}, assets: {} });
+          if (req.type === 'chat.update' && updateError) return fail(updateError);
+          if (req.type === 'chat.interrupt' && interruptError) return fail(interruptError);
           if (req.type === 'chat.delete') {
-            if (failDelete) {
-              return setTimeout(() => {
-                if (this.readyState === 1) {
-                  this.onmessage?.({
-                    data: JSON.stringify({ id: req.id, type: 'error', data: { code: 'error', message: 'Delete timed out' } }),
-                  });
-                }
-              }, 0);
-            }
+            if (failDelete) return fail('Delete timed out');
             // Resolve before chat.deleted arrives, reproducing the in-flight window.
             setTimeout(() => {
               if (this.readyState === 1) {
@@ -897,6 +903,43 @@ try {
         await tick(30);
         assert.equal(dom.window.location.pathname, '/chats/c-new');
 
+        // Sidebar row actions: failed delete keeps DeleteChatDialog open with error;
+        // failed archive and drag-and-drop move alert the error.
+        const olderRowBtn = document.querySelector('[data-chat-title="c-older"]')?.closest('button');
+        assert.ok(olderRowBtn);
+        await React.act(async () => { olderRowBtn.focus(); });
+
+        const sidebarDelBtn = olderRowBtn.parentElement.querySelector('button[title="Delete chat"]');
+        assert.ok(sidebarDelBtn);
+        await React.act(async () => { sidebarDelBtn.click(); });
+        const confirmSidebarDel = [...document.querySelectorAll('button')].find((b) => b.textContent === 'Delete');
+        await React.act(async () => { confirmSidebarDel.click(); await tick(20); });
+        assert.equal(document.querySelector('[role="alert"]')?.textContent, 'Delete timed out');
+        const cancelSidebarDel = [...document.querySelectorAll('button')].find((b) => b.textContent === 'Cancel');
+        await React.act(async () => { cancelSidebarDel.click(); });
+        assert.equal(document.querySelector('[role="alert"]'), null);
+
+        updateError = 'Archive refused';
+        await React.act(async () => { olderRowBtn.focus(); });
+        const sidebarArchBtn = olderRowBtn.parentElement.querySelector('button[title="Archive chat"]');
+        assert.ok(sidebarArchBtn);
+        await React.act(async () => { sidebarArchBtn.click(); await tick(20); });
+        assert.ok(alerts.includes('Archive refused'));
+
+        updateError = 'Move refused';
+        const groupSection = document.querySelector('[data-section="g-work"]');
+        assert.ok(groupSection);
+        const dropEv = new dom.window.Event('drop', { bubbles: true, cancelable: true });
+        Object.defineProperty(dropEv, 'dataTransfer', {
+          value: {
+            types: ['application/x-rac-chat'],
+            getData: (t) => (t === 'application/x-rac-chat' ? 'panel.invalid:8790/c-older' : ''),
+          },
+        });
+        await React.act(async () => { groupSection.dispatchEvent(dropEv); await tick(20); });
+        assert.ok(alerts.includes('Move refused'));
+        updateError = '';
+
         // Open menu -> Delete chat -> fails first: dialog stays open with error, address stays /chats/c-new.
         const menuBtn = document.querySelector('button[aria-label="Chat menu"]');
         await React.act(async () => { menuBtn.click(); });
@@ -923,6 +966,25 @@ try {
           await tick(30);
         });
         assert.equal(dom.window.location.pathname, '/chats/c-oldest');
+
+        // Failed Stop (onInterrupt) in ChatComposer renders the error visibly above the composer.
+        interruptError = 'Stop refused';
+        await React.act(async () => {
+          const cur = B.fleetMod.useFleet.getState().hosts['panel.invalid:8790'];
+          B.fleetMod.useFleet.setState({
+            hosts: {
+              'panel.invalid:8790': {
+                ...cur,
+                chats: cur.chats.map((c) => (c.id === 'c-oldest' ? { ...c, status: 'running' } : c)),
+              },
+            },
+          });
+        });
+        const stopBtn = document.querySelector('button[aria-label="Stop"]');
+        assert.ok(stopBtn);
+        await React.act(async () => { stopBtn.click(); await tick(20); });
+        assert.ok(document.body.textContent.includes('Stop refused'));
+        interruptError = '';
 
         // A pending URL pairing renders the confirmation dialog in App: Cancel dismisses it,
         // and Pair adds the computer only after confirmation.
