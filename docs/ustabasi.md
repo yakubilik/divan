@@ -189,8 +189,11 @@ at a time (`USTABASI_TEST_JOBS`). Nothing in it spends a token or reaches a phon
 paths, and `tests/isolate.py` gives every module a throwaway state directory and config;
 the script gives them a Divan home (`DIVAN_HOME`) of their own.
 `tests/test_fresh_clone.py` is the whole loop from a fresh copy of the folder in an empty
-home. `sh scripts/check.sh` runs the suite as its `ustabasi` part before every merge, and CI
-runs it on Linux as a required job.
+home. CI runs the suite on Linux on every push, as a required job. `sh scripts/check.sh`
+runs it as its `ustabasi` part when the change can reach it: anything under `ustabasi/`, the
+check itself, or a daemon module the queue loads, as `scripts/ustabasi-affected.sh` lists
+them. Otherwise that part's closing line says `skipped`; `sh scripts/check.sh ustabasi`
+runs it whatever changed.
 
 ## For the machine that ran it before the move
 

@@ -197,7 +197,10 @@ sh scripts/check.sh daemon web     # only those parts
 
 It ends `all parts passed` or names the part that failed and shows the end of
 its log. It runs on the one Python you have, so the two ends of the range are
-still CI's to check.
+still CI's to check. With no parts named, the ticket queue's suite runs only
+when the change can reach it (`scripts/ustabasi-affected.sh` holds the list)
+and its line says `skipped` otherwise; CI runs it on every push, and
+`sh scripts/check.sh ustabasi` runs it always.
 
 Everything above except `smoke.py` and `e2e.py` also runs on CI
 (`.github/workflows/ci.yml`) against the two ends of the supported Python range,

@@ -61,8 +61,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     # The ticket queue in ustabasi/ (docs/ustabasi.md): its whole suite, with the fake
     # claude, gh, npm and xcrun of ustabasi/tests/fakebin, so no token is spent. macOS left
-    # GitHub CI in Dec 2026 (its runners stopped being assigned); scripts/check.sh runs the
-    # same suite, as its `ustabasi` part, on a Mac before every merge.
+    # GitHub CI in Dec 2026 (its runners stopped being assigned). It runs here on every push
+    # and its result counts; scripts/check.sh runs the same suite, as its `ustabasi` part, on
+    # a Mac when a change can reach it (scripts/ustabasi-affected.sh).
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -144,6 +145,8 @@ jobs:
         # A subprocess.run or time.sleep called straight from an async def
         # holds every client's loop; the allowlist is in the test.
         run: python scripts/test_async_blocking.py
+      - name: The local check runs the queue's suite where a change reaches it
+        run: python scripts/test_ustabasi_affected.py
 
   docs:
     name: docs · links

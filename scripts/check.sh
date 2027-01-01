@@ -10,6 +10,11 @@
 # to a log of its own; the last lines printed say which passed, and a failed
 # part's log tail is shown. The exit status is non-zero if any part failed.
 #
+# With no parts named, the ticket queue's suite (`ustabasi`) runs only when the
+# change can reach it, as scripts/ustabasi-affected.sh decides and lists;
+# otherwise its closing line says `skipped`, and CI runs it on every push.
+# `sh scripts/check.sh ustabasi` always runs it.
+#
 # This is the check to wait for before a merge. GitHub runs the same jobs on
 # Linux and on the two ends of the Python range, which this cannot; that run
 # is a second opinion to read afterwards, not something to wait on.
@@ -63,7 +68,8 @@ modules() {                       # modules <dir> <npm ci flags>
 part_audit() {
   cd "$ROOT" && "$PYTHON" scripts/test_audit.py && "$PYTHON" scripts/audit.py \
     && "$PYTHON" scripts/test_i18n_keys.py && "$PYTHON" scripts/test_required_checks.py \
-    && "$PYTHON" scripts/test_no_old_name.py && "$PYTHON" scripts/test_async_blocking.py
+    && "$PYTHON" scripts/test_no_old_name.py && "$PYTHON" scripts/test_async_blocking.py \
+    && "$PYTHON" scripts/test_ustabasi_affected.py
 }
 
 part_docs() {
@@ -130,6 +136,14 @@ PARTS="${*:-audit docs daemon ustabasi app web people}"
 for part in $PARTS; do
   case "$part" in audit|docs|daemon|ustabasi|app|web|people) ;; *) echo "no such part: $part" >&2; exit 2 ;; esac
 done
+# The queue's suite is the longest part by CPU; in a run with no parts named it
+# is left out when nothing it reads changed (exit 1, and only that: any other
+# answer runs it).
+SKIPPED=""
+if [ $# -eq 0 ]; then
+  sh "$ROOT/scripts/ustabasi-affected.sh" "$ROOT" > "$LOGS/ustabasi.why" 2>&1
+  [ $? -eq 1 ] && SKIPPED="ustabasi"
+fi
 # Installed before anything runs, and not side by side: two `npm ci` at once
 # fight over the cache.
 for part in $PARTS; do
@@ -140,6 +154,7 @@ for part in $PARTS; do
 done
 
 for part in $PARTS; do
+  [ "$part" = "$SKIPPED" ] && continue
   (
     began=$(date +%s)
     ( "part_$part" ) > "$LOGS/$part.log" 2>&1
@@ -151,6 +166,10 @@ unlink_modules
 
 failed=""
 for part in $PARTS; do
+  if [ "$part" = "$SKIPPED" ]; then
+    echo "skipped $part (nothing it tests changed; CI runs it)"
+    continue
+  fi
   rc="killed"; secs="?"
   [ -f "$LOGS/$part.rc" ] && read -r rc secs < "$LOGS/$part.rc"
   if [ "$rc" = "0" ]; then
