@@ -120,6 +120,9 @@ case("with no origin/main to compare with it runs", lambda r: commit(r, "docs/RE
      0, "no origin/main", remote=False)
 case("with no merge base to compare with it runs",
      lambda r: (commit(r, "docs/README.md"), unrelated_main(r)), 0, "no merge base")
+case("when git cannot list the change it runs",
+     lambda r: (commit(r, "docs/README.md"), (r / ".git" / "index").write_bytes(b"not an index")),
+     0, "git could not list what changed")
 
 print("\nevery file outside ustabasi/ that the queue's code and tests read is on the list")
 # `(ROOT.parent / "docs" / "x.md").read_text()` in a test, where ROOT is
