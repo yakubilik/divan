@@ -89,13 +89,38 @@ export function afterOverlays(run: () => void) {
 }
 const afterMenu = afterOverlays;
 
-/** Measure a view for `anchor` / `previewRect`. */
-export function measure(ref: React.RefObject<View | null>): Promise<Rect> {
+/** The longest a menu waits for the keyboard to say it has gone. */
+const KEYBOARD_GONE_MS = 700;
+
+/** Resolves once the keyboard is down and the screen laid out again, at once
+ *  when it is not up. The layer menus are drawn on sits under the iOS
+ *  keyboard, and a sheet or a box lifted above the keyboard moves back down
+ *  as it goes. */
+function keyboardGone(): Promise<void> {
+  if (!Keyboard.isVisible()) return Promise.resolve();
   return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      sub.remove();
+      clearTimeout(late);
+      requestAnimationFrame(() => resolve());
+    };
+    const sub = Keyboard.addListener('keyboardDidHide', finish);
+    const late = setTimeout(finish, KEYBOARD_GONE_MS);
+    Keyboard.dismiss();
+  });
+}
+
+/** Measure a view for `anchor` / `previewRect`, where it is once the keyboard
+ *  is down: a menu opened over the keyboard would be drawn under it. */
+export function measure(ref: React.RefObject<View | null>): Promise<Rect> {
+  return keyboardGone().then(() => new Promise((resolve) => {
     const v = ref.current as any;
     if (!v?.measureInWindow) { resolve({ x: 0, y: 0, width: 0, height: 0 }); return; }
     v.measureInWindow((x: number, y: number, width: number, height: number) => resolve({ x, y, width, height }));
-  });
+  }));
 }
 
 export function MenuHost() {
