@@ -47,7 +47,7 @@ import { create } from 'zustand';
 import type { Chat } from './protocol';
 import { cardAt, type DivanView, type MergedCard } from './divan';
 import { chatLight } from './light';
-import { idOf, sessions, type Session } from './sessions';
+import { sessions, type Session } from './sessions';
 import { t as tl } from './i18n';
 
 // ── what is asking right now ────────────────────────────────────────────────
@@ -390,6 +390,3 @@ export const useAsking = create<AskStore>((set) => {
     })),
   };
 });
-
-/** The thread a card on the Dashboard belongs to. */
-export const threadOf = (card: { host: string; id: string }): string => idOf(card);

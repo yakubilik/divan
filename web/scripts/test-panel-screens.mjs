@@ -735,7 +735,7 @@ console.log('── Search case-folding for capital I and Folders git loading st
   // Terminal wall search directly finds 'Improve login' when typing 'improve'.
   w.localStorage.setItem('rac.terminal.wall', JSON.stringify(['studio/imp1']));
   await act(async () => {
-    root.render(h(B.Terminal, { view: 'chats', onPeek() {}, onNewChat() {} }));
+    root.render(h(B.Terminal, { source: 'chats', onPeek() {}, onNewChat() {} }));
   });
   await settle();
   const wallInput = [...doc.querySelectorAll('input')].find((i) =>

@@ -16,10 +16,10 @@ import React from 'react';
 import { T, themeCss, type Scheme } from '../src/lib/theme';
 import { P, mono } from '../src/ui/kit';
 import {
-  BarChip, BarDivider, BarStamp, Button, Card, Cell, Choice, ColumnTab, CommandBar, Composer,
-  Counter, DockMore, DockTab, EmptyState, ExecutorBadge, FieldRow, Figures, Monogram, NameCell,
-  NavItem, Note, Panel, PanelHead, Pill, Quoted, Row, RosterRow, SectionHeader, Select, SidePanel, Slider,
-  StampRow, StateMark, StatusDot, Table, Tabs, Tag, TopBar, Write,
+  Button, Card, Cell, Choice, Composer,
+  DockMore, DockTab, EmptyState, ExecutorBadge, Monogram, NameCell,
+  Note, Panel, PanelHead, Pill, Quoted, Row, SectionHeader, Select, SidePanel, Slider,
+  StateMark, StatusDot, Table, Tag, Write,
 } from '../src/ui/divan';
 
 export interface Specimen {
@@ -30,13 +30,6 @@ export interface Specimen {
   width?: number;
   node: React.ReactNode;
 }
-
-const COLUMNS = [
-  { key: 'icebox', label: 'Ice Box', count: 11, sub: 'someday' },
-  { key: 'queued', label: 'Queued', count: 4, sub: 'next up' },
-  { key: 'progress', label: 'In Progress', count: 5, sub: 'agents working' },
-  { key: 'done', label: 'Done', count: 48, sub: 'this month 12' },
-];
 
 export const SPECIMENS: Specimen[] = [
   {
@@ -125,38 +118,6 @@ export const SPECIMENS: Specimen[] = [
     ),
   },
   {
-    name: 'Tabs', frame: 'Web14 W6', width: 380,
-    node: (
-      <Tabs value="board" onChange={() => {}} tabs={[
-        { key: 'overview', label: 'Overview' },
-        { key: 'board', label: 'Board' },
-        { key: 'chats', label: 'Chats', count: 6 },
-      ]} />
-    ),
-  },
-  {
-    name: 'ColumnTab', frame: 'Web12 W2', width: 560,
-    node: (
-      <div style={{ display: 'flex', gap: 12 }}>
-        {COLUMNS.map((c, i) => (
-          <ColumnTab key={c.key} label={c.label} count={c.count} sub={c.sub}
-            live={i === 2} onClick={() => {}} style={{ flex: 1 }} />
-        ))}
-      </div>
-    ),
-  },
-  {
-    name: 'ColumnTabDrop', frame: 'Web12 W2 · a card in the air', width: 560,
-    node: (
-      <div style={{ display: 'flex', gap: 12 }}>
-        {COLUMNS.slice(0, 3).map((c, i) => (
-          <ColumnTab key={c.key} label={c.label} count={c.count} sub={c.sub}
-            dragging dropping={i === 1} style={{ flex: 1 }} />
-        ))}
-      </div>
-    ),
-  },
-  {
     name: 'StatusDot', frame: 'Web15 W12', width: 240,
     node: (
       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -195,31 +156,9 @@ export const SPECIMENS: Specimen[] = [
     name: 'Monogram', frame: 'Web12 W1', width: 380,
     node: (
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        {['Quire', 'Kanji Daily', 'Hush', 'The Long Walk'].map((n, i) => (
-          <Monogram key={n} name={n} index={i} />
+        {['Quire', 'Kanji Daily', 'Hush', 'The Long Walk'].map((n) => (
+          <Monogram key={n} name={n} />
         ))}
-      </div>
-    ),
-  },
-  {
-    name: 'Counter', frame: 'Web12 W1', width: 560,
-    node: (
-      <div style={{ display: 'flex', gap: 8 }}>
-        <Counter value={2} label="Needs you" tone="amber" />
-        <Counter value={2} label="Stuck" tone="red" />
-        <Counter value={2} label="Unheard from" tone="amber" ring />
-        <Counter value={4} label="Running" />
-      </div>
-    ),
-  },
-  {
-    name: 'CounterZero', frame: 'Web13 W3 · a calm morning', width: 560,
-    node: (
-      <div style={{ display: 'flex', gap: 8 }}>
-        <Counter value={0} label="Needs you" tone="amber" />
-        <Counter value={0} label="Stuck" tone="red" />
-        <Counter value={3} label="Running" />
-        <Counter value={9} label="Done today" />
       </div>
     ),
   },
@@ -261,32 +200,6 @@ export const SPECIMENS: Specimen[] = [
     ),
   },
   {
-    name: 'TopBar', frame: 'Web12 W1 · Web14 W6', width: 800,
-    node: (
-      <TopBar>
-        <NavItem label="Dashboard" icon={P.grid} on />
-        <NavItem label="Chat" icon={P.chat} />
-        <NavItem label="Settings" icon={P.gear} />
-        <BarDivider />
-        <Pill label="All" dot="asking" face="ink" />
-        <Pill label="Quire" dot="stuck" />
-        <Pill label="Kanji Daily" dot="running" />
-        <span style={{ marginLeft: 'auto' }} />
-        <BarStamp>Mon 28 Sep · 23:14</BarStamp>
-        <BarChip icon={P.sun} label="Light" />
-      </TopBar>
-    ),
-  },
-  {
-    name: 'BarChip', frame: 'Web15 W12', width: 380,
-    node: (
-      <div style={{ display: 'flex', gap: 8 }}>
-        <BarChip label="mini unreachable · 2h 14m" tone="amber" icon={P.warn} />
-        <BarChip label="3 machines" />
-      </div>
-    ),
-  },
-  {
     name: 'Note', frame: 'Mobile1 V3 · the desktop frames draw none', width: 380,
     node: (
       <Note tone="run" dot title="All clear. Nothing needs you." foot={['9 finished today']} />
@@ -301,19 +214,6 @@ export const SPECIMENS: Specimen[] = [
         <Tag mark="●" label="2 running" tone="run" />
         <Tag label="quiet" />
       </div>
-    ),
-  },
-  {
-    name: 'RosterRow', frame: 'Web12 W1 · the agent roster', width: 380,
-    node: (
-      <Card inset={false} style={{ padding: '2px 12px' }}>
-        <RosterRow first mark="●" tone="run" who="Coder" text="Webhook retry policy · 5m"
-          lead={<Monogram name="Quire" index={0} size={18} />} />
-        <RosterRow mark="◌" tone="amber" who="Branch" text="Ranking report · last seen 21:02"
-          lead={<Monogram name="Kanji Daily" index={1} size={18} />} />
-        <RosterRow mark="⏸" tone="red" who="Research" text="Reading App Review’s reply"
-          lead={<Monogram name="Hush" index={2} size={18} />} />
-      </Card>
     ),
   },
   {
@@ -348,69 +248,6 @@ export const SPECIMENS: Specimen[] = [
         <DockTab label="Gradle 8.7 build" lead={<ExecutorBadge executor="seo" size={20} />} />
         <DockMore n={1} />
       </div>
-    ),
-  },
-  {
-    name: 'CommandBar', frame: 'Web12 W1 · every desktop frame', width: 420,
-    node: <CommandBar placeholder="Tell Divan anything…" />,
-  },
-  {
-    // The state no artboard draws: the bar with a sentence in it. The send is
-    // a button now, and it says so in the one colour that means "this will
-    // send" and nothing else.
-    name: 'CommandBarReady', frame: 'Web12 W1 · with something to send', width: 420,
-    node: (
-      <CommandBar
-        placeholder="Tell Divan anything…" value="ship the beta tonight"
-        onChange={() => {}} onSend={() => {}}
-      />
-    ),
-  },
-  {
-    name: 'Figures', frame: 'Web14 W6 · a branch card', width: 380,
-    node: (
-      <Card>
-        <SectionHeader title="Engineering" right="live" tone="run" />
-        <Figures figures={[
-          { value: 4, label: 'open' },
-          { value: 2, label: 'in progress' },
-          { value: 48, label: 'done' },
-        ]} />
-      </Card>
-    ),
-  },
-  {
-    name: 'FiguresShort', frame: 'Web14 W6 · two of the three slots', width: 380,
-    node: <Figures figures={[{ value: 3, label: 'open' }, { value: '212/214', label: 'tests', tone: 'red' }]} />,
-  },
-  {
-    name: 'StampRow', frame: 'Web14 W6 · conversations filed here', width: 380,
-    node: (
-      <Card>
-        <StampRow at="Tonight" text="Newsletter cut to 250 words, scheduled Thu 09:00" />
-        <StampRow at="26 Sep" text="Created QUI-142 Bulk invite from your idea" />
-      </Card>
-    ),
-  },
-  {
-    name: 'StampRowCode', frame: 'Web14 W8 · the live log', width: 380,
-    node: (
-      <Card>
-        <StampRow code at="23:12" text="pnpm test → 11 passed" tone="run" />
-        <StampRow code at="23:13" text="e2e timeout at 501 rows" tone="red" />
-        <StampRow code at="23:13" text={'you: “batch the commit, 100 at a time”'} tone="amber" />
-      </Card>
-    ),
-  },
-  {
-    name: 'FieldRow', frame: 'Web14 W8 · the details panel', width: 380,
-    node: (
-      <Card inset={false} style={{ padding: '4px 16px' }}>
-        <FieldRow first label="Executor" value="Coder" lead={<ExecutorBadge executor="coder" size={22} />}
-          note="studio" />
-        <FieldRow label="Created by" value="Divan" note="from your chat" />
-        <FieldRow label="Branch" value="Engineering" />
-      </Card>
     ),
   },
   {

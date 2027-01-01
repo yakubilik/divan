@@ -1529,7 +1529,7 @@ function AccountsSection({ hostKey, slot, tools, now = Date.now() / 1000 }: {
         <Modal onClose={() => setMore(null)} width={560}>
           <ModalHead title={t('prefsAccountPool')} onClose={() => setMore(null)} />
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: '16px 20px 20px', overflowY: 'auto' }}>
-            <Pool hosts={{ [hostKey]: slot }} order={[hostKey]} />
+            <Pool key={`${hostKey}:${slot.status}:${slot.lastOnline ?? 0}`} hostKey={hostKey} slot={slot} />
           </div>
         </Modal>
       )}
@@ -1672,9 +1672,8 @@ export function Preferences({ section: opening, onSection, only, now, onScreen, 
   onFolders?: (hostKey: string) => void;
 }) {
   const { hosts, order, focus } = useFleet();
-  const [own, setOwn] = useState<SectionId>(sectionOf(opening));
-  const section = onSection ? sectionOf(opening) : own;
-  const setSection = onSection ?? setOwn;
+  const section = sectionOf(opening);
+  const setSection = (s: SectionId) => onSection?.(s);
   const held = (focus && hosts[focus]) ? focus : order[0] ?? null;
   const slot = held ? hosts[held] ?? null : null;
   const online = slot?.status === 'online';

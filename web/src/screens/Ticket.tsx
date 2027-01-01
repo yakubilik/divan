@@ -72,7 +72,6 @@ const FAILED = () => t('ticketDidNotReach');
 export interface TicketProps {
   card: MergedCard;
   project: MergedProject | null;
-  index: number;
   now: number;
   onProject: () => void;
 }

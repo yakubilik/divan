@@ -74,7 +74,7 @@ export function Ring({ share, size = 30, stroke = 3.5, colour, children }: {
 const CARD = 288;
 const EDGE = 8;
 
-export function LimitsRing({ windows, now, accountLabel, context, above }: {
+export function LimitsRing({ windows, now, accountLabel, context }: {
   windows: LimitWindow[] | undefined;
   now: number;
   /** Whose plan this is, for the head of the card the press opens. */
@@ -82,28 +82,24 @@ export function LimitsRing({ windows, now, accountLabel, context, above }: {
   /** How full this conversation's own window is. Null where nothing has
    *  measured it yet. */
   context?: ContextUse | null;
-  /** Drawn on the line under the message box: the card opens upwards, since
-   *  that line is the foot of the window, and the ring sits on it bare, like
-   *  the words beside it, rather than in a chip's frame. */
-  above?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
-  /** Where the open card fits: under or over the ring, its right edge on the
-   *  ring's, moved in only as far as the window's edge asks, and no taller
-   *  than the room it opens into (it scrolls inside beyond that). */
+  /** Where the open card fits: over the ring, its right edge on the ring's,
+   *  moved in only as far as the window's edge asks, and no taller than the
+   *  room it opens into (it scrolls inside beyond that). */
   const [fit, setFit] = useState<{ right: number; width: number; maxHeight: number } | null>(null);
   useLayoutEffect(() => {
     if (!open || !ref.current) { setFit(null); return; }
     const r = ref.current.getBoundingClientRect();
     const width = Math.min(CARD, window.innerWidth - 2 * EDGE);
-    const room = above ? r.top - EDGE : window.innerHeight - r.bottom - EDGE;
+    const room = r.top - EDGE;
     setFit({
       right: Math.min(0, r.right - width - EDGE),
       width,
       maxHeight: Math.max(160, room - EDGE),
     });
-  }, [open, above]);
+  }, [open]);
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
@@ -128,16 +124,14 @@ export function LimitsRing({ windows, now, accountLabel, context, above }: {
       <button
         type="button" onClick={() => setOpen((o) => !o)}
         aria-expanded={open} data-limits-ring=""
-        className={above && !open ? 'dv-chatsetting' : undefined}
+        className={!open ? 'dv-chatsetting' : undefined}
         title={use.unknown
           ? t('limitsRiUsageNothingMeasuredYet')
           : t('limitsRiUsageOf', { round: Math.round((share ?? 0) * 100), label: use.top?.label })}
         style={{
           display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-          height: above ? 26 : 28, width: above ? 26 : 28, padding: 0, borderRadius: above ? R.btn : R.chip,
-          ...(above
-            ? { border: 'none', ...(open ? { background: C.surface3 } : null) }
-            : { background: open ? C.surface3 : C.surface, border: `1px solid ${open ? C.borderStrong : C.border}` }),
+          height: 26, width: 26, padding: 0, borderRadius: R.btn,
+          border: 'none', ...(open ? { background: C.surface3 } : null),
           cursor: 'pointer',
         }}
       >
@@ -150,7 +144,7 @@ export function LimitsRing({ windows, now, accountLabel, context, above }: {
 
       {open && (
         <div data-limits-card="" style={{
-          position: 'absolute', ...(above ? { bottom: 'calc(100% + 8px)' } : { top: 'calc(100% + 8px)' }),
+          position: 'absolute', bottom: 'calc(100% + 8px)',
           right: fit?.right ?? 0, width: fit?.width ?? CARD, zIndex: 40,
           maxHeight: fit?.maxHeight, overflowY: 'auto', boxSizing: 'border-box',
           background: C.surface, border: `1px solid ${C.borderStrong}`, borderRadius: R.card,

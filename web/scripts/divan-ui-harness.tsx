@@ -153,7 +153,7 @@ const SCREENS: [string, React.ReactNode][] = [
   // The chat place: the bar, the list and the chat, which is the composition
   // the panel is in most of the time and the one place the shell has to leave
   // exactly as it was.
-  ['ShellChat', <Shell view="chats" onView={noop} now={board.now} onProject={noop}>
+  ['ShellChat', <Shell view="chats" onView={noop}>
     <Sidebar selected="c1" selectedHost="studio" onSelect={noop} onNewChat={noop}
       searchRef={{ current: null }} collapsed={false} onCollapse={noop} />
     <ChatView
@@ -169,7 +169,7 @@ const SCREENS: [string, React.ReactNode][] = [
   // columns under them. `height` because the gallery is one long page and the
   // board is the one screen that fills the window it is in.
   ['ShellBoard', <div style={{ height: 620, display: 'flex' }}>
-    <Shell view="overview" onView={noop} now={board.now}
+    <Shell view="overview" onView={noop}
       fleet={board} back={{ label: "Dashboard", onBack: noop }}>
       <Overview view={board} project={productIn(board, 'quire')} onProject={noop}
         onAsk={noop} tab="board" onTab={noop} />
@@ -178,7 +178,7 @@ const SCREENS: [string, React.ReactNode][] = [
   // A product's own chats: the same head and tabs, and under them the list of
   // what is filed under it beside the chat itself.
   ['ShellProjectChat', <div style={{ height: 620, display: 'flex' }}>
-    <Shell view="overview" onView={noop} now={board.now}
+    <Shell view="overview" onView={noop}
       fleet={board} back={{ label: "Dashboard", onBack: noop }}>
       <Overview view={board} project={productIn(board, 'quire')} onProject={noop}
         onAsk={noop} tab="chat" onTab={noop}

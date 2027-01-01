@@ -486,10 +486,7 @@ export interface TerminalProps {
   onNewChat: () => void;
   /** A ticket to open on the queue's wall as the page comes up. */
   ticket?: number | null;
-  /** Which view to open on, where it is not the shell. */
-  view?: TerminalView;
-  /** Given, which view is on screen is the panel's — in the address — and
-   *  `source` is the one shown. */
+  /** Which view is shown (`shell`, `chats` or `ustabasi`). */
   source?: TerminalView;
   onSource?: (source: TerminalView) => void;
   /** …and the same for the ticket open on the queue's wall. */
@@ -516,14 +513,21 @@ function SourceToggle({ value, onChange }: { value: Source; onChange: (s: Source
   );
 }
 
-export function Terminal({ onPeek, onNewChat, ticket = null, view, source: held, onSource, onTicket }: TerminalProps) {
+export function Terminal({ onPeek, onNewChat, ticket = null, source: held, onSource, onTicket }: TerminalProps) {
+  const source: Source = held ?? (ticket != null ? 'ustabasi' : 'shell');
+  const toggle = <SourceToggle value={source} onChange={(s) => onSource?.(s)} />;
+  if (source === 'shell') return <Shells header={toggle} />;
+  if (source === 'ustabasi') return <Ustabasi header={toggle} open={ticket} onOpen={onTicket} />;
+  return <TerminalChats onPeek={onPeek} onNewChat={onNewChat} header={toggle} />;
+}
+
+function TerminalChats({ onPeek, onNewChat, header }: {
+  onPeek: (hostKey: string, chatId: string) => void;
+  onNewChat: () => void;
+  header: React.ReactNode;
+}) {
   const { hosts, order } = useFleet();
   const logs = useLogs((s) => s.logs);
-  // A ticket handed in (a card link in a chat) is read on the queue's own wall;
-  // otherwise the page opens on a shell.
-  const [own, setOwn] = useState<Source>(view ?? (ticket != null ? 'ustabasi' : 'shell'));
-  const source = onSource && held ? held : own;
-  const setSource = onSource ?? setOwn;
   const [filter, setFilter] = useState<Phase | 'all'>('all');
   const [query, setQuery] = useState('');
   const [wall, setWall] = useState<string[]>(() => loadKeys(WALL_KEY));
@@ -642,7 +646,7 @@ export function Terminal({ onPeek, onNewChat, ticket = null, view, source: held,
 
   const tiles = filter === 'all' ? rows : rows.filter((r) => r.tail.phase === filter);
   const mountedKeys = useMemo(() => new Set(tiles.map(tileKey)), [tiles]);
-  const unseenKey = source !== 'chats' ? '' : ordered
+  const unseenKey = ordered
     .filter((r) => !r.seen && !mountedKeys.has(tileKey(r)) && hosts[r.hostKey]?.status === 'online')
     .map(tileKey)
     .join('\n');
@@ -670,13 +674,6 @@ export function Terminal({ onPeek, onNewChat, ticket = null, view, source: held,
 
   const onlineCount = order.filter((k) => hosts[k]?.status === 'online').length;
 
-  const toggle = <SourceToggle value={source} onChange={setSource} />;
-
-  // The shell and the other wall. Placed after every hook above, so switching
-  // is not a change in how many hooks this component runs.
-  if (source === 'shell') return <Shells header={toggle} />;
-  if (source === 'ustabasi') return <Ustabasi header={toggle} open={ticket} onOpen={onTicket} />;
-
   return (
     <div style={{
       flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column',
@@ -688,7 +685,7 @@ export function Terminal({ onPeek, onNewChat, ticket = null, view, source: held,
         <div style={{
           display: 'flex', alignItems: 'center', gap: 12, padding: '16px 24px 10px', flexWrap: 'wrap',
         }}>
-          {toggle}
+          {header}
           {/* The page head Web15 W14 draws over this, under the name the drawer
               gives the row: `600 26px` at `-.02em` with one plain aside, which
               is the design system's own `page` head and not a size invented

@@ -98,7 +98,7 @@ try {
     const root = document.getElementById('root');
     const cs = getComputedStyle(root);
     const icon = (n) => !!document.querySelector('[data-icons] [data-brand-icon="' + n + '"]');
-    const word = document.querySelector('.dv-word') || document.querySelector('.dv-wordmark');
+    const word = document.querySelector('.dv-word');
     return {
       canvas: cs.getPropertyValue('--canvas').trim(), dvBg: cs.getPropertyValue('--dv-bg').trim(),
       amber: cs.getPropertyValue('--amber').trim(), dvAmber: cs.getPropertyValue('--dv-amber').trim(),

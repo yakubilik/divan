@@ -338,7 +338,7 @@ function ChatControls({ chat, hostKey, accountLabel, accountLimits, context, now
         )}
       </span>
       <span data-chat-setting="limits" style={{ display: 'inline-flex', flexShrink: 0, marginLeft: 2 }}>
-        <LimitsRing windows={accountLimits} now={now} accountLabel={accountLabel} context={context} above />
+        <LimitsRing windows={accountLimits} now={now} accountLabel={accountLabel} context={context} />
       </span>
     </>
   );

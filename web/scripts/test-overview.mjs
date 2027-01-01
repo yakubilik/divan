@@ -645,15 +645,6 @@ group('a sentence in the bar starts a chat on the page it was typed on');
       { host: 'studio', cwd: null, project: 'Skola' }));
   ok('…and an unscoped page is the computer in focus and nothing said about it',
     eq(TL.whereFor(null, fleetOf(), 'studio'), { host: 'studio', cwd: null, project: null }));
-  ok('the bar says which product the chat will be about, and not how that is done',
-    TL.whereNote(TL.whereFor(babysee, fleetOf({
-      projects: [{ path: '/Users/x/projects/babysee', name: 'babysee', is_git: true }],
-    }), 'studio')) === 'babysee');
-  ok('…which it says the same way for a product with no repository to open in',
-    TL.whereNote(TL.whereFor({ name: 'Skola', repos: [], hosts: ['studio'] },
-      fleetOf(), 'studio')) === 'Skola');
-  ok('…and says nothing at all where there is no product',
-    TL.whereNote(TL.whereFor(null, fleetOf(), 'studio')) === null);
   // A chat that could not open in the product is told which product it is
   // about, because the agent cannot see the chat's own title.
   ok('a product with no repository is said out loud in the first message instead',
@@ -869,18 +860,6 @@ group('the panel reads a run exactly as the phone does');
   ok('…and a long run is kept to its end rather than all of it',
     RUN.trim(new Array(RUN.MAX_TURNS + 30).fill(0).map((_, i) => ({ kind: 'say', id: `r${i}`, text: 'x' })))
       .length === RUN.MAX_TURNS);
-
-  // Where the log goes in the page: between what was said before the run began
-  // and what has been said since, which is where it happened.
-  const msgs = [{ id: 'a', ts: 100, from: 'you', text: 'do it' },
-                { id: 'b', ts: 300, from: 'worker', text: 'done' },
-                { id: 'c', ts: 50, from: 'worker', text: 'asking', tail: true }];
-  const split = U.around(msgs, 200);
-  ok('the run is drawn where it happened: after what was said before it',
-    eq(split.before.map((m) => m.id), ['a']) && eq(split.after.map((m) => m.id), ['b', 'c']));
-  ok('…and a ticket that has never run reads exactly as it did before there was a log',
-    eq(U.around(msgs, null).before.map((m) => m.id), ['a', 'b', 'c'])
-    && U.around(msgs, null).after.length === 0);
 }
 
 // ── 4 · the calm morning ───────────────────────────────────────────────────

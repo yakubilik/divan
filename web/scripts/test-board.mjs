@@ -136,38 +136,9 @@ group('the four columns, and what is in them');
   ok('Done counts this month’s cards, never an all-time total over them',
     cols[3].count === 0 && quire.counts.done === 3);
   const by = Object.fromEntries(cols.flatMap((c) => c.tickets).map((t) => [t.card.id, t]));
-  ok('the status word is the real one, and only the asking or stuck card carries a sentence',
+  ok('the status word is the real one, and Ice Box carries none',
     eq([by.k2.status, by.m1.status], [{ kind: 'ask', word: 'asking' }, { kind: 'stuck', word: 'stuck' }])
-    && by.k2.line.length > 0 && by.k3.status === null && by.k3.line === '');
-  const dropped = B.columns(quire, NOW, ago, { k3: 'queued' });
-  ok('a card that was dropped is in the column it was dropped in, until the machine agrees',
-    eq(dropped.map((c) => c.tickets.map((t) => t.card.id)), [[], ['k3'], ['m1', 'k2', 'k1'], []])
-    && eq(B.settled({ k3: 'queued' }, quire.cards), { k3: 'queued' })
-    && eq(B.settled({ k3: 'ice_box' }, quire.cards), {}));
-  ok('and a column never offers to take the card it already holds',
-    B.takes('queued', 'ice_box') === true && B.takes('ice_box', 'ice_box') === false
-    && B.takes('ice_box', null) === false);
-}
-
-group('a card dragged in front of the queue says so');
-{
-  const one = (patch) => ({
-    id: 'k9', project_id: 'p1', branch: 'engineering', column: 'in_progress', position: 0,
-    title: 'Klinik hesabi', summary: '', executor: 'coding_agent', machine: 'studio',
-    repo: null, ustabasi_id: 71, agent_status: 'queued', agent_status_at: NOW - 60,
-    agent_detail: '', created_at: NOW - 900, updated_at: NOW - 60, moved_at: NOW - 60,
-    host: 'studio', hostName: 'studio', projectKey: 'quire', stale: false, ...patch,
-  });
-  const ago = (s) => `${Math.round(s / 60)}m`;
-  ok('a ticket the queue has not started yet, put in In Progress, says it is next',
-    B.cardMark(one({}), NOW, ago)?.label === 'Next up',
-    JSON.stringify(B.cardMark(one({}), NOW, ago)));
-  ok('…and the moment a worker picks it up it says what it is doing instead',
-    B.cardMark(one({ agent_status: 'running' }), NOW, ago)?.label.startsWith('Running'));
-  ok('…while a card in Queued still carries no mark at all',
-    B.cardMark(one({ column: 'queued' }), NOW, ago) === null);
-  ok('…and one with no ticket behind it is not the queue’s to talk about',
-    B.cardMark(one({ ustabasi_id: null }), NOW, ago) === null);
+    && by.k3.status === null);
 }
 
 group('a card pressed on the board takes a window');

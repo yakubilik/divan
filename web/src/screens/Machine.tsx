@@ -52,19 +52,6 @@ export interface MachineProps {
   onTicket?: (id: number | null) => void;
 }
 
-/** The note under the title of the column: Web15 W12's `One machine is
- *  unreachable.` — the one sentence this place says about the fleet as a whole,
- *  and nothing when there is nothing wrong with it. */
-export function machineNote(fleet: DivanView): string {
-  const out = fleet.hosts.filter((h) => !h.reachable);
-  if (!fleet.hosts.length) return tl('machinesNoComputerIsPaired');
-  if (!out.length) {
-    return tl('machineComputerAllReachable', { length: fleet.hosts.length, v1: fleet.hosts.length === 1 ? '' : 's' });
-  }
-  if (out.length === 1) return tl('machineCannotBeReached', { machine: out[0].machine });
-  return tl('machineOfComputersCannotBe', { length: out.length, length2: fleet.hosts.length });
-}
-
 /** The pages that stand in this place's own page column, which carries their
  *  scroll and their padding. Everything else here takes the whole width and
  *  brings its own: the wall of terminals, the picture of a remote screen, and
@@ -385,8 +372,8 @@ function Page(props: MachineProps & { only: string | null }) {
   if (view === 'terminal') {
     return (
       <Terminal onPeek={onPeek} onNewChat={onNewChat} ticket={props.ticket}
-        source={props.onSub ? (props.sub ?? 'shell') as TerminalView : undefined}
-        onSource={props.onSub && ((s) => props.onSub!(s === 'shell' ? null : s))}
+        source={(props.sub ?? 'shell') as TerminalView}
+        onSource={(s) => props.onSub?.(s === 'shell' ? null : s)}
         onTicket={props.onTicket} />
     );
   }
@@ -410,20 +397,10 @@ function Page(props: MachineProps & { only: string | null }) {
   if (view === 'projects') return <Projects onNewChatIn={onNewChatIn} onOpenChat={onOpenChat} />;
   if (view === 'update') return <Update />;
   if (view === 'preferences') {
-    return props.onSub
-      ? <Preferences section={props.sub} now={fleet.now} onScreen={screen}
-          onSection={(s) => props.onSub!(s === 'general' ? null : s)} />
-      : <Preferences now={fleet.now} onScreen={screen} />;
+    return <Preferences section={props.sub} now={fleet.now} onScreen={screen}
+      onSection={(s) => props.onSub?.(s === 'general' ? null : s)} />;
   }
-  if (view === 'accounts' || view === 'machines') {
-    return (
-      <>
-        <FleetSummary view={fleet} onView={onView} />
-        <Preferences only={['accounts']} now={fleet.now} />
-      </>
-    );
-  }
-  // Fallback for any view that has drifted: the first tab's page.
+  // view === 'accounts' || view === 'machines', or any view that has drifted: the first tab's page.
   return (
     <>
       <FleetSummary view={fleet} onView={onView} />

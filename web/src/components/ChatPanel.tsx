@@ -22,7 +22,7 @@ import {
 import { RADIUS, SHADOW, T, type Tone } from '../lib/theme';
 import { inView, type Place, type Told } from '../lib/tell';
 import { emptyLog, logKey, useLogs } from '../lib/timeline';
-import { ExecutorBadge, HeadGlyph, Panel, PanelHead } from '../ui/divan';
+import { ExecutorBadge, HeadButton, Panel, PanelHead } from '../ui/divan';
 import { mono } from '../ui/kit';
 import { ChatComposer } from './ChatComposer';
 import { ModelGroups } from './ModelGroups';
@@ -278,7 +278,7 @@ export function ChatPanel({ told, place, onPlace, big, onBig, onMinimise, onClos
           <PanelHead
             lead={<ExecutorBadge executor="divan" />}
             extra={!!onBig && (
-              <HeadGlyph
+              <HeadButton
                 label={big ? '⤡' : '⤢'}
                 title={fill
                   ? (big ? t('chatPaneRestoreTheLayout') : t('chatPaneFillThePanesScreen'))

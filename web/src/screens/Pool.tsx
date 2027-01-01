@@ -31,21 +31,7 @@ function backAt(at: number, now = Date.now()): string {
  *  The general threshold is editable here; named window overrides are shown
  *  separately and remain unchanged when that general threshold changes.
  */
-export function Pool({ hosts, order }: {
-  hosts: ReturnType<typeof useFleet.getState>['hosts'];
-  order: string[];
-}) {
-  // One computer's pool: the one in focus, because the pool is a setting of the
-  // machine that runs the chats rather than of the fleet.
-  const focus = useFleet((s) => s.focus);
-  const hostKey = focus && hosts[focus] ? focus : order.find((k) => hosts[k]?.status === 'online') ?? null;
-  const slot = hostKey ? hosts[hostKey] : null;
-  if (!hostKey || !slot) return null;
-  return <HostPool key={`${hostKey}:${slot.status}:${slot.lastOnline ?? 0}`}
-    hostKey={hostKey} slot={slot} />;
-}
-
-function HostPool({ hostKey, slot }: {
+export function Pool({ hostKey, slot }: {
   hostKey: string;
   slot: ReturnType<typeof useFleet.getState>['hosts'][string];
 }) {
@@ -60,7 +46,7 @@ function HostPool({ hostKey, slot }: {
   }, []);
 
   useEffect(() => {
-    if (!hostKey || slot?.status !== 'online') return;
+    if (slot?.status !== 'online') return;
     let mine = true;
     poolGet(hostKey)
       // A computer too old to know the pool answers the way it answers
@@ -91,8 +77,6 @@ function HostPool({ hostKey, slot }: {
     catch (e: any) { if (alive.current) setFailed(e?.message ?? t('poolThatDidNotReach')); }
     finally { pending.current = false; if (alive.current) setBusy(false); }
   };
-
-  if (!hostKey) return null;
   const on = !!view?.settings.enabled;
   const threshold = Number(((view?.settings.threshold ?? 0.99) * 100).toFixed(4));
   const blocked = (view?.accounts ?? []).filter((a) => a.blocked);

@@ -313,36 +313,6 @@ export function conversation(t: Ticket): Msg[] {
   return out;
 }
 
-/** Whether the ticket has anything to put behind the details disclosure: the
- *  card's criteria and what the verifier made of them. Neither is part of the
- *  conversation — they are the paperwork behind it. */
-/** When the run that is being watched began.
- *
- *  The phone reads it off the ticket's last step (`app/src/tickets.ts`); the
- *  wall's tickets carry the round's own clock instead, which is the same
- *  moment said another way — a round is a run. Null on a ticket that has never
- *  been picked up, which is what puts the whole conversation before the log.
- */
-export function runStartedAt(t: Ticket): number | null {
-  return t.round_started_at ?? t.started_at ?? null;
-}
-
-/** The conversation, split where the run begins: what was said before it, and
- *  what has been said since. The log goes between the two, which is where it
- *  happened.
- *
- *  A ticket that has never run puts everything before, so the page reads
- *  exactly as it did before there was a log to read. */
-export function around(msgs: Msg[], at: number | null): { before: Msg[]; after: Msg[] } {
-  if (at == null) return { before: msgs, after: [] };
-  const before: Msg[] = [];
-  const after: Msg[] = [];
-  // The last message is where the ticket stands now, whatever its clock says:
-  // it is written from the ticket's own state, not from a moment.
-  for (const m of msgs) (m.ts < at && !m.tail ? before : after).push(m);
-  return { before, after };
-}
-
 /** What is open for rewriting on a ticket's card, as its editor hands it back. */
 export interface CardFields { title: string; goal: string; done_criteria: string[]; verify_cmd: string }
 
@@ -363,6 +333,9 @@ export function cardChanges(t: Pick<Ticket, 'title' | 'goal' | 'done_criteria' |
   return out;
 }
 
+/** Whether the ticket has anything to put behind the details disclosure: the
+ *  card's criteria and what the verifier made of them. Neither is part of the
+ *  conversation — they are the paperwork behind it. */
 export function hasDetails(t: Ticket): boolean {
   return (t.done_criteria?.length || 0) > 0 || !!t.verdict;
 }

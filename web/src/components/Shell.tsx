@@ -15,7 +15,7 @@
  */
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { setThemeChoice, useTheme } from '../lib/theme';
-import { placeOf, type Chip, type Place, type View } from '../lib/shell';
+import { placeOf, type Place, type View } from '../lib/shell';
 import type { DivanView } from '../lib/divan';
 import { ago } from '../lib/format';
 import { useThresholds } from '../lib/machine';
@@ -24,14 +24,6 @@ import { MachinesMenu } from './MachinesMenu';
 import { locale as uiLocale, t as tl } from '../lib/i18n';
 import { brandLogo, brandShortName, hasBrand, useBrand } from '../lib/brand';
 import { useAnswered } from '../lib/first-pass';
-
-/** The line's clock, which the old bar carried and the frames dropped. Kept
- *  for the screens that still print one. */
-export function stamp(now: number): string {
-  const d = new Date(now * 1000);
-  return d.toLocaleDateString(uiLocale(), { weekday: 'short', day: 'numeric', month: 'short' })
-    + ` · ${d.toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit' })}`;
-}
 
 const SVG = (d: string) => (
   <svg viewBox="0 0 24 24" aria-hidden="true"><path d={d} /></svg>
@@ -214,10 +206,6 @@ export function Shell({ view, onView, fleet, dots, back, onHome, inbox, lead, wo
   onView: (view: View) => void;
   /** The merged view the system line counts off. */
   fleet?: DivanView | null;
-  /** Kept from the old bar's signature; the line has no clock and no chips. */
-  now?: number;
-  chips?: Chip[] | null;
-  onProject?: (key: string | null) => void;
   /** Which places have something in them that wants a person. */
   dots?: Partial<Record<Place, State>>;
   back?: { label: string; onBack: () => void } | null;
