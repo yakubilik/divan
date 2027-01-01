@@ -747,3 +747,42 @@ def test_what_waited_to_be_said_when_the_caller_spoke_over_is_reported_unsaid(mo
     asyncio.run(go())
     ends = [(e["utt"], e.get("tag"), e.get("spoke")) for e in events if e["ev"] == "utt_end"]
     assert (2, "e3", False) in ends and (3, None, False) in ends, ends
+
+
+def test_long_spoken_text_is_capped_and_yields_the_gpu_between_clauses(monkeypatch):
+    monkeypatch.setattr(models, "Vad", _Switch)
+    order: list[str] = []
+    spoken_parts: list[str] = []
+
+    class SlowEnglish:
+        def speak(self, text, voice):
+            spoken_parts.append(text)
+            for i in range(2):
+                time.sleep(0.02)
+                order.append(f"tts:{len(spoken_parts)}:{i}")
+                yield np.full(480, 0.05, np.float32)
+
+    async def go():
+        e = engine_mod.Engine(0)
+        e.english = SlowEnglish()
+        events: list[dict] = []
+        line = engine_mod.Line(e, lambda d: events.append(json.loads(d[5:])) if d[4] == wire.J else None,
+                               {"call": "t", "lang": "en", "codec": "pcm16"})
+        huge = ("First sentence is here. " * 200).strip()
+        assert len(huge) > engine_mod.MAX_SAY_CHARS
+        line.op({"op": "say", "text": huge, "lang": "en"})
+        await asyncio.sleep(0.03)
+        hear_fut = e.gpu.submit(0, lambda: (order.append("hear"), "words")[1])
+        assert await hear_fut == "words"
+        for _ in range(300):
+            if any(ev.get("ev") == "utt_end" for ev in events):
+                break
+            await asyncio.sleep(0.01)
+        line.close()
+        return events
+
+    events = asyncio.run(go())
+    end = next(ev for ev in events if ev.get("ev") == "utt_end")
+    assert 0 < len(end["text"]) <= engine_mod.MAX_SAY_CHARS
+    hear_idx = order.index("hear")
+    assert 0 < hear_idx < len(order) - 1, f"priority-0 hearing interleaved with synthesis: {order[:6]}...{order[-3:]}"

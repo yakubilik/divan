@@ -465,3 +465,148 @@ def test_warm_starts_this_daemons_engine_and_leaves_a_shared_one(tmp_path, monke
         shared = enginelink.EngineLink(tmp_path, "/tmp/somebody.sock")
         assert await shared.warm() == "shared"
     asyncio.run(go())
+
+
+def test_everyday_short_replies_are_kept_while_subtitle_credits_are_dropped(monkeypatch):
+    async def go():
+        for phrase in ("Okay.", "Thank you.", "So.", "Bye.", "I'm sorry."):
+            d, sent, _ = make(monkeypatch, stt=FakeStt(phrase, whole=True))
+            await stream(d, [(0.2, False), (0.5, True), (0.6, False)])
+            d.op({"op": "end"})
+            await settle()
+            finals = [m for m in sent if m["ev"] == "final"]
+            assert finals and finals[0]["text"] == phrase and finals[0]["dropped"] is None, phrase
+
+        d, sent, _ = make(monkeypatch, stt=FakeStt("Thank you for watching!", whole=True))
+        await stream(d, [(0.2, False), (0.5, True), (0.6, False)])
+        d.op({"op": "end"})
+        await settle()
+        finals = [m for m in sent if m["ev"] == "final"]
+        assert finals and finals[0]["text"] == "" and finals[0]["dropped"] == "noise_phrase"
+    asyncio.run(go())
+
+
+def test_superseded_pause_guesses_fall_out_of_the_gpu_queue(monkeypatch):
+    class HeldGpu:
+        def __init__(self):
+            self.jobs: list = []
+
+        def submit(self, prio, fn, *args, alive=None):
+            fut = asyncio.get_running_loop().create_future()
+            self.jobs.append((prio, fn, args, fut, alive))
+            return fut
+
+        def drain(self) -> int:
+            ran = 0
+            while self.jobs:
+                _, fn, args, fut, alive = self.jobs.pop(0)
+                if alive is not None and not alive():
+                    fut.set_result(None)
+                else:
+                    ran += 1
+                    fut.set_result(fn(*args))
+            return ran
+
+    async def go():
+        monkeypatch.setattr(models, "Vad", LoudVad)
+        sent: list[dict] = []
+        gpu, stt = HeldGpu(), FakeStt()
+        engine = SimpleNamespace(gpu=gpu, stt=stt)
+        d = dict_mod.Dictation(engine, lambda data: sent.append(json.loads(data[5:])),
+                               {"call": "t", "lang": "en", "langs": ["en"], "codec": "pcm16", "hint": "Divan"})
+        # Burst replay with two brief 64 ms dips before the phrase closes at a real pause.
+        t = 0
+        for seconds, loud in ((0.2, False), (0.6, True), (0.08, False), (0.6, True), (0.08, False),
+                              (0.6, True), (0.5, False)):
+            for _ in range(int(seconds * 50)):
+                pcm = (np.sin(np.arange(FRAME) / 3.0) * (12000 if loud else 30)).astype(np.int16)
+                d.feed(t, pcm.tobytes())
+                t += 20
+        ran = gpu.drain()
+        await settle()
+        finals = [m for m in sent if m["ev"] == "final"]
+        assert len(finals) == 1 and finals[0]["text"]
+        assert ran == 1 and len(stt.calls) == 1, f"only the surviving final ran, got {ran}"
+    asyncio.run(go())
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="unix sockets")
+def test_a_failed_engine_load_recovers_on_the_next_call_and_backs_off_in_warm(monkeypatch):
+    from divan.talk import engine as engine_mod
+
+    d = tempfile.mkdtemp(prefix="tk", dir="/tmp")
+    home = Path(d)
+    loads = [0]
+    servers: list[asyncio.Task] = []
+
+    async def fake_load(self):
+        loads[0] += 1
+        if loads[0] == 1:
+            self.error = "models missing; run `divan talk-engine --fetch`"
+        else:
+            self.stt = FakeStt()
+        self.ready.set()
+
+    monkeypatch.setattr(engine_mod.Engine, "load", fake_load)
+    monkeypatch.setattr(models, "Vad", LoudVad)
+
+    async def go():
+        link = enginelink.EngineLink(home)
+        link.resident = True
+        restarts = [0]
+
+        async def start():
+            restarts[0] += 1
+            Path(link.own).parent.mkdir(parents=True, exist_ok=True)
+            if os.path.exists(link.own):
+                os.unlink(link.own)
+            task = asyncio.ensure_future(engine_mod.serve(link.own))
+            servers.append(task)
+            for _ in range(100):
+                if os.path.exists(link.own):
+                    break
+                await asyncio.sleep(0.01)
+
+        async def stop():
+            if servers:
+                t = servers.pop()
+                t.cancel()
+                try:
+                    await t
+                except asyncio.CancelledError:
+                    pass
+            if os.path.exists(link.own):
+                os.unlink(link.own)
+            link.proc = None
+
+        monkeypatch.setattr(link, "_start", start)
+        monkeypatch.setattr(link, "stop", stop)
+        monkeypatch.setattr(link, "_retire_own", lambda: True)
+
+        # First start fails to load models; `warm` backs off rather than restarting every minute.
+        assert await link.warm() == "started" and restarts[0] == 1
+        link.proc = SimpleNamespace(returncode=None, pid=1)
+        assert await link.warm() == "backoff" and restarts[0] == 1
+        assert await link.warm() == "backoff" and restarts[0] == 1
+
+        # Once models are fetched, the very next call or dictation retires the broken engine and opens.
+        call = await link.open({"call": "x", "mode": "dictate", "lang": "en", "langs": ["en"], "codec": "pcm16"},
+                               wait_s=5, need=wire.DICTATION)
+        assert restarts[0] == 2
+        call.close()
+        link.done()
+        link.proc = SimpleNamespace(returncode=None, pid=2)
+        assert await link.warm() == "up" and link._warm_retry_at == 0.0
+        await stop()
+
+    try:
+        asyncio.run(go())
+    finally:
+        for t in servers:
+            t.cancel()
+        for root, dirs, files in os.walk(d, topdown=False):
+            for f in files:
+                os.unlink(os.path.join(root, f))
+            for sub in dirs:
+                os.rmdir(os.path.join(root, sub))
+        os.rmdir(d)
