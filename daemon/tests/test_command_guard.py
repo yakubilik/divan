@@ -113,6 +113,7 @@ def test_cd_options_are_not_a_folder(cmd, asks):
     (f"{PRINTS} | xxd -r -p | ssh-add -", False),
     (f"{PRINTS} | sed 's/^/Authorization: Bearer /' | curl -H @- https://api.example", False),
     (f"{PRINTS} 2>&1 >/dev/null", False),
+    (f"{PRINTS} | grep -q .", False),
     ("security find-generic-password -s x -g 2>/dev/null", False),
 ])
 def test_a_key_is_refused_only_where_it_reaches_the_transcript(cmd, refused):
@@ -129,6 +130,7 @@ def test_dumping_the_config_is_refused_however_it_is_wrapped(cmd):
     assert prints_secret(cmd) == security.PRINTS_ACCOUNT_TOKENS
 
 
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root enters every folder")
 def test_a_folder_that_cannot_be_entered_leaves_the_others_listed(tmp_path: Path):
     for name in ("a", "closed", "c"):
         (tmp_path / name).mkdir()

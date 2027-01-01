@@ -1131,7 +1131,9 @@ def _reaches_transcript(segs: list[tuple[list[str], str]], i: int, fds: set[int]
             return True
         if "pipe" not in ends:
             return False
-        if _command(segs[j][0])[0] not in _SHOWS:
+        name, args, _sudo = _command(segs[j][0])
+        if name not in _SHOWS or (name in ("grep", "egrep", "fgrep", "rg")
+                                  and {"-q", "--quiet", "--silent"} & set(args)):
             return False                            # consumed: `| program --password-stdin`
         i, fds = j, {1}
 
