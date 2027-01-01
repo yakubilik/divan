@@ -94,11 +94,15 @@ class EngineLink:
         # The engine a daemon starts never downloads: models come from
         # `divan talk-engine --fetch`, which somebody ran on purpose. Without
         # them it says so and the caller is told.
-        env = {**os.environ, "HF_HUB_OFFLINE": "1"}
+        daemon_dir = str(Path(__file__).resolve().parents[2])
+        kept_pp = [p for p in (os.environ.get("PYTHONPATH") or "").split(os.pathsep) if p and os.path.isabs(p)]
+        env = {**os.environ, "HF_HUB_OFFLINE": "1",
+               "PYTHONPATH": os.pathsep.join(dict.fromkeys([daemon_dir, *kept_pp]))}
         with open(Path(self.own).parent / "engine.log", "ab") as logf:
             self.proc = await asyncio.create_subprocess_exec(
-                sys.executable, "-m", "divan.talk.engine", "--socket", self.own, "--idle-exit", str(keep),
-                stdout=logf, stderr=logf, stdin=asyncio.subprocess.DEVNULL, start_new_session=True, env=env)
+                sys.executable, "-P", "-m", "divan.talk.engine", "--socket", self.own, "--idle-exit", str(keep),
+                stdout=logf, stderr=logf, stdin=asyncio.subprocess.DEVNULL, start_new_session=True,
+                cwd=str(Path(self.own).parent), env=env)
         self._pidfile().write_text(str(self.proc.pid))
         log.info("started a talk engine, pid %s", self.proc.pid)
 

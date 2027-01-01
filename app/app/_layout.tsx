@@ -21,6 +21,8 @@ import { skipLaunch } from '../src/launch';
 import { LanConsent } from '../src/components/lan-consent';
 import { UpdateWall } from '../src/components/update-wall';
 import { parsePairCode } from '../src/pair';
+import { voiceNoteTarget } from '../src/voice-note';
+import { configureVoiceNote } from '../modules/voice-note';
 
 /** Presented over the page by the app's own sheet (see components/sheet). */
 const SHEET = { presentation: 'transparentModal', animation: 'none', contentStyle: { backgroundColor: 'transparent' } } as const;
@@ -28,7 +30,7 @@ const SHEET = { presentation: 'transparentModal', animation: 'none', contentStyl
 export default function RootLayout() {
   // A language pack arriving for the first time, or a change of language,
   // re-renders the app in it.
-  useSyncExternalStore(onLang, langVersionNow, langVersionNow);
+  const langVersion = useSyncExternalStore(onLang, langVersionNow, langVersionNow);
   const init = useStore((s) => s.init);
   const ready = useStore((s) => s.ready);
   const locked = useStore((s) => s.locked);
@@ -120,6 +122,15 @@ export default function RootLayout() {
     // Asked again once the grace is over, so a link still waiting is said out loud.
     setTimeout(() => void deliverShare(), CONNECT_GRACE_MS + 100);
   }), [deliverShare]);
+  // Where the Action button's recordings go, told to the native side ahead of
+  // the press: nothing of this runs when it comes (modules/voice-note).
+  const host = useStore((s) => s.host);
+  const defaults = useStore((s) => s.defaults);
+  const accounts = useStore((s) => s.accounts);
+  const catalog = useStore((s) => s.catalog);
+  useEffect(() => {
+    if (ready) configureVoiceNote(voiceNoteTarget({ host, defaults, accounts, catalog }));
+  }, [ready, host, defaults, accounts, catalog, langVersion]);
   const [fontsLoaded, fontError] = useFonts(FONTS);
   // A brand pack's typefaces, over Geist once they load (src/brand.ts).
   useEffect(() => followBrandFonts(), []);

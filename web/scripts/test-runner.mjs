@@ -70,6 +70,12 @@ try {
     'test-b.mjs': marking('p-b'),
     'test-a-ui.mjs': marking('p-a-ui'),
   });
+  const webFixture = join(tmp, 'web-fixture');
+  fixture(webFixture, {
+    'test-wire.mjs': 'if (!process.argv.includes("--require-daemon")) process.exit(9);',
+  });
+  const wired = run(['web', '--dir', webFixture], tmp);
+  check('web requires its daemon fixtures too, rather than letting them skip', wired.status === 0, wired.out);
   const p = run(['web', '--dir', passing], tmp);
   check('all passing exits 0', p.status === 0, p.out);
   check('and ran every non-ui file', existsSync(join(marks, 'p-a')) && existsSync(join(marks, 'p-b')));

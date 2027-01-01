@@ -177,8 +177,8 @@ function metaLine(chat: Chat, t: Tail, now: number): string {
     return [
       t.turn.costUsd != null ? cost(t.turn.costUsd) : null,
       t.turn.durationMs != null ? duration(t.turn.durationMs) : null,
-      used != null ? `${tokens(used)} tok` : null,
-    ].filter(Boolean).join(' · ') || 'finished';
+      used != null ? tl('nTokens', { n: tokens(used) }) : null,
+    ].filter(Boolean).join(' · ') || tl('shellEnded');
   }
   return chat.last_preview ? '' : tl('terminalNothingHasRunHere');
 }

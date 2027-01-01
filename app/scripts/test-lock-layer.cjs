@@ -85,7 +85,7 @@ async function main() {
   R.store.reset();
   R.store.set({ ready: true, locked: false, init: async () => {}, unlock: async () => false, lock() {},
     setPushToken() {}, foreground() {}, conn: 'idle', hostInfo: null,
-    host: { host: '100.64.0.1', port: 8790, token: 't' }, hosts: [],
+    defaults: { provider: 'claude', model: 'opus', effort: 'high' }, host: { host: '100.64.0.1', port: 8790, token: 't' }, hosts: [],
     accounts: [], busy: {},
     limits: { 'default-claude': [{ window: 'five_hour', utilization: 0.4, resets_at: future, at: future - 3600 }] } });
   await act(async () => { app = TR.create(h(OpenSurfaces)); });

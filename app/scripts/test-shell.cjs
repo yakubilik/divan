@@ -361,6 +361,17 @@ checks.push(
       eq(off.labels, ['pwTitle', 'mTickets', 'mExecutors', 'inboxTitle', 'office'])
       && eq(off.went, ['/passwords', '/ustabasi', '/executors', '/inbox', '/office'])],
   );
+  // The wall's Maestro flow (scripts/ustabasi.flow.yaml) needs a device, so it
+  // never runs here; its way in is held to the words the phone draws on it.
+  const { t } = require(path.join(root, 'src/i18n.ts'));
+  const wayIn = fs.readFileSync(path.join(__dirname, 'ustabasi.flow.yaml'), 'utf8').split('\n# 2 ·')[0];
+  const steps = [...wayIn.matchAll(/^- (tapOn|assertVisible): "([^"]+)"$/gm)].map((m) => [m[1], m[2]]);
+  checks.push(['the wall’s Maestro flow goes in by the Machine button, the Tickets tile and the wall’s title '
+    + JSON.stringify(steps),
+  eq(steps, [['tapOn', t('tabMachine')], ['tapOn', t('mTickets')], ['assertVisible', t('ustabasi')]])
+    && wayIn.includes(`- tapOn: "${t('back')}"`)
+    && S.PLACE_LABEL.machine === 'tabMachine'
+    && S.MACHINE_TABS[0].pages.some((p) => p.title === 'mTickets' && p.route === '/ustabasi')]);
 }
 
 // ── 5 · the chat place is the conversations, and the list is back in front ──
