@@ -293,6 +293,39 @@ def _run_steps(rid, sid: str, steps: list[dict], cancel_ev: threading.Event) -> 
                 if cancel_ev.wait(0.01):
                     say({"id": rid, "result": {"stopReason": "cancelled"}})
                     return
+        if "ask_open" in step:
+            info = step["ask_open"]
+            tid = info.get("id", "open-ask-1")
+            if info.get("emit_tool", True):
+                update(sid, {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": tid,
+                    "status": "pending",
+                    "title": info["title"],
+                    "kind": info.get("kind", "execute"),
+                    "rawInput": info.get("args") or {},
+                })
+            say({
+                "id": next_ask_id(),
+                "method": "session/request_permission",
+                "params": {
+                    "sessionId": sid,
+                    "toolCall": {
+                        "toolCallId": tid,
+                        "name": info.get("name", "run_command"),
+                        "kind": info.get("kind", "execute"),
+                        "title": info["title"],
+                        "args": info.get("args") or {},
+                        "rawInput": info.get("args") or {},
+                    },
+                    "options": [
+                        {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                        {"optionId": "deny", "name": "Deny", "kind": "reject_once"},
+                    ],
+                },
+            })
+        if "exit" in step:
+            os._exit(int(step["exit"]))
         if "usage" in step:
             usage = step["usage"]
         if "stop_reason" in step:
