@@ -2,6 +2,7 @@ import { Component, useEffect, useMemo, useRef, useState } from 'react';
 import { C, chartPalette, useTheme } from '../lib/theme';
 import { Icon, P } from '../ui/kit';
 import { fileUrl } from '../lib/actions';
+import { copyText } from '../lib/clipboard';
 import { activeLang, locale, sendError, t } from '../lib/i18n';
 import { useLang } from '../lib/use-lang';
 import {
@@ -74,12 +75,19 @@ function Head({ title, sub, meta, big }: { title?: string; sub?: string; meta?: 
   );
 }
 
+/** Copies, and says what happened: `Copied` once the text is on the
+ *  clipboard, and that it could not be where the browser would not take it
+ *  (`copyText` falls back to the older route on a plain-http panel). */
 function CopyButton({ text }: { text: string }) {
-  const [done, setDone] = useState(false);
+  const [done, setDone] = useState<'copied' | 'failed' | null>(null);
   return (
     <button type="button" className="dv-btn" aria-live="polite"
-      onClick={() => { void navigator.clipboard?.writeText(text); setDone(true); setTimeout(() => setDone(false), 1400); }}>
-      <Icon path={done ? P.check : P.copy} size={15} color="currentColor" />{done ? t('copied') : t('copy')}
+      onClick={async () => {
+        setDone((await copyText(text)) ? 'copied' : 'failed');
+        setTimeout(() => setDone(null), 1400);
+      }}>
+      <Icon path={done === 'copied' ? P.check : P.copy} size={15} color="currentColor" />
+      {done === 'copied' ? t('copied') : done === 'failed' ? t('shareChiCouldNotCopy') : t('copy')}
     </button>
   );
 }
