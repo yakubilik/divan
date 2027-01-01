@@ -646,8 +646,10 @@ console.log('── Search case-folding for capital I and Folders git loading st
 {
   assert.equal(B.foldSearch('Invoices'), 'invoices');
   assert.equal(B.foldSearch('Improve login'), 'improve login');
-  assert.equal(B.foldSearch('\u0130zmir'), 'izmir');
-  assert.equal(B.foldSearch('k\u0131rk'), 'kirk');
+  // audit: language-data — dotted and dotless I characters folded by search
+  assert.equal(B.foldSearch('\u0130nput'), 'input');
+  assert.equal(B.foldSearch('f\u0131le'), 'file');
+  // audit: end-language-data
   assert.equal(B.titleParts('Invoices · April', '/Users/you/projects/invoices').title, 'April');
   assert(B.matches(fakeChat({ title: 'Improve login', last_preview: 'done' }), B.needle('improve')));
   const opts = B.fieldRows('cwd', {
