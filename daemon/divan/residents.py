@@ -1110,16 +1110,11 @@ def gate_refusal(cmd: str, cwd: str | None = None) -> str | None:
 
 
 async def run_gate(cmd: str, cwd: str | None = None,
-                   timeout: float = GATE_TIMEOUT_S) -> tuple[str | None, str | None]:
-    """Run a routine's gate command. `(stdout, None)` on exit 0, `(None, error)` otherwise.
-    What it prints is blanked of secrets before anything keeps or shows it."""
-    out, err, _ = await _run_gate(cmd, cwd, timeout)
-    return out, err
-
-
-async def _run_gate(cmd: str, cwd: str | None = None,
-                    timeout: float = GATE_TIMEOUT_S) -> tuple[str | None, str | None, str | None]:
-    """`run_gate`, and the sha256 of the whole of stdout, past `GATE_BYTES` too."""
+                   timeout: float = GATE_TIMEOUT_S) -> tuple[str | None, str | None, str | None]:
+    """Run a routine's gate command. `(stdout, None, sha256)` on exit 0, where
+    the sha256 is of the whole of stdout, past `GATE_BYTES` too; `(None, error,
+    None)` otherwise. What it prints is blanked of secrets before anything
+    keeps or shows it."""
     import hashlib
     from . import security
     digest = hashlib.sha256()
@@ -1535,7 +1530,7 @@ class Scheduler:
         if why is not None:
             return Outcome(error=why), None, None
         timeout = GATE_TIMEOUT_S if self.gate_timeout is None else self.gate_timeout
-        out, err, digest = await _run_gate(gate, cwd, timeout)
+        out, err, digest = await run_gate(gate, cwd, timeout)
         if err is not None:
             return None, err, None
         prev, prev_hash = fresh.get("gate_last"), fresh.get("gate_hash")
