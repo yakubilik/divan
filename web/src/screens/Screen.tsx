@@ -39,6 +39,26 @@ const KEYS: Record<string, string> = {
 };
 
 const MAX_ZOOM = 5;
+/** Frame watchdog intervals: an in-flight download is given time to finish over
+ *  a slow link before it is replaced at a smaller width; an idle gap restarts sooner. */
+export const screenTiming = { stallMs: 30_000, idleMs: 4_000, checkMs: 2_000 };
+
+/** Keep pan offsets inside the scaled picture so no empty margin enters the stage
+ *  once the picture is larger than its box. */
+export function clampPan(
+  pan: { x: number; y: number },
+  zoom: number,
+  fit: { w: number; h: number },
+  box: { w: number; h: number },
+): { x: number; y: number } {
+  if (zoom <= 1.001 || !fit.w || !fit.h || !box.w || !box.h) return { x: 0, y: 0 };
+  const maxX = Math.max(0, (fit.w * zoom - box.w) / 2);
+  const maxY = Math.max(0, (fit.h * zoom - box.h) / 2);
+  return {
+    x: Math.max(-maxX, Math.min(maxX, pan.x)),
+    y: Math.max(-maxY, Math.min(maxY, pan.y)),
+  };
+}
 /** A pointer that reported every pixel would send a hundred messages a second
  *  to move an arrow the computer redraws seven times a second. */
 const MOVE_MS = 45;
@@ -58,6 +78,7 @@ export function Screen() {
   const [error, setError] = useState<string | null>(null);
   const [aspect, setAspect] = useState(16 / 9);
   const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
   const [busy, setBusy] = useState(false);
   const [slots, setSlots] = useState<[string | null, string | null]>([null, null]);
   const [front, setFront] = useState(0);
@@ -84,6 +105,18 @@ export function Screen() {
   const lastMove = useRef(0);
   const held = useRef<string | null>(null);
   const pasteArmed = useRef<number | null>(null);
+  const capsRef = useRef<Caps | null>(null);
+  capsRef.current = caps;
+  const askingKeyRef = useRef<string | null>(null);
+  const inFlightRef = useRef(false);
+  const maxWidthRef = useRef(3840);
+  const lastWidthRef = useRef(3840);
+  const wheelBank = useRef({ x: 0, y: 0 });
+  const zoomRef = useRef(1);
+  zoomRef.current = zoom;
+  const panRef = useRef({ x: 0, y: 0 });
+  panRef.current = pan;
+  const panDrag = useRef<{ x: number; y: number; px: number; py: number } | null>(null);
   // A line under the picture for what just happened that is not an error: a
   // copy that came back, a click that was not sent and why.
   const [note, setNote] = useState<string | null>(null);
@@ -110,7 +143,11 @@ export function Screen() {
   const pushed = (slot?.info as { screen?: Partial<Caps> } | null | undefined)?.screen;
   useEffect(() => {
     if (!pushed) return;
-    setCaps((c) => (c ? { ...c, ...pushed } : c));
+    setCaps((c) => {
+      const next = c ? { ...c, ...pushed } : c;
+      capsRef.current = next;
+      return next;
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pushed?.enabled, pushed?.control, pushed?.reason, pushed?.view]);
 
@@ -120,22 +157,32 @@ export function Screen() {
   }, []);
 
   // ── frames ────────────────────────────────────────────────────────────
+  const resetZoom = useCallback(() => {
+    zoomRef.current = 1;
+    panRef.current = { x: 0, y: 0 };
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  }, []);
+
   const nextFrame = useCallback(() => {
     if (!alive.current || !liveRef.current || !base || !slot) return;
     tick.current += 1;
     // What the element is actually drawn at, in device pixels, and more again
     // when zoomed in. Anything less and a 3440-wide desktop arrives as mush.
     const wide = Math.round((box.w || 1280) * (window.devicePixelRatio || 1) * Math.min(zoom, 2));
-    const w = Math.max(640, Math.min(3840, wide));
+    const w = Math.max(640, Math.min(maxWidthRef.current, 3840, wide));
     const uri = screenUrl(slot.cfg, w, displayRef.current, tick.current);
     if (!uri) {
       // The computer has refused this token; asking for frames would only be
       // refused again (lib/refusal.ts).
       liveRef.current = false;
+      inFlightRef.current = false;
       setLive(false);
       setError(refusalText(refusedFor(slot.cfg.token)).long);
       return;
     }
+    lastWidthRef.current = w;
+    inFlightRef.current = true;
     askedAt.current = Date.now();
     const backSlot = frontRef.current === 0 ? 1 : 0;
     setSlots((s) => (backSlot === 1 ? [s[0], uri] : [uri, s[1]]));
@@ -145,6 +192,7 @@ export function Screen() {
   // fewer frames a second rather than falling further behind with every one.
   const onFrame = useCallback(() => {
     if (!alive.current || !liveRef.current) return;
+    inFlightRef.current = false;
     frontRef.current = frontRef.current === 0 ? 1 : 0;
     setFront(frontRef.current);
     setError(null);
@@ -161,6 +209,8 @@ export function Screen() {
   const start = useCallback(() => {
     if (liveRef.current) return;
     liveRef.current = true;
+    inFlightRef.current = false;
+    maxWidthRef.current = 3840;
     setLive(true);
     setError(null);
     lastAt.current = Date.now();
@@ -169,6 +219,9 @@ export function Screen() {
 
   const stop = useCallback(() => {
     liveRef.current = false;
+    inFlightRef.current = false;
+    wheelBank.current = { x: 0, y: 0 };
+    panDrag.current = null;
     setLive(false);
     setSlots([null, null]);
     frontRef.current = 0;
@@ -179,23 +232,66 @@ export function Screen() {
     if (!key) return;
     let gone = false;
     stop();
+    capsRef.current = null;
     setCaps(null); setError(null); setDisplay('');
+    maxWidthRef.current = 3840;
+    resetZoom();
+    askingKeyRef.current = key;
     call<Caps>(key, 'screen.info', {})
-      .then((r) => { if (!gone) setCaps(r); })
-      .catch((e: any) => !gone && setError(e?.message ?? tl('screenThisComputerDidNot')));
-    return () => { gone = true; };
+      .then((r) => {
+        if (!gone) {
+          capsRef.current = r;
+          setCaps(r);
+          setError(null);
+        }
+      })
+      .catch((e: any) => !gone && setError(e?.message ?? tl('screenThisComputerDidNot')))
+      .finally(() => { if (askingKeyRef.current === key) askingKeyRef.current = null; });
+    return () => {
+      gone = true;
+      if (askingKeyRef.current === key) askingKeyRef.current = null;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 
-  // A request that neither arrives nor errors ends the stream in silence.
+  useEffect(() => {
+    if (!key || slot?.status !== 'online' || capsRef.current || askingKeyRef.current === key) return;
+    let gone = false;
+    askingKeyRef.current = key;
+    call<Caps>(key, 'screen.info', {})
+      .then((r) => {
+        if (!gone) {
+          capsRef.current = r;
+          setCaps(r);
+          setError(null);
+        }
+      })
+      .catch((e: any) => !gone && setError(e?.message ?? tl('screenThisComputerDidNot')))
+      .finally(() => { if (askingKeyRef.current === key) askingKeyRef.current = null; });
+    return () => {
+      gone = true;
+      if (askingKeyRef.current === key) askingKeyRef.current = null;
+    };
+  }, [key, slot?.status, slot?.lastOnline, call]);
+
+  // A request that neither arrives nor errors ends the stream in silence. An
+  // active transfer is given `stallMs` before it is replaced at half width.
   useEffect(() => {
     if (!live) return;
     const t = window.setInterval(() => {
-      if (liveRef.current && lastAt.current && Date.now() - lastAt.current > 4000) {
-        lastAt.current = Date.now();
+      if (!liveRef.current) return;
+      const now = Date.now();
+      if (inFlightRef.current) {
+        if (askedAt.current && now - askedAt.current > screenTiming.stallMs) {
+          maxWidthRef.current = Math.max(640, Math.floor(lastWidthRef.current / 2));
+          lastAt.current = now;
+          nextFrame();
+        }
+      } else if (lastAt.current && now - lastAt.current > screenTiming.idleMs) {
+        lastAt.current = now;
         nextFrame();
       }
-    }, 2000);
+    }, screenTiming.checkMs);
     return () => window.clearInterval(t);
   }, [live, nextFrame]);
 
@@ -214,12 +310,14 @@ export function Screen() {
     setSlots([null, null]);
     frontRef.current = 0;
     setFront(0);
-    setZoom(1);
+    inFlightRef.current = false;
+    maxWidthRef.current = 3840;
+    resetZoom();
     // The loop is driven by frames arriving, so throwing the two in flight away
     // breaks the chain: it has to be started again by hand rather than left to
     // the watchdog, which would show a black rectangle for four seconds first.
     if (liveRef.current) { lastAt.current = Date.now(); nextFrame(); }
-  }, [nextFrame]);
+  }, [nextFrame, resetZoom]);
 
   const toggleFs = useCallback(() => {
     if (document.fullscreenElement) void document.exitFullscreen();
@@ -338,13 +436,20 @@ export function Screen() {
       const el = document.activeElement as HTMLElement | null;
       return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
     };
+    const outsidePopup = () => {
+      const el = document.activeElement as HTMLElement | null;
+      return !!el && !!rootRef.current && !rootRef.current.contains(el)
+        && el !== document.body && el !== document.documentElement
+        && !!el.closest?.('[role="dialog"], [role="menu"]');
+    };
     const onKey = (e: KeyboardEvent) => {
-      if (typingHere()) return;
+      if (typingHere() || outsidePopup()) return;
       const chord = clipboardChord(e, mac);
       if (chord === 'paste') {
         // Not prevented: the browser's paste event is the only way to read
         // this computer's clipboard on a panel served over plain http, and it
         // carries the text. If it never comes, paste what is already there.
+        e.stopPropagation();
         if (pasteArmed.current) window.clearTimeout(pasteArmed.current);
         pasteArmed.current = window.setTimeout(() => {
           pasteArmed.current = null;
@@ -352,34 +457,62 @@ export function Screen() {
         }, PASTE_FALLBACK_MS);
         return;
       }
-      if (chord === 'copy') { e.preventDefault(); void copyFromRemote(); return; }
+      if (chord === 'copy') { e.preventDefault(); e.stopPropagation(); void copyFromRemote(); return; }
       const named = KEYS[e.key];
-      if (named) { e.preventDefault(); send({ kind: 'key', key: named, mods: mods(e) }); return; }
+      if (named) { e.preventDefault(); e.stopPropagation(); send({ kind: 'key', key: named, mods: mods(e) }); return; }
       if (e.metaKey || e.ctrlKey || e.altKey) {
         // A shortcut: send the key with its modifiers rather than the
         // character the browser would have produced.
         const k = shortcutKey(e);
-        if (k) { e.preventDefault(); send({ kind: 'key', key: k, mods: mods(e) }); }
+        if (k) { e.preventDefault(); e.stopPropagation(); send({ kind: 'key', key: k, mods: mods(e) }); }
         return;
       }
-      if (e.key.length === 1) { e.preventDefault(); send({ kind: 'text', text: e.key }); }
+      if (e.key.length === 1) { e.preventDefault(); e.stopPropagation(); send({ kind: 'text', text: e.key }); }
     };
     const onPaste = (e: ClipboardEvent) => {
-      if (typingHere()) return;
+      if (typingHere() || outsidePopup()) return;
       e.preventDefault();
       if (pasteArmed.current) { window.clearTimeout(pasteArmed.current); pasteArmed.current = null; }
       void pasteToRemote(e.clipboardData?.getData('text/plain') ?? '');
     };
-    window.addEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
     document.addEventListener('paste', onPaste);
     return () => {
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKey, true);
       document.removeEventListener('paste', onPaste);
       if (pasteArmed.current) { window.clearTimeout(pasteArmed.current); pasteArmed.current = null; }
     };
   }, [controllable, live, send, mac, remoteMods, copyFromRemote, pasteToRemote]);
 
+  // ── layout ────────────────────────────────────────────────────────────
+  // `contain`, worked out here rather than left to CSS: a click in the
+  // letterbox is not a click on the screen, and the element has to end where
+  // the picture does or the arithmetic above is off by the size of the bar.
+  const fit = useMemo(() => {
+    if (!box.w || !box.h || !aspect) return { w: 0, h: 0 };
+    return box.w / box.h > aspect
+      ? { w: Math.round(box.h * aspect), h: box.h }
+      : { w: box.w, h: Math.round(box.w / aspect) };
+  }, [box, aspect]);
+
+  useEffect(() => {
+    setPan((p) => {
+      const next = clampPan(p, zoomRef.current, fit, box);
+      panRef.current = next;
+      return next.x === p.x && next.y === p.y ? p : next;
+    });
+  }, [fit, box]);
+
   const onMove = (e: React.MouseEvent) => {
+    if (panDrag.current) {
+      const next = clampPan(
+        { x: panDrag.current.px + (e.clientX - panDrag.current.x), y: panDrag.current.py + (e.clientY - panDrag.current.y) },
+        zoomRef.current, fit, box,
+      );
+      panRef.current = next;
+      setPan(next);
+      return;
+    }
     if (!controllable) return;
     const now = Date.now();
     if (now - lastMove.current < MOVE_MS) return;
@@ -394,7 +527,14 @@ export function Screen() {
   // presses the browser already sent was four clicks, and opened nothing.
   const onDown = (e: React.MouseEvent) => {
     if (e.button === 2) return;
-    if (!controllable) { explain(); return; }
+    if (!controllable) {
+      if (zoomRef.current > 1.01 && e.button === 0) {
+        panDrag.current = { x: e.clientX, y: e.clientY, px: panRef.current.x, py: panRef.current.y };
+        return;
+      }
+      explain();
+      return;
+    }
     const p = norm(e);
     if (!p) return;
     held.current = e.button === 1 ? 'middle' : 'left';
@@ -402,6 +542,7 @@ export function Screen() {
   };
 
   const onUp = (e: React.MouseEvent) => {
+    if (panDrag.current) { panDrag.current = null; return; }
     if (!controllable || !held.current) return;
     const p = norm(e);
     send({ kind: 'up', button: held.current, ...(p ?? {}), clicks: Math.max(1, e.detail || 1) });
@@ -417,30 +558,51 @@ export function Screen() {
 
   const onWheel = (e: React.WheelEvent) => {
     // Pinch on a trackpad arrives as ctrl+wheel, which is the browser's own
-    // signal for "zoom this" — so that is what it does, and every other wheel
-    // goes to the computer.
+    // signal for "zoom this" — keeping the point under the cursor fixed.
     if (e.ctrlKey) {
-      setZoom((z) => Math.max(1, Math.min(MAX_ZOOM, z * (e.deltaY < 0 ? 1.1 : 1 / 1.1))));
+      e.preventDefault();
+      const z0 = zoomRef.current;
+      const z1 = Math.max(1, Math.min(MAX_ZOOM, z0 * (e.deltaY < 0 ? 1.1 : 1 / 1.1)));
+      const br = boxRef.current?.getBoundingClientRect();
+      const cx = br && br.width ? e.clientX - (br.left + br.width / 2) : 0;
+      const cy = br && br.height ? e.clientY - (br.top + br.height / 2) : 0;
+      const p0 = panRef.current;
+      const nextPan = clampPan(
+        { x: cx - (cx - p0.x) * (z1 / z0), y: cy - (cy - p0.y) * (z1 / z0) },
+        z1, fit, box,
+      );
+      zoomRef.current = z1;
+      panRef.current = nextPan;
+      setZoom(z1);
+      setPan(nextPan);
+      return;
+    }
+    if (zoomRef.current > 1.01 && (e.altKey || e.metaKey || !controllable)) {
+      e.preventDefault();
+      const nextPan = clampPan(
+        { x: panRef.current.x - e.deltaX, y: panRef.current.y - e.deltaY },
+        zoomRef.current, fit, box,
+      );
+      panRef.current = nextPan;
+      setPan(nextPan);
       return;
     }
     if (!controllable) return;
     const p = norm(e);
-    // Wheel notches, 120 to the notch, the way a wheel actually reports.
-    const dy = -Math.sign(e.deltaY) * 120 * Math.min(3, Math.ceil(Math.abs(e.deltaY) / 40));
-    const dx = Math.sign(e.deltaX) * 120 * Math.min(3, Math.ceil(Math.abs(e.deltaX) / 40));
-    if (dy || dx) send({ kind: 'scroll', dy, dx, ...(p ?? {}) });
+    // Bank continuous trackpad deltas into whole 120-unit wheel notches.
+    const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 360 : 3;
+    wheelBank.current.y += -e.deltaY * unit;
+    wheelBank.current.x += e.deltaX * unit;
+    const rawDy = Math.trunc(wheelBank.current.y / 120) * 120;
+    const rawDx = Math.trunc(wheelBank.current.x / 120) * 120;
+    if (rawDy || rawDx) {
+      wheelBank.current.y -= rawDy;
+      wheelBank.current.x -= rawDx;
+      const dy = Math.max(-360, Math.min(360, rawDy));
+      const dx = Math.max(-360, Math.min(360, rawDx));
+      send({ kind: 'scroll', dy, dx, ...(p ?? {}) });
+    }
   };
-
-  // ── layout ────────────────────────────────────────────────────────────
-  // `contain`, worked out here rather than left to CSS: a click in the
-  // letterbox is not a click on the screen, and the element has to end where
-  // the picture does or the arithmetic above is off by the size of the bar.
-  const fit = useMemo(() => {
-    if (!box.w || !box.h || !aspect) return { w: 0, h: 0 };
-    return box.w / box.h > aspect
-      ? { w: Math.round(box.h * aspect), h: box.h }
-      : { w: box.w, h: Math.round(box.w / aspect) };
-  }, [box, aspect]);
 
   if (!slot) {
     return (
@@ -488,7 +650,7 @@ export function Screen() {
           );
         })}
         {zoom > 1.01 && (
-          <Pill label={`${zoom.toFixed(1)}×`} onClick={() => setZoom(1)} title={tl('screenBackToActualSize')} />
+          <Pill label={`${zoom.toFixed(1)}×`} onClick={resetZoom} title={tl('screenBackToActualSize')} />
         )}
         <div style={{ flex: 1 }} />
         {caps?.view && (
@@ -522,14 +684,20 @@ export function Screen() {
         {live && fit.w > 0 && (
           <div
             ref={picRef}
+            data-screen-pic=""
             onMouseMove={onMove}
             onMouseDown={onDown}
             onMouseUp={onUp}
             onMouseLeave={onUp}
             onContextMenu={onContext}
             onWheel={onWheel}
-            style={{ width: fit.w, height: fit.h, position: 'relative', transform: `scale(${zoom})`,
-                     cursor: controllable ? 'crosshair' : 'default' }}
+            style={{
+              width: fit.w, height: fit.h, position: 'relative',
+              transform: pan.x || pan.y
+                ? `scale(${zoom}) translate(${pan.x / zoom}px, ${pan.y / zoom}px)`
+                : `scale(${zoom})`,
+              cursor: controllable ? 'crosshair' : 'default',
+            }}
           >
             {[0, 1].map((i) => slots[i] && (
               <img
@@ -546,7 +714,8 @@ export function Screen() {
                   if (i !== front) onFrame();
                 }}
                 onError={() => {
-                  if (!liveRef.current) return;
+                  if (!liveRef.current || i === frontRef.current) return;
+                  inFlightRef.current = false;
                   setError(tl('screenTheScreenCouldNot'));
                   window.setTimeout(() => nextFrame(), 1500);
                 }}

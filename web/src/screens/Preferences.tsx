@@ -193,7 +193,11 @@ function Quiet({ label, onClick, disabled }: { label: string; onClick: () => voi
 
 /** The way a tool signs in when the computer has not yet said which it offers:
  *  the one it would pick itself. */
-const FIRST_METHOD: Record<Provider, string> = { claude: 'subscription', codex: 'device', gemini: 'google' };
+const FIRST_METHOD: Record<Provider, LoginMethod> = {
+  claude: { id: 'token', needs_code: true },
+  codex: { id: 'device', needs_code: false },
+  gemini: { id: 'google', needs_code: true },
+};
 
 /** A numbered step of the sheet: what to do, said once, over the thing that
  *  does it. */
@@ -247,10 +251,12 @@ export function LoginSheet({ hostKey, account, methods, auto, taken = [], onClos
   onFinished: () => void;
 }) {
   const call = useFleet((s) => s.call);
+  const lastOnline = useFleet((s) => s.hosts[hostKey]?.lastOnline ?? null);
   // Before the computer has said which ways it offers, the one it would pick
   // itself.
-  const options = methods.length ? methods : [{ id: FIRST_METHOD[account.provider] ?? 'subscription' }];
+  const options = methods.length ? methods : [FIRST_METHOD[account.provider] ?? { id: 'token', needs_code: true }];
   const [method, setMethod] = useState<LoginMethod>(options[0]);
+  const picked = useRef(false);
   // The first way is the one nearly everybody wants; the rest are a press away
   // rather than a list to read before starting.
   const [others, setOthers] = useState(false);
@@ -262,14 +268,33 @@ export function LoginSheet({ hostKey, account, methods, auto, taken = [], onClos
   const [opened, setOpened] = useState(false);
   const [copied, setCopied] = useState<'link' | 'code' | null>(null);
   const { stage, prompt } = state;
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const finishedRef = useRef(false);
+  const finishOnce = useCallback(() => {
+    if (finishedRef.current) return;
+    finishedRef.current = true;
+    onFinished();
+  }, [onFinished]);
+
+  useEffect(() => {
+    if (!methods.length) return;
+    setMethod((cur) => {
+      const exact = methods.find((m) => m.id === cur.id);
+      if (picked.current && exact) return exact;
+      if (stage === 'method') return methods[0];
+      return exact ?? cur;
+    });
+  }, [methods, stage]);
+
   // A Claude subscription is signed in by the computer's own browser: the
   // address is all it needs to have Claude e-mail a code, and the code is all
   // that comes back from here (daemon mail_signin.py).
   const mailed = account.provider === 'claude' && method.id === 'subscription';
   const mailCode = !!prompt?.mail;
 
-  // The daemon sends login events only down the socket that asked for the
-  // login, which is this computer's one client — so the fleet tap is enough.
+  // The daemon sends login events only to the device that asked for the login,
+  // which is this computer's one client — so the fleet tap is enough.
   useEffect(() => {
     return onAnyEvent((k, ev) => {
       if (k !== hostKey) return;
@@ -278,10 +303,53 @@ export function LoginSheet({ hostKey, account, methods, auto, taken = [], onClos
       if (ev.event === 'account.login.prompt') go({ type: 'prompt', prompt: d as LoginPrompt });
       if (ev.event === 'account.login.done') {
         go({ type: 'done', ok: !!d.ok, detail: d.detail, why: d.ok ? null : errText(d.error_code, d.error) });
-        if (d.ok) onFinished();
+        if (d.ok) finishOnce();
       }
     });
-  }, [hostKey, account.id]);
+  }, [hostKey, account.id, finishOnce]);
+
+  const seenOnline = useRef(lastOnline);
+  useEffect(() => {
+    if (!lastOnline || lastOnline === seenOnline.current) {
+      seenOnline.current = lastOnline;
+      return;
+    }
+    seenOnline.current = lastOnline;
+    if (!inFlight(stateRef.current)) return;
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    call<{ accounts?: CliAccount[] }>(hostKey, 'account.list', {})
+      .then((r) => {
+        if (!alive || stateRef.current.stage === 'done') return;
+        const found = (r?.accounts ?? []).find((a) => a.id === account.id);
+        const completed = !!found?.logged_in && (
+          !account.logged_in
+          || found.detail !== account.detail
+          || found.expires_at !== account.expires_at
+        );
+        if (completed && found) {
+          go({ type: 'done', ok: true, detail: found.detail });
+          finishOnce();
+          return;
+        }
+        timer = setTimeout(() => {
+          if (!alive) return;
+          const cur = stateRef.current;
+          if (cur.stage === 'finishing') {
+            go(method.needs_key
+              ? { type: 'refused', why: t('chatPaneThatDidNotReach') }
+              : { type: 'unsent', why: t('chatPaneThatDidNotReach') });
+          } else if (cur.stage === 'waiting' && !cur.prompt) {
+            go({ type: 'refused', why: t('chatPaneThatDidNotReach') });
+          }
+        }, 350);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+      if (timer) clearTimeout(timer);
+    };
+  }, [lastOnline, hostKey, account.id, account.logged_in, account.detail, account.expires_at, method.needs_key, call, finishOnce]);
 
   const cancel = useCallback(() => {
     call(hostKey, 'account.login.cancel', { account_id: account.id }).catch(() => {});
@@ -385,7 +453,7 @@ export function LoginSheet({ hostKey, account, methods, auto, taken = [], onClos
                   <Pick
                     key={m.id} first={i === 0}
                     label={methodName(m.id)} hint={METHOD[m.id]?.body ?? ''}
-                    on={m.id === method.id} onPick={() => setMethod(m)}
+                    on={m.id === method.id} onPick={() => { picked.current = true; setMethod(m); }}
                   />
                 ))}
               </Card>
@@ -1285,12 +1353,12 @@ function AccountRow({ slot, account, now, first, busy, onLogin, onLogout, onRena
 
 /** What is left of the plan, as one line: the sign-in new chats use first,
  *  its fullest window. The bars are a page of their own (Quota). */
-function planLine(slot: HostSlot): string | null {
+export function planLine(slot: HostSlot, now = Date.now() / 1000): string | null {
   const order = [...slot.accounts].sort((a, b) => Number(b.is_default) - Number(a.is_default)
     || PROVIDERS.indexOf(a.provider) - PROVIDERS.indexOf(b.provider));
   for (const a of order) {
     const w = (slot.limits[a.id] ?? [])
-      .filter((x) => typeof x.utilization === 'number')
+      .filter((x) => typeof x.utilization === 'number' && (x.resets_at == null || x.resets_at > now))
       .sort((x, y) => (y.utilization ?? 0) - (x.utilization ?? 0))[0];
     if (!w) continue;
     const used = Math.max(0, Math.min(1, w.utilization ?? 0));
@@ -1422,7 +1490,7 @@ function AccountsSection({ hostKey, slot, tools, now = Date.now() / 1000 }: {
       />
     </Group>
   );
-  const plan = planLine(slot);
+  const plan = planLine(slot, now);
 
   return (
     <>
