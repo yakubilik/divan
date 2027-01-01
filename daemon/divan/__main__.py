@@ -856,6 +856,21 @@ def _peer_link(target: str) -> str:
 class _Local(Exception):
     """Why a ticket stays on this computer: one line, after `local: `."""
 
+    def __init__(self, message: str, code: str = ""):
+        super().__init__(message)
+        self.code = code
+
+
+class _Unknown(Exception):
+    """Why nobody can say whether the peer queued the ticket: the add was sent
+    and its answer did not come back. One line, after `unknown: `."""
+
+
+#: How long the peer is given to answer `ustabasi.add`: longer than its own
+#: queue CLI is given to file it (`ustabasi.CLI_TIMEOUT`), so that an answer
+#: that is only slow is still heard.
+ADD_TIMEOUT_S = 60.0
+
 
 #: How long the peer's door on the home network has to answer for the peer to
 #: count as home.
@@ -909,17 +924,18 @@ async def _home(addrs: list[str]) -> bool:
     return False
 
 
-async def _ask(ws, rid: str, typ: str, data: dict | None = None) -> dict:
+async def _ask(ws, rid: str, typ: str, data: dict | None = None, timeout: float | None = None) -> dict:
     """One request on a peer's socket and its answer, past any events."""
     from . import fleet
     await ws.send(json.dumps({"id": rid, "type": typ, "data": data or {}}))
-    async with asyncio.timeout(fleet.ANSWER_TIMEOUT_S):
+    async with asyncio.timeout(fleet.ANSWER_TIMEOUT_S if timeout is None else timeout):
         while True:
             msg = json.loads(await ws.recv())
             if isinstance(msg, dict) and msg.get("id") == rid:
                 if msg.get("type") == "ok":
                     return msg.get("data") or {}
-                raise _Local(f"{typ} refused: {(msg.get('data') or {}).get('message') or 'no reason'}")
+                d = msg.get("data") or {}
+                raise _Local(f"{typ} refused: {d.get('message') or 'no reason'}", str(d.get("code") or ""))
 
 
 async def forward_ticket(spec: dict, executor: dict, peers) -> str:
@@ -928,7 +944,10 @@ async def forward_ticket(spec: dict, executor: dict, peers) -> str:
     The peer takes it only when it can do the work as this computer would: it
     has the repository, this computer's commits are all on origin, it is on the
     same network, plugged in and has a free slot. Nothing is sent before every
-    one of those holds.
+    one of those holds. Once the ticket is sent, a failure is `_Unknown`, not
+    `_Local`: the peer may have filed it, and filing it here as well would be
+    the same work done twice. Only a card the peer refuses before its queue is
+    asked (`bad_card`) is still this computer's to file.
     """
     from . import fleet, link_peer
     want = str(executor.get("peer") or "").strip()
@@ -973,9 +992,17 @@ async def forward_ticket(spec: dict, executor: dict, peers) -> str:
                 if running >= (slots if isinstance(slots, int) and slots > 0 else 1):
                     raise _Local(f"{peer.name} queue is full ({running} running)")
                 sent = {**spec, "repo": there["path"], "base_branch": f"origin/{branch}"}
-                tid = (await _ask(ws, "3", "ustabasi.add", sent)).get("id")
+                try:
+                    tid = (await _ask(ws, "3", "ustabasi.add", sent, ADD_TIMEOUT_S)).get("id")
+                except _Local as exc:
+                    if exc.code == "bad_card":
+                        raise
+                    raise _Unknown(f"{peer.name} answered: {exc}")
+                except Exception as exc:
+                    raise _Unknown(f"{peer.name} did not answer ({type(exc).__name__}: {exc})")
             finally:
-                await ws.close()
+                with contextlib.suppress(Exception):
+                    await ws.close()
     except fleet.PeerError as exc:
         raise _Local(f"{peer.name} unreachable: {exc}")
     return f"forwarded {peer.name} #{tid}"
@@ -984,8 +1011,10 @@ async def forward_ticket(spec: dict, executor: dict, peers) -> str:
 def cmd_ticket(args: argparse.Namespace) -> None:
     """`divan ticket forward --json FILE`: file a ticket on the paired computer
     config.toml's `[executor] peer` names when it is home, plugged in and free.
-    Prints `forwarded <name> #N`, or `local: <reason>` and exits 3 having sent
-    nothing, so the caller files it here instead."""
+    Prints `forwarded <name> #N`; or `local: <reason>` and exits 3 having sent
+    nothing, so the caller files it here instead; or, when the ticket was sent
+    and its answer never came, `unknown: <reason>` and exits 4: the peer may
+    have queued it, so it is filed nowhere else until its queue says not."""
     import tomllib
     from . import fleet
     try:
@@ -998,6 +1027,9 @@ def cmd_ticket(args: argparse.Namespace) -> None:
     except _Local as exc:
         print(f"local: {exc}")
         sys.exit(3)
+    except _Unknown as exc:
+        print(f"unknown: {exc}; look at its queue before filing it anywhere"[:300])
+        sys.exit(4)
     except Exception as exc:
         print(f"local: {type(exc).__name__}: {exc}"[:300])
         sys.exit(3)

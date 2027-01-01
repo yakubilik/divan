@@ -332,8 +332,13 @@ one of the peer's door addresses takes a TCP connection within 2 s (it is on
 this network), its `host.status` says `power.ac`, and its queue has fewer
 tickets running than its slots (none, when it names no slots). The repo is
 rewritten to the peer's path and the base to `origin/<branch>`, and it prints
-`forwarded <name> #N`. Anything else prints one line, `local: <reason>`, exits
-3 and sends nothing, so the caller files the ticket here.
+`forwarded <name> #N`. A condition that does not hold prints one line,
+`local: <reason>`, exits 3 and sends nothing, so the caller files the ticket
+here. Once the ticket is sent, an answer that never comes (the link drops, the
+peer restarts, its queue is slow) or an error other than a refused card prints
+`unknown: <reason>` and exits 4: the peer may have queued it, so it is filed
+nowhere else until a look at the peer's queue says it is not there. The peer
+is given a minute to answer, longer than its own queue takes to file one.
 
 ## Another computer, instead of a phone
 
