@@ -232,5 +232,67 @@ class SignedOutTest(LoopCase):
         self.assertNotIn("account a", events)
 
 
+class PinnedAccountLimitTest(LoopCase):
+    """An account at its limit stops only the tickets bound to it."""
+
+    def _pinned_ticket(self, title: str, account: str | None, file_name: str) -> int:
+        import json as _json
+        card = {
+            "goal": f"FAKE_FILE={file_name}",
+            "done_criteria": [f"{file_name} exists"],
+            "verify_cmd": f"test -f {file_name}",
+        }
+        if account:
+            card["account"] = account
+        spec = {"title": title, "repo": str(self.repo), "base_branch": "main", "card": card}
+        p = self.tmp / f"spec-{file_name}.json"
+        p.write_text(_json.dumps(spec))
+        return int(self.cli("add", "--json", str(p)).split("#")[1].split()[0])
+
+    def test_one_account_at_its_limit_stops_only_the_tickets_bound_to_it(self):
+        acct_a = self.tmp / "acct-a"
+        acct_b = self.tmp / "acct-b"
+        acct_c = self.tmp / "acct-c"
+        for d in (acct_a, acct_b, acct_c):
+            self.install_hermes(d)
+        self._cfg(
+            slots=1,
+            claude_accounts=[
+                {"name": "a", "dir": str(acct_a)},
+                {"name": "b", "dir": str(acct_b)},
+                {"name": "c", "dir": str(acct_c), "pinned_only": True},
+            ],
+        )
+        bound_a1 = self._pinned_ticket("bound to a first", "a", "a1.txt")
+        bound_a2 = self._pinned_ticket("bound to a second", "a", "a2.txt")
+        unbound = self._pinned_ticket("unbound ticket", None, "free.txt")
+        bound_c = self._pinned_ticket("bound to c", "c", "c.txt")
+
+        # Even a short limit window (8 min <= limit_wait_minutes) on `a` must not pause the queue
+        # or hold back unbound tickets or tickets bound to `c`.
+        env = {
+            **self.env,
+            "FAKE_WORKER_MODE": "limit_real",
+            "FAKE_LIMIT_ACCOUNT": "a",
+            "FAKE_RESETS_AT": str(int(time.time()) + 8 * 60),
+        }
+        self.cli("tick", env=env)
+        self.wait_for_run_to_end(bound_a1, "worker")
+        self.cli("tick", env=env)
+
+        self.assertNotIn("PAUSED", self.cli("ls"))
+        self.assertIn("[queued", self.status(bound_a1))
+        self.assertIn("[queued", self.status(bound_a2))
+
+        self.run_until(unbound, ["[done", "[failed", "[blocked"], ticks=30, env=env)
+        self.run_until(bound_c, ["[done", "[failed", "[blocked"], ticks=30, env=env)
+        self.assertIn("[done", self.status(unbound), self.cli("show", str(unbound), "--events", "100"))
+        self.assertIn("[done", self.status(bound_c), self.cli("show", str(bound_c), "--events", "100"))
+        # Both tickets bound to `a` stayed waiting for `a` the entire time.
+        self.assertEqual(self.ticket_row(bound_a1)["status"], "queued")
+        self.assertEqual(self.ticket_row(bound_a2)["status"], "queued")
+        self.assertEqual(self.finished_runs(bound_a2), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

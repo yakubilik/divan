@@ -95,6 +95,8 @@ NOTIFY = {
     "auth_gemini_waits": "🔑 account {used} was signed out and no other Gemini account is free; this ticket's "
                          "{stage} runs on a Gemini model, so it waits (the other tickets carry on). "
                          "{used} needs {fix}.",
+    "auth_pinned_waits": "🔑 account {used} was signed out; this ticket is pinned to {used}, so its {stage} "
+                         "waits until {until} while the other tickets carry on. {used} needs {fix}.",
     "auth_moved": "🔑 account {used} was signed out (OAuth expired). The queue moved to {next} ({stage} "
                   "carries on). {used} needs {fix}; the queue tries it again every {minutes} minutes.",
     "auth_paused": "🔑 account {used} was signed out (OAuth expired) and no other account is free. The queue "
@@ -112,6 +114,8 @@ NOTIFY = {
     "limit_switched": "⏭ {what} on account {used} (until {until}); {moved}",
     "limit_own_model": "⏸ {what} on Gemini account {used} (until {until}). Its {stage} runs on {model}, so "
                        "this ticket waits for a Gemini account; the other tickets carry on (no answer needed).",
+    "limit_pinned": "⏸ {what} on account {used} (until {until}). This ticket is pinned to {used}, so its "
+                    "{stage} waits for {used}; the other tickets carry on (no answer needed).",
     "limit_all": "⏸ Every account is limited ({used}: {what}). The queue is paused until {until} ({stage} "
                  "will be tried again, no answer needed).",
     # the machine
@@ -237,6 +241,7 @@ EVENTS = {
     "limit_wait": "account {used} {what} until {until}; waiting it out",
     "limit_switch": "account {used} {what} until {until}; switching to {next}",
     "limit_own": "account {used} {what} until {until}; {stage} runs on {model}, so it waits for a Gemini account",
+    "limit_pinned": "account {used} {what} until {until}; pinned to {used}, so it waits while other tickets run",
     "limit_all": "all accounts limited ({what} on {used}), queue paused until {until}",
     "deadline": "deadline passed, still not done",
     "reminder": "{n}/{total}, unanswered for {waiting}",

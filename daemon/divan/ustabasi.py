@@ -453,12 +453,12 @@ async def note(ticket_id: int, text: str) -> dict:
         raise ValueError("empty note")
     if len(text) > MAX_NOTE:
         raise ValueError("note too long")
-    return {"ok": True, "message": await _cli("note", str(int(ticket_id)), text)}
+    return {"ok": True, "message": await _cli("note", str(int(ticket_id)), text, timeout=HOLD_TIMEOUT)}
 
 
 async def cancel(ticket_id: int) -> dict:
     """Stop a ticket. A running one is killed with its process group."""
-    return {"ok": True, "message": await _cli("cancel", str(int(ticket_id)))}
+    return {"ok": True, "message": await _cli("cancel", str(int(ticket_id)), timeout=HOLD_TIMEOUT)}
 
 
 async def hold(ticket_id: int) -> dict:
@@ -473,7 +473,7 @@ async def release(ticket_id: int) -> dict:
 
 async def restart(ticket_id: int) -> dict:
     """Put a stopped or finished ticket back in the queue."""
-    return {"ok": True, "message": await _cli("restart", str(int(ticket_id)))}
+    return {"ok": True, "message": await _cli("restart", str(int(ticket_id)), timeout=HOLD_TIMEOUT)}
 
 
 async def delete(ticket_id: int, force: bool = False) -> dict:
@@ -483,7 +483,7 @@ async def delete(ticket_id: int, force: bool = False) -> dict:
     otherwise — commits are the one thing here that cannot be written again.
     """
     args = ["delete", str(int(ticket_id))] + (["--force"] if force else [])
-    return {"ok": True, "message": await _cli(*args)}
+    return {"ok": True, "message": await _cli(*args, timeout=HOLD_TIMEOUT)}
 
 
 async def edit(ticket_id: int, *, title: str | None = None, goal: str | None = None,
@@ -499,7 +499,7 @@ async def edit(ticket_id: int, *, title: str | None = None, goal: str | None = N
         args += ["--verify", verify_cmd]
     if done_criteria is not None:
         args += ["--criteria", *done_criteria]
-    return {"ok": True, "message": await _cli(*args)}
+    return {"ok": True, "message": await _cli(*args, timeout=HOLD_TIMEOUT)}
 
 
 async def prioritise(ticket_id: int, priority: int = 1) -> dict:
@@ -514,7 +514,7 @@ async def prioritise(ticket_id: int, priority: int = 1) -> dict:
     the refusal comes back as the sentence it printed.
     """
     return {"ok": True,
-            "message": await _cli("priority", str(int(ticket_id)), str(int(priority)))}
+            "message": await _cli("priority", str(int(ticket_id)), str(int(priority)), timeout=HOLD_TIMEOUT)}
 
 
 # ── the stage and round history a ticket has been through ────────────────────

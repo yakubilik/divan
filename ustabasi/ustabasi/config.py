@@ -534,4 +534,9 @@ def paths() -> dict[str, Path]:
 def ensure_dirs() -> None:
     p = paths()
     for key in ("state", "runs", "worktrees"):
-        p[key].mkdir(parents=True, exist_ok=True)
+        p[key].mkdir(mode=0o700, parents=True, exist_ok=True)
+    for key in ("state", "runs"):
+        try:
+            p[key].chmod(0o700)
+        except OSError:
+            pass

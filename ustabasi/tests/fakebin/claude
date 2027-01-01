@@ -571,6 +571,36 @@ if role == "worker":
                 "assumptions": [], "tests_run": ["none"], "blocked_on": [],
                 "commits": [f"feat: fake feature turn {turn}"]})
         sys.exit(0)
+    if mode == "untracked_file":
+        emit({"type": "system", "subtype": "init"})
+        with open("feature.txt", "w") as f:
+            f.write("import new_module\n")
+        with open("test_feature.txt", "w") as f:
+            f.write("test ok\n")
+        subprocess.run(["git", "add", "feature.txt", "test_feature.txt"], check=True)
+        subprocess.run(["git", "-c", "user.email=fake@x", "-c", "user.name=fake",
+                        "commit", "-qm", "feat: call new_module"], check=False)
+        with open("new_module.py", "w") as f:
+            f.write("VALUE = 1\n")
+        result({"status": "done", "summary": "Added feature and helper module", "assumptions": [],
+                "tests_run": ["test -f feature.txt"], "blocked_on": [],
+                "commits": ["feat: call new_module"]})
+        sys.exit(0)
+    if mode == "latin1_file":
+        emit({"type": "system", "subtype": "init"})
+        with open("legacy.txt", "wb") as f:
+            f.write(b"caf\xe9\n")
+        with open("feature.txt", "w") as f:
+            f.write("feature v1\n")
+        with open("test_feature.txt", "w") as f:
+            f.write("test ok\n")
+        subprocess.run(["git", "add", "-A"], check=True)
+        subprocess.run(["git", "-c", "user.email=fake@x", "-c", "user.name=fake",
+                        "commit", "-qm", "feat: legacy latin1 text"], check=False)
+        result({"status": "done", "summary": "Updated legacy file", "assumptions": [],
+                "tests_run": ["test -f feature.txt"], "blocked_on": [],
+                "commits": ["feat: legacy latin1 text"]})
+        sys.exit(0)
     emit({"type": "system", "subtype": "init"})
     # per-ticket knobs, read off the card's goal so two tickets in one pass can differ:
     # FAKE_FILE=<path> writes that file (and its test, so round 1 passes) instead of
@@ -804,6 +834,16 @@ if role == "verifier":
                 "missing_tests": [],
                 "defects": ["feature.txt:1 - an empty upload overwrites the saved file"] if first else [],
                 "summary": "criteria met"})
+        sys.exit(0)
+    if os.environ.get("FAKE_VERIFIER_MODE") == "pass_with_unmet":
+        first = "YOUR VERDICT LAST ROUND" not in prompt
+        result({"verdict": "pass",
+                "findings": covering([{"criterion": "feature.txt exists", "status": "met", "detail": "present"},
+                                      {"criterion": "has a test", "status": "unmet" if first else "met",
+                                       "detail": "missing test" if first else "present"}]),
+                "missing_tests": [],
+                "defects": [],
+                "summary": "marked pass despite an unmet item"})
         sys.exit(0)
     if os.environ.get("FAKE_VERIFIER_MODE") == "advisory_only":
         # every criterion met, no defect, and a `fail` carried by nothing but a test the

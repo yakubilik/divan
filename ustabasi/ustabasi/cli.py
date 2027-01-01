@@ -554,6 +554,7 @@ def cmd_note(a) -> None:
         if not a.text.strip():
             sys.exit("an empty criterion cannot be verified")
     with db.tx() as conn:
+        _after_tick(conn)
         t = db.get(conn, a.id)
         if not t:
             sys.exit("no such ticket")
@@ -599,6 +600,7 @@ def cmd_priority(a) -> None:
     command that did nothing.
     """
     with db.tx() as conn:
+        _after_tick(conn)
         t = db.get(conn, a.id)
         if not t:
             sys.exit("no such ticket")
@@ -624,6 +626,7 @@ def cmd_escalate(a) -> None:
     him by. The ticket stays blocked; his answer comes back the usual way, `ustabasi note`.
     """
     with db.tx() as conn:
+        _after_tick(conn)
         t = db.get(conn, a.id)
         if not t:
             sys.exit("no such ticket")
@@ -644,14 +647,17 @@ def cmd_escalate(a) -> None:
 
 def cmd_cancel(a) -> None:
     with db.tx() as conn:
+        _after_tick(conn)
         t = db.get(conn, a.id)
         if not t:
             sys.exit("no such ticket")
-        if t["status"] == "running" and t["pid"]:
-            supervisor._kill_group(t["pid"])
-            supervisor.reap_run(conn, t, "ticket cancelled")
-        db.update(conn, a.id, status="cancelled", pid=None, finished_at=db.now())
-        db.event(conn, a.id, "cancelled", words.say("events.cancelled"))
+        if t["status"] != "cancelled":
+            if t["status"] == "running" and t["pid"]:
+                supervisor._kill_group(t["pid"])
+                supervisor.reap_run(conn, t, "ticket cancelled")
+            db.update(conn, a.id, status="cancelled", pid=None, restart_requested=0,
+                      grace_at=None, finished_at=db.now())
+            db.event(conn, a.id, "cancelled", words.say("events.cancelled"))
     print(f"#{a.id} cancelled")
 
 
@@ -715,14 +721,19 @@ def cmd_restart(a) -> None:
     walk into the same wall with no memory of it.
     """
     with db.tx() as conn:
+        _after_tick(conn)
         t = db.get(conn, a.id)
         if not t:
             sys.exit("no such ticket")
         if t["status"] == "running":
             sys.exit(f"#{a.id} is running — `note --now` restarts the run it is in")
-        db.update(conn, a.id, status="queued", stage="worker", escalation=None, ask=None,
-                  pid=None, crashes=0, finished_at=None, checkout_held=None, base_check_round=0)
-        db.event(conn, a.id, "restarted", words.say("events.restarted"))
+        already = (t["status"] == "queued" and t["stage"] == "worker"
+                   and not t["base_check_round"] and not t["merge_round"] and not t["wake_at"])
+        if not already:
+            db.update(conn, a.id, status="queued", stage="worker", escalation=None, ask=None,
+                      pid=None, crashes=0, finished_at=None, checkout_held=None,
+                      base_check_round=0, merge_round=0, wake_at=None)
+            db.event(conn, a.id, "restarted", words.say("events.restarted"))
     print(f"#{a.id} back in the queue")
 
 
@@ -758,6 +769,7 @@ def cmd_edit(a) -> None:
     if gone:
         sys.exit(f"--verify runs {', '.join(gone)}, which is not on PATH here; every check would exit 127")
     with db.tx() as conn:
+        _after_tick(conn)
         t = db.get(conn, a.id)
         if not t:
             sys.exit("no such ticket")
@@ -850,11 +862,13 @@ def cmd_delete(a) -> None:
     cannot be written again, so they are kept and said out loud.
     """
     with db.tx() as conn:
+        _after_tick(conn)
         t = db.get(conn, a.id)
         if not t:
             sys.exit("no such ticket")
         if t["status"] == "running" and t["pid"]:
             supervisor._kill_group(t["pid"])
+            supervisor.reap_run(conn, t, "ticket deleted")
         kept = None
         if t["worktree"]:
             ahead = supervisor._git(t["repo"], "rev-list", "--count",
@@ -899,6 +913,7 @@ def cmd_log(a) -> None:
 
 def cmd_clean(a) -> None:
     with db.tx() as conn:
+        _after_tick(conn)
         t = db.get(conn, a.id)
         if t and t["status"] in ("queued", "held") and t["stage"] == "merge":
             sys.exit(f"#{a.id} is waiting in the merge stage; its worktree is what lands "
@@ -935,6 +950,8 @@ def cmd_clean(a) -> None:
 def cmd_leftover(a) -> None:
     """The processes a ticket left that the reaper could not stop; `--ignore` ends the nag."""
     with db.tx() as conn:
+        if a.ignore:
+            _after_tick(conn)
         t = db.get(conn, a.id)
         if not t:
             sys.exit("no such ticket")
@@ -1010,6 +1027,7 @@ def cmd_say(a) -> None:
     listening the text is not dropped: it becomes an ordinary note instead."""
     text = a.text
     with db.tx() as conn:
+        _after_tick(conn)
         t = db.get(conn, a.id)
         if not t:
             sys.exit("no such ticket")

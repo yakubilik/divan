@@ -557,6 +557,25 @@ class HumanSurfaceTest(NotifyBase):
         self.assertLess(len(msg), 900)
         self.assertNotIn("explains at length", msg)
 
+    def test_reminders_send_the_owner_facing_ask_instead_of_technical_escalation(self):
+        self.write_cfg(max_rounds=1, reminder_first_minutes=5, chat_first_minutes=5, quiet_hours=[])
+        tid = self.ticket()
+        env = {**self.env, "FAKE_VERIFIER_MODE": "verbose_fail"}
+        self.run_to_red(tid, env)
+        row = self.ticket_row(tid)
+        self.assertTrue(row["ask"] and row["escalation"] and row["ask"] != row["escalation"])
+        # Move the initial block notification 10 minutes into the past so reminder 1/N fires.
+        conn = sqlite3.connect(self.state / "ustabasi.db")
+        conn.execute("UPDATE notifications SET ts = ts - 600 WHERE ticket_id = ?", (tid,))
+        conn.execute("UPDATE tickets SET finished_at = finished_at - 600 WHERE id = ?", (tid,))
+        conn.commit()
+        conn.close()
+        self.cli("tick", env=self.env)
+        reminders = [s["text"] for s in self.sent_for(tid) if s["path"] == "telegram" and "reminder 1/" in s["text"]]
+        self.assertEqual(len(reminders), 1, reminders)
+        self.assertIn("Shall I accept it like this", reminders[0])
+        self.assertNotIn("1 round did not pass, the findings left:", reminders[0])
+
 
 class MessageShapeTest(unittest.TestCase):
     """The message has to be answerable from a phone, without opening anything."""

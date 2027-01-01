@@ -362,36 +362,100 @@ def _round_block(ticket, card: dict, verdict: dict | None, notes: list[dict] | N
     hour. The verifier already said which items hold. This block says it to the worker."""
     if not verdict or ticket["round"] <= 1:
         return ""
-    findings = verdict.get("findings") or []
-    passed = [f.get("criterion", "") for f in findings if f.get("status") == "met"]
-    open_ = [f for f in findings if f.get("status") != "met"]
+    from .supervisor import _FINDING_INDEX, _plain, uncovered_criteria
+    findings = [f for f in (verdict.get("findings") or []) if isinstance(f, dict)]
+    criteria = [str(c).strip() for c in (card.get("done_criteria") or []) if str(c).strip()]
+    prior_criteria = verdict.get("done_criteria")
+    prior_set = {str(c).strip() for c in prior_criteria} if isinstance(prior_criteria, list) else None
+    rewritten_nums: set[int] = set()
+    for idx, c in enumerate(criteria, 1):
+        if ": settled by the owner " in c:
+            continue
+        if prior_set is not None and c not in prior_set:
+            rewritten_nums.add(idx)
+    active_findings = []
+    for f in findings:
+        label = str(f.get("criterion") or "")
+        m = _FINDING_INDEX.match(label)
+        if m:
+            num = int(m.group(1))
+            if num in rewritten_nums:
+                want = _plain(criteria[num - 1]) if 1 <= num <= len(criteria) else ""
+                got = _plain(label)
+                if not (want and (want in got or (len(got) >= 12 and got in want))):
+                    continue
+            elif prior_set is None and 1 <= num <= len(criteria) and ": settled by the owner " not in criteria[num - 1]:
+                rest = _plain(label[m.end():])
+                want = _plain(criteria[num - 1])
+                if rest and want and not (set(rest.split()) & set(want.split())):
+                    continue
+        active_findings.append(f)
+
+    passed = [f.get("criterion", "") for f in active_findings if f.get("status") == "met"]
+    open_ = [f for f in active_findings if f.get("status") != "met"]
     defects = [str(d) for d in verdict.get("defects") or [] if str(d).strip()]
     advisory = [str(m) for m in verdict.get("missing_tests") or [] if str(m).strip()]
-    lines = ["", f"=== THIS ROUND (round {ticket['round']}) ===",
-             "The verifier looked at your last round. The list below is your whole job now — not the card above."]
+    owner_added = {str(n["text"]).strip() for n in notes or [] if n.get("criterion")}
+    uncovered = uncovered_criteria(criteria, active_findings)
+    added = [c for c in uncovered if c in owner_added]
+    unchecked = [c for c in uncovered if c not in owner_added]
+
+    raw_vround = verdict.get("round")
+    vround = int(raw_vround) if isinstance(raw_vround, int) and raw_vround > 0 else ticket["round"] - 1
+    triage_raw = ticket["triage"] if "triage" in (ticket.keys() if hasattr(ticket, "keys") else ()) else None
+    try:
+        triage_info = json.loads(triage_raw) if isinstance(triage_raw, str) else (triage_raw or {})
+    except ValueError:
+        triage_info = {}
+    lead_retry = (isinstance(triage_info, dict) and triage_info.get("kind") == "ceiling"
+                  and triage_info.get("decision") == "retry" and triage_info.get("round") == ticket["round"] - 1)
+    last_verifier_idx = max((i for i, n in enumerate(notes or [])
+                             if n.get("from") == "verifier"
+                             and str(n.get("text") or "").startswith("Verifier round ")), default=-1)
+    later_system_notes = [n for n in (notes or [])[last_verifier_idx + 1:]
+                          if n.get("from") in ("supervisor", "triage")]
+    if any(str(n.get("text") or "").startswith("Scope for this extra round") for n in later_system_notes):
+        lead_retry = True
+    check_started = any(str(n.get("text") or "").startswith(("Mechanical check ", "The verifier passed this work"))
+                        for n in later_system_notes)
+    verdict_failed = verdict.get("verdict") != "pass" and bool(open_ or defects or verdict.get("verdict") == "fail")
+    verdict_started = (vround == ticket["round"] - 1 and verdict_failed and not lead_retry and not check_started)
+
+    lines = ["", f"=== THIS ROUND (round {ticket['round']}) ==="]
+    if verdict_started:
+        lines.append("The verifier looked at your last round. The list below is your whole job now — not the card above.")
+    else:
+        scope_tail = "; anything it marks out of scope stays out of scope." if lead_retry else "."
+        lines.append("The newest [verifier], [supervisor] or [triage] note above is your job for this round and "
+                     f"comes first{scope_tail}")
+        lines.append(f"For context, the last verifier verdict was from round {vround}:")
     if passed:
-        lines.append("ALREADY PASSED — do not rework, do not re-prove, do not touch unless an open item forces it:")
+        lines.append("ALREADY PASSED — do not rework, do not re-prove, do not touch unless this round's job forces it:"
+                     if not verdict_started else
+                     "ALREADY PASSED — do not rework, do not re-prove, do not touch unless an open item forces it:")
         lines += [f"  ✓ {c}" for c in passed]
     if open_:
-        lines.append("OPEN — close exactly these:")
+        lines.append("OPEN — close exactly these:" if verdict_started else
+                     f"OPEN IN VERIFIER ROUND {vround} (context only — follow the newest note above first):")
         lines += [f"  ✗ {f.get('criterion','')}: {f.get('status','')} — {f.get('detail','')}" for f in open_]
-    # a criterion the owner added after that verdict (`note --criterion`) has no finding in it
-    # yet: it is open too, or "the list below is your whole job" would drop it
-    from .supervisor import uncovered_criteria
-    owner_added = {str(n["text"]).strip() for n in notes or [] if n.get("criterion")}
-    added = [c for c in uncovered_criteria(card.get("done_criteria") or [], findings) if c in owner_added]
     if added:
         lines.append("ADDED BY THE OWNER SINCE — new done criteria, binding, close these too:")
         lines += [f"  ✗ {c}" for c in added]
+    if unchecked:
+        lines.append("NOT CHECKED LAST ROUND — verify and cover these too:" if verdict_started else
+                     f"NOT CHECKED IN VERIFIER ROUND {vround} — verify and cover these too unless marked out of scope:")
+        lines += [f"  ✗ {c}" for c in unchecked]
     if defects:
-        lines.append("DEFECTS — fix each one:")
+        lines.append("DEFECTS — fix each one:" if verdict_started else
+                     f"DEFECTS IN VERIFIER ROUND {vround} (context only — follow the newest note above first):")
         lines += [f"  ✗ {d}" for d in defects]
     if advisory:
         lines.append("ADVISORY — not required by the card; skip unless it is a few minutes' work on the way:")
         lines += [f"  · {m}" for m in advisory]
     lines += ["When you report, `criteria` still lists every item: for a passed one write status `met` and "
-              f"evidence `verifier round {ticket['round'] - 1}` unless you changed something it depends on. "
-              "Run the mechanical check once, at the end."]
+              f"evidence `verifier round {vround}` unless you changed something it depends on. "
+              "Run the tests for what you changed before reporting (rule 5); the check stage runs the full "
+              "mechanical check after you."]
     return "\n".join(lines)
 
 
@@ -554,7 +618,7 @@ def worker_prompt(ticket, card: dict, notes: list[dict], verdict: dict | None = 
 6b. Write everything that lands in git in {artifact}: commit messages, code comments, docs and notes you write into the repository. Do this even when the ticket or its notes are written in another language.
 {worker_report_rule(owner_language)}7. If you hit a wall, try three different approaches. Only if all three fail, report status=blocked with the exact decision or resource needed in `blocked_on`, and finish everything else first. Write each `blocked_on` item as one line of at most one sentence, asked directly at the owner ("which Stripe account should the beta use?"), in plain everyday {owner} a non-engineer could answer — no file paths, branch names, commands, error text or code identifiers in it; the reasoning, what you tried and the background go in `summary`, never into `blocked_on` — a person reads that list on a phone and answers it with one line. {phone_question(owner_language)}
 7a. {WORKER_ACCESS_RULE}
-8. If there is a THIS ROUND block, it outranks rule 4b for the items it marks passed: address every open item and defect explicitly, and leave the passed ones alone.
+8. If there is a THIS ROUND block, it outranks rule 4b for the items it marks passed: leave the passed ones alone, and close this round's job (the newest `[verifier]`, `[supervisor]` or `[triage]` note when the block says so, otherwise every open item and defect in the block).
 9. If this ticket changes something a person looks at — a screen, a page, a component, a chart — leave a picture of the finished state as a PNG in `$USTABASI_SHOTS` (the folder is already there). One file per screen, named after the screen (`onboarding.png`). Take it the way the project already takes one: a simulator screenshot, a headless browser, the test suite's own snapshot — whatever it has. It is shown to the owner beside this step, so it is the *finished* state and not a work in progress; a ticket that changes no screen leaves the folder empty and says nothing about it.
 {_build_rules(delivery)}
 {_clean_rule()}
@@ -622,8 +686,10 @@ def merge_round_prompt(ticket, card: dict, files: list[str], base_diff: str, bra
     verify = card.get("verify_cmd")
     listed = "\n".join(f"  - {f}" for f in files) or "  (git named none; run the merge and see)"
     note = f"\nWhat the supervisor's merge attempt said:\n{merge_note}\n" if merge_note else ""
-    check = (f"4. Run the ticket's mechanical check `{verify}` in the worktree; it must exit 0. If the resolution "
-             "broke it, fix the resolution, not the finished work. The supervisor runs it again after you."
+    check = (f"4. Run the tests covering the conflicting files (and any type check for them); do not run the "
+             f"whole `{verify}` suite yourself unless it is quick (a few minutes) — the supervisor's check stage "
+             "runs it right after you report. If the resolution broke a test, fix the resolution, not the "
+             "finished work."
              if verify else "4. Run whatever tests cover the conflicting files.")
     settle = (f"\n   Then run `{settle_cmd}`: it takes the next free numbers and writes generated files again. "
               "Do neither by hand." if settle_cmd else "")
@@ -888,27 +954,65 @@ CEILING_SCHEMA = ceiling_schema("en")
 
 
 def ceiling_prompt(ticket, card: dict, notes: list[dict], report: dict | None, verdict: dict | None,
-                   max_rounds: int, retry_used: bool, owner_language: str = "en") -> str:
+                   max_rounds: int, retry_used: bool, owner_language: str = "en",
+                   check_failure: tuple[int, str] | None = None) -> str:
     """The lead's look at a ticket that ran out of rounds, before the owner hears of it.
 
     30 Sep 2026: #57 filled three rounds and went to the owner's phone as a list of verifier
     findings. They read it three times and asked what was being asked of them; nothing was —
     the work was done and the last objection was the scope of one check. That is a
     decision, and it does not need them."""
-    lines = [f"RAN OUT OF ROUNDS. The ticket below has been through {max_rounds} worker/verifier rounds and the verifier still does not pass it. Before the owner is told, you decide what happens to it. You are the lead here, not the worker: read the card, the worker's last report, the verifier's last verdict and the diff (`git diff {ticket['base_branch']}` in the worktree), and pick one of three outcomes.",
+    diff_cmd = f'git diff "$(git merge-base {ticket["base_branch"]} HEAD)"'
+    if check_failure is not None:
+        check_code, check_excerpt = check_failure
+        vround = (verdict or {}).get("round")
+        verdict_head = (f"=== VERIFIER'S EARLIER VERDICT (round {vround}, not this round) ==="
+                        if vround else "=== VERIFIER'S EARLIER VERDICT (none for this round) ===")
+        opening = (f"RAN OUT OF ROUNDS. The ticket below has been through {max_rounds} rounds and its latest "
+                   f"mechanical check FAILED (exit {check_code}). Any verifier verdict below is from an earlier "
+                   "round (or empty if no round passed the check). Before the owner is told, you decide whether "
+                   "one narrowed retry can fix the failure or the owner must be asked. You are the lead here, not "
+                   f"the worker: read the card, the failing check output, the worker's last report and the diff "
+                   f"(`{diff_cmd}` and `git status` in the worktree), and pick retry or ask (`accept` is not "
+                   "available while the latest check is red).")
+        check_section = [
+            "",
+            f"=== LATEST MECHANICAL CHECK (FAILED, exit {check_code}) ===",
+            f"command: {card.get('verify_cmd') or '(none configured)'}",
+            "failing output:",
+            check_excerpt or "(no output captured)",
+        ]
+        accept_line = (f"1. ACCEPT — NOT AVAILABLE: the latest mechanical check failed (exit {check_code}), so "
+                       "the branch cannot be merged as it stands. Choose retry or ask.")
+    else:
+        verdict_head = "=== VERIFIER'S LAST VERDICT ==="
+        opening = (f"RAN OUT OF ROUNDS. The ticket below has been through {max_rounds} worker/verifier rounds "
+                   "and the verifier still does not pass it. Before the owner is told, you decide what happens to "
+                   "it. You are the lead here, not the worker: read the card, the worker's last report, the "
+                   f"verifier's last verdict and the diff (`{diff_cmd}` and `git status` in the worktree), and "
+                   "pick one of three outcomes.")
+        check_section = []
+        accept_line = ("1. ACCEPT — the done criteria are met in substance and what the verifier still objects to "
+                       "is a test the card never asked for, a wording, a check whose scope it keeps widening, or a "
+                       "difference of taste. The work merges as it stands. This is the usual answer to a ticket "
+                       "that went three rounds: look for it first. It is never the answer to a defect that shows a "
+                       "concrete case going wrong (a bug, a race, a security hole, lost data): read the code, and "
+                       "if the case is real, that is a retry, or an ask once the retry is spent.")
+    lines = [opening,
              "",
              "=== TICKET ===",
              _card_block(ticket, card, for_worker=False),
              _notes_block(notes),
+             *check_section,
              "",
              "=== WORKER'S LAST REPORT ===",
              json.dumps(report or {}, indent=2, ensure_ascii=False),
              "",
-             "=== VERIFIER'S LAST VERDICT ===",
+             verdict_head,
              json.dumps(verdict or {}, indent=2, ensure_ascii=False),
              "",
              "=== THE THREE OUTCOMES ===",
-             "1. ACCEPT — the done criteria are met in substance and what the verifier still objects to is a test the card never asked for, a wording, a check whose scope it keeps widening, or a difference of taste. The work merges as it stands. This is the usual answer to a ticket that went three rounds: look for it first. It is never the answer to a defect that shows a concrete case going wrong (a bug, a race, a security hole, lost data): read the code, and if the case is real, that is a retry, or an ask once the retry is spent.",
+             accept_line,
              "2. RETRY — one concrete thing the card asked for is genuinely not there, or a real bug the verifier showed is still in the code, and one more round with a narrow brief would close it. `note` is that brief: name exactly what to close and say that everything else is out of scope. "
              + ("NOT AVAILABLE THIS TIME: the retry has already been spent on this ticket, so choose accept or ask; a real bug still in the code is an ask." if retry_used else "One retry per ticket."),
              "3. ASK — the ticket cannot be closed without a choice only the owner can make: a trade-off, a spend, a change of scope the owner has to agree to, a product decision, or whether to merge with a real bug still in the code once the retry is spent. `question` is ONE sentence in " + language_name(owner_language) + ", asked straight at them, answerable in one line from a phone. Findings, file paths and what was tried do not go in the question.",

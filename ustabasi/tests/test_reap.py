@@ -284,11 +284,18 @@ class MatchingTest(unittest.TestCase):
         self.assertEqual(found, {1001, 1003, 1004})
 
     def test_sessions_and_their_children_are_protected(self):
+        fw_py = "/Library/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python"
         procs = [reap.Proc(2001, 1, os.getuid(), 1, "/x/_bundled/claude --output-format stream-json", "/w/1-a"),
                  reap.Proc(2002, 2001, os.getuid(), 1, "/bin/zsh -c make", "/w/1-a"),
                  reap.Proc(2003, 1, os.getuid(), 1, "node /opt/homebrew/bin/codex app-server", "/w/1-a"),
                  reap.Proc(2004, 1, os.getuid(), 1, "/v/bin/python3 /v/bin/divan serve", "/w/1-a"),
-                 reap.Proc(2005, 1, os.getuid(), 1, "node vite", "/w/1-a")]
+                 reap.Proc(2005, 1, os.getuid(), 1, "node vite", "/w/1-a"),
+                 reap.Proc(2006, 1, os.getuid(), 1, "/opt/homebrew/bin/agy --conversation c1", "/w/1-a"),
+                 reap.Proc(2007, 2006, os.getuid(), 1, "/bin/zsh -c git status", "/w/1-a"),
+                 reap.Proc(2008, 1, os.getuid(), 1, "/v/bin/python3 -m divan serve", "/w/1-a"),
+                 reap.Proc(2009, 1, os.getuid(), 1, "/v/bin/python3 -P -m divan.held hold k -- claude", "/w/1-a"),
+                 reap.Proc(2010, 1, os.getuid(), 1, f"{fw_py} /v/bin/divan serve", "/w/1-a"),
+                 reap.Proc(2011, 1, os.getuid(), 1, f"{fw_py} -I -m divan.held relay", "/w/1-a")]
         self.assertEqual([p.pid for p in reap.matching(procs, ["/w/1-a"])], [2005])
 
     def test_never_ourselves(self):
