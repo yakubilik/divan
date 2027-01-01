@@ -118,6 +118,45 @@ def test_a_one_off_routine_that_fails_is_told_at_once_and_tried_again(tmp_path):
     assert [r["status"] for r in db.residents.runs(routine["id"])] == ["failed"] * 3
 
 
+def test_a_one_off_run_by_hand_before_its_moment_is_told_and_retried_when_its_moment_fails(tmp_path):
+    import asyncio
+    import time
+    from unittest.mock import AsyncMock, Mock
+    db = DB(tmp_path / "db.sqlite")
+    db.residents.put_resident("agent", home_chat_id="home")
+    host = residents.Host()
+    host.changed, host.deliver = Mock(), AsyncMock()
+
+    async def start(res, routine, prompt, opened):
+        opened(f"chat-{len(db.residents.runs(routine['id']))}")
+        return "chat"
+
+    async def wait(chat_id, timeout):
+        return residents.Outcome(error="the sign-in expired")
+    host.start, host.wait = start, wait
+    now = [1_700_000_000.0]
+    sched = residents.Scheduler(db.residents, host, clock=lambda: now[0], settles=False)
+    at = time.strftime("%Y-%m-%d %H:%M", time.localtime(now[0] + 3600))
+    routine = sched.add("agent", "Renew", "Renew the certificate.", f"at {at}", kind="task")
+
+    async def run(by_hand: bool):
+        if by_hand:
+            sched.run_now(routine["id"])        # tried by hand, an hour early
+        else:
+            now[0] = float(db.residents.routine(routine["id"])["next_run_at"]) + 1
+            assert sched.tick(), "the routine is due"
+        for task in list(sched.tasks.values()):
+            await task
+
+    asyncio.run(run(by_hand=True))
+    host.deliver.reset_mock()
+    asyncio.run(run(by_hand=False))
+    # Its moment failing is its first failure: said at once, with the first retry.
+    host.deliver.assert_awaited_once()
+    assert "tried again at" in host.deliver.await_args.args[3]
+    assert db.residents.routine(routine["id"])["next_run_at"] == now[0] + residents.ONCE_RETRY_S[0]
+
+
 def test_a_check_still_knows_its_reports_after_many_quiet_runs(tmp_path):
     db = DB(tmp_path / "db.sqlite")
     db.residents.put_resident("agent", home_chat_id="home")

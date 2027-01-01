@@ -1374,6 +1374,10 @@ class Scheduler:
                 continue
             nxt = sched.next_after(max(now, slot))
             advance = {"next_run_at": nxt, **({"enabled": 0} if nxt is None else {})}
+            if sched.once is not None and abs(slot - sched.once) < 1:
+                # A one-off's own moment, not a retry of it: its failures are
+                # counted from here (`ONCE_RETRY_S`), not from runs by hand before.
+                advance["fail_streak"] = 0
             if not self.host.can_run(res):
                 # Nobody is signed in to run it: it would only open a chat that
                 # says so. A repeating one lets this occurrence go by unsaid; a
