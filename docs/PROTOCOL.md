@@ -283,8 +283,9 @@ from a shell with `divan project create | update`.
 **A card the board cannot place is not lost and does not become a product.** The
 mirror below files the coding queue's tickets, and a ticket may name a folder no
 product owns. It goes to the one hidden holding row every database is migrated
-with: in no project list, in no dashboard count, on nobody's board, and carried
-on `divan.snapshot` as `unfiled` so that it can be seen and filed. It moves onto
+with: in no project list, in no project's count and on nobody's board, carried
+on `divan.snapshot` as `unfiled` so that it can be seen, answered when waiting
+on a person (counted in `needsYou` and `stuck`), and filed. It moves onto
 a real board on the first poll after a product claims its path. Which product a
 ticket belongs to is read off the **path** before the name — the ticket in
 `~/projects/babysee/app` is babysee's because babysee owns that folder — and no
@@ -311,7 +312,11 @@ running one is stopped, its branch and session kept). Moved to `queued` or
 `in_progress`, the ticket goes on where it was. A held ticket is `held: true`
 and `paused: true` with `status: "queued"` in `ustabasi.list`; `paused` is the
 one the board files a card in the backlog by, since `held` also marks a blocked
-ticket whose question Hermes still has.
+ticket whose question Hermes still has. `ustabasi.list` also takes an optional
+`closed_limit` (default 30) capping how many finished (`done` or `cancelled`)
+tickets are returned alongside all open and failed ones, reports `closed_total`
+on the reply, and carries `depends_status` on a ticket with `depends_on` (the
+dependency's status before trimming, or `"missing"`).
 
 **A card has two faces.** The human face is `title` — one line — and `summary`,
 two or three sentences. The agent face is `goal`, `done_criteria`, `verify_cmd`,
@@ -931,6 +936,9 @@ CLI's task type (`local_agent`, `local_bash`, `local_workflow`, …). `bg` is em
 the CLI closes and when the daemon starts. A row is lit, worst news first: awaiting
 approval, running, background work, then `done_at > seen_at` (green, or red when
 `done_failed`). An idle session with background work under three hours old is not reaped.
+Alongside `task` and `done`, `done_times` records the timestamp (in seconds) when
+each line of `done` first appeared, kept across recaps so a product's Today section
+lists only lines completed since midnight.
 
 ## Passwords
 

@@ -23,7 +23,13 @@ const THEME = {
   scrollbarSliderActiveBackground: MEDIA.inkDim,
 };
 
-const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+const isMac = () => typeof navigator !== 'undefined'
+  && /Mac|iPhone|iPad|iPod/i.test((navigator as any).userAgentData?.platform || navigator.platform || navigator.userAgent || '');
+
+/** Keep printable characters, tabs and newlines in pasted text. */
+export function cleanPaste(text: string): string {
+  return text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, '');
+}
 
 export async function createView(el: HTMLElement): Promise<TermView> {
   const term = new Terminal({
@@ -32,12 +38,21 @@ export async function createView(el: HTMLElement): Promise<TermView> {
     lineHeight: 1.15,
     cursorBlink: true,
     scrollback: 5000,
-    macOptionIsMeta: true,
     theme: THEME,
   });
   const fit = new FitAddon();
   term.loadAddon(fit);
   term.open(el);
+
+  const onPaste = (e: ClipboardEvent) => {
+    const raw = e.clipboardData?.getData('text/plain') ?? e.clipboardData?.getData('text');
+    if (raw == null) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const text = cleanPaste(raw);
+    if (text) term.paste(text);
+  };
+  el.addEventListener('paste', onPaste, true);
 
   // Copy and paste. ⌘C / ⌘V on a Mac are the browser's own copy and paste
   // events, which xterm.js already answers. Elsewhere Ctrl+C is the shell's
@@ -46,14 +61,13 @@ export async function createView(el: HTMLElement): Promise<TermView> {
   term.attachCustomKeyEventHandler((e) => {
     if (e.type !== 'keydown') return true;
     const key = e.key.toLowerCase();
-    if (!isMac && e.ctrlKey && e.shiftKey && key === 'c') {
+    const mac = isMac();
+    if (!mac && e.ctrlKey && e.shiftKey && key === 'c') {
       if (term.hasSelection()) void copyText(term.getSelection());
       e.preventDefault();
       return false;
     }
-    if (!isMac && e.ctrlKey && e.shiftKey && key === 'v') {
-      e.preventDefault();
-      navigator.clipboard?.readText().then((t) => { if (t) term.paste(t); }).catch(() => {});
+    if (!mac && e.ctrlKey && e.shiftKey && key === 'v') {
       return false;
     }
     // ⌘C with nothing selected would otherwise do nothing; with a selection it
@@ -72,7 +86,10 @@ export async function createView(el: HTMLElement): Promise<TermView> {
       try { fit.fit(); } catch { /* not laid out yet */ }
     },
     focus: () => term.focus(),
-    dispose: () => term.dispose(),
+    dispose: () => {
+      el.removeEventListener('paste', onPaste, true);
+      term.dispose();
+    },
     get cols() { return term.cols; },
     get rows() { return term.rows; },
   };

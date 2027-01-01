@@ -1,14 +1,15 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useSyncExternalStore } from 'react';
 import { AccessibilityInfo, AppState, Pressable, View } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
 import * as Haptics from 'expo-haptics';
+import { onClearRenderCaches } from '../render-cache';
 import { useColors } from '../theme';
 import { useT } from '../store';
-import { locale } from '../i18n';
+import { locale, t as translate } from '../i18n';
 import { Icon, Text } from './ui';
 import { ImageGroup } from './media';
-import { clockOf, scaled, timerIdle, timerLeft, timerPress, timerSettle, timerStatus, type StepTimer as StepTimerState } from '../widgets';
-import { asImages, CardButton, Frame, Muted, Title } from './widget-kit';
+import { clockOf, isRemoteImage, scaled, timerIdle, timerLeft, timerPress, timerSettle, timerStatus, type StepTimer as StepTimerState } from '../widgets';
+import { asImages, CardButton, Frame, HeldPicture, Muted, ShowPictures, Title, usePictures } from './widget-kit';
 
 type Step = { text: string; timer_seconds?: number };
 
@@ -23,15 +24,18 @@ const PILL = 28;
  *  and the steps, each with its timer at the end of its first line; "Start
  *  cooking" walks them one by one. The panel draws the same card
  *  (`web/src/components/Widget.tsx`). */
-export function RecipeCard({ input }: { input: any }) {
+export function RecipeCard({ input, cardKey }: { input: any; cardKey?: string }) {
   const T = useT();
   const c = useColors();
   const base: number | undefined = Number.isInteger(input.servings) && input.servings > 0 ? input.servings : undefined;
-  const [servings, setServings] = useState(base ?? 1);
-  const [cooking, setCooking] = useState<number | null>(null);
-  const images = asImages((input.images ?? []).filter((s: any) => typeof s === 'string').map((src: string) => ({ src })));
+  const sources: string[] = (input.images ?? []).filter((s: any) => typeof s === 'string');
+  const pictures = usePictures(sources);
+  const images = asImages(sources.map((src) => ({ src })), pictures.allowed);
+  const held = sources.filter((src) => isRemoteImage(src) && !pictures.isAllowed(src));
   const steps: Step[] = input.steps;
-  const timers = useStepTimers(steps);
+  const state = useRecipeState(cardKey, base ?? 1, steps);
+  const { servings, setServings, cooking, setCooking } = state;
+  const timers = state;
   const timer = (i: number, big?: boolean) => (
     <StepTimer total={steps[i].timer_seconds ?? 0} state={timers.of(i)} now={timers.now} big={big}
       onPress={() => timers.press(i)} onReset={() => timers.reset(i)} />
@@ -67,6 +71,15 @@ export function RecipeCard({ input }: { input: any }) {
   return (
     <Frame gap={16} pad={18}>
       {images.length > 0 && <ImageGroup items={images} align="left" />}
+      {held.length > 0 && (
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+          {held.map((src, i) => (
+            <HeldPicture key={`${src}-${i}`} src={src} width={200} height={140} radius={12}
+              onPress={() => pictures.allow(src)} />
+          ))}
+        </View>
+      )}
+      {!pictures.shown && <ShowPictures hosts={pictures.hosts} onShow={pictures.show} />}
       <View style={{ gap: 4 }}>
         <Title size={19}>{input.title}</Title>
         {!!input.description && <Muted size={13.5}>{input.description}</Muted>}
@@ -150,39 +163,123 @@ function Ring({ part, size, color, track }: { part: number; size: number; color:
   );
 }
 
-/** Every step's timer of one recipe, kept by the recipe so the list and
- *  cooking mode show the same ones. The clock is read on every tick and again
- *  when the app comes back to the front: a phone in a pocket gets no ticks,
- *  and its timers must still end when they end. A timer whose end has passed
- *  is settled as done, with a buzz and one announcement. */
-function useStepTimers(steps: Step[]) {
-  const T = useT();
-  const [timers, setTimers] = useState<Record<number, StepTimerState>>({});
-  const [now, setNow] = useState(() => Date.now());
-  const running = Object.values(timers).some((s) => s.endsAt != null);
+interface KeptRecipe {
+  servings: number;
+  cooking: number | null;
+  timers: Record<number, StepTimerState>;
+}
+
+const kept = new Map<string, KeptRecipe>();
+const subscribers = new Set<() => void>();
+let recipeVersion = 0;
+let clockNow = Date.now();
+let ticker: ReturnType<typeof setInterval> | null = null;
+let appSub: { remove?: () => void } | null = null;
+let anonSeq = 0;
+
+function notifyRecipes() {
+  recipeVersion++;
+  for (const fn of subscribers) fn();
+}
+
+function subscribeRecipes(fn: () => void) {
+  subscribers.add(fn);
+  return () => { subscribers.delete(fn); };
+}
+
+function stopTicker() {
+  if (ticker) { clearInterval(ticker); ticker = null; }
+  if (appSub) { appSub.remove?.(); appSub = null; }
+}
+
+function settleRunning(now: number) {
+  clockNow = now;
+  let stillRunning = false;
+  for (const [key, entry] of kept) {
+    const ended = Object.entries(entry.timers).filter(([, s]) => s.endsAt != null && timerLeft(s, now) === 0);
+    if (ended.length) {
+      const nextTimers = Object.fromEntries(Object.entries(entry.timers).map(([k, s]) => [k, timerSettle(s, now)]));
+      kept.set(key, { ...entry, timers: nextTimers });
+      void Haptics.notificationAsync?.(Haptics.NotificationFeedbackType?.Warning)?.catch?.(() => {});
+      AccessibilityInfo?.announceForAccessibility?.(
+        translate('wgTimerFinishedStep', { n: ended.map(([k]) => Number(k) + 1).join(', ') }),
+      );
+    }
+    const cur = kept.get(key);
+    if (cur && Object.values(cur.timers).some((s) => s.endsAt != null)) stillRunning = true;
+  }
+  if (!stillRunning) stopTicker();
+  notifyRecipes();
+}
+
+function ensureTicker() {
+  const anyRunning = [...kept.values()].some((e) => Object.values(e.timers).some((s) => s.endsAt != null));
+  if (!anyRunning) { stopTicker(); return; }
+  if (!ticker) {
+    ticker = setInterval(() => settleRunning(Date.now()), 250);
+    (ticker as any)?.unref?.();
+  }
+  if (!appSub && AppState?.addEventListener) {
+    appSub = AppState.addEventListener('change', (st) => { if (st === 'active') settleRunning(Date.now()); });
+  }
+}
+
+/** Drop kept recipe timers and state (all of them, or one paired host's). */
+export function clearRecipeState(scope?: string) {
+  if (!scope) kept.clear();
+  else for (const k of [...kept.keys()]) { if (k.startsWith(`${scope}:`)) kept.delete(k); }
+  ensureTicker();
+  notifyRecipes();
+}
+onClearRenderCaches(() => clearRecipeState());
+
+/** Every step's timer, chosen servings and cooking step of one recipe, kept in
+ *  module state when `cardKey` names the chat call so scrolling the list or
+ *  leaving the chat neither drops a running countdown nor loses the step. */
+function useRecipeState(cardKey: string | undefined, defaultServings: number, steps: Step[]) {
+  const fallback = useRef('');
+  if (!fallback.current) fallback.current = `anon:${++anonSeq}`;
+  const key = cardKey || fallback.current;
+  useSyncExternalStore(subscribeRecipes, () => recipeVersion, () => recipeVersion);
   useEffect(() => {
-    if (!running) return;
-    const tick = () => setNow(Date.now());
-    const id = setInterval(tick, 250);
-    const sub = AppState?.addEventListener?.('change', (st) => { if (st === 'active') tick(); });
-    return () => { clearInterval(id); sub?.remove?.(); };
-  }, [running]);
-  useEffect(() => {
-    const ended = Object.entries(timers).filter(([, s]) => s.endsAt != null && timerLeft(s, now) === 0);
-    if (!ended.length) return;
-    setTimers((cur) => Object.fromEntries(Object.entries(cur).map(([k, s]) => [k, timerSettle(s, now)])));
-    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
-    AccessibilityInfo?.announceForAccessibility?.(T('wgTimerFinishedStep', { n: ended.map(([k]) => Number(k) + 1).join(', ') }));
-  }, [timers, now]); // eslint-disable-line react-hooks/exhaustive-deps
-  const total = (i: number) => steps[i].timer_seconds ?? 0;
-  const of = (i: number) => timers[i] ?? timerIdle(total(i));
+    if (cardKey) return;
+    return () => { kept.delete(fallback.current); ensureTicker(); };
+  }, [cardKey]);
+  const cur = kept.get(key) ?? { servings: defaultServings, cooking: null, timers: {} };
+  const now = Date.now();
+  const update = (patch: Partial<KeptRecipe>) => {
+    const prev = kept.get(key) ?? { servings: defaultServings, cooking: null, timers: {} };
+    kept.set(key, { ...prev, ...patch });
+    ensureTicker();
+    notifyRecipes();
+  };
+  const total = (i: number) => steps[i]?.timer_seconds ?? 0;
+  const of = (i: number) => cur.timers[i] ?? timerIdle(total(i));
   const press = (i: number) => {
     const at = Date.now();
-    setNow(at);
-    setTimers((cur) => ({ ...cur, [i]: timerPress(cur[i] ?? timerIdle(total(i)), total(i), at) }));
+    clockNow = at;
+    const prev = kept.get(key) ?? { servings: defaultServings, cooking: null, timers: {} };
+    update({ timers: { ...prev.timers, [i]: timerPress(prev.timers[i] ?? timerIdle(total(i)), total(i), at) } });
   };
-  const reset = (i: number) => setTimers((cur) => ({ ...cur, [i]: timerIdle(total(i)) }));
-  return { of, now, press, reset };
+  const reset = (i: number) => {
+    const prev = kept.get(key) ?? { servings: defaultServings, cooking: null, timers: {} };
+    update({ timers: { ...prev.timers, [i]: timerIdle(total(i)) } });
+  };
+  const setServings = (servings: number) => update({ servings });
+  const setCooking = (cooking: number | null) => {
+    const safe = cooking != null && (cooking < 0 || cooking >= steps.length) ? null : cooking;
+    update({ cooking: safe });
+  };
+  return {
+    servings: cur.servings,
+    setServings,
+    cooking: cur.cooking != null && cur.cooking < steps.length ? cur.cooking : null,
+    setCooking,
+    of,
+    now,
+    press,
+    reset,
+  };
 }
 
 /** A step's timer, a control of the card's own type. Idle it says how long;

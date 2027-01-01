@@ -2197,6 +2197,14 @@ const en = {
   withCode: ' with {code}',
   oneStep: '1 step',
   nSteps: '{n} steps',
+  poolExhausted: 'Every sign-in is out of plan. This turn will stop when the limit does.',
+  poolExhaustedUntil: 'Every sign-in is out of plan until {time}. This turn will stop when the limit does.',
+  poolMovedTo: 'Moved to ',
+  poolReached: '{from} reached its {window} limit',
+  poolSignedOut: '{from} could not sign in',
+  limPlan: 'plan',
+  hermesLearned: 'Hermes learned: ',
+  workOlderFinishedNotLoaded: '{n} older finished not loaded',
   wordShell: 'shell',
 };
 export type Key = keyof typeof en;

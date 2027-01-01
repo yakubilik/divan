@@ -271,6 +271,8 @@ export interface MergedProject {
    *  computer's row — a card is created on a machine — and two machines give the
    *  same product two ids, so the merged key cannot be sent anywhere. */
   ids: Record<string, string>;
+  /** Each computer's own repositories for this product, by host key. */
+  reposByHost?: Record<string, string[]>;
   /** Whether each computer keeps it for admins only, by host key — for the
    *  computers that keep a door for the people of a shared Mac and have it as
    *  their own, which are the only ones where that means anything. Empty
@@ -543,6 +545,7 @@ export function merge(list: HostEntry[], now: number): DivanView {
             ...b, cards: { ...(b.cards || {}) }, machines: work(b) ? [h.machine] : [] })),
           cards: [],
           counts: { ...(p.counts || {}) },
+          reposByHost: { [h.key]: [...(p.repos || [])] },
           running: p.running || 0,
           waiting: p.waiting || 0,
           stuck: 0,
@@ -581,6 +584,7 @@ export function merge(list: HostEntry[], now: number): DivanView {
       if (!p.company && e.state.snapshot?.door) found.audience[h.key] = !!p.admins_only;
       mergeBranches(found, p, h.machine);
       found.repos = [...new Set([...found.repos, ...(p.repos || [])])].sort();
+      (found.reposByHost ??= {})[h.key] = [...(p.repos || [])];
       found.running += p.running || 0;
       found.waiting += p.waiting || 0;
       for (const [column, n] of Object.entries(p.counts || {})) {

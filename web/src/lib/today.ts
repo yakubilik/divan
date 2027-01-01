@@ -24,10 +24,31 @@ export function midnight(now: number): number {
 }
 
 export function today(chats: Chat[], now: number, since = midnight(now)): Did[] {
-  return chats
-    .filter((c) => !c.archived && c.updated_at >= since)
-    .sort((a, b) => b.updated_at - a.updated_at)
-    .flatMap((c) => (c.done || '').split('\n').map((l) => l.trim()).filter(Boolean)
-      // Written oldest first; the day reads latest first.
-      .reverse().map((text, i) => ({ key: `${c.id}:${i}`, text })));
+  const rows: { key: string; text: string; at: number; order: number }[] = [];
+  const active = [...chats]
+    .filter((c) => !c.archived)
+    .sort((a, b) => b.updated_at - a.updated_at);
+  let seq = 0;
+  for (const c of active) {
+    const lines = (c.done || '').split('\n').map((l) => l.trim()).filter(Boolean);
+    if (!lines.length) continue;
+    if (Array.isArray(c.done_times)) {
+      const timed = lines
+        .map((text, idx) => ({ text, idx, at: Number(c.done_times?.[idx] ?? 0) }))
+        .filter((x) => x.at >= since)
+        .reverse();
+      for (const x of timed) {
+        rows.push({ key: `${c.id}:${x.idx}`, text: x.text, at: x.at, order: seq++ });
+      }
+      continue;
+    }
+    const ended = c.done_at === undefined ? c.updated_at : (c.done_at ?? 0);
+    if (ended < since) continue;
+    lines.reverse().forEach((text, i) => {
+      rows.push({ key: `${c.id}:${i}`, text, at: ended, order: seq++ });
+    });
+  }
+  return rows
+    .sort((a, b) => b.at - a.at || a.order - b.order)
+    .map(({ key, text }) => ({ key, text }));
 }

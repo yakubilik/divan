@@ -26,7 +26,7 @@ export const clipboardMods = (os?: string): string[] => [remoteIsMac(os) ? 'cmd'
  *  is waiting for. Everywhere else it is Ctrl. */
 export function localIsMac(): boolean {
   const nav: any = typeof navigator === 'undefined' ? {} : navigator;
-  return /Mac|iPhone|iPad|iPod/.test(nav.userAgentData?.platform || nav.platform || '');
+  return /Mac|iPhone|iPad|iPod/i.test(nav.userAgentData?.platform || nav.platform || '');
 }
 
 type Chord = { key: string; code?: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean };

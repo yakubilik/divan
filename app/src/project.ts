@@ -38,9 +38,9 @@ export function subtitle(p: MergedProject): string {
  *  its stage as one word, the day it got there where somebody wrote that day
  *  down, and the machines it runs on — `live since 4 Jan 2026 · runs on
  *  mac-studio`. The stage is the person's word and goes in as written. */
-export function meta(p: MergedProject): { stage: string; since: string | null; machines: string[] } {
+export function meta(p: MergedProject, now: number = Date.now() / 1000): { stage: string; since: string | null; machines: string[] } {
   const stage = (p.stage || '').trim().toLowerCase();
-  const reached = stage ? p.milestones.filter((m) => m.kind === stage).pop() : undefined;
+  const reached = stage ? p.milestones.filter((m) => m.kind === stage && m.at <= now).pop() : undefined;
   return { stage, since: reached ? day(reached.at) : null, machines: p.machines };
 }
 

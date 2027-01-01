@@ -161,7 +161,8 @@ def _json(raw, default):
 def _ticket(row: sqlite3.Row, last_event: dict | None,
             starts: list[tuple[float, int]], project: str | None,
             steps: list[dict], git: bool = True,
-            merged: str | None = None) -> dict:
+            merged: str | None = None,
+            depends_status: str | None = None) -> dict:
     card = _json(row["card"], {})
     verdict = _json(row["verdict"], None)
     notes = _json(row["notes"], [])
@@ -204,6 +205,7 @@ def _ticket(row: sqlite3.Row, last_event: dict | None,
         # a card asked to start can say why it does not. Null where the queue
         # keeps none.
         "depends_on": _col(row, "depends_on"),
+        "depends_status": depends_status,
         "wake_at": _col(row, "wake_at"),
         "lane": _col(row, "lane"),
         # One `git log` per worktree, and that is a subprocess: twenty-five
@@ -375,13 +377,19 @@ def snapshot(project_for: Callable[[str], str | None] | None = None,
     paused = meta.get("paused_until")
     low = meta.get("disk_low_since")
     slots = _queue_config().get("slots")
+    status_by_id = {
+        r["id"]: ("queued" if r["status"] == "held" else r["status"])
+        for r in rows
+    }
     return {
         "available": True,
         "tickets": [
             _ticket(r, last.get(r["id"]), starts.get(r["id"], []),
                     _project(r["repo"], project_for),
                     _steps(by_ticket.get(r["id"], []), r["status"]), git,
-                    merged.get(r["id"]))
+                    merged.get(r["id"]),
+                    None if not _col(r, "depends_on")
+                    else status_by_id.get(_col(r, "depends_on"), "missing"))
             for r in rows
         ],
         "queue": {
