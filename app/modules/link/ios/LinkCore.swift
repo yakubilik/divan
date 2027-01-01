@@ -357,12 +357,16 @@ final class LinkFeed {
   private var send: ((Data, @escaping (Bool) -> Void) -> Void)?
 
   /// `ended` is called when the connection has, after what it said was sent.
-  init(_ src: NWConnection, ended: @escaping () -> Void) {
+  init(_ src: NWConnection, initial: Data = Data(), over: Bool = false, ended: @escaping () -> Void) {
     self.src = src
+    self.kept = initial
+    self.over = over
     self.ended = ended
   }
 
-  func start() { read() }
+  func start() {
+    if !over, kept.count < Self.early { read() }
+  }
   func stop() { stopped = true; send = nil; kept = Data() }
 
   /// Somewhere to send it. One write, and only then the next read: what the
@@ -372,7 +376,11 @@ final class LinkFeed {
     self.send = send
     let first = kept
     kept = Data()
-    if first.isEmpty { read() } else { pass(first) }
+    if first.isEmpty {
+      if over { ended() } else { read() }
+    } else {
+      pass(first)
+    }
   }
 
   private func pass(_ data: Data) {
@@ -755,6 +763,22 @@ public final class LinkTunnel {
   private var closed = false
   private var suspended = false
   public private(set) var port: UInt16 = 0
+  public private(set) var secret: String = LinkTunnel.makeSecret()
+
+  public static func makeSecret() -> String {
+    var bytes = [UInt8](repeating: 0, count: 16)
+    if SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess {
+      return bytes.map { String(format: "%02x", $0) }.joined()
+    }
+    return UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+  }
+
+  /// What `/.divan-link?nonce=…` answers on `port`, bound to that port so a
+  /// proof from one listener never stands in for another port.
+  public static func proof(secret: String, port: UInt16, nonce: String) -> String {
+    SHA256.hash(data: Data("\(secret):\(port):\(nonce)".utf8))
+      .map { String(format: "%02x", $0) }.joined()
+  }
 
   public init(route: LinkRoute, queue: DispatchQueue) {
     self.route = route
@@ -762,31 +786,35 @@ public final class LinkTunnel {
     self.bridge = route.tunnel.map(LinkBridge.acquire)
   }
 
-  /// Runs on `queue`. The app went to the background: the listener is not
-  /// trusted again (see `LinkBridge.suspendAll`), the next `open` makes a new
-  /// one on the same port.
+  /// Runs on `queue`. The app went to the background: let go of the listener
+  /// and its port at once so the next `open` binds a fresh port with a fresh
+  /// proof secret.
   public func suspend() {
     suspended = true
+    listener?.stateUpdateHandler = nil
+    listener?.newConnectionHandler = nil
+    listener?.cancel()
+    listener = nil
+    port = 0
+    secret = Self.makeSecret()
   }
 
-  /// Runs on `queue`. The port the app should dial, the same one as last time
-  /// when it can be had: addresses built from it are already on screen.
+  /// Runs on `queue`. The port the app should dial while this listener is live,
+  /// or a fresh one when none is.
   public func open(_ done: @escaping (Result<UInt16, LinkError>) -> Void) {
     guard !closed else { return done(.failure(LinkError("closed", "the tunnel was closed"))) }
     if let listener, listener.state == .ready, port != 0, !suspended { return done(.success(port)) }
     suspended = false
-    guard let old = listener else { return listen(on: port, fallback: port != 0, done) }
+    port = 0
+    guard let old = listener else { return listen(done) }
     listener = nil
-    // The same port once the old listener has let go of it, not before:
-    // asked for at once it is still taken, and a new port would strand the
-    // addresses on screen and make the app redial a socket that works.
     var waited = false
     old.stateUpdateHandler = { [weak self] state in
       guard let self, !waited else { return }
       switch state {
       case .cancelled, .failed:
         waited = true
-        self.listen(on: self.port, fallback: self.port != 0, done)
+        self.listen(done)
       default:
         break
       }
@@ -794,16 +822,12 @@ public final class LinkTunnel {
     old.cancel()
   }
 
-  private func listen(on wanted: UInt16, fallback: Bool, _ done: @escaping (Result<UInt16, LinkError>) -> Void) {
+  private func listen(_ done: @escaping (Result<UInt16, LinkError>) -> Void) {
     guard !closed else { return done(.failure(LinkError("closed", "the tunnel was closed"))) }
     let params = NWParameters.tcp
-    // Loopback only, by the address it is bound to below. Another app on this
-    // phone can still dial it, and gets what a tailnet neighbour gets: a
-    // daemon that asks for a token. Not `acceptLocalOnly`: with it every
-    // connection from loopback is reset before it is handed over.
-    params.allowLocalEndpointReuse = true
-    params.requiredLocalEndpoint = .hostPort(
-      host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: wanted) ?? .any)
+    // Loopback only, on an unused port chosen by the kernel (`allowLocalEndpointReuse`
+    // stays false), and proved to the app before any token is sent to it.
+    params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
     guard let listener = try? NWListener(using: params) else {
       return done(.failure(LinkError("listen", "could not open a local port")))
     }
@@ -819,32 +843,40 @@ public final class LinkTunnel {
       switch state {
       case .ready:
         if answered { return }
+        guard let assigned = listener.port?.rawValue, assigned != 0 else {
+          answered = true
+          listener.cancel()
+          return done(.failure(LinkError("listen", "could not open a local port")))
+        }
         answered = true
         self.listener = listener
-        self.port = listener.port?.rawValue ?? 0
+        self.port = assigned
+        self.secret = Self.makeSecret()
         done(.success(self.port))
       case .failed, .cancelled:
-        if self.listener === listener { self.listener = nil }
+        if self.listener === listener { self.listener = nil; self.port = 0 }
         if answered { return }
         answered = true
         listener.cancel()
-        // The old port is taken or gone: any port will do, and the app is
-        // told which.
-        if fallback { return self.listen(on: 0, fallback: false, done) }
         done(.failure(LinkError("listen", "could not open a local port")))
       default:
         break
       }
     }
-    listener.newConnectionHandler = { [weak self] inbound in
-      guard let self, !self.closed else { return inbound.cancel() }
+    listener.newConnectionHandler = { [weak self, weak listener] inbound in
+      guard let self, let listener, self.listener === listener, !self.closed else { return inbound.cancel() }
+      let port = self.port
+      let secret = self.secret
       let pipe = LinkPipe(inbound: inbound, route: self.route, queue: self.queue, bridge: self.bridge) { [weak self] pipe in
         self?.pipes[ObjectIdentifier(pipe)] = nil
+        self?.waiting.removeAll { $0 === pipe }
       }
       self.pipes[ObjectIdentifier(pipe)] = pipe
-      pipe.accept()
-      self.waiting.append(pipe)
-      self.next()
+      pipe.accept(proof: { nonce in Self.proof(secret: secret, port: port, nonce: nonce) }) { [weak self, weak pipe] in
+        guard let self, let pipe, !self.closed else { pipe?.close(); return }
+        self.waiting.append(pipe)
+        self.next()
+      }
     }
     listener.start(queue: queue)
   }
@@ -876,6 +908,10 @@ public final class LinkTunnel {
 
 /// One connection from the app, joined to one connection to the door.
 final class LinkPipe {
+  private static let probePrefix = Data("GET /.divan-link?".utf8)
+  private static let headerEnd = Data("\r\n\r\n".utf8)
+  private static let probeLimit = 4096
+
   private let inbound: NWConnection
   private let route: LinkRoute
   private let bridge: LinkBridge?
@@ -885,6 +921,7 @@ final class LinkPipe {
   private var dial: LinkDial?
   private var feed: LinkFeed?
   private var back: LinkFeed?
+  private var head = Data()
   private var closed = false
 
   init(inbound: NWConnection, route: LinkRoute, queue: DispatchQueue, bridge: LinkBridge?, onClose: @escaping (LinkPipe) -> Void) {
@@ -895,19 +932,70 @@ final class LinkPipe {
     self.onClose = onClose
   }
 
-  /// Take the app's connection. Nothing is dialled yet; what the app says
-  /// meanwhile is kept, and if it goes away that is noticed.
-  func accept() {
+  /// Take the app's connection. The app's own ownership check (`/.divan-link`)
+  /// is answered locally without dialling the computer; any other request keeps
+  /// its opening bytes and calls `forward` to dial the door.
+  func accept(proof: ((String) -> String)? = nil, forward: @escaping () -> Void = {}) {
     inbound.stateUpdateHandler = { [weak self] state in
       switch state {
       case .failed, .cancelled: self?.close()
       default: break
       }
     }
-    let feed = LinkFeed(inbound) { [weak self] in self?.close() }
-    self.feed = feed
     inbound.start(queue: queue)
-    feed.start()
+    greet(proof: proof, forward: forward)
+  }
+
+  private func greet(proof: ((String) -> String)?, forward: @escaping () -> Void) {
+    if closed { return }
+    inbound.receive(minimumIncompleteLength: 1, maximumLength: LinkFeed.early) { [weak self] data, _, complete, error in
+      guard let self, !self.closed else { return }
+      let over = complete || error != nil
+      if let data, !data.isEmpty { self.head.append(data) }
+      let shared = min(self.head.count, Self.probePrefix.count)
+      if shared > 0, self.head.prefix(shared) != Self.probePrefix.prefix(shared) {
+        let first = self.head
+        self.head = Data()
+        let feed = LinkFeed(self.inbound, initial: first, over: over) { [weak self] in self?.close() }
+        self.feed = feed
+        feed.start()
+        forward()
+        return
+      }
+      if self.head.count >= Self.probePrefix.count, let end = self.head.range(of: Self.headerEnd) {
+        let header = self.head[..<end.lowerBound]
+        self.head = Data()
+        self.answerProbe(header, proof: proof)
+        return
+      }
+      if over || self.head.count >= Self.probeLimit {
+        self.close()
+        return
+      }
+      self.greet(proof: proof, forward: forward)
+    }
+  }
+
+  private func answerProbe(_ header: Data.SubSequence, proof: ((String) -> String)?) {
+    let text = String(decoding: header, as: UTF8.self)
+    let firstLine = text.split(whereSeparator: { $0 == "\r" || $0 == "\n" }).first.map(String.init) ?? ""
+    let parts = firstLine.split(separator: " ")
+    var nonce = ""
+    if parts.count >= 2, let items = URLComponents(string: String(parts[1]))?.queryItems {
+      nonce = items.first(where: { $0.name == "nonce" })?.value ?? ""
+    }
+    let valid = !nonce.isEmpty && nonce.count <= 128
+      && nonce.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
+    let reply: Data
+    if valid, let token = proof?(nonce) {
+      let body = Data("{\"proof\":\"\(token)\"}".utf8)
+      reply = Data(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+        + "Content-Length: \(body.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n").utf8) + body
+    } else {
+      reply = Data("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8)
+    }
+    inbound.send(content: reply, contentContext: .finalMessage, isComplete: true,
+                 completion: .contentProcessed { [weak self] _ in self?.close() })
   }
 
   /// Dial the door and join the two. `dialled` is called once, on the queue,

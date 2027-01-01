@@ -149,6 +149,9 @@ function Software({ status, busy, onUpdate }: { status: UpdateStatus; busy: bool
   const local = `${status.local?.commit ?? '–'}${status.local?.branch ? ` · ${status.local.branch}` : ''}`
     + ` · ${T(status.auto ? 'autoOn' : 'autoOff')}`;
   const why = blocking.map((b) => (BLOCKER[b] ? T(BLOCKER[b]) : b)).join(' · ');
+  // What went wrong last, an update that would not install included: said
+  // beside Update now, which stays, since asking again is an attempt.
+  const trouble = !blocking.length && status.error ? status.error : null;
   return (
     <>
       <ListRow chevron={false} title={T('software')} note={local} noteMono
@@ -157,10 +160,11 @@ function Software({ status, busy, onUpdate }: { status: UpdateStatus; busy: bool
         right={behind > 0 && !blocking.length
           ? <RowButton face="ink" label={busy ? T('updating') : T('updateNow')} busy={busy} onPress={onUpdate} />
           : undefined} />
-      {behind > 0 && (blocking.length > 0 || !!status.remote?.subject) && (
+      {behind > 0 && (blocking.length > 0 || !!trouble || !!status.remote?.subject) && (
         <ListRow chevron={false} icon={blocking.length ? 'block' : 'download'}
           title={T(blocking.length ? 'sgBlocked' : 'sgWaiting')}
-          note={blocking.length ? T('cantUpdate', { why }) : T('latest', { s: status.remote?.subject ?? '' })}
+          note={blocking.length ? T('cantUpdate', { why })
+            : trouble ?? T('latest', { s: status.remote?.subject ?? '' })}
           noteLines={3} />
       )}
     </>

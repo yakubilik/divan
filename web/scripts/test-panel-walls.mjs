@@ -460,14 +460,22 @@ try {
     assert.equal(document.querySelector('#t-say').value, '', 'SayBox draft from Card A does not leak to Card B');
     assert.equal(document.querySelector('#q-title'), null, 'open Queue Editor from Card A does not stay open on Card B');
 
-    // Opening Edit on Card B and saving writes Card B's own title, never Card A's.
+    // Opening Edit on Card B starts with Card B's own title (an unchanged save sends nothing),
+    // and editing Card B's goal sends only that changed field on Card B, never Card A's title.
     await click(exactBtn('Edit', document.querySelector('[data-queue]')));
     assert.equal(document.querySelector('#q-title').value, 'Queue title B');
     await act(async () => {
       document.querySelector('form.dv-editor').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
     });
     await settle();
-    assert.deepEqual(savedQueueEdits, [{ host: studio, id: 20, title: 'Queue title B', goal: 'Goal B' }]);
+    assert.deepEqual(savedQueueEdits, []);
+    await click(exactBtn('Edit', document.querySelector('[data-queue]')));
+    await setInputValue(document.querySelector('#q-goal'), 'Goal B refined');
+    await act(async () => {
+      document.querySelector('form.dv-editor').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await settle();
+    assert.deepEqual(savedQueueEdits, [{ host: studio, id: 20, title: undefined, goal: 'Goal B refined' }]);
     assert.equal(savedCards.filter((c) => c.id === 'card-b').length, 0, 'Card A title was never saved onto Card B');
 
     // Open Editor on Card B with half-written text, then fail a background refresh.

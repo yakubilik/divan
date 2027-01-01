@@ -200,6 +200,16 @@ def default_base(repo: str) -> str:
     return up if r.returncode == 0 and up else "main"
 
 
+def is_git_repo(path: str) -> bool:
+    """Whether git can work in `path`: the supervisor makes the ticket's worktree from it."""
+    import subprocess
+    try:
+        return subprocess.run(["git", "-C", path, "rev-parse", "--git-dir"], capture_output=True,
+                              timeout=10).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def check_models(cfg: dict, card: dict) -> str | None:
     """Why the models the card names cannot run, or None. A Gemini model needs a configured
     Gemini account whose `agy models` offers it (supervisor.gemini_models_offered), and only
@@ -235,15 +245,24 @@ def cmd_add(a) -> None:
             sys.exit("need --repo, --title, --goal (or --json)")
         spec = {
             "title": a.title, "repo": a.repo, "base_branch": a.base, "priority": a.priority,
-            "deadline_hours": a.deadline, "lane": a.lane, "depends_on": a.depends,
+            "deadline_hours": a.deadline, "depends_on": a.depends,
             "card": {"goal": a.goal, "summary": a.summary or "",
                      "done_criteria": a.done or [], "verify_cmd": a.verify,
                      "constraints": a.constraint or [], "allowed": a.allow or []},
         }
+        # only a lane that was given is a lane that was said: an absent --lane falls back to
+        # the repo's default_lane below, like a JSON spec without the key
+        if a.lane is not None:
+            spec["lane"] = a.lane
     if getattr(a, "require_idempotency", False):
         key = spec.get("idempotency_key")
         if not isinstance(key, str) or not key.strip():
             sys.exit("--require-idempotency needs a nonempty idempotency_key in the JSON spec")
+    # Stored as an absolute path: every later pass runs git in it from wherever that pass
+    # was started, so `--repo .` has to mean the folder it was typed in.
+    if not isinstance(spec.get("repo"), str) or not spec["repo"].strip():
+        sys.exit("a ticket needs the repository it works on (--repo, or \"repo\" in the JSON spec)")
+    spec["repo"] = os.path.abspath(os.path.expanduser(spec["repo"].strip()))
     card = spec["card"]
     # a missing check is allowed (the repo default may fill it); a blank one is a check
     # that fails every round with exit 126/127 and is refused here like in `edit`
@@ -307,6 +326,8 @@ def cmd_add(a) -> None:
     if problem := impossible_criterion(card["done_criteria"]):
         sys.exit(problem)
     with db.tx() as conn:
+        if not is_git_repo(spec["repo"]):
+            sys.exit(f"{spec['repo']} is not a git repository; a ticket works in a worktree of one")
         if depends_on and not db.get(conn, depends_on):
             sys.exit(f"--depends {depends_on}: no such ticket")
         tid = db.add_ticket(conn, title=spec["title"], repo=spec["repo"], card=card,
@@ -554,6 +575,7 @@ def cmd_note(a) -> None:
         if not a.text.strip():
             sys.exit("an empty criterion cannot be verified")
     with db.tx() as conn:
+        _after_tick(conn)
         t = db.get(conn, a.id)
         if not t:
             sys.exit("no such ticket")
@@ -575,15 +597,21 @@ def cmd_note(a) -> None:
         if a.now and t["status"] == "running":
             db.update(conn, a.id, restart_requested=1)
             print("note added; current run will be stopped and restarted on next tick")
-        elif t["status"] in RED or (t["status"] == "held" and t["held_from"] in RED):
-            # a held one is answered too, and stays held: `release` then queues it
-            back = {"held_from": "queued"} if t["status"] == "held" else {"status": "queued"}
-            db.update(conn, a.id, **back, stage="worker", escalation=None, ask=None, crashes=0, finished_at=None,
-                      checkout_held=None, base_check_round=0)
-            print("note added; ticket " + (f"stays held until `ustabasi release {a.id}`" if t["status"] == "held"
-                                           else "re-queued for the worker"))
         else:
-            print("note added; picked up at the next stage boundary")
+            print("note added; " + (_answered(conn, t) or "picked up at the next stage boundary"))
+
+
+def _answered(conn, t) -> str | None:
+    """A red ticket that was just given a note goes back to the worker: the note is the answer.
+    What became of it, or None for a ticket that was not waiting for one (its next run reads
+    the note). A held one is answered too, and stays held: `release` then queues it."""
+    if not (t["status"] in RED or (t["status"] == "held" and t["held_from"] in RED)):
+        return None
+    back = {"held_from": "queued"} if t["status"] == "held" else {"status": "queued"}
+    db.update(conn, t["id"], **back, stage="worker", escalation=None, ask=None, crashes=0, finished_at=None,
+              checkout_held=None, base_check_round=0)
+    return (f"ticket stays held until `ustabasi release {t['id']}`" if t["status"] == "held"
+            else "ticket re-queued for the worker")
 
 
 def cmd_priority(a) -> None:
@@ -599,6 +627,7 @@ def cmd_priority(a) -> None:
     command that did nothing.
     """
     with db.tx() as conn:
+        _after_tick(conn)
         t = db.get(conn, a.id)
         if not t:
             sys.exit("no such ticket")
@@ -643,7 +672,11 @@ def cmd_escalate(a) -> None:
 
 
 def cmd_cancel(a) -> None:
+    """Stop a ticket for good and leave it on the wall. A running one is killed with its
+    process group — after a running pass has ended, so that the pass neither starts the run
+    this would miss nor finds the killed one and starts it again as a crash."""
     with db.tx() as conn:
+        _after_tick(conn)
         t = db.get(conn, a.id)
         if not t:
             sys.exit("no such ticket")
@@ -660,7 +693,11 @@ def cmd_cancel(a) -> None:
 def _after_tick(conn) -> None:
     """Wait for a running tick and keep the next one out until this command is done. A tick
     writes in one go at its end: a run it is just starting would be missed, and one stopped
-    beside it would look to it like a crash. A busy one takes more than the usual 30 s."""
+    beside it would look to it like a crash. A busy one takes more than the usual 30 s.
+
+    Every command that changes a ticket the supervisor may be working on starts with this,
+    before it reads the ticket: what it decides is then decided on what the pass wrote, and
+    what it writes is not written over by the pass."""
     conn.execute("PRAGMA busy_timeout=120000")
     conn.execute("BEGIN IMMEDIATE")
 
@@ -717,13 +754,17 @@ def cmd_restart(a) -> None:
     walk into the same wall with no memory of it.
     """
     with db.tx() as conn:
+        _after_tick(conn)
         t = db.get(conn, a.id)
         if not t:
             sys.exit("no such ticket")
         if t["status"] == "running":
             sys.exit(f"#{a.id} is running — `note --now` restarts the run it is in")
+        # a whole round of work again, the verifier's included: not the merge-only round the
+        # ticket may have ended in, and not a wake-up time from before
         db.update(conn, a.id, status="queued", stage="worker", escalation=None, ask=None,
-                  pid=None, crashes=0, finished_at=None, checkout_held=None, base_check_round=0)
+                  pid=None, crashes=0, finished_at=None, checkout_held=None, base_check_round=0,
+                  merge_round=0, wake_at=None)
         db.event(conn, a.id, "restarted", words.say("events.restarted"))
     print(f"#{a.id} back in the queue")
 
@@ -759,14 +800,19 @@ def cmd_edit(a) -> None:
     gone = supervisor.missing_programs(a.verify)
     if gone:
         sys.exit(f"--verify runs {', '.join(gone)}, which is not on PATH here; every check would exit 127")
+    # `--criteria` with nothing after it is a list emptied, not a list left alone: it is
+    # refused below like any card without a criterion, and never taken for "no change"
+    criteria = None if a.criteria is None else [c for c in a.criteria if str(c).strip()]
     with db.tx() as conn:
+        _after_tick(conn)
         t = db.get(conn, a.id)
         if not t:
             sys.exit("no such ticket")
-        if t["status"] == "running" and (a.title or a.goal is not None or a.criteria):
+        brief = bool(a.title or a.goal is not None or criteria is not None)
+        if t["status"] == "running" and brief:
             sys.exit(f"#{a.id} is running — only --verify, --lane and --after may change now;"
                      " send a note for the rest")
-        card_edit = bool(a.title or a.goal is not None or a.criteria or a.verify is not None)
+        card_edit = brief or a.verify is not None
         queue_edit = a.lane is not None or a.after is not None
         # Lane and dependency are scheduling, not the brief: they change on a ticket in any
         # state, and without one a chat wrote the queue DB from Python to do it (night watch
@@ -814,10 +860,10 @@ def cmd_edit(a) -> None:
         card = json.loads(t["card"])
         if a.goal is not None:
             card["goal"] = a.goal
-        if a.criteria:
-            if problem := impossible_criterion(a.criteria):
+        if criteria is not None:
+            if problem := impossible_criterion(criteria):
                 sys.exit(problem)
-            card = db.with_done_criteria(card, a.criteria)
+            card = db.with_done_criteria(card, criteria)
         if a.verify is not None:
             a.verify = prefer_repo_default(a.verify, t["repo"])
             card["verify_cmd"] = a.verify
@@ -834,7 +880,7 @@ def cmd_edit(a) -> None:
         if a.title:
             fields["title"] = a.title
         db.update(conn, a.id, **fields)
-        only_verify = a.verify is not None and not (a.title or a.goal is not None or a.criteria)
+        only_verify = a.verify is not None and not brief
         db.event(conn, a.id, "edited", f"verify_cmd -> `{a.verify}`" if only_verify else "card rewritten")
     print(f"#{a.id} rewritten")
 
@@ -850,11 +896,23 @@ def cmd_delete(a) -> None:
     A running ticket is stopped first, and the worktree goes with it unless the
     branch has work nobody merged: unmerged commits are the one thing here that
     cannot be written again, so they are kept and said out loud.
+
+    A ticket others wait for (`--depends`) goes only once it is done: those that
+    waited for it are then free to start, and each says so. One that is not done
+    yet is refused, naming them, since they would wait for it for ever.
     """
     with db.tx() as conn:
+        _after_tick(conn)
         t = db.get(conn, a.id)
         if not t:
             sys.exit("no such ticket")
+        waiting = [r["id"] for r in conn.execute(
+            "SELECT id FROM tickets WHERE depends_on=? ORDER BY id", (a.id,))]
+        if waiting and t["status"] != "done":
+            names = ", ".join(f"#{i}" for i in waiting)
+            sys.exit(f"#{a.id} is {t['status']} and {names} wait{'s' if len(waiting) == 1 else ''} for it; "
+                     f"free {'it' if len(waiting) == 1 else 'them'} first (`ustabasi edit N --after none`) "
+                     f"or delete {'it' if len(waiting) == 1 else 'them'}")
         if t["status"] == "running" and t["pid"]:
             supervisor._kill_group(t["pid"])
         kept = None
@@ -866,11 +924,15 @@ def cmd_delete(a) -> None:
                 kept = f"{t['branch']} ({ahead.strip()} commits not on {t['base_branch']})"
             else:
                 supervisor.remove_worktree(t["repo"], t["worktree"])
+        for dep in waiting:
+            db.update(conn, dep, depends_on=None)
+            db.event(conn, dep, "depends", f"#{a.id} -> none (#{a.id} was done and is deleted)")
         conn.execute("DELETE FROM events WHERE ticket_id=?", (a.id,))
         conn.execute("DELETE FROM notifications WHERE ticket_id=?", (a.id,))
         conn.execute("DELETE FROM tickets WHERE id=?", (a.id,))
     print(f"#{a.id} deleted"
-          + (f"; kept the branch {kept}" if kept else ""))
+          + (f"; kept the branch {kept}" if kept else "")
+          + (f"; {', '.join(f'#{i}' for i in waiting)} no longer wait for it" if waiting else ""))
 
 
 def cmd_resume(a) -> None:
@@ -900,12 +962,23 @@ def cmd_log(a) -> None:
 
 
 def cmd_clean(a) -> None:
+    """Remove a ticket's worktree (and its scratch folder; with --branch, its branch).
+
+    For a finished ticket, and for the blocked and failed ones the automatic cleanup keeps.
+    A ticket whose work is under way — running, or queued between two of its stages, or held
+    from one of those — is refused: its worktree is where the next stage runs."""
     with db.tx() as conn:
+        _after_tick(conn)
         t = db.get(conn, a.id)
         if t and t["status"] in ("queued", "held") and t["stage"] == "merge":
             sys.exit(f"#{a.id} is waiting in the merge stage; its worktree is what lands "
                      f"(`ustabasi cancel {a.id}` first to drop it)")
         scratch = bool(t) and supervisor.scratch_dir(t).exists()
+        if t and (t["worktree"] or scratch) and (
+                t["status"] in ("running", "queued")
+                or (t["status"] == "held" and t["held_from"] not in RED)):
+            sys.exit(f"#{a.id} is {t['status']}; its worktree is the work in progress "
+                     f"(`ustabasi cancel {a.id}` first to drop it)")
         if not t or not (t["worktree"] or scratch or (a.branch and t["branch"])):
             sys.exit("nothing to clean")
         if t["worktree"]:
@@ -1012,6 +1085,7 @@ def cmd_say(a) -> None:
     listening the text is not dropped: it becomes an ordinary note instead."""
     text = a.text
     with db.tx() as conn:
+        _after_tick(conn)
         t = db.get(conn, a.id)
         if not t:
             sys.exit("no such ticket")
@@ -1020,7 +1094,10 @@ def cmd_say(a) -> None:
             print(f"#{a.id} delivered to the running {t['stage']} session")
             return
         db.add_note(conn, a.id, text, "user")
-    print(f"#{a.id} nothing is listening right now; recorded as a note for the next run")
+        # a blocked or failed ticket has no next run until it is answered, and this is the answer
+        back = _answered(conn, t)
+    print(f"#{a.id} nothing is listening right now; recorded as a note"
+          + (f"; {back}" if back else " for the next run"))
 
 
 def cmd_attach(a) -> None:

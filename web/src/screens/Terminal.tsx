@@ -6,7 +6,7 @@ import {
 import { Icon, P, mono } from '../ui/kit';
 import { AgentOrb } from '../ui/orb';
 import { orbOfCount } from '../lib/orb';
-import { ago, cost, duration, shortPath, tildeAll, tokens, toolSummary } from '../lib/format';
+import { ago, cost, duration, foldSearch, shortPath, tildeAll, tokens, toolSummary } from '../lib/format';
 import { useFleet } from '../lib/fleet';
 import { emptyLog, logKey, useLogs, type ChatLog, type Item } from '../lib/timeline';
 import { deleteChat, respond, updateChat } from '../lib/actions';
@@ -599,10 +599,10 @@ export function Terminal({ onPeek, onNewChat, ticket = null, view, source: held,
     }), [wall, byKey, logs]);
 
   const rows = useMemo(() => {
-    const q = query.trim().toLocaleLowerCase('tr');
+    const q = foldSearch(query.trim());
     if (!q) return ordered;
     return ordered.filter((r) => [r.chat.title, r.chat.cwd, r.chat.last_preview, r.hostName]
-      .some((s) => (s || '').toLocaleLowerCase('tr').includes(q)));
+      .some((s) => foldSearch(s || '').includes(q)));
   }, [ordered, query]);
 
   const counts = useMemo(() => {

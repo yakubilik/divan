@@ -36,7 +36,9 @@ export interface Shell {
 
 /** What draws a shell. xterm.js in the panel; a recorder in the tests. */
 export interface TermView {
-  write(data: string): void;
+  /** `done` is called once `data` has been read, answers to any queries in
+   *  it included. */
+  write(data: string, done?: () => void): void;
   /** Keystrokes and pastes, as the text the shell should be sent. */
   onData(fn: (data: string) => void): void;
   /** The grid changed size (a fit after the window or the pane moved). */

@@ -11,6 +11,7 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 # read, so an existing install keeps its fallback.
 FALLBACK="${USTABASI_NOTIFY_FALLBACK:-${USTABASI_TELEGRAM_FALLBACK:-}}"
 FLAG="$STATE/deadman.alerted"
+CONFIG="${USTABASI_CONFIG:-$REPO/config.json}"
 title=""
 
 # GNU first: GNU stat reads -f as "file system" and prints that before failing, so a
@@ -47,23 +48,34 @@ else
   fi
 fi
 
-# alert once per outage, not every run
+# A config.json that does not parse stops every pass before its heartbeat: say so, since
+# nothing else will.
+if [ -f "$CONFIG" ] && ! why=$(/usr/bin/env python3 -I -c 'import json, sys; json.load(open(sys.argv[1]))' "$CONFIG" 2>&1); then
+  msg="$msg $CONFIG cannot be read ($(printf '%s\n' "$why" | tail -n 1)); every pass stops on it."
+fi
+
+# alert once per outage, not every run: the flag is written once a path took the message,
+# so an alert no path took is tried again on the next run
 [ -f "$FLAG" ] && exit 0
-touch "$FLAG"
 # Same two paths as a block: the push into Divan first, notify_cmd behind it, both
 # recorded in the db. The supervisor being down is exactly when one channel cannot be
 # trusted on its own — and the last line is the raw fallback command, in case the outage
-# is ustabasi itself being unimportable.
+# is ustabasi itself being unimportable. A config.json that cannot be read is no reason to
+# stay silent: the message goes out on the defaults (USTABASI_CONFIG_LENIENT).
+# It runs in this copy's folder, the one `-m` puts first on the module path.
 send() {
   if [ -n "$title" ]; then
-    PYTHONPATH="$REPO" /usr/bin/env python3 -m ustabasi.notify --kind deadman --title "$title"
+    (cd "$REPO" && USTABASI_CONFIG_LENIENT=1 PYTHONPATH="$REPO" /usr/bin/env python3 -m ustabasi.notify --kind deadman --title "$title")
   else
-    PYTHONPATH="$REPO" /usr/bin/env python3 -m ustabasi.notify --kind deadman
+    (cd "$REPO" && USTABASI_CONFIG_LENIENT=1 PYTHONPATH="$REPO" /usr/bin/env python3 -m ustabasi.notify --kind deadman)
   fi
 }
 fallback() {  # a .py path runs under python3, anything else is a shell command
   case $FALLBACK in *.py) python3 "$FALLBACK" ;; *) sh -c "$FALLBACK" ;; esac
 }
-printf '%s\n%s\n' "🚨 $msg" "ustabasi ls" | send \
-  || { [ -n "$FALLBACK" ] && printf '%s\n' "🚨 $msg" | fallback; } \
-  || printf '%s\n' "$msg" >&2
+if printf '%s\n%s\n' "🚨 $msg" "ustabasi ls" | send \
+  || { [ -n "$FALLBACK" ] && printf '%s\n' "🚨 $msg" | fallback; }; then
+  touch "$FLAG"
+else
+  printf '%s\n' "$msg" >&2
+fi

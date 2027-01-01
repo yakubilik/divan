@@ -203,8 +203,9 @@ it is a separate step, done by its owner, and it is reversible:
 2. Carry the settings that used to be defaults into your `config.json`: `claude_accounts`
    (and `divan_accounts_py` if accounts are looked up through Divan's labels),
    `owner_language`, `owner_only_words`, `notify_cmd`, `divan_push_cmd` (the push into Divan, under its new name), `worktree_links`,
-   `default_verify_cmd`, `fresh_round_after_failure`, `deliveries` (with `DIVAN_DEVICE` for
-   `bin/deliver-divan.sh`), `disk_cleaner_cmd`, `disk_docker_prune` / `disk_docker_pushed`.
+   `default_verify_cmd`, `fresh_round_after_failure`, `deliveries` (with `DIVAN_DEVICE=<id>` in the
+   `cmd` and `install_cmd` of `bin/deliver-divan.sh`, through `/usr/bin/env`, as
+   `config.example.json` shows), `disk_cleaner_cmd`, `disk_docker_prune` / `disk_docker_pushed`.
    The queue's own messages are English now.
 
    **Do this before step 3, not after.** Three of these were defaults in the old copy and

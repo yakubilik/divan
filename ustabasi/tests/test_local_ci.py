@@ -18,6 +18,7 @@ Run: python3 -m unittest discover -s tests -p test_local_ci.py -v
 from __future__ import annotations
 
 import json
+import re
 import os
 import sqlite3
 import subprocess
@@ -40,6 +41,14 @@ BILLING_ANNOTATION = (
 
 
 class LocalCiCase(CiCase):
+    def ticket(self, **card):
+        """Its check looks for the file its worker writes (`FAKE_FILE` in the goal): a red
+        check never lands, so the default one would hold every ticket here."""
+        own = re.search(r"FAKE_FILE=(\S+)", card.get("goal", ""))
+        if own and "verify_cmd" not in card:
+            card["verify_cmd"] = f"test -f {own.group(1)}"
+        return super().ticket(**card)
+
     def wait_for_local_ci(self, count: int = 1, timeout: float = 20.0) -> list[Path]:
         """Wait until `count` local CI run(s) have written `exit.code`, without ticking."""
         deadline = time.time() + timeout

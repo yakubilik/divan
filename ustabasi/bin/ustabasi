@@ -8,4 +8,12 @@ while [ -L "$self" ]; do
 done
 PYTHONPATH="$(cd "$(dirname "$self")/.." && pwd)"
 export PYTHONPATH
-exec /usr/bin/env python3 -m ustabasi.cli "$@"
+# `python3 -m ustabasi.cli` with only this copy and Python's own modules on the path, in
+# whatever folder it is typed: `-m` would add that folder ahead of both, while `-c` adds an
+# empty entry, dropped here before anything is imported (`-P` does it from Python 3.11 on).
+exec /usr/bin/env python3 -c '
+import sys
+sys.path[:] = [p for p in sys.path if p]
+import runpy
+runpy.run_module("ustabasi.cli", run_name="__main__", alter_sys=True)
+' "$@"

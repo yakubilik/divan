@@ -46,7 +46,7 @@ import { useFleet } from '../lib/fleet';
 import { useDivanStore, type MergedCard, type MergedProject } from '../lib/divan';
 import type { DivanCardFull, DivanExecutor } from '../lib/protocol';
 import type { Ticket as QueueTicket } from '../lib/ustabasi';
-import { statusWord } from '../lib/ustabasi';
+import { cardChanges, statusWord, type CardFields } from '../lib/ustabasi';
 import { t } from '../lib/i18n';
 
 /** What came back from the machine that holds the card, and nothing invented
@@ -658,7 +658,12 @@ function Queue({ host, id, ticket, onChanged }: {
       </div>
       {editing && (
         <Editor ticket={ticket} busy={doing === 'edit'} onClose={() => setEditing(false)}
-          onSave={(card) => void act('edit', () => editTicket(host, id, card), () => setEditing(false))} />
+          onSave={(card) => {
+            // Only what was changed goes: a field left as it was is not rewritten.
+            const changes = cardChanges(ticket, card);
+            if (!Object.keys(changes).length) { setEditing(false); return; }
+            void act('edit', () => editTicket(host, id, changes), () => setEditing(false));
+          }} />
       )}
       {deleting && (
         <div className="dv-glass dv-confirm" role="group" aria-label={t('ticketDelete', { id })}>
@@ -682,7 +687,7 @@ function Queue({ host, id, ticket, onChanged }: {
  *  verifier answers them one by one. */
 function Editor({ ticket, busy, onSave, onClose }: {
   ticket: QueueTicket; busy: boolean;
-  onSave: (card: { title: string; goal: string; done_criteria: string[]; verify_cmd: string }) => void;
+  onSave: (card: CardFields) => void;
   onClose: () => void;
 }) {
   const [title, setTitle] = useState(ticket.title);

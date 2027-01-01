@@ -122,6 +122,10 @@ export function apply(items: Item[], ev: RacEvent): Item[] {
     });
   }
   switch (ev.event) {
+    case 'message.transcribed':
+      // Only a subsequent delivery event can put this note in the agent's queue.
+      return items.map((item) => item.kind === 'user' && item.id === `s${d.seq}`
+        ? { ...item, text: d.text, attachments: d.attachments, queued: false } : item);
     case 'message.user': {
       const queued = d.delivery_state == null ? !!d.queued : d.queued !== false && (d.delivery_state === 'pending' || d.delivery_state === 'held');
       const held = d.delivery_state == null ? Boolean(d.held && queued) : queued && d.delivery_state === 'held';

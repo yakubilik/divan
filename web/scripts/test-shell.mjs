@@ -322,7 +322,7 @@ group('nothing was dropped in the move');
   // …and a page with no row of its own is opened from the page above it: a
   // screen that is only in a list is a screen nobody gets to.
   const pages = {
-    machines: ['src/screens/Machines.tsx'],
+    machines: ['src/screens/Machines.tsx', 'src/screens/Machine.tsx'],
     executors: ['src/screens/Executors.tsx'],
     // Admin's rows — what each one is and where its button goes — are decided
     // in the same place everything else on these pages is.

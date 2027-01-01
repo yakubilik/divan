@@ -17,7 +17,7 @@ export const QUEUE_POLL_MS = 8000;
 
 /** Whether a chat's agent filed anything, read off its tool results. */
 export function filesTickets(items: readonly Item[]): boolean {
-  return items.some((i) => i.kind === 'tool' && !i.isError && !!filedBy(i.output));
+  return items.some((i) => i.kind === 'tool' && !i.isError && filedBy(i.output).length > 0);
 }
 
 /** The queue's tickets on `hostKey`, while `active`; null until it answers. */

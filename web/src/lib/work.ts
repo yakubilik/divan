@@ -116,6 +116,9 @@ export function parked(t: Ticket, snap: QueueSnap, now: number): string | null {
   const x = t as Ticket & Extra;
   const kind = t.last_event?.kind;
   if (x.held) return tl('workHeld');
+  // a limit that reopens soon holds only the ticket whose session is on that account, by its
+  // wake_at: that is the limit's clock, not a worker that asked to wait
+  if (kind === 'limit' && x.wake_at && x.wake_at > now) return tl('inboxUsageLimit');
   if ((x.wake_at && x.wake_at > now) || kind === 'waiting') return tl('workWorkerWaiting');
   if (kind === 'limit' || (snap.queue?.paused_until && snap.queue.paused_until > now)) return tl('inboxUsageLimit');
   if (x.depends_on) {
@@ -143,7 +146,9 @@ export function startBlock(t: Ticket, snap: QueueSnap, now: number): string | nu
   // word before it, since the queue words these lines in the owner's language (ustabasi/words.py).
   const until = (msg: string | undefined) => /(?:^|[^\d.:])((?:\d{2}\.\d{2} )?\d{1,2}:\d{2})(?!\d)/.exec(msg || '')?.[1];
   if (x.held) return tl('workHeld');
-  if (x.wake_at && x.wake_at > now) return tl('workTheWorkerAskedTo', { hm: hm(x.wake_at) });
+  if (x.wake_at && x.wake_at > now) {
+    return ev?.kind === 'limit' ? tl('workUsageLimitUntil', { hm: hm(x.wake_at) }) : tl('workTheWorkerAskedTo', { hm: hm(x.wake_at) });
+  }
   if (ev?.kind === 'waiting') {
     const u = until(ev.msg);
     return u ? tl('workTheWorkerAskedTo2', { u }) : tl('workTheWorkerAskedTo3');

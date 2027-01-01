@@ -7,7 +7,8 @@ import { em, useColors } from '../src/theme';
 import { BackBar, Button, Card, Icon, Label, Note, Radio, Spinner, Text } from '../src/components/ui';
 import { alert } from '../src/components/overlay';
 import { callHost } from '../src/reach';
-import { clearCleanup, cleanupComputer, cleanupSource, finishCleanup, readCleanup, type SignInCleanup } from '../src/signin-cleanup';
+import { clearCleanup, cleanupComputer, cleanupSource, finishCleanup, IMPORT_TIMEOUT_MS, readCleanup,
+         type SignInCleanup } from '../src/signin-cleanup';
 import type { CliAccount, Provider } from '../src/protocol';
 import { TOOL_NAMES } from '../src/protocol';
 
@@ -15,6 +16,27 @@ import { TOOL_NAMES } from '../src/protocol';
 /** One signed-in account on some other paired computer. */
 type Source = { hostId: string; hostName: string; account: CliAccount };
 type Step = 'idle' | 'export' | 'import' | 'verify' | 'cleanup';
+
+/** How often the computer is asked whether a sign-in whose import went
+ *  unanswered has landed there after all. */
+const LOOK_EVERY_MS = 4000;
+
+/** The import's answer was lost — the line dropped, or the computer was still
+ *  proving the sign-in when the phone stopped waiting — and the computer may
+ *  have gone on and installed it. Its account is read until the import would
+ *  have ended whatever happened: signed in now, where it was not before (or as
+ *  somebody else), is the sign-in moved. */
+async function landedAnyway(targetId: string, before: CliAccount | undefined, began: number): Promise<boolean> {
+  for (;;) {
+    try {
+      await useStore.getState().loadAccounts();
+      const a = (useStore.getState().accounts ?? []).find((x) => x.id === targetId);
+      if (a?.logged_in && (!before?.logged_in || a.detail !== before.detail)) return true;
+    } catch { /* not back yet: the next look */ }
+    if (Date.now() - began > IMPORT_TIMEOUT_MS) return false;
+    await new Promise((r) => setTimeout(r, LOOK_EVERY_MS));
+  }
+}
 
 export default function MoveSignIn() {
   const router = useRouter();
@@ -32,6 +54,9 @@ export default function MoveSignIn() {
   const [cleanupError, setCleanupError] = useState(false);
   const [cleanupReload, setCleanupReload] = useState(0);
   const moving = useRef(false);
+  // A move goes on after the screen is left, and its end must not close
+  // whatever screen the person went to instead.
+  const mounted = useRef(true);
   const verifyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const here = hostInfo?.name?.replace('.local', '') || host?.name || T('computer');
 
@@ -72,7 +97,10 @@ export default function MoveSignIn() {
     })();
     return () => { alive = false; };
   }, [hosts.length, activeHostId, provider]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => () => { if (verifyTimer.current) clearTimeout(verifyTimer.current); }, []);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; if (verifyTimer.current) clearTimeout(verifyTimer.current); };
+  }, []);
 
   async function cleanup(saved: SignInCleanup) {
     setStep('cleanup');
@@ -82,7 +110,7 @@ export default function MoveSignIn() {
       await finishCleanup(activeHostId, saved, source);
       setPending(null);
       alert(T('moveDone'), T('moveDoneBody', { label: here, host: saved.sourceHostName }));
-      router.back();
+      if (mounted.current) router.back();
     } catch (e: any) {
       alert(T('moveCleanupPending'), `${T('moveCleanupBody', { host: saved.sourceHostName })}\n\n${e?.message ?? ''}`);
     } finally {
@@ -116,7 +144,16 @@ export default function MoveSignIn() {
       // proving is the part that takes time.
       setStep('import');
       verifyTimer.current = setTimeout(() => setStep((s) => (s === 'import' ? 'verify' : s)), 700);
-      const r = await useStore.getState().importSignIn(targetId, exported.credentials);
+      const before = (useStore.getState().accounts ?? []).find((a) => a.id === targetId);
+      const began = Date.now();
+      let r: { verified: boolean; verify_error?: string | null };
+      try {
+        r = await useStore.getState().importSignIn(targetId, exported.credentials);
+      } catch (e: any) {
+        // No answer is not a no: the computer is asked what it holds now.
+        if (e?.code !== 'offline' || !(await landedAnyway(targetId, before, began))) throw e;
+        r = { verified: true, verify_error: null };
+      }
       if (verifyTimer.current) clearTimeout(verifyTimer.current);
       if (!r.verified) {
         alert(T('moveFailed'), `${r.verify_error ?? ''}\n\n${T('moveKeptSource', { host: src.hostName })}`.trim());

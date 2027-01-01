@@ -275,8 +275,10 @@ export function Work({ onOpen, layout, onLayout }: {
 
         <Board groups={groups} allQueued={allQueued} now={now} onOpen={onOpen} chat={chat} onPress={(f) => setChat(f.key)} reload={read} />
       </div>
+      {/* One window per ticket: an answer still on its way to one card, and
+          what it says when it lands, are never shown on the next. */}
       {!!talking && (
-        <WorkChat f={talking}
+        <WorkChat key={talking.key} f={talking}
           machine={hosts[talking.host]?.info?.name ?? hosts[talking.host]?.cfg.name ?? talking.host}
           onClose={() => setChat(null)} onSent={(key) => { void read(key); }} />
       )}

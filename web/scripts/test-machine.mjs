@@ -84,7 +84,7 @@ const F = await load('src/lib/fields.js');
 const { useFleet } = await load('src/lib/fleet.js');
 const shell = await load('src/lib/shell.js');
 const MachineUI = await load('src/screens/Machine.js');
-const MachinesScreen = await load('src/screens/Machines.js');
+const MachinesUI = await load('src/screens/Machines.js');
 const { createElement: h } = await import('react');
 const { renderToStaticMarkup } = await import('react-dom/server');
 const fixture = await import(pathToFileURL(join(web, 'scripts', 'divan-fixture.js')).href);
@@ -263,14 +263,23 @@ group('with nothing paired, one computer, unreachable focused computer, and old 
     oldViews.every((v) => words(page(v).body).trim().length > 20),
     oldViews.filter((v) => words(page(v).body).trim().length <= 20).join(', '));
 
-  seed(paired);
-  const standaloneMachines = renderToStaticMarkup(h(MachinesScreen.Machines, {
-    view: view('unreachable'), onView() {}, onFocus() {},
+  const pickerRow = renderToStaticMarkup(h(MachinesUI.PickerRow, {
+    machine: { key: 'mini', name: 'mini', reachable: false, never: false, seen: 'last seen 10m ago' },
+    selected: false, confirming: false, removing: false, confirmNote: '',
+    onPick() {}, onRetry() {}, onRemove() {},
   }));
-  ok('Machines pieces: unreachable computer says unreachable in red, offers Try again and Remove, and warns stale',
-    /dv-status--stuck dv-said"[^>]*><i[^>]*><\/i>unreachable/.test(standaloneMachines)
-    && has(standaloneMachines, 'unreachable', 'last seen', 'Try again', 'Remove', 'What it last reported may be stale.'),
-    words(standaloneMachines).slice(0, 240));
+  ok('PickerRow: unreachable computer says unreachable, shows last seen, and offers Try again and Remove',
+    has(pickerRow, 'mini', 'unreachable', 'last seen 10m ago', 'Try again', 'Remove'),
+    words(pickerRow).slice(0, 240));
+
+  const talkHost = {
+    hosts: { studio: { ...fakeHost(), info: { ...fakeHost().info, talk: true } } },
+    order: ['studio'], focus: 'studio', ready: true,
+  };
+  const talkPage = page('machines', 'fresh', talkHost);
+  ok('Machine header draws the general call button when the focused computer takes calls',
+    talkPage.drawer.includes('data-call-button="general"') && has(talkPage.drawer, 'Call'),
+    words(talkPage.drawer).slice(0, 240));
 }
 
 // ── 2 · a sign-in that is about to stop working ────────────────────────────

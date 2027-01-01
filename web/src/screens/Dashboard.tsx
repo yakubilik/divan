@@ -14,6 +14,7 @@ import { useDivanStore } from '../lib/divan';
 import { moveCard, ticketNote } from '../lib/actions';
 import { dormant, freshness, staleWords, staleness } from '../lib/overview';
 import { progress, SHOWN, STAGE_WORD } from '../lib/progress';
+import { isProductChat } from '../lib/chat-list';
 import { useFleet } from '../lib/fleet';
 import { grouped, thumbUrl, usePool } from '../lib/havuz';
 import { sessions, type Session } from '../lib/sessions';
@@ -222,7 +223,7 @@ function Projects({ view, onProject, onCard, onChat, empty }: {
   const asleep = view.projects.filter((p) => dormant(p, view.now));
   const chatsOf = (p: MergedProject) => Object.entries(hosts).flatMap(([host, slot]) =>
     (slot?.chats ?? []).filter((c) => c.status !== 'idle' && !c.archived
-      && !!c.project_id && p.ids[host] === c.project_id).map((chat) => ({ host, chat })));
+      && !!p.ids[host] && isProductChat(c, p.ids[host])).map((chat) => ({ host, chat })));
   return (
     <section style={{ marginTop: 40 }} aria-labelledby="projects">
       <div className="dv-sec">
@@ -248,7 +249,7 @@ function ProjectCard({ project: p, now, dim, chats, onOpen, onCard, onChat }: {
   const pr = progress(p, now);
   const shown = all ? pr.tickets : pr.tickets.slice(0, SHOWN);
   const more = pr.tickets.length - shown.length;
-  const fresh = freshness(p);
+  const fresh = freshness(p, now);
   const dot = pr.needs ? (pr.tickets.some((t) => t.stage === 'stuck') ? 'dv-dot--stuck' : 'dv-dot--ask')
     : pr.working ? 'dv-dot--run' : '';
   return (
