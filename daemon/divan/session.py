@@ -581,7 +581,8 @@ class ChatSession:
             extra_env=askpass.configure(self.cfg),
             language=getattr(self.cfg, "language", "") or "",
         )
-        pc.preamble = preamble.build(self.cfg, pc, chat["provider"])
+        pc.preamble = preamble.build(self.cfg, pc, chat["provider"], include_style=False)
+        pc.style = preamble.style_block(self.cfg)
         # A settings edit can change the chat row while this provider is still
         # finishing its turn. Its quota reports always belong to its own login.
         provider_name, account_key = self._session_owner(chat).split(":", 1)

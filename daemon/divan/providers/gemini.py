@@ -42,10 +42,10 @@ from urllib.parse import unquote, urlparse
 
 from ..errors import Err
 from ..security import asked, destructive_reason, prints_secret, redact
-from .. import accounts as acct, legacy, tools, widgets
+from .. import accounts as acct, legacy, preamble as preamble_mod, tools, widgets
 from .. import attachments as attachmod
 from ..config import machine_home
-from .base import Provider, ProviderConfig, TurnResult, is_auth_failure
+from .base import Provider, ProviderConfig, TurnResult, is_auth_failure, person_language
 from .strength import version
 
 log = logging.getLogger("rac.gemini")
@@ -1367,11 +1367,11 @@ class GeminiProvider(Provider):
                                "from the internet): answer it there, or run `xattr -dr com.apple.quarantine` "
                                "on agy's folder.") from exc
         base = {"cwd": self.cfg.cwd, "mcpServers": servers}
-        instructions = self._instructions()
-        if instructions:
-            base["_meta"] = {"antigravity": {"systemPrompt": {"append": instructions}}}
         if self._session_id:
             try:
+                # agy persists systemPrompt.append inside the saved session;
+                # sending it again on resume stacks another full copy whenever
+                # the preamble, model or shared memory changed.
                 await self._call("session/resume", {"sessionId": self._session_id, **base}, timeout=180)
                 log.info("gemini resumed session %s", self._session_id)
             except Exception as exc:
@@ -1379,6 +1379,9 @@ class GeminiProvider(Provider):
                 raise RuntimeError("Gemini could not resume this chat; its history was preserved. "
                                    "Retry, or explicitly start a new chat. " + redact(str(exc))) from exc
         else:
+            instructions = self._instructions()
+            if instructions:
+                base["_meta"] = {"antigravity": {"systemPrompt": {"append": instructions}}}
             r = await self._call("session/new", base, timeout=180)
             self._session_id = r["sessionId"]
             log.info("gemini started session %s cwd=%s model=%s", self._session_id, self.cfg.cwd, self.cfg.model)
@@ -1417,12 +1420,29 @@ class GeminiProvider(Provider):
     def _instructions(self) -> str:
         """What the session is given besides agy's own system prompt: the
         preamble, the chat's agent, the computer's own CLAUDE.md (with its
-        imports written out) and the project's instruction files."""
+        imports written out), the project's instruction files, and the house
+        style last so recency works for tone rather than burying it."""
         machine = acct.machine_instructions()
         return "\n\n".join(p for p in (
             self.cfg.preamble, self.cfg.agent_prompt,
             machine and f"<machine-instructions>\n{machine}</machine-instructions>",
-            _project_instructions(self.cfg.cwd)) if p)
+            _project_instructions(self.cfg.cwd),
+            self.cfg.style) if p)
+
+    def _turn_style_reminder(self) -> str:
+        """One short line appended as a separate block on each turn when the
+        session carries a house style, matching Claude's UserPromptSubmit hook
+        without polluting Divan's saved chat history."""
+        if not self.cfg.style:
+            return ""
+        detected = None
+        if not getattr(self.cfg, "language", ""):
+            try:
+                detected = person_language(self.last_said() if self.last_said else None)
+            except Exception:
+                log.exception("could not read the person's last message")
+        line = preamble_mod.style_reminder(getattr(self.cfg, "language", ""), detected)
+        return f"<style-reminder>{line}</style-reminder>" if line else ""
 
     async def _read_stderr(self) -> None:
         assert self._proc and self._proc.stderr
@@ -2049,6 +2069,9 @@ class GeminiProvider(Provider):
                 if a.get("transcript"):
                     line += "\nTranscript: " + a["transcript"]
                 blocks.append({"type": "text", "text": line})
+        reminder = self._turn_style_reminder()
+        if reminder:
+            blocks.append({"type": "text", "text": reminder})
         initial_blocks = list(blocks)
         is_recovery_blocks = False
         await self._cancel_flush_timer()
