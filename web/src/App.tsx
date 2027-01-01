@@ -47,6 +47,7 @@ import { Report } from './components/Report';
 import { Modal, ModalHead } from './components/Modal';
 import { POLL_MS, announce, useInbox, type Notice } from './lib/inbox';
 import { createGroup, deleteChat, interrupt, markSeen, respond, send, updateChat, upload } from './lib/actions';
+import { isProductChat } from './lib/chat-list';
 import { unseen } from './lib/light';
 import { idOfTold, tell, useTold, type Scoped, type ToldPicks } from './lib/tell';
 import type { SendFile } from './lib/delivery';
@@ -84,8 +85,9 @@ export function App() {
   useBrand();
   const fleet = useFleet(useShallow((s) => ({
     hosts: s.hosts, order: s.order, focus: s.focus, pending: s.pending,
-    ready: s.ready, allHosts: s.allHosts, removalNotice: s.removalNotice,
-    boot: s.boot, setFocus: s.setFocus, setAllHosts: s.setAllHosts,
+    ready: s.ready, allHosts: s.allHosts, removalNotice: s.removalNotice, urlPairing: s.urlPairing,
+    boot: s.boot, confirmUrlPairing: s.confirmUrlPairing, dismissUrlPairing: s.dismissUrlPairing,
+    setFocus: s.setFocus, setAllHosts: s.setAllHosts,
     refreshAccounts: s.refreshAccounts, refreshLimits: s.refreshLimits,
   })));
   /** The computer the Board and the Office are about: the one picked. */
@@ -217,6 +219,8 @@ export function App() {
    *  arrived at, not a step from it, so it takes the entry over rather than
    *  pushing one Back would land on and bounce off. */
   const landing = useRef(false);
+  /** Chats with an in-flight delete, skipped when choosing the newest chat. */
+  const deleting = useRef(new Set<string>());
 
   // An address with a chat in it — "open in a new window", a link somebody
   // sent, or a reload of a chat that was open — is honoured once the computer
@@ -229,13 +233,20 @@ export function App() {
     const chatId = opened.current.chat;
     if (!chatId || sel) { chatHonoured.current = true; return; }
     const wanted = opened.current.host;
-    const key = wanted && fleet.hosts[wanted] ? wanted : hostOfChat(chatId);
-    if (!key) return;
-    chatHonoured.current = true;
-    // The chat is the page that was opened, not a step from it.
-    landing.current = true;
-    select(key, chatId);
-  }, [fleet.ready, fleet.hosts, sel, hostOfChat]);
+    const onWanted = wanted && fleet.hosts[wanted]?.chats.some((c) => c.id === chatId);
+    const key = onWanted ? wanted : (wanted && fleet.hosts[wanted]?.unheard?.chats ? null : hostOfChat(chatId));
+    if (key) {
+      // `chatHonoured` flips on the render that receives `sel`, so the
+      // newest-chat effect below does not take over in this commit pass.
+      // The chat is the page that was opened, not a step from it.
+      landing.current = true;
+      select(key, chatId);
+      return;
+    }
+    if (fleet.order.length > 0 && !fleet.pending && fleet.order.every((k) => !fleet.hosts[k]?.unheard?.chats)) {
+      chatHonoured.current = true;
+    }
+  }, [fleet.ready, fleet.pending, fleet.hosts, fleet.order, sel, hostOfChat]);
 
   // …and the same for a card: a link to one is a link to a card on whichever
   // machine has it, and which machine that is cannot be known until that
@@ -349,7 +360,7 @@ export function App() {
    *  page, which is a chat about nothing in particular. */
   const scope: Scoped | null = useMemo(() => {
     const p = projectIn(divan, project);
-    return p ? { name: p.name, repos: p.repos, hosts: p.hosts } : null;
+    return p ? { name: p.name, repos: p.repos, hosts: p.hosts, reposByHost: p.reposByHost } : null;
   }, [divan, project]);
 
   /** Which of the three the panel is in, worked out from the screen rather than
@@ -482,10 +493,10 @@ export function App() {
   /** A chat the place is about to select by itself — the one the address
    *  names, or the newest: until it is, the middle is that chat's page in the
    *  making, not the empty chat's. */
-  const named = opened.current.view === 'chats' ? opened.current.chat : null;
+  const named = !chatHonoured.current && opened.current.view === 'chats' ? opened.current.chat : null;
   const selecting = view === 'chats' && !sel && !fresh && (named
-    ? !chatHonoured.current && !!hostOfChat(named)
-    : fleet.order.some((k) => fleet.hosts[k]?.chats.some((c) => !c.archived)));
+    ? !!hostOfChat(named) || fleet.order.some((k) => !!fleet.hosts[k]?.unheard?.chats)
+    : fleet.order.some((k) => fleet.hosts[k]?.chats.some((c) => !c.archived && !deleting.current.has(`${k}/${c.id}`))));
   /** The Chat place's middle is drawn once it can be drawn at its final size,
    *  with the chat it opens on: the boards say whether a question's window
    *  takes room at the right (`useAskingRoom`), the lists which chat that is,
@@ -501,12 +512,28 @@ export function App() {
   // choosing one. An address that names a chat is honoured instead (above).
   useEffect(() => {
     if (view !== 'chats' || sel || fresh || !fleet.ready) return;
-    if (opened.current.chat && opened.current.view === 'chats') return;
+    if (!chatHonoured.current && opened.current.chat && opened.current.view === 'chats') return;
     const newest = fleet.order
-      .flatMap((k) => (fleet.hosts[k]?.chats ?? []).filter((c) => !c.archived).map((c) => ({ k, c })))
+      .flatMap((k) => (fleet.hosts[k]?.chats ?? [])
+        .filter((c) => !c.archived && !deleting.current.has(`${k}/${c.id}`))
+        .map((c) => ({ k, c })))
       .sort((a, b) => b.c.updated_at - a.c.updated_at)[0];
     if (newest) { landing.current = true; select(newest.k, newest.c.id); }
   }, [view, sel, fresh, fleet.ready, fleet.hosts, fleet.order]);
+
+  // A chat deleted from the sidebar or from another device clears its selection.
+  useEffect(() => onAnyEvent((key, ev) => {
+    if (ev.event !== 'chat.deleted') return;
+    const deletedId = String((ev.data as any)?.id ?? ev.chat_id ?? '');
+    if (!deletedId) return;
+    deleting.current.delete(`${key}/${deletedId}`);
+    setSel((cur) => {
+      if (!cur || cur.hostKey !== key || cur.chatId !== deletedId) return cur;
+      replacing.current = true;
+      setPeek(false);
+      return null;
+    });
+  }), []);
 
   // An empty composer asked for in the Chat place is for that visit: coming
   // back to the place later opens on the newest chat again.
@@ -583,7 +610,7 @@ export function App() {
    *  that belongs to none has only the Chat place to be read in. */
   const ask = useCallback(async (text: string, key: string | null, picks: ToldPicks, files: SendFile[] = [], clientId?: string) => {
     const p = projectIn(divan, key);
-    const told = await tell(text, p ? { name: p.name, repos: p.repos, hosts: p.hosts } : null, picks, files, clientId);
+    const told = await tell(text, p ? { name: p.name, repos: p.repos, hosts: p.hosts, reposByHost: p.reposByHost } : null, picks, files, clientId);
     // It is read where chats are read, not as a window on the Dashboard.
     useTold.getState().close(idOfTold(told));
     const home = p ?? (told.projectId
@@ -914,7 +941,7 @@ export function App() {
    *  gives it: its name, and the key its own page is addressed by, for the
    *  middle of the chat's head. */
   const filedIn = chat?.project_id && sel
-    ? divan.projects.find((p) => p.ids[sel.hostKey] === chat.project_id) ?? null
+    ? divan.projects.find((p) => !!p.ids[sel.hostKey] && isProductChat(chat, p.ids[sel.hostKey])) ?? null
     : null;
   const filedProject = useMemo(
     () => (filedIn ? { name: filedIn.name, key: filedIn.key } : null), [filedIn?.name, filedIn?.key]);
@@ -998,11 +1025,10 @@ export function App() {
     },
     onEdit: setField,
     onUpdate: (patch: Record<string, any>) => {
-      if (!sel) return;
-      const { hostKey } = sel;
-      return updateChat(hostKey, sel.chatId, patch)
-        .then((chat) => { if (chat?.id) putChat(hostKey, chat); })
-        .catch(() => {});
+      if (!sel) return Promise.reject(new Error(t('errNoChatOpen')));
+      const { hostKey, chatId } = sel;
+      return updateChat(hostKey, chatId, patch)
+        .then((c) => { if (c?.id) putChat(hostKey, c); });
     },
     // A group made from a chat's own menu is made for that chat, so the two
     // go out together: the name, and then the chat into what it named.
@@ -1011,14 +1037,21 @@ export function App() {
       const made = await createGroup(sel.hostKey, name);
       await updateChat(sel.hostKey, sel.chatId, { group_id: made.id });
     },
-    onDelete: () => {
+    onDelete: async () => {
       if (!sel) return;
       const { hostKey, chatId } = sel;
+      const id = `${hostKey}/${chatId}`;
+      deleting.current.add(id);
+      try {
+        await deleteChat(hostKey, chatId);
+      } catch (e) {
+        deleting.current.delete(id);
+        throw e;
+      }
       // The chat is gone, and so is its page: Back is not to a chat that is not there.
       replacing.current = true;
-      setSel(null);
       setPeek(false);
-      deleteChat(hostKey, chatId).catch(() => {});
+      setSel((cur) => (cur && cur.hostKey === hostKey && cur.chatId === chatId ? null : cur));
     },
   };
 
@@ -1079,6 +1112,7 @@ export function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       const meta = e.metaKey || e.ctrlKey;
       if (!meta) return;
       if (e.key === 'k') { e.preventDefault(); setPalette((p) => !p); }
@@ -1104,17 +1138,29 @@ export function App() {
     <div data-whose="" style={{ padding: '8px 16px', flexShrink: 0 }}><ComputerPicker /></div>
   ) : null;
 
+  const [onboarding, setOnboarding] = useState(false);
+
   // Until boot knows what is paired — behind the tunnel it may be asking the
   // computer — neither the setup screen nor an empty panel is the answer yet.
   if (!fleet.ready) return <style>{themeCss()}</style>;
 
-  if (!fleet.order.length) {
+  if (!fleet.order.length || onboarding) {
     return (
       <>
         <style>{themeCss()}</style>
         <style>{KEYFRAMES}</style>
         {fleet.removalNotice && <div role="status" style={{ padding: 16 }}>{fleet.removalNotice}</div>}
-        <Onboarding onPaired={() => go(HOME)} />
+        <Onboarding
+          onConnecting={() => setOnboarding(true)}
+          onPaired={() => { setOnboarding(false); go(HOME); }}
+        />
+        {fleet.urlPairing && (
+          <UrlPairingModal
+            cfg={fleet.urlPairing}
+            onConfirm={() => fleet.confirmUrlPairing()}
+            onCancel={() => fleet.dismissUrlPairing()}
+          />
+        )}
       </>
     );
   }
@@ -1411,7 +1457,40 @@ export function App() {
           onClose={() => setField(null)}
         />
       )}
+      {fleet.urlPairing && (
+        <UrlPairingModal
+          cfg={fleet.urlPairing}
+          onConfirm={() => fleet.confirmUrlPairing()}
+          onCancel={() => fleet.dismissUrlPairing()}
+        />
+      )}
     </>
+  );
+}
+
+function UrlPairingModal({ cfg, onConfirm, onCancel }: {
+  cfg: { host: string; port: number; name: string };
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  const addr = `${cfg.host}:${cfg.port}`;
+  return (
+    <Modal onClose={onCancel} width={440}>
+      <ModalHead
+        title={t('pairAddTitle')}
+        subtitle={cfg.name && cfg.name !== cfg.host ? `${cfg.name} · ${addr}` : addr}
+        onClose={onCancel}
+      />
+      <div style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <div style={{ fontSize: 13.5, lineHeight: 1.5, color: T.ink2 }}>
+          {t('onboardiOncePairingIsDone')}
+        </div>
+        <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+          <Button face="outline" label={t('cancel')} onClick={onCancel} />
+          <Button label={t('machinesPair')} onClick={onConfirm} />
+        </div>
+      </div>
+    </Modal>
   );
 }
 

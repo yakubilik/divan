@@ -3,6 +3,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { FlatList, View, type ViewToken } from 'react-native';
 import { useRouter } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useT } from '../src/store';
 import { useNavGuard } from '../src/nav';
 import { useColors } from '../src/theme';
@@ -13,6 +14,7 @@ import { since } from '../src/tickets';
 
 export default function InboxScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const go = useNavGuard();
   const T = useT();
   const c = useColors();
@@ -33,10 +35,12 @@ export default function InboxScreen() {
 
   const now = Date.now() / 1000;
   return (
-    <View style={{ flex: 1, backgroundColor: c.bg }}>
+    // A pushed page of its own: the back button sits under the status bar,
+    // and the last row clears the home indicator.
+    <View style={{ flex: 1, backgroundColor: c.bg, paddingTop: insets.top }}>
       <BackBar onPress={() => router.back()} />
       <FlatList data={items} keyExtractor={(n) => String(n.id)}
-        contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 32, gap: 8 }}
+        contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: insets.bottom + 32, gap: 8 }}
         onViewableItemsChanged={viewable} viewabilityConfig={viewability}
         ListHeaderComponent={<Text style={{ fontSize: 30, fontWeight: '600', marginBottom: 8 }}>{T('inboxTitle')}</Text>}
         ListEmptyComponent={<EmptyState title={T('inboxEmpty')} />}

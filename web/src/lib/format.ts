@@ -121,6 +121,11 @@ export function bareTitle(title: string | null | undefined, cwd: string, project
   return titleParts(title, cwd, project).title;
 }
 
+/** Lower-case search folding that treats ASCII I/i and dotted/dotless forms alike. */
+export function foldSearch(s: string): string {
+  return s.toLowerCase().replace(/\u0131/g, 'i').replace(/\u0307/g, '');
+}
+
 /** The title split the way `bareTitle` cuts it: what the chat is about, and
  *  the project or folder name that stood in front of it, if one did. */
 export function titleParts(title: string | null | undefined, cwd: string, project?: string | null): {
@@ -130,9 +135,9 @@ export function titleParts(title: string | null | undefined, cwd: string, projec
   const cut = text.indexOf(' · ');
   if (cut <= 0) return { title: text || tl('newChat'), head: null };
   const head = text.slice(0, cut);
-  const names = cwd.split(/[/\\]/).filter(Boolean).map((n) => n.toLocaleLowerCase('tr'));
-  if (project) names.push(project.toLocaleLowerCase('tr'));
-  return names.includes(head.toLocaleLowerCase('tr'))
+  const names = cwd.split(/[/\\]/).filter(Boolean).map(foldSearch);
+  if (project) names.push(foldSearch(project));
+  return names.includes(foldSearch(head))
     ? { title: text.slice(cut + 3).trim() || tl('newChat'), head }
     : { title: text, head: null };
 }

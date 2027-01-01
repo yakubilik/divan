@@ -300,8 +300,7 @@ export function month(at: number | null | undefined): string {
 const wholeDays = (seconds: number) => Math.floor(Math.max(0, Math.round(seconds)) / DAY);
 
 export function span(seconds: number): string {
-  const s = Math.max(0, Math.round(seconds));
-  const days = Math.floor(s / DAY);
+  const days = wholeDays(seconds);
   if (days < 1) return t('wordToday');
   if (days < 31) return days === 1 ? t('oneDay') : t('nDays', { n: days });
   const months = Math.round(days / 30.44);
@@ -332,6 +331,13 @@ export interface Fact {
  *  the stage rail says a product is live, and the *day* it became so is a fact
  *  somebody wrote down. A product in `live` with no such milestone says so with
  *  its stage and leaves the tile out. */
+/** Local midnight at the start of `at`'s calendar day, in seconds. */
+function dayStart(at: number): number {
+  const d = new Date(at * 1000);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime() / 1000;
+}
+
 export function facts(p: MergedProject, now: number): Fact[] {
   const out: Fact[] = [];
   const history = milestones(p);
@@ -341,19 +347,20 @@ export function facts(p: MergedProject, now: number): Fact[] {
       note: t('agoWords', { ago: span(now - p.started_at) }), tone: null,
     });
   }
-  const live = history.find((m) => m.kind === 'live');
+  const live = history.find((m) => m.kind === 'live' && m.at <= now);
   if (live) {
     out.push({
       key: 'live', label: t('projectLiveSince'), value: day(live.at), note: live.title, tone: null,
     });
   }
-  const next = history.find((m) => m.at > now);
+  const today = dayStart(now);
+  const next = history.find((m) => m !== live && m.at >= today);
   if (next) {
-    const away = span(next.at - now);
+    const days = Math.max(0, Math.round((dayStart(next.at) - today) / DAY));
     out.push({
       key: 'next', label: t('projectNextMilestone'), value: day(next.at),
-      note: `${next.title} · ${wholeDays(next.at - now) < 1 ? t('wordToday') : t('inSpan', { span: away })}`,
-      tone: next.at - now < 7 * DAY ? 'amber' : null,
+      note: `${next.title} · ${days < 1 ? t('wordToday') : t('inSpan', { span: span(days * DAY) })}`,
+      tone: days < 7 ? 'amber' : null,
     });
   }
   return out;
@@ -486,9 +493,9 @@ export function since(p: MergedProject): string | null {
  *  word — with the day it got there, where somebody wrote that day down — and
  *  the machines it runs on. `live since 4 Jan 2026 · runs on mac-studio`. A
  *  product nobody has given a stage says only where it runs. */
-export function metaLine(p: MergedProject): string {
+export function metaLine(p: MergedProject, now: number = Date.now() / 1000): string {
   const stage = (p.stage || '').trim().toLowerCase();
-  const reached = stage ? milestones(p).filter((m) => m.kind === stage).pop() : undefined;
+  const reached = stage ? milestones(p).filter((m) => m.kind === stage && m.at <= now).pop() : undefined;
   return [
     stage ? (reached ? t('stageSince', { stage: stageWord(stage, false), day: day(reached.at) }) : stageWord(stage, false)) : '',
     p.machines.length ? t('projectRunsOn', { v1: p.machines.join(', ') }) : '',
@@ -508,6 +515,9 @@ export function metaLine(p: MergedProject): string {
 export interface OpenRow {
   key: string;
   id: string;
+  host?: string;
+  /** The product's id on the computer that holds this item (`openHost`). */
+  projectId: string;
   title: string;
   body: string;
   state: DivanOpenState;
@@ -543,8 +553,10 @@ export function openRows(p: MergedProject, now: number, ago: Ago): OpenRow[] {
       : OPEN_LABEL[state];
     const at = state === 'done' ? (o.closed_at ?? o.updated_at) : o.created_at;
     return {
-      key: o.id,
+      key: o.host ? `${o.host}:${o.id}` : o.id,
       id: o.id,
+      ...(o.host ? { host: o.host } : {}),
+      projectId: o.project_id,
       title: o.title,
       body: o.body,
       state,
@@ -558,6 +570,14 @@ export function openRows(p: MergedProject, now: number, ago: Ago): OpenRow[] {
       done: state === 'done',
     };
   });
+}
+
+/** The computer that holds an open item, of the ones a product is on: the one
+ *  whose own id for the product the item carries. Each computer makes its own
+ *  ids, so that id names one of them, and a change sent to any other is
+ *  answered "no such item". Null when none of them has that id. */
+export function openHost(p: Pick<MergedProject, 'hosts' | 'ids'>, projectId: string | null | undefined): string | null {
+  return (projectId && p.hosts.find((h) => p.ids[h] === projectId)) || null;
 }
 
 /** How long, in the unit that matters. These are measured in days and weeks —

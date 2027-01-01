@@ -2,9 +2,8 @@ import React, { useState } from 'react';
 import { Pressable, View } from 'react-native';
 import { useColors } from '../theme';
 import { fileUrl, useT, type Attachment } from '../store';
-import { ImageGroup } from './media';
 import { Icon, Text } from './ui';
-import { imageSource, safeUrl, siteOf } from '../widgets';
+import { imageSource, isRemoteImage, remoteImageHost, safeUrl } from '../widgets';
 
 /** What every widget card (`widget.tsx`) is built from. */
 
@@ -54,13 +53,101 @@ function urlFileName(url: string): string {
   }
 }
 
-/** Pictures named by a path on the computer, or by a remote url the person has
- *  asked to load (`allowed`), through the chat's own photo bubbles. */
-export function asImages(list: { src: string; caption?: string }[], allowed?: ReadonlySet<string>): Attachment[] {
+/** A card's pictures that are kept on other sites are fetched from there only
+ *  once somebody asks: until then each is a tile naming its site, and tapping
+ *  a tile or the button under the card loads them. Pictures on the computer
+ *  load at once. */
+export function usePictures(sources: unknown[]) {
+  const [allowedHosts, setAllowedHosts] = useState<ReadonlySet<string>>(() => new Set());
+  const [allowedUrls, setAllowedUrls] = useState<ReadonlySet<string>>(() => new Set());
+  const isAllowed = (src: string) => {
+    const clean = safeUrl(src);
+    if (!clean) return false;
+    return allowedUrls.has(clean) || allowedHosts.has(remoteImageHost(clean));
+  };
+  const remotes = sources.filter(isRemoteImage);
+  const pending = remotes.filter((s) => !isAllowed(s));
+  const hosts = [...new Set(pending.map(remoteImageHost))];
+  const allowed = new Set(remotes.map((s) => safeUrl(s)).filter((u): u is string => !!u && isAllowed(u)));
+  return {
+    shown: pending.length === 0,
+    hosts,
+    allowed,
+    isAllowed,
+    allow: (src: string) => {
+      const clean = safeUrl(src);
+      if (clean) setAllowedUrls((cur) => new Set(cur).add(clean));
+    },
+    show: () => setAllowedHosts((cur) => {
+      const next = new Set(cur);
+      for (const h of hosts) next.add(h);
+      return next;
+    }),
+  };
+}
+
+/** Where a held picture stands, the size it would be drawn at. */
+export function HeldPicture({ src, width = 220, height = 148, radius = 12, named = true, compact = false, onPress }: {
+  src: string; width?: number; height?: number; radius?: number; named?: boolean; compact?: boolean; onPress?: () => void;
+}) {
+  const c = useColors();
+  const T = useT();
+  const site = remoteImageHost(src);
+  const small = compact || width <= 64;
+  const body = (
+    <>
+      <Icon name="photo_library" size={small ? 16 : 18} color={c.muted} />
+      {named && (
+        <Text mono={small} numberOfLines={small ? 1 : 2}
+          style={{ fontSize: small ? 9 : 11.5, color: small ? c.faint : c.muted, maxWidth: '100%', textAlign: 'center' }}>
+          {site}
+        </Text>
+      )}
+    </>
+  );
+  const boxStyle = {
+    width, height, borderRadius: radius, padding: small ? 4 : 8, alignItems: 'center' as const,
+    justifyContent: 'center' as const, gap: small ? 2 : 4, backgroundColor: c.fill,
+    borderWidth: 1, borderColor: c.line, overflow: 'hidden' as const,
+  };
+  if (onPress) {
+    return (
+      <View testID={`picture-held-${site}`}>
+        <Pressable testID="remote-image-load" accessibilityRole="button"
+          accessibilityLabel={T('mdPhotoNamed', { name: site })} onPress={onPress}
+          style={({ pressed }) => [boxStyle, pressed && { opacity: 0.7 }]}>
+          {body}
+        </Pressable>
+      </View>
+    );
+  }
+  return (
+    <View testID={`picture-held-${site}`} accessibilityRole="image" accessibilityLabel={site} style={boxStyle}>
+      {body}
+    </View>
+  );
+}
+
+export function ShowPictures({ hosts, onShow }: { hosts: string[]; onShow: () => void }) {
+  const T = useT();
+  return (
+    <View style={{ flexDirection: 'row' }}>
+      <CardButton icon="photo_library" title={T('wgShowPictures', { host: hosts.join(', ') })} onPress={onShow} />
+    </View>
+  );
+}
+
+/** Pictures named by a path on the computer, or by a remote url once
+ *  `allowRemote` allows it, through the chat's own photo bubbles. */
+export function asImages(
+  list: { src: string; caption?: string }[],
+  allowRemote: boolean | ReadonlySet<string> = false,
+): Attachment[] {
   const out: Attachment[] = [];
   for (const x of list) {
     const remote = safeUrl(x.src);
-    const uri = remote ? (allowed?.has(remote) ? remote : null) : imageSource(x.src, fileUrl);
+    const allow = typeof allowRemote === 'boolean' ? allowRemote : !!(remote && allowRemote.has(remote));
+    const uri = imageSource(x.src, fileUrl, allow);
     if (!uri) continue;
     out.push({
       kind: 'image',
@@ -71,36 +158,3 @@ export function asImages(list: { src: string; caption?: string }[], allowed?: Re
   }
   return out;
 }
-
-/** Widget pictures: files from the paired computer load straight away; remote
- *  http(s) pictures show their host and load only when tapped. */
-export function WidgetImages({ list }: { list: { src: string; caption?: string }[] }) {
-  const c = useColors();
-  const T = useT();
-  const [allowed, setAllowed] = useState<Set<string>>(() => new Set());
-  const shown = asImages(list, allowed);
-  const pending = list
-    .map((x) => ({ caption: x.caption, remote: safeUrl(x.src) }))
-    .filter((x): x is { caption: string | undefined; remote: string } => !!x.remote && !allowed.has(x.remote));
-  if (!shown.length && !pending.length) return null;
-  return (
-    <View style={{ alignItems: 'flex-start', gap: 6 }}>
-      {shown.length > 0 && <ImageGroup items={shown} align="left" />}
-      {pending.map((p, i) => {
-        const host = siteOf(p.remote);
-        return (
-          <Pressable key={`${p.remote}:${i}`} testID="remote-image-load" accessibilityRole="button"
-            accessibilityLabel={T('mdPhotoNamed', { name: host })}
-            onPress={() => setAllowed((cur) => new Set(cur).add(p.remote))}
-            style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 10, paddingHorizontal: 12,
-              borderRadius: 12, borderWidth: 1, borderColor: c.line, backgroundColor: c.fill, maxWidth: 250 },
-              pressed && { opacity: 0.7 }]}>
-            <Icon name="photo_library" size={18} color={c.muted} />
-            <Text mono numberOfLines={1} style={{ fontSize: 12.5, color: c.text2, flexShrink: 1 }}>{host}</Text>
-          </Pressable>
-        );
-      })}
-    </View>
-  );
-}
-

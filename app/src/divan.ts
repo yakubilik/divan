@@ -87,6 +87,15 @@ export const NO_DIVAN: HostDivan = { snapshot: null, at: null, reachable: false,
  *  The shape is filled in here rather than trusted, because a daemon one version
  *  older than this screen is an ordinary thing to be paired with and a missing
  *  list must read as an empty one, not crash a dashboard. */
+function httpBoardUrl(raw: string | null | undefined): string {
+  const text = (raw ?? '').trim();
+  if (!text) return '';
+  try {
+    const u = new URL(text);
+    return u.protocol === 'http:' || u.protocol === 'https:' ? text : '';
+  } catch { return ''; }
+}
+
 export function answered(snap: Partial<DivanSnapshot> | null | undefined, at: number): HostDivan {
   return {
     snapshot: {
@@ -94,7 +103,8 @@ export function answered(snap: Partial<DivanSnapshot> | null | undefined, at: nu
       door: snap?.door,
       os: snap?.os, os_version: snap?.os_version, daemon_version: snap?.daemon_version,
       at: typeof snap?.at === 'number' ? snap.at : at,
-      projects: snap?.projects ?? [],
+      projects: (snap?.projects ?? []).map((p) => (
+        p.plane !== undefined ? { ...p, plane: httpBoardUrl(p.plane) } : p)),
       cards: snap?.cards ?? [],
       unfiled: snap?.unfiled ?? [],
       agents: snap?.agents ?? [],
@@ -419,7 +429,8 @@ export function waiting(card: { column: string; agent_status: string | null; exe
 /** A card an agent gave up on or was turned down on. Red, and a subset of the
  *  above: it needs a person, and it needs one because something went wrong
  *  rather than because somebody was asked a question. */
-export function stuck(card: { agent_status: string | null }): boolean {
+export function stuck(card: { column?: string; agent_status: string | null }): boolean {
+  if (card.column === 'done') return false;
   return card.agent_status === 'blocked' || card.agent_status === 'failed';
 }
 
@@ -536,7 +547,7 @@ export function merge(list: HostEntry[], now: number): DivanView {
           milestones: [...(p.milestones || [])].sort((a, b) => a.at - b.at),
           open: (p.open_items || []).map((o) => ({ ...o, host: h.id })),
           repos: [...(p.repos || [])],
-          plane: p.plane || '',
+          plane: httpBoardUrl(p.plane),
           hosts: [h.id],
           machines: [h.machine],
           ids: { [h.id]: p.id },
@@ -575,7 +586,7 @@ export function merge(list: HostEntry[], now: number): DivanView {
       found.open = [...found.open, ...(p.open_items || []).map((o) => ({ ...o, host: h.id }))];
       found.updated_at = Math.max(found.updated_at, p.updated_at || 0);
       found.repos = [...new Set([...found.repos, ...(p.repos || [])])].sort();
-      found.plane = found.plane || p.plane || '';
+      found.plane = found.plane || httpBoardUrl(p.plane);
       found.hosts = [...new Set([...found.hosts, h.id])];
       found.machines = [...new Set([...found.machines, h.machine])];
       found.ids[h.id] = p.id;

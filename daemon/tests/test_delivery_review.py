@@ -81,6 +81,8 @@ def rig(tmp_path, monkeypatch):
         host.sessions = SessionManager(host.db, host.cfg, host.broadcast, AsyncMock())
         host._sent = {}
         host._send_dispatches = {}
+        host._dispatches = set()
+        host._voicing = {}
         host._send_locks = {}
         host._recovery = None
         host.draining = None
@@ -106,6 +108,157 @@ async def until(check):
             return
         await asyncio.sleep(0)
     raise AssertionError('Dummy task did not reach its checkpoint')
+
+
+@pytest.fixture
+def recording(tmp_path, monkeypatch):
+    root = tmp_path / 'uploads'
+    monkeypatch.setattr('divan.server.UPLOAD_DIR', root)
+    monkeypatch.setattr('divan.server.peaks', lambda path: [12, 45])
+
+    def note(cid, name='one', caption=''):
+        path = root / cid / (name + '.m4a')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'dummy audio')
+        return {'chat_id': cid, 'text': caption or 'Voice message', 'client_id': name,
+                'attachments': [{'kind': 'audio', 'path': str(path), 'name': path.name,
+                                 'transcribing': True, 'use_transcript': not caption}]}
+    return note
+
+
+def test_voice_receipt_precedes_decoding_and_followups_keep_their_order(rig, recording, monkeypatch):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        entered, finish = asyncio.Event(), asyncio.Event()
+        async def hear(path):
+            entered.set()
+            await finish.wait()
+            return {'text': 'heard ' + path.stem}
+        listen = AsyncMock(side_effect=hear)
+        monkeypatch.setattr('divan.server.transcribe', listen)
+        request = recording(cid)
+        answer = await asyncio.wait_for(host.h_chat_send(None, request), 1)
+        await asyncio.wait_for(entered.wait(), 1)
+        assert answer['accepted'] and cid not in rig[1]
+        assert await host.h_chat_send(None, request) == answer
+        first = host.db.delivery(cid, 'one')
+        assert first['state'] == 'pending' and first['attachments'][0]['transcribing']
+        await host.h_chat_send(None, recording(cid, 'two', 'typed caption'))
+        await send(host, cid, 'follow up', 'third')
+        assert len(host.db.deliveries(cid, ('pending',))) == 3
+        finish.set()
+        await host._voicing[cid]
+        await host.sessions.get(cid).running
+        assert listen.await_count == 2
+        calls = rig[1][cid].calls
+        assert [c[0] for c in calls] == ['heard one', 'typed caption', 'follow up']
+        assert calls[1][1][0]['transcript'] == 'heard two'
+        ready = host.db.delivery(cid, 'one')
+        assert ready['state'] == 'done' and ready['text'] == 'heard one'
+        assert ready['attachments'][0]['peaks'] == [12, 45]
+        assert 'transcribing' not in ready['attachments'][0]
+        patches = [e['data'] for e in host.db.events(cid, first['seq']) if e['event'] == 'message.transcribed']
+        assert patches[0]['seq'] == first['seq'] and patches[0]['text'] == 'heard one'
+        assert len(host.db.tail_events(cid, ('message.user',))) == 3
+    asyncio.run(go())
+
+
+def test_voice_steers_with_words_and_only_its_own_failure_is_terminal(rig, recording, monkeypatch):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        provider = rig[1].setdefault(cid, Provider())
+        gate = asyncio.Event()
+        provider.gates = [gate]
+        provider.can_steer = True
+        await send(host, cid, 'original', 'start')
+        await until(lambda: len(provider.calls) == 1)
+        monkeypatch.setattr('divan.server.transcribe', AsyncMock(return_value={'text': 'spoken addition'}))
+        await host.h_chat_send(None, recording(cid))
+        await host._voicing[cid]
+        assert provider.steered == ['spoken addition']
+        assert host.db.delivery(cid, 'one')['turn_id'] == host.db.delivery(cid, 'start')['turn_id']
+        # A file that disappears after receipt must not end the active turn.
+        bad = recording(cid, 'lost')
+        await host.h_chat_send(None, bad)
+        Path(bad['attachments'][0]['path']).unlink()
+        await host._voicing[cid]
+        assert host.db.delivery(cid, 'lost')['state'] == 'failed'
+        assert host.db.delivery(cid, 'start')['state'] == host.db.delivery(cid, 'one')['state'] == 'running'
+        gate.set()
+        await host.sessions.get(cid).running
+        assert host.db.delivery(cid, 'one')['state'] == 'done' and len(provider.calls) == 1
+    asyncio.run(go())
+
+
+def test_voice_restarts_from_its_receipt_and_finishes_without_speech(rig, recording, monkeypatch):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        request = recording(cid)
+        wait = asyncio.Event()
+        monkeypatch.setattr('divan.server.transcribe', lambda path: wait.wait())
+        answer = await host.h_chat_send(None, request)
+        job = host._voicing[cid]
+        job.cancel()
+        await asyncio.gather(job, return_exceptions=True)
+        monkeypatch.setattr('divan.server.transcribe', AsyncMock(return_value=None))
+        recovered = rig[0]()
+        await recovered.resume_interrupted()
+        assert await recovered.h_chat_send(None, request) == answer
+        await recovered._voicing[cid]
+        await recovered.sessions.get(cid).running
+        assert [c[0] for c in rig[1][cid].calls] == ['Voice message']
+        assert 'transcribing' not in recovered.db.delivery(cid, 'one')['attachments'][0]
+    asyncio.run(go())
+
+
+def test_held_voice_announces_transcription_when_maintenance_ends(rig, recording, monkeypatch):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        host.draining = {'reason': 'dummy'}
+        async def hear(path):
+            assert host.db.delivery(cid, 'one')['state'] == 'pending'
+            return {'text': 'heard after maintenance'}
+        monkeypatch.setattr('divan.server.transcribe', hear)
+        assert (await host.h_chat_send(None, recording(cid)))['held']
+        await send(host, cid, 'after voice', 'later')
+        assert cid not in host._voicing
+        host.draining = None
+        await host.deliver_held()
+        await host._voicing[cid]
+        await host.sessions.get(cid).running
+        assert [c[0] for c in rig[1][cid].calls] == ['heard after maintenance', 'after voice']
+    asyncio.run(go())
+
+
+def test_voice_stop_and_invalid_upload_never_run_a_turn(rig, recording, monkeypatch):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        entered, finish = asyncio.Event(), asyncio.Event()
+        bad = recording(chat(host))
+        bad['chat_id'] = cid
+        with pytest.raises(Err, match='recording is unavailable'):
+            await host.h_chat_send(None, bad)
+        assert not host.db.events(cid)
+        async def hear(path):
+            entered.set()
+            await finish.wait()
+            return {'text': 'late'}
+        monkeypatch.setattr('divan.server.transcribe', hear)
+        await host.h_chat_send(None, recording(cid))
+        await asyncio.wait_for(entered.wait(), 1)
+        await host.h_chat_interrupt(None, {'chat_id': cid})
+        assert host.db.delivery(cid, 'one')['state'] == 'cancelled'
+        assert cid not in rig[1]
+        await send(host, cid, 'after stop', 'later')
+        assert cid not in host._voicing
+        await host.sessions.get(cid).running
+        assert [c[0] for c in rig[1][cid].calls] == ['after stop']
+    asyncio.run(go())
 
 
 def test_concurrent_first_message_claims_before_routing(rig):

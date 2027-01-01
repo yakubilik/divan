@@ -5,8 +5,8 @@ import { C, R, SHADOW } from '../lib/theme';
 import { Dot, Icon, P, mono } from '../ui/kit';
 import { AgentOrb } from '../ui/orb';
 import { ORB_CONNECTING, orbOfCount } from '../lib/orb';
-import { ago, titleParts, uptime } from '../lib/format';
-import { hostAddr, hostName, useFleet, type HostSlot } from '../lib/fleet';
+import { ago, foldSearch, titleParts, uptime } from '../lib/format';
+import { hostAddr, hostName, putChat, useFleet, type HostSlot } from '../lib/fleet';
 import { createGroup, deleteChat, deleteGroup, renameGroup, updateChat } from '../lib/actions';
 import { hasChatDrag, hasSectionDrag, readChatDrag, readSectionDrag, setChatDrag, setSectionDrag } from '../lib/dnd';
 import { DeleteChatDialog } from './ChatMenu';
@@ -373,12 +373,15 @@ function ChatRow({ chat, mark, projectMark, selected, onPick, onDrag, onArchive,
   const parts = titleParts(chat.title, chat.cwd, chat.project);
   const { title } = parts.head || !under ? parts : titleParts(chat.title, chat.cwd, under);
   const named = parts.head ?? chat.project ?? null;
-  const where = under || !named || named.toLocaleLowerCase('tr') === heading?.toLocaleLowerCase('tr') ? null : named;
+  const where = under || !named || foldSearch(named) === (heading ? foldSearch(heading) : '') ? null : named;
   return (
     <div
       style={{ position: 'relative' }}
       onMouseEnter={() => setOver(true)} onMouseLeave={() => setOver(false)}
-      onFocus={() => setOver(true)} onBlur={() => setOver(false)}
+      // Focus going from the row to its own archive box or bin is still on
+      // the row: those two are drawn while it is, and must be there to take it.
+      onFocus={() => setOver(true)}
+      onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(false); }}
     >
     <button
       type="button" onClick={onPick} className={selected ? 'dv-tinted' : undefined}
@@ -572,6 +575,13 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
     .filter((key) => hosts[key]?.archiveMore);
   const archiveOpen = !!query.trim()
     || list.some((s) => s.kind === 'archive' && collapsed[s.key] === false);
+  /** Where the button that reads older chats is offered: under an open
+   *  archive, and under a list with no archive of that computer's in it at all
+   *  — the newest archived chats it sent may all be ones this list does not
+   *  show (another product's, another person's, a job's), and the older ones
+   *  are then only reached through it. */
+  const archiveButton = (key: string) => archiveOpen || !list.length
+    || !list.some((s) => s.kind === 'archive' && s.hostKey === key);
   const moreArchive = () => {
     if (archiveOpen) for (const key of archiveHosts) void useFleet.getState().loadArchive(key);
   };
@@ -589,6 +599,13 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
   const canMove = canGroup || fleetWide;
   /** The heading a dragged chat is over. */
   const [over, setOver] = useState<string | null>(null);
+  /** What the computer said when a change made from this list did not go
+   *  through: the row stays where it was, and this says why. */
+  const [failed, setFailed] = useState<string | null>(null);
+  const tryIt = (go: () => Promise<unknown>) => {
+    setFailed(null);
+    go().catch((e: any) => setFailed(e?.message || t('chatPaneThatDidNotReach')));
+  };
   // A chat dropped on a group goes into it. Dropped on a product it comes out
   // of its group and is filed under that product for good — the computer never
   // moves a chat a person put somewhere. Dropped on Daily it comes out of its
@@ -602,9 +619,16 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
     const chat = hosts[s.hostKey]?.chats.find((c) => c.id === drag.chatId);
     const patch: Record<string, string | null> = {};
     if ((chat?.group_id ?? null) !== to) patch.group_id = to;
-    if (s.kind === 'project' && s.projectId && chat?.project_id !== s.projectId) patch.project_id = s.projectId;
+    // A chat only its folder filed under this product is not filed under it
+    // yet (`filedProject`): dropped on its heading, it is, for good.
+    if (s.kind === 'project' && s.projectId && (chat?.project_id !== s.projectId || !chat?.project_set)) {
+      patch.project_id = s.projectId;
+    }
     if (s.key === '__loose' && (chat?.project_id || !chat?.project_set)) patch.project_id = '';
-    if (Object.keys(patch).length) updateChat(s.hostKey, drag.chatId, patch).catch(() => {});
+    if (Object.keys(patch).length) {
+      tryIt(() => updateChat(s.hostKey, drag.chatId, patch)
+        .then((c) => { if (c?.id) putChat(s.hostKey, c); }));
+    }
   };
 
   /** Where a dragged heading would land: this side of that section. */
@@ -734,6 +758,12 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
       {listed && shared && !fleetWide && (
         <div style={{ padding: '0 8px 8px' }}>
           <PersonCard names={names} who={who} counts={counts} onPick={pickPerson} />
+        </div>
+      )}
+
+      {!!failed && (
+        <div role="alert" data-sidebar-error="" style={{ margin: '0 8px 8px', fontSize: 12, lineHeight: '17px', color: C.danger }}>
+          {failed}
         </div>
       )}
 
@@ -869,7 +899,8 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
                   selected={selected === c.id && selectedHost === s.hostKey}
                   onPick={() => onSelect(s.hostKey, c.id)}
                   onDrag={canGroup || dragOut ? (dt) => setChatDrag(dt, { hostKey: s.hostKey, chatId: c.id }) : undefined}
-                  onArchive={() => { updateChat(s.hostKey, c.id, { archived: c.archived ? 0 : 1 }).catch(() => {}); }}
+                  onArchive={() => tryIt(() => updateChat(s.hostKey, c.id, { archived: c.archived ? 0 : 1 })
+                    .then((next) => { if (next?.id) putChat(s.hostKey, next); }))}
                   onDelete={() => setAsking({ what: 'delete-chat', hostKey: s.hostKey, id: c.id, name: c.title })}
                   under={project ? c.project ?? null : s.kind === 'project' ? s.title : undefined}
                   heading={s.title}
@@ -879,7 +910,7 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
           );
         })}
         {listed && !!query.trim() && archiveHosts.length > 0 && <p style={{ fontSize: 12, color: C.mute }}>{t('archiveSearchScope')}</p>}
-        {listed && (archiveOpen || !list.length) && archiveHosts.map((key) => (
+        {listed && archiveHosts.filter(archiveButton).map((key) => (
           <div key={key}>
             <Button small face="outline" disabled={hosts[key].archiveLoading || hosts[key].status !== 'online'}
               onClick={() => { void useFleet.getState().loadArchive(key); }}
@@ -919,13 +950,13 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
       {asking?.what === 'delete' && (
         <DeleteGroupDialog
           name={asking.name}
-          onDelete={() => { deleteGroup(asking.hostKey, asking.id).catch(() => {}); }}
+          onDelete={() => { setFailed(null); return deleteGroup(asking.hostKey, asking.id); }}
           onClose={() => setAsking(null)}
         />
       )}
       {asking?.what === 'delete-chat' && (
         <DeleteChatDialog
-          onDelete={() => { deleteChat(asking.hostKey, asking.id).catch(() => {}); }}
+          onDelete={() => { setFailed(null); return deleteChat(asking.hostKey, asking.id); }}
           onClose={() => setAsking(null)}
         />
       )}

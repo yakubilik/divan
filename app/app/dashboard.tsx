@@ -326,7 +326,7 @@ function ProductTile({ project: p, index, now, onPress }: {
   const fell = p.cards.filter(stuck).length;
   const asking = Math.max(0, p.waiting - fell);
   const ln = line(p, now);
-  const fresh = freshness(p);
+  const fresh = freshness(p, now);
   const since = age(p, now);
   const counts = [
     ...(p.running > 0 ? [{ state: 'running' as State, n: p.running, word: T('cmWorking', { n: '' }).trim() }] : []),
@@ -540,7 +540,7 @@ function Project({ project: p, index, view, now, ago, face, onFace, onOpen }: {
   const T = useT();
   const t = useTokens();
   const stale = oldWords(p, now, ago);
-  const m = meta(p);
+  const m = meta(p, now);
   const metaLine = [
     m.stage ? (m.since ? T('pjSince', { stage: m.stage, date: m.since }) : m.stage) : '',
     m.machines.length ? T('pjRunsOn', { machines: m.machines.join(', ') }) : '',

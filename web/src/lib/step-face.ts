@@ -41,14 +41,18 @@ export interface StepFace {
 }
 
 const lines = (text: string) => (text ? text.replace(/\n$/, '').split('\n').length : 0);
+const cutText = (text: unknown): boolean => typeof text === 'string' && /… \(\+\d+\)$/.test(text);
+const EDIT_TOOLS = new Set(['Write', 'Edit', 'MultiEdit']);
 
 /** The lines one edit added and removed, or null when the step is not one that
  *  says (a Read, a command, an edit whose input was cut off). */
 export function countsOf(tool: string, input: any): Counts | null {
   if (!input || typeof input !== 'object') return null;
-  if (tool === 'Write') return typeof input.content === 'string' ? { add: lines(input.content), del: 0 } : null;
+  if (tool === 'Write') {
+    return typeof input.content === 'string' && !cutText(input.content) ? { add: lines(input.content), del: 0 } : null;
+  }
   if (tool === 'Edit') {
-    if (typeof input.new_string !== 'string') return null;
+    if (typeof input.new_string !== 'string' || cutText(input.new_string) || cutText(input.old_string)) return null;
     const d = lineDiff(String(input.old_string ?? ''), input.new_string);
     return { add: d.added.length, del: d.removed.length };
   }
@@ -57,6 +61,7 @@ export function countsOf(tool: string, input: any): Counts | null {
     let del = 0;
     for (const e of input.edits) {
       if (typeof e?.new_string !== 'string') continue;
+      if (cutText(e.new_string) || cutText(e.old_string)) return null;
       const d = lineDiff(String(e.old_string ?? ''), e.new_string);
       add += d.added.length;
       del += d.removed.length;
@@ -109,28 +114,37 @@ export interface ChangedFile {
   path: string;
   /** The file's own name. */
   name: string;
-  add: number;
-  del: number;
+  add: number | null;
+  del: number | null;
   /** The steps that changed it, in order. */
   ids: string[];
 }
 
 /** The files a run of steps changed, in the order each was first touched, with
- *  every edit to the same file added up. An edit that failed changed nothing. */
+ *  every edit to the same file added up. An edit that failed changed nothing;
+ *  one whose text was cut off lists the file without line counts. */
 export function changedFiles(steps: Step[]): ChangedFile[] {
   const out = new Map<string, ChangedFile>();
   for (const s of steps) {
-    if (s.kind !== 'tool' || s.isError || s.running) continue;
+    if (s.kind !== 'tool' || s.isError || s.running || !EDIT_TOOLS.has(s.tool)) continue;
     const path = typeof s.input?.file_path === 'string' ? s.input.file_path : null;
-    const counts = path ? countsOf(s.tool, s.input) : null;
-    if (!path || !counts) continue;
+    if (!path) continue;
+    const counts = countsOf(s.tool, s.input);
     const seen = out.get(path);
     if (seen) {
-      seen.add += counts.add;
-      seen.del += counts.del;
+      if (counts && seen.add != null && seen.del != null) {
+        seen.add += counts.add;
+        seen.del += counts.del;
+      } else {
+        seen.add = null;
+        seen.del = null;
+      }
       seen.ids.push(s.id);
     } else {
-      out.set(path, { path, name: path.split('/').pop() || path, ...counts, ids: [s.id] });
+      out.set(path, {
+        path, name: path.split('/').pop() || path,
+        add: counts ? counts.add : null, del: counts ? counts.del : null, ids: [s.id],
+      });
     }
   }
   return [...out.values()];

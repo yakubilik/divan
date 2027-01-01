@@ -161,7 +161,8 @@ def _json(raw, default):
 def _ticket(row: sqlite3.Row, last_event: dict | None,
             starts: list[tuple[float, int]], project: str | None,
             steps: list[dict], git: bool = True,
-            merged: str | None = None) -> dict:
+            merged: str | None = None,
+            depends_status: str | None = None) -> dict:
     card = _json(row["card"], {})
     verdict = _json(row["verdict"], None)
     notes = _json(row["notes"], [])
@@ -170,9 +171,13 @@ def _ticket(row: sqlite3.Row, last_event: dict | None,
         "title": row["title"],
         # A ticket put aside (`ustabasi hold`) is, for every reader that only
         # knows the older statuses, a queued one that does not start: `held`
-        # says why, and puts its card in the backlog (`divan.column_for`).
+        # says why. `paused` says the same and nothing else, and is what puts
+        # its card in the backlog (`divan.column_for`): the daemon also marks a
+        # blocked ticket `held` while Hermes has its question (`server._holds`),
+        # and that card stays where it is.
         "status": "queued" if row["status"] == "held" else row["status"],
         "held": row["status"] == "held",
+        "paused": row["status"] == "held",
         "stage": row["stage"],
         "round": row["round"],
         "repo": row["repo"],
@@ -200,6 +205,7 @@ def _ticket(row: sqlite3.Row, last_event: dict | None,
         # a card asked to start can say why it does not. Null where the queue
         # keeps none.
         "depends_on": _col(row, "depends_on"),
+        "depends_status": depends_status,
         "wake_at": _col(row, "wake_at"),
         "lane": _col(row, "lane"),
         # One `git log` per worktree, and that is a subprocess: twenty-five
@@ -371,13 +377,19 @@ def snapshot(project_for: Callable[[str], str | None] | None = None,
     paused = meta.get("paused_until")
     low = meta.get("disk_low_since")
     slots = _queue_config().get("slots")
+    status_by_id = {
+        r["id"]: ("queued" if r["status"] == "held" else r["status"])
+        for r in rows
+    }
     return {
         "available": True,
         "tickets": [
             _ticket(r, last.get(r["id"]), starts.get(r["id"], []),
                     _project(r["repo"], project_for),
                     _steps(by_ticket.get(r["id"], []), r["status"]), git,
-                    merged.get(r["id"]))
+                    merged.get(r["id"]),
+                    None if not _col(r, "depends_on")
+                    else status_by_id.get(_col(r, "depends_on"), "missing"))
             for r in rows
         ],
         "queue": {
@@ -395,12 +407,17 @@ def snapshot(project_for: Callable[[str], str | None] | None = None,
 #: How long the CLI is given to answer. `add` writes one row and prints a line;
 #: anything slower than this is a database somebody else is holding open.
 CLI_TIMEOUT = 20
-#: …and for `hold` and `release`, which wait for the supervisor's pass to end.
+#: …and for every command that changes a ticket the supervisor may be working
+#: on (hold, release, note, cancel, restart, delete, edit, priority): each waits
+#: for a running pass to end before it reads the ticket (the CLI's `_after_tick`,
+#: two minutes at most), so a pass that is busy merging or pushing is waited out
+#: instead of the command being stopped half way.
 HOLD_TIMEOUT = 150
 
 
-async def _cli(*args: str, stdin: str | None = None, timeout: float = CLI_TIMEOUT) -> str:
-    """Run the queue's CLI and hand back what it said, or raise what it said."""
+async def _cli(*args: str, stdin: str | None = None, timeout: float | None = None) -> str:
+    """Run the queue's CLI and hand back what it said, or raise what it said. `CLI_TIMEOUT`
+    unless the command waits for the queue's pass (`HOLD_TIMEOUT`)."""
     if not CLI.exists():
         raise ValueError("ustabasi is not installed on this machine")
     async with owned(
@@ -411,7 +428,7 @@ async def _cli(*args: str, stdin: str | None = None, timeout: float = CLI_TIMEOU
         try:
             out, _ = await asyncio.wait_for(
                 proc.communicate((stdin or "").encode() if stdin is not None else None),
-                timeout=timeout)
+                timeout=CLI_TIMEOUT if timeout is None else timeout)
         except asyncio.TimeoutError:
             raise ValueError("ustabasi did not answer")
         msg = (out or b"").decode(errors="replace").strip()
@@ -453,12 +470,12 @@ async def note(ticket_id: int, text: str) -> dict:
         raise ValueError("empty note")
     if len(text) > MAX_NOTE:
         raise ValueError("note too long")
-    return {"ok": True, "message": await _cli("note", str(int(ticket_id)), text)}
+    return {"ok": True, "message": await _cli("note", str(int(ticket_id)), text, timeout=HOLD_TIMEOUT)}
 
 
 async def cancel(ticket_id: int) -> dict:
     """Stop a ticket. A running one is killed with its process group."""
-    return {"ok": True, "message": await _cli("cancel", str(int(ticket_id)))}
+    return {"ok": True, "message": await _cli("cancel", str(int(ticket_id)), timeout=HOLD_TIMEOUT)}
 
 
 async def hold(ticket_id: int) -> dict:
@@ -473,7 +490,7 @@ async def release(ticket_id: int) -> dict:
 
 async def restart(ticket_id: int) -> dict:
     """Put a stopped or finished ticket back in the queue."""
-    return {"ok": True, "message": await _cli("restart", str(int(ticket_id)))}
+    return {"ok": True, "message": await _cli("restart", str(int(ticket_id)), timeout=HOLD_TIMEOUT)}
 
 
 async def delete(ticket_id: int, force: bool = False) -> dict:
@@ -483,7 +500,7 @@ async def delete(ticket_id: int, force: bool = False) -> dict:
     otherwise — commits are the one thing here that cannot be written again.
     """
     args = ["delete", str(int(ticket_id))] + (["--force"] if force else [])
-    return {"ok": True, "message": await _cli(*args)}
+    return {"ok": True, "message": await _cli(*args, timeout=HOLD_TIMEOUT)}
 
 
 async def edit(ticket_id: int, *, title: str | None = None, goal: str | None = None,
@@ -499,7 +516,7 @@ async def edit(ticket_id: int, *, title: str | None = None, goal: str | None = N
         args += ["--verify", verify_cmd]
     if done_criteria is not None:
         args += ["--criteria", *done_criteria]
-    return {"ok": True, "message": await _cli(*args)}
+    return {"ok": True, "message": await _cli(*args, timeout=HOLD_TIMEOUT)}
 
 
 async def prioritise(ticket_id: int, priority: int = 1) -> dict:
@@ -514,7 +531,8 @@ async def prioritise(ticket_id: int, priority: int = 1) -> dict:
     the refusal comes back as the sentence it printed.
     """
     return {"ok": True,
-            "message": await _cli("priority", str(int(ticket_id)), str(int(priority)))}
+            "message": await _cli("priority", str(int(ticket_id)), str(int(priority)),
+                                  timeout=HOLD_TIMEOUT)}
 
 
 # ── the stage and round history a ticket has been through ────────────────────
@@ -567,6 +585,25 @@ ENDED_BY = {
 # characters and this is a line on a checklist.
 MAX_STEP_NOTE = 120
 
+# The `check` events that say how a check came out, and the mark each gives.
+# The queue writes other `check` events too — a check waiting for the build or
+# check lock, getting it, a rerun it is not counting — and none of those is a
+# result: a check that has not run yet is not one that passed, and "retried
+# once, not counted" is not one that failed.
+CHECK_RESULTS = (
+    (re.compile(r"^verify_cmd passed\b|^no verify_cmd\b|\btaken as passed\b"), "ok"),
+    (re.compile(r"^verify_cmd failed\b|\bhandled as a failed check\b"), "failed"),
+)
+
+
+def _check_result(msg: str) -> str | None:
+    """How the check came out, when this `check` event says; None when it says
+    something else about the check."""
+    for pattern, outcome in CHECK_RESULTS:
+        if pattern.search(msg):
+            return outcome
+    return None
+
 
 def _steps(events: list[sqlite3.Row], status: str) -> list[dict]:
     """The ticket's steps, oldest first, each with how it ended.
@@ -618,8 +655,11 @@ def _steps(events: list[sqlite3.Row], status: str) -> list[dict]:
             # The check's own words on how it went. It is usually a step that
             # was handed out like any other and is already open, in which case
             # this closes it; where there is no verify_cmd the queue writes
-            # only this one event, and then it is the whole step.
-            outcome = "failed" if re.search(r"\bfail|\berror", msg, re.I) else "ok"
+            # only this one event, and then it is the whole step. Any other
+            # line about the check is not a step at all.
+            outcome = _check_result(msg.strip())
+            if outcome is None:
+                continue
             if out and "ended_at" not in out[-1] and out[-1]["stage"] == "check":
                 close(ev["ts"], outcome, line)
                 continue
@@ -1136,8 +1176,12 @@ def telemetry(ticket_id: int) -> dict | None:
     seen_tokens: dict[tuple[str, str], dict[str, float]] = {}
     runs: list[dict] = []
     basis: set[str] = set()
+    # The last run, by its place in `runs`, whose closing line carried a
+    # session's totals: what a run cut off before its own closing line used is
+    # in those totals only when a run after it resumed its session and closed.
+    last_totals: dict[str, int] = {}
 
-    for path, round_no, stage, started in found:
+    for index, (path, round_no, stage, started) in enumerate(found):
         ended = _mtime(path / "exit.code")
         live = ended is None and row["status"] == "running" and str(path) == str(current)
         if ended is None and not live:
@@ -1159,6 +1203,8 @@ def telemetry(ticket_id: int) -> dict | None:
                 cost = (cost or 0.0) + (r["cost"] - before if r["cost"] >= before else r["cost"])
                 seen_cost[sid] = r["cost"]
             if r["models"] is not None:
+                if sid:
+                    last_totals[sid] = index
                 tokens = tokens or dict.fromkeys((k for k, _, _ in TOKEN_KEYS), 0.0)
                 for name, now in r["models"].items():
                     before_m = seen_tokens.get((sid, name))
@@ -1186,12 +1232,12 @@ def telemetry(ticket_id: int) -> dict | None:
         })
 
     # A run that was cut off before its closing line is not lost if its session
-    # was picked up again: the next run's first line carries what it had used.
-    reported = {r["session"] for r, (path, *_) in zip(runs, found)
-                for line in _result_lines(path / "stdout.log")["results"]
-                if r["tokens"] is not None and line["session"] == r["session"]}
-    unreported = sum(1 for r in runs if r["model"] and not r["live"] and r["tokens"] is None
-                     and not (r["session"] and r["session"] in reported))
+    # was picked up again by a later run that closed: that run's totals carry
+    # what the cut-off one had used. A closing line of the same session from an
+    # earlier run says nothing about it.
+    unreported = sum(1 for i, r in enumerate(runs)
+                     if r["model"] and not r["live"] and r["tokens"] is None
+                     and not (r["session"] and last_totals.get(r["session"], -1) > i))
     for r in runs:
         del r["session"]
     counted = [r for r in runs if r["tokens"] is not None]

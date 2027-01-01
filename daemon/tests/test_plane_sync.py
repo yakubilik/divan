@@ -1,6 +1,7 @@
 """Plane's labels decide who does a work item; In Progress starts the queue."""
 import asyncio
 import json
+import subprocess
 import os
 from pathlib import Path
 import sqlite3
@@ -441,6 +442,8 @@ def queue_adapter(tmp_path, monkeypatch):
 
     state = tmp_path / "queue-state"
     config = tmp_path / "queue-config.json"
+    # the folder the tickets are filed for: the queue files a ticket only for a git repository
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     config.write_text(json.dumps({"artifact_language": "en", "nudge": False}))
     bindir = tmp_path / "queue-bin"
     bindir.mkdir()
@@ -504,6 +507,7 @@ def test_legacy_cli_refuses_keyed_filing_but_keeps_unkeyed_calls_compatible(tmp_
     legacy.write_text(f"#!{sys.executable}\n" + '''
 import argparse
 import json
+import subprocess
 from pathlib import Path
 import sys
 p = argparse.ArgumentParser()

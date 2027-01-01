@@ -51,8 +51,10 @@ function Tap({ onClick, title, current, drag, className, style, children }: {
   const here = current ? ('page' as const) : undefined;
   if (!onClick) return <div className={className} style={style} title={title} aria-current={here} {...drag}>{children}</div>;
   return (
-    <button type="button" className={className} onClick={onClick} title={title} aria-current={here} {...drag}
-      style={{ ...style, border: style.border ?? 'none', textAlign: 'left', cursor: 'pointer', font: 'inherit' }}>
+    <button type="button" className={className}
+      onClick={(e) => { e.stopPropagation(); onClick(); }}
+      title={title} aria-current={here} {...drag}
+      style={{ font: 'inherit', border: 'none', textAlign: 'left', cursor: 'pointer', ...style }}>
       {children}
     </button>
   );
@@ -748,7 +750,7 @@ export function SidePanel({ title, note, items, value, onChange, style }: {
               display: 'flex', alignItems: 'center', gap: 10, width: '100%', boxSizing: 'border-box',
               height: SIZE.sideRow, padding: '0 12px', borderRadius: RADIUS.nav, border: 'none',
               background: on ? T.s2 : 'transparent', color: on ? T.ink : T.ink2,
-              fontSize: 14, fontWeight: 500, font: 'inherit',
+              font: 'inherit', fontSize: 14, fontWeight: 500,
               cursor: onChange ? 'pointer' : 'default', textAlign: 'left',
             }}
           >
@@ -1592,19 +1594,35 @@ export function Table({ columns, rows, empty, style }: {
         {columns.map((c, i) => <span key={i} style={{ minWidth: 0 }}>{c.label ?? ''}</span>)}
       </div>
       {rows.map((row) => (
-        <Tap key={row.key} onClick={row.onClick} title={row.title}
+        <div key={row.key}
+          role={row.onClick ? 'button' : undefined}
+          tabIndex={row.onClick ? 0 : undefined}
+          title={row.title}
+          onClick={row.onClick && ((e) => {
+            const hit = (e.target as { closest?: (s: string) => unknown } | null)?.closest?.(
+              'button, a, input, select, textarea, [role="button"]',
+            );
+            if (hit && hit !== e.currentTarget) return;
+            e.stopPropagation();
+            row.onClick!();
+          })}
+          onKeyDown={row.onClick && ((e) => {
+            if (e.target !== e.currentTarget) return;
+            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); row.onClick!(); }
+          })}
           className={row.wash && row.tone ? 'dv-tinted' : undefined} style={{
           ...grid, alignItems: 'center', padding: '13px 18px', width: '100%',
           boxSizing: 'border-box', color: T.ink,
           borderTop: `1px solid ${T.line}`,
           background: row.wash && row.tone ? toneColours(row.tone).bg : 'transparent',
+          cursor: row.onClick ? 'pointer' : undefined,
         }}>
           {row.cells.map((cell, i) => (
             <span key={i} style={{ minWidth: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
               {cell}
             </span>
           ))}
-        </Tap>
+        </div>
       ))}
       {!rows.length && !!empty && (
         <div style={{
@@ -1775,7 +1793,7 @@ export function Choice<T extends string>({ value, options, onChange, label, styl
             style={{
               height: 30, padding: '0 14px', borderRadius: RADIUS.mark, border: 'none',
               display: 'flex', alignItems: 'center', whiteSpace: 'nowrap',
-              fontSize: 13, fontWeight: 500, font: 'inherit',
+              font: 'inherit', fontSize: 13, fontWeight: 500,
               background: on ? T.s1 : 'transparent', color: on ? T.ink : T.ink2,
               boxShadow: on ? SHADOW.lift : undefined,
               cursor: onChange ? 'pointer' : 'default',

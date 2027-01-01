@@ -88,6 +88,17 @@ class HandsOnTest(LoopCase):
         self.run_cli("restart", str(tid))
         self.assertEqual(self.row(tid)["round"], 3)
 
+    def test_restart_after_a_merge_only_round_is_a_whole_round_again(self):
+        """A round that only resolved a merge conflict is not what a restart asks for: the
+        worker's own brief and the verifier come back, whatever round the ticket ended in."""
+        from ustabasi import supervisor
+        tid = self.ticket()
+        self.set_status(tid, status="done", round=2, merge_round=2, wake_at=4102444800)
+        self.run_cli("restart", str(tid))
+        row = self.row(tid)
+        self.assertFalse(supervisor.in_merge_round(row))
+        self.assertIsNone(row["wake_at"])
+
     def test_restart_refuses_one_that_is_running(self):
         tid = self.ticket()
         self.set_status(tid, status="running")
@@ -114,6 +125,16 @@ class HandsOnTest(LoopCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("goal", r.stdout + r.stderr)
         self.assertEqual(json.loads(self.row(tid)["card"])["goal"], "add feature.txt")
+
+    def test_edit_refuses_a_criteria_list_emptied_out(self):
+        tid = self.ticket()
+        for args in (["--criteria"], ["--criteria", "  "], ["--title", "New title", "--criteria"]):
+            r = self.run_cli("edit", str(tid), *args, check=False)
+            self.assertNotEqual(r.returncode, 0, args)
+            self.assertIn("no done criteria", r.stdout + r.stderr)
+        self.assertEqual(json.loads(self.row(tid)["card"])["done_criteria"],
+                         ["feature.txt exists", "has a test"])
+        self.assertEqual(self.row(tid)["title"], "Fake feature")
 
     def test_edit_refuses_the_card_a_worker_is_holding(self):
         tid = self.ticket()
@@ -221,10 +242,75 @@ class HandsOnTest(LoopCase):
                                   cwd=self.repo, capture_output=True, text=True).stdout
         self.assertIn(f"ustabasi/{tid}-x", branches)
 
+    def test_delete_of_a_done_ticket_frees_the_ones_waiting_for_it(self):
+        done, waiting = self.ticket(), self.ticket()
+        self.set_status(done, status="done")
+        self.set_status(waiting, depends_on=done)
+        out = self.run_cli("delete", str(done)).stdout
+        self.assertIn(f"#{waiting} no longer wait", out)
+        self.assertIsNone(self.row(waiting)["depends_on"])
+        self.assertIn("depends", self.run_cli("show", str(waiting), "--events", "20").stdout)
+
+    def test_delete_of_an_unfinished_ticket_others_wait_for_is_refused(self):
+        first, waiting = self.ticket(), self.ticket()
+        self.set_status(waiting, depends_on=first)
+        r = self.run_cli("delete", str(first), check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(f"#{waiting} waits for it", r.stdout + r.stderr)
+        self.assertIsNotNone(self.row(first))
+        self.assertEqual(self.row(waiting)["depends_on"], first)
+
     def test_delete_of_an_unknown_ticket_says_so(self):
         r = self.run_cli("delete", "4242", check=False)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("no such ticket", r.stdout + r.stderr)
+
+
+    # ── a worktree taken away by hand ──────────────────────────────────────
+
+    def test_clean_refuses_a_ticket_whose_work_is_under_way(self):
+        tid = self.ticket()
+        work = self.tmp / "wt"
+        subprocess.run(["git", "worktree", "add", "-q", "-b", f"ustabasi/{tid}-x", str(work)],
+                       cwd=self.repo, check=True, capture_output=True)
+        (work / "half-done.txt").write_text("not committed yet\n")
+        for fields in ({"status": "running"}, {"status": "queued", "stage": "check"},
+                       {"status": "held", "held_from": "queued"}):
+            self.set_status(tid, worktree=str(work), **fields)
+            r = self.run_cli("clean", str(tid), check=False)
+            self.assertNotEqual(r.returncode, 0, fields)
+            self.assertIn("work in progress", r.stdout + r.stderr)
+            self.assertTrue((work / "half-done.txt").exists(), fields)
+        self.set_status(tid, status="blocked")
+        self.assertIn("worktree removed", self.run_cli("clean", str(tid)).stdout)
+        self.assertFalse(work.exists())
+
+    # ── a word to a ticket nobody is running ───────────────────────────────
+
+    def test_say_to_a_blocked_ticket_answers_it(self):
+        tid = self.ticket()
+        self.set_status(tid, status="blocked", escalation="Which option?")
+        out = self.run_cli("say", str(tid), "the second one").stdout
+        self.assertIn("re-queued for the worker", out)
+        row = self.row(tid)
+        self.assertEqual((row["status"], row["escalation"]), ("queued", None))
+        self.assertEqual(json.loads(row["notes"])[-1]["text"], "the second one")
+
+    # ── where the work is ──────────────────────────────────────────────────
+
+    def test_add_keeps_the_repository_it_was_typed_in_and_refuses_one_that_is_not(self):
+        flags = ("--title", "Here", "--goal", "g", "--done", "d")
+        r = subprocess.run([sys.executable, "-m", "ustabasi.cli", "add", "--repo", ".", *flags],
+                           cwd=self.repo, env={**self.env, "PYTHONPATH": str(ROOT)},
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        tid = int(r.stdout.split("#")[1].split()[0])
+        self.assertEqual(self.row(tid)["repo"], str(self.repo))
+        plain = self.tmp / "not-a-repo"
+        plain.mkdir()
+        r = self.run_cli("add", "--repo", str(plain), *flags, check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("not a git repository", r.stdout + r.stderr)
 
 
 if __name__ == "__main__":

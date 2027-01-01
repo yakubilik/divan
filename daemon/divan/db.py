@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import asyncio
+import logging
+import os
 import sqlite3
 import threading
 import time
@@ -20,15 +22,18 @@ from . import divan as divanmod
 from . import residents as residentsmod
 from . import lang
 from .providers.base import DROPPED_NOTE, EXPIRED
-from . import attachments, filing, secret_values
+from . import attachments, config, filing, secret_values, utf8
+
+log = logging.getLogger("rac.db")
 
 # The chat row's own text, shown in every list: a known keychain value is
-# blanked in it before it is written (`secret_values`), as in an event.
+# blanked in it before it is written (`secret_values`), as in an event, and
+# half of a surrogate pair, which SQLite cannot write, is replaced (`utf8`).
 ROW_TEXT = ("title", "last_preview")
 
 
 def _scrubbed(fields: dict, keys) -> dict:
-    return {k: secret_values.scrub(fields[k]) for k in keys if isinstance(fields.get(k), str)}
+    return {k: utf8.text(secret_values.scrub(fields[k])) for k in keys if isinstance(fields.get(k), str)}
 
 
 SCHEMA = """
@@ -91,18 +96,53 @@ CREATE INDEX IF NOT EXISTS idx_deliveries_pending ON deliveries(chat_id, state, 
 """
 
 
+def _private(path: Path) -> None:
+    """The database, readable and writable by this user alone whatever the
+    umask: every chat's text is in it. Made 0600 before SQLite opens it, which
+    gives its `-wal` and `-shm` the same mode, and a file from before is set
+    to it too. Its folder, when this makes it, is 0700."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        os.close(os.open(path, os.O_WRONLY | os.O_CREAT, 0o600))
+    except OSError:
+        pass
+    for name in (path.name, path.name + "-wal", path.name + "-shm", path.name + "-journal"):
+        if (path.parent / name).exists():
+            config.owner_only(path.parent / name, 0o600)
+
+
+# A routine's report is stored once per run however often it is delivered
+# (`append_event`). This index finds the run's message among every chat's
+# events without reading them all; the lookup names the same WHERE, word for
+# word, which is what lets SQLite use it. A payload that is not JSON is left
+# out of it rather than failing the write.
+ROUTINE_REPORT = ("type='message.assistant' AND json_valid(payload)"
+                  " AND json_extract(payload,'$.origin.kind')='routine'")
+ROUTINE_INDEX = ("CREATE INDEX IF NOT EXISTS idx_events_routine_run"
+                 " ON events(json_extract(payload,'$.origin.run_id')) WHERE " + ROUTINE_REPORT)
+
+
 def new_id() -> str:
     return uuid.uuid4().hex[:12]
 
 
 def _chat_row(r: sqlite3.Row) -> dict:
-    """A chat as the clients get it: `bg` is stored as JSON and sent as a list."""
+    """A chat as the clients get it: `bg` and `done_times` are stored as JSON."""
     d = dict(r)
     try:
         bg = json.loads(d.get("bg") or "[]")
     except (TypeError, ValueError):
         bg = []
     d["bg"] = bg if isinstance(bg, list) else []
+    raw_times = d.get("done_times")
+    if raw_times is None:
+        d["done_times"] = None
+    else:
+        try:
+            parsed = json.loads(raw_times)
+            d["done_times"] = [float(x) for x in parsed] if isinstance(parsed, list) else None
+        except (TypeError, ValueError):
+            d["done_times"] = None
     return d
 
 
@@ -218,12 +258,17 @@ class DB:
     def __init__(self, path: Path):
         self.view_lock = asyncio.Lock()
         self._lock = threading.RLock()
-        path.parent.mkdir(parents=True, exist_ok=True)
+        _private(path)
         self._c = sqlite3.connect(str(path), check_same_thread=False, factory=_LockedConn)
         self._lock = self._c._lock
         self._c.row_factory = sqlite3.Row
         self._c.execute("PRAGMA journal_mode=WAL")
         self._c.executescript(SCHEMA)
+        try:
+            self._c.execute(ROUTINE_INDEX)
+        except sqlite3.Error as exc:
+            # Without it a report is still stored once; finding the run reads further.
+            log.warning("the index of routine reports could not be made: %s", exc)
         self._migrate()
         divanmod.migrate(self._c)
         cols = {r["name"] for r in self._all("PRAGMA table_info(chats)")}
@@ -412,6 +457,23 @@ class DB:
             "WHERE d.chat_id=? AND d.client_id=?", (chat_id, client_id))
         return {"attachments": [], **json.loads(row["payload"]), **dict(row)} if row else None
 
+    def finish_voice(self, chat_id: str, seq: int, text: str, files: list[dict]) -> dict | None:
+        """Update history and append the change for readers past the receipt,
+        in one transaction. A stopped or deleted message stays stopped."""
+        with self._lock, self._c:
+            row = self._one("SELECT e.payload FROM events e JOIN deliveries d ON e.seq=d.seq "
+                            "WHERE e.chat_id=? AND e.seq=? AND d.state IN ('pending','held')", (chat_id, seq))
+            if not row:
+                return None
+            change = secret_values.scrub_obj({"text": text, "attachments": files})
+            self._c.execute("UPDATE events SET payload=? WHERE seq=?",
+                            (utf8.dumps({**json.loads(row["payload"]), **change}), seq))
+            return self.append_event(chat_id, "message.transcribed", {"seq": seq, **change})
+
+    def first_message(self, chat_id: str) -> int | None:
+        row = self._one("SELECT MIN(seq) FROM events WHERE chat_id=? AND type='message.user'", (chat_id,))
+        return row[0] if row else None
+
     def delivery_state(self, seq: int, state: str, turn_id: str | None = None) -> dict | None:
         with self._lock, self._c:
             changed = self._c.execute("UPDATE deliveries SET state=?, turn_id=?, "
@@ -549,7 +611,7 @@ class DB:
                     data["cost_total_usd"] = raw
                     self._c.execute(
                         "UPDATE events SET payload=? WHERE seq=?",
-                        (json.dumps(data, ensure_ascii=False), r["seq"]),
+                        (utf8.dumps(data), r["seq"]),
                     )
                 self._c.execute("UPDATE chats SET total_cost_usd=? WHERE id=?", (total, cid))
             self._c.execute(
@@ -624,8 +686,8 @@ class DB:
                               # many messages had been sent when it was last looked at (`naming`)
                               ("title_by", "TEXT"), ("named_at", "INTEGER DEFAULT 0"),
                               # what the chat is working on, in a line, and what has
-                              # been done in it, a line each (`recap`)
-                              ("task", "TEXT"), ("done", "TEXT"),
+                              # been done in it, a line each (`recap`), with when each first appeared
+                              ("task", "TEXT"), ("done", "TEXT"), ("done_times", "TEXT"),
                               # the list's lights (`mark_chat`): when a turn last
                               # ended and whether it failed, when somebody last
                               # looked, and what the chat left running in the
@@ -729,6 +791,11 @@ class DB:
     def get_chat(self, cid: str) -> dict | None:
         r = self._one(self._CHATS + " WHERE chats.id=?", (cid,))
         return _chat_row(r) if r else None
+
+    def chat_totals(self) -> tuple[int, float]:
+        """(chat_count, total_cost_usd) across every chat, archived or not."""
+        r = self._one("SELECT COUNT(*) AS n, COALESCE(SUM(total_cost_usd), 0.0) AS cost FROM chats")
+        return (int(r["n"]), float(r["cost"] or 0.0)) if r else (0, 0.0)
 
     def file_chat(self, cid: str) -> None:
         """Put a chat under the product it is work on (`filing`).
@@ -877,17 +944,38 @@ class DB:
             self._c.commit()
         return self.get_chat(cid)
 
-    def recap_chat(self, cid: str, task: str, done: list[str]) -> dict | None:
+    def recap_chat(self, cid: str, task: str, done: list[str],
+                   *, now: float | None = None) -> dict | None:
         """Write down what a chat is for and what came of it (`recap`).
 
         Without touching `updated_at`, for the reason `file_chat` gives: being
         summed up is not moving.
         """
-        task = secret_values.scrub(task)
-        done = [secret_values.scrub(d) for d in done]
+        task = utf8.text(secret_values.scrub(task))
+        done = [utf8.text(secret_values.scrub(d)) for d in done]
         with self._lock:
-            self._c.execute("UPDATE chats SET task=?, done=? WHERE id=?",
-                            (task, "\n".join(done), cid))
+            # Unchanged lines keep the timestamp they first appeared at; lines
+            # from before timestamps existed keep 0.0.
+            stamp = time.time() if now is None else float(now)
+            row = self._one("SELECT done, done_times FROM chats WHERE id=?", (cid,))
+            had_times: dict[str, float] = {}
+            if row is not None:
+                old_lines = [l.strip() for l in (row["done"] or "").split("\n") if l.strip()]
+                old_raw = row["done_times"]
+                old_list: list[float] | None = None
+                if old_raw is not None:
+                    try:
+                        parsed = json.loads(old_raw)
+                        if isinstance(parsed, list):
+                            old_list = [float(x) for x in parsed]
+                    except (TypeError, ValueError):
+                        old_list = None
+                for idx, line in enumerate(old_lines):
+                    if line not in had_times:
+                        had_times[line] = old_list[idx] if old_list is not None and idx < len(old_list) else 0.0
+            times = [had_times.get(d.strip(), stamp) for d in done]
+            self._c.execute("UPDATE chats SET task=?, done=?, done_times=? WHERE id=?",
+                            (task, "\n".join(done), json.dumps(times), cid))
             self._c.commit()
         return self.get_chat(cid)
 
@@ -999,9 +1087,8 @@ class DB:
                 origin = payload.get("origin") or {}
                 if type_ == "message.assistant" and origin.get("kind") == "routine" and origin.get("run_id"):
                     previous = self._one(
-                        "SELECT * FROM events WHERE type='message.assistant' "
-                        "AND json_extract(payload,'$.origin.kind')='routine' "
-                        "AND json_extract(payload,'$.origin.run_id')=? LIMIT 1", (origin["run_id"],))
+                        f"SELECT * FROM events WHERE {ROUTINE_REPORT}"
+                        " AND json_extract(payload,'$.origin.run_id')=? LIMIT 1", (origin["run_id"],))
                     if previous:
                         return self._event_row(previous)
                 if type_ in ("turn.done", "turn.error") and turn_id:
@@ -1010,7 +1097,7 @@ class DB:
                     payload = {**payload, "deliveries": [{"seq": r["seq"], "state": "done"} for r in rows]}
                 cur = self._c.execute(
                     "INSERT INTO events (chat_id,type,payload,ts) VALUES (?,?,?,?)",
-                    (chat_id, type_, json.dumps(payload, ensure_ascii=False), ts),
+                    (chat_id, type_, utf8.dumps(payload), ts),
                 )
                 try:
                     seq = cur.lastrowid

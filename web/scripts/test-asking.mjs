@@ -333,6 +333,9 @@ group('a chat holding a structured question and an approval answers through its 
     winId() === 'chat:studio:q1' && !!here.querySelector('form') && here.textContent.includes('Which pricing model?')
       && !!btn('Allow', here), here?.textContent?.slice(0, 160));
   asked.length = 0;
+  // An approval card's answers are pressed once it has been on screen a moment.
+  const { APPROVAL_SETTLE_MS } = await load('src/components/Timeline.js');
+  await act(() => new Promise((r) => setTimeout(r, APPROVAL_SETTLE_MS + 50)));
   await click([...here.querySelectorAll('form button')].find((b) => b.textContent.includes('Usage')));
   await click(btn('Submit answers', here));
   await click(btn('Allow', here));

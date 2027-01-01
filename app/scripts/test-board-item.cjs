@@ -143,6 +143,21 @@ async function deciding() {
       { item_id: 'i69', decision: 'reject', note: 'Not with made-up text' }])]);
   r.close();
 
+  // The request as it is now, with the repository and branch it goes into,
+  // is what is approved: its digest goes with the approval. Before the
+  // request itself has been read there is nothing to decide.
+  const now = { ...F.REQUEST, request: { ...F.REQUEST.request, title: 'Dark mode, and a new font', digest: 'a'.repeat(64) } };
+  const d = await open(Item, { detail: now }, ITEM(now));
+  const shown = d.text();
+  await d.press('Approve');
+  d.close();
+  const unread = await open(Item, { detail: null }, ITEM(F.REQUEST));
+  checks.push(['the admin approves the request as it is shown, its title, repository and branch, and nothing before it is read',
+    shown.includes('Dark mode, and a new font') && shown.includes('quire · dark')
+    && eq(d.calls.map((c) => c.data), [{ item_id: 'i69', decision: 'approve', digest: 'a'.repeat(64) }])
+    && !unread.find('Approve').length && !unread.find('Reject').length]);
+  unread.close();
+
   for (const [name, detail] of [['a question', F.ASKING], ['a request', F.REQUEST]]) {
     const w = await open(Item, { who: 'sam', detail }, ITEM(detail));
     checks.push([`anybody else reads "Waiting for Yakup" under ${name}, and no button`,
@@ -205,6 +220,18 @@ async function reading() {
       eq(polled, []) && eq(typing, [['Activity', 760]]) && eq(s.calls.map((c) => [c.type, c.data.text]), [['board.comment', 'Thanks']])
       && eq(SENT, [['Activity', 'end']])],
   );
+  // Words typed while a comment is on its way stay in the box once it has gone.
+  let arrived;
+  R.store.set({ writeBoard: (host, type, data) => { s.calls.push({ host, type, data });
+    return new Promise((done) => { arrived = () => done({ event: null }); }); } });
+  s.redraw();
+  await s.type('Leave a comment', 'On it');
+  await s.press('Send');
+  await s.type('Leave a comment', 'On it and one more thing');
+  await act(async () => { arrived(); });
+  await flush();
+  checks.push(['words typed while a comment is being sent stay in the box after it has gone',
+    R.state().drafts['board-comment:h1:i66']?.text === 'and one more thing']);
   // The foot is outside every scroll view and inside the view the keyboard lifts.
   const above = [];
   for (let n = s.field('Leave a comment').parent; n; n = n.parent) above.push(n.type);

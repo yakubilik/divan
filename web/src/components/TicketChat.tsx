@@ -5,13 +5,14 @@ import { AgentOrb } from '../ui/orb';
 import { uptime } from '../lib/format';
 import { Bubble, Prose } from './Bubble';
 import {
-  answerable, conversation, hasDetails, noteHint, voiceOf, type Ticket,
+  answerable, cardChanges, conversation, hasDetails, noteHint, voiceOf, type CardFields, type Ticket,
 } from '../lib/ustabasi';
 import { current as currentStep, flow, STEP_MARK, stepNote, stepOn, type Round, type Step } from '../lib/flow';
 import { useRun } from '../lib/run';
 import { RunLog } from './RunLog';
 import { MicButton, MicNote, useMic } from './Mic';
 import { appendSpeech } from '../lib/dictate';
+import { draftText, ticketDraft, unsent, useDrafts } from '../lib/drafts';
 import { cancelTicket, deleteTicket, editTicket, prioritiseTicket, restartTicket } from '../lib/actions';
 import { locale as uiLocale, t as tl } from '../lib/i18n';
 import { verdictWord } from '../lib/ustabasi';
@@ -54,6 +55,18 @@ function Who({ from, ts, right }: { from: string; ts: number; right?: boolean })
     }}>
       <span style={{ color: VOICE_COLOR[from] ?? C.faint }}>{from === 'you' ? tl('ustabasiYou') : from}</span>
       <span>· {when(ts)}</span>
+    </div>
+  );
+}
+
+/** What was said, in the half of the conversation its speaker is on: a
+ *  person's words as a bubble on the right, the queue's on the left as plain
+ *  words, the way a chat draws what came back. */
+function Said({ from, text }: { from: string; text: string }) {
+  if (from === 'you') return <Bubble><Prose text={text} /></Bubble>;
+  return (
+    <div data-said={from} style={{ paddingRight: 32, fontSize: 15, lineHeight: '23px', minWidth: 0 }}>
+      <Prose text={text} />
     </div>
   );
 }
@@ -116,11 +129,20 @@ function Details({ t }: { t: Ticket }) {
   );
 }
 
-/** The box at the bottom, and the one line saying what sending it will do. */
+/** The box at the bottom, and the one line saying what sending it will do.
+ *
+ *  What is in it is the ticket's draft (`lib/drafts.ts`): it is there again
+ *  when the ticket is opened again, and it leaves the box only once the queue
+ *  has taken it. A note that was refused, or lost on the way, is still here to
+ *  send again, beside what the queue said about it. */
 function Composer({ t, hostKey, busy, error, onSend }: {
-  t: Ticket; hostKey: string | null; busy: boolean; error: string | null; onSend: (text: string) => void;
+  t: Ticket; hostKey: string | null; busy: boolean; error: string | null;
+  /** Whether the queue took it. */
+  onSend: (text: string) => Promise<boolean>;
 }) {
-  const [text, setText] = useState('');
+  const key = ticketDraft(hostKey ?? '', t.id);
+  const text = useDrafts((d) => draftText(d, key));
+  const setText = (next: string | ((was: string) => string)) => useDrafts.getState().setText(key, next);
   const ref = useRef<HTMLTextAreaElement>(null);
   const mic = useMic({ hostKey, onCommit: (chunk) => setText((prev) => appendSpeech(prev, chunk)) });
   // Words not yet committed are shown where they will land; typing takes them over.
@@ -140,8 +162,9 @@ function Composer({ t, hostKey, busy, error, onSend }: {
     if (mic.state !== 'idle') { mic.stop(); return; }
     const body = text.trim();
     if (!body || busy) return;
-    onSend(body);
-    setText('');
+    // What was typed while it was on its way is the next note.
+    const typed = text;
+    void onSend(body).then((took) => { if (took) setText((was) => unsent(was, typed)); });
   };
 
   const ready = !!text.trim();
@@ -294,7 +317,7 @@ function Act({ label, danger, busy, onClick }: {
  *  be one criterion nobody can mark. */
 function CardEditor({ t, busy, onSave, onClose }: {
   t: Ticket; busy: boolean;
-  onSave: (card: { title: string; goal: string; done_criteria: string[]; verify_cmd: string }) => void;
+  onSave: (card: CardFields) => void;
   onClose: () => void;
 }) {
   const [title, setTitle] = useState(t.title);
@@ -360,6 +383,10 @@ export function TicketChat({ t, tone, hostKey, onClose, onNote, onChanged }: {
   const [asking, setAsking] = useState<'delete' | null>(null);
   const [editing, setEditing] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
+  /** The editor, the question before a delete, and what the queue said about
+   *  the last thing done: each is asked for from the head, and is drawn down
+   *  in the conversation, so it is brought to where it can be read. */
+  const answerRef = useRef<HTMLDivElement>(null);
   /** whether the end is what is being read. The wall re-reads the queue every
    *  few seconds, and a note arriving while somebody is halfway up a report
    *  must not drag them back down to the bottom of it. */
@@ -372,7 +399,7 @@ export function TicketChat({ t, tone, hostKey, onClose, onNote, onChanged }: {
   const at = currentStep(rounds);
   // …and what the agent on it is doing right now, drawn under the step it
   // belongs to rather than as a wall of its own.
-  const run = useRun(hostKey, t.id);
+  const run = useRun(hostKey, t.id, t);
   /** The question a stopped ticket ended on, which is the only thing here
    *  addressed to a person. */
   const asked = (t.ask || t.escalation || '').trim();
@@ -457,25 +484,29 @@ export function TicketChat({ t, tone, hostKey, onClose, onNote, onChanged }: {
     return () => cancelAnimationFrame(frame);
   }, [rounds.length, at?.step.stage, mine.length, run.turns.length, run.live, run.loading]);
 
-  const send = useCallback(async (text: string) => {
-    const mark = { id: `local-${Date.now()}`, ts: Date.now() / 1000, text };
+  const send = useCallback(async (text: string): Promise<boolean> => {
     // Answering is asking to be shown the answer, wherever the reading had
     // got to.
     stick.current = true;
-    setPending((p) => [...p, mark]);
     setBusy(true);
     setError(null);
     try {
       await onNote(text);
+      // In the conversation once the queue has it; until then it is the box's.
+      setPending((p) => [...p, { id: `local-${Date.now()}`, ts: Date.now() / 1000, text }]);
+      return true;
     } catch (e: any) {
-      // A note the queue refused is not in the conversation, whatever the
-      // screen said for a second.
-      setPending((p) => p.filter((x) => x.id !== mark.id));
       setError(e?.message || tl('ticketChTheQueueRefusedThat'));
+      return false;
     } finally {
       setBusy(false);
     }
   }, [onNote]);
+
+  useEffect(() => {
+    const el = answerRef.current;
+    if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest' });
+  }, [editing, asking, said]);
 
   return (
     <div
@@ -599,13 +630,13 @@ export function TicketChat({ t, tone, hostKey, onClose, onNote, onChanged }: {
             {notes.map((n) => (
               <div key={n.id}>
                 <Who from={n.from} ts={n.ts} right={n.from === 'you'} />
-                <Bubble><Prose text={n.text} /></Bubble>
+                <Said from={n.from} text={n.text} />
               </div>
             ))}
             {mine.map((p) => (
               <div key={p.id}>
                 <Who from="you" ts={p.ts} right />
-                <Bubble><Prose text={p.text} /></Bubble>
+                <Said from="you" text={p.text} />
               </div>
             ))}
             {/* …and on a ticket that stopped on a question, that question is
@@ -614,15 +645,20 @@ export function TicketChat({ t, tone, hostKey, onClose, onNote, onChanged }: {
             {!!tail && !answerable(t.status) && !t.held && (
               <div>
                 <Who from={tail.from} ts={tail.ts} right={tail.from === 'you'} />
-                <Bubble><Prose text={tail.text} /></Bubble>
+                <Said from={tail.from} text={tail.text} />
               </div>
             )}
+            {(editing || asking === 'delete' || !!said) && (
+            <div ref={answerRef} style={{ display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 }}>
             {editing && (
               <CardEditor
                 t={t} busy={doing === 'edit'}
                 onClose={() => setEditing(false)}
-                onSave={(card) => act('edit',
-                  () => editTicket(hostKey!, t.id, card), () => setEditing(false))}
+                onSave={(card) => {
+                  const changes = cardChanges(t, card);
+                  if (!Object.keys(changes).length) { setEditing(false); return; }
+                  void act('edit', () => editTicket(hostKey!, t.id, changes), () => setEditing(false));
+                }}
               />
             )}
             {asking === 'delete' && (
@@ -645,6 +681,8 @@ export function TicketChat({ t, tone, hostKey, onClose, onNote, onChanged }: {
               <div style={{ ...mono, fontSize: 11.5, color: C.mute, marginRight: 32 }}>
                 {said}
               </div>
+            )}
+            </div>
             )}
             {hasDetails(t) && <Details t={t} />}
           </div>

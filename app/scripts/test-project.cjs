@@ -909,6 +909,17 @@ for (const scheme of ['dark', 'light']) {
       /name="branch\/\[id\]"/.test(layout)],
     ['the branch page\u2019s own judgements and parts went with it',
       !fs.existsSync(path.join(root, 'src/branch.ts')) && !fs.existsSync(path.join(root, 'src/components/branch.tsx'))],
+    ['a planned future milestone is not reported as the day the product reached its stage',
+      (() => {
+        const past = NOW - 10 * DAY;
+        const future = NOW + 30 * DAY;
+        const base = { stage: 'live', machines: ['studio'] };
+        return P.meta({ ...base, milestones: [{ id: 'f', at: future, title: 'Launch', note: '', kind: 'live' }] }, NOW).since === null
+          && P.meta({ ...base, milestones: [
+            { id: 'p', at: past, title: 'Soft launch', note: '', kind: 'live' },
+            { id: 'f', at: future, title: 'Public launch', note: '', kind: 'live' },
+          ] }, NOW).since === P.day(past);
+      })()],
   );
 }
 

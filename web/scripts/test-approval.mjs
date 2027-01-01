@@ -19,7 +19,9 @@ const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost/' });
 Object.assign(globalThis, { window: dom.window, document: dom.window.document, HTMLElement: dom.window.HTMLElement, localStorage: dom.window.localStorage, IS_REACT_ACT_ENVIRONMENT: true });
 const { createElement: h, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
-const { Timeline } = await import(pathToFileURL(join(out, 'src/components/Timeline.js')));
+const { Timeline, APPROVAL_SETTLE_MS } = await import(pathToFileURL(join(out, 'src/components/Timeline.js')));
+// A card that has just come up takes no answer for a moment.
+const settle = () => act(() => new Promise((r) => setTimeout(r, APPROVAL_SETTLE_MS + 50)));
 const root = createRoot(document.getElementById('root'));
 let id = 0;
 const sent = [];
@@ -27,6 +29,7 @@ let fail = false;
 async function show(input) {
   id++;
   await act(async () => root.render(h(Timeline, { hostKey: 'test', items: [{ id: String(id), kind: 'approval', ts: 1, requestId: `r${id}`, tool: 'Codex request', input, preview: '', danger: false, decision: null }], onRespond: async (...args) => { sent.push(args); if (fail) throw new Error('offline'); } })));
+  await settle();
 }
 const button = (text) => [...document.querySelectorAll('button')].find((el) => el.textContent.includes(text));
 const click = async (text) => { const el = button(text); assert.ok(el, text); await act(async () => el.click()); };
@@ -76,6 +79,7 @@ assert.equal(button('Always allow'), undefined);
 // command it would run is not shown.
 id++;
 await act(async () => root.render(h(Timeline, { hostKey: 'test', items: [{ id: String(id), kind: 'approval', ts: 1, requestId: `r${id}`, tool: 'Bash', input: { command: 'curl -X POST https://api.elevenlabs.io/v1/x', description: 'A voice test on ElevenLabs, about $3' }, preview: 'curl -X POST https://api.elevenlabs.io/v1/x', danger: true, reason: 'spends money: a paid API call to api.elevenlabs.io', decision: null }], onRespond: async (...args) => { sent.push(args); } })));
+await settle();
 assert.match(document.body.textContent, /This agent will spend money!/);
 assert.match(document.body.textContent, /A voice test on ElevenLabs, about \$3/);
 assert.doesNotMatch(document.body.textContent, /curl|api\.elevenlabs\.io\/v1/);

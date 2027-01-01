@@ -63,6 +63,8 @@ export interface Chat {
    *  daemon older than the product's Today. */
   task?: string | null;
   done?: string | null;
+  /** When each line of `done` first appeared, in seconds. */
+  done_times?: number[] | null;
   /** When a turn last ended here, and whether it ended in an error; when
    *  somebody last looked (`chat.seen`, from any screen); and what the chat
    *  left running in the background after its turn ended. Absent from a
@@ -87,6 +89,8 @@ export interface Group { id: string; name: string; sort: number; created_at: num
 export interface HostInfo {
   name: string; os: string; os_version: string; daemon_version: string;
   uptime_s: number; active_sessions: number; connected_devices: number;
+  /** Every chat in the database, archived or not, and their summed cost. */
+  total_chats?: number; total_cost_usd?: number;
   /** A computer from before a tool existed does not name it at all. */
   versions: { claude: string | null; codex: string | null; gemini?: string | null };
   roots: string[];
