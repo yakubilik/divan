@@ -647,6 +647,8 @@ def cmd_cancel(a) -> None:
         t = db.get(conn, a.id)
         if not t:
             sys.exit("no such ticket")
+        if t["status"] == "done":
+            sys.exit(f"#{a.id} is already done")
         if t["status"] == "running" and t["pid"]:
             supervisor._kill_group(t["pid"])
             supervisor.reap_run(conn, t, "ticket cancelled")
