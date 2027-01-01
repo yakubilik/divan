@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import isolate  # noqa: E402,F401  (before ustabasi: fake xcrun, throwaway state)
+import fakechrome  # noqa: E402
 from test_gemini import GEMINI, google_home  # noqa: E402
 from test_loop import LoopCase  # noqa: E402
 from test_reap import alive, gone_soon  # noqa: E402
@@ -95,14 +96,10 @@ class AgyCommandWatchdogTest(WatchdogCase):
         hold.write_text("hold\n")
 
         outside_browser = None
-        browser_bin = None
+        browser = None
         if with_browser:
-            bdir = self.tmp / "fake-browser-bin"
-            bdir.mkdir(exist_ok=True)
-            browser_bin = bdir / "chrome"
-            if not browser_bin.exists():
-                os.symlink("/bin/sleep", browser_bin)
-            outside_browser = subprocess.Popen([str(browser_bin), "300"], start_new_session=True)
+            browser = fakechrome.chrome(self.tmp / "fake-browser-bin")
+            outside_browser = subprocess.Popen([*browser, "300"], start_new_session=True)
             self.extra_pids.append(outside_browser.pid)
             self.addCleanup(outside_browser.wait)
             time.sleep(1.1)
@@ -126,8 +123,8 @@ class AgyCommandWatchdogTest(WatchdogCase):
             "FAKE_HUNG_AGENT_PIDFILE": str(agent_pf),
             "FAKE_HUNG_HOLD": str(hold),
         }
-        if browser_bin:
-            env["FAKE_HUNG_BROWSER_BIN"] = str(browser_bin)
+        if browser:
+            env["FAKE_HUNG_BROWSER"] = json.dumps(browser)
 
         self.cli("tick", env=env)
         agent_pid = self.wait_pids(agent_pf)[0]
