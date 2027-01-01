@@ -80,7 +80,7 @@ export function LimitsRing({ chatId, accountId, provider, label, sub, dot, onOpe
   const busy = useStore((s) => (chatId ? !!s.busy[chatId] : false));
   const updateChat = useStore((s) => s.updateChat);
   const [open, setOpenState] = useState<Rect | null>(null);
-  const [, setTick] = useState(0);
+  const [tick, setTick] = useState(0);
   const screen = useWindowDimensions();
   const setOpen = (r: Rect | null) => { if (!r) noteClosed(); setOpenState(r); onOpenChange?.(!!r); };
   React.useEffect(() => { if (locked && open) setOpen(null); }, [locked]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -126,7 +126,7 @@ export function LimitsRing({ chatId, accountId, provider, label, sub, dot, onOpe
     const delay = Math.min(2_147_483_647, Math.max(50, nextResetMs - Date.now() + 25));
     const timer = setTimeout(() => setTick((n) => n + 1), delay);
     return () => clearTimeout(timer);
-  }, [nextResetMs]);
+  }, [nextResetMs, tick]);
   // Every window of one report is measured at the same instant, so a window
   // lagging the newest reading is one the tool has stopped reporting. A daemon
   // new enough to know that has already dropped it; against an older one the

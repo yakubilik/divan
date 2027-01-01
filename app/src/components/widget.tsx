@@ -155,9 +155,9 @@ function LinksCard({ input }: { input: any }) {
               accessibilityLabel={T('mdPhotoNamed', { name: siteOf(remoteImage) })}
               onPress={() => setLoaded((cur) => new Set(cur).add(remoteImage))}
               style={{ width: 56, height: 56, borderRadius: 8, backgroundColor: c.fill, borderWidth: 1, borderColor: c.line,
-                       alignItems: 'center', justifyContent: 'center', padding: 4, gap: 2 }}>
+                       alignItems: 'center', justifyContent: 'center', padding: 4, gap: 2, overflow: 'hidden' }}>
               <Icon name="photo_library" size={16} color={c.muted} />
-              <Text mono numberOfLines={1} style={{ fontSize: 9, color: c.faint }}>{siteOf(remoteImage)}</Text>
+              <Text mono numberOfLines={1} style={{ fontSize: 9, color: c.faint, maxWidth: '100%', textAlign: 'center' }}>{siteOf(remoteImage)}</Text>
             </Pressable>
           ) : null}
           <View style={{ flex: 1, gap: 2 }}>

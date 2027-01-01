@@ -135,19 +135,19 @@ async function main() {
       { ringWords, cardWords });
     await act(async () => { tree.unmount(); });
 
+    const realNow = Date.now;
+    const soonSec = Math.floor(realNow() / 1000) + 10;
     R.store.set({
       accounts: [],
-      limits: { 'default-claude': [{ window: 'five_hour', utilization: 0.8, resets_at: Math.ceil((Date.now() + 80) / 1000), at: nowSec }] },
+      limits: { 'default-claude': [{ window: 'five_hour', utilization: 0.8, resets_at: soonSec, at: nowSec }] },
     });
-    const realNow = Date.now;
-    const baseMs = realNow();
-    const soonSec = Math.floor(baseMs / 1000) + 1;
     Date.now = () => soonSec * 1000 - 40;
     try {
       await act(async () => { tree = TR.create(h(LimitsRing, { provider: 'claude', label: 'Max', dot: '#22c55e' })); });
       const before = stringsOf(tree);
       Date.now = () => soonSec * 1000 + 50;
-      await act(async () => { await new Promise((r) => setTimeout(r, 110)); });
+      await act(async () => { await new Promise((r) => setTimeout(r, 150)); });
+      await flush();
       const after = stringsOf(tree);
       check('limits: a window that crosses its reset time while mounted drops off the ring',
         before.includes('80') && after.includes('–') && !after.includes('80'), { before, after });
@@ -373,7 +373,7 @@ async function main() {
 
       await act(async () => { tree.unmount(); });
       nowMs += 95_000;
-      await act(async () => { await new Promise((r) => setTimeout(r, 310)); });
+      await act(async () => { await new Promise((r) => setTimeout(r, 360)); });
       check('recipe: a timer finishing while unmounted fires haptic and accessibility notice',
         hapticNotices.includes('warning') && announcements.some((a) => a.includes('Step 1: timer finished')),
         { hapticNotices, announcements });
