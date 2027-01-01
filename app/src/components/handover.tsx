@@ -93,7 +93,7 @@ export function HandoverCard({ id, reason: raw, url, closed, onHold, onExpand }:
         <Icon name={line.ok ? 'check_circle' : 'block'} size={16} color={line.ok ? c.ok : c.faint} />
         <Text style={{ fontSize: 13, fontWeight: '600', color: line.ok ? c.ok : c.muted }}>{T(line.key)}</Text>
         <View style={{ flex: 1 }} />
-        <Text mono numberOfLines={1} style={{ fontSize: 11, color: c.faint, flexShrink: 1 }}>{place}</Text>
+        <Text mono numberOfLines={1} ellipsizeMode="head" style={{ fontSize: 11, color: c.faint, flexShrink: 1 }}>{place}</Text>
       </View>
     );
   }
@@ -121,7 +121,7 @@ export function HandoverCard({ id, reason: raw, url, closed, onHold, onExpand }:
           {T(TITLE[reason]).toUpperCase()}
         </Text>
         <View style={{ flex: 1 }} />
-        <Text mono numberOfLines={1} style={{ fontSize: 11, color: c.muted, flexShrink: 1 }}>{place}</Text>
+        <Text mono numberOfLines={1} ellipsizeMode="head" style={{ fontSize: 11, color: c.muted, flexShrink: 1 }}>{place}</Text>
       </View>
 
       <View onLayout={(e: LayoutChangeEvent) => setWidth(Math.round(e.nativeEvent.layout.width))}
@@ -162,12 +162,14 @@ export function HandoverCard({ id, reason: raw, url, closed, onHold, onExpand }:
       </View>
 
       <View style={{ flexDirection: 'row', gap: 8 }}>
-        <Pressable onPress={() => v.finish(true)} accessibilityLabel={T('capGiveUp')}
-          style={({ pressed }) => [{ flex: 1, alignItems: 'center', padding: 10, borderRadius: 10, borderWidth: 1, borderColor: c.lineStrong }, pressed && { backgroundColor: c.fill }]}>
+        <Pressable disabled={v.finishing} onPress={() => v.finish(true)} accessibilityLabel={T('capGiveUp')}
+          style={({ pressed }) => [{ flex: 1, alignItems: 'center', padding: 10, borderRadius: 10, borderWidth: 1, borderColor: c.lineStrong },
+                                   v.finishing && { opacity: 0.5 }, pressed && { backgroundColor: c.fill }]}>
           <Text style={{ fontSize: 14, fontWeight: '600' }}>{T('capGiveUp')}</Text>
         </Pressable>
-        <Pressable onPress={() => v.finish(false)} accessibilityLabel={T('capDone')}
-          style={({ pressed }) => [{ flex: 1, alignItems: 'center', padding: 10, borderRadius: 10, backgroundColor: c.accent }, pressed && { opacity: 0.8 }]}>
+        <Pressable disabled={v.finishing} onPress={() => v.finish(false)} accessibilityLabel={T('capDone')}
+          style={({ pressed }) => [{ flex: 1, alignItems: 'center', padding: 10, borderRadius: 10, backgroundColor: c.accent },
+                                   v.finishing ? { opacity: 0.5 } : pressed && { opacity: 0.8 }]}>
           <Text style={{ fontSize: 14, fontWeight: '600', color: '#FFFFFF' }}>{T('capDone')}</Text>
         </Pressable>
       </View>

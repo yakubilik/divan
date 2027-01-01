@@ -248,6 +248,300 @@ def test_a_frame_names_the_host_the_page_is_on_now():
     asyncio.run(run())
 
 
+def test_input_is_refused_when_the_tab_moved_to_another_host():
+    class MovingPage(StubPage):
+        url = "https://accounts.example.com/signin"
+
+        async def viewport(self):
+            return {"w": 100, "h": 100, "px": 0, "py": 0, "dpr": 1}
+
+        async def current_url(self):
+            return self.url
+
+        async def focused(self, follow=True):
+            return None
+
+        async def __call__(self, method, **params):
+            self.sent.append((method, params))
+            return {"data": "same-picture"} if method == "Page.captureScreenshot" else {}
+
+    async def run():
+        desk = captcha.Desk(lambda *_: asyncio.sleep(0))
+        c = _case(desk, {"x": 0, "y": 0, "w": 100, "h": 100})
+        c.page, c.whole, c.reason = MovingPage(), True, "login"
+        f = await desk.frame(c.id, viewer="v")
+        assert f["host"] == "accounts.example.com"
+        c.page.sent.clear()
+        await desk.input(c.id, [{"type": "text", "text": "ok"}], host="accounts.example.com")
+        assert c.page.sent == [("Input.insertText", {"text": "ok"})]
+        c.page.sent.clear()
+        c.page.url = "https://other.example.net/signin"
+        for kw in ({"host": "accounts.example.com"}, {}):
+            c.sent["v"] = ("digest", 9e9)
+            with pytest.raises(captcha.CaptchaError) as exc:
+                await desk.input(c.id, [{"type": "text", "text": "secret"}], **kw)
+            assert exc.value.code == "stale_frame"
+            assert c.page.sent == []
+            assert c.sent == {}
+        fresh = await desk.frame(c.id, viewer="v")
+        assert fresh["host"] == "other.example.net"
+    asyncio.run(run())
+
+
+def test_page_focused_evaluates_single_arrow_function_call():
+    import shutil
+    import subprocess
+
+    assert not captcha.FOCUS_JS.rstrip().endswith("()")
+
+    class EvalPage(StubPage):
+        current_expr = ""
+        focused = captcha.Page.focused
+
+        async def __call__(self, method, **params):
+            self.current_expr = params["expression"]
+            node = shutil.which("node")
+            if node:
+                script = (
+                    "let scrolled = false;"
+                    "global.innerHeight = 400; global.innerWidth = 600;"
+                    "const el = { tagName: 'INPUT', type: 'password',"
+                    "  scrollIntoView: () => { scrolled = true; },"
+                    "  getBoundingClientRect: () => ({ left: 10, top: scrolled ? 50 : 500,"
+                    "    right: 210, bottom: scrolled ? 80 : 530, width: 200, height: 30 }) };"
+                    "global.document = { body: {}, activeElement: el };"
+                    f"console.log(JSON.stringify({self.current_expr}));"
+                )
+                out = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout
+                import json
+                return {"result": {"value": json.loads(out)}}
+            return {"result": {"value": {"x": 10, "y": 50, "w": 200, "h": 30, "secret": True}}}
+
+    async def run():
+        pg = EvalPage()
+        got = await pg.focused(follow=True)
+        assert got == {"x": 10.0, "y": 50.0, "w": 200.0, "h": 30.0, "secret": True}
+        if shutil.which("node"):
+            stay = await pg.focused(follow=False)
+            assert stay["y"] == 500.0 and stay["secret"] is True
+    asyncio.run(run())
+
+
+def test_discovery_and_pages_stay_on_this_users_local_ports(monkeypatch, tmp_path):
+    import io
+    import json
+    import os
+    from types import SimpleNamespace
+
+    seen_cmds = []
+
+    active_dir = tmp_path / "profile"
+    active_dir.mkdir()
+    (active_dir / "DevToolsActivePort").write_text("9333\n/devtools/browser/1\n")
+    link_dir = tmp_path / "linked"
+    link_dir.mkdir()
+    target = tmp_path / "elsewhere"
+    target.write_text("9444\n")
+    (link_dir / "DevToolsActivePort").symlink_to(target)
+
+    def fake_run(cmd, **kw):
+        seen_cmds.append(cmd)
+        text = (
+            "chrome --remote-debugging-port=9222\n"
+            f"chrome --remote-debugging-port=0 --user-data-dir={active_dir}\n"
+            f"chrome --remote-debugging-port=0 --user-data-dir={link_dir}\n"
+        )
+        return SimpleNamespace(stdout=text, returncode=0)
+
+    monkeypatch.setattr(captcha.subprocess, "run", fake_run)
+    ports = captcha.debug_ports()
+    if hasattr(os, "getuid"):
+        assert seen_cmds[0][:3] == ["ps", "-U", str(os.getuid())]
+        assert ports == [9222, 9333]
+    else:
+        assert 9222 in ports
+
+    monkeypatch.setattr(captcha, "_port_owned", lambda p: p == 9222)
+    with pytest.raises(captcha.CaptchaError) as refused:
+        captcha.pages(9999)
+    assert refused.value.code == "no_browser"
+
+    listing = [
+        {"type": "page", "url": "https://a.example", "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/ok"},
+        {"type": "page", "url": "https://b.example", "webSocketDebuggerUrl": "ws://127.0.0.1:9999/devtools/page/wrong-port"},
+        {"type": "page", "url": "https://c.example", "webSocketDebuggerUrl": "ws://other.example:9222/devtools/page/remote"},
+        {"type": "page", "url": "https://d.example", "webSocketDebuggerUrl": "ws://u:p@127.0.0.1:9222/devtools/page/auth"},
+        {"type": "page", "url": "https://e.example", "webSocketDebuggerUrl": "wss://127.0.0.1:9222/devtools/page/tls"},
+    ]
+    monkeypatch.setattr(captcha.urllib.request, "urlopen",
+                        lambda url, timeout=3: io.BytesIO(json.dumps(listing).encode()))
+    kept = captcha.pages(9222)
+    assert [t["url"] for t in kept] == ["https://a.example"]
+
+
+def test_selector_is_used_alone_for_login_and_preferred_for_captcha():
+    class BoxPage(StubPage):
+        boxes = captcha.Page.boxes
+
+        async def viewport(self):
+            return {"w": 1280, "h": 800, "px": 0, "py": 0, "dpr": 1}
+
+        async def __call__(self, method, **params):
+            if method == "DOM.getDocument":
+                return {"root": {"nodeId": 1}}
+            if method == "DOM.querySelectorAll":
+                sel = params["selector"]
+                if sel == "#otp":
+                    return {"nodeIds": [10]}
+                if sel == "#missing":
+                    return {"nodeIds": []}
+                return {"nodeIds": [20]}
+            if method == "DOM.getBoxModel":
+                if params["nodeId"] == 10:
+                    return {"model": {"border": [10, 10, 90, 10, 90, 50, 10, 50]}}      # 80x40
+                return {"model": {"border": [0, 0, 400, 0, 400, 400, 0, 400]}}          # 400x400 widget
+            return {}
+
+    async def run():
+        pg = BoxPage()
+        assert [b["node"] for b in await pg.boxes("#otp", known=False)] == [10]
+        assert await pg.boxes("#missing", known=False) == []
+        assert [b["node"] for b in await pg.boxes("#otp", known=True)] == [10]
+        assert [b["node"] for b in await pg.boxes("#missing", known=True)] == [20]
+    asyncio.run(run())
+
+
+def test_open_skips_a_tab_already_held_by_an_open_handover(monkeypatch):
+    tabs = [
+        {"type": "page", "url": "https://a.example", "title": "A",
+         "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/1"},
+        {"type": "page", "url": "https://b.example", "title": "B",
+         "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/2"},
+    ]
+    monkeypatch.setattr(captcha, "pages", lambda port: list(tabs))
+
+    class FakePage(StubPage):
+        def __init__(self, ws_url):
+            super().__init__()
+            self.ws_url = ws_url
+
+        async def connect(self):
+            return None
+
+        async def boxes(self, extra=None, *, known=True):
+            return [{"node": 1, "x": 0, "y": 0, "w": 100, "h": 100, "sel": "iframe"}]
+
+    monkeypatch.setattr(captcha, "Page", FakePage)
+
+    async def run():
+        desk = captcha.Desk(lambda *_: asyncio.sleep(0))
+        first = await desk.open(port=9222)
+        second = await desk.open(port=9222)
+        try:
+            assert first.url == "https://a.example"
+            assert second.url == "https://b.example"
+        finally:
+            await desk.close_all()
+    asyncio.run(run())
+
+
+def test_selector_handover_waits_for_consecutive_misses_across_a_reload(monkeypatch):
+    monkeypatch.setattr(captcha, "WATCH_EVERY_S", 0.005)
+
+    class ReloadingPage(StubPage):
+        looks = [False, False, True, False, False, False]
+
+        async def has(self, selector):
+            return self.looks.pop(0) if self.looks else False
+
+    async def run():
+        desk = captcha.Desk(lambda *_: asyncio.sleep(0))
+        c = _case(desk, {"x": 0, "y": 0, "w": 100, "h": 100})
+        c.page, c.reason, c.selector, c.deadline = ReloadingPage(), "login", "#login-form", 9e12
+        await asyncio.wait_for(desk._watch(c), 1.0)
+        assert c.state == "solved"
+        assert c.page.looks == []
+    asyncio.run(run())
+
+
+def test_cancelling_a_waiting_open_cancels_the_handover_unless_stopping():
+    from types import SimpleNamespace
+    from divan.server import Server
+
+    class ReadyCase:
+        def __init__(self, cid):
+            self.id = cid
+            self.state = "open"
+            self.done = asyncio.Event()
+
+        def public(self):
+            return {"id": self.id, "state": self.state}
+
+    async def run():
+        desk = captcha.Desk(lambda *_: asyncio.sleep(0))
+        srv = object.__new__(Server)
+        srv.captchas = desk
+        srv.stopping = False
+
+        async def fake_open(**kw):
+            c = _case(desk, {"x": 0, "y": 0, "w": 100, "h": 100})
+            c.id = f"case-{len(desk.cases)}"
+            desk.cases[c.id] = c
+            return c
+
+        desk.open = fake_open
+        task = asyncio.create_task(srv.h_captcha_open(SimpleNamespace(id="cli"), {"wait": True}))
+        await asyncio.sleep(0.02)
+        cid = next(iter(desk.cases))
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert desk.cases[cid].state == "cancelled"
+
+        desk.cases.clear()
+        srv.stopping = True
+        task2 = asyncio.create_task(srv.h_captcha_open(SimpleNamespace(id="cli"), {"wait": True}))
+        await asyncio.sleep(0.02)
+        cid2 = next(iter(desk.cases))
+        task2.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task2
+        assert desk.cases[cid2].state == "open"
+    asyncio.run(run())
+
+
+def test_selector_scoped_login_reports_focused_field_within_box():
+    class ScopedPage(StubPage):
+        field = {"x": 150, "y": 220, "w": 100, "h": 20, "secret": True}
+
+        async def viewport(self):
+            return {"w": 800, "h": 600, "px": 0, "py": 0, "dpr": 1}
+
+        async def boxes(self, extra=None, *, known=True):
+            assert extra == "#login-form" and known is False
+            return [{"node": 1, "x": 106, "y": 106, "w": 188, "h": 188, "sel": "#login-form"}]
+
+        async def focused(self, follow=True):
+            return dict(self.field)
+
+        async def __call__(self, method, **params):
+            return {"data": "crop"} if method == "Page.captureScreenshot" else {}
+
+    async def run():
+        desk = captcha.Desk(lambda *_: asyncio.sleep(0))
+        c = _case(desk, None)
+        c.page, c.whole, c.reason, c.selector = ScopedPage(), False, "login", "#login-form"
+        c.shown.clear()
+        got = await desk.frame(c.id, 720, "v")
+        # Box with PAD=6 around (106, 106, 188, 188) is (100, 100, 200, 200).
+        assert got["focus"] == {"x": 0.25, "y": 0.6, "w": 0.5, "h": 0.1, "secret": True}
+        c.page.field = {"x": 10, "y": 10, "w": 40, "h": 20, "secret": False}
+        c.box_at = 0.0
+        outside = await desk.frame(c.id, 720, "v")
+        assert outside["focus"] is None
+    asyncio.run(run())
+
+
 # ── handovers: login and code (`divan handover`) ─────────────────────────────
 
 def test_until_is_read_or_refused():

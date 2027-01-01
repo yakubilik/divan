@@ -209,3 +209,17 @@ def test_the_cli_names_the_tunnel_only_while_its_carrier_answers(srv, monkeypatc
         up.bind(("127.0.0.1", carrier))
         up.listen()
         assert printed()["w"] == ["phone.example.org"]
+
+
+def test_revoking_a_device_drops_the_pairing_codes_it_minted(srv):
+    open_door(srv)
+    d1, _ = srv.cfg.add_device("Panel A")
+    d2, _ = srv.cfg.add_device("Panel B")
+    got1 = asyncio.run(srv.h_pair_phone(d1, {}))
+    got2 = asyncio.run(srv.h_pair_phone(d2, {}))
+    code1 = parse_qs(urlsplit(got1["link"]).query)["code"][0]
+    code2 = parse_qs(urlsplit(got2["link"]).query)["code"][0]
+
+    assert srv.cfg.revoke(d1.id) is True
+    assert link.take_code(code1, active_devices=srv.cfg.devices) is None
+    assert link.take_code(code2, active_devices=srv.cfg.devices) == "iPhone"

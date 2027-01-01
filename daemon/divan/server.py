@@ -612,6 +612,7 @@ class Server:
         #: about, not `link` in the file, which a restart may not have acted on.
         self.link_door = None
         self.link_carrier = None
+        self.stopping = False
         self.plane_key = plane_gw.load_key(CONFIG_DIR / "plane-gate.key")
         # What a tunnel sign-in's browser token is derived from (`tunnel_pair`).
         self.pair_key = plane_gw.load_key(CONFIG_DIR / "tunnel-pair.key")
@@ -2587,6 +2588,8 @@ class Server:
                 gone += 1
         # A call has a socket of its own, in neither list.
         gone += await self.talk.close_revoked()
+        if self.link_door is not None and hasattr(self.link_door, "close_revoked"):
+            gone += self.link_door.close_revoked()
         return gone
 
     async def _shut_revoked(self, ws: WebSocket, dev: Device) -> None:
@@ -2858,7 +2861,8 @@ class Server:
         chat whose agent runs `divan pair --link`."""
         if self.link_door is None:
             raise Err("link_off", "the link door is not open on this computer")
-        text, _ = await asyncio.to_thread(linkmod.phone_pairing, self.cfg, "iPhone", self.link_carrier is not None)
+        text, _ = await asyncio.to_thread(linkmod.phone_pairing, self.cfg, "iPhone",
+                                          self.link_carrier is not None, by=dev.id)
         log.info("pair.phone: a pairing code for %s (%s)", dev.name, dev.id)
         return {"link": text, "expires_at": int(time.time()) + linkmod.PAIR_TTL_S,
                 "expires_in": linkmod.PAIR_TTL_S, "svg": await asyncio.to_thread(linkmod.qr_svg, text),
@@ -3700,7 +3704,7 @@ class Server:
                     "handover_id": c.id, "reason": c.reason, "state": c.outcome or "cancelled"}))
         if what != "open":
             return
-        where = (c.title or _bare_url(c.url) or "browser")[:80]
+        where = (captchamod.site(c.url) or "browser")[:80]
         for d in self._phones():
             if c.reason == "captcha":
                 text = push_words(CAPTCHA_PUSH_TEXT, "captcha_push", d.lang)
@@ -3737,7 +3741,7 @@ class Server:
         except captchamod.CaptchaError as exc:
             raise self._captcha_err(exc)
         if d.get("wait"):
-            return await self.captchas.wait(c.id)
+            return await self.captchas.wait(c.id, cancel_on_drop=lambda: not getattr(self, "stopping", False))
         return c.public()
 
     async def h_captcha_list(self, dev: Device, d: dict) -> dict:
@@ -3759,7 +3763,7 @@ class Server:
     async def h_captcha_input(self, dev: Device, d: dict) -> dict:
         try:
             await self.captchas.input(str(d.get("id") or ""), list(d.get("actions") or []),
-                                      d.get("frame"))
+                                      d.get("frame"), d.get("host"))
         except captchamod.CaptchaError as exc:
             raise self._captcha_err(exc)
         return {"ok": True}
