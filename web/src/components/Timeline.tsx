@@ -694,8 +694,11 @@ function Approval({ item, onRespond }: {
             ...mono, fontSize: 12, lineHeight: '18px', background: C.bg, borderRadius: R.btn,
             border: `1px solid ${C.border}`, padding: '8px 10px', color: C.text2,
           }}>
+            {/* The cut is what keeps a long command short: no box under it
+                hides half a line. Opened whole, it scrolls past 40vh. */}
             <div data-approval-body="" style={{
-              whiteSpace: 'pre-wrap', wordBreak: 'break-word', overflowY: 'auto', maxHeight: whole ? '40vh' : 120,
+              whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+              ...(whole ? { overflowY: 'auto', maxHeight: '40vh' } : null),
             }}>{cut == null ? body : `${body.slice(0, cut)}…`}</div>
             {cut != null && (
               <button type="button" data-approval-whole="" onClick={() => setWhole(true)} style={{
