@@ -1035,6 +1035,11 @@ class Server:
         shared = {k: d.get(k) for k in
                   ("overage_status", "overage_resets_at", "overage_disabled_reason", "is_using_overage")
                   if d.get(k) is not None}
+        if shared.get("is_using_overage"):
+            # How long this report's word that paid usage covers sends stands.
+            # Stamped now: a reading asked for later renews the row's `at` and
+            # `resets_at` and keeps the flag, so neither can tell it then.
+            shared["using_overage_until"] = poolmod.spending_ends(rows, now)
         kept = [{**shared, **r, "at": now} for r in rows if isinstance(r, dict) and r.get("window")]
         if not kept:
             return None
