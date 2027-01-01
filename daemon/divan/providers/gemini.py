@@ -43,6 +43,7 @@ from urllib.parse import unquote, urlparse
 from ..errors import Err
 from ..security import asked, destructive_reason, prints_secret, redact
 from .. import accounts as acct, legacy, tools, widgets
+from .. import attachments as attachmod
 from ..config import machine_home
 from .base import Provider, ProviderConfig, TurnResult, is_auth_failure
 from .strength import version
@@ -2040,6 +2041,9 @@ class GeminiProvider(Provider):
             if a.get("kind") == "image":
                 blocks.append({"type": "image", "mimeType": mimetypes.guess_type(path.name)[0] or "image/png",
                                "data": base64.b64encode(path.read_bytes()).decode()})
+                if attachmod.original_note(a):
+                    blocks.append({"type": "text",
+                                   "text": f"Attachment [image]: {path} ({attachmod.original_note(a)})"})
             else:
                 line = f"Attachment [{a.get('kind') or 'file'}]: {path}"
                 if a.get("transcript"):

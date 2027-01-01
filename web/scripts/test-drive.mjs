@@ -2784,6 +2784,9 @@ group('Chat and Machine (HANDOVER §4.8, §4.9), and where a branch link leads')
   if (stop) await click(stop);
   const stopped = sent('chat.interrupt', (d) => d.chat_id === 'c1');
   await act(async () => { feed(15, 'turn.done', {}); });
+  // An approval card's answers are pressed once it has been on screen a moment.
+  const { APPROVAL_SETTLE_MS } = await load('src/components/Timeline.js');
+  await act(() => new Promise((r) => setTimeout(r, APPROVAL_SETTLE_MS + 50)));
   await click(find('Allow'));
   const allowed = sent('approval.respond', (d) => d.request_id === 'r9' && d.decision === 'allow');
   const dictate = labelledBtn('Dictate');

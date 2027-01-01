@@ -119,10 +119,26 @@ async function main() {
   await act(async () => finishSave());
   assert.equal(store.getState().chats.chat.perm_mode, 'bypass');
   client.call = async () => { throw Error('Dummy save failure'); };
+  const before = store.getState().defaults;
   await mount(ModelSheet);
   await select('safe', 'safe');
   assert.equal(alerts.length, 1, 'failed saves remain visible');
+  // The chat did not take it: the sheet shows what the chat is on, and new
+  // chats are not opened with it either.
+  const perms = root.root.findAllByType(Segments).find((n) => n.props.segments.some((x) => x.key === 'safe'));
+  assert.equal(perms.props.value, 'bypass', 'a refused choice is not left selected');
+  assert.deepEqual(store.getState().defaults, before, 'a refused choice is not kept for new chats');
   await unmount(); client.call = call;
+
+  // The computer's own sign-in, once chosen, is named by its real id, and its
+  // row is the one with the mark.
+  await patch({ chats: { chat: { ...store.getState().chats.chat, account_id: 'default-claude' } } });
+  await mount(ModelSheet);
+  const own = require('../src/i18n.ts').t('useDefaultAccount');
+  const marked = root.root.findAllByType(ListRow).filter((n) => n.props.right && [own, 'Second'].includes(n.props.title))
+    .map((n) => n.props.title);
+  assert.deepEqual(marked, [own], 'the computer\'s own sign-in is marked');
+  await unmount();
 
   // A focus owns one refresh; reconnecting while blurred must not load.
   for (const [Component, fields] of [[Accounts, ['loadAccounts', 'loadTools']], [Pool, ['loadPool']]]) {
@@ -137,6 +153,21 @@ async function main() {
     assert(fields.every((f) => calls[f] === 2));
     await patch({ conn: 'offline' }); await patch({ conn: 'online' });
     assert(fields.every((f) => calls[f] === 3));
+    await unmount();
+  }
+
+  // A sign-in kept away by a weekly window says the day it comes back.
+  {
+    reset();
+    const back = new Date(); back.setDate(back.getDate() + 3); back.setHours(14, 0, 0, 0);
+    const until = Math.floor(back.getTime() / 1000);
+    const blocked = { account_id: 'claude-second', provider: 'claude', label: 'Second', blocked: true, window: 'seven_day',
+      until, utilization: 1, on_overage: false, spending: false, step: null, margin: 0, strict: false, unknown: false };
+    store.setState({ pool: { enabled: true, threshold: 0.99 }, poolAccounts: [blocked] });
+    await mount(Pool);
+    const day = back.toLocaleDateString(require('../src/i18n.ts').locale(), { weekday: 'short' });
+    const shown = JSON.stringify(root.toJSON());
+    assert(shown.includes(`blocked until ${day} 14:00`), 'the row names the weekday, not the clock alone');
     await unmount();
   }
 

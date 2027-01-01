@@ -43,6 +43,11 @@ function Body() {
   const [provider, setProvider] = useState<Provider>(chat?.provider ?? 'claude');
   const cat = catalog?.[provider] ?? null;
   const [title, setTitle] = useState(chat?.title ?? '');
+  // The title as the sheet found it. A title that goes with a save is one the
+  // person typed, and the computer stops naming that chat for good; so only a
+  // changed one goes, and a name the computer gave it while this was open
+  // is not written back over.
+  const openedTitle = useRef(chat?.title ?? '');
   const [model, setModel] = useState(chat?.model ?? '');
   const [effort, setEffort] = useState<string | null>(chat?.effort ?? null);
   const [perm, setPerm] = useState(chat?.perm_mode ?? DEFAULT_PERM);
@@ -92,10 +97,11 @@ function Body() {
 
   async function save() {
     setSaving(true);
+    const typed = title.trim().slice(0, 60);
     try {
       await updateChat(chat!.id, {
         provider, model, effort, perm_mode: perm, cwd: cwd ?? undefined, group_id: groupId,
-        title: title.trim().slice(0, 60) || chat!.title,
+        ...(typed && typed !== openedTitle.current.trim() ? { title: typed } : {}),
         ...chatLimits(provider, maxTurns, budget),
         pool_pinned: pinned ? 1 : 0,
       } as any);

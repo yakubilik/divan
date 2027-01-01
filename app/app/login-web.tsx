@@ -94,6 +94,7 @@ export default function LoginWeb() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const submitLoginCode = useStore((s) => s.submitLoginCode);
   const loginPrompt = useStore((s) => s.loginPrompt);
+  const loginDone = useStore((s) => s.loginDone);
   const ready = useStore((s) => s.ready);
   const [now, setNow] = useState(() => Date.now() / 1000);
   const prompt = ready ? pendingLogin(loginPrompt, id, Math.max(now, Date.now() / 1000)) : null;
@@ -117,6 +118,19 @@ export default function LoginWeb() {
   const sent = useRef(false);
   const web = useRef<WebView>(null);
 
+  // The page goes once, whichever way the sign-in ends: a code caught here, or
+  // the sign-in over by the computer's word (a device code typed into the page
+  // comes back no other way). The account's screen under it says how it went.
+  const left = useRef(false);
+  const leave = useCallback(() => {
+    if (left.current) return;
+    left.current = true;
+    router.back();
+  }, [router]);
+  useEffect(() => {
+    if (loginDone && loginDone.account_id === id) leave();
+  }, [loginDone, id, leave]);
+
   const restart = useCallback(() => {
     setStrayed(false);
     setAttempt((a) => a + 1);
@@ -133,14 +147,25 @@ export default function LoginWeb() {
       setSending(true);
       submitLoginCode(String(id), code)
         .catch(() => {})
-        .finally(() => router.back());       // the result arrives as login.done
+        .finally(leave);                     // the result arrives as login.done
       return;
     }
     // Only once a page has settled: a redirect chain passes through addresses
     // that mean nothing on their own.
     if (!nav.loading) setStrayed(!isSignInPage(nav.url));
-  }, [id, router, submitLoginCode, authorizeUrl]);
+  }, [id, submitLoginCode, authorizeUrl, leave]);
 
+  const finishing = (
+    <View style={[StyleSheet.absoluteFill, { alignItems: 'center', justifyContent: 'center', gap: 12, paddingHorizontal: 40, backgroundColor: c.veil }]}>
+      <Spinner size={26} width={3} />
+      <Text style={{ fontSize: 17, fontWeight: '600' }}>{T('loginCodeCaught')}</Text>
+      <Text style={{ fontSize: 13, color: c.muted }}>{T('loginFinishing')}</Text>
+    </View>
+  );
+  // No prompt any more is the end of the sign-in it was for while a caught code
+  // is on its way, or once the sign-in is over: not a sign-in gone stale.
+  const over = left.current || loginDone?.account_id === id;
+  if (!prompt && (sending || over)) return <View style={{ flex: 1, backgroundColor: c.bg }}>{sending && finishing}</View>;
   if (!prompt) return <View style={{ flex: 1, backgroundColor: c.bg, paddingTop: insets.top + 24, paddingHorizontal: 20 }}>
     <Text>{T('loginNotPending')}</Text><Button title={T('back')} onPress={() => router.back()} />
   </View>;
@@ -184,13 +209,7 @@ export default function LoginWeb() {
           <View style={[StyleSheet.absoluteFill, { alignItems: 'center', justifyContent: 'center', backgroundColor: '#fff' }]}><Spinner size={18} /></View>
         )} />
 
-      {sending ? (
-        <View style={[StyleSheet.absoluteFill, { alignItems: 'center', justifyContent: 'center', gap: 12, paddingHorizontal: 40, backgroundColor: c.veil }]}>
-          <Spinner size={26} width={3} />
-          <Text style={{ fontSize: 17, fontWeight: '600' }}>{T('loginCodeCaught')}</Text>
-          <Text style={{ fontSize: 13, color: c.muted }}>{T('loginFinishing')}</Text>
-        </View>
-      ) : strayed ? (
+      {sending ? finishing : strayed ? (
         <View style={{ position: 'absolute', left: 12, right: 12, bottom: insets.bottom + 6, backgroundColor: c.card, borderWidth: 1, borderColor: c.line, borderRadius: 16,
                        padding: 16, gap: 10, boxShadow: c.shadow.menu }}>
           <Text style={{ fontSize: 16, fontWeight: '600' }}>{T('loginStrayedTitle')}</Text>

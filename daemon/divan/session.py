@@ -17,7 +17,7 @@ from .db import DB, new_id
 from .errors import Err
 from . import askpass, attachments, hermes, naming, preamble, recap, residents, secret_values, secrets, structured_approval
 from .pool import Stop, Wait
-from .security import PathPolicy
+from .security import PathPolicy, redact
 from .providers.base import CANCELLED_NOTE, EXPIRED, EXPIRED_NOTE, Provider, ProviderConfig
 from .providers.claude import ClaudeProvider
 from .providers.codex import CodexProvider
@@ -373,6 +373,11 @@ class ChatSession:
         if named:
             await workers.run(secret_values.refresh, named)
         payload = secret_values.scrub_obj(payload)
+        if type_ == "tool.use" and isinstance(payload.get("input"), dict):
+            # What a tool was called with is kept and shown as what it printed
+            # is: a key-shaped value in a command, a diff or an argument is
+            # masked, whichever provider's agent wrote it.
+            payload = {**payload, "input": _redacted(payload["input"])}
         stream = getattr(self, "_stream", None)
         if type_ in ("turn.done", "turn.error") and stream is not None:
             # A turn that ended without its message (stopped, failed) must not
@@ -2340,3 +2345,14 @@ def _preview(tool: str, inp: dict) -> str:
         if inp.get(key):
             return f"{tool} {str(inp[key])[:160]}"
     return tool
+
+
+def _redacted(value):
+    """`redact` over every string in a tool's input, the keys left as they are."""
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, list):
+        return [_redacted(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _redacted(v) for k, v in value.items()}
+    return value

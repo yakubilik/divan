@@ -10,7 +10,12 @@
  *     computer's own paste shortcut; Copy from remote is its copy shortcut,
  *     then `screen.clipboard.get`, and the text lands on the phone;
  *   · with control off or refused (Accessibility on a Mac) the screen says why
- *     in words and a tap is not sent.
+ *     in words and a tap is not sent;
+ *   · a second tap at the same spot is the second click of a double-click, a
+ *     drag let go off the picture lets go at its edge, and two fingers that
+ *     land together scroll as far as they travel;
+ *   · a picture that is slow to come is waited for, not asked for again, and
+ *     the next one is asked for smaller.
  *
  *  Run: node scripts/test-screen.cjs
  */
@@ -51,6 +56,19 @@ clip.setStringAsync = async (t) => { phoneClipboard = t; return true; };
 const RN = require('react-native');
 let gesture = null;
 RN.PanResponder = { create: (cfg) => { gesture = cfg; return { panHandlers: {} }; } };
+RN.PixelRatio.getPixelSizeForLayoutSize = (n) => n * 3;
+// The clock and the frame watchdog, in the check's hands: a slow line is ten
+// seconds that pass in no time at all.
+const realNow = Date.now;
+let skew = 0;
+Date.now = () => realNow() + skew;
+const { WATCHDOG_MS } = require(path.join(root, 'src/screen.ts'));
+const watchdogs = [];
+const realInterval = globalThis.setInterval;
+globalThis.setInterval = (fn, ms, ...rest) => {
+  if (ms === WATCHDOG_MS) watchdogs.push(fn);
+  return realInterval(fn, ms, ...rest);
+};
 
 const TR = require('react-test-renderer');
 const { act } = R.React;
@@ -124,6 +142,53 @@ const ready = (async () => {
     held.length === 1 && held[0].kind === 'click' && held[0].button === 'right'
     && held[0].x === 0.25 && held[0].y === 0.25]);
 
+  // 1c · a double tap. Every tap used to be its own single click, so a Mac
+  // never saw a double-click and nothing opened.
+  calls.length = 0;
+  await tap(600, 337.5);
+  await tap(604, 339);
+  const runs = calls.filter((c) => c.type === 'screen.input').map((c) => c.data.actions);
+  checks.push(['screen: a second tap at the same spot is sent as the second click of a double-click, where the first landed',
+    runs.length === 2 && runs[0].length === 1 && runs[0][0].kind === 'click'
+    && runs[1].length === 2 && runs[1][0].kind === 'down' && runs[1][1].kind === 'up'
+    && runs[1].every((a) => a.clicks === 2 && a.button === 'left' && a.x === 0.75 && a.y === 0.75)]);
+
+  // 1d · a drag let go off the picture lets go at its edge, not back where it
+  // began.
+  await settle(400);
+  calls.length = 0;
+  await act(async () => {
+    gesture.onPanResponderGrant({ nativeEvent: { pageX: 400, pageY: 225, touches: [{}] } });
+    gesture.onPanResponderMove({ nativeEvent: { pageX: 600, pageY: 225, touches: [{}] } }, { dx: 200, dy: 0 });
+    gesture.onPanResponderMove({ nativeEvent: { pageX: 880, pageY: 225, touches: [{}] } }, { dx: 480, dy: 0 });
+    gesture.onPanResponderRelease({ nativeEvent: { pageX: 880, pageY: 225 } });
+  });
+  await settle();
+  const dragged = inputs();
+  const lift = dragged[dragged.length - 1];
+  checks.push(['screen: a drag let go beside the picture takes the pointer to the edge and lets go there',
+    dragged[0]?.kind === 'down' && dragged[0].x === 0.5
+    && dragged.some((a) => a.kind === 'move' && a.x === 1)
+    && lift?.kind === 'up' && lift.x === 1 && lift.y === 0.5]);
+
+  // 1e · two fingers landing together and moving 80 points down scroll 80
+  // points' worth (three units a point, 120 to the notch), towards the top.
+  calls.length = 0;
+  const pair = (y) => [{ pageX: 300, pageY: y }, { pageX: 500, pageY: y }];
+  await act(async () => {
+    gesture.onPanResponderGrant({ nativeEvent: { pageX: 300, pageY: 150, touches: pair(150) } });
+    for (let i = 1; i <= 8; i++) {
+      gesture.onPanResponderMove({ nativeEvent: { pageX: 300, pageY: 150 + 10 * i, touches: pair(150 + 10 * i) } },
+        { dx: 0, dy: 10 * i });
+    }
+    gesture.onPanResponderRelease({ nativeEvent: { pageX: 300, pageY: 230 } });
+  });
+  await settle();
+  const wheel = inputs().filter((a) => a.kind === 'scroll');
+  checks.push(['screen: two fingers that land together scroll as far as they travel, in their direction',
+    wheel.length === 2 && wheel.reduce((n, a) => n + a.dy, 0) === 240 && wheel.every((a) => !a.dx)
+    && !inputs().some((a) => a.kind !== 'scroll')]);
+
   // 2 · Paste
   calls.length = 0;
   const pasted = await press('Paste');
@@ -171,6 +236,39 @@ const ready = (async () => {
   checks.push(['screen: a tap the daemon refuses shows its reason and the screen asks again what is allowed',
     words().includes('Accessibility') && calls.some((c) => c.type === 'screen.info')]);
   inputRefusal = null;
+
+  const { StyleSheet } = RN;
+  // 7 · a slow line. The picture asked for is still coming ten seconds on: it
+  // is waited for rather than asked for again, which would start its download
+  // over every few seconds and never show anything.
+  const frames = () => [...new Set(page.root.findAll((n) => typeof n.props.onLoadEnd === 'function'
+    && /\/screen\.jpg/.test(n.props.source?.uri ?? '')).map((n) => n.props.source.uri))];
+  const onScreen = () => page.root.findAll((n) => typeof n.props.onLoadEnd === 'function'
+    && StyleSheet.flatten(n.props.style)?.opacity === 1).map((n) => n.props.source?.uri)[0];
+  const coming = frames();
+  skew += 10_000;
+  await act(async () => { for (const w of watchdogs) w(); });
+  await settle();
+  const waited = frames();
+  checks.push(['screen: a picture still on its way after ten seconds is waited for, not asked for again',
+    coming.length === 1 && waited.length === 1 && waited[0] === coming[0]]);
+  // It arrives; the next one is asked for smaller and at a lower quality.
+  await act(async () => {
+    page.root.findAll((n) => typeof n.props.onLoadEnd === 'function' && n.props.source?.uri === coming[0])[0]
+      ?.props.onLoadEnd();
+  });
+  await settle(120);
+  const next = frames().find((u) => u !== coming[0]);
+  const q = (u, k) => Number(new URL(u).searchParams.get(k));
+  const drawn = onScreen() === coming[0];
+  // One that never comes at all is asked for again in the end.
+  skew += 30_000;
+  await act(async () => { for (const w of watchdogs) w(); });
+  await settle();
+  checks.push(['screen: the slow picture is drawn, the next is asked for smaller and at a lower quality, '
+    + 'and one that never comes is asked for again after the stall limit',
+    drawn && !!next && q(next, 'w') < 800 * 3 && q(next, 'q') < 72
+    && frames().some((u) => u !== coming[0] && u !== next)]);
 
   await act(async () => { page.unmount(); });
 })();

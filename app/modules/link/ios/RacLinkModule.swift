@@ -36,10 +36,13 @@ public class RacLinkModule: Module {
           tunnel = LinkTunnel(route: route, queue: self.queue)
           self.tunnels[route.fp] = tunnel
         }
-        tunnel!.open { result in
+        let active = tunnel!
+        active.open { [weak active] result in
           switch result {
-          case .success(let port): promise.resolve(Int(port))
-          case .failure(let e): promise.reject(e.code, e.description)
+          case .success(let port):
+            promise.resolve(["port": Int(port), "secret": active?.secret ?? ""])
+          case .failure(let e):
+            promise.reject(e.code, e.description)
           }
         }
       }
