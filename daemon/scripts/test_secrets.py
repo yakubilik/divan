@@ -13,10 +13,10 @@ import subprocess
 import base64
 import json
 import logging
+import os
 import sqlite3
 import sys
 import tempfile
-import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -30,9 +30,6 @@ from divan.server import Server                        # noqa: E402
 from divan.session import ChatSession                  # noqa: E402
 
 failures: list[str] = []
-# The login keychain is one for every checkout on this Mac, and checks of
-# several branches run at the same time: each run writes items of its own.
-RUN = uuid.uuid4().hex[:12]
 
 
 def check(ok: bool, label: str, detail: str = "") -> None:
@@ -190,8 +187,11 @@ def keychain_long_value():
     if _sys.platform != "darwin":
         print("  (skipped: not macOS)")
         return
+    import os as _os
     kc = secrets.Keychain(account="divan-test")
-    service = f"rac-secret-test-longvalue-{RUN}"
+    # The login keychain is one for every checkout on this computer: a name of
+    # this run's own, so a second run beside it cannot delete it mid-test.
+    service = f"rac-secret-test-longvalue-{_os.getpid()}"
     # A long value in the shape of a PEM key, not a key. The header is put
     # together here so the line is not itself a key header to the audit scan.
     pem = "PRIVATE " + "KEY-----"
@@ -214,7 +214,7 @@ def keychain_read_back():
     if sys.platform != "darwin":
         print("  (skipped: not macOS)")
         return
-    service = f"rac-secret-test-readback-{RUN}"
+    service = f"rac-secret-test-readback-{os.getpid()}"   # of this run's own, as above
     for label, value in (("plain", "Plain-Value1!"), ("a letter beyond ASCII", "ab\u00f1cd12!"),
                          ("a newline", "line one\nline two")):
         try:
