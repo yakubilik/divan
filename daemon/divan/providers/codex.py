@@ -13,7 +13,6 @@ import os
 import re
 import shlex
 import shutil
-import sys
 import time
 import tomllib
 from pathlib import Path
@@ -359,7 +358,7 @@ class CodexProvider(Provider):
         if self.cfg.chat_id and held.enabled():
             key = self.cfg.chat_id
             env.update(held.relay_env(self.cfg.chat_id, "codex", cli))
-            argv = [sys.executable, "-m", "divan.held", "relay", "app-server", *extra]
+            argv = [*held.command("relay"), "app-server", *extra]
         self._proc = await asyncio.create_subprocess_exec(
             *argv,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
