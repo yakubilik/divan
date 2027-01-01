@@ -275,13 +275,14 @@ class BusyTest(ScriptCase):
     def test_a_message_holds_it_only_while_its_delivery_is_waiting_or_running(self):
         self.sql("CREATE TABLE deliveries (seq INTEGER PRIMARY KEY, chat_id TEXT NOT NULL,"
                  " client_id TEXT, state TEXT NOT NULL, turn_id TEXT, attempts INTEGER, ack TEXT)")
-        for cid, state in (("given-up", "cancelled"), ("queued", "pending")):
+        for cid, state in (("given-up", "cancelled"), ("parked", "held"), ("queued", "pending")):
             self.chat(cid, events=[("turn.done", "", 10), ("message.user", "hello?", 20)])
             seq = self.sql("SELECT MAX(seq) FROM events WHERE chat_id=?", cid)[0][0]
             self.sql("INSERT INTO deliveries (seq, chat_id, state) VALUES (?, ?, ?)", seq, cid, state)
         r = self.run_script()
         self.assert_busy(r, "Chat queued")
         self.assertNotIn("Chat given-up", r.stdout)
+        self.assertNotIn("Chat parked", r.stdout)
         self.sql("UPDATE deliveries SET state='done'")
         r = self.run_script()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

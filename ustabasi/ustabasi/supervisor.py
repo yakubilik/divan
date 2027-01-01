@@ -1856,11 +1856,25 @@ def pick_account(conn, cfg: dict, card: dict | None = None, gemini: bool = True,
     return _free_gemini(cfg, limits, folder) if gemini else None
 
 
-def _waits_for_its_account(conn, cfg: dict, card: dict, stage: str) -> bool:
-    """Is this ticket pinned to an account (`"account"` on the card) while another account is
-    free for the tickets that are not? Then that account stops this ticket alone: it waits for
-    it, and the queue is not paused over one account."""
-    return bool((card or {}).get("account")) and pick_account(conn, cfg, gemini=stage != "triage") is not None
+def _waits_for_its_account(card: dict) -> bool:
+    """Is this ticket pinned to an account (`"account"` on the card)? Then that account being
+    limited or signed out stops this ticket alone: it waits for it, whatever the other accounts
+    are doing, and never pauses the tickets that run on the shared ones."""
+    return bool((card or {}).get("account"))
+
+
+def on_shared_accounts(cfg: dict, card: dict | None, stage: str) -> bool:
+    """Does this stage of the ticket run on the accounts every unpinned ticket shares, the
+    ones a queue pause (`paused_until`) is about? Not a check, which runs no agent; not a
+    ticket pinned to an account of its own; not a role on a Gemini model of its own, which
+    waits for a Gemini account by itself."""
+    return stage != "check" and not _waits_for_its_account(card) and not gemini_role(cfg, card, stage)
+
+
+def shared_pause(conn) -> float | None:
+    """Until when the tickets on the shared accounts wait (`paused_until`), None when they do not."""
+    until = db.meta_get(conn, "paused_until")
+    return float(until) if until and db.now() < float(until) else None
 
 
 def _free_gemini(cfg: dict, limits: dict, folder: str | None, want: str | None = None) -> dict | None:
@@ -2911,9 +2925,11 @@ def start_stage(conn, t, cfg: dict) -> None:
             db.update(conn, t["id"], stage="verifier", status="queued", red_round=0)
             db.event(conn, t["id"], "check", "no verify_cmd, skipping to verifier")
             t = db.get(conn, t["id"])
-            if pick_account(conn, cfg, card, folder=t["worktree"] or t["repo"], role="verifier") is None:
-                # no account for it now (a verifier on a Gemini model, no Gemini account free):
-                # it waits in the queue, where the next pass holds it, rather than fail to start
+            if ((shared_pause(conn) and on_shared_accounts(cfg, card, "verifier"))
+                    or pick_account(conn, cfg, card, folder=t["worktree"] or t["repo"], role="verifier") is None):
+                # no account for it now (a verifier on a Gemini model, no Gemini account free;
+                # the shared accounts paused): it waits in the queue, where the next pass holds
+                # it, rather than fail to start
                 return
             start_stage(conn, t, cfg)
             return
@@ -6242,7 +6258,7 @@ def _account_signed_out(conn, t, cfg: dict, used: str, stage: str) -> None:
             notify.send(f"#{t['id']} " + words.say("notify.auth_gemini_waits", used=used, stage=stage, fix=fix),
                         conn=conn, ticket_id=t["id"], kind="auth", title=t["title"])
         return
-    if not nxt and _waits_for_its_account(conn, cfg, card, stage):
+    if not nxt and _waits_for_its_account(card):
         db.event(conn, t["id"], "auth", f"account {used} cannot sign in; the ticket is pinned to it and "
                                         f"waits, the other tickets carry on")
         log(f"#{t['id']} account {used} cannot sign in; pinned to it, so it waits")
@@ -6385,10 +6401,12 @@ def handle_finished(conn, t, cfg: dict) -> None:
         # a window that reopens in a few minutes is worth waiting for: switching accounts
         # means moving the session across, and waiting costs nothing but the wait. It is this
         # ticket that waits, for the account its session is on, while another Claude account
-        # runs the rest; with none free the whole queue waits, as it always has, rather than
-        # carry on to Gemini over a short window.
+        # runs the rest. Only when this ticket runs on the shared accounts and none of their
+        # Claude ones is free do the other tickets on them wait with it (`paused_until`),
+        # rather than carry on to Gemini over a short window; a pinned ticket, a role on a
+        # Gemini model of its own and a check run meanwhile.
         if until - db.now() <= cfg["limit_wait_minutes"] * 60 and not again and not own_model:
-            if pick_account(conn, cfg, gemini=False) is None:
+            if not _waits_for_its_account(card) and pick_account(conn, cfg, gemini=False) is None:
                 db.meta_set(conn, "paused_until", until)
             else:
                 db.update(conn, t["id"], wake_at=until)
@@ -6425,7 +6443,7 @@ def handle_finished(conn, t, cfg: dict) -> None:
                                                    until=hhmm, moved=moved),
                         conn=conn, ticket_id=t["id"], kind="limit", title=t["title"])
             return
-        if _waits_for_its_account(conn, cfg, card, stage):
+        if _waits_for_its_account(card):
             db.event(conn, t["id"], "limit", words.say("events.limit_pinned", used=used, what=what, until=hhmm))
             log(f"#{t['id']} {what} on {used} until {hhmm}; pinned to it, so it waits")
             notify.send(f"#{t['id']} " + words.say("notify.limit_pinned", what=what_phone, used=used, until=hhmm,
@@ -8899,23 +8917,19 @@ def tick() -> None:
         if offline is not None:
             log(f"network down since {notify.when(offline)}; nothing started")
             return
-        paused_until = db.meta_get(conn, "paused_until")
-        if paused_until and db.now() < float(paused_until):
+        # A queue pause holds the tickets that run on the shared accounts (`on_shared_accounts`)
+        # until a usage window reopens; a ticket pinned to a free account, a role on a Gemini
+        # model of its own and a check start as ever.
+        paused = shared_pause(conn)
+        if paused:
             # a queue pause is the "no account to give triage" case found one step earlier,
             # and a ticket already waiting for triage would otherwise sit on a block nobody
             # has been told about until the usage window reopens
             for t in db.all_tickets(conn, ("queued",)):
                 if t["stage"] == "triage":
                     _triage_failed(conn, t, "queue paused: no Claude account available")
-            if low is None and flat is None:
-                _start_pending_local_ci(
-                    conn, cfg,
-                    running=len(db.all_tickets(conn, ("running",))) + running_local_ci_count(conn, cfg),
-                    load=load1(),
-                )
-            log(f"paused until {notify.when(float(paused_until))}")
-            return
-        if paused_until:
+            log(f"paused until {notify.when(paused)} for the tickets on the shared accounts")
+        elif db.meta_get(conn, "paused_until"):
             db.meta_set(conn, "paused_until", None)
         # after the pause, so a paused queue on a full disk still frees its triage tickets;
         # before any start, and only starts: everything above (reaping, merges) runs as usual
@@ -8947,6 +8961,8 @@ def tick() -> None:
                     hold = f"check waits for {build}"
             if not hold and t["stage"] in LOAD_GATED_STAGES:
                 hold = load_gate(cfg, running, load)
+            if not hold and paused and on_shared_accounts(cfg, json.loads(t["card"]), t["stage"]):
+                hold = f"{t['stage']} waits for the shared accounts (paused until {notify.when(paused)})"
             if hold:
                 # not a block: skipped, not broken out of, so the tickets behind it still run
                 held.append(f"#{t['id']} {hold}")
@@ -8962,16 +8978,20 @@ def tick() -> None:
                     # tickets behind it run on Claude meanwhile, and the queue is not paused
                     held.append(f"#{t['id']} {t['stage']} waits for a Gemini account")
                     continue
-                if _waits_for_its_account(conn, cfg, json.loads(t["card"]), t["stage"]):
+                if _waits_for_its_account(json.loads(t["card"])):
                     # pinned to an account that is limited: that account holds this ticket
                     # and no other, the tickets behind it run on the accounts still free
                     held.append(f"#{t['id']} waits for account {json.loads(t['card']).get('account')}")
                     continue
+                # nothing free for the tickets on the shared accounts: they wait, from here on
+                # in this pass too, and a pinned ticket or an own-model role behind them still starts
                 limits = [v for v in account_limits(conn, cfg).values() if v]
                 if limits:
                     db.meta_set(conn, "paused_until", min(limits))
-                log("all accounts limited; nothing started")
-                break
+                    paused = min(limits)
+                log("all shared accounts limited; only pinned tickets and own-model roles start")
+                held.append(f"#{t['id']} {t['stage']} waits for the shared accounts")
+                continue
             try:
                 start_stage(conn, t, cfg)
                 running += 1

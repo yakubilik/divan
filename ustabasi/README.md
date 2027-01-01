@@ -61,7 +61,7 @@ you ──▶ chat ──▶ ticket in SQLite ◀── ustabasi ls / show / not
   your question once the retry is spent. See *Triage*.
 - **Supervisor**: `ustabasi tick`. Reaps finished runs, gets stuck ones out of the way,
   restarts crashed ones, starts the next stage, keeps the concurrency at `slots` (default
-  1), pauses the whole queue when a usage limit is hit. See *Interrupting a run* for what
+  1), pauses the tickets on the shared accounts when none of those is free. See *Interrupting a run* for what
   "stuck" means — it is not the same thing as "quiet".
 - **Dead man's switch**: `bin/deadman.sh` only checks the supervisor's heartbeat stamp
   and alerts if it goes quiet. Two dumb things must fail at once for silence to hide a
@@ -130,9 +130,13 @@ not a fresh round. Night watch A52 (24 Oct 2026): ten such resumes of <=30 turns
 
 Usage limits follow the same logic. A window that reopens within `limit_wait_minutes`
 (30) is waited out rather than switched away from, by the ticket whose session is on that
-account: the other tickets carry on on another Claude account, and the whole queue waits only
-when no Claude account is free. A ticket pinned to an account (`"account"` on the card)
-waits for that account alone, limited or signed out, and nothing else is held for it. When the queue does move to another
+account: the other tickets carry on on another Claude account. Only when that ticket runs on
+the accounts every unpinned ticket shares, and none of their Claude accounts (those not
+`pinned_only`) is free, do the other unpinned tickets wait with it rather than move to Gemini
+over a short window. A queue pause never holds a ticket pinned to an account (`"account"` on
+the card), a role on a Gemini model of its own or a check: those start as ever. A pinned
+ticket waits for its own account alone, limited or signed out, and nothing else is held for
+it. When the queue does move to another
 account, the session moves with it: the transcript is copied into the second account's
 config dir, because sessions are stored per config dir and the second account would
 otherwise start from nothing. Only when the conversation genuinely cannot travel does the
@@ -1023,8 +1027,10 @@ then spare). Every worker/verifier run uses the first account that is not curren
 limited. When a run ends with a usage limit (`rate_limit_event` with `resetsAt`, or a
 limit message in the result) that account is marked limited until the reported reset time
 plus two minutes, the ticket is re-queued and the next run uses the next account. Only
-when every account is limited does the whole queue pause. `ustabasi ls` shows the
-per-account state; `ustabasi resume` clears a queue pause.
+when every account an unpinned ticket may use is limited does the queue pause, and then for
+those tickets alone: one pinned to a free account (a `pinned_only` one included), a role on
+a Gemini model of its own and a check still start. `ustabasi ls` shows the per-account
+state; `ustabasi resume` clears a queue pause.
 
 Which window it was matters as much as when it reopens: `five_hour` is worth waiting out,
 `seven_day` parks an account for days. The event and the log name it ("session limit",
