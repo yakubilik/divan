@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -253,6 +254,31 @@ class PiecesTest(unittest.TestCase):
         out = subprocess.run([sys.executable, "-I", str(Path(agy_guard.__file__))], input="{}",
                              capture_output=True, text=True, timeout=30).stdout
         self.assertEqual(json.loads(out)["decision"], "deny")
+
+    def test_a_file_tool_changes_no_agy_folder_whoever_s_and_wherever_it_points(self):
+        from ustabasi import agy_guard
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        claude = tmp / "claude"
+        claude.mkdir()
+        (claude / "settings.json").write_text(json.dumps({"hooks": {"PreToolUse": []}}))
+        store = tmp / "agy-store"                      # where this account's ~/.gemini points
+        (store / "config").mkdir(parents=True)
+        (tmp / "acct").mkdir()
+        (tmp / "acct" / ".gemini").symlink_to(store)
+
+        def write(path: Path) -> str:
+            call = {"name": "write_to_file", "args": {"Path": str(path)}}
+            return agy_guard.decide({"cwd": str(tmp), "toolCall": call}, "worker", claude, str(tmp))["decision"]
+        home = os.environ.get("HOME")
+        os.environ["HOME"] = str(tmp / "acct")
+        try:
+            self.assertEqual(write(tmp / "work" / "notes.md"), "allow")
+            self.assertEqual(write(tmp / "acct" / ".gemini" / "config" / "hooks.json"), "deny")
+            self.assertEqual(write(tmp / "accounts" / "gemini-other" / ".gemini" / "config" / "hooks.json"), "deny")
+            self.assertEqual(write(tmp / "someone" / ".gemini" / "settings.json"), "deny")
+        finally:
+            os.environ["HOME"] = home
 
     def test_the_guard_allows_benign_brain_reads_and_grep_patterns_while_refusing_agy_config_and_bypasses(self):
         from ustabasi import agy_guard

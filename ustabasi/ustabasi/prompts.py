@@ -888,14 +888,22 @@ CEILING_SCHEMA = ceiling_schema("en")
 
 
 def ceiling_prompt(ticket, card: dict, notes: list[dict], report: dict | None, verdict: dict | None,
-                   max_rounds: int, retry_used: bool, owner_language: str = "en") -> str:
+                   max_rounds: int, retry_used: bool, owner_language: str = "en",
+                   red_check: int | None = None) -> str:
     """The lead's look at a ticket that ran out of rounds, before the owner hears of it.
 
     30 Sep 2026: #57 filled three rounds and went to the owner's phone as a list of verifier
     findings. They read it three times and asked what was being asked of them; nothing was —
     the work was done and the last objection was the scope of one check. That is a
-    decision, and it does not need them."""
-    lines = [f"RAN OUT OF ROUNDS. The ticket below has been through {max_rounds} worker/verifier rounds and the verifier still does not pass it. Before the owner is told, you decide what happens to it. You are the lead here, not the worker: read the card, the worker's last report, the verifier's last verdict and the diff (`git diff {ticket['base_branch']}` in the worktree), and pick one of three outcomes.",
+    decision, and it does not need them.
+
+    `red_check` is the exit code of the last round's own mechanical check when that round
+    ended on it: the verdict shown is then an earlier round's, and accept is not offered."""
+    why = ("and in the last one its own mechanical check failed "
+           f"(`{card.get('verify_cmd')}` exited {red_check}; the note that starts `Mechanical check` has its "
+           "output). The verdict below is from an earlier round, before that check"
+           if red_check is not None else "and the verifier still does not pass it")
+    lines = [f"RAN OUT OF ROUNDS. The ticket below has been through {max_rounds} worker/verifier rounds {why}. Before the owner is told, you decide what happens to it. You are the lead here, not the worker: read the card, the worker's last report, the verifier's last verdict and the diff (`git diff {ticket['base_branch']}` in the worktree), and pick one of three outcomes.",
              "",
              "=== TICKET ===",
              _card_block(ticket, card, for_worker=False),
@@ -908,9 +916,14 @@ def ceiling_prompt(ticket, card: dict, notes: list[dict], report: dict | None, v
              json.dumps(verdict or {}, indent=2, ensure_ascii=False),
              "",
              "=== THE THREE OUTCOMES ===",
-             "1. ACCEPT — the done criteria are met in substance and what the verifier still objects to is a test the card never asked for, a wording, a check whose scope it keeps widening, or a difference of taste. The work merges as it stands. This is the usual answer to a ticket that went three rounds: look for it first. It is never the answer to a defect that shows a concrete case going wrong (a bug, a race, a security hole, lost data): read the code, and if the case is real, that is a retry, or an ask once the retry is spent.",
-             "2. RETRY — one concrete thing the card asked for is genuinely not there, or a real bug the verifier showed is still in the code, and one more round with a narrow brief would close it. `note` is that brief: name exactly what to close and say that everything else is out of scope. "
-             + ("NOT AVAILABLE THIS TIME: the retry has already been spent on this ticket, so choose accept or ask; a real bug still in the code is an ask." if retry_used else "One retry per ticket."),
+             ("1. ACCEPT — NOT AVAILABLE THIS TIME: the last mechanical check is red, and red work does not merge, whatever the criteria and the verdict say." if red_check is not None else
+              "1. ACCEPT — the done criteria are met in substance and what the verifier still objects to is a test the card never asked for, a wording, a check whose scope it keeps widening, or a difference of taste. The work merges as it stands. This is the usual answer to a ticket that went three rounds: look for it first. It is never the answer to a defect that shows a concrete case going wrong (a bug, a race, a security hole, lost data): read the code, and if the case is real, that is a retry, or an ask once the retry is spent."),
+             "2. RETRY — one concrete thing the card asked for is genuinely not there, or a real bug the verifier showed is still in the code"
+             + (", or the red check is this change's to fix" if red_check is not None else "")
+             + ", and one more round with a narrow brief would close it. `note` is that brief: name exactly what to close and say that everything else is out of scope. "
+             + (("NOT AVAILABLE THIS TIME: the retry has already been spent on this ticket, so this is an ask." if red_check is not None else
+                 "NOT AVAILABLE THIS TIME: the retry has already been spent on this ticket, so choose accept or ask; a real bug still in the code is an ask.")
+                if retry_used else "One retry per ticket."),
              "3. ASK — the ticket cannot be closed without a choice only the owner can make: a trade-off, a spend, a change of scope the owner has to agree to, a product decision, or whether to merge with a real bug still in the code once the retry is spent. `question` is ONE sentence in " + language_name(owner_language) + ", asked straight at them, answerable in one line from a phone. Findings, file paths and what was tried do not go in the question.",
              "",
              "=== RULES ===",

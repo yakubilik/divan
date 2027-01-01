@@ -145,17 +145,17 @@ class WorktreeRemovalTest(SimCase):
         self.assertEqual(self.names(), {"Mine 1234abcd"})
         self.assertIn("deleted, 2.0 GB freed", self.events(tid))
 
-    def test_clean_n_on_a_running_ticket_keeps_its_simulator(self):
+    def test_clean_n_on_a_running_ticket_is_refused_and_keeps_its_simulator(self):
         tid, wt, env = self.hung_ticket()
         self.sweep_done_recently()
         tag = self.tag(wt)
         self.sims([(f"Spreekuur iPhone {tag}", "Booted")])
         try:
-            self.cli("clean", str(tid), env=env)
+            self.assertNotIn("worktree removed", self.cli("clean", str(tid), env=env, check=False))
+            self.assertTrue(wt.exists(), "a running ticket's worktree was removed")
             self.assertEqual(len(self.sims()), 1)
             self.assertNotIn(["simctl", "shutdown", "UDID-0"], self.calls())
-            self.assertIn(f"#{tid} simulators kept: a run of the ticket is live", self.supervisor_log())
-            # nor does the sweep take it while the run lives, worktree row cleared or not
+            # nor does the sweep take it while the run lives
             self.sweep_due()
             self.cli("tick", env=env)
             self.assertIn("[running", self.status(tid))

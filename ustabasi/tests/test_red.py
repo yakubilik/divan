@@ -119,6 +119,19 @@ class RedTest(LoopCase):
         self.assertEqual(len(said), 1)
         self.assertIn(f"#{tid}", said[0][0])
 
+    def test_tickets_that_wait_for_a_usage_window_are_no_jam(self):
+        self._cfg(claude_accounts=[{"name": "a", "dir": str(self.tmp / "acct-a")},
+                                   {"name": "p", "dir": str(self.tmp / "acct-p"), "pinned_only": True}])
+        self.ticket()                               # on the shared account, held by the pause
+        self.ticket(account="p")                    # pinned to an account that is limited
+        self.pause_queue(4 * 3600)
+        self.limit_account("a", 4 * 3600)
+        self.limit_account("p", 4 * 3600)
+        self.sql("UPDATE events SET ts=ts-9000")
+        for _ in range(2):
+            self.cli("tick")
+        self.assertEqual(self.sql("SELECT text FROM notifications WHERE kind='jam'"), [])
+
 
 class WaitedTest(unittest.TestCase):
     def test_a_wait_counts_once_and_only_from_the_moment_asked_about(self):
