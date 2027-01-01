@@ -163,32 +163,47 @@ ok('RunLog\'s live line and TicketChat\'s running step no longer turn a Spinner'
   !/<Spinner size=\{11\} \/>\s*<span[^>]*>(working…|\{t\('runLogWorking'\)\})/.test(src('src/components/RunLog.tsx'))
   && !/step\.state === 'running' \? <Spinner/.test(src('src/components/TicketChat.tsx')));
 
-// Loading that is not an agent keeps its Spinner, place for place: each place
-// by what it waits on, so a Spinner that goes missing is noticed and a new one
-// elsewhere in the same file is not a failure here. The chat box's send disc,
-// with its spinner, is `SendButton` now.
+// Loading that is not an agent keeps its Spinner, place for place. Each place
+// is found by what it waits on (the state it shows for, or the words beside
+// it) with a Spinner within a few lines of it, so a Spinner that goes missing
+// is noticed, while one moved into a variable next to its words, or a new one
+// elsewhere in the file, is not a failure here. The chat box's send disc, with
+// its spinner, is `SendButton` now.
+const NEAR = 300;
 const KEPT = [
-  ['src/components/ChatComposer.tsx', 'the attachment tray while busy', /\{busy && <Spinner\b/],
-  ['src/components/ChatComposer.tsx', 'dictation installing', /mic\.state === 'installing' && \(\s*<div[^>]*>\s*<Spinner\b/],
-  ['src/components/SendButton.tsx', 'a message being sent', /mode === 'sending' \? <Spinner\b/],
-  ['src/components/ChatView.tsx', 'the chat loading', /log\.loading && !log\.items\.length && \(\s*<div[^>]*><Spinner\b/],
-  ['src/components/Mic.tsx', 'the mic opening', /waiting \|\| mic\.state === 'opening'\s*\? <Spinner\b/],
-  ['src/components/Mic.tsx', 'dictation installing', /mic\.state !== 'installing'\) return null;[\s\S]{0,200}?<Spinner\b/],
-  ['src/components/RunLog.tsx', 'a run starting', /run\.loading && !run\.turns\.length[\s\S]{0,200}?<Spinner\b/],
-  ['src/components/RunLog.tsx', 'a tool call with no answer yet', /\{running \? <Spinner\b/],
-  ['src/components/TicketChat.tsx', 'a reply being sent', /\{busy \? <Spinner\b/],
-  ['src/screens/Fleet.tsx', 'a refresh in progress', /\{busy \? <Spinner\b/],
-  ['src/screens/Onboarding.tsx', 'the daemon being checked', /probe\.state === 'checking' \? <Spinner\b/],
-  ['src/screens/Onboarding.tsx', 'the connection being made', /s3 === 'active' \? <Spinner\b/],
-  ['src/screens/Preferences.tsx', 'a sign-in sheet waiting', /function Waiting\([\s\S]{0,300}?<Spinner\b/],
-  ['src/screens/Preferences.tsx', 'the sign-in finishing', /<Spinner\b[^>]*\/>\{' '\}\{t\('preferenWaitingForYouTo'\)\}/],
-  ['src/screens/Preferences.tsx', 'the sign-in being prepared', /<Spinner\b[^>]*\/>\{' '\}\{t\('preferenPreparingTheSignIn'\)\}/],
-  ['src/screens/Preferences.tsx', 'the accounts loading', /slot\.loading\.accounts && <Spinner\b/],
-  ['src/screens/Screen.tsx', 'the first frame of a shared screen', /live && !slots\[front\] && !error && \(\s*<div[^>]*><Spinner\b/],
-  ['src/screens/Update.tsx', 'the machines being read', /\{working \? <Spinner\b/],
-  ['src/screens/Ustabasi.tsx', 'the queue being read', /<Spinner\b[^>]*\/>\{' '\}\{tl\('ustabasiReadingTheQueue'\)\}/],
+  ['src/components/ChatComposer.tsx', 'the attachment tray while busy', '{busy &&'],
+  ['src/components/ChatComposer.tsx', 'dictation installing', "t('micFetchingTheSpeechModel'"],
+  ['src/components/SendButton.tsx', 'a message being sent', "mode === 'sending' ?"],
+  ['src/components/ChatView.tsx', 'the chat loading', 'log.loading && !log.items.length'],
+  ['src/components/Mic.tsx', 'the mic opening', "mic.state === 'opening'"],
+  ['src/components/Mic.tsx', 'dictation installing', "t('micFetchingTheSpeechModel'"],
+  ['src/components/RunLog.tsx', 'a run starting', 'run.loading && !run.turns.length'],
+  ['src/components/RunLog.tsx', 'a tool call with no answer yet', '{running ?'],
+  ['src/components/TicketChat.tsx', 'a reply being sent', '{busy ?'],
+  ['src/screens/Fleet.tsx', 'a refresh in progress', "t('fleetEveryFigureHereWas')"],
+  ['src/screens/Onboarding.tsx', 'the daemon being checked', "probe.state === 'checking' ?"],
+  ['src/screens/Onboarding.tsx', 'the connection being made', "s3 === 'active' ?"],
+  ['src/screens/Preferences.tsx', 'a sign-in sheet waiting', 'function Waiting('],
+  ['src/screens/Preferences.tsx', 'the sign-in finishing', "t('preferenWaitingForYouTo')"],
+  ['src/screens/Preferences.tsx', 'the sign-in being prepared', "t('preferenPreparingTheSignIn')"],
+  ['src/screens/Preferences.tsx', 'the accounts loading', 'slot.loading.accounts &&'],
+  ['src/screens/Screen.tsx', 'the first frame of a shared screen', 'live && !slots[front] && !error &&'],
+  ['src/screens/Update.tsx', 'the machines being read', "t('updateEachCardWasRead')"],
+  ['src/screens/Ustabasi.tsx', 'the queue being read', "tl('ustabasiReadingTheQueue')"],
 ];
-for (const [file, what, re] of KEPT) ok(`${file}: keeps its Spinner for ${what}`, re.test(src(file)));
+/** Whether some place of `marker` in `text` has a Spinner within NEAR characters of it. */
+function spinnerNear(text, marker) {
+  for (let at = text.indexOf(marker); at >= 0; at = text.indexOf(marker, at + 1)) {
+    if (/<Spinner\b/.test(text.slice(Math.max(0, at - NEAR), at + marker.length + NEAR))) return true;
+  }
+  return false;
+}
+for (const [file, what, marker] of KEPT) {
+  const text = src(file);
+  const kept = text.includes(marker) && spinnerNear(text, marker);
+  ok(`${file}: keeps its Spinner for ${what}`, kept,
+    kept ? '' : text.includes(marker) ? `no Spinner near ${marker}` : `${marker} is not in the file`);
+}
 ok('the kit\'s Spinner itself is unchanged', /export function Spinner\(\{ size = 14, color = C\.accent \}/.test(src('src/ui/kit.tsx'))
   && /animation: 'rac-spin 0\.8s linear infinite'/.test(src('src/ui/kit.tsx')));
 

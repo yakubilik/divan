@@ -192,29 +192,44 @@ const OLD = [
 ];
 for (const [file, re] of OLD) ok(`${file}: no Spinner where an agent works`, !re.test(src(file)));
 
-// The loading that is not an agent keeps its Spinner, place for place: each
-// place by what it waits on, so a Spinner that goes missing is noticed and a
-// new one elsewhere in the same file is not a failure here.
+// The loading that is not an agent keeps its Spinner, place for place. Each
+// place is found by what it waits on (the state it shows for, or the words
+// beside it) with a Spinner within a few lines of it, so a Spinner that goes
+// missing is noticed, while one moved into a variable next to its words, or a
+// new one elsewhere in the file, is not a failure here.
+const NEAR = 300;
 const KEPT = [
-  ['app/chat/[id].tsx', 'older messages loading', /ListFooterComponent=\{loadingEarlier \? \(\s*<View[^>]*><Spinner\b/],
-  ['app/chat/[id].tsx', 'an attachment uploading', /length: uploading[\s\S]{0,300}?<Spinner\b/],
-  ['app/chat/[id].tsx', 'the mic while dictation opens or finishes', /dictation\.phase === 'opening' \|\| dictation\.phase === 'finishing'\s*\?\s*<Spinner\b/],
-  ['app/chat/index.tsx', 'a new chat starting', /\{starting \? <Spinner\b/],
-  ['app/login-web.tsx', 'the sign-in page loading', /renderLoading=\{\(\) => \(\s*<View[^>]*><Spinner\b/],
-  ['app/login-web.tsx', 'the caught code being sent', /\{sending \? \(\s*<View[^>]*>\s*<Spinner\b/],
-  ['app/move-signin.tsx', 'the source machine being read', /\{scanning \? \(\s*<View[^>]*>\s*<Spinner\b/],
-  ['app/move-signin.tsx', 'the step in progress', /state === 'now' \? <View[^>]*><Spinner\b/],
-  ['app/office.tsx', 'the office page loading', /\{loading && \(\s*<View[^>]*>\s*<Spinner\b/],
-  ['app/screen.tsx', 'screen sharing turning on', /\{busy \? <Spinner\b/],
-  ['app/ticket/[id].tsx', 'the ticket loading', /alignItems: 'center', justifyContent: 'center' \}\}><Spinner size=\{22\}/],
-  ['app/ticket/[id].tsx', 'a reply being sent', /\{busy \? <Spinner\b/],
-  ['app/ticket/[id].tsx', 'a run starting', /run\.loading && !run\.turns\.length[\s\S]{0,200}?<Spinner\b/],
-  ['app/ticket-about/[id].tsx', 'the page loading', /alignItems: 'center', justifyContent: 'center' \}\}><Spinner size=\{22\}/],
-  ['src/components/chat.tsx', 'a message being sent', /out === 'sending' && \([\s\S]{0,200}?<Spinner\b/],
-  ['src/components/chat.tsx', 'a tool that has not answered', /\{pending \? <Spinner \/>/],
-  ['src/components/plane.tsx', 'the page loading', /\{loading && \(\s*<View[^>]*>\s*<Spinner\b/],
+  ['app/chat/[id].tsx', 'older messages loading', 'loadingEarlier ?'],
+  ['app/chat/[id].tsx', 'an attachment uploading', 'length: uploading'],
+  ['app/chat/[id].tsx', 'the mic while dictation opens or finishes', "dictation.phase === 'opening' || dictation.phase === 'finishing'"],
+  ['app/chat/index.tsx', 'a new chat starting', 'starting ?'],
+  ['app/login-web.tsx', 'the sign-in page loading', 'renderLoading='],
+  ['app/login-web.tsx', 'the caught code being sent', "T('loginCodeCaught')"],
+  ['app/move-signin.tsx', 'the source machine being read', "T('moveLoadingHost')"],
+  ['app/move-signin.tsx', 'the step in progress', "state === 'now' ?"],
+  ['app/office.tsx', 'the office page loading', 'loading && ('],
+  ['app/screen.tsx', 'screen sharing turning on', "T('scrTurnOn')"],
+  ['app/ticket/[id].tsx', 'the ticket loading', "state === 'loading' ?"],
+  ['app/ticket/[id].tsx', 'a reply being sent', 'name="arrow_upward"'],
+  ['app/ticket/[id].tsx', 'a run starting', "T('wsStarting')"],
+  ['app/ticket-about/[id].tsx', 'the page loading', "state === 'loading' ?"],
+  ['src/components/chat.tsx', 'a message being sent', "T('outSending')"],
+  ['src/components/chat.tsx', 'a tool that has not answered', 'pending ?'],
+  ['src/components/plane.tsx', 'the page loading', 'loading && ('],
 ];
-for (const [file, what, re] of KEPT) ok(`${file}: keeps its Spinner for ${what}`, re.test(src(file)));
+/** Whether some place of `marker` in `text` has a Spinner within NEAR characters of it. */
+function spinnerNear(text, marker) {
+  for (let at = text.indexOf(marker); at >= 0; at = text.indexOf(marker, at + 1)) {
+    if (/<Spinner\b/.test(text.slice(Math.max(0, at - NEAR), at + marker.length + NEAR))) return true;
+  }
+  return false;
+}
+for (const [file, what, marker] of KEPT) {
+  const text = src(file);
+  const kept = text.includes(marker) && spinnerNear(text, marker);
+  ok(`${file}: keeps its Spinner for ${what}`, kept,
+    kept ? '' : text.includes(marker) ? `no Spinner near ${marker}` : `${marker} is not in the file`);
+}
 
 // ── the vendored copy is upstream's ─────────────────────────────────────────
 // Each file against its SHA-256 at the vendored commit (VENDORED.md), with the
