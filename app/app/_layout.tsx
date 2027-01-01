@@ -14,7 +14,7 @@ import { Button, Icon, Text } from '../src/components/ui';
 import { DialogHost, MenuHost } from '../src/components/overlay';
 import { getOpenChat, jumpInChat, protectChat, registerForPush } from '../src/push';
 import { follow, inOpenChat, Taps } from '../src/tap';
-import { CONNECT_GRACE_MS, deliver, shares } from '../src/share';
+import { CONNECT_GRACE_MS, deliver, fillBox, shares } from '../src/share';
 import { alert } from '../src/components/overlay';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import { skipLaunch } from '../src/launch';
@@ -79,9 +79,10 @@ export default function RootLayout() {
 
   /* A link shared to Divan from another app's share sheet. `app/share.tsx`
    * puts it in the pen; it is taken out here the first time the app is ready,
-   * unlocked and talking to a computer, and opened in a fresh chat the way the
-   * pen opens one. Until then it is held and, if that takes longer than a
-   * reconnect, the person is told so (src/share.ts). */
+   * unlocked and talking to a computer, and a fresh chat is opened the way the
+   * pen opens one, with the link in its box for the person to send. Until then
+   * it is held and, if that takes longer than a reconnect, the person is told
+   * so (src/share.ts). */
   const conn = useStore((s) => s.conn);
   const hostInfo = useStore((s) => s.hostInfo);
   const paired = useStore((s) => !!s.host);
@@ -93,7 +94,7 @@ export default function RootLayout() {
     const st = useStore.getState();
     try {
       await deliver(shares, { ...st, paired: !!st.host, createChat: st.createChat as any }, {
-        opened: (chat) => { protectChat(chat.id); follow({ chat: chat.id }, router); },
+        opened: (chat, text) => { fillBox(chat.id, text); protectChat(chat.id); follow({ chat: chat.id }, router); },
         say: (s) => {
           if (s.kind === 'pair') alert(T('sharePair'), T('sharePairBody'));
           else if (s.kind === 'connect') alert(T('shareWait'), T('shareWaitBody', { host: st.host?.name ?? '' }));
