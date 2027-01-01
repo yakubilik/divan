@@ -5821,10 +5821,8 @@ class Server:
             elif kind == "account.login.done":
                 state["done"] = payload
                 state["done_at"] = time.time()
-            target = state["ws"]
-            if target is not None:
-                await self.send_to(target, {"type": "event", "event": kind, "chat_id": None,
-                                            "seq": None, "data": payload, "ts": time.time()})
+            await self.send_to(state["ws"], {"type": "event", "event": kind, "chat_id": None,
+                                             "seq": None, "data": payload, "ts": time.time()})
 
         email = str(d.get("email") or "").strip()[:200]
         method = str(d.get("method") or "").strip() or acct.default_method(a.provider)
@@ -5893,10 +5891,11 @@ class Server:
 
     async def _replay_account_logins(self, dev: Device, ws: WebSocket) -> None:
         dev_id = getattr(dev, "id", None)
-        if not dev_id:
+        logins = getattr(self, "logins", None)
+        if not dev_id or not logins:
             return
         now = time.time()
-        for s in list(self.logins.values()):
+        for s in list(logins.values()):
             state = getattr(s, "_login_state", None)
             if not state or state.get("device_id") != dev_id:
                 continue
@@ -7575,7 +7574,7 @@ class Server:
             "default_lang": self.cfg.default_lang if self.cfg.default_lang in DEVICE_LANGS else None,
             "active_sessions": self.sessions.active_count(),
             "connected_devices": len(self.clients),
-            "total_chats": (totals := self.db.chat_totals())[0],
+            "total_chats": (totals := self.db.chat_totals() if hasattr(getattr(self, "db", None), "chat_totals") else (0, 0.0))[0],
             "total_cost_usd": totals[1],
             "lan": list(self.lan_addrs),
             "versions": self._versions, "roots": self.cfg.allowed_roots,

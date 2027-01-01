@@ -154,4 +154,21 @@ def test_account_login_replays_prompt_and_routes_done_to_reconnected_socket(monk
         assert len(done_events) == 1
         assert done_events[0]["data"]["ok"] is True
 
+        # Direct handler calls with ws=None still emit through send_to(None, ...).
+        await srv.h_account_login(dev, {"account_id": "c1", "method": "token"}, None)
+        await srv.logins["c1"].emit("account.login.prompt", {
+            "account_id": "c1", "provider": "claude", "url": "https://claude.ai/oauth/authorize", "needs_code": True,
+        })
+        await srv.h_account_login_submit(dev, {"account_id": "c1", "code": "valid-auth-code"})
+        assert [p["event"] for w, p in sent if w is None] == ["account.login.prompt", "account.login.done"]
+
+        # A lightweight Server fixture without a logins map still handles hello cleanly.
+        bare = object.__new__(Server)
+        bare.cfg = SimpleNamespace(save=Mock())
+        bare.learn_transcription = AsyncMock(return_value=False)
+        bare.host_info_async = AsyncMock(return_value={"name": "studio"})
+        bare.catalog_async = AsyncMock(return_value={})
+        hello = await bare.h_hello(dev, {}, object())
+        assert hello["host"] == {"name": "studio"}
+
     asyncio.run(run())
