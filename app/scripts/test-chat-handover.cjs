@@ -481,7 +481,7 @@ const ready = (async () => {
   }
 })();
 
-module.exports = { ready, checks, stand, FRAME, HandoverCard };
+module.exports = { ready, checks, stand, FRAME, WS, HandoverCard };
 
 if (require.main === module) {
   ready.then(() => {
