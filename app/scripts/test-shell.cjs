@@ -16,8 +16,7 @@
  *  stood up for real through `render-divan.cjs`, because "three places, in this
  *  order, with the one you are in lit" is a claim about what comes out.
  *
- *  Run: node scripts/test-shell.cjs  (also folded into test-ustabasi.cjs, so
- *  one command covers everything.)
+ *  Run: node scripts/test-shell.cjs
  */
 const fs = require('fs');
 const path = require('path');

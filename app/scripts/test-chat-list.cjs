@@ -19,7 +19,7 @@
 const fs = require('fs');
 const path = require('path');
 const { R } = require('./render-chat.cjs');
-const machine = require('./test-handover-machine.cjs');
+const machine = require('./machine-stand.cjs');
 
 const root = path.join(__dirname, '..');
 const h = R.React.createElement;
@@ -99,8 +99,6 @@ const show = (list) => list.map((s) => `${s.title} ${s.count}[${s.chats.join(','
 
 const checks = [];
 const ready = (async () => {
-  // Its own checks run on requiring it, over the same harness: let them finish.
-  await machine.ready;
   // ── one source of truth ─────────────────────────────────────────────────
   const same = fs.readFileSync(WEB_FILE, 'utf8') === fs.readFileSync(APP_FILE, 'utf8');
   checks.push([`the sectioning is one file, kept byte for byte the same in web/src/lib and app/src (${path.basename(APP_FILE)})`, same]);

@@ -26,8 +26,10 @@
 import { spent, stuck, waiting, type DivanView, type MergedAgent, type MergedCard,
          type MergedProject } from './divan';
 import { locale as appLocale, type Key } from './i18n';
-import type { DivanExecutor } from './protocol';
 import { STATE_MARK, type State, type Tone } from './tokens';
+import { executorKey } from './waiting';
+
+export { executorKey };
 
 /** A product with nothing running and no commit for this long is not between
  *  two pieces of work, it is dormant — Mobile7 S5, "no activity in weeks", and
@@ -234,16 +236,6 @@ export function staleness(view: DivanView): Staleness | null {
 }
 
 // ── what needs a person ─────────────────────────────────────────────────────
-
-/** Who is on a card, in one word. The frames write "Coder asks", "Your call",
- *  "SEO"; a branch agent is named by its branch, because that is what it is. */
-export function executorKey(executor: DivanExecutor | null): Key {
-  return executor === 'coding_agent' ? 'exCoder'
-    : executor === 'branch_agent' ? 'exBranch'
-    : executor === 'assistant' ? 'exAssistant'
-    : executor === 'human' ? 'exYou'
-    : 'exNobody';
-}
 
 /** One of the cards at the top of the Dashboard: a question only a person can
  *  answer, or a card that is his to do. Mobile1 V1 draws two of them. */

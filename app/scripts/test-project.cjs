@@ -20,8 +20,7 @@
  *  `render-divan.cjs`, in both themes, with a machine that has gone quiet, with
  *  one that never answered and with nothing paired at all.
  *
- *  Run: node scripts/test-project.cjs  (also folded into test-ustabasi.cjs, so
- *  one command covers everything.)
+ *  Run: node scripts/test-project.cjs
  */
 const fs = require('fs');
 const path = require('path');

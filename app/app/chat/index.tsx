@@ -21,7 +21,8 @@ import { Chip, Dot, EmptyState, Icon, ProviderBadge, SkeletonCard, SmallButton, 
 import { bgWhat, chatLight } from '../../src/light';
 import { AgentOrb } from '../../src/components/orb';
 import { orbOfCount } from '../../src/orb';
-import { alert, measure, openMenu, prompt, replaceMenu, type MenuItem } from '../../src/components/overlay';
+import { alert, measure, openMenu, prompt, type MenuItem } from '../../src/components/overlay';
+import { useChatMenu } from '../../src/use-chat-menu';
 import { Shell } from '../../src/components/shell';
 import { HostCard } from '../../src/components/host-card';
 import { AgentStrip } from '../../src/components/agents';
@@ -30,7 +31,7 @@ import { freshCwd } from '../../src/fresh-chat';
 import { FirstWord, useFreshChat } from '../../src/components/first-word';
 import type { Chat } from '../../src/protocol';
 import { chatSections, FLAT, type Section } from '../../src/chat-sections';
-import { EVERYONE, filedProject, ownerOf } from '../../src/chat-list';
+import { EVERYONE, filedProject } from '../../src/chat-list';
 
 const NO_ORDER: string[] = [];
 const NO_RESIDENTS: never[] = [];
@@ -82,10 +83,10 @@ export default function ChatPlace() {
   // left only the id, this computer's Divan board still knows what it is called.
   const products = useStore((s) => (s.activeHostId ? s.divan[s.activeHostId]?.snapshot?.projects : undefined));
   const productNames = useMemo(() => Object.fromEntries((products ?? []).map((p) => [p.id, p.name])) as Record<string, string>, [products]);
-  const { refresh, loadProjects, updateChat, deleteChat, renameGroup, deleteGroup, createGroup, setShowArchived, setPrefs } =
+  const { refresh, loadProjects, renameGroup, deleteGroup, setShowArchived, setPrefs } =
     useStore(useShallow((s) => ({
-      refresh: s.refresh, loadProjects: s.loadProjects, updateChat: s.updateChat,
-      deleteChat: s.deleteChat, renameGroup: s.renameGroup, deleteGroup: s.deleteGroup, createGroup: s.createGroup,
+      refresh: s.refresh, loadProjects: s.loadProjects,
+      renameGroup: s.renameGroup, deleteGroup: s.deleteGroup,
       setShowArchived: s.setShowArchived, setPrefs: s.setPrefs,
     })));
   const T = useT();
@@ -201,22 +202,7 @@ export default function ChatPlace() {
 
   // In the flat view a row is the only place its group can still be named.
   const groupNames = useMemo(() => Object.fromEntries(groups.map((g) => [g.id, g.name])), [groups]);
-  const err = useCallback((e: any) => alert(T('error'), e?.message ?? String(e)), [T]);
-
-  function newGroup(then?: (id: string) => Promise<void> | void) {
-    prompt({
-      title: T('newGroupTitle'), message: then ? undefined : T('newGroupHint'),
-      placeholder: T('groupName'), confirm: T('create'), cancel: T('cancel'),
-      submit: async (n) => {
-        if (!n.trim()) return T('groupNameEmpty');
-        const g = await createGroup(n.trim().slice(0, 60));
-        // A new group is invisible in the flat view, which would read as the
-        // tap having done nothing. Show the view that can hold it.
-        if (chatView !== 'grouped') await setPrefs({ chatView: 'grouped' });
-        await then?.(g.id);
-      },
-    });
-  }
+  const { chatItems, newGroup, archiveChat, confirmDelete, err } = useChatMenu();
 
   /** How the list is read, and the one place a group is made from nothing. A
    *  group that starts empty is worth having: it is where the next chats go. */
@@ -236,40 +222,6 @@ export default function ChatPlace() {
     });
   }
 
-  /** Where a chat can go, in the web's order (`ChatMenu.tsx`): Daily, every
-   *  group, a new one. */
-  function moveItems(chat: Chat, back?: () => void): MenuItem[] {
-    return [
-      ...(back ? [{ kind: 'back' as const, label: T('moveToGroup'), onPress: back }] : []),
-      // Daily is out of every group and every product, for good: a chat the
-      // computer filed under a product would otherwise stay there.
-      { label: T('noGroup'), checked: !chat.group_id && !chat.project_id, onPress: () => void updateChat(chat.id, { group_id: null, project_id: '' }).catch(err) },
-      ...groups.map((g) => ({ label: g.name, checked: g.id === chat.group_id, onPress: () => void updateChat(chat.id, { group_id: g.id } as any).catch(err) })),
-      { label: T('newGroupAction'), icon: 'add', onPress: () => newGroup((id) => updateChat(chat.id, { group_id: id } as any)) },
-    ];
-  }
-
-  /** A chat's own menu: the web's `ChatMenu`, entry for entry and in its order,
-   *  each sending what the web's sends. */
-  function chatItems(chat: Chat): MenuItem[] {
-    const names = people.names;
-    const owner = names.length > 1 ? ownerOf(chat, names) : null;
-    return [
-      { label: T('rename'), icon: 'edit', onPress: () => prompt({
-          title: T('renameChat'), value: chat.title, placeholder: T('chatName'), confirm: T('save'), cancel: T('cancel'),
-          submit: async (t) => { await updateChat(chat.id, { title: t.trim() || chat.title } as any); },
-        }) },
-      { label: chat.pinned ? T('unpin') : T('pin'), icon: chat.pinned ? 'keep_off' : 'keep', onPress: () => void updateChat(chat.id, { pinned: chat.pinned ? 0 : 1 } as any).catch(err) },
-      { label: chat.archived ? T('unarchive') : T('archiveAction'), icon: chat.archived ? 'unarchive' : 'inventory_2', onPress: () => void updateChat(chat.id, { archived: chat.archived ? 0 : 1 } as any).catch(err) },
-      { label: T('deleteChat'), icon: 'delete', danger: true, onPress: () => confirmDelete(chat) },
-      { kind: 'divider' },
-      { label: T('moveToGroupMore'), icon: 'folder_open', submenu: true, onPress: () => replaceMenu(moveItems(chat, () => replaceMenu(chatItems(chat)))) },
-      // On a computer two people use, a chat can be handed to the other one.
-      ...(owner ? names.filter((p) => p !== owner).map((p) => ({
-        label: T('giveTo', { name: p }), icon: 'group', onPress: () => void updateChat(chat.id, { owner: p } as any).catch(err) })) : []),
-    ];
-  }
-
   function groupItems(id: string, name: string): MenuItem[] {
     return [
       { label: T('rename'), icon: 'edit', onPress: () => prompt({
@@ -280,21 +232,6 @@ export default function ChatPlace() {
       { label: T('deleteGroup'), icon: 'delete', danger: true, onPress: () => alert(T('deleteGroup'), T('deleteGroupBody'), [
           { text: T('cancel'), style: 'cancel' }, { text: T('delete'), style: 'destructive', onPress: () => void deleteGroup(id).catch(err) }]) },
     ];
-  }
-
-  /** The two things a swipe offers — the same two the long-press menu does,
-   *  one gesture earlier. Archiving is reversible and goes straight through;
-   *  deleting takes the chat's history off the computer with it, so it asks
-   *  first, with the same question the menu asks. */
-  function archiveChat(chat: Chat) {
-    void updateChat(chat.id, { archived: chat.archived ? 0 : 1 } as any).catch(err);
-  }
-
-  function confirmDelete(chat: Chat) {
-    alert(T('deleteChat'), T('deleteChatBody'), [
-      { text: T('cancel'), style: 'cancel' },
-      { text: T('delete'), style: 'destructive', onPress: () => void deleteChat(chat.id).catch(err) },
-    ]);
   }
 
   // Handed to every row, so they have to keep the same identity across renders

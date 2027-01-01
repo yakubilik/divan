@@ -1,17 +1,17 @@
 /** The pen on the chat list (#176): one press opens a fresh chat, with no
  *  Dashboard and no sheet in between.
  *
- *  The list is stood up over the same fleet `test-handover-machine.cjs` uses,
+ *  The list is stood up over the same fleet `machine-stand.cjs` uses,
  *  the pen is pressed, and the store calls it makes — which are the daemon
  *  requests — are read back with the route it pushes. The fresh chat is then
  *  opened, its first message typed and sent. A refused `chat.create` is pressed
  *  too: the list stays, the dialog says why, and both of its ways on work.
  *
- *  Run: node scripts/test-fresh-chat.cjs  (also folded into test-ustabasi.cjs.)
+ *  Run: node scripts/test-fresh-chat.cjs
  */
 const path = require('path');
 const { R } = require('./render-chat.cjs');
-const machine = require('./test-handover-machine.cjs');
+const machine = require('./machine-stand.cjs');
 
 const root = path.join(__dirname, '..');
 const h = R.React.createElement;
@@ -63,7 +63,6 @@ const made = () => calls.filter(([m]) => m === 'chat.create').map(([, d]) => d);
 
 const checks = [];
 const ready = (async () => {
-  await machine.ready;
   R.words.real();
   const realAlert = overlay.alert;
   overlay.alert = (title, message, buttons) => dialogs.push({ title, message, buttons: buttons ?? [] });

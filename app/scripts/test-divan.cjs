@@ -19,8 +19,7 @@
  *  style you can read, so that "every colour a new screen uses comes from the
  *  table" is answered by what came out rather than by what was written.
  *
- *  Run: node scripts/test-divan.cjs  (also folded into test-ustabasi.cjs, so
- *  one command covers both.)
+ *  Run: node scripts/test-divan.cjs
  */
 const { transform } = require('sucrase');
 const fs = require('fs');

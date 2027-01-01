@@ -7,14 +7,14 @@
  *  controls and an attachment; the #157 notice is tapped open and shut, a new
  *  one arrives, and the screen is mounted again.
  *
- *  Run: node scripts/test-notice.cjs  (also folded into test-ustabasi.cjs.)
+ *  Run: node scripts/test-notice.cjs
  */
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { transform } = require('sucrase');
 const { R } = require('./render-chat.cjs');
-const machine = require('./test-handover-machine.cjs');
+const machine = require('./machine-stand.cjs');
 
 const root = path.join(__dirname, '..');
 const web = path.join(root, '..', 'web');
@@ -107,7 +107,6 @@ const own = (text) => text.replace(F.DONE_157, '').replace(F.QUOTED, '');
 const style = (n) => JSON.parse(n.props['data-style'] ?? '{}');
 
 const ready = (async () => {
-  await machine.ready;
   R.words.real();
   machine.stand();
   // Mounted for real, the screen's effects run: opening the chat is a request.

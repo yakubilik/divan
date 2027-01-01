@@ -24,7 +24,7 @@
  *       is given five (#291: the `offline=80.1s` ladder);
  *   10. `callOnce` marks its socket as one-shot for the daemon's log (#291).
  *
- *  Run: node scripts/test-ws.cjs  — folded into test-ustabasi.cjs.
+ *  Run: node scripts/test-ws.cjs
  */
 const { transform } = require('sucrase');
 const fs = require('fs');

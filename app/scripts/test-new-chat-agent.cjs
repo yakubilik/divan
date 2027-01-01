@@ -12,7 +12,7 @@
 const assert = require('node:assert/strict');
 const path = require('path');
 const { R } = require('./render-chat.cjs');
-const machine = require('./test-handover-machine.cjs');
+const machine = require('./machine-stand.cjs');
 const TR = require('react-test-renderer');
 const { OptionCard } = require('../src/components/pickers');
 
@@ -28,7 +28,6 @@ const flush = () => act(async () => { for (let i = 0; i < 8; i++) await new Prom
 const WRITER = { id: 'writer', name: 'writer', label: 'Writer', installed: true, scope: 'user' };
 
 (async () => {
-  await machine.ready;
   R.words.real();
   const NewChat = require(path.join(root, 'app/new-chat.tsx')).default;
   let answer = async () => [WRITER];

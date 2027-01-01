@@ -25,8 +25,7 @@
  *  `render-divan.cjs`, in both themes, because "the counters match V1" is a
  *  claim about what comes out.
  *
- *  Run: node scripts/test-dashboard.cjs  (also folded into test-ustabasi.cjs, so
- *  one command covers everything.)
+ *  Run: node scripts/test-dashboard.cjs
  */
 const fs = require('fs');
 const path = require('path');

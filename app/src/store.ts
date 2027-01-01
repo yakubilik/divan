@@ -182,12 +182,8 @@ interface State {
   loginDone: LoginDone | null;
   // a sign-in is running somewhere: the CLI drives one browser session at a
   // time, so a second one started in parallel puts its code in the wrong pty
-  // a list that has not answered yet must not be drawn as an empty list
-  agents: Agent[];
-  agentsLoaded: boolean;
-  loadAgents: (accountId?: string | null, cwd?: string | null, provider?: Provider) => Promise<void>;
-  /** The same list, handed back rather than stored: the new-chat sheet asks for
-   *  the account and folder it is about without moving the Agents tab's list. */
+  /** Handed back rather than stored: the new-chat sheet asks for the account
+   *  and folder it is about without keeping a separate copy in state. */
   listAgents: (accountId?: string | null, cwd?: string | null, provider?: Provider) => Promise<Agent[]>;
   // account id -> the windows that account's plan reports
   limits: Record<string, LimitWindow[]>;
@@ -1117,8 +1113,16 @@ export const useStore = create<State>((set, get) => {
     return true;
   }
 
-  /** Everything that belongs to one computer and must not outlive it. */
-  const perHost = () => {
+  /** Per-computer fields forgotten whenever the phone changes computer. */
+  const NO_COMPUTER = {
+    hostInfo: null, catalog: null, device: null, projects: [], accounts: [], accountSharing: null,
+    chatsLoaded: false, accountsLoaded: false, projectsLoaded: false,
+    loginPrompt: null, loginDone: null, loginBusy: false, loginSubmitting: false,
+    limits: {}, pool: null, poolAccounts: [], agentActivity: {}, updateStatus: null, restarting: null,
+    ustabasi: null, ustabasiError: null, ustabasiOld: false, residents: [], looks: null,
+  } satisfies Partial<State>;
+
+  function wipe() {
     // What was waiting to be written is the outgoing computer's: written now,
     // while its chats are still in hand.
     void history.flush();
@@ -1128,24 +1132,22 @@ export const useStore = create<State>((set, get) => {
     recentChats.clear();
     readBack.clear();
     historyLives.clear();
+  }
+
+  /** Everything that belongs to one computer and must not outlive it. */
+  const perHost = () => {
+    wipe();
     return {
-      chats: {}, groups: [], people: NOBODY, agentMarks: {}, projectMarks: {}, events: {}, live: {}, busy: {}, loadedChats: {}, truncated: {}, earlier: {}, hostInfo: null, catalog: null, device: null, projects: [],
-      chatsLoaded: false, accountsLoaded: false, projectsLoaded: false, accounts: [], accountSharing: null,
-      progress: {}, thinking: {}, loginPrompt: null, loginDone: null, loginBusy: false, loginSubmitting: false,
-      agents: [], agentsLoaded: false, limits: {}, pool: null, poolAccounts: [], agentActivity: {}, updateStatus: null, restarting: null,
-      ustabasi: null, ustabasiError: null, ustabasiOld: false, residents: [], looks: null,
+      ...NO_COMPUTER,
+      chats: {}, groups: [], people: NOBODY, agentMarks: {}, projectMarks: {},
+      events: {}, live: {}, busy: {}, loadedChats: {}, truncated: {}, earlier: {},
+      progress: {}, thinking: {},
     };
   };
 
   /** Wipe what the outgoing computer left behind and clear the switching flag. */
   function settleSwitch(extra: Partial<State> = {}) {
-    void history.flush();
-    pendingDeltas.clear();
-    resumeFrom.clear();
-    fromCopy.clear();
-    recentChats.clear();
-    readBack.clear();
-    historyLives.clear();
+    wipe();
     set({ events: {}, live: {}, busy: {}, loadedChats: {}, truncated: {}, earlier: {}, switching: false, ...extra } as any);
   }
 
@@ -1290,14 +1292,10 @@ export const useStore = create<State>((set, get) => {
     inFlightOpen.clear();
     client.disconnect();
     endLoginWatch();
-    set({ loginPrompt: null, loginDone: null, loginBusy: false, loginSubmitting: false });
     if (keepList) {
       // Hold on to `chats`/`groups` — they are what is on screen — and drop
       // everything else now, since no screen draws it without a live computer.
-      set({ hostInfo: null, catalog: null, device: null, projects: [], accounts: [], accountSharing: null,
-            agents: [], agentsLoaded: false, limits: {}, pool: null, poolAccounts: [], agentActivity: {}, updateStatus: null, restarting: null,
-            ustabasi: null, ustabasiError: null, ustabasiOld: false, residents: [], looks: null,
-            chatsLoaded: false, accountsLoaded: false, projectsLoaded: false, switching: true });
+      set({ ...NO_COMPUTER, switching: true });
     } else {
       set({ ...perHost(), switching: false });
     }
@@ -1398,16 +1396,14 @@ export const useStore = create<State>((set, get) => {
   }
 
   return {
-    ready: false, hosts: [], activeHostId: null, host: null, conn: 'idle', linkGen: 0, switching: false, hostInfo: null, catalog: null, device: null,
-    projects: [], accounts: [], accountSharing: null, tools: [], npmAvailable: true, brewAvailable: true, loginPrompt: null, loginDone: null,
-    loginBusy: false, loginSubmitting: false, installLog: '',
+    ...NO_COMPUTER,
+    ready: false, hosts: [], activeHostId: null, host: null, conn: 'idle', linkGen: 0, switching: false,
+    tools: [], npmAvailable: true, brewAvailable: true, installLog: '',
     defaults: DEFAULTS, defaultsByHost: {}, prefs: PREFS, locked: false, authAvailable: false, pushToken: null,
     compose: NO_DRAFT, drafts: {},
     chats: {}, groups: [], people: NOBODY, agentMarks: {}, projectMarks: {}, showArchived: false, archiveMore: false, archiveLoading: false, events: {}, live: {}, progress: {}, thinking: {}, busy: {}, loadedChats: {}, truncated: {}, earlier: {},
-    agents: [], agentsLoaded: false, limits: {}, pool: null, poolAccounts: [], agentActivity: {}, updateStatus: null, restarting: null,
-    ustabasi: null, ustabasiError: null, ustabasiOld: false, residents: [], looks: null, divan: {}, openCard: null,
+    divan: {}, openCard: null,
     boardDoors: {}, boards: {}, boardAt: { host: null, project: null }, boardItem: null,
-    chatsLoaded: false, accountsLoaded: false, projectsLoaded: false,
 
     init: async () => {
       try { clearExternalFiles(); } catch (e) { console.warn('external files: cleanup failed', e); }
@@ -1971,12 +1967,6 @@ export const useStore = create<State>((set, get) => {
       return r.agents ?? [];
     },
 
-    loadAgents: async (accountId, cwd, provider) => {
-      const r = await client.call<{ agents: Agent[] }>('agent.list',
-        { account_id: accountId ?? null, cwd: cwd ?? null, ...(provider ? { provider } : {}) });
-      set({ agents: r.agents, agentsLoaded: true });
-    },
-
     loadPool: async () => {
       try {
         const r = await client.call<{ settings: PoolSettings; accounts: PoolAccount[] }>('pool.get', {});
@@ -2088,15 +2078,7 @@ export const useStore = create<State>((set, get) => {
           set((st) => ({ divan: { ...st.divan, [h.id]: d } }));
         };
         try {
-          const active = isActive(h);
-          // The live socket for the computer the phone is on, and a socket of
-          // its own for each of the others — the same way a sign-in is read off
-          // a second machine (`callOnce`). A second socket to the computer that
-          // already has one would be a second session for no reason.
-          if (active && get().conn !== 'online') throw new Error(tt('wsNotConnected'));
-          const snap = active
-            ? await client.call<DivanSnapshot>('divan.snapshot', {}, DIVAN_TIMEOUT_MS)
-            : await reach(h).then((at) => callOnce<DivanSnapshot>(at.host, at.port, h.token, 'divan.snapshot', {}, DIVAN_TIMEOUT_MS));
+          const snap = await onHost<DivanSnapshot>(h.id, 'divan.snapshot', {}, DIVAN_TIMEOUT_MS);
           put(answered(snap, Date.now() / 1000));
         } catch (e: any) {
           // The last answer stays, and `silent` is where that rule lives — the

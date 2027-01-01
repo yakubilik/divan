@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { R } = require('./render-chat.cjs');
-const machine = require('./test-handover-machine.cjs');
+const machine = require('./machine-stand.cjs');
 const { useStore } = require('../src/store.ts');
 const { client } = require('../src/ws.ts');
 const { Conversation } = require('../app/chat/[id].tsx');
@@ -108,7 +108,6 @@ with tempfile.TemporaryDirectory(prefix='divan-send-now-') as d:
 `;
 
 (async () => {
-  await machine.ready;
   R.words.real();
 
   const NOW = Math.floor(Date.now() / 1000);

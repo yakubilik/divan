@@ -23,8 +23,7 @@
  *  `render-divan.cjs`, in both themes, with no machines, with a machine that
  *  has gone quiet, and with one that never answered at all.
  *
- *  Run: node scripts/test-waiting.cjs  (also folded into test-ustabasi.cjs, so
- *  one command covers everything.)
+ *  Run: node scripts/test-waiting.cjs
  */
 const fs = require('fs');
 const path = require('path');

@@ -619,6 +619,11 @@ const en = {
   boBuilt: 'finished the build', boBuildFailed: 'could not finish the build', boAsked: 'asked a question',
   boTestsPassed: 'passed the tests', boTestsFailed: 'found failing tests',
   boChecked: 'passed the check', boSentBack: 'sent it back',
+  boardHitLimit: 'hit the usage limit',
+  planDidKind: 'set the type to {kind}',
+  planDidSprint: 'moved it to {name}', planDidSprintAny: 'moved it to a sprint', planDidBacklog: 'moved it to the backlog',
+  planDidEpic: 'added it to {name}', planDidEpicAny: 'added it to an epic', planDidUnepic: 'took it out of its epic',
+  planDidParent: 'made it a subtask of {name}', planDidParentAny: 'made it a subtask',
   // …and carrying a card between those columns (src/drag.ts). The first four are
   // the one mono line above the cards while a card is in the air, and they say
   // "to start" only where the release actually starts a worker. The last three

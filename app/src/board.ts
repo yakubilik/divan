@@ -273,7 +273,7 @@ export function productOn(snap: BoardSnapshot, wanted?: string | null): BoardPro
 
 // ── columns and cards ───────────────────────────────────────────────────────
 
-export const BOARD_COLUMNS: readonly DivanColumn[] = ['ice_box', 'queued', 'in_progress', 'done'];
+export const BOARD_COLUMNS: readonly DivanColumn[] = COLUMNS;
 
 export const BOARD_LABEL: Record<DivanColumn, Key> = {
   ice_box: 'boBacklog', queued: 'bdQueued', in_progress: 'boInProgress', done: 'bdDone',
@@ -581,21 +581,25 @@ const REQUEST_PHRASE: Record<string, [Key, Tone, string]> = {
 /** What a finished step of a ticket's run is called, and whose it is. The daemon
  *  sends `{stage, outcome}` and no sentence. Null is a step nobody reads about:
  *  one still going (it would move when it ends), and the queue's own sorting. */
-function stepPhrase(d: Record<string, any>): { who: Key; key: Key; tone: Tone; mark: string } | null {
+function stepPhrase(d: Record<string, any>): { who: Key; key: Key; tone: Tone; mark: string; note: string } | null {
   if (!d.outcome || d.ended_at == null) return null;
   // Whoever of them stopped to ask, the question is put by the agent on it.
-  if (d.outcome === 'blocked') return { who: 'exCoder', key: 'boAsked', tone: 'amber', mark: STATE_MARK.asking };
+  if (d.outcome === 'blocked') return { who: 'exCoder', key: 'boAsked', tone: 'amber', mark: STATE_MARK.asking, note: '' };
   if (d.stage !== 'worker' && d.stage !== 'check' && d.stage !== 'verifier') return null;
   const who: Key = d.stage === 'worker' ? 'exCoder' : 'voiceVerifier';
   if (d.outcome === 'ok') {
-    return d.stage === 'worker' ? { who, key: 'boBuilt', tone: 'ink3', mark: '·' }
-      : { who, key: d.stage === 'check' ? 'boTestsPassed' : 'boChecked', tone: 'run', mark: STATE_MARK.done };
+    return d.stage === 'worker' ? { who, key: 'boBuilt', tone: 'ink3', mark: '·', note: '' }
+      : { who, key: d.stage === 'check' ? 'boTestsPassed' : 'boChecked', tone: 'run', mark: STATE_MARK.done, note: '' };
   }
-  if (d.outcome === 'rejected') return { who, key: 'boSentBack', tone: 'red', mark: STATE_MARK.stuck };
+  if (d.outcome === 'rejected') return { who, key: 'boSentBack', tone: 'red', mark: STATE_MARK.stuck, note: '' };
   if (d.outcome === 'failed' && d.stage !== 'verifier') {
-    return { who, key: d.stage === 'check' ? 'boTestsFailed' : 'boBuildFailed', tone: 'red', mark: STATE_MARK.stuck };
+    return { who, key: d.stage === 'check' ? 'boTestsFailed' : 'boBuildFailed', tone: 'red', mark: STATE_MARK.stuck, note: '' };
   }
-  return { who, key: 'stopped', tone: 'ink3', mark: STATE_MARK.quiet };
+  const note = String(d.note ?? '').trim();
+  if (d.outcome === 'limited' || (d.outcome === 'stopped' && /\blimit\b/i.test(note))) {
+    return { who, key: 'boardHitLimit', tone: 'amber', mark: STATE_MARK.asking, note };
+  }
+  return { who, key: 'stopped', tone: 'ink3', mark: STATE_MARK.quiet, note };
 }
 
 type Names = Pick<BoardSnapshot, 'you' | 'admin' | 'people'>;
@@ -609,10 +613,16 @@ export function nameOf(snap: Names, key: string): string {
  *  is said once it has ended, at the time it ended, so nothing already read
  *  changes place. `say` writes a key in the reader's language, for the words
  *  that go inside a phrase. */
-export function activity(snap: Names, detail: Pick<BoardItemDetail, 'activity' | 'request'>,
+export function activity(snap: Names & Partial<Pick<BoardSnapshot, 'items' | 'sprints'>>,
+                         detail: Pick<BoardItemDetail, 'activity' | 'request'>,
                          say: (key: Key) => string): ActivityRow[] {
   const assignee = (a: any): string => (!a ? '' : a.kind === 'agent' ? say('exCoder') : a.key ? nameOf(snap, a.key) : '');
   const columnName = (c: BoardColumn): string => say(BOARD_LABEL[c === 'review' ? 'in_progress' : c] ?? 'boBacklog');
+  const sprintOf = (id: string): string => (id ? snap.sprints?.find((s) => s.id === id)?.name ?? '' : '');
+  const cardOf = (id: string): string => {
+    const c = id ? snap.items?.find((i) => i.id === id) : undefined;
+    return c ? `${c.ref} ${c.title}` : '';
+  };
   const rows: ActivityRow[] = [];
   detail.activity.forEach((e: BoardEvent, n: number) => {
     const d = e.data ?? {};
@@ -646,6 +656,25 @@ export function activity(snap: Names, detail: Pick<BoardItemDetail, 'activity' |
       case 'labels':
         put(d.to?.length ? { key: 'boLabelsSet', params: { labels: d.to.join(', ') } } : { key: 'boLabelsNone' });
         return;
+      case 'kind':
+        put({ key: 'planDidKind', params: { kind: say(KIND_LABEL[d.to as BoardKind] ?? 'plTask') } });
+        return;
+      case 'sprint': {
+        const name = sprintOf(String(d.to ?? ''));
+        put(d.to ? (name ? { key: 'planDidSprint', params: { name } } : { key: 'planDidSprintAny' }) : { key: 'planDidBacklog' });
+        return;
+      }
+      case 'epic': {
+        const name = cardOf(String(d.to ?? ''));
+        put(d.to ? (name ? { key: 'planDidEpic', params: { name } } : { key: 'planDidEpicAny' }) : { key: 'planDidUnepic' });
+        return;
+      }
+      case 'parent': {
+        if (!d.to) return;
+        const name = cardOf(String(d.to));
+        put(name ? { key: 'planDidParent', params: { name } } : { key: 'planDidParentAny' });
+        return;
+      }
       case 'request': {
         const [key, tone, mark] = REQUEST_PHRASE[d.state] ?? [];
         if (!key) return;
@@ -657,7 +686,7 @@ export function activity(snap: Names, detail: Pick<BoardItemDetail, 'activity' |
       }
       case 'step': {
         const p = stepPhrase(d);
-        if (p) put({ key: p.key }, p.tone, p.mark, { key: p.who });
+        if (p) put({ key: p.key }, p.tone, p.mark, { key: p.who }, p.note);
         return;
       }
       // A kind this build has never heard of: what it means is not guessable.

@@ -11,7 +11,7 @@
  */
 const path = require('path');
 const { R } = require('./render-chat.cjs');
-const machine = require('./test-handover-machine.cjs');
+const machine = require('./machine-stand.cjs');
 
 const root = path.join(__dirname, '..');
 const h = R.React.createElement;
@@ -52,7 +52,6 @@ function hosts(node, pred, out = []) {
 
 const checks = [];
 const ready = (async () => {
-  await machine.ready;
   R.words.real();
   machine.stand();
   R.store.set({ events: { c1: HISTORY, c2: [] }, openChat: async () => {}, closeChat() {}, markRead() {} });

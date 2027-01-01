@@ -1,7 +1,7 @@
 /** One product's board, checked without a phone: the four columns, the mark on a
  *  card, the machine it runs on, and what Done is allowed to draw; then the
  *  company board the Board button opens (its items: test-board-item.cjs).
- *  Run: node scripts/test-board.cjs  (also folded into test-ustabasi.cjs.)
+ *  Run: node scripts/test-board.cjs
  */
 const path = require('path');
 const R = require('./render-divan.cjs');
