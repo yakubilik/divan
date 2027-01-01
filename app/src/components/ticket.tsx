@@ -262,7 +262,7 @@ export function TicketPage({ id, host, from }: { id: string; host: string | null
   const ticket = got.detail?.ticket ?? null;
   const ask = asking(card, ticket, got.said);
   const st = status(card);
-  const lines = live(got.turns, got.said, got.stamps, got.live);
+  const lines = live(got.turns, got.said, got.stamps, got.live && got.error == null);
   const all = one(params.steps) === 'all';
   const shown = all ? lines : lines.slice(-STEPS_SHOWN);
   const agentOpen = one(params.agent) === 'open';
@@ -337,11 +337,18 @@ export function TicketPage({ id, host, from }: { id: string; host: string | null
                   <Text style={{ fontSize: 13, fontWeight: '600', color: t.ink2 }}>{T(quiet.title)}</Text>
                   <Text style={{ fontSize: 12.5, lineHeight: 12.5 * 1.45, color: t.ink3 }}>{T(quiet.body)}</Text>
                 </View>
-              ) : shown.map((line) => (
-                <LiveRow key={line.id} tone={line.tone} now={line.now}
-                  time={line.at == null ? null : clock(line.at)}
-                  text={line.said ? T(line.said.key, line.said.params) : line.text ?? ''} />
-              ))}
+              ) : (
+                <>
+                  {shown.map((line) => (
+                    <LiveRow key={line.id} tone={line.tone} now={line.now}
+                      time={line.at == null ? null : clock(line.at)}
+                      text={line.said ? T(line.said.key, line.said.params) : line.text ?? ''} />
+                  ))}
+                  {got.error != null && (
+                    <LiveRow tone="amber" text={T('caBriefQuiet', { machine: card.machine })} />
+                  )}
+                </>
+              )}
               {lines.length > STEPS_SHOWN && (
                 <Tap onPress={() => router.setParams({ steps: all ? '' : 'all' })}
                   style={{ minHeight: 44, justifyContent: 'center', paddingHorizontal: 10 }}>

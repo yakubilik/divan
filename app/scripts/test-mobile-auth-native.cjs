@@ -104,6 +104,7 @@ final class TalkLine {
   struct Options { let url: String; let kind: String; let chatId: String?; let lang: String; let audioFile: String?; var mode: String = "call" }
   static var starts = 0, replacements = 0
   let id: Int
+  let ended = false
   init(id: Int, options: Options, events: @escaping (Int) -> Void) { self.id = id }
   func replaced() { Self.replacements += 1 }
   func start() { Self.starts += 1 }

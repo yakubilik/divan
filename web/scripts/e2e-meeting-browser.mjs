@@ -76,7 +76,7 @@ const MIC = `(() => {
 
 const profile = mkdtempSync(join(tmpdir(), 'meeting-browser-'));
 const browser = spawn(chrome, [
-  '--headless=new', '--no-first-run', '--no-default-browser-check', '--remote-debugging-port=0',
+  '--headless=new', '--use-mock-keychain', '--no-first-run', '--no-default-browser-check', '--remote-debugging-port=0',
   `--user-data-dir=${profile}`, '--window-size=1280,900', '--mute-audio',
   '--disable-background-timer-throttling', '--disable-renderer-backgrounding', 'about:blank',
 ], { stdio: ['ignore', 'ignore', 'pipe'] });

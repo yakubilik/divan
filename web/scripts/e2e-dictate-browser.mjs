@@ -175,7 +175,7 @@ const WATCH = `(() => {
 
 const profile = mkdtempSync(join(tmpdir(), 'dictate-browser-'));
 const browser = spawn(chrome, [
-  '--headless=new', '--no-first-run', '--no-default-browser-check', '--remote-debugging-port=0',
+  '--headless=new', '--use-mock-keychain', '--no-first-run', '--no-default-browser-check', '--remote-debugging-port=0',
   `--user-data-dir=${profile}`, '--window-size=1280,860', '--mute-audio',
   '--autoplay-policy=no-user-gesture-required',
   '--disable-background-timer-throttling', '--disable-renderer-backgrounding',

@@ -6,7 +6,7 @@ import { useNavGuard } from '../src/nav';
 import { useDivanView } from '../src/queue';
 import { short } from '../src/compose';
 import {
-  actions, buckets, executorFace, headline, source, type Bucketed, type Doing, type Entry, type Item,
+  actions, buckets, executorFace, headline, personNames, source, type Bucketed, type Doing, type Entry, type Item,
   type OpenEntry,
 } from '../src/waiting';
 import { Button, Pill, SectionHeader } from '../src/components/divan';
@@ -40,8 +40,10 @@ export default function Waiting() {
   const answerCard = useStore((s) => s.answerCard);
   const moveCard = useStore((s) => s.moveCard);
   const openItem = useStore((s) => s.openItem);
+  const people = useStore((s) => s.people);
+  const hostInfo = useStore((s) => s.hostInfo);
 
-  const groups = buckets(view);
+  const groups = buckets(view, personNames({ people, info: hostInfo }));
   const title = headline(groups).map((p) => T(p.key, p.params)).join(', ');
   const empty = !groups.length;
 

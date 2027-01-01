@@ -18,7 +18,7 @@ It is attached to every chat, on Claude Code and on Codex
 (`Provider.attach_agent`), and nobody is asked before one is called: drawing
 a card touches nothing.
 
-    python -m divan.widgets      # MCP over stdio
+    python -P -m divan.widgets   # MCP over stdio
 
 The protocol is spoken here with the standard library rather than through the
 `mcp` package: that package comes in only with the Claude SDK, at whichever
@@ -171,9 +171,9 @@ TOOLS: dict[str, tuple[str, dict]] = {
 
 def server() -> dict:
     """How a tool starts this server: the daemon's own interpreter and this
-    package, wherever it is installed, so a chat gets the same widgets as the
-    daemon that runs it."""
-    return {"command": sys.executable, "args": ["-m", "divan.widgets"],
+    package, wherever it is installed, with the working folder left off the
+    import path, so a chat gets the same widgets as the daemon that runs it."""
+    return {"command": sys.executable, "args": ["-P", "-m", "divan.widgets"],
             "env": {"PYTHONPATH": str(Path(__file__).resolve().parents[1])}}
 
 

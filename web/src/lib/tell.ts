@@ -123,6 +123,8 @@ export interface Scoped {
   repos: string[];
   /** …and the paired computers it has work on. */
   hosts: string[];
+  /** Each computer's own repositories for the product, when known. */
+  reposByHost?: Record<string, string[]>;
 }
 
 /** Which computer a chat opens on and in which folder, for a page that is
@@ -155,7 +157,13 @@ export function whereFor(
   // The folder has to be one that computer has: a product on two machines
   // carries both their paths, and the other machine's is a path to nothing.
   const known: string[] = (host ? hosts[host]?.projects ?? [] : []).map((p: any) => p.path);
-  const cwd = scope.repos.find((r) => known.includes(r)) ?? scope.repos[0] ?? null;
+  const own = host && scope.reposByHost && Object.prototype.hasOwnProperty.call(scope.reposByHost, host)
+    ? scope.reposByHost[host] ?? []
+    : null;
+  const cwd = own !== null
+    ? (own.find((r) => known.includes(r)) ?? own[0] ?? null)
+    : (scope.repos.find((r) => known.includes(r))
+      ?? (scope.hosts.length === 1 && scope.hosts[0] === host && !known.length ? scope.repos[0] ?? null : null));
   return { host, cwd, project: scope.name };
 }
 
@@ -508,7 +516,13 @@ export const useTold = create<ToldStore>((set) => ({
     return next;
   }),
   restore: (id) => set((s) => {
-    const next = { ...s, minimised: s.minimised.filter((x) => x !== id) };
+    const minimised = s.minimised.filter((x) => x !== id);
+    const open = s.chats.filter((c) => !minimised.includes(idOfTold(c)));
+    const found = s.chats.find((c) => idOfTold(c) === id);
+    const chats = found && !open.slice(0, PANELS).some((c) => idOfTold(c) === id)
+      ? [found, ...s.chats.filter((c) => idOfTold(c) !== id)]
+      : s.chats;
+    const next = { ...s, chats, minimised };
     write(next);
     return next;
   }),

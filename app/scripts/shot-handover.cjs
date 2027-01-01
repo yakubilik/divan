@@ -34,7 +34,7 @@ function signInPage() {
 </div></body></html>`);
   const out = path.join(tmp, 'login.png');
   try {
-    execFileSync(process.env.CHROME, ['--headless=new', '--disable-gpu', '--hide-scrollbars', `--user-data-dir=${path.join(tmp, 'p')}`,
+    execFileSync(process.env.CHROME, ['--headless=new', '--use-mock-keychain', '--disable-gpu', '--hide-scrollbars', `--user-data-dir=${path.join(tmp, 'p')}`,
       '--window-size=480,360', `--screenshot=${out}`, `file://${path.join(tmp, 'login.html')}`], { stdio: 'ignore', timeout: 120000 });
   } catch { /* the browser can linger after writing the file */ }
   return out;

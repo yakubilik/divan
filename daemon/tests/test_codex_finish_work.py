@@ -173,7 +173,7 @@ def test_real_codex_rollout_omits_bundled_plugins_while_terminal_codex_keeps_the
                 "mcpServers": {
                     short: {
                         "type": "stdio", "command": sys.executable,
-                        "args": ["-m", "divan.widgets"],
+                        "args": ["-P", "-m", "divan.widgets"],
                         "env": {"PYTHONPATH": daemon_root},
                     }
                 }

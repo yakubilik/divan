@@ -36,7 +36,7 @@ writeFileSync(join(build, 'harness.html'),
   + '<style>html,body,#root{height:100%;margin:0}body{overflow:hidden}button,input,textarea{font:inherit;color:inherit}</style>'
   + '</head><body><div id="root"></div><script src="./harness.js"></script></body></html>');
 
-const browser = spawn(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--remote-debugging-port=0',
+const browser = spawn(chrome, ['--headless=new', '--use-mock-keychain', '--disable-gpu', '--no-first-run', '--remote-debugging-port=0',
   `--user-data-dir=${join(build, 'profile')}`, '--window-size=1440,900', 'about:blank'],
 { stdio: ['ignore', 'ignore', 'pipe'] });
 let failed = false;

@@ -910,9 +910,10 @@ export function planOrder(a: BoardItem, b: BoardItem): number {
 export function backlogSections(snap: BoardSnapshot, project: string): { sprint: BoardSprint | null; items: BoardItem[] }[] {
   const open = sprintsOf(snap, project).filter((s) => s.state !== 'closed')
     .sort((a, b) => (a.state === 'active' ? -1 : b.state === 'active' ? 1 : a.seq - b.seq));
+  const openIds = new Set(open.map((s) => s.id));
   const cards = snap.items.filter((i) => i.project_id === project && kindOf(i) !== 'epic' && !i.cancelled);
   return [
     ...open.map((sprint) => ({ sprint, items: cards.filter((i) => i.sprint_id === sprint.id).sort(planOrder) })),
-    { sprint: null, items: cards.filter((i) => !i.sprint_id && shownIn(i) !== 'done').sort(planOrder) },
+    { sprint: null, items: cards.filter((i) => (!i.sprint_id || !openIds.has(i.sprint_id)) && shownIn(i) !== 'done').sort(planOrder) },
   ];
 }

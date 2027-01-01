@@ -41,7 +41,7 @@ from .supervisor import supervisor
 from .updater import Updater
 from .config import CONFIG_DIR, Config, DB_PATH, SEEN_ADDRS_MAX, UPLOAD_DIR, Device, chat_scratch
 from .db import DB
-from . import agent_memory, askpass, hermes, secret_share, secret_values, utf8, vault as vaultmod, vault_lock
+from . import agent_memory, askpass, hermes, secret_share, secret_values, secrets, utf8, vault as vaultmod, vault_lock
 from .talk.service import TalkService, can_run as talk_can_run
 from . import lang as langmod
 from . import brand as brandmod
@@ -612,6 +612,7 @@ class Server:
         #: about, not `link` in the file, which a restart may not have acted on.
         self.link_door = None
         self.link_carrier = None
+        self.stopping = False
         self.plane_key = plane_gw.load_key(CONFIG_DIR / "plane-gate.key")
         # What a tunnel sign-in's browser token is derived from (`tunnel_pair`).
         self.pair_key = plane_gw.load_key(CONFIG_DIR / "tunnel-pair.key")
@@ -644,6 +645,8 @@ class Server:
         self._uploads = asyncio.Semaphore(UPLOAD_SLOTS)
         self._upload_admission = asyncio.Semaphore(UPLOAD_SLOTS + UPLOAD_WAITERS)
         self.app.post("/upload")(self.upload_request)
+        self._note_lock = asyncio.Lock()
+        self.app.post("/voice-note")(self.voice_note)
         # Dictation, which is an upload with nothing to upload: see `dictate`.
         self.app.post("/dictate")(self.dictate)
         self.app.post("/dictate/warm")(self.dictate_warm)
@@ -1278,29 +1281,43 @@ class Server:
     # A Claude permission mode, as the nearest Codex one that allows no more.
     CODEX_PERM = {"ask": "suggest", "plan": "suggest", "accept-edits": "auto-edit",
                   "bypass": "bypass"}
+    # A Codex permission mode, back to the Claude/Gemini name.
+    CLAUDE_PERM = {"suggest": "ask", "auto-edit": "accept-edits", "bypass": "bypass"}
     # Anything in the log that says the model already answered or acted here.
     SPOKEN = ("turn.done", "message.assistant", "tool.use")
+    # Other tools a spent or signed-out chat can move to, in order.
+    # A spoken chat skips Codex, which does not take a transcript handoff.
+    FALLBACK_TOOLS = {
+        ("claude", False): ("codex", "gemini"),
+        ("claude", True): ("gemini",),
+        ("gemini", False): ("claude", "codex"),
+        ("gemini", True): ("claude",),
+        ("codex", False): ("claude", "gemini"),
+        ("codex", True): ("claude", "gemini"),
+    }
 
     async def _pool_other_tool(self, chat: dict, plan, *, signed_out: bool = False):
-        """`plan`, or another tool for a Claude chat whose every sign-in is
-        spent for longer than the person waits on one (`wait_under_s`), or
+        """`plan`, or another tool for a chat whose current tool's sign-ins are
+        all spent for longer than the person waits on one (`wait_under_s`), or
         with no reset in sight: moving to another tool is for good.
 
-        A chat that has never run opens on Codex (Yakup, 4 Dec 2026). It has
-        no conversation a move could lose; waiting hours for a reset is what
+        A Claude chat that has never run opens on Codex (Yakup, 4 Dec 2026). It
+        has no conversation a move could lose; waiting hours for a reset is what
         lost the 3 Dec posts. "Never run" is read off the log, not off
         `turn.done` alone: a first turn that ended in an error, or was taken
         off its sign-in mid-way, has a conversation all the same.
 
         One that has a conversation, or finds no Codex, carries on on Gemini
-        (owner, 7 Dec 2026), told to read the chat's Claude transcript first
-        (`handoff_note`), so nothing it did or read is lost.
+        (owner, 7 Dec 2026), told to read the chat's transcript first
+        (`handoff_note`), so nothing it did or read is lost. Spent or signed-out
+        Gemini and Codex chats move to Claude or the remaining tool the same way.
 
         A chat of an agent goes only to a tool whose sign-in finds that agent,
         or it would quietly stop being it; Hermes, which every sign-in finds,
         goes on Gemini like any other chat (Yakup, 22 Dec 2026: a person's
-        Hermes waited a day for Claude while Gemini was free). Only
-        a subscription is moved to, never a key that bills per call (Yakup,
+        Hermes waited a day for Claude while Gemini was free), and the daemon's
+        own memory digest attaches its prompt and memory tool on every provider.
+        Only a subscription is moved to, never a key that bills per call (Yakup,
         5 Dec 2026). And only off a sign-in recorded as spent: a refusal that
         nothing on record backs ("usage limit" text and no window behind it)
         stops where it is, as it did before. A confirmed missing sign-in can
@@ -1311,22 +1328,31 @@ class Server:
             return plan
         provider = chat.get("provider") or "claude"
         current = chat.get("account_id") or acct.DEFAULT_ID + "-" + provider
-        if provider != "claude" or (not signed_out and not self.pool.state(current, provider).blocked):
+        if not signed_out and not self.pool.state(current, provider).blocked:
             return plan
         agent_id = chat.get("agent_id")
         if agent_id == agents.CREATOR_ID:
             return plan
-        spoken = self.db.tail_events(chat["id"], self.SPOKEN, 1)
-        for tool in ("gemini",) if spoken else ("codex", "gemini"):
+        spoken = bool(self.db.tail_events(chat["id"], self.SPOKEN, 1))
+        for tool in Server.FALLBACK_TOOLS.get((provider, spoken), ()):
             aid = await self._pool_next(tool, set())
             if not aid:
                 continue
-            if agent_id and not agents.find(agent_id, self.accounts[aid].home, chat.get("cwd")):
+            if agent_id and agent_id != agent_memory.DIGEST_ID \
+                    and not agents.find(agent_id, self.accounts[aid].home, chat.get("cwd")):
                 continue
+            perm = Server.CLAUDE_PERM.get(chat.get("perm_mode"), chat.get("perm_mode"))
+            if tool == "claude":
+                from .providers import claude as claudemod
+                cat = claudemod.ClaudeProvider.catalog()
+                return {"account_id": aid, "provider": "claude", "model": cat["models"][0]["id"],
+                        "effort": chat.get("effort") if chat.get("effort") in claudemod.EFFORTS else None,
+                        "handoff": self._handoff_note(chat),
+                        "perm_mode": perm if perm in claudemod.PERM_MODES else "ask"}
             if tool == "gemini":
                 return {"account_id": aid, "provider": "gemini", "model": geminimod._default_model(),
                         "effort": None, "handoff": self._handoff_note(chat),
-                        "perm_mode": chat.get("perm_mode") if chat.get("perm_mode") in geminimod.PERM_MODES else "ask"}
+                        "perm_mode": perm if perm in geminimod.PERM_MODES else "ask"}
             from .providers import codex
             return {"account_id": aid, "provider": "codex", "model": codex._default_model(),
                     "effort": chat.get("effort") if chat.get("effort") in codex.EFFORTS else None,
@@ -2587,6 +2613,8 @@ class Server:
                 gone += 1
         # A call has a socket of its own, in neither list.
         gone += await self.talk.close_revoked()
+        if self.link_door is not None and hasattr(self.link_door, "close_revoked"):
+            gone += self.link_door.close_revoked()
         return gone
 
     async def _shut_revoked(self, ws: WebSocket, dev: Device) -> None:
@@ -2858,7 +2886,8 @@ class Server:
         chat whose agent runs `divan pair --link`."""
         if self.link_door is None:
             raise Err("link_off", "the link door is not open on this computer")
-        text, _ = await asyncio.to_thread(linkmod.phone_pairing, self.cfg, "iPhone", self.link_carrier is not None)
+        text, _ = await asyncio.to_thread(linkmod.phone_pairing, self.cfg, "iPhone",
+                                          self.link_carrier is not None, by=dev.id)
         log.info("pair.phone: a pairing code for %s (%s)", dev.name, dev.id)
         return {"link": text, "expires_at": int(time.time()) + linkmod.PAIR_TTL_S,
                 "expires_in": linkmod.PAIR_TTL_S, "svg": await asyncio.to_thread(linkmod.qr_svg, text),
@@ -2965,6 +2994,57 @@ class Server:
                      cf_connecting_ip: str | None = Header(default=None)) -> dict:
         out = await Server._save_upload(self, file, chat_id, authorization, cf_connecting_ip)
         return await Server._transcribe_upload(self, out)
+
+    async def voice_note(self, request: Request, authorization: str = Header(default=""),
+                         cf_connecting_ip: str | None = Header(default=None)) -> dict:
+        """A recording made outside the app (the iPhone's Action button): a new
+        chat with Hermes opens on it. One request, because the app that would
+        make the chat and send the message is not running. `id` names the
+        recording: a phone that lost the answer sends it again, and gets the
+        chat the first one opened."""
+        dev = self._device(authorization, cf_connecting_ip)
+        q = request.query_params
+        note = q.get("id", "")
+        if not re.fullmatch(r"[A-Za-z0-9-]{8,64}", note):
+            raise HTTPException(422, "expected the recording's id")
+        async with self._note_lock:
+            if chat_id := self.db.chat_of_client(note):
+                return {"chat_id": chat_id}
+            up = await self.upload_request(request, authorization, cf_connecting_ip)
+            path, chat = Path(up["path"]), None
+            try:
+                if not up.get("transcribing"):
+                    raise HTTPException(422, "expected a recording, with voice=1")
+                chat = await self._open_note_chat(dev, {k: q[k] for k in self.NOTE_CHAT if q.get(k)})
+                mine = UPLOAD_DIR / chat["id"] / path.name
+                await workers.run(lambda: (mine.parent.mkdir(parents=True, exist_ok=True), path.rename(mine)))
+                path = mine
+                await self.h_chat_send(dev, {
+                    "chat_id": chat["id"], "client_id": note, "text": "Voice message", "via": "shortcut",
+                    "attachments": [{**up, "path": str(mine), "url": f"/files?path={mine}", "use_transcript": True}]})
+            except BaseException as exc:
+                # The phone still has the recording and sends it again.
+                if chat:
+                    await self.h_chat_delete(None, {"chat_id": chat["id"]})
+                await workers.run(path.unlink, True)
+                if isinstance(exc, Err):
+                    raise HTTPException(409, str(exc)) from None
+                raise
+        return {"chat_id": chat["id"]}
+
+    #: What the phone may say about the chat a voice note opens: its own
+    #: remembered choices for a new one.
+    NOTE_CHAT = ("provider", "model", "effort", "account_id")
+
+    async def _open_note_chat(self, dev: Device, spec: dict) -> dict:
+        """With Hermes where the computer has it. A choice the phone remembers
+        and the computer no longer offers costs the choice, not the message."""
+        for d in ({**spec, "agent_id": self.NOTICE_AGENT}, {"agent_id": self.NOTICE_AGENT}, spec):
+            try:
+                return await self.h_chat_create(dev, d)
+            except Err as exc:
+                log.warning("voice note chat with %s: %s", sorted(d), exc)
+        return await self.h_chat_create(dev, {})
 
     async def _transcribe_upload(self, out: dict) -> dict:
         try:
@@ -3700,7 +3780,7 @@ class Server:
                     "handover_id": c.id, "reason": c.reason, "state": c.outcome or "cancelled"}))
         if what != "open":
             return
-        where = (c.title or _bare_url(c.url) or "browser")[:80]
+        where = (captchamod.site(c.url) or "browser")[:80]
         for d in self._phones():
             if c.reason == "captcha":
                 text = push_words(CAPTCHA_PUSH_TEXT, "captcha_push", d.lang)
@@ -3737,7 +3817,7 @@ class Server:
         except captchamod.CaptchaError as exc:
             raise self._captcha_err(exc)
         if d.get("wait"):
-            return await self.captchas.wait(c.id)
+            return await self.captchas.wait(c.id, cancel_on_drop=lambda: not getattr(self, "stopping", False))
         return c.public()
 
     async def h_captcha_list(self, dev: Device, d: dict) -> dict:
@@ -3759,7 +3839,7 @@ class Server:
     async def h_captcha_input(self, dev: Device, d: dict) -> dict:
         try:
             await self.captchas.input(str(d.get("id") or ""), list(d.get("actions") or []),
-                                      d.get("frame"))
+                                      d.get("frame"), d.get("host"))
         except captchamod.CaptchaError as exc:
             raise self._captcha_err(exc)
         return {"ok": True}
@@ -4867,6 +4947,28 @@ class Server:
                            scrub=typ not in UNSCRUBBED_TYPES)
 
     # ── handlers ───────────────────────────────────────────────────────────
+    async def h_secret_put(self, dev: Device, d: dict) -> dict:
+        """Keep a secret typed into the masked composer box directly in the
+        login keychain and return only its placeholder. Never logged, never an
+        event; registered in `secret_values` at once so anything that later
+        prints it is blanked."""
+        value = d.get("value")
+        if not isinstance(value, str) or not value:
+            raise Err("empty_secret", "secret value is empty")
+        kind = str(d.get("kind") or "password")
+        if kind not in ("password", "secret"):
+            kind = "password"
+        service = secrets.service_for(kind, value)
+        kc = getattr(self, "secret_keychain", None) or secrets.default_keychain()
+        try:
+            await asyncio.to_thread(kc.store, service, value)
+        except secrets.KeychainError as exc:
+            raise Err("keychain_refused", str(exc)) from None
+        secret_values.watch(service)
+        secret_values.set_value(service, value)
+        log.info("secret %s stored from %s", service, dev.name)
+        return {"service": service, "placeholder": secrets.placeholder(kind, service, True, value)}
+
     async def h_secret_copy(self, dev: Device, d: dict) -> dict:
         """The value of a key an agent shared in this chat (`secret_share.py`),
         for the phone's clipboard. Answered on this socket only: never logged,
@@ -5680,6 +5782,8 @@ class Server:
                 conn = getattr(self, "conns", {}).get(ws) if ws is not None else None
                 if dev is None or sender is not None:
                     via = None
+                elif d.get("via") == "shortcut":
+                    via = "shortcut"            # `voice_note`
                 elif conn is not None and conn.surface is not None:
                     via = conn.surface or None
                 elif getattr(dev, "name", "") == "cli":
@@ -8707,16 +8811,36 @@ class ResidentHost(residentsmod.Host):
         self._rechecked: dict[str, float] = {}
 
     def can_run(self, resident: dict) -> bool:
-        # Any sign-in of the tool will do: a chat moves off one that is signed
-        # out (`_live_account`), so only having none at all stops a run.
+        # Any sign-in of the tool will do, or another tool's subscription when
+        # the pool is on and can carry this resident (`_pool_other_tool`).
         if self.s.cfg.demo:
             return True
         provider = resident.get("provider") or "claude"
-        return any(a.provider == provider and a.logged_in for a in self.s.accounts.values())
+        if any(a.provider == provider and a.logged_in for a in self.s.accounts.values()):
+            return True
+        pool = getattr(self.s, "pool", None)
+        if pool is None or not pool.settings.enabled:
+            return False
+        agent_id = resident.get("agent_id")
+        if agent_id == agents.CREATOR_ID:
+            return False
+        need_agent = bool(agent_id and not _agentless(agent_id) and agent_id != agent_memory.DIGEST_ID)
+        cwd = resident.get("cwd")
+        return any(
+            a.provider in ("claude", "codex", "gemini") and a.provider != provider
+            and a.logged_in and pool.allows_fallback(a.id)
+            and (not need_agent or agents.find(agent_id, a.home, cwd))
+            for a in self.s.accounts.values()
+        )
 
     async def recheck(self, providers: set[str]) -> None:
         now = time.time()
-        for provider in providers:
+        wanted = set(providers)
+        pool = getattr(self.s, "pool", None)
+        if pool is not None and pool.settings.enabled:
+            wanted.update(p for p in ("claude", "codex", "gemini")
+                          if any(a.provider == p for a in self.s.accounts.values()))
+        for provider in wanted:
             if now - self._rechecked.get(provider, 0.0) >= self.RECHECK_S:
                 self._rechecked[provider] = now
                 await self.s._first_signed_in(provider, set())
