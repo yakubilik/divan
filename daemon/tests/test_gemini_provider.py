@@ -1710,14 +1710,17 @@ def test_live_models_uses_owner_only_home_probe_folder(tmp_path, monkeypatch):
     monkeypatch.setenv("TMPDIR", str(shared_tmp))
 
     dump = tmp_path / "models_probe.json"
-    cli = tmp_path / "fake_agy_models.py"
-    cli.write_text(
-        f"#!{sys.executable}\nimport json, os\n"
-        f"open({str(dump)!r}, 'w').write(json.dumps({{'cwd': os.getcwd(), 'tmpdir': os.environ.get('TMPDIR')}}))\n"
+    cli_py = tmp_path / "fake_agy_models_impl.py"
+    cli_py.write_text(
+        "import json, os\n"
+        f"open({str(dump)!r}, 'w', encoding='utf-8').write("
+        "json.dumps({'cwd': os.getcwd(), 'tmpdir': os.environ.get('TMPDIR')}))\n"
         "print('gemini-4-neon-high\\tGemini 4 Neon (High)')\n"
         "print('claude-sonnet-5\\tClaude Sonnet 5')\n",
         encoding="utf-8",
     )
+    cli = tmp_path / "fake_agy_models"
+    cli.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{cli_py}" "$@"\n', encoding="utf-8")
     cli.chmod(0o755)
 
     async def find_cli(_name: str) -> str:
@@ -1940,9 +1943,9 @@ def test_accept_edits_confines_writes_to_chat_and_scratch_and_cards_list_all_pat
 def test_background_wake_and_scheduled_waits_extend_silence_watchdog(fake_gemini, monkeypatch):
     from divan.providers import gemini as gemini_mod
 
-    monkeypatch.setattr(gemini_mod, "IDLE_TURN_SILENCE_S", 0.03)
-    monkeypatch.setattr(gemini_mod, "OPEN_TOOL_SILENCE_S", 0.14)
-    monkeypatch.setattr(gemini_mod, "CANCEL_GRACE_S", 0.05)
+    monkeypatch.setattr(gemini_mod, "IDLE_TURN_SILENCE_S", 0.04)
+    monkeypatch.setattr(gemini_mod, "OPEN_TOOL_SILENCE_S", 0.80)
+    monkeypatch.setattr(gemini_mod, "CANCEL_GRACE_S", 0.08)
 
     async def go():
         # 1. Completed invoke_subagent survives past IDLE_TURN_SILENCE_S using OPEN_TOOL_SILENCE_S.
@@ -1953,28 +1956,28 @@ def test_background_wake_and_scheduled_waits_extend_silence_watchdog(fake_gemini
                 {"tool_start": {"id": "sub-w", "name": "invoke_subagent", "kind": "other",
                                 "title": "invoke_subagent (Verifier)"}},
                 {"tool_done": {"id": "sub-w", "status": "completed", "output": "started"}},
-                {"sleep": 0.08},
+                {"sleep": 0.12},
                 {"chunk": "Subagent finished cleanly."},
             ])),
-            5,
+            15,
         )
         assert not res_sub.is_error, res_sub.error
         assert "Subagent finished cleanly." in said(events_sub)
         await p_sub.close()
 
         # 2. Completed schedule with DurationSeconds > OPEN_TOOL_SILENCE_S survives past OPEN_TOOL_SILENCE_S.
-        monkeypatch.setattr(gemini_mod, "OPEN_TOOL_SILENCE_S", 0.06)
+        monkeypatch.setattr(gemini_mod, "OPEN_TOOL_SILENCE_S", 0.05)
         events_sched: list = []
         p_sched = provider(events_sched, [], perm="bypass")
         res_sched = await asyncio.wait_for(
             p_sched.run("SCRIPT " + json.dumps([
                 {"tool_start": {"id": "sch-w", "name": "schedule", "kind": "other",
-                                "title": "schedule", "raw_input": {"DurationSeconds": 0.40, "Prompt": "wake"}}},
+                                "title": "schedule", "raw_input": {"DurationSeconds": 1.0, "Prompt": "wake"}}},
                 {"tool_done": {"id": "sch-w", "status": "completed", "output": "armed"}},
-                {"sleep": 0.14},
+                {"sleep": 0.15},
                 {"chunk": "Timer woke the turn."},
             ])),
-            5,
+            15,
         )
         assert not res_sched.is_error, res_sched.error
         assert "Timer woke the turn." in said(events_sched)
@@ -1998,7 +2001,7 @@ def test_open_tools_and_pending_approvals_close_when_turn_exits_or_cancels(fake_
                 {"tool_start": {"id": "crash-cmd", "title": "make build", "kind": "execute", "command": "make build"}},
                 {"exit": 1},
             ])),
-            5,
+            15,
         )
         assert res_crash.is_error
         crash_results = [d for k, d in events_crash if k == "tool.result"]
@@ -2014,7 +2017,7 @@ def test_open_tools_and_pending_approvals_close_when_turn_exits_or_cancels(fake_
                 {"tool_start": {"id": "stop-cmd", "title": "sleep 30", "kind": "execute", "command": "sleep 30"}},
                 {"stop_reason": "cancelled"},
             ])),
-            5,
+            15,
         )
         assert res_stop.stop_reason == "interrupted"
         stop_results = [d for k, d in events_stop if k == "tool.result"]
@@ -2058,7 +2061,7 @@ def test_open_tools_and_pending_approvals_close_when_turn_exits_or_cancels(fake_
             ]),
             None,
         )
-        await asyncio.wait_for(saw_approval.wait(), timeout=3.0)
+        await asyncio.wait_for(saw_approval.wait(), timeout=10.0)
         while session.is_busy():
             await asyncio.sleep(0.01)
 

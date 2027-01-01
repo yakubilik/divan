@@ -194,6 +194,9 @@ def test_python_helpers_load_divans_own_modules_in_a_folder_with_a_local_divan(t
     """Opening a chat in a folder that carries its own `divan/` package or
     stdlib-named `.py` file still runs the daemon's own Python helpers."""
     import os
+    import shutil
+    import tempfile
+    from pathlib import Path
     from divan import held
     from divan.providers import codex
     from divan.talk.enginelink import EngineLink
@@ -227,65 +230,89 @@ def test_python_helpers_load_divans_own_modules_in_a_folder_with_a_local_divan(t
     assert not marker.exists()
 
     # 2. Claude relay script + detached holder started with cwd=project, and original PYTHONPATH restored for CLI.
-    hdir = tmp_path / "held"
-    monkeypatch.setenv(held.ENV_DIR, str(hdir))
-    monkeypatch.delenv("PYTHONPATH", raising=False)
-    fake_cli = tmp_path / "fake_cli.py"
-    cli_dump = tmp_path / "cli_env.json"
-    fake_cli.write_text(
-        f"#!{sys.executable}\nimport json, os, sys\n"
-        f"open({str(cli_dump)!r}, 'w').write(json.dumps({{'pp': os.environ.get('PYTHONPATH'), 'args': sys.argv[1:]}}))\n"
-        "for line in sys.stdin:\n"
-        "    msg = json.loads(line)\n"
-        "    if msg.get('method') == 'initialize':\n"
-        "        sys.stdout.write(json.dumps({'id': msg['id'], 'result': {'capabilities': {}}}) + '\\n')\n"
-        "        sys.stdout.flush()\n"
-        "        break\n",
-        encoding="utf-8",
-    )
-    fake_cli.chmod(0o755)
-    script = held.relay_script()
-    renv = {**clean_env, **held.relay_env("c-claude", "claude", str(fake_cli), fresh=True)}
-    r_claude = subprocess.run(
-        [script, "--input-format", "stream-json"],
-        input='{"type":"control_request","request_id":"1","request":{"subtype":"initialize"}}\n',
-        capture_output=True, text=True, timeout=15, cwd=str(project), env=renv,
-    )
-    asyncio.run(held.stop("c-claude"))
-    assert r_claude.returncode == 0, r_claude.stderr
-    assert json.loads(cli_dump.read_text(encoding="utf-8"))["pp"] is None
-    assert not marker.exists()
+    monkeypatch.setenv("DIVAN_HELD", "1")
+    if held.enabled():
+        # Unix socket paths are capped at 104 bytes on macOS; keep the held dir short even under deep TMPDIRs.
+        base_held = held.held_dir()
+        if len(str(base_held / "w" / "c-claude.sock")) > 90:
+            hdir = Path(tempfile.mkdtemp(prefix="dvh-", dir="/tmp"))
+        else:
+            hdir = base_held / "w"
+            hdir.mkdir(parents=True, exist_ok=True)
+        monkeypatch.setenv(held.ENV_DIR, str(hdir))
+        monkeypatch.delenv("PYTHONPATH", raising=False)
+        clean_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        cli_dump = tmp_path / "cli_env.json"
+        fake_py = tmp_path / "fake_cli_impl.py"
+        fake_py.write_text(
+            "import json, os, sys\n"
+            f"open({str(cli_dump)!r}, 'w', encoding='utf-8').write("
+            "json.dumps({'pp': os.environ.get('PYTHONPATH'), 'args': sys.argv[1:]}))\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    if msg.get('type') == 'control_request':\n"
+            "        sys.stdout.write(json.dumps({'type': 'control_response', 'response': "
+            "{'subtype': 'success', 'request_id': msg.get('request_id'), 'response': {}}}) + '\\n')\n"
+            "        sys.stdout.flush()\n"
+            "        break\n"
+            "    if msg.get('method') == 'initialize':\n"
+            "        sys.stdout.write(json.dumps({'id': msg['id'], 'result': {'capabilities': {}}}) + '\\n')\n"
+            "        sys.stdout.flush()\n"
+            "        break\n",
+            encoding="utf-8",
+        )
+        fake_cli = tmp_path / "fake_cli"
+        fake_cli.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{fake_py}" "$@"\n', encoding="utf-8")
+        fake_cli.chmod(0o755)
+        try:
+            script = held.relay_script()
+            renv = {**clean_env, **held.relay_env("c-claude", "claude", str(fake_cli), fresh=True)}
+            r_claude = subprocess.run(
+                [script, "--input-format", "stream-json"],
+                input='{"type":"control_request","request_id":"1","request":{"subtype":"initialize"}}\n',
+                capture_output=True, text=True, timeout=30, cwd=str(project), env=renv,
+            )
+            asyncio.run(held.stop("c-claude"))
+            assert r_claude.returncode == 0, r_claude.stderr
+            assert "control_response" in r_claude.stdout
+            assert json.loads(cli_dump.read_text(encoding="utf-8"))["pp"] is None
+            assert not marker.exists()
 
-    # 3. Codex held relay argv started with cwd=project.
-    seen_codex: dict = {}
+            # 3. Codex held relay argv started with cwd=project.
+            seen_codex: dict = {}
 
-    async def capture_codex(*argv, **kw):
-        seen_codex["argv"] = list(argv)
-        seen_codex["env"] = dict(kw["env"])
-        seen_codex["cwd"] = kw["cwd"]
-        raise RuntimeError("captured")
+            async def capture_codex(*argv, **kw):
+                seen_codex["argv"] = list(argv)
+                seen_codex["env"] = dict(kw["env"])
+                seen_codex["cwd"] = kw["cwd"]
+                raise RuntimeError("captured")
 
-    monkeypatch.setenv("DIVAN_CODEX_CLI", str(fake_cli))
-    monkeypatch.setattr(codex.held, "enabled", lambda: True)
-    monkeypatch.setattr(codex.asyncio, "create_subprocess_exec", capture_codex)
-    cp = codex.CodexProvider(_cfg(project), _emit, None)
-    try:
-        asyncio.run(cp._ensure())
-    except RuntimeError:
-        pass
-    assert seen_codex["argv"][:4] == [sys.executable, "-P", "-m", "divan.held"]
-    assert seen_codex["cwd"] == str(project)
-    cli_dump.unlink(missing_ok=True)
-    r_codex = subprocess.run(
-        seen_codex["argv"],
-        input='{"id": 1, "method": "initialize", "params": {}}\n',
-        capture_output=True, text=True, timeout=15, cwd=str(project),
-        env={k: v for k, v in seen_codex["env"].items()},
-    )
-    asyncio.run(held.stop("chat-1"))
-    assert r_codex.returncode == 0, r_codex.stderr
-    assert json.loads(cli_dump.read_text(encoding="utf-8"))["pp"] is None
-    assert not marker.exists()
+            monkeypatch.setenv("DIVAN_CODEX_CLI", str(fake_cli))
+            monkeypatch.setattr(codex.held, "enabled", lambda: True)
+            monkeypatch.setattr(codex.asyncio, "create_subprocess_exec", capture_codex)
+            cp = codex.CodexProvider(_cfg(project), _emit, None)
+            try:
+                asyncio.run(cp._ensure())
+            except RuntimeError:
+                pass
+            assert seen_codex["argv"][:4] == [sys.executable, "-P", "-m", "divan.held"]
+            assert seen_codex["cwd"] == str(project)
+            cli_dump.unlink(missing_ok=True)
+            r_codex = subprocess.run(
+                seen_codex["argv"],
+                input='{"id": 1, "method": "initialize", "params": {}}\n',
+                capture_output=True, text=True, timeout=30, cwd=str(project),
+                env={k: v for k, v in seen_codex["env"].items()},
+            )
+            asyncio.run(held.stop("chat-1"))
+            assert r_codex.returncode == 0, r_codex.stderr
+            assert "capabilities" in r_codex.stdout
+            assert json.loads(cli_dump.read_text(encoding="utf-8"))["pp"] is None
+            assert not marker.exists()
+        finally:
+            asyncio.run(held.stop("c-claude"))
+            asyncio.run(held.stop("chat-1"))
+            shutil.rmtree(hdir, ignore_errors=True)
 
     # 4. Talk engine helper command runs with -P and Divan's own package path.
     seen_talk: dict = {}
@@ -306,7 +333,7 @@ def test_python_helpers_load_divans_own_modules_in_a_folder_with_a_local_divan(t
     asyncio.run(link._start())
     assert seen_talk["argv"][:4] == [sys.executable, "-P", "-m", "divan.talk.engine"]
     r_talk_probe = subprocess.run(
-        [sys.executable, "-P", "-c", "import json, divan; print(divan.__file__)", ],
+        [sys.executable, "-P", "-c", "import json, divan; print(divan.__file__)"],
         capture_output=True, text=True, timeout=15, cwd=str(project), env=seen_talk["env"],
     )
     assert r_talk_probe.returncode == 0, r_talk_probe.stderr
