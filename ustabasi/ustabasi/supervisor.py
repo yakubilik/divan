@@ -8827,12 +8827,26 @@ def _at_work(t, cfg: dict) -> bool:
     return db.now() - printed < cfg["stale_minutes"] * 60 or _group_busy(t["pid"], cfg)
 
 
+def _has_an_account(conn, cfg: dict, t) -> bool:
+    """Could this queued ticket's next stage get an account now? A check runs no agent and
+    needs none; one on the shared accounts has none while the queue is paused; any other has
+    the one `pick_account` would give it."""
+    if t["stage"] == "check":
+        return True
+    card = json.loads(t["card"])
+    if shared_pause(conn) and on_shared_accounts(cfg, card, t["stage"]):
+        return False
+    return pick_account(conn, cfg, card, gemini=t["stage"] != "triage",
+                        folder=t["worktree"] or t["repo"], role=t["stage"]) is not None
+
+
 def _check_jam(conn, cfg: dict) -> None:
     """Work is there, nothing holds it, and nothing has moved for `jam_minutes`: wake Hermes,
-    once until something moves again."""
+    once until something moves again. A ticket waiting for a usage window (no account it may
+    use is free) is held, not jammed."""
     minutes = float(cfg.get("jam_minutes") or 0)
     stuck = [t for t in db.all_tickets(conn, ("running", "queued"))
-             if t["status"] == "running" or not hold_reason(conn, t)]
+             if t["status"] == "running" or (not hold_reason(conn, t) and _has_an_account(conn, cfg, t))]
     if minutes <= 0 or not stuck or any(_at_work(t, cfg) for t in stuck):
         return
     last = conn.execute(f"SELECT MAX(ts) FROM events WHERE kind IN ({','.join('?' * len(PROGRESS))})",
