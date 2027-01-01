@@ -9,10 +9,13 @@ with `voice = false` in memory; its next save (every `hello` saves) put
 """
 from __future__ import annotations
 
+import errno
 import os
 import sys
 import tempfile
 from pathlib import Path
+
+import pytest
 
 os.environ["DIVAN_HOME"] = tempfile.mkdtemp(prefix="divan-voice-")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -89,6 +92,21 @@ def test_a_setting_written_by_hand_while_the_daemon_runs_survives_its_save():
     assert again.host_name == "studio"
     assert again.talk_engine == "gemini"
     assert again.pool == {"order": ["a"]}
+
+
+def test_a_change_whose_save_could_not_be_written_is_written_by_the_next_save(monkeypatch):
+    Config.load()
+    running = Config.load()
+    running.pool = {"order": ["after-a-full-disk"]}    # switched from the phone
+
+    def full(*_a, **_k):
+        raise OSError(errno.ENOSPC, "No space left on device")
+    monkeypatch.setattr(cfgmod.os, "replace", full)
+    with pytest.raises(OSError):
+        running.save()
+    monkeypatch.undo()
+    running.save()                        # a later save, with room on the disk again
+    assert Config.load().pool == {"order": ["after-a-full-disk"]}
 
 
 def test_naming_an_engine_turns_calls_on_after_a_save_and_voice_off_is_not_for_good():

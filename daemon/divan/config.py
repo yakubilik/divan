@@ -620,7 +620,8 @@ class Config:
         # saves every few seconds, and each save wrote its old device list back,
         # so a peer pairing link was dead before the other computer could use it.
         self.reload_devices()
-        data = self._merged(self._data())
+        own = self._data()
+        data = self._merged(own)
         # A temporary file of this write's own, made 0600: one fixed name
         # shared by every process was a file another writer could replace or
         # remove under this one.
@@ -638,6 +639,9 @@ class Config:
         self._devices_mtime = _mtime(CONFIG_PATH)
         self._disk_ids = set(self.devices)
         self._hand_seen = self._hand_values()
+        # Only once the file has it: a write that failed (a full disk) leaves
+        # this process's changes to be written by the next save.
+        self._synced = copy.deepcopy(own)
 
     #: Written from this process's own picture, whatever the file says: the
     #: devices are folded in by `reload_devices` before every save.
@@ -651,7 +655,6 @@ class Config:
         nothing of a setting has no business writing over it, however long
         ago it read the file."""
         base = getattr(self, "_synced", None)
-        self._synced = copy.deepcopy(data)
         if base is None:
             return data
         try:
