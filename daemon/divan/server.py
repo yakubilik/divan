@@ -7258,9 +7258,13 @@ class Server:
         note = " ".join(str(d.get("note") or "").split())
         if decision == "reject" and not note:
             raise Err("bad_card", "say why: the person reads the note")
+        # The request as the admin was shown it (`request.digest`).
+        digest = d.get("digest") or ""
+        if not (isinstance(digest, str) and (not digest or golivemod.DIGEST_RE.match(digest))):
+            raise Err("bad_card", "digest is the one board.item.get gave with the request")
         self._board_write(actor)
         try:
-            await self.golive.decide(card["request_ref"], decision, note)
+            await self.golive.decide(card["request_ref"], decision, note, digest)
         except golivemod.Refused as exc:
             raise Err("request_refused", str(exc))
         # Read straight away, so the card moves now and its activity says who

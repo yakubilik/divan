@@ -981,6 +981,9 @@ export interface BoardRequest {
   ref: string; person: string; id: string; repo: string; branch: string; title: string;
   what_and_why: string; preview_note: string;
   state: string | null; note: string; ticket: number | null;
+  /** The request as it was read, handed back with an approval; absent from an
+   *  older daemon. */
+  digest?: string;
 }
 
 /** `board.item.get`: one item, opened. */
