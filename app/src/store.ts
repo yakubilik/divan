@@ -3,7 +3,7 @@ import * as SecureStore from 'expo-secure-store';
 import * as LocalAuthentication from 'expo-local-authentication';
 import { Directory, File, Paths } from 'expo-file-system';
 import { useCallback, useSyncExternalStore } from 'react';
-import { callOnce, client, httpBase, type ConnStatus } from './ws';
+import { callOnce, client, httpBase, rememberDevice, type ConnStatus } from './ws';
 import { addressOf, reach, ready as reachable, sameComputer, unreach, callHost } from './reach';
 import { activeLang, errText, langVersionNow, onLang, setComputerLang, setLangPref, t as tt, type Key, type LangPref } from './i18n';
 import { dismissChatNotifications } from './push';
@@ -19,7 +19,7 @@ import { clearExternalFiles } from './open-file';
 import { clearRenderCaches } from './render-cache';
 import { launchHostId } from './launch';
 import { widgetOf } from './widgets';
-import { keepPacksIn, setPacks, type Pack } from './lang';
+import { forgetPacks, keepPacksIn, setPackHost, setPacks, type Pack } from './lang';
 import { brandVersion, keepBrandIn, setBrand, type BrandAnswer } from './brand';
 import { BACK_PAGE, CATCH_UP_PAGES, FIRST_PAGE, History, KEEP, MEMORY_CHATS, WINDOW, LEGACY_TAIL, prepend, snapshot, type HistoryStorage } from './history';
 
@@ -693,6 +693,7 @@ export const useStore = create<State>((set, get) => {
       const id = get().host!.id;
       const hosts = get().hosts.map((h) => h.id === id ? { ...h, historyDenied: true } : h);
       const divan = { ...get().divan }; delete divan[id];
+      forgetPacks(id);
       set({ hosts, host: hosts.find((h) => h.id === id)!, ...perHost(), switching: false, divan, ...withoutBoard(id) });
       void SecureStore.setItemAsync(HOSTS_KEY, storedHosts(hosts)).catch(() => {});
       void history.forgetHost(id);
@@ -707,13 +708,15 @@ export const useStore = create<State>((set, get) => {
       const hello = await client.call('hello', { device_name: 'iPhone', push_token: get().pushToken ?? undefined, reconnect, lang: activeLang() });
       if (get().activeHostId !== host || get().host?.historyDenied) return;
       set({ hostInfo: hello.host, catalog: hello.catalog, device: hello.device ?? null });
+      const active = get().host;
+      if (active && !active.link && hello.device?.id) rememberDevice?.(active.token, hello.device.id);
       if (host) learnDoor(host, hello.host);
       // A sign-in that began on an earlier socket is read off its account.
       if (signingIn && signingIn.link !== get().linkGen && (get().loginBusy || get().loginSubmitting)) watchLogin();
       // Turkish is the one other language the phone speaks; its words are the
       // computer's (lang.ts). A daemon from before lang.get just says no.
       client.call<{ packs: Record<string, Pack> }>('lang.get', { lang: 'tr' })
-        .then((r) => setPacks('tr', r?.packs))
+        .then((r) => { if (host && get().hosts.some((h) => h.id === host)) setPacks('tr', r?.packs, host); })
         .catch(() => {});
       // The computer's brand pack, if it has one (brand.ts). `have` spares
       // the fonts a second trip; an empty answer keeps the brand the phone has.
@@ -1208,7 +1211,11 @@ export const useStore = create<State>((set, get) => {
   function dial(h: StoredHost) {
     if (redial) clearTimeout(redial);
     redial = null;
-    if (!h.link) { client.connect(h.host, h.port, h.token, lanOf(h)); return; }
+    if (!h.link) {
+      rememberDevice?.(h.token, h.device_id);
+      client.connect(h.host, h.port, h.token, lanOf(h));
+      return;
+    }
     const mine = () => get().host?.id === h.id;
     void reach(h).then((at) => {
       if (mine()) client.connect(at.host, at.port, h.token, null);
@@ -1307,6 +1314,7 @@ export const useStore = create<State>((set, get) => {
     const work = (async () => {
       try {
         try { clearExternalFiles(id); } catch (e) { console.warn('external files: cleanup failed', e); }
+        forgetPacks(id);
         await outbox.forgetHost(id);
         await history.forgetHost(id, true);
         await SecureStore.setItemAsync(HOSTS_KEY, storedHosts(get().hosts, id));
@@ -1555,6 +1563,8 @@ export const useStore = create<State>((set, get) => {
         await persistHosts(hosts, active);
       } catch (e) { pendingRemovals.delete(id); outbox.allowHost(id); throw e; }
       set({ divan, ...withoutBoard(id) });
+      forgetPacks(id);
+      rememberDevice?.(gone.token, null);
       clearRenderCaches();
       unreach(gone, hosts);
       if (wasActive) connectTo(hosts.find((h) => h.id === active) ?? null);
@@ -2435,6 +2445,11 @@ export const useStore = create<State>((set, get) => {
 // follows the computer: another computer, or none, and it goes with it.
 // The push text follows what the phone then shows.
 useStore.subscribe((s, prev) => {
+  if (s.activeHostId !== prev.activeHostId) setPackHost(s.activeHostId);
+  if (s.hosts !== prev.hosts) {
+    for (const old of prev.hosts) if (!s.hosts.some((h) => h.token === old.token)) rememberDevice?.(old.token, null);
+    for (const h of s.hosts) if (!h.link) rememberDevice?.(h.token, h.device_id);
+  }
   if (s.hostInfo === prev.hostInfo) return;
   const shown = activeLang();
   setComputerLang(s.hostInfo?.default_lang);

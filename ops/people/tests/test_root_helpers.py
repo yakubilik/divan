@@ -100,15 +100,23 @@ for p in (8803, 8804):
     check(f"pass out quick on lo0 proto tcp from any to any port {p} user 503 flags S/SA no state" in o,
           f"the person may connect to {p}", o)
     check(f"pass in quick on lo0 proto tcp from any to any port {p} user 503 flags S/SA no state" in i
-          and f"block return in quick on lo0 proto tcp from any to any port {p} flags S/SA" in i,
-          f"and only they may listen on {p}", i)
+          and f"block return in quick on lo0 proto tcp from any to any port {p} flags S/SA" in i
+          and f"pass in quick inet  proto tcp from any to 100.64.0.0/10        port {p} user 503 flags S/SA no state" in i
+          and f"pass in quick inet6 proto tcp from any to fd7a:115c:a1e0::/48  port {p} user 503 flags S/SA no state" in i
+          and f"block return in quick inet  proto tcp from any to 100.64.0.0/10        port {p} flags S/SA" in i
+          and f"block return in quick inet6 proto tcp from any to fd7a:115c:a1e0::/48  port {p} flags S/SA" in i,
+          f"and only they may listen on {p}, on loopback and on the tailnet", i)
 check(not any("port 8805 " in ln for ln in o + i), "port + 2 is nobody's in particular")
 check("pass out quick on lo0 proto tcp from any to any port 20300:20399 user 503 flags S/SA no state" in o
       and "block return out quick on lo0 proto tcp from any to any port 8790:8899 user 503 flags S/SA" in o,
       "their browser span is theirs, the rest of the guarded ports are not", o)
 check("pass in quick on lo0 proto tcp from any to any port 8790:8899 user 501 flags S/SA no state" in r.stdout
+      and "pass in quick inet  proto tcp from any to 100.64.0.0/10        port 8790:8899 user 501 flags S/SA no state" in r.stdout
+      and "pass in quick inet6 proto tcp from any to fd7a:115c:a1e0::/48  port 8790:8899 user 501 flags S/SA no state" in r.stdout
+      and "block return in quick inet  proto tcp from any to 100.64.0.0/10        port 8790:8899 flags S/SA" in r.stdout
+      and "block return in quick inet6 proto tcp from any to fd7a:115c:a1e0::/48  port 8790:8899 flags S/SA" in r.stdout
       and "block return out quick inet  proto tcp from any to 100.64.0.0/10        flags S/SA user >= 502" in r.stdout,
-      "the admin keeps the rest; people stay out of the tailnet", r.stdout + r.stderr)
+      "the admin keeps the rest on loopback and tailnet; people stay out of the tailnet", r.stdout + r.stderr)
 out.unlink(); inn.unlink()
 r = bash(f'source "{ROOT_HELPERS / "divan-firewall"}"; person_rules 503 "" "{out}" "{inn}"')
 check(not any("port 88" in ln and "8790:8899" not in ln for ln in out.read_text().splitlines()),
@@ -127,10 +135,14 @@ for p in (8903, 8904):
           < o.index("block return out quick on lo0 proto tcp from any to any port 8901:9000 user 503 flags S/SA"),
           f"the person may reach their own link door's port {p}, and no other in the range", o)
     check(f"pass in quick on lo0 proto tcp from any to any port {p} user 503 flags S/SA no state" in i
-          and f"block return in quick on lo0 proto tcp from any to any port {p} flags S/SA" in i,
+          and f"block return in quick on lo0 proto tcp from any to any port {p} flags S/SA" in i
+          and f"pass in quick inet  proto tcp from any to 100.64.0.0/10        port {p} user 503 flags S/SA no state" in i
+          and f"block return in quick inet  proto tcp from any to 100.64.0.0/10        port {p} flags S/SA" in i,
           f"and only they may listen on {p}", i)
 check("pass in quick on lo0 proto tcp from any to any port 8901:9000 user 501 flags S/SA no state" in r.stdout
-      and "block return in quick on lo0 proto tcp from any to any port 8901:9000 flags S/SA" in r.stdout,
+      and "block return in quick on lo0 proto tcp from any to any port 8901:9000 flags S/SA" in r.stdout
+      and "pass in quick inet  proto tcp from any to 100.64.0.0/10        port 8901:9000 user 501 flags S/SA no state" in r.stdout
+      and "block return in quick inet  proto tcp from any to 100.64.0.0/10        port 8901:9000 flags S/SA" in r.stdout,
       "the rest of the link range is the admin's", r.stdout)
 b = (TMP / "out.rules.b").read_text() + (TMP / "in.rules.b").read_text()
 check("port 9000 " not in b and "port 9001 " not in b, "a door whose carrier would fall outside the range is nobody's", b)
