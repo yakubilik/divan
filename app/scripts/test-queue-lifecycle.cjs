@@ -17,7 +17,7 @@ const change = (seq, target, state) => event(seq, 'message.delivery', { deliveri
     const rows = buildTimeline(events);
     assert.equal(rows.length, 1);
     const data = rows[0].data;
-    return R.render('dark', h(UserBubble, { ...data, deliveryState: data.delivery_state, out }));
+    return R.render('dark', h(UserBubble, { ...data, deliveryState: data.delivery_state, onSendNow() {}, out }));
   };
   const pending = draw([receipt]);
   assert(pending.includes('Sent · Transcribing…'));
@@ -27,6 +27,8 @@ const change = (seq, target, state) => event(seq, 'message.delivery', { deliveri
   const words = 'Spoken once';
   const done = event(12, 'message.transcribed', { seq: 11, text: words,
     attachments: [{ ...audio, transcript: words, peaks: [1, 50] }] });
+  assert(!/Send now|>queued</.test(draw([receipt, done])));
+  assert(draw([receipt, done, change(13, 11, 'pending')]).includes('Send now'));
   const rendered = draw([receipt, done, change(13, 11, 'running')]);
   assert.equal(rendered.split(words).length, 2);
   assert(!rendered.includes('Transcribing'));

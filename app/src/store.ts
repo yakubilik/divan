@@ -2541,7 +2541,8 @@ export function buildTimeline(events: RacEvent[]): TimelineItem[] {
         const index = userIdx.get(ev.data.seq);
         if (index != null) {
           const item = items[index];
-          items[index] = { ...item, data: { ...item.data, text: ev.data.text, attachments: ev.data.attachments } };
+          // Only a subsequent delivery event can put this note in the agent's queue.
+          items[index] = { ...item, data: { ...item.data, text: ev.data.text, attachments: ev.data.attachments, queued: false } };
         }
         break;
       }
