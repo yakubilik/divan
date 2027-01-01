@@ -93,7 +93,7 @@ fs.writeFileSync(path.join(dir, 'page.html'), page);
 const chrome = [process.env.CHROME, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser'].filter(Boolean).find((p) => fs.existsSync(p));
 // The browser can linger after it has written the file; the picture is what counts.
-try { execFileSync(chrome, ['--headless=new', '--disable-gpu', '--hide-scrollbars', `--user-data-dir=${path.join(dir, 'p')}`,
+try { execFileSync(chrome, ['--headless=new', '--use-mock-keychain', '--disable-gpu', '--hide-scrollbars', `--user-data-dir=${path.join(dir, 'p')}`,
   `--window-size=390,${height}`, '--force-device-scale-factor=2', '--virtual-time-budget=4000',
   `--screenshot=${out}`, `file://${path.join(dir, 'page.html')}`], { stdio: 'ignore', timeout: 180000 }); } catch { /* see above */ }
 return out;
