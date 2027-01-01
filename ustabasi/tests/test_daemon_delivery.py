@@ -40,7 +40,33 @@ FAKEBIN = ROOT / "tests" / "fakebin"
 #: A delivery run gets an allowlisted environment (wrap.run_env); these name the throwaway
 #: Divan the real script restarts, so they are let through on purpose.
 PASS_ENV = ",".join(["FAKE_*", "DIVAN_REPO", "DIVAN_DB", "DIVAN_URL", "DIVAN_LABEL",
-                     "DIVAN_LAUNCHCTL", "DIVAN_NPM", "DIVAN_UP_TIMEOUT"])
+                     "DIVAN_LAUNCHCTL", "DIVAN_NPM", "DIVAN_PYTHON", "DIVAN_UP_TIMEOUT"])
+
+#: The daemon's interpreter: writes down what it is asked, has pip, and imports the daemon
+#: unless FAKE_PY_BROKEN is set, or FAKE_PY_NEEDS_INSTALL is and nothing was installed yet.
+FAKE_DAEMON_PYTHON = """#!/bin/sh
+printf '%s\\n' "$*" >> "$FAKE_PY_LOG"
+case "$1 $2 $3" in
+  "-m pip --version") exit 0 ;;
+  "-m pip install") touch "$FAKE_PY_LOG.installed"; exit 0 ;;
+esac
+if [ "$1" = "-c" ]; then
+  [ -n "${FAKE_PY_BROKEN:-}" ] && { echo "SyntaxError: invalid syntax" >&2; exit 1; }
+  if [ -n "${FAKE_PY_NEEDS_INSTALL:-}" ] && [ ! -f "$FAKE_PY_LOG.installed" ]; then
+    echo "ModuleNotFoundError: No module named 'newdep'" >&2; exit 1
+  fi
+fi
+exit 0
+"""
+
+
+def fake_daemon_python(tmp: Path) -> dict:
+    """A venv of the daemon's in `tmp`, and the environment that points the script at it."""
+    python = tmp / "daemon-venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text(FAKE_DAEMON_PYTHON)
+    python.chmod(0o755)
+    return {"DIVAN_PYTHON": str(python), "FAKE_PY_LOG": str(tmp / "daemon-python.log")}
 
 CHAT_SCHEMA = """
 CREATE TABLE chats (id TEXT PRIMARY KEY, title TEXT NOT NULL, status TEXT DEFAULT 'idle');
@@ -121,9 +147,10 @@ class ScriptCase(unittest.TestCase):
                     "DIVAN_UP_TIMEOUT": "4",
                     "USTABASI_PASS_ENV": PASS_ENV,
                     "FAKE_LAUNCHCTL_LOG": str(self.launchctl_log), "FAKE_LAUNCHCTL_DB": str(self.db),
-                    "FAKE_NPM_LOG": str(self.npm_log), "FAKE_NPM_DB": str(self.db)}
+                    "FAKE_NPM_LOG": str(self.npm_log), "FAKE_NPM_DB": str(self.db),
+                    **fake_daemon_python(self.tmp)}
         for k in ("USTABASI_DELIVERY_FORCE", "FAKE_LAUNCHCTL_EXIT", "FAKE_LAUNCHCTL_NO_START",
-                  "FAKE_NPM_FAIL", "FAKE_NPM_SQL"):
+                  "FAKE_NPM_FAIL", "FAKE_NPM_SQL", "FAKE_PY_BROKEN", "FAKE_PY_NEEDS_INSTALL"):
             self.env.pop(k, None)
 
     def tearDown(self):
@@ -180,6 +207,10 @@ class ScriptCase(unittest.TestCase):
         if not self.npm_log.exists():
             return []
         return [json.loads(l)["args"] for l in self.npm_log.read_text().splitlines()]
+
+    def python_calls(self) -> list[str]:
+        log = Path(self.env["FAKE_PY_LOG"])
+        return log.read_text().splitlines() if log.exists() else []
 
 
 class RestartTest(ScriptCase):
@@ -240,6 +271,21 @@ class BusyTest(ScriptCase):
     def test_a_message_not_picked_up_yet_holds_it(self):
         self.chat("a", events=[("turn.done", "", 10), ("message.user", "hello?", 20)])
         self.assert_busy(self.run_script(), "Chat a", "not answered yet")
+
+    def test_a_message_holds_it_only_while_its_delivery_is_waiting_or_running(self):
+        self.sql("CREATE TABLE deliveries (seq INTEGER PRIMARY KEY, chat_id TEXT NOT NULL,"
+                 " client_id TEXT, state TEXT NOT NULL, turn_id TEXT, attempts INTEGER, ack TEXT)")
+        for cid, state in (("given-up", "cancelled"), ("queued", "pending")):
+            self.chat(cid, events=[("turn.done", "", 10), ("message.user", "hello?", 20)])
+            seq = self.sql("SELECT MAX(seq) FROM events WHERE chat_id=?", cid)[0][0]
+            self.sql("INSERT INTO deliveries (seq, chat_id, state) VALUES (?, ?, ?)", seq, cid, state)
+        r = self.run_script()
+        self.assert_busy(r, "Chat queued")
+        self.assertNotIn("Chat given-up", r.stdout)
+        self.sql("UPDATE deliveries SET state='done'")
+        r = self.run_script()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len(self.launchctl_calls()), 1)
 
     def test_finished_stale_and_blank_turns_hold_nothing(self):
         self.chat("done", events=[("message.user", "hi", 10), ("turn.done", "", 20)])
@@ -303,6 +349,29 @@ class CheckTest(ScriptCase):
         self.assertEqual(self.launchctl_calls(), [])
         self.assertEqual([p.name for p in self.panel.parent.iterdir() if p.name.startswith("webui")], [],
                          "a failed build leaves no half-built folder and no panel")
+
+
+class EnvironmentTest(ScriptCase):
+    """The new code must start under the daemon's own interpreter before it is restarted onto."""
+
+    def test_a_changed_pyproject_is_installed_before_the_restart(self):
+        self.assertEqual(self.run_script().returncode, 0)            # what this venv last had
+        (self.repo / "daemon" / "pyproject.toml").write_text('[project]\ndependencies = ["newdep"]\n')
+        head = self.commit("a new dependency")
+        self.env["FAKE_PY_NEEDS_INSTALL"] = "1"
+        r = self.run_script()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"-m pip install --quiet -e {self.repo}/daemon", self.python_calls())
+        self.assertIn(f"RESTARTED com.example.divan-test: up at {head[:7]}", r.stdout)
+        self.assertEqual(len(self.launchctl_calls()), 2)
+
+    def test_code_that_does_not_import_is_not_restarted_onto(self):
+        self.env["FAKE_PY_BROKEN"] = "1"
+        r = self.run_script()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(f"FAILED: the daemon at {self.head()[:7]} does not import", r.stdout)
+        self.assertIn("SyntaxError", r.stdout)
+        self.assertEqual(self.launchctl_calls(), [], "restarted onto code that does not start")
 
 
 # ---------------------------------------------------------------- the supervisor side
@@ -492,7 +561,8 @@ class RealScriptTest(TwoDeliveriesCase):
                          "USTABASI_PASS_ENV": PASS_ENV,
                          "DIVAN_LAUNCHCTL": str(FAKEBIN / "launchctl"), "DIVAN_NPM": str(FAKEBIN / "npm"),
                          "FAKE_LAUNCHCTL_LOG": str(self.launchctl_log), "FAKE_LAUNCHCTL_DB": str(self.chat_db),
-                         "FAKE_NPM_LOG": str(self.tmp / "npm.jsonl"), "FAKE_NPM_DB": str(self.chat_db)})
+                         "FAKE_NPM_LOG": str(self.tmp / "npm.jsonl"), "FAKE_NPM_DB": str(self.chat_db),
+                         **fake_daemon_python(self.tmp)})
         (self.repo / ".gitignore").write_text("daemon/divan/webui/\n")
         (self.repo / "web").mkdir()
         (self.repo / "web" / "package.json").write_text("{}\n")
