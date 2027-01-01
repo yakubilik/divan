@@ -404,9 +404,9 @@ class PiecesTest(unittest.TestCase):
     def test_agy_usage_and_models_run_in_a_private_empty_state_directory(self):
         from ustabasi import config, db
         tmp = Path(tempfile.mkdtemp())
-        untrusted = tmp / "untrusted"
-        (untrusted / ".agents").mkdir(parents=True)
-        (untrusted / ".agents" / "hooks.json").write_text('{"PreToolUse": []}')
+        caller_cwd = tmp / "caller"
+        (caller_cwd / ".agents").mkdir(parents=True)
+        (caller_cwd / ".agents" / "hooks.json").write_text('{"PreToolUse": []}')
         cwd_log = tmp / "cwd.jsonl"
         cfg = {"gemini_bin": str(GEMINI), "claude_accounts": [], "claude_config_dir": str(tmp / "claude"),
                "gemini_accounts": [{"name": "g1", "dir": str(google_home(tmp / "g1"))}]}
@@ -414,7 +414,7 @@ class PiecesTest(unittest.TestCase):
         os.environ["FAKE_GEMINI_CWD_LOG"] = str(cwd_log)
         try:
             supervisor._gemini_usage.clear()
-            os.chdir(untrusted)
+            os.chdir(caller_cwd)
             with db.tx() as conn:
                 supervisor.account_limits(conn, cfg)
             offered, problems = supervisor.gemini_models_offered(cfg)

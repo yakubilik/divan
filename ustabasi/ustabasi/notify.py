@@ -233,7 +233,8 @@ def send(text: str, *, conn=None, ticket_id: int | None = None, kind: str = "not
             _warn(f"could not record the chat-first {kind} for #{ticket_id}: {e!r}; sending it out")
             return send(text, conn=conn, ticket_id=ticket_id, kind=kind, title=title, phone=True)
         return True
-    if conn is not None and conn.in_transaction:
+    was_in_tx = bool(conn is not None and conn.in_transaction)
+    if was_in_tx:
         conn.commit()
     ok, paths, tried = _deliver(text, ticket_id, title, kind, handed)
     if not tried:                      # nothing configured (tests, a bare checkout)
@@ -242,9 +243,14 @@ def send(text: str, *, conn=None, ticket_id: int | None = None, kind: str = "not
         _warn(f"no path delivered {kind} for #{ticket_id}; message follows\n{text}")
     try:
         if conn is not None:
+            if not conn.in_transaction:
+                conn.execute("PRAGMA busy_timeout=120000")
+                conn.execute("BEGIN IMMEDIATE")
             if tried and not ok:
                 _mark_offline(conn)
             db.record_notification(conn, ticket_id, kind, text, paths)
+            if not was_in_tx:
+                conn.commit()
         else:
             with db.tx() as c:
                 if tried and not ok:
@@ -263,14 +269,20 @@ def resend(conn, row) -> bool:
     tried a third time whatever this attempt does."""
     t = db.get(conn, row["ticket_id"]) if row["ticket_id"] else None
     text = f"⏳ {words.say('notify.delayed', when=when(row['ts']))}\n{row['text']}"
-    if conn.in_transaction:
+    was_in_tx = bool(conn.in_transaction)
+    if was_in_tx:
         conn.commit()
     ok, paths, tried = _deliver(text, row["ticket_id"], t["title"] if t else None, row["kind"])
     if tried and not ok:
         _warn(f"retry of notification {row['id']} ({row['kind']} for #{row['ticket_id']}) failed too")
     merged = {**json.loads(row["paths"] or "{}"), **{f"{k} retry": v for k, v in paths.items()}}
+    if not conn.in_transaction:
+        conn.execute("PRAGMA busy_timeout=120000")
+        conn.execute("BEGIN IMMEDIATE")
     conn.execute("UPDATE notifications SET ok=?, paths=?, retried_at=? WHERE id=?",
                  (1 if ok else 0, json.dumps(merged, ensure_ascii=False), db.now(), row["id"]))
+    if not was_in_tx:
+        conn.commit()
     return ok
 
 

@@ -293,6 +293,25 @@ class PinnedAccountLimitTest(LoopCase):
         self.assertEqual(self.ticket_row(bound_a2)["status"], "queued")
         self.assertEqual(self.finished_runs(bound_a2), 0)
 
+        # Even if `b` also hits a short limit window on an unbound ticket (pausing the shared pool),
+        # a ticket bound to free `c` still runs to completion while tickets on `a`/`b` wait.
+        unbound2 = self._pinned_ticket("second unbound ticket", None, "free2.txt")
+        bound_c2 = self._pinned_ticket("second bound to c", "c", "c2.txt")
+        env_b = {
+            **self.env,
+            "FAKE_WORKER_MODE": "limit_real",
+            "FAKE_LIMIT_ACCOUNT": "b",
+            "FAKE_RESETS_AT": str(int(time.time()) + 8 * 60),
+        }
+        self.cli("tick", env=env_b)
+        self.wait_for_run_to_end(unbound2, "worker")
+        self.cli("tick", env=env_b)
+        self.assertIn("PAUSED", self.cli("ls"))
+        self.run_until(bound_c2, ["[done", "[failed", "[blocked"], ticks=30, env=env_b)
+        self.assertIn("[done", self.status(bound_c2), self.cli("show", str(bound_c2), "--events", "100"))
+        self.assertEqual(self.ticket_row(unbound2)["status"], "queued")
+        self.assertEqual(self.ticket_row(bound_a1)["status"], "queued")
+
 
 if __name__ == "__main__":
     unittest.main()

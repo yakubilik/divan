@@ -1557,7 +1557,7 @@ def _google_signed_in(home: Path) -> bool:
 
 def _agy_safe_cwd() -> str:
     """A private, empty folder under the state dir for read-only agy probes (`usage`, `models`),
-    so agy never loads hooks, plugins or MCP servers from an untrusted working directory."""
+    so agy never loads folder customizations from the caller's working directory."""
     d = config.paths()["state"] / "agy-cwd"
     d.mkdir(parents=True, exist_ok=True, mode=0o700)
     with contextlib.suppress(OSError):
@@ -1833,9 +1833,12 @@ def account_limits(conn, cfg: dict) -> dict[str, float | None]:
         out[a["name"]] = float(until) if until and db.now() < float(until) else None
         if a.get("provider") == "gemini" and out[a["name"]] is None:
             seen = _gemini_usage.get(a["name"])
+            was_in_tx = bool(conn is not None and conn.in_transaction)
             if not (seen and db.now() - seen[0] < GEMINI_USAGE_TTL_S):
                 _tx_commit(conn)
             until, signed_out = _gemini_usage_state(cfg, a)
+            if was_in_tx:
+                _tx_begin(conn)
             # a sign-in Google refuses would stop the run to ask for a code: asked again later
             out[a["name"]] = db.now() + GEMINI_USAGE_TTL_S if signed_out else until
         elif a.get("provider") != "gemini" and out[a["name"]] is None and a["name"] in preflight:
@@ -1875,13 +1878,12 @@ def _signed_in_elsewhere(conn, cfg: dict) -> None:
                 f"{time.strftime('%d %b %H:%M', time.localtime(float(at)))})")
 
 
-def _any_account_free(conn, cfg: dict, *, limits: dict | None = None) -> bool:
-    """Whether at least one configured Claude or signed-in Gemini account is usable right now."""
-    limits = account_limits(conn, cfg) if limits is None else limits
-    if any(limits.get(a["name"]) is None for a in accounts(cfg)):
-        return True
-    return any(limits.get(a["name"]) is None and not _agy_account_risks(a)
-               for a in gemini_accounts(cfg))
+def _shared_limit_until(conn, cfg: dict, fallback: float | None = None) -> float | None:
+    """When the earliest limited shared (non-`pinned_only`) account comes back."""
+    shared = {a["name"] for a in accounts(cfg) + gemini_accounts(cfg) if not a.get("pinned_only")}
+    all_limits = account_limits(conn, cfg)
+    limits = [v for k, v in all_limits.items() if v and k in shared] or [v for v in all_limits.values() if v]
+    return min(limits) if limits else fallback
 
 
 def pick_account(conn, cfg: dict, card: dict | None = None, gemini: bool = True,
@@ -6377,12 +6379,7 @@ def _account_signed_out(conn, t, cfg: dict, used: str, stage: str) -> None:
                                                    until=notify.when(until), fix=fix),
                         conn=conn, ticket_id=t["id"], kind="auth", title=t["title"])
         return
-    if _any_account_free(conn, cfg):
-        db.event(conn, t["id"], "auth", f"account {used} cannot sign in; waiting for a usable account")
-        log(f"#{t['id']} account {used} cannot sign in; other pinned accounts remain usable")
-        return
-    limits = [v for v in account_limits(conn, cfg).values() if v]
-    until = min(limits) if limits else until
+    until = _shared_limit_until(conn, cfg, until)
     hhmm = notify.when(until)
     db.meta_set(conn, "paused_until", until)
     db.event(conn, t["id"], "auth", f"account {used} cannot sign in and no other account is free; "
@@ -6559,12 +6556,7 @@ def handle_finished(conn, t, cfg: dict) -> None:
                                                    until=hhmm, stage=stage),
                         conn=conn, ticket_id=t["id"], kind="limit", title=t["title"])
             return
-        if _any_account_free(conn, cfg):
-            db.event(conn, t["id"], "limit", words.say("events.limit_pinned", used=used, what=what, until=hhmm))
-            log(f"#{t['id']} {what} on {used} until {hhmm}; unpinned accounts limited, pinned accounts remain free")
-            return
-        limits = [v for v in account_limits(conn, cfg).values() if v]
-        until = min(limits) if limits else until
+        until = _shared_limit_until(conn, cfg, until)
         hhmm = notify.when(until)
         # One pause is one notice: every ticket the pause catches, and every hourly retry
         # that is refused again, used to send its own "all accounts limited", which says
@@ -8977,59 +8969,69 @@ def tick() -> None:
             _tx_commit(conn)
         # before the worktrees go: a leftover is easiest to tell by a cwd that still exists
         try:
+            _tx_begin(conn)
             _sweep_leftovers(conn)
         except Exception as e:  # noqa: BLE001
             log(f"error while sweeping leftover processes: {e!r}")
         _tx_commit(conn)
         try:
+            _tx_begin(conn)
             _nag_leftovers(conn, cfg)
         except Exception as e:  # noqa: BLE001
             log(f"error while reporting leftover processes: {e!r}")
         _tx_commit(conn)
+        _tx_begin(conn)
         _sweep_worktrees(conn)
         _tx_commit(conn)
         try:
+            _tx_begin(conn)
             _sweep_simulators(conn, cfg)
         except Exception as e:  # noqa: BLE001
             log(f"error while sweeping simulators: {e!r}")
         _tx_commit(conn)
         try:
+            _tx_begin(conn)
             _one_simulator(conn, cfg)
         except Exception as e:  # noqa: BLE001
             log(f"error while keeping to one booted simulator: {e!r}")
         _tx_commit(conn)
         try:
+            _tx_begin(conn)
             _signed_in_elsewhere(conn, cfg)
         except Exception as e:  # noqa: BLE001
             log(f"error while checking sign-ins in Divan: {e!r}")
         _tx_commit(conn)
-        _check_deadlines(conn)
-        _tx_commit(conn)
-        _check_reminders(conn, cfg)
-        _tx_commit(conn)
-        _check_last_call(conn, cfg)
-        _tx_commit(conn)
-        _check_red_digest(conn, cfg)
-        _tx_commit(conn)
-        _close_hand_merged(conn)
-        _tx_commit(conn)
+        for step in (
+            lambda: _check_deadlines(conn),
+            lambda: _check_reminders(conn, cfg),
+            lambda: _check_last_call(conn, cfg),
+            lambda: _check_red_digest(conn, cfg),
+            lambda: _close_hand_merged(conn),
+        ):
+            _tx_begin(conn)
+            step()
+            _tx_commit(conn)
         _retry_merges(conn, cfg)
         _tx_commit(conn)
-        _check_held_checkouts(conn, cfg)
-        _tx_commit(conn)
-        _check_deliveries(conn, cfg)
-        _tx_commit(conn)
-        _check_ci(conn, cfg)
-        _tx_commit(conn)
+        for step in (
+            lambda: _check_held_checkouts(conn, cfg),
+            lambda: _check_deliveries(conn, cfg),
+            lambda: _check_ci(conn, cfg),
+        ):
+            _tx_begin(conn)
+            step()
+            _tx_commit(conn)
         # every pass, paused or offline: the episode's clock, its cleanup and its one message
         # do not wait for the queue to be able to start something
         try:
+            _tx_begin(conn)
             low = disk_gate(conn, cfg)
         except Exception as e:  # noqa: BLE001
             log(f"error in the disk gate: {e!r}")
             low = disk_low(cfg)
         _tx_commit(conn)
         try:
+            _tx_begin(conn)
             flat = battery_gate(conn, cfg)
         except Exception as e:  # noqa: BLE001
             log(f"error in the battery gate: {e!r}")
@@ -9038,13 +9040,15 @@ def tick() -> None:
         # before the usage pause: the messages an outage swallowed go out on the first tick
         # the network is back, paused queue or not; and while it is down nothing starts,
         # since every run would only die of it
+        _tx_begin(conn)
         offline = network_gate(conn)
         _tx_commit(conn)
         if offline is not None:
             log(f"network down since {notify.when(offline)}; nothing started")
             return
         paused_until = db.meta_get(conn, "paused_until")
-        if paused_until and db.now() < float(paused_until):
+        paused = bool(paused_until and db.now() < float(paused_until))
+        if paused:
             # a queue pause is the "no account to give triage" case found one step earlier,
             # and a ticket already waiting for triage would otherwise sit on a block nobody
             # has been told about until the usage window reopens
@@ -9052,18 +9056,18 @@ def tick() -> None:
                 _tx_begin(conn)
                 t = db.get(conn, snap["id"])
                 if t is not None and t["status"] == "queued" and t["stage"] == "triage":
-                    _triage_failed(conn, t, "queue paused: no Claude account available")
-                _tx_commit(conn)
-            if low is None and flat is None:
-                _start_pending_local_ci(
-                    conn, cfg,
-                    running=len(db.all_tickets(conn, ("running",))) + running_local_ci_count(conn, cfg),
-                    load=load1(),
-                )
+                    t_card = json.loads(t["card"])
+                    if not (t_card.get("account") and pick_account(
+                            conn, cfg, t_card, gemini=False,
+                            folder=t["worktree"] or t["repo"], role="triage") is not None):
+                        _tx_begin(conn)
+                        t = db.get(conn, snap["id"])
+                        if t is not None and t["status"] == "queued" and t["stage"] == "triage":
+                            _triage_failed(conn, t, "queue paused: no Claude account available")
                 _tx_commit(conn)
             log(f"paused until {notify.when(float(paused_until))}")
-            return
-        if paused_until:
+        elif paused_until:
+            _tx_begin(conn)
             db.meta_set(conn, "paused_until", None)
             _tx_commit(conn)
         # after the pause, so a paused queue on a full disk still frees its triage tickets;
@@ -9091,6 +9095,10 @@ def tick() -> None:
             if t["stage"] == "merge":
                 _tx_commit(conn)
                 continue            # _retry_merges' business, above
+            card = json.loads(t["card"])
+            if paused and t["stage"] != "check" and not gemini_role(cfg, card, t["stage"]) and not card.get("account"):
+                _tx_commit(conn)
+                continue
             hold = hold_reason(conn, t)
             if not hold and t["stage"] == "check":
                 holder = check_lock_wait(conn, cfg, t)
@@ -9107,7 +9115,6 @@ def tick() -> None:
                 _tx_commit(conn)
                 held.append(f"#{t['id']} {hold}")
                 continue
-            card = json.loads(t["card"])
             if t["stage"] != "check" and pick_account(conn, cfg, card, gemini=t["stage"] != "triage",
                                                       folder=t["worktree"] or t["repo"], role=t["stage"]) is None:
                 _tx_begin(conn)
@@ -9130,17 +9137,14 @@ def tick() -> None:
                     _tx_commit(conn)
                     held.append(f"#{t['id']} waits for account {card['account']}")
                     continue
-                if _any_account_free(conn, cfg):
-                    _tx_commit(conn)
-                    held.append(f"#{t['id']} waits for a usable account")
-                    continue
-                limits = [v for v in account_limits(conn, cfg).values() if v]
+                pause_to = _shared_limit_until(conn, cfg)
                 _tx_begin(conn)
-                if limits:
-                    db.meta_set(conn, "paused_until", min(limits))
+                if pause_to:
+                    db.meta_set(conn, "paused_until", pause_to)
+                    paused = True
                 _tx_commit(conn)
-                log("all accounts limited; nothing started")
-                break
+                log("all shared accounts limited; unpinned tickets paused")
+                continue
             _tx_begin(conn)
             t = db.get(conn, snap["id"])
             if t is None or t["status"] != "queued":
@@ -9160,11 +9164,13 @@ def tick() -> None:
                     else:
                         _gave_up(conn, t, f"could not start {t['stage']}: {e}")
             _tx_commit(conn)
+        _tx_begin(conn)
         running = _start_pending_local_ci(conn, cfg, running=running, load=load, held=held)
         _tx_commit(conn)
         if held:
             # one line a tick, not a note and not an event: a ticket that merely waits its
             # turn must leave the ticket itself untouched
             log("waiting: " + " · ".join(held))
+        _tx_begin(conn)
         _check_jam(conn, cfg)
         _tx_commit(conn)
