@@ -6,12 +6,12 @@ import { useT } from '../store';
 import { locale } from '../i18n';
 import { Icon, Segmented, SelectableText, Text } from './ui';
 import { ImageGroup } from './media';
-import { asImages, CardButton, Frame, Muted, Title } from './widget-kit';
+import { asImages, CardButton, Frame, HeldPicture, Muted, ShowPictures, Title, usePictures } from './widget-kit';
 import { ChartCard } from './widget-chart';
 import { QuizCard } from './widget-quiz';
 import { RecipeCard } from './widget-recipe';
 import {
-  composeUrl, draftText, mapsUrl, numberText, whenText, optionsAnswer, safeUrl, siteOf, skyOf, SKY_GLYPH, widgetOf,
+  composeUrl, draftText, imageSource, isRemoteImage, mapsUrl, numberText, whenText, optionsAnswer, safeUrl, siteOf, skyOf, SKY_GLYPH, widgetOf,
 } from '../widgets';
 
 /** A card that throws while it is drawn is the tool row it would otherwise
@@ -136,17 +136,20 @@ function WeatherCard({ input }: { input: any }) {
 
 function LinksCard({ input }: { input: any }) {
   const c = useColors();
+  const pictures = usePictures(input.links.map((l: any) => safeUrl(l.image)));
   return (
     <View style={{ gap: 8 }}>
       {input.links.map((l: any, i: number) => {
         const url = safeUrl(l.url);
         const image = safeUrl(l.image);
+        const imageSrc = image ? imageSource(image, () => null, pictures.shown) : null;
         return (
         <Pressable key={i} disabled={!url} onPress={() => url && open(url)} accessibilityRole={url ? 'link' : undefined}
           style={({ pressed }) => [{ flexDirection: 'row', gap: 12, padding: 12, backgroundColor: c.card,
             borderWidth: 1, borderColor: c.line, borderRadius: 14 }, pressed && { opacity: 0.7 }]}>
-          {!!image && (
-            <Image source={{ uri: image }} style={{ width: 56, height: 56, borderRadius: 8, backgroundColor: c.fill }} />
+          {!!image && (imageSrc
+            ? <Image source={{ uri: imageSrc }} style={{ width: 56, height: 56, borderRadius: 8, backgroundColor: c.fill }} />
+            : <HeldPicture src={image} width={56} height={56} radius={8} named={false} />
           )}
           <View style={{ flex: 1, gap: 2 }}>
             <Text numberOfLines={2} style={{ fontSize: 14, fontWeight: '600' }}>{l.title || l.url}</Text>
@@ -157,6 +160,7 @@ function LinksCard({ input }: { input: any }) {
         </Pressable>
         );
       })}
+      {!pictures.shown && <ShowPictures hosts={pictures.hosts} onShow={pictures.show} />}
     </View>
   );
 }
@@ -318,12 +322,21 @@ function PlacesCard({ input }: { input: any }) {
 }
 
 function ImagesCard({ input }: { input: any }) {
-  const items = asImages(input.images);
+  const sources = input.images.map((x: any) => x.src);
+  const pictures = usePictures(sources);
+  const items = asImages(input.images, pictures.shown);
+  const held = pictures.shown ? [] : sources.filter(isRemoteImage);
   const captions = input.images.map((x: any) => x.caption).filter(Boolean);
   return (
-    <View style={{ alignItems: 'flex-start', gap: 6 }}>
+    <View style={{ alignItems: 'flex-start', gap: 8 }}>
       {items.length > 0 && <ImageGroup items={items} align="left" />}
+      {held.length > 0 && (
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+          {held.map((src: string, i: number) => <HeldPicture key={`${src}-${i}`} src={src} width={220} height={148} radius={14} />)}
+        </View>
+      )}
       {captions.length > 0 && <Muted>{captions.join(' · ')}</Muted>}
+      {!pictures.shown && <ShowPictures hosts={pictures.hosts} onShow={pictures.show} />}
     </View>
   );
 }

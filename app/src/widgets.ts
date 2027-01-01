@@ -212,11 +212,25 @@ export function mapsUrl(p: { name: string; address?: string; url?: string }): st
   return `https://maps.apple.com/?q=${encodeURIComponent([p.name, p.address].filter(Boolean).join(', '))}`;
 }
 
-/** An image's source: an https url as it is, a path on the computer through
- *  `file` (the authenticated file route), anything else not at all. */
-export function imageSource(src: string, file: (path: string) => string | null): string | null {
-  if (/^https?:\/\//i.test(src)) return src;
+/** Whether a picture's source is a remote http(s) address rather than a file on
+ *  the computer. */
+export function isRemoteImage(src: unknown): src is string {
+  return safeUrl(src) !== null;
+}
+
+/** The full host a remote picture's address reaches (`example.org:8443`). */
+export function remoteImageHost(src: string): string {
+  const clean = safeUrl(src) ?? src;
+  try { return new URL(clean).host || siteOf(clean); } catch { return siteOf(clean); }
+}
+
+/** An image's source: a path on the computer through `file` (the authenticated
+ *  file route), a remote http(s) url only once `allowRemote` is true, and
+ *  anything else not at all. */
+export function imageSource(src: string, file: (path: string) => string | null, allowRemote = false): string | null {
+  if (typeof src !== 'string') return null;
   if (src.startsWith('/') || src.startsWith('~/')) return file(src);
+  if (allowRemote) return safeUrl(src);
   return null;
 }
 

@@ -63,6 +63,7 @@ await build({
       "export { Timeline } from './src/components/Timeline';",
       "export * as TodayLib from './src/lib/today';",
       "export * as WaitingLib from './src/lib/waiting';",
+      "export * as WidgetsLib from './src/lib/widgets';",
       "export { Widget } from './src/components/Widget';",
       "export * as Work from './src/lib/work';",
       "export { useFleet, hostKey, clientFor } from './src/lib/fleet';",
@@ -538,6 +539,27 @@ try {
     assert.ok(document.querySelector('[data-hermes-learned]')?.textContent?.includes('Hermes learned: Saved build rule'));
     assert.equal(document.querySelector('[data-waiting]'), null, 'chat is no longer drawn as working');
     release();
+
+    // Buffered replay while chat.get is still in flight also clears busy on pool.exhausted.
+    let resolveChatGet;
+    client.call = (type) => {
+      assert.equal(type, 'chat.get');
+      return new Promise((res) => { resolveChatGet = res; });
+    };
+    const releaseBuf = M.TimelineLib.useLogs.getState().retain(HOST_A, 'chat-buffered');
+    const opening = M.TimelineLib.useLogs.getState().open(HOST_A, 'chat-buffered');
+    await Promise.resolve();
+    M.TimelineLib.useLogs.getState().feed(HOST_A, { chat_id: 'chat-buffered', ts: 40, event: 'turn.started', data: {} });
+    M.TimelineLib.useLogs.getState().feed(HOST_A, {
+      chat_id: 'chat-buffered', seq: 21, ts: 41, event: 'pool.exhausted',
+      data: { account_id: 'acc-2', window: null, until: null },
+    });
+    resolveChatGet({ events: [], busy: true, truncated: false, more: false });
+    await opening;
+    const bufLog = M.TimelineLib.useLogs.getState().logs[`${HOST_A}/chat-buffered`];
+    assert.equal(bufLog.busy, false, 'buffered pool.exhausted clears busy when chat.get resolves');
+    assert.ok(bufLog.items.some((it) => it.kind === 'switch' && !it.to), 'buffered pool.exhausted appends switch notice');
+    releaseBuf();
     await act(async () => root.render(null));
   }
   console.log('ok - timeline streaming segments and pool exhaustion notice');
@@ -574,6 +596,10 @@ try {
 
   // ── 13. Widgets: remote pictures stay behind a host placeholder until requested
   {
+    assert.equal(M.WidgetsLib.imageSource('https://pics.example.org/chart.png', () => '/f'), null);
+    assert.equal(M.WidgetsLib.imageSource('https://pics.example.org/chart.png', () => '/f', true), 'https://pics.example.org/chart.png');
+    assert.equal(M.WidgetsLib.imageSource('/Users/you/Pictures/local.png', (p) => `F:${p}`), 'F:/Users/you/Pictures/local.png');
+
     const card = (tool, input) => act(async () => root.render(h(M.Widget, {
       tool: `mcp__divan-widgets__${tool}`, input, shown: true, hostKey: HOST_A,
     })));
@@ -601,6 +627,19 @@ try {
       links: [{ url: 'https://docs.example.org/guide', title: 'Guide', image: 'https://cdn.example.org/preview.png' }],
     });
     assert.deepEqual(imgs(), [], 'link preview remote image waits for click');
+    await act(async () => { document.querySelector('[data-show-pictures]').click(); });
+    assert.ok(imgs().includes('https://cdn.example.org/preview.png'), 'link preview remote image loads after click');
+
+    await card('recipe_display_v0', {
+      title: 'Soup',
+      images: ['https://chef.example.org/soup.jpg'],
+      ingredients: [{ name: 'water' }],
+      steps: [{ text: 'Boil.' }],
+    });
+    assert.deepEqual(imgs(), [], 'recipe remote image waits for click');
+    assert.ok(document.querySelector('[data-picture-held="chef.example.org"]'));
+    await act(async () => { document.querySelector('[data-show-pictures]').click(); });
+    assert.ok(imgs().includes('https://chef.example.org/soup.jpg'), 'recipe remote image loads after click');
     await act(async () => root.render(null));
   }
   console.log('ok - widget remote images load only on click');

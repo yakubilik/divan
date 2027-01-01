@@ -403,6 +403,7 @@ const en = {
   wgTimerStart: 'Start a {t} timer', wgTimerPause: 'Pause the timer, {t} left', wgTimerResume: 'Resume the timer, {t} left',
   wgTimerAgain: 'Timer done. Start it again', wgTimerDone: 'Done', wgTimerReset: 'Reset the timer', wgTimerFinishedStep: 'Step {n}: timer finished',
   wgFewer: 'Fewer servings', wgMore: 'More servings', wgExitCooking: 'Leave cooking mode',
+  wgShowPictures: 'Show pictures from {host}',
   outFailedTitle: 'Message not sent', outRetry: 'Try again', outDiscard: 'Delete message',
   online: 'online',
   openDevicePage: 'Open device page',

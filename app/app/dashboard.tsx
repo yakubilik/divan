@@ -540,7 +540,7 @@ function Project({ project: p, index, view, now, ago, face, onFace, onOpen }: {
   const T = useT();
   const t = useTokens();
   const stale = oldWords(p, now, ago);
-  const m = meta(p);
+  const m = meta(p, now);
   const metaLine = [
     m.stage ? (m.since ? T('pjSince', { stage: m.stage, date: m.since }) : m.stage) : '',
     m.machines.length ? T('pjRunsOn', { machines: m.machines.join(', ') }) : '',

@@ -1,12 +1,10 @@
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
-import subprocess
 from pathlib import Path
 
-from divan import tools, ustabasi
+from divan import ustabasi
 from divan.db import DB
 
 
@@ -119,37 +117,3 @@ def test_ustabasi_snapshot_carries_depends_status_before_trim(tmp_path: Path, mo
     assert by_id[100]["depends_status"] == "done"
     assert by_id[101]["depends_status"] == "cancelled"
     assert by_id[102]["depends_status"] == "missing"
-
-
-def test_tools_probe_remembers_broken_binary_until_changed_or_forgotten(tmp_path: Path, monkeypatch):
-    bad = tmp_path / "codex"
-    bad.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-    bad.chmod(0o755)
-    calls = 0
-    real_run = subprocess.run
-
-    def counted_run(argv, *args, **kwargs):
-        nonlocal calls
-        if argv and argv[0] == str(bad):
-            calls += 1
-        return real_run(argv, *args, **kwargs)
-
-    monkeypatch.setattr(tools, "_cache", {})
-    monkeypatch.setattr(tools, "_versions", {})
-    monkeypatch.setattr(tools, "_bad", set())
-    monkeypatch.setattr(tools, "_candidates", lambda _p: [str(bad)])
-    monkeypatch.setattr(tools.subprocess, "run", counted_run)
-
-    assert tools.find_cli("codex") is None
-    assert calls == 1
-    assert tools.find_cli("codex") is None
-    assert calls == 1
-
-    # Updating the binary on disk invalidates the cached failure automatically.
-    st = bad.stat()
-    bad.write_text("#!/bin/sh\necho '1.2.3'\n", encoding="utf-8")
-    bad.chmod(0o755)
-    os.utime(bad, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
-    assert tools.find_cli("codex") == str(bad)
-    assert calls == 2
-

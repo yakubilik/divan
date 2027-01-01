@@ -7488,14 +7488,12 @@ class Server:
 
     async def host_info_async(self) -> dict:
         """`host_info` for async code. The first call after a start or an
-        install asks each CLI its version, a subprocess apiece: that runs in
-        threads side by side, so the event loop answers the phone's pings
-        meanwhile and one slow binary does not hold up the others."""
+        install asks each CLI its version, a subprocess apiece: that runs in a
+        thread, so the event loop answers the phone's pings meanwhile."""
         if self._versions is None and not self.cfg.demo:
-            names = tuple(PROVIDERS)
-            found = await asyncio.gather(*(tools.version_async(p) for p in names))
+            versions = {p: await tools.version_async(p) for p in PROVIDERS}
             if self._versions is None:
-                self._versions = dict(zip(names, found))
+                self._versions = versions
         return self.host_info()
 
     def host_info(self) -> dict:

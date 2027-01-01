@@ -7,8 +7,8 @@ import { useT } from '../store';
 import { locale } from '../i18n';
 import { Icon, Text } from './ui';
 import { ImageGroup } from './media';
-import { clockOf, scaled, timerIdle, timerLeft, timerPress, timerSettle, timerStatus, type StepTimer as StepTimerState } from '../widgets';
-import { asImages, CardButton, Frame, Muted, Title } from './widget-kit';
+import { clockOf, isRemoteImage, scaled, timerIdle, timerLeft, timerPress, timerSettle, timerStatus, type StepTimer as StepTimerState } from '../widgets';
+import { asImages, CardButton, Frame, HeldPicture, Muted, ShowPictures, Title, usePictures } from './widget-kit';
 
 type Step = { text: string; timer_seconds?: number };
 
@@ -29,7 +29,10 @@ export function RecipeCard({ input }: { input: any }) {
   const base: number | undefined = Number.isInteger(input.servings) && input.servings > 0 ? input.servings : undefined;
   const [servings, setServings] = useState(base ?? 1);
   const [cooking, setCooking] = useState<number | null>(null);
-  const images = asImages((input.images ?? []).filter((s: any) => typeof s === 'string').map((src: string) => ({ src })));
+  const sources: string[] = (input.images ?? []).filter((s: any) => typeof s === 'string');
+  const pictures = usePictures(sources);
+  const images = asImages(sources.map((src) => ({ src })), pictures.shown);
+  const held = pictures.shown ? [] : sources.filter(isRemoteImage);
   const steps: Step[] = input.steps;
   const timers = useStepTimers(steps);
   const timer = (i: number, big?: boolean) => (
@@ -67,6 +70,12 @@ export function RecipeCard({ input }: { input: any }) {
   return (
     <Frame gap={16} pad={18}>
       {images.length > 0 && <ImageGroup items={images} align="left" />}
+      {held.length > 0 && (
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+          {held.map((src, i) => <HeldPicture key={`${src}-${i}`} src={src} width={200} height={140} radius={12} />)}
+        </View>
+      )}
+      {!pictures.shown && <ShowPictures hosts={pictures.hosts} onShow={pictures.show} />}
       <View style={{ gap: 4 }}>
         <Title size={19}>{input.title}</Title>
         {!!input.description && <Muted size={13.5}>{input.description}</Muted>}

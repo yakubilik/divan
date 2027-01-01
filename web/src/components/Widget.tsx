@@ -6,8 +6,8 @@ import { copyText } from '../lib/clipboard';
 import { activeLang, locale, sendError, t } from '../lib/i18n';
 import { useLang } from '../lib/use-lang';
 import {
-  axisOf, chartData, clockOf, numberText, whenText, composeUrl, draftText, flashcards, imageSource, mapsUrl, optionsAnswer, safeUrl,
-  scaled, shortNumber, siteOf, skyOf, slices, SKY_GLYPH, timerIdle, timerLeft, timerPress, timerSettle, timerStatus,
+  axisOf, chartData, clockOf, numberText, whenText, composeUrl, draftText, flashcards, imageSource, isRemoteImage, mapsUrl, optionsAnswer,
+  remoteImageHost, safeUrl, scaled, shortNumber, siteOf, skyOf, slices, SKY_GLYPH, timerIdle, timerLeft, timerPress, timerSettle, timerStatus,
   widgetOf, type StepTimer, type WidgetName,
 } from '../lib/widgets';
 
@@ -32,7 +32,7 @@ export function Widget({ tool, input, shown, hostKey, answer, onSend }: {
   // Drawn again when the person's language changes or its words arrive: the
   // rows a card sits in are memoised.
   useLang();
-  const img = (src: string) => imageSource(src, (p) => fileUrl(hostKey, p));
+  const img = (src: string, allowRemote = false) => imageSource(src, (p) => fileUrl(hostKey, p), allowRemote);
   const name = widgetOf(tool, input, shown);
   switch (name) {
     case 'chart_display_v0': return <Chart input={input} />;
@@ -93,12 +93,10 @@ function CopyButton({ text }: { text: string }) {
 }
 
 /** A picture kept on another site, as opposed to a file on the computer. */
-const remote = (src: unknown): src is string => typeof src === 'string' && /^https?:\/\//i.test(src);
+const remote = isRemoteImage;
 
 /** The full host a picture's address reaches, read by URL. */
-function hostOf(src: string): string {
-  try { return new URL(src).host || siteOf(src); } catch { return siteOf(src); }
-}
+const hostOf = remoteImageHost;
 
 /** A card's pictures that are kept on other sites are fetched from there only
  *  once somebody asks: until then each is a tile naming its site, and one
@@ -413,14 +411,14 @@ export function Timer({ total, state, now, onPress, onReset, big }: {
   );
 }
 
-function Recipe({ input, img }: { input: any; img: (s: string) => string | null }) {
+function Recipe({ input, img }: { input: any; img: (s: string, allowRemote?: boolean) => string | null }) {
   const base = Number.isInteger(input.servings) && input.servings > 0 ? input.servings : undefined;
   const [servings, setServings] = useState(base ?? 1);
   const [cooking, setCooking] = useState<number | null>(null);
   const sources: string[] = (input.images ?? []).filter((s: any) => typeof s === 'string');
   const pictures = usePictures(sources);
-  const images = sources.map((s) => ({ src: img(s), far: remote(s) }))
-    .filter((x): x is { src: string; far: boolean } => !!x.src);
+  const images = sources.map((s) => ({ raw: s, src: img(s, pictures.shown), far: remote(s) }))
+    .filter((x) => x.far || !!x.src);
   const steps: { text: string; timer_seconds?: number }[] = input.steps;
   const timers = useStepTimers(steps);
   const timer = (i: number, big?: boolean) => (steps[i].timer_seconds ?? 0) > 0 && (
@@ -469,9 +467,9 @@ function Recipe({ input, img }: { input: any; img: (s: string) => string | null 
     <Card name="recipe_display_v0" label={input.title}>
       {images.length > 0 && (
         <div style={{ display: 'flex', gap: 8, overflowX: 'auto', margin: '-2px -4px 0' }}>
-          {images.map(({ src, far }) => (far && !pictures.shown
-            ? <Held key={src} src={src} width={224} height={168} radius={12} />
-            : <img key={src} src={src} alt="" style={{ height: 168, borderRadius: 12, objectFit: 'cover', flex: 'none' }} />))}
+          {images.map(({ raw, src, far }) => (far && !pictures.shown
+            ? <Held key={raw} src={raw} width={224} height={168} radius={12} />
+            : src ? <img key={src} src={src} alt="" style={{ height: 168, borderRadius: 12, objectFit: 'cover', flex: 'none' }} /> : null))}
         </div>
       )}
       {images.length > 0 && !pictures.shown && <ShowPictures hosts={pictures.hosts} onShow={pictures.show} />}
@@ -608,10 +606,11 @@ function Links({ input }: { input: any }) {
       {input.links.map((l: any, i: number) => {
         // Only http(s) becomes a link: a `javascript:` one would run in the panel's own origin.
         const url = safeUrl(l.url), image = safeUrl(l.image);
+        const imageSrc = image ? imageSource(image, () => null, pictures.shown) : null;
         const body = (
           <>
-            {image && (pictures.shown
-              ? <img src={image} alt="" style={{ width: 52, height: 52, borderRadius: 10, objectFit: 'cover', flex: 'none' }} />
+            {image && (imageSrc
+              ? <img src={imageSrc} alt="" style={{ width: 52, height: 52, borderRadius: 10, objectFit: 'cover', flex: 'none' }} />
               : <Held src={image} width={52} height={52} radius={10} named={false} />)}
             <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
               <span style={{ fontWeight: 600 }}>{l.title || l.url}</span>
@@ -797,15 +796,16 @@ function Places({ input }: { input: any }) {
 
 // ── images ──────────────────────────────────────────────────────────────────
 
-function Images({ input, img }: { input: any; img: (s: string) => string | null }) {
+function Images({ input, img }: { input: any; img: (s: string, allowRemote?: boolean) => string | null }) {
   const pictures = usePictures(input.images.map((x: any) => x.src));
   return (
     <div data-widget="image_display_v0" lang={activeLang()} style={{ display: 'flex', flexWrap: 'wrap', gap: 10, maxWidth: 640 }}>
       {input.images.map((x: any, i: number) => {
-        const src = img(x.src);
-        return src && (
+        const far = remote(x.src);
+        const src = img(x.src, pictures.shown);
+        return (far || src) && (
           <figure key={i} style={{ margin: 0, display: 'flex', flexDirection: 'column', gap: 6, maxWidth: 320 }}>
-            {remote(x.src) && !pictures.shown ? <Held src={src} width={240} height={160} radius={16} /> : (
+            {far && !pictures.shown ? <Held src={x.src} width={240} height={160} radius={16} /> : src && (
               <a href={src} target="_blank" rel="noopener noreferrer" style={{ display: 'block', borderRadius: 16, overflow: 'hidden', boxShadow: `inset 0 0 0 1px ${C.border}`, background: C.surface }}>
                 <img src={src} alt={x.caption ?? ''} style={{ maxWidth: 320, maxHeight: 320, display: 'block' }} />
               </a>
