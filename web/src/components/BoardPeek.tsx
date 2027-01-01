@@ -33,7 +33,7 @@ import { copyText } from '../lib/clipboard';
 import { appendSpeech } from '../lib/dictate';
 import { activeLang, errText, locale, t } from '../lib/i18n';
 import { HOME, pathOf } from '../lib/nav';
-import { KINDS, dayValue, fromValue, kindName, kindOf, sprintsOf } from '../lib/plan';
+import { KINDS, dayValue, fromValue, kindName, kindOf, plausibleDay, sprintsOf } from '../lib/plan';
 import type { BoardChange, BoardItem, BoardItemDetail, BoardKind, BoardPriority, BoardRequest, BoardSnapshot } from '../lib/protocol';
 import { STATE_MARK, T } from '../lib/theme';
 import { EmptyState, Monogram, Pill } from '../ui/divan';
@@ -201,7 +201,9 @@ function Main({ hostKey, item, detail, board, live, may, sent, say }: {
   return (
     <div className="main">
       <div className="top">
-        <h1>{item.title}</h1>
+        {/* A request's own title, as it is now: the card keeps the one it was
+            filed with. */}
+        <h1>{request?.title || item.title}</h1>
         <section className="description" aria-labelledby={heading}>
           <h2 id={heading}>{t('boardDescription')}</h2>
           <div className="words">
@@ -222,7 +224,8 @@ function Main({ hostKey, item, detail, board, live, may, sent, say }: {
         <Question hostKey={hostKey} id={id} now={asked(item, detail)} may={may}
           onAnswer={(text) => say(() => live.answer(id, text))} />
         {may.decide ? (
-          <Decide hostKey={hostKey} id={id} busy={live.deciding.includes(id)} onDecide={(d, note) => live.decide(id, d, note)} />
+          <Decide hostKey={hostKey} id={id} busy={live.deciding.includes(id)} request={request}
+            onDecide={(d, note) => live.decide(id, d, note, request?.digest ?? '')} />
         ) : item.waiting_approval && !!may.waitingFor && (
           <section className="ask"><Waiting name={may.waitingFor} /></section>
         )}
@@ -301,9 +304,11 @@ function Question({ hostKey, id, now, may, onAnswer }: {
 }
 
 /** Approve or reject a person's request. A rejection is read by the person who
- *  asked, so it is not sent without its reason. */
-function Decide({ hostKey, id, busy, onDecide }: {
-  hostKey: string; id: string; busy: boolean;
+ *  asked, so it is not sent without its reason. Nothing is decided before the
+ *  request itself has been read: the decision is of what is on this page, and
+ *  goes back with its digest. */
+function Decide({ hostKey, id, busy, request, onDecide }: {
+  hostKey: string; id: string; busy: boolean; request: BoardRequest | null;
   onDecide: (decision: 'approve' | 'reject', note: string) => Promise<void>;
 }) {
   const [note, setNote] = useDraft(`${hostKey} ${id} decide`);
@@ -311,7 +316,7 @@ function Decide({ hostKey, id, busy, onDecide }: {
   const [refused, setRefused] = useState('');
   const box = useRef<HTMLElement>(null);
   const decide = async (decision: 'approve' | 'reject') => {
-    if (busy) return;
+    if (busy || !request) return;
     if (decision === 'reject' && !note.trim()) { box.current?.querySelector('input')?.focus(); return; }
     setLast(decision);
     setRefused('');
@@ -321,7 +326,7 @@ function Decide({ hostKey, id, busy, onDecide }: {
     <>{busy && last === decision && <Spinner size={12} color={colour} />}{name}</>);
   return (
     <section ref={box} className="ask" data-decide="">
-      <fieldset disabled={busy} aria-busy={busy || undefined}>
+      <fieldset disabled={busy || !request} aria-busy={busy || undefined}>
         <Pill label={wait('approve', t('boardApprove'), T.onAmber)} face="amber" style={ANSWER} onClick={() => void decide('approve')} />
         <Pill label={wait('reject', t('boardReject'), T.ink)} face="outline" style={{ ...ANSWER, background: T.sLift }} onClick={() => void decide('reject')} />
       </fieldset>
@@ -447,8 +452,7 @@ function Planning({ item, board, may, onChange }: {
   const glyph = <KindGlyph kind={kind} />;
   const date = (key: 'start_at' | 'due_at', label: string) => (
     <Property label={label}>
-      {may ? <input type="date" className="dv-cb-date" value={dayValue(item[key])} aria-label={label}
-        onChange={(e) => onChange({ [key]: fromValue(e.target.value) })} />
+      {may ? <DayField at={item[key]} label={label} onChange={(at) => onChange({ [key]: at })} />
         : <Said text={dayValue(item[key]) || t('none')} quiet={item[key] == null} />}
     </Property>
   );
@@ -487,6 +491,29 @@ function Planning({ item, board, may, onChange }: {
       </Property>
     </>}
   </>);
+}
+
+/** A day of the plan, sent once it has been typed: when the field is left,
+ *  on Enter, or when the item is closed with it changed. A browser reports a
+ *  change for every part of the date typed, so a year on its way to `2027`
+ *  passes `0002`, and one part cleared empties the whole value; neither is a
+ *  day anybody meant. A half-typed date, or one whose year is not plausible, is
+ *  put back to the stored day; a field emptied whole clears it. */
+function DayField({ at, label, onChange }: { at: number | null | undefined; label: string; onChange: (at: number | null) => void }) {
+  const stored = dayValue(at);
+  const field = useRef<HTMLInputElement>(null);
+  const send = useRef<(el: HTMLInputElement, leaving?: boolean) => void>(() => {});
+  send.current = (el, leaving = false) => {
+    const next = el.validity.badInput ? undefined : fromValue(el.value);
+    if (next === undefined || (next != null && !plausibleDay(next))) { if (!leaving) el.value = stored; return; }
+    if (el.value !== stored) onChange(next);
+  };
+  // A layout effect, whose cleanup runs while the field is still held.
+  useLayoutEffect(() => () => { if (field.current) send.current(field.current, true); }, []);
+  // Keyed by the stored day: one written from anywhere else is drawn.
+  return <input key={stored} ref={field} type="date" className="dv-cb-date" defaultValue={stored} aria-label={label}
+    onBlur={(e) => send.current(e.currentTarget)}
+    onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); send.current(e.currentTarget); } }} />;
 }
 
 export function Property({ label, children }: { label: string; children: ReactNode }) {

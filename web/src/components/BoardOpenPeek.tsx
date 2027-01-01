@@ -37,12 +37,15 @@ export function BoardOpenPeek({ hostKey, id, board, covered, onClose }: {
   const sent = useRef(false);
 
   const take = (list: DivanOpenItem[]) => setFull(list.find((o) => o.id === id) ?? null);
+  // Read again whenever the board moves (its `rev`): a state set or a comment
+  // added from anywhere else is then on this page too, rather than the copy
+  // read when it was opened.
   useEffect(() => {
     if (!projectId) return;
     let gone = false;
     openItems(hostKey, projectId).then((r) => { if (!gone) { take(r.open_items); setMine(board.you.admin); } }, () => {});
     return () => { gone = true; };
-  }, [hostKey, projectId, id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [hostKey, projectId, id, board.rev]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (covered) return undefined;
     const esc = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing) onClose(); };

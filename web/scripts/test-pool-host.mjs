@@ -16,13 +16,13 @@ let root;
 try {
   Object.assign(globalThis, { window: dom.window, document: dom.window.document,
     localStorage: dom.window.localStorage, IS_REACT_ACT_ENVIRONMENT: true });
-  await build({ stdin: { contents: "export { Pool } from './src/screens/Pool'; export { useFleet } from './src/lib/fleet';",
+  await build({ stdin: { contents: "export { Pool } from './src/screens/Pool'; export { useFleet } from './src/lib/fleet'; export { locale } from './src/lib/i18n';",
     resolveDir: web, loader: 'tsx' }, bundle: true, platform: 'node', format: 'cjs', packages: 'external',
     define: { 'import.meta.env.DEV': 'false' }, outfile: join(out, 'pool.cjs'),
     loader: { '.png': 'dataurl', '.css': 'empty' } });
   const React = require('react');
   const { createRoot } = require('react-dom/client');
-  const { Pool, useFleet } = require(join(out, 'pool.cjs'));
+  const { Pool, useFleet, locale: uiLocale } = require(join(out, 'pool.cjs'));
   const pending = [];
   let hosts = { a: { status: 'online', info: { name: 'Computer A' } },
     b: { status: 'offline', info: { name: 'Computer B' } } };
@@ -68,6 +68,16 @@ try {
   assert.doesNotMatch(document.body.textContent, /Account B/);
   await answer(pending[4], view(0.99, 'Account A'));
   assert.equal(selected(), '99%');
+  // A sign-in kept out by a weekly window says the day it comes back.
+  const back = new Date(); back.setDate(back.getDate() + 3); back.setHours(14, 0, 0, 0);
+  hosts = { ...hosts, a: { ...hosts.a, lastOnline: 3 } };
+  await draw('a');
+  await answer(pending.at(-1), { ...view(0.99, 'Account A'),
+    accounts: [{ blocked: true, label: 'Account A', until: Math.floor(back.getTime() / 1000) }] });
+  const day = back.toLocaleDateString(uiLocale(), { weekday: 'short' });
+  const clock = back.toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit' });
+  assert.ok(document.body.textContent.includes(`Account A is out until ${day} ${clock}`),
+    'the day is named, not the clock alone');
   console.log('Pool host ownership, reconnects, late reads/writes and actual thresholds passed');
 } finally {
   if (root) { const React = require('react'); await React.act(async () => root.unmount()); }

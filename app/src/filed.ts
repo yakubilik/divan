@@ -7,6 +7,7 @@
  *  nothing is filed by the panel. */
 
 import { COLUMN_LABEL } from './board';
+import { shown } from './divan';
 import { STATUS_KEY } from './tickets';
 import type { Key } from './i18n';
 import type { DivanColumn, TicketStatus } from './protocol';
@@ -48,7 +49,7 @@ export function filedLabel(
   T: (key: Key, params?: Record<string, string | number>) => string,
 ): string {
   const card = cards.find((c) => c.ustabasi_id === id);
-  const column = card ? COLUMN_LABEL[card.column] : undefined;
+  const column = card ? COLUMN_LABEL[shown(card.column)] : undefined;
   if (column) return T(column);
   const ticket = snapshot?.tickets?.find((t) => t.id === id);
   const status = ticket ? STATUS_KEY[ticket.status] : undefined;

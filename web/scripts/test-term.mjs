@@ -174,7 +174,7 @@ function grid() { return { cols: Math.floor(w.innerWidth / 8), rows: Math.floor(
 function fakeView(el) {
   const v = {
     el, text: '', cols: 0, rows: 0, data: [], resized: [], disposed: false,
-    write(d) { v.text += d; },
+    write(d, done) { v.text += d; done?.(); },
     onData(fn) { v.data.push(fn); },
     onResize(fn) { v.resized.push(fn); },
     fit() {

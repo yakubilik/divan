@@ -48,6 +48,21 @@ export interface HandoverFrame {
   /** For a login or a code: the field with the focus, 0..1 across the frame,
    *  and whether it is a password field. Never what is in it. */
   focus?: { x: number; y: number; w: number; h: number; secret: boolean } | null;
+  /** The host of the page as it is now, with every picture of it: "" when its
+   *  address has none, absent from a daemon that does not say. */
+  host?: string;
+}
+
+/** Where a page is, said short: the host of its address, a `blob:` page's
+ *  being the one it was made on; "" when the address has none. The daemon
+ *  reads the page that is open now the same way (captcha.py `site`). */
+export function pageHost(url: string | null | undefined): string {
+  try {
+    let u = new URL(url ?? '');
+    if (u.protocol === 'blob:') u = new URL(u.pathname);
+    if ((u.protocol === 'https:' || u.protocol === 'http:') && u.hostname) return u.hostname;
+  } catch { /* not an address */ }
+  return '';
 }
 
 export interface HandoverView {
@@ -121,7 +136,8 @@ export function useHandover(o: {
           if (r?.state && r.state !== 'open') { end(r.state); return; }
           if (r?.jpeg) {
             const f: HandoverFrame = { uri: `data:image/jpeg;base64,${r.jpeg}`, w: r.w, h: r.h, frame: r.frame,
-                                       focus: r.focus ?? null, ...(r.reason ? { reason: String(r.reason) } : {}) };
+                                       focus: r.focus ?? null, ...(r.reason ? { reason: String(r.reason) } : {}),
+                                       ...(typeof r.host === 'string' ? { host: r.host } : {}) };
             frameRef.current = f;
             setFrame(f);
             setError(null);

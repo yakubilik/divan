@@ -333,6 +333,9 @@ group('a chat holding a structured question and an approval answers through its 
     winId() === 'chat:studio:q1' && !!here.querySelector('form') && here.textContent.includes('Which pricing model?')
       && !!btn('Allow', here), here?.textContent?.slice(0, 160));
   asked.length = 0;
+  // An approval card's answers are pressed once it has been on screen a moment.
+  const { APPROVAL_SETTLE_MS } = await load('src/components/Timeline.js');
+  await act(() => new Promise((r) => setTimeout(r, APPROVAL_SETTLE_MS + 50)));
   await click([...here.querySelectorAll('form button')].find((b) => b.textContent.includes('Usage')));
   await click(btn('Submit answers', here));
   await click(btn('Allow', here));
@@ -611,6 +614,83 @@ group('a held question is on the card and the ticket for whoever opens them, and
   } else {
     console.log('  · (no Turkish pack on this machine: the Turkish line is not checked)');
   }
+}
+
+// ── 9 · what is typed and not sent yet ──────────────────────────────────────
+
+group('an answer being written is its ticket’s, and is kept until it has gone');
+{
+  await act(async () => { useAsking.setState({ ...NO_ASK }); });
+  studioCard = { agent_status: 'asking', agent_status_at: NOW + 20, agent_detail: STRIX };
+  miniCard = { agent_status: 'asking', agent_status_at: NOW + 20, agent_detail: 'Deploy to eu-west-1, or us-east-1?' };
+  await board();
+  const box = () => win()?.querySelector('input[type="text"]');
+  const type = async (text) => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype, 'value').set.call(box(), text);
+      box().dispatchEvent(new w.Event('input', { bubbles: true }));
+    });
+  };
+  const enter = async () => {
+    await act(async () => { box().dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+    await settle();
+  };
+  if (winId() !== 'studio:k2') await click(tab('studio:k2').firstElementChild);
+  await type('Sign in with the team account, not');
+  await click(tab('mini:m1').firstElementChild);
+  ok('another ticket’s window opens with its own empty box', winId() === 'mini:m1' && box()?.value === '', box()?.value);
+  await type('Whichever is closer to');
+  await click(tab('studio:k2').firstElementChild);
+  ok('the first ticket’s half answer is there again when its tab is opened',
+    winId() === 'studio:k2' && box()?.value === 'Sign in with the team account, not', box()?.value);
+  await click(btn('Put this away', win()));
+  await click(tab('studio:k2').firstElementChild);
+  ok('…and when the window comes back after being put away', box()?.value === 'Sign in with the team account, not', box()?.value);
+
+  // The question is settled somewhere else while the answer is half written.
+  studioCard = { agent_status: 'running', agent_status_at: NOW + 21, agent_detail: '' };
+  await board();
+  ok('a window with an answer typed in it does not close by itself', winId() === 'studio:k2' && !!tab('studio:k2'),
+    `${winId()} ${!!tab('studio:k2')}`);
+  studioCard = { agent_status: 'asking', agent_status_at: NOW + 22, agent_detail: FOLLOW };
+  await board();
+
+  const fleetCall = useFleet.getState().call;
+  let refuse = true;
+  let held = null;
+  useFleet.setState({ call: async (key, type, data) => {
+    if (type === 'ustabasi.note' && refuse) { asked.push({ key, type, data }); throw new Error('the computer did not answer'); }
+    if (type === 'ustabasi.note' && held) { asked.push({ key, type, data }); await held.promise; return { ok: true }; }
+    return fleetCall(key, type, data);
+  } });
+  await type('Yes, staging too');
+  await enter();
+  ok('an answer that could not be sent stays in its box, with why',
+    box()?.value === 'Yes, staging too' && /did not answer/.test(win().textContent), `${box()?.value}`);
+  await click(tab('mini:m1').firstElementChild);
+  await click(tab('studio:k2').firstElementChild);
+  ok('…and is still there after another tab was opened', box()?.value === 'Yes, staging too', box()?.value);
+
+  refuse = false;
+  let release;
+  held = { promise: new Promise((r) => { release = r; }) };
+  await enter();
+  await type('Yes, staging too. And the docs site');
+  await act(async () => { release(); });
+  await settle();
+  ok('once it has gone, only what was typed while it was on its way is left',
+    box()?.value === '. And the docs site', JSON.stringify(box()?.value));
+  held = null;
+
+  await click(tab('mini:m1').firstElementChild);
+  asked.length = 0;
+  const pill = btn('Us-east-1', win());
+  ok('(the mini’s question offers its answers as pills)', !!pill, win()?.textContent?.slice(0, 200));
+  if (pill) await click(pill);
+  ok('a pill sends its own words and leaves what was typed in the box',
+    notes().length === 1 && notes()[0].data.text === 'Us-east-1' && box()?.value === 'Whichever is closer to',
+    `${JSON.stringify(notes())} ${box()?.value}`);
+  useFleet.setState({ call: fleetCall });
 }
 
 console.log(failures ? `\n${failures} failed` : '\nall good');

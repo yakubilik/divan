@@ -45,10 +45,15 @@ export interface OutMsg {
 /** How long a message waits on a connection that is not there before it is
  *  shown as not sent. Counted from whichever came later — the message, or the
  *  moment the connection went — so an app that comes back from an hour in the
- *  background is given its reconnect first. */
+ *  background is given its reconnect first. Time the app spent suspended is not
+ *  counted: a look at the outbox that comes far later than its clock says
+ *  starts the count again (`ASLEEP_MS`). */
 export const GIVE_UP_MS = 120_000;
 /** How often a waiting message is looked at while it waits. */
 export const TICK_MS = 5_000;
+/** A gap this long between two looks means the app was not running in
+ *  between: the phone was locked, or the app was in the background. */
+export const ASLEEP_MS = 4 * TICK_MS;
 
 export interface OutboxStorage {
   read(onRecovery?: () => void): Promise<string | null>;
@@ -102,6 +107,8 @@ export class Outbox {
   private sending = false;
   private again = false;
   private offlineSince: number | null = null;
+  /** When the outbox was last looked at on its clock. */
+  private lastTick: number | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
   private changes: Promise<void> = Promise.resolve();
   private removedHosts = new Set<string>();
@@ -204,6 +211,11 @@ export class Outbox {
   tick() {
     const now = this.now();
     const host = this.deps.host();
+    const asleep = this.lastTick != null && now - this.lastTick > ASLEEP_MS;
+    this.lastTick = now;
+    // Back from a suspension: the outage is counted from now, so the reconnect
+    // that is on its way is given its chance before anything is given up on.
+    if (asleep && this.offlineSince != null) this.offlineSince = now;
     if (!this.deps.online()) {
       const since = this.offlineSince ?? now;
       void this.commit((items) => {
@@ -270,8 +282,10 @@ export class Outbox {
   /** The timer runs only while something is waiting. */
   private schedule() {
     const waiting = !this.stopped && this.items.some((m) => m.state === 'sending' && m.host === this.deps.host() && !this.removedHosts.has(m.host));
-    if (waiting && !this.timer) this.timer = setInterval(() => this.tick(), TICK_MS);
-    else if (!waiting && this.timer) { clearInterval(this.timer); this.timer = null; }
+    if (waiting && !this.timer) {
+      this.lastTick = this.now();
+      this.timer = setInterval(() => this.tick(), TICK_MS);
+    } else if (!waiting && this.timer) { clearInterval(this.timer); this.timer = null; }
   }
 
   /** Serialize changes and publish only after the durable commit succeeds. */
@@ -316,6 +330,17 @@ export class Outbox {
   }
 
   allowHost(host: string) { this.removedHosts.delete(host); this.schedule(); }
+
+  /** The same computer, paired again under a new id: what was waiting for it,
+   *  sent or given up on, is now for the new pairing, and goes when it is up. */
+  async rehost(from: string, to: string): Promise<void> {
+    if (from === to) return;
+    await this.load();
+    await this.commit((items) => (items.some((m) => m.host === from)
+      ? items.map((m) => (m.host === from ? { ...m, host: to } : m)) : items));
+    this.schedule();
+    this.startFlush();
+  }
 
   stop() { this.stopped = true; if (this.timer) clearInterval(this.timer); this.timer = null; }
 }

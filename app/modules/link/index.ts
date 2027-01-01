@@ -20,9 +20,16 @@ export interface LinkPaired {
   port: number;
 }
 
+/** What `open` returns for a local loopback listener: its port and the fresh
+ *  secret that proves the listener belongs to this process. */
+export interface OpenedLink {
+  port: number;
+  secret?: string;
+}
+
 interface LinkModule {
   pair(fp: string, code: string, addrs: string[], relay: string | null, tunnel: string | null): Promise<LinkPaired>;
-  open(fp: string, addrs: string[], relay: string | null, tunnel: string | null): Promise<number>;
+  open(fp: string, addrs: string[], relay: string | null, tunnel: string | null): Promise<number | OpenedLink>;
   forget(fp: string): Promise<void>;
 }
 
@@ -50,7 +57,7 @@ export function pairLink(route: LinkRoute, code: string): Promise<LinkPaired> {
 
 /** The port on 127.0.0.1 that leads to this computer. Cheap to ask again, and
  *  asked again on every return to the foreground. */
-export function openLink(route: LinkRoute): Promise<number> {
+export function openLink(route: LinkRoute): Promise<number | OpenedLink> {
   return native ? native.open(route.fp, route.addrs, route.relay ?? null, route.tunnel ?? null) : missing();
 }
 

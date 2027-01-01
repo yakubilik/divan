@@ -315,8 +315,11 @@ def test_the_backlog_holds_a_cards_ticket_until_it_leaves(world, monkeypatch):
         for request, id_field in (("board.item.move", "item_id"), ("divan.card.move", "card_id")):
             assert await moved(request, id_field, "ice_box") == ("held", "ice_box")
             assert await moved(request, id_field, "queued") == ("queued", "queued")
+            # Dragged on to go next, or let go straight into In Progress: the
+            # ticket waits for a worker, and its card waits where it was put.
+            assert await moved(request, id_field, "in_progress") == ("queued", "in_progress")
             assert await moved(request, id_field, "ice_box") == ("held", "ice_box")
-            assert await moved(request, id_field, "in_progress") == ("queued", "queued")  # until a worker takes it
+            assert await moved(request, id_field, "in_progress") == ("queued", "in_progress")
         # Dragged back out while the hold still waits for the queue: the last drag wins.
         await asyncio.gather(*(world.call("board.item.move", {"item_id": item["id"], "column": c})
                                for c in ("ice_box", "queued")))

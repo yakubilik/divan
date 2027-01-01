@@ -24,8 +24,9 @@
  *  to work or a turn ending unread are all part of it, not the end of it. What
  *  a queue says for "I have what I need and I have finished" is a ticket the
  *  verifier passed — `verified` on the card — so that closes it by itself. A
- *  ticket's window he never wrote in closes by itself as soon as its question
- *  is no longer asked of him (the card is not `asking`): Hermes settled it, or
+ *  ticket's window he never wrote in — nothing sent from it, nothing typed in
+ *  its box — closes by itself as soon as its question is no longer asked of
+ *  him (the card is not `asking`): Hermes settled it, or
  *  it was answered somewhere else, and a window left open over the page for a
  *  question nobody needs him for is the owner shown what he did not have to
  *  see (23 Dec 2026: "if I am not really needed, I do not want to see it"). A
@@ -183,11 +184,22 @@ function follow(t: Thread, p: Pending): Thread {
 
 export type ChatHosts = Record<string, { status?: string; chats?: Chat[] } | undefined>;
 
+/** Where the answer typed into a ticket's window and not sent yet is kept
+ *  (`lib/drafts.ts`): by the thread, so each ticket has its own, and it is
+ *  there again when its tab is opened or its window comes back. */
+export const answerDraft = (id: string): string => `asking/${id}`;
+
+/** Whether a thread has something typed in its box and not sent. */
+export type Drafted = (id: string) => boolean;
+const NOTHING_TYPED: Drafted = () => false;
+
 /** Whether a thread has reached an end that closes its window by itself: for a
- *  ticket, the verifier passed it, or — when the person never wrote in it — its
- *  question is no longer asked of him; for a chat, it is archived, gone from an
- *  online computer's loaded list, or quiet with its last turn read. */
-export function complete(t: Thread, view: DivanView, hosts: ChatHosts = {}): boolean {
+ *  ticket, the verifier passed it, or — when the person never wrote in it, and
+ *  has nothing typed in its box — its question is no longer asked of him; for
+ *  a chat, it is archived, gone from an online computer's loaded list, or
+ *  quiet with its last turn read. */
+export function complete(t: Thread, view: DivanView, hosts: ChatHosts = {},
+                         drafted: Drafted = NOTHING_TYPED): boolean {
   if (t.kind === 'chat') {
     const slot = hosts[t.host];
     const chat = slot?.chats?.find((c) => c.id === t.chatId);
@@ -196,7 +208,7 @@ export function complete(t: Thread, view: DivanView, hosts: ChatHosts = {}): boo
   }
   const card = cardAt(view, t.host, t.cardId);
   if (card?.agent_status === 'verified') return true;
-  return !!card && card.agent_status !== 'asking' && !t.lines.some((l) => l.from === 'you');
+  return !!card && card.agent_status !== 'asking' && !t.lines.some((l) => l.from === 'you') && !drafted(t.id);
 }
 
 /** Everything the page knows, folded into what the reader has open.
@@ -205,8 +217,8 @@ export function complete(t: Thread, view: DivanView, hosts: ChatHosts = {}): boo
  *  same state: that is what keeps a reload or a poll from drawing one question
  *  twice. */
 export function sync(state: AskState, asking: Pending[], view: DivanView,
-                     now: number, hosts: ChatHosts = {}): AskState {
-  let threads = state.threads.filter((t) => !complete(t, view, hosts));
+                     now: number, hosts: ChatHosts = {}, drafted: Drafted = NOTHING_TYPED): AskState {
+  let threads = state.threads.filter((t) => !complete(t, view, hosts, drafted));
   let closed = state.closed;
   let selected = state.selected;
   for (const p of asking) {
@@ -325,7 +337,7 @@ function write(s: AskState): void {
 }
 
 interface AskStore extends AskState {
-  sync: (asking: Pending[], view: DivanView, hosts?: ChatHosts, now?: number) => void;
+  sync: (asking: Pending[], view: DivanView, hosts?: ChatHosts, now?: number, drafted?: Drafted) => void;
   select: (id: string) => void;
   minimise: (id: string) => void;
   /** Close by hand. A question still waiting stays on the Dashboard. */
@@ -347,7 +359,7 @@ export const useAsking = create<AskStore>((set) => {
   });
   return {
     ...read(),
-    sync: (asking, view, hosts = {}, now = Date.now() / 1000) => put((s) => sync(s, asking, view, now, hosts)),
+    sync: (asking, view, hosts = {}, now = Date.now() / 1000, drafted) => put((s) => sync(s, asking, view, now, hosts, drafted)),
     select: (id) => put((s) => ({ ...s, selected: id, minimised: s.minimised.filter((x) => x !== id) })),
     minimise: (id) => put((s) => {
       const minimised = s.minimised.includes(id) ? s.minimised : [...s.minimised, id];

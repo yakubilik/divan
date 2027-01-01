@@ -315,6 +315,12 @@ const ready = (async () => {
   screen('machine.tsx');
   await press('Update now');
   const updated = made('applyUpdate');
+  // An update that would not install: said, and Update now is still there.
+  R.store.set({ updateStatus: { repo: true, behind: 2, ahead: 0, busy: false, auto: true, blockers: [],
+    error: 'held on e4f5a6b: dependency install failed', local: { commit: 'a1b2c3d' }, remote: { commit: 'e4f5a6b' } } });
+  const held = R.render('dark', h(require(path.join(root, 'app/machine.tsx')).default, {}));
+  checks.push(['phone: after an update that failed, Software says why and still offers Update now',
+    held.includes('dependency install failed') && R.presses().some((p) => p.text === 'Update now' || p.label === 'Update now')]);
   screen('model-sheet.tsx', { id: 'c1' });
   await press('Sonnet 5');
   const sheet = made('setDefaults', (d) => d.model === 'sonnet');
@@ -337,7 +343,8 @@ const ready = (async () => {
     // put there for the length of this check.
     const initial = useInbox.getInitialState();
     const before = { ...initial };
-    Object.assign(initial, { host: 'studio', seen: 8, last: 9, items: [{ id: 9, ticket: 42, ts: Date.now() / 1000 - 60,
+    // The inbox of the computer in use (`h1`): another computer's is not drawn.
+    Object.assign(initial, { host: 'h1', seen: 8, last: 9, items: [{ id: 9, ticket: 42, ts: Date.now() / 1000 - 60,
       kind: 'done', headline: '', body: 'Live keys are in.', title: 'Stripe keys', status: 'done', project: 'Quire' }] });
     R.nav.reset();
     const dash = R.render('dark', h(require(path.join(root, 'app/dashboard.tsx')).Dashboard));
