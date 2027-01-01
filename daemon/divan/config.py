@@ -12,6 +12,7 @@ import hashlib
 import ipaddress
 import logging
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -1229,28 +1230,45 @@ class Config:
         one above the door."""
         return self.resolve_link_port() + 1
 
-    def waiting_binds(self) -> list[str]:
-        """The `auto` and `lan` entries of `bind` that have no address yet: a
-        daemon that starts with the computer can be up before Tailscale or the
-        Wi-Fi is (`cmd_serve` listens there once they are)."""
-        return [b for b in self.bind if (b == "auto" and not tailscale_ip()) or (b == "lan" and not lan_ip())]
-
-    def resolve_bind(self) -> list[str]:
+    def binds_now(self) -> tuple[list[str], list[str]]:
+        """The addresses `bind` names as they are now, and the `auto` and `lan`
+        entries that have none yet but may have one later: a daemon that
+        starts with the computer can be up before Tailscale or the Wi-Fi is
+        (`cmd_serve` listens there once they are). `auto` waits only where
+        Tailscale is installed: without it there is nothing to wait for.
+        Each address is looked up once, which for Tailscale's takes a command."""
+        looked: dict[str, str | None] = {}
         out: list[str] = []
+        waiting: list[str] = []
         for b in self.bind:
-            if b == "auto":
-                ip = tailscale_ip()
-                if ip:
-                    out.append(ip)
-            elif b == "lan":
-                ip = lan_ip()
-                if ip:
-                    out.append(ip)
+            if b in ("auto", "lan"):
+                if b not in looked:
+                    looked[b] = tailscale_ip() if b == "auto" else lan_ip()
+                if looked[b]:
+                    out.append(looked[b])
+                elif b not in waiting and (b == "lan" or tailscale_installed()):
+                    waiting.append(b)
             else:
                 out.append(b)
         # dedupe, keep order
         seen: set[str] = set()
-        return [x for x in out if not (x in seen or seen.add(x))]
+        return [x for x in out if not (x in seen or seen.add(x))], waiting
+
+    def resolve_bind(self) -> list[str]:
+        return self.binds_now()[0]
+
+
+def tailscale_installed() -> bool:
+    """Whether this computer has Tailscale at all: its command, or its app."""
+    if shutil.which("tailscale"):
+        return True
+    if sys.platform == "darwin":
+        places = ["/Applications/Tailscale.app", "/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale"]
+    elif sys.platform == "win32":
+        places = [r"C:\Program Files\Tailscale\tailscale.exe", r"C:\Program Files (x86)\Tailscale\tailscale.exe"]
+    else:
+        places = ["/usr/bin/tailscale", "/usr/sbin/tailscale", "/usr/local/bin/tailscale", "/sys/class/net/tailscale0"]
+    return any(os.path.exists(p) for p in places)
 
 
 def tailscale_ip() -> str | None:

@@ -135,22 +135,31 @@ async def _serve_board(server) -> None:
 
 
 #: How often a daemon whose `auto` or `lan` address was not there at start
-#: looks for it again.
+#: looks for it again: every `BIND_POLL_S` in the first `BIND_POLL_FAST_S`,
+#: when Tailscale or the Wi-Fi is still coming up with the login that started
+#: it, and every `BIND_POLL_SLOW_S` after that.
 BIND_POLL_S = 15.0
+BIND_POLL_FAST_S = 300.0
+BIND_POLL_SLOW_S = 120.0
 
 
-async def _bind_later(resolve, bound: set[str], start, waiting, every: float = BIND_POLL_S) -> None:
-    """Listen on each address `resolve()` gives that is not `bound` yet, until
-    `waiting()` says no `auto` or `lan` entry is without an address and every
-    address there is is listened on. `start(host)` says whether it is listened
-    on now; one that could not be is tried again."""
+async def _bind_later(look, bound: set[str], start, every: float = BIND_POLL_S,
+                      fast_for: float = BIND_POLL_FAST_S, slow: float = BIND_POLL_SLOW_S) -> None:
+    """Listen on each address `look()` gives that is not `bound` yet, until it
+    says no entry waits for an address and every address there is is listened
+    on. `look()` gives `(addresses, waiting)`, as `Config.binds_now`, and runs
+    in a thread: finding Tailscale's address runs a command, which on the
+    event loop would hold every socket and chat while it ran. `start(host)`
+    says whether it is listened on now; one that could not be is tried again."""
+    loop = asyncio.get_running_loop()
+    began = loop.time()
     while True:
-        await asyncio.sleep(every)
-        hosts = resolve()
+        await asyncio.sleep(every if loop.time() - began < fast_for else slow)
+        hosts, waiting = await asyncio.to_thread(look)
         for host in hosts:
             if host not in bound and start(host):
                 bound.add(host)
-        if not waiting() and set(hosts) <= bound:
+        if not waiting and set(hosts) <= bound:
             return
 
 
@@ -185,14 +194,14 @@ def cmd_serve(args: argparse.Namespace) -> None:
         # file and config.toml with the first one and they overwrite each other.
         print(f"divan is already running (127.0.0.1:{cfg.port}).", file=sys.stderr)
         return
-    binds = cfg.resolve_bind()
+    binds, waiting = cfg.binds_now()
     if not binds:
         print("No address to bind to (is Tailscale down?). Try --bind 127.0.0.1.", file=sys.stderr)
         sys.exit(2)
-    waiting = cfg.waiting_binds()
     if waiting:
-        said = (f"no address yet for bind {', '.join(waiting)} (Tailscale or the network is not up); "
-                f"listening there as soon as there is one")
+        why = {"auto": "Tailscale is not up yet", "lan": "no local network yet"}
+        said = ("no address yet for bind " + ", ".join(f"{w} ({why.get(w, w)})" for w in waiting)
+                + "; listening there as soon as there is one")
         print(said, file=sys.stderr)
         logging.getLogger("rac.serve").warning(said)
     if not cfg.devices:
@@ -285,8 +294,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
             logging.getLogger("rac.serve").info("now also listening on %s:%s", host, cfg.port)
             return True
 
-        binder = asyncio.create_task(_bind_later(cfg.resolve_bind, set(binds), start_on,
-                                                 lambda: bool(cfg.waiting_binds()))) if waiting else None
+        binder = asyncio.create_task(_bind_later(cfg.binds_now, set(binds), start_on)) if waiting else None
         # The link door (link.py), if it was turned on: TLS on every interface,
         # handing what passes to this daemon's own port. Loopback when the
         # daemon is bound there, which it is unless `--bind` said otherwise.
