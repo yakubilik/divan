@@ -15,20 +15,24 @@
 # the five slowest modules: the suite took 37-40 min on a loaded Mac and was killed at the
 # check ceiling on #344 and #345 with nobody knowing which modules were slow (19 Oct 2026).
 #
-# The modules run with a Divan home of their own (DIVAN_HOME), a fresh folder whoever
-# starts this: the delivery stage restarts the daemon that DIVAN_HOME names, and a chat's
-# environment names the running one.
+# The modules run with a Divan home (DIVAN_HOME) and scratch folder (TMPDIR) of their own,
+# resolved to physical paths so macOS's /tmp and /var symlinks match Path.resolve(): the
+# delivery stage restarts the daemon that DIVAN_HOME names, and a chat's environment names
+# the running one.
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root" || exit 2
 jobs=${USTABASI_TEST_JOBS:-6}
 py=${PYTHON:-python3}
-out=$(mktemp -d "${TMPDIR:-/tmp}/ustabasi-test.XXXXXX") || exit 2
+raw=$(mktemp -d "${TMPDIR:-/tmp}/ustabasi-test.XXXXXX") || exit 2
+out="$raw"
 trap 'rm -rf "$out"' EXIT
 trap 'exit 130' INT TERM
+out=$(cd "$raw" && pwd -P) || { out="$raw"; exit 2; }
 DIVAN_HOME="$out/divan-home"
-mkdir -p "$DIVAN_HOME" || exit 2
-export DIVAN_HOME
+TMPDIR="$out/tmp"
+mkdir -p "$DIVAN_HOME" "$TMPDIR" || exit 2
+export DIVAN_HOME TMPDIR
 
 if [ $# -gt 0 ]; then
     printf '%s\n' "$@"

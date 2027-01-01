@@ -143,6 +143,28 @@ class TestScriptTest(unittest.TestCase):
         self.assertFalse(Path(home).exists(), "the suite's home outlived the run")
         self.assertEqual(list(caller.iterdir()), [])
 
+    def test_the_modules_get_a_resolved_scratch_folder_of_their_own(self):
+        """Even when the caller's TMPDIR goes through a symlink (macOS /tmp -> /private/tmp),
+        modules get a physical TMPDIR and DIVAN_HOME of their own that vanish with the run."""
+        real_tmp = self.tmp / "real-tmp"
+        real_tmp.mkdir()
+        linked_tmp = self.tmp / "linked-tmp"
+        linked_tmp.symlink_to(real_tmp)
+        seen = self.tmp / "seen-tmp.json"
+        self.module("test_tmp.py",
+                    "    def test_paths(self):\n        import json, os, tempfile\n"
+                    "        paths = [os.environ['DIVAN_HOME'], os.environ['TMPDIR'], tempfile.mkdtemp()]\n"
+                    f"        open({str(seen)!r}, 'w').write(json.dumps("
+                    "[[p, os.path.realpath(p)] for p in paths]))")
+        r = subprocess.run(["sh", str(self.tmp / "scripts" / "test.sh")], capture_output=True, text=True,
+                           timeout=120, env={"PATH": "/usr/bin:/bin", "PYTHON": sys.executable,
+                                             "TMPDIR": str(linked_tmp)})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for path, real in json.loads(seen.read_text()):
+            self.assertEqual(path, real)
+            self.assertNotIn("linked-tmp", path)
+            self.assertFalse(Path(path).exists(), f"{path} outlived the run")
+
     def test_a_named_module_that_does_not_exist_is_a_failure(self):
         self.module("test_good.py", "    def test_ok(self):\n        pass")
         r = self.run_script("test_good.py", "test_missing.py")

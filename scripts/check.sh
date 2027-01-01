@@ -45,8 +45,10 @@ PYTHON="${PYTHON:-python3}"
 
 # In /tmp, not $TMPDIR: inside a Divan chat $TMPDIR is a folder of the running
 # daemon's home, and tests that ask "is this path inside the daemon's home?"
-# then get yes for their own scratch files.
+# then get yes for their own scratch files. Physical path: on macOS /tmp links
+# to /private/tmp, and tests hold scratch paths against resolved ones.
 LOGS="$(mktemp -d /tmp/divan-check.XXXXXX)"
+LOGS="$(cd "$LOGS" && pwd -P)"
 LINKED=""
 # The links go whatever ends the run. A Ctrl-C also stops the parts: they run
 # in the background, where the shell has them ignore the interrupt itself, so

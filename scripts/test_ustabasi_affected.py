@@ -17,6 +17,7 @@ something did or when the run stands in for CI; naming the part always runs it.
 """
 from __future__ import annotations
 
+import ast
 import os
 import re
 import shutil
@@ -125,15 +126,78 @@ case("when git cannot list the change it runs",
      0, "git could not list what changed")
 
 print("\nevery file outside ustabasi/ that the queue's code and tests read is on the list")
-# `(ROOT.parent / "docs" / "x.md").read_text()` in a test, where ROOT is
-# ustabasi/, and `(REPO / "daemon" / ...).read_text()` in ustabasi/bin, where
-# REPO is the checkout: a file read out of this repository, not out of a toy.
-READ = re.compile(r'\(\s*(?<![\w.])(?:ROOT\.parent|REPO_DIR\.parent|DIVAN_CHECKOUT|REPO)'
-                  r'((?:\s*/\s*"[^"]+")+)\s*\)\s*\.(?:read_text|read_bytes|open)\(')
-read = sorted({"/".join(re.findall(r'"([^"]+)"', m.group(1)))
-               for f in (ROOT / "ustabasi").rglob("*.py")
-               for m in READ.finditer(f.read_text(encoding="utf-8", errors="replace"))})
-read = [rel for rel in read if (ROOT / rel).is_file() and not rel.startswith("ustabasi/")]
+# Paths built from the checkout root (`ROOT.parent`, `REPO_DIR.parent` or
+# `DIVAN_CHECKOUT` in tests; `REPO` in ustabasi/bin), directly or through a
+# variable, whether read via Path methods, `open(...)` or `shutil.copy(...)`.
+READ_CALLS = {"open", "copy", "copy2", "copyfile", "read_text", "read_bytes"}
+
+
+def checkout_reads(src: str, *, in_tests: bool) -> set[str]:
+    env: dict[str, tuple[str, ...]] = {"DIVAN_CHECKOUT": ()}
+    if not in_tests:
+        env["REPO"] = ()
+    out: set[str] = set()
+
+    def parts(node: ast.AST) -> tuple[str, ...] | None:
+        if isinstance(node, ast.Name) and node.id in env:
+            return env[node.id]
+        if (isinstance(node, ast.Attribute) and node.attr == "parent"
+                and isinstance(node.value, ast.Name) and node.value.id in ("ROOT", "REPO_DIR")):
+            return ()
+        if (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div)
+                and isinstance(node.right, ast.Constant) and isinstance(node.right.value, str)):
+            base = parts(node.left)
+            if base is not None:
+                return (*base, *(s for s in node.right.value.split("/") if s))
+        return None
+
+    class Walk(ast.NodeVisitor):
+        def visit_Assign(self, node: ast.Assign) -> None:
+            p = parts(node.value)
+            if p is not None:
+                for t in node.targets:
+                    if isinstance(t, ast.Name):
+                        env[t.id] = p
+            self.generic_visit(node)
+
+        def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+            if node.value is not None and isinstance(node.target, ast.Name):
+                p = parts(node.value)
+                if p is not None:
+                    env[node.target.id] = p
+            self.generic_visit(node)
+
+        def generic_visit(self, node: ast.AST) -> None:
+            if in_tests:
+                p = parts(node)
+                if p:
+                    out.add("/".join(p))
+            elif isinstance(node, ast.Call):
+                fn = (node.func.attr if isinstance(node.func, ast.Attribute)
+                      else node.func.id if isinstance(node.func, ast.Name) else "")
+                if fn in READ_CALLS:
+                    for c in ([node.func.value] if isinstance(node.func, ast.Attribute) else []) + list(node.args[:1]):
+                        p = parts(c)
+                        if p:
+                            out.add("/".join(p))
+            super().generic_visit(node)
+
+    Walk().visit(ast.parse(src))
+    return out
+
+
+check("the scan catches open(), shutil.copy() and paths held in a variable",
+      {"docs/a.md", "daemon/b.py", "scripts/c.sh"} <= checkout_reads(
+          'docs = ROOT.parent / "docs"\nopen(docs / "a.md")\n'
+          'target = REPO / "daemon"\nshutil.copy(target / "b.py", dst)\n'
+          '(DIVAN_CHECKOUT / "scripts/c.sh").read_text()\n', in_tests=False))
+
+tracked = set(subprocess.run(["git", "-C", str(ROOT), "ls-files"], check=True, capture_output=True,
+                             text=True, env=WHO, stdin=subprocess.DEVNULL).stdout.splitlines())
+read = sorted({rel for f in (ROOT / "ustabasi").rglob("*.py")
+               for rel in checkout_reads(f.read_text(encoding="utf-8", errors="replace"),
+                                         in_tests="tests" in f.parts)
+               if rel in tracked and not rel.startswith("ustabasi/")})
 check(f"the source names files it reads ({len(read)})", bool(read))
 for rel in read:
     case(f"{rel} runs it", lambda r, rel=rel: commit(r, rel), 0, f"{rel} changed")
@@ -143,11 +207,11 @@ SKIP_LINE = "skipped ustabasi (nothing it tests changed; CI runs it)"
 
 
 def stand_in(repo: Path) -> None:
-    """check.sh and this list, with a suite that only notes that it ran."""
+    """check.sh and this list, with a suite that notes the TMPDIR it was given."""
     shutil.copy(ROOT / "scripts" / "check.sh", repo / "scripts" / "check.sh")
     suite = repo / "ustabasi" / "scripts" / "test.sh"
     suite.parent.mkdir(parents=True)
-    suite.write_text('#!/bin/sh\necho ran >> "$SUITE_RAN"\n')
+    suite.write_text('#!/bin/sh\nprintf "%s\\n" "$TMPDIR" > "$SUITE_RAN"\n')
     for d in ("app", "web"):          # installed, so nothing is installed for the other parts
         (repo / d / "node_modules").mkdir(parents=True)
 
@@ -162,27 +226,29 @@ with tempfile.TemporaryDirectory() as tmp:
         (stubs / tool).chmod(0o755)
     ran = tmp / "ran"
 
-    def run_check(*parts: str, **extra: str) -> tuple[str, bool]:
+    def run_check(*parts: str, **extra: str) -> tuple[str, str]:
         ran.unlink(missing_ok=True)
         env = {**WHO, "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}", "PYTHON": sys.executable,
                "SUITE_RAN": str(ran), **extra}
         out = subprocess.run(["sh", "scripts/check.sh", *parts], cwd=repo, env=env, stdin=subprocess.DEVNULL,
                              capture_output=True, text=True, timeout=300).stdout
-        kept = re.search(r"logs kept in (/tmp/divan-check\.\w+)", out)
+        kept = re.search(r"logs kept in ((?:/private)?/tmp/divan-check\.\w+)", out)
         if kept:
             shutil.rmtree(kept.group(1), ignore_errors=True)
-        return out, ran.exists()
+        return out, (ran.read_text().strip() if ran.exists() else "")
 
-    out, started = run_check()
+    out, tmpdir = run_check()
     check("nothing it reads changed: the part is not started, and its line says so",
-          not started and SKIP_LINE in out and "ok      ustabasi" not in out, out[-600:])
-    out, started = run_check("ustabasi")
-    check("named, it runs whatever changed", started and "ok      ustabasi" in out, out[-600:])
-    out, started = run_check(USTABASI_LOCAL_CI="1")
-    check("a run in place of CI runs it", started and "ok      ustabasi" in out, out[-600:])
+          not tmpdir and SKIP_LINE in out and "ok      ustabasi" not in out, out[-600:])
+    out, tmpdir = run_check("ustabasi")
+    check("named, it runs whatever changed, with a resolved scratch folder",
+          bool(tmpdir) and tmpdir == os.path.realpath(tmpdir) and "ok      ustabasi" in out,
+          f"tmpdir={tmpdir!r} real={os.path.realpath(tmpdir)!r}\n{out[-600:]}")
+    out, tmpdir = run_check(USTABASI_LOCAL_CI="1")
+    check("a run in place of CI runs it", bool(tmpdir) and "ok      ustabasi" in out, out[-600:])
     commit(repo, "ustabasi/ustabasi/loop.py")
-    out, started = run_check()
-    check("a change under ustabasi/ runs it", started and "ok      ustabasi" in out, out[-600:])
+    out, tmpdir = run_check()
+    check("a change under ustabasi/ runs it", bool(tmpdir) and "ok      ustabasi" in out, out[-600:])
 
 if failures:
     print(f"\n{failures} check(s) failed")
