@@ -13,7 +13,8 @@
 # With no parts named, the ticket queue's suite (`ustabasi`) runs only when the
 # change can reach it, as scripts/ustabasi-affected.sh decides and lists;
 # otherwise its closing line says `skipped`, and CI runs it on every push.
-# `sh scripts/check.sh ustabasi` always runs it.
+# `sh scripts/check.sh ustabasi` always runs it, and so does a run the queue
+# starts in place of CI (USTABASI_LOCAL_CI=1).
 #
 # This is the check to wait for before a merge. GitHub runs the same jobs on
 # Linux and on the two ends of the Python range, which this cannot; that run
@@ -138,9 +139,9 @@ for part in $PARTS; do
 done
 # The queue's suite is the longest part by CPU; in a run with no parts named it
 # is left out when nothing it reads changed (exit 1, and only that: any other
-# answer runs it).
+# answer runs it). Not when this run stands in for CI, which then runs nothing.
 SKIPPED=""
-if [ $# -eq 0 ]; then
+if [ $# -eq 0 ] && [ -z "${USTABASI_LOCAL_CI:-}" ]; then
   sh "$ROOT/scripts/ustabasi-affected.sh" "$ROOT" > "$LOGS/ustabasi.why" 2>&1
   [ $? -eq 1 ] && SKIPPED="ustabasi"
 fi

@@ -9,13 +9,15 @@
 # comparison cannot be made (no origin/main, no merge base, git fails) it exits
 # 0: the suite is never skipped on doubt.
 #
-# scripts/check.sh asks this in a run with no parts named. `sh scripts/check.sh
-# ustabasi` runs the suite whatever this says, and CI runs it on every push.
+# scripts/check.sh asks this in a run with no parts named, unless the run stands
+# in for CI. `sh scripts/check.sh ustabasi` runs the suite whatever this says,
+# and CI runs it on every push.
 
 ROOT="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 
 # What the suite reads, in one place. Change this list when the queue starts to
-# load something from outside ustabasi/.
+# load or read something from outside ustabasi/; scripts/test_ustabasi_affected.py
+# finds the files its code and tests read and fails on one missing here.
 reaches() {
   case "$1" in
     # The suite itself and the code it tests.
@@ -27,6 +29,11 @@ reaches() {
     # modules those import.
     daemon/divan/__init__.py|daemon/divan/config.py|daemon/divan/legacy.py) return 0 ;;
     daemon/divan/push.py|daemon/divan/secret_values.py|daemon/divan/lang.py) return 0 ;;
+    # The launchd label of the daemon, which ustabasi/bin/deliver-divan-daemon.py
+    # reads out of the daemon's own source, as its test does.
+    daemon/divan/__main__.py) return 0 ;;
+    # The guide to the queue, which its tests hold to the settings they add.
+    docs/ustabasi.md) return 0 ;;
   esac
   return 1
 }
