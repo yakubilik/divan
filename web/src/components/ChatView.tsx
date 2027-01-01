@@ -384,7 +384,7 @@ export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, 
   /** Settles once the computer has answered, where the caller waits for it. */
   onUpdate: (patch: Record<string, any>) => Promise<unknown> | void;
   onNewGroup: (name: string) => Promise<unknown>;
-  onDelete: () => void;
+  onDelete: () => Promise<unknown> | void;
   onUpload: (file: File) => Promise<any>;
 }) {
   // The rows of tickets this chat filed say their real state: a card's from the
@@ -467,7 +467,10 @@ export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, 
       <div style={{ position: 'relative', flexShrink: 0 }}>
         <Header
           chat={chat} hostKey={hostKey} agent={agent} resident={resident} groupName={groupName} project={project} onDashboard={onDashboard} count={msgCount}
-          onRename={(title) => onUpdate({ title })}
+          onRename={(title) => {
+            Promise.resolve(onUpdate({ title }))
+              .catch((e) => window.alert(e?.message ?? t('terminalThatDidNotWork')));
+          }}
           onMenu={() => { setDetails(false); setMenu(true); }}
           onDetails={() => setDetails((v) => !v)} detailsOpen={details}
           onCloseView={onCloseView}

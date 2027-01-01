@@ -189,16 +189,17 @@ await build({
   stdin: { resolveDir: web, loader: 'tsx', contents: `
     export { ChatView } from './src/components/ChatView';
     export { CallWindow } from './src/components/Call';
-    export { Machines } from './src/screens/Machines';
+    export { Machine } from './src/screens/Machine';
     export { useFleet } from './src/lib/fleet';
     export { useCall } from './src/lib/call';
     export { merge, entries } from './src/lib/divan';
     export { setDictateLang, listener } from './src/lib/dictate';` },
-  outfile: join(out, 'bundle.mjs'), bundle: true, packages: 'external', platform: 'node', format: 'esm', jsx: 'automatic',
+  outfile: join(out, 'bundle.mjs'), bundle: true, platform: 'node', format: 'esm', jsx: 'automatic',
+  external: ['react', 'react/*', 'react-dom', 'react-dom/*', 'zustand', 'zustand/*'],
   loader: { '.png': 'dataurl', '.svg': 'dataurl', '.css': 'empty', '.mp3': 'dataurl' },
   define: { 'import.meta.env.DEV': 'false' }, logLevel: 'silent',
 });
-const { ChatView, CallWindow, Machines, useFleet, useCall, merge, entries, setDictateLang, listener } =
+const { ChatView, CallWindow, Machine, useFleet, useCall, merge, entries, setDictateLang, listener } =
   await import(pathToFileURL(join(out, 'bundle.mjs')).href);
 const { act, createElement: h, useState } = await import('react');
 const { createRoot } = await import('react-dom/client');
@@ -242,7 +243,9 @@ function Panel() {
       onSend: async () => {}, onUpload: async () => ({}), onInterrupt() {}, onRespond() {},
       onEdit() {}, onUpdate() {}, onDelete() {}, onPopOut() {},
     })),
-    h('div', { 'data-page': 'machines' }, h(Machines, { view, onView() {}, onFocus() {} })),
+    h('div', { 'data-page': 'machines' }, h(Machine, {
+      view: 'machines', fleet: view, onView() {}, onOpenChat() {}, onNewChat() {}, onNewChatIn() {}, onPeek() {},
+    })),
     h(CallWindow, { onOpenChat: (hostKey, chatId, requestId) => {
       opened.push([hostKey, chatId, requestId]);
       setShown({ hostKey, chatId });
@@ -266,9 +269,20 @@ try {
   await act(async () => root.render(h(Panel)));
 
   console.log('── a call button only where host.status says talk: true');
-  const generals = $$('[data-page="machines"] [data-call-button="general"]');
-  assert.deepEqual(generals.map((b) => b.getAttribute('aria-label')), ['Call studio', 'Call win', 'Call far'],
-    'one general call per computer that takes calls; none where talk is false, missing, or the computer is not connected');
+  for (const [hostKey, want] of [
+    ['studio', ['Call studio']],
+    ['win', ['Call win']],
+    ['far', ['Call far']],
+    ['quiet', []],
+    ['older', []],
+    ['asleep', []],
+  ]) {
+    await act(async () => useFleet.setState({ focus: hostKey }));
+    const generals = $$('[data-page="machines"] [data-call-button="general"]');
+    assert.deepEqual(generals.map((b) => b.getAttribute('aria-label')), want,
+      `focused computer ${hostKey} shows general call button only when connected and talk is true`);
+  }
+  await act(async () => useFleet.setState({ focus: 'studio' }));
   assert.equal($$('[data-middle] [data-call-button="chat"]').length, 1, 'a chat on a computer that takes calls has one');
   for (const [hostKey, talk] of [['quiet', false], ['older', undefined]]) {
     await act(async () => useFleet.setState((s) => ({ hosts: { ...s.hosts, [hostKey]: { ...s.hosts[hostKey], chats: [chat()] } } })));
@@ -513,7 +527,7 @@ try {
 
   console.log('── a computer\'s call from the Machines page: kind general, the dictation language');
   await act(async () => setDictateLang('en-GB'));
-  await act(async () => useFleet.setState({ hosts: { ...fleet } }));
+  await act(async () => useFleet.setState({ focus: 'studio', hosts: { ...fleet } }));
   await press($$('[data-page="machines"] [data-call-button="general"]')[0]);
   await dialled(3);
   await line().open();
@@ -536,7 +550,8 @@ try {
   await press(button($('[data-call-window]'), 'Close'));
 
   console.log('── through the gateway, to the computer behind it');
-  await press($$('[data-page="machines"] [data-call-button="general"]')[2]);
+  await act(async () => useFleet.setState({ focus: 'far' }));
+  await press($$('[data-page="machines"] [data-call-button="general"]')[0]);
   await dialled(5);
   assert.equal(line().url, `ws://127.0.0.1:8765/peer/p1/talk?token=${'x'.repeat(32)}`);
   await line().open();

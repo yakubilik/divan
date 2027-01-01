@@ -35,6 +35,7 @@ import { cardWords, filedStatus } from '../../src/task-row';
 import { errText, type Key } from '../../src/i18n';
 import { unseen } from '../../src/light';
 import { delivered } from '../../src/outbox';
+import { takeBox } from '../../src/share';
 import { anchorKey, nameOf, stateOf } from '../../src/roster';
 import { useDictation } from '../../src/use-dictation';
 import { AgentLine, AgentPicture, OriginLabel } from '../../src/components/agents';
@@ -141,6 +142,14 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   }, [busy, events]);
   const [pending, setPending] = useState<Attachment[]>([]);
   const [uploading, setUploading] = useState(0);
+  // A voice note that was recorded and could not be uploaded, with its length.
+  // It is the one thing in the composer that cannot be typed again, so it is
+  // kept until it is sent or thrown away.
+  const [voice, setVoice] = useState<{ uri: string; seconds: number } | null>(null);
+  // What the composer holds now. A send that finishes after an upload reads
+  // the box here, not in the render that started it.
+  const box = useRef({ text, pending, voice });
+  box.current = { text, pending, voice };
   // The + menu: where the + is on the screen while its droplets are out
   // (null when they are all back in), and whether they are going out.
   const [plusAt, setPlusAt] = useState<{ x: number; y: number } | null>(null);
@@ -163,6 +172,12 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
    *  the native view puts the old string straight back. Clearing the native
    *  field too is what actually empties the composer. */
   function clearComposer() { setText(''); inputRef.current?.clear(); }
+  /** A message that did not leave, back in the composer: its words before
+   *  whatever was typed since, its files before whatever was added since. */
+  function putBack(t: string, atts: Attachment[]) {
+    if (t) setText((current) => (current ? `${t}\n${current}` : t));
+    if (atts.length) setPending((current) => [...atts, ...current]);
+  }
 
   const recorder = useAudioRecorder({ ...RecordingPresets.HIGH_QUALITY, isMeteringEnabled: true });
   const rec = useAudioRecorderState(recorder, 120);
@@ -243,6 +258,18 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
       });
     return () => { alive = false; };
   }, [id, conn, linkGen, openChat, tryCount]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The chat leaves the table while it is open — deleted from another device,
+  // say. The computer is asked for it again: one that has it puts it back, and
+  // one that does not answers `no_chat`, which leaves the screen as above.
+  // Only while the screen is in front: one being left (its own Delete goes
+  // back first) is not to send anybody back a second time.
+  const had = useRef(false);
+  useEffect(() => {
+    if (chat) { had.current = true; return; }
+    if (!had.current || conn !== 'online' || !onScreen) return;
+    had.current = false;
+    setTryCount((n) => n + 1);
+  }, [chat, conn, onScreen]);
   // Coming back to the screen is the natural moment to try again — the phone
   // has usually just woken up or reconnected. The error is read through a ref
   // so that regaining focus is the only thing that triggers a retry; keying it
@@ -297,18 +324,33 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   // rendering. An unmount the user did not ask for — the stack being popped by
   // a notification tap — arrives after the last render, and a stale "this is
   // empty" from before the first message deleted chats out from under it.
+  // A message still in the outbox is a message said, whichever visit to the
+  // screen wrote it: it has not reached the computer, so the transcript does
+  // not show it yet.
   useEffect(() => () => {
     if (spokenTo.current || isProtectedChat(id!)) return;
     const st = useStore.getState();
     const ch = st.chats[id!];
     const empty = !!st.loadedChats[id!] && !st.busy[id!] && !st.live[id!]
       && (st.events[id!]?.length ?? 0) === 0
+      && !(st.outbox ?? []).some((m) => m.chat_id === id)
       && (ch?.total_cost_usd ?? 0) === 0
       && ch?.title === 'New chat';
     if (empty) void st.deleteChat(id!).catch(() => {});
   }, [id]);
+  // A link shared from another app opens its chat with the link in the box,
+  // for the person to send (src/share.ts).
+  useEffect(() => {
+    const shared = takeBox(id!);
+    if (shared) setText((cur) => (cur.trim() ? cur : shared));
+  }, [id]);
 
   const items = useMemo(() => buildTimeline(events || []), [events]);
+  // Later messages have receipts too, but cannot skip the recording to reach the agent.
+  const firstVoice = useMemo(() => {
+    const note = items.find((i) => i.kind === 'user' && i.data.queued && i.data.attachments?.some((a: Attachment) => a.transcribing));
+    return note ? Number(note.key.slice(1)) : Infinity;
+  }, [items]);
   // How each options card was answered, from the conversation and the outbox.
   const answers = useMemo(() => chatOptionAnswers(items, outgoing, events), [items, outgoing, events]);
   const typed = useTypewriter(live?.text ?? '', live ? live.segment : null);
@@ -407,16 +449,17 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
 
   // ── sending ────────────────────────────────────────────────────────────
   async function sendNow(t: string, atts: Attachment[]) {
-    const voice = atts.find((a) => a.kind === 'audio');
+    const voice = atts.find((a) => a.transcribing) ?? atts.find((a) => a.kind === 'audio');
     const body = t || voice?.transcript || (voice ? T('voiceMessage') : T('lookAtFile'));
+    // Let the words replace only our placeholder, never a typed caption.
+    if (voice?.transcribing) atts = atts.map((a) => a === voice ? { ...a, use_transcript: !t } : a);
     // Into the outbox, which delivers it whenever the computer can be reached:
     // a connection that is coming back is not a reason to say anything. Only
     // a phone paired with no computer at all gets here with an error.
     try { await send(id!, body, atts); }
     catch (e: any) {
       alert(T('notSent'), e?.message ? `${T('notSentBody')}\n${e.message}` : T('notSentBody'));
-      setText((current) => current ? `${t}\n${current}` : t);
-      setPending((current) => [...atts, ...current]);
+      putBack(t, atts);
     }
   }
   /** A message given up on: try it again, or take it back into the composer. */
@@ -457,6 +500,8 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   }
   useEffect(() => () => sendWatch.current?.stop(), []);
   async function onSend() {
+    // A voice note kept from a failed upload goes with this message.
+    if (voice) { await sendVoice(voice); return; }
     const t = text.trim();
     if (!t && pending.length === 0) return;
     const atts = pending;
@@ -537,15 +582,36 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
     await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }).catch(() => {});
     const uri = recorder.uri;
     if (!sendIt || !uri || seconds < 0.5) return;
+    await sendVoice({ uri, seconds });
+  }
+  /** A voice note, with what is in the box at the moment it is sent: the words
+   *  and files leave the box at once, as Send takes them, and anything typed
+   *  while the note uploads stays there for the next message. An upload that
+   *  fails puts the words and files back and keeps the note beside them. */
+  async function sendVoice(note: { uri: string; seconds: number }) {
+    const t = box.current.text.trim();
+    const atts = box.current.pending;
+    clearComposer(); setPending([]); setVoice(null);
     setUploading((n) => n + 1);
+    let up: Attachment;
     try {
-      const up = await uploadAttachment(id!, uri, `voice-${Date.now()}.m4a`);
-      const att: Attachment = { ...up, kind: 'audio', duration: seconds };
-      spokenTo.current = true;
-      await sendNow(text.trim(), [...pending, att]);
-      clearComposer(); setPending([]);
-    } catch (e: any) { alert(T('uploadFailed'), e.message); }
-    finally { setUploading((n) => Math.max(0, n - 1)); }
+      up = await uploadAttachment(id!, note.uri, `voice-${Date.now()}.m4a`, true);
+    } catch (e: any) {
+      setVoice(note);
+      putBack(t, atts);
+      voiceStuck(e?.message);
+      return;
+    } finally { setUploading((n) => Math.max(0, n - 1)); }
+    spokenTo.current = true;
+    await sendNow(t, [...atts, { ...up, kind: 'audio', duration: note.seconds }]);
+  }
+  /** The kept voice note: try the upload again, or throw the note away. */
+  function voiceStuck(why?: string) {
+    alert(T('uploadFailed'), why || undefined, [
+      { text: T('cancel'), style: 'cancel' },
+      { text: T('outDiscard'), style: 'destructive', onPress: () => setVoice(null) },
+      { text: T('outRetry'), onPress: () => { const v = box.current.voice; if (v) void sendVoice(v); } },
+    ]);
   }
 
   /** The + opens into its droplets where it is drawn on the screen. */
@@ -619,7 +685,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   // Not tied to the connection: a message typed with none goes into the outbox
   // and leaves when the computer is back (#292). Attachments and voice notes
   // still need it, to be uploaded first, and say so by being greyed out.
-  const canSend = (!!text.trim() || pending.length > 0) && uploading === 0;
+  const canSend = (!!text.trim() || pending.length > 0 || !!voice) && uploading === 0;
   const modelLabel = chat ? (modelRows(catalog?.[chat.provider]).find((m) => m.id === chat.model)?.label ?? chat.model) : '';
   const effortLabel = chat?.effort === 'medium' ? 'med' : chat?.effort;
   const account = useMemo(
@@ -657,7 +723,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   // A ticket filed with no board card says its own status in the queue, so the
   // queue is asked while this chat has filed anything — once for the screen.
   const filesTickets = useMemo(() => (events ?? []).some((e: any) =>
-    e.event === 'tool.result' && !e.data?.is_error && !!filedBy(e.data?.output)), [events]);
+    e.event === 'tool.result' && !e.data?.is_error && filedBy(e.data?.output).length > 0), [events]);
   const queue = useQueueWhile(filesTickets);
   const queueNow = useRef(queue);
   queueNow.current = queue;
@@ -668,9 +734,9 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   // status (the ring and pill), its title and its latest detail (the dropdown).
   const boardWords = useMemo(() => cardWords(view.cards), [view.cards]);
   const links = (results: any[]) => {
-    const rows = results.map((r) => (r && !r.is_error ? filedBy(r.output) : null))
+    const rows = results.flatMap((r) => (r && !r.is_error ? filedBy(r.output) : []))
       // A folded run can file the same ticket twice: one card for it.
-      .filter((f, i, all): f is NonNullable<typeof f> => !!f && all.findIndex((x) => x?.id === f.id) === i)
+      .filter((f, i, all) => all.findIndex((x) => x.id === f.id) === i)
       .map((f, i) => {
         const card = cardsNow.current.find((c) => c.ustabasi_id === f.id);
         return (
@@ -702,7 +768,8 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
       case 'user': {
         const seq = item.key.startsWith('u') ? Number(item.key.slice(1)) : NaN;
         return <UserBubble text={item.data.text} attachments={item.data.attachments} queued={item.data.queued} held={item.data.held} onTicket={openTicket}
-          onSendNow={item.data.queued && !item.data.held && Number.isInteger(seq) && seq > 0 ? () => sendQueuedNow(seq) : undefined}
+          deliveryState={item.data.delivery_state}
+          onSendNow={item.data.queued && !item.data.held && Number.isInteger(seq) && seq > 0 && seq < firstVoice ? () => sendQueuedNow(seq) : undefined}
           from={item.data.from_chat ? String(item.data.from_name ?? '') : undefined}
           out={item.data.out} onOut={item.data.client_id ? () => onOutboxTap(item.data.client_id, item.data.error) : undefined} />;
       }
@@ -742,8 +809,10 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
       case 'approval': return (
         <ApprovalCard tool={item.data.tool} input={item.data.input} preview={item.data.preview} danger={item.data.danger} decision={item.decision ?? null} why={item.why ?? null} cwd={chat?.cwd} reason={item.data.reason}
           onDecide={(d, response) => respond(id!, item.data.request_id, d, response).catch((e) => {
-            if (item.data.input?.kind === 'mcp_elicitation' || item.data.input?.kind === 'user_input') throw e;
-            alert(T('error'), errText(e?.code, e?.message));
+            // A form says it in its own line; the plain card has a dialog. Both
+            // are told it failed, so their buttons can be pressed again.
+            if (item.data.input?.kind !== 'mcp_elicitation' && item.data.input?.kind !== 'user_input') alert(T('error'), errText(e?.code, e?.message));
+            throw e;
           })} />
       );
       case 'handover': return (
@@ -758,7 +827,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
                               from={accountLabel(item.data.from)} window={fullest(item.data.from)} reason={item.data.reason} />;
       default: return null;
     }
-  }, [id, respond, sendQueuedNow, T, accounts, limits, turnStart, progress, queueWords, boardWords, answers]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [id, respond, sendQueuedNow, firstVoice, T, accounts, limits, turnStart, progress, queueWords, boardWords, answers]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const composerBottom = kbVisible ? 8 : Math.max(insets.bottom - 4, 10);
 
@@ -894,7 +963,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
 
       {/* Composer */}
       <View style={{ paddingHorizontal: 10, paddingBottom: composerBottom, gap: 8 }}>
-        {(pending.length > 0 || uploading > 0) && (
+        {(pending.length > 0 || uploading > 0 || !!voice) && (
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center', paddingHorizontal: 4, paddingTop: 6 }}>
             {/* A picture waiting to be sent is shown as the picture. The name of
                 a photo out of the camera roll says nothing about which one it is. */}
@@ -918,6 +987,18 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
                 </View>
               </Pressable>
             ))}
+            {voice && (
+              // Drawn as a failed one: a tap offers the upload again or the bin.
+              <Pressable key="voice" accessibilityRole="button" accessibilityLabel={`${T('voiceMessage')}, ${T('uploadFailed')}`}
+                onPress={() => voiceStuck()}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: c.card, borderWidth: 1, borderColor: c.danger, borderRadius: 12, paddingHorizontal: 10, height: 56 }}>
+                <Icon name="mic" size={20} weight={400} color={c.danger} />
+                <View>
+                  <Text numberOfLines={1} style={{ fontSize: 13, fontWeight: '500', maxWidth: 180 }}>{T('voiceMessage')}</Text>
+                  <Text mono style={{ fontSize: 10.5, color: c.danger }}>{fmt(voice.seconds)} · {T('uploadFailed')}</Text>
+                </View>
+              </Pressable>
+            )}
             {Array.from({ length: uploading }).map((_, i) => (
               <View key={`up${i}`} style={{ width: 56, height: 56, borderRadius: 12, backgroundColor: c.fill, alignItems: 'center', justifyContent: 'center' }}>
                 <Spinner size={18} track={c.spinTrack} />

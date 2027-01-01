@@ -4,7 +4,8 @@ import * as LocalAuthentication from 'expo-local-authentication';
 import { Directory, File, Paths } from 'expo-file-system';
 import { useCallback, useSyncExternalStore } from 'react';
 import { callOnce, client, httpBase, type ConnStatus } from './ws';
-import { addressOf, reach, ready as reachable, sameComputer, unreach, callHost } from './reach';
+import { addressOf, onSuspendLinks, reach, ready as reachable, sameComputer, suspendLinks, unreach, callHost } from './reach';
+import { IMPORT_TIMEOUT_MS } from './signin-cleanup';
 import { activeLang, errText, langVersionNow, onLang, setComputerLang, setLangPref, t as tt, type Key, type LangPref } from './i18n';
 import { dismissChatNotifications } from './push';
 import type { AccountSharing, Agent, AgentLooks, BoardItem, BoardItemDetail, BoardSame, BoardSnapshot, Catalog, Chat, CliAccount, DivanCard, DivanCardDetail, DivanColumn, DivanExecutor, DivanSnapshot, LimitWindow, LimitsEvent, PoolAccount, PoolSettings, UpdateStatus, Provider, Defaults, Group, HostConfig, HostInfo, LoginDone, LoginPrompt, Project, RacEvent, QueueNotice, Resident, RunPage, TicketReport, ToolStatus, UstabasiSnapshot } from './protocol';
@@ -86,7 +87,10 @@ export const HISTORY_STORAGE: HistoryStorage = {
  *  flight below: nothing a screen draws, and `forgetChat` needs it too. */
 export const history = new History({ storage: HISTORY_STORAGE });
 /** Write what is waiting, now: the app is leaving the foreground. */
-export function saveHistoryNow(): Promise<void> { return history.flush(); }
+export function saveHistoryNow(): Promise<void> {
+  suspendLinks();
+  return history.flush();
+}
 
 /** How a chat row draws the agent it runs as. */
 /** `image` (a data URI) is the agent's own picture, drawn in place of its glyph. */
@@ -138,6 +142,8 @@ export interface DeviceInfo { id: string; name: string; push_approval: boolean; 
  *  is matched against. `view` is the copy the computer kept for the bubble to
  *  draw, which outlives the original being deleted (see attachments.py). */
 export interface Attachment { path: string; view?: string; name: string; size?: number; kind?: 'image' | 'video' | 'audio' | 'file'; url?: string; transcript?: string; duration?: number; localUri?: string;
+  /** The computer has the recording and will fill in its words after receipt. */
+  transcribing?: boolean; use_transcript?: boolean;
   /** How loud the sound is across its length, 0-100, measured by the daemon (absent on older messages). */
   peaks?: number[] }
 
@@ -292,8 +298,8 @@ interface State {
    *  Queued starts nothing. Which machine it goes to and what it carries are
    *  `src/compose.ts`'s; what is here is the pair of requests it takes — the
    *  card, and then that machine's board again, so the board the phone lands on
-   *  already has it. */
-  createCard: (what: { host: string; card: Filing }) => Promise<void>;
+   *  already has it. Answers with the card as it was written. */
+  createCard: (what: { host: string; card: Filing }) => Promise<DivanCard>;
   /** A page of what the agent on a ticket has printed. Nothing of it is kept
    *  here: the log is a river and only the page being read is worth holding,
    *  which is the screen's business and not the store's. */
@@ -441,7 +447,7 @@ interface State {
   /** Somebody is looking at the chat: its light goes out on every screen. */
   markSeen: (id: string) => Promise<void>;
   respond: (id: string, requestId: string, decision: 'allow' | 'allow_session' | 'deny', response?: Record<string, unknown>) => Promise<void>;
-  uploadAttachment: (chatId: string, uri: string, name: string) => Promise<Attachment>;
+  uploadAttachment: (chatId: string, uri: string, name: string, voice?: boolean) => Promise<Attachment>;
   /** The computer's sign-ins. A call while one is in the air shares it; a
    *  picker asking as it opens passes `recent`, and an answer from the last
    *  few seconds (`ACCOUNTS_RECENT_MS`) stands rather than asking again. */
@@ -697,6 +703,14 @@ export const useStore = create<State>((set, get) => {
       void SecureStore.setItemAsync(HOSTS_KEY, storedHosts(hosts)).catch(() => {});
       void history.forgetHost(id);
     }
+  }));
+
+  // Leaving the foreground drops cached loopback ports (`reach.ts`); stop a
+  // linked computer's socket retries too so nothing dials the old port before
+  // `foreground` opens and proves a new listener.
+  unsubs.push(onSuspendLinks(() => {
+    if (redial) { clearTimeout(redial); redial = null; }
+    if (get().host?.link) client.disconnect();
   }));
 
   async function afterConnect(attempt = 0): Promise<void> {
@@ -1936,14 +1950,14 @@ export const useStore = create<State>((set, get) => {
       await client.call('approval.respond', { chat_id: id, request_id: requestId, decision, ...(decision === 'allow' && response ? { response } : {}) });
     },
 
-    uploadAttachment: async (chatId, uri, name) => {
+    uploadAttachment: async (chatId, uri, name, voice = false) => {
       const h = get().host;
       if (!h) throw new Error(tt('wsNotConnected'));
       const form = new FormData();
       form.append('chat_id', chatId);
       form.append('file', { uri, name, type: guessMime(name) } as any);
       const at = await reach(h);
-      const res = await fetch(`${httpBase(at.host, at.port)}/upload`, {
+      const res = await fetch(`${httpBase(at.host, at.port)}/upload${voice ? '?voice=1' : ''}`, {
         method: 'POST', headers: { Authorization: `Bearer ${h.token}` }, body: form,
       });
       if (!res.ok) throw new Error((await res.json().catch(() => ({})))?.detail || `${tt('uploadFailed')} (${res.status})`);
@@ -2279,6 +2293,7 @@ export const useStore = create<State>((set, get) => {
       // done. Best effort and only that machine: the board is already right
       // without it, and a quiet one's read runs to the timeout.
       void get().loadDivan(host);
+      return made;
     },
 
     noteTicket: async (id, text) => {
@@ -2311,9 +2326,11 @@ export const useStore = create<State>((set, get) => {
 
     importSignIn: async (accountId, credentials) => {
       // The blob is a bearer credential: it is passed straight through and
-      // never kept in the store or on disk.
+      // never kept in the store or on disk. The computer answers once it has
+      // proved the sign-in with a turn of the tool, which it gives 90 seconds:
+      // the phone waits longer than that.
       const r = await client.call<CliAccount & { verified: boolean; verify_error: string | null }>(
-        'account.import', { account_id: accountId, credentials });
+        'account.import', { account_id: accountId, credentials }, IMPORT_TIMEOUT_MS);
       // The import result owns transfer progress; a list refresh cannot undo it.
       void get().loadAccounts().catch(() => {});
       return r;
@@ -2520,6 +2537,15 @@ export function buildTimeline(events: RacEvent[]): TimelineItem[] {
     }
     legacyBoundary(ev.event, ev.data);
     switch (ev.event) {
+      case 'message.transcribed': {
+        const index = userIdx.get(ev.data.seq);
+        if (index != null) {
+          const item = items[index];
+          // Only a subsequent delivery event can put this note in the agent's queue.
+          items[index] = { ...item, data: { ...item.data, text: ev.data.text, attachments: ev.data.attachments, queued: false } };
+        }
+        break;
+      }
       case 'message.user': {
         if (ev.seq != null) userIdx.set(ev.seq, items.length);
         const queued = ev.data?.delivery_state == null ? !!ev.data?.queued :

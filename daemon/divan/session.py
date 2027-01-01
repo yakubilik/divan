@@ -17,7 +17,7 @@ from .db import DB, new_id
 from .errors import Err
 from . import askpass, attachments, hermes, naming, preamble, recap, residents, secret_values, secrets, structured_approval
 from .pool import Stop, Wait
-from .security import PathPolicy
+from .security import PathPolicy, redact
 from .providers.base import CANCELLED_NOTE, EXPIRED, EXPIRED_NOTE, Provider, ProviderConfig
 from .providers.claude import ClaudeProvider
 from .providers.codex import CodexProvider
@@ -373,6 +373,11 @@ class ChatSession:
         if named:
             await workers.run(secret_values.refresh, named)
         payload = secret_values.scrub_obj(payload)
+        if type_ == "tool.use" and isinstance(payload.get("input"), dict):
+            # What a tool was called with is kept and shown as what it printed
+            # is: a key-shaped value in a command, a diff or an argument is
+            # masked, whichever provider's agent wrote it.
+            payload = {**payload, "input": _redacted(payload["input"])}
         stream = getattr(self, "_stream", None)
         if type_ in ("turn.done", "turn.error") and stream is not None:
             # A turn that ended without its message (stopped, failed) must not
@@ -1114,6 +1119,15 @@ class ChatSession:
             self._turn_id = steered
         return steered
 
+    async def _steer_delivery(self, seq: int, text: str, files: list[dict]) -> bool:
+        if not await self._steer(text, files):
+            return False
+        if self._turn_id is None:
+            self._turn_id = new_id()
+        await self._broadcast_delivery(self.db.delivery_state(seq, "running", self._turn_id))
+        self._owned_deliveries.add(seq)
+        return True
+
     async def send_now(self, seq: int) -> dict:
         """Deliver one queued message now: steer it into the running turn when
         the provider can, or stop the current turn and run it next while keeping
@@ -1125,11 +1139,7 @@ class ChatSession:
                 raise Err("not_queued", "that message is not in the queue")
             text, attachments, _ = self.queued.pop(idx)
             self.last_active = time.monotonic()
-            if await self._steer(text, attachments or []):
-                if self._turn_id is None:
-                    self._turn_id = new_id()
-                await self._broadcast_delivery(self.db.delivery_state(seq, "running", self._turn_id))
-                self._owned_deliveries.add(seq)
+            if await self._steer_delivery(seq, text, attachments or []):
                 return {"ok": True, "steered": True}
             self._send_now.append((text, attachments, seq))
             self._owned_deliveries.add(seq)
@@ -1230,19 +1240,32 @@ class ChatSession:
                    client_id: str | None = None, phone: bool = False,
                    sender: dict | None = None, via: str | None = None) -> tuple[str, list[dict]]:
         """Accept durably during a restart without opening a provider turn."""
+        ev = await self.defer(text, attachments, client_id, phone, sender, via, restart=True)
+        return ev["data"]["text"], ev["data"]["attachments"]
+
+    async def defer(self, text: str, attachments: list[dict] | None, client_id: str | None,
+                    phone: bool, sender: dict | None, via: str | None, *, restart: bool = False) -> dict:
+        """Publish the receipt before the computer is ready to run the message."""
         said = self._said(client_id, phone, sender, via)
         text = await self._capture_secrets(text)
-        await self.emit("message.user", {"text": text, "attachments": attachments or [],
-                                         "queued": True, "held": True, **said}, True)
-        return text, attachments or []
+        ev = await self.emit("message.user", {"text": text, "attachments": attachments or [],
+                                              "queued": True, "held": restart, **said}, True,
+                             require_broadcast=False)
+        if ev is None:
+            raise Err("no_chat", "no such chat")
+        return ev
 
-    async def release(self, text: str, attachments: list[dict] | None, seq: int | None) -> bool:
+    async def release(self, text: str, attachments: list[dict] | None, seq: int | None, *,
+                      steer: bool = False) -> bool:
         """Hand a durable delivery to this session once, without another bubble."""
         async with self.lock:
             rows = self.db.deliveries(self.chat_id, ("held", "pending", "running"))
             if seq is not None and (seq in self._owned_deliveries or not any(m["seq"] == seq for m in rows)):
                 return False
             if self.is_busy():
+                if (steer and seq is not None and not self.queued and not self._send_now
+                        and await self._steer_delivery(seq, text, attachments or [])):
+                    return True
                 # The queue itself is durable until its own turn finishes.
                 if seq is not None:
                     await self._broadcast_delivery(self.db.delivery_state(seq, "pending"))
@@ -2340,3 +2363,14 @@ def _preview(tool: str, inp: dict) -> str:
         if inp.get(key):
             return f"{tool} {str(inp[key])[:160]}"
     return tool
+
+
+def _redacted(value):
+    """`redact` over every string in a tool's input, the keys left as they are."""
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, list):
+        return [_redacted(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _redacted(v) for k, v in value.items()}
+    return value

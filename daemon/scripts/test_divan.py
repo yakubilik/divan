@@ -1334,6 +1334,19 @@ async def wire() -> None:
           spec["constraints"], ["no UI work", *divan.METHOD_CONSTRAINTS])
     check("and the paths it may touch", spec["allowed"], ["daemon/"])
 
+    # The phone's Start now is these two requests: the card written into
+    # Queued for the coding agent, then moved into In Progress.
+    quick = await host.h_divan_card_create(None, {
+        "project_id": bs["id"], "title": "retry the webhook deliveries", "summary": "",
+        "column": "queued", "executor": "coding_agent"})
+    check("a Start now card is written in Queued, for the coding agent, unfiled",
+          (quick["column"], quick["executor"], quick["ustabasi_id"]), ("queued", "coding_agent", None))
+    started = await host.h_divan_card_move(None, {"card_id": quick["id"], "column": "in_progress"})
+    holds("…and the move that follows files it with the queue",
+          bool(started["card"]["ustabasi_id"]) and started["error"] is None, repr(started))
+    check("…as the ticket the card is about",
+          queue_card(started["card"]["ustabasi_id"])["done_criteria"], ["retry the webhook deliveries"])
+
     # ── 11 · a queue that will not take it ───────────────────────────────────
     lonely = board.create_project("a product with no repository")
     orphan = board.create_card(lonely["id"], title="write the launch note",

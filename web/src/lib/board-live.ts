@@ -28,9 +28,10 @@ import {
   updateBoardItem,
 } from './actions';
 import { afterMove, fold, keep, withItem, type BoardMove } from './board';
-import { oldDaemon } from './divan';
+import { entries, merge, oldDaemon, useDivanStore } from './divan';
 import { useFleet } from './fleet';
 import { errText } from './i18n';
+import { refusalForWork } from './machine';
 import type { BoardChange, BoardDraft, BoardEvent, BoardItem, BoardItemDetail, BoardSnapshot } from './protocol';
 
 export const BOARD_POLL_MS = 4000;
@@ -56,6 +57,8 @@ export interface BoardLive {
   none: 'old' | 'failed' | null;
   /** Why the queue was not asked to start an item that was moved, by item. */
   unfiled: Record<string, string>;
+  /** Why a move into In progress was refused locally, when it was. */
+  refused?: string;
   /** Nothing is taken from the computer while this is on. */
   hold: (on: boolean) => void;
   move: (move: BoardMove) => Promise<void>;
@@ -80,6 +83,7 @@ export function useBoardLive(key: string, open: string | null): BoardLive {
   const [moves, setMoves] = useState<BoardMove[]>([]);
   const [none, setNone] = useState<BoardLive['none']>(null);
   const [unfiled, setUnfiled] = useState<Record<string, string>>({});
+  const [refused, setRefused] = useState('');
   const [opened, setOpened] = useState<OpenItem | null>(null);
   const [deciding, setDeciding] = useState<string[]>([]);
   /** What a poll has to know at the moment it answers rather than when it was
@@ -191,6 +195,22 @@ export function useBoardLive(key: string, open: string | null): BoardLive {
   }, [take]);
 
   const move = useCallback(async (m: BoardMove) => {
+    if (m.column === 'in_progress') {
+      const cur = last.get(key)?.items.find((i) => i.id === m.id)
+        ?? (opened?.id === m.id ? opened.detail?.item : undefined);
+      if (cur?.assignee?.kind === 'agent' && cur.column !== 'in_progress' && cur.column !== 'review') {
+        const fleet = useFleet.getState();
+        const host = merge(entries(fleet.hosts, fleet.order, useDivanStore.getState().snaps), Date.now() / 1000)
+          .hosts.find((h) => h.key === key);
+        const why = refusalForWork(host);
+        if (why) {
+          setUnfiled((u) => ({ ...u, [m.id]: why }));
+          setRefused(why);
+          return;
+        }
+      }
+    }
+    setRefused('');
     setMoves((list) => [...list, m]);
     setUnfiled(({ [m.id]: _, ...rest }) => rest);
     try {
@@ -202,9 +222,16 @@ export function useBoardLive(key: string, open: string | null): BoardLive {
     } finally {
       setMoves((list) => list.filter((x) => x !== m));
     }
-  }, [key, take, write]);
+  }, [key, opened, take, write]);
 
   const create = useCallback(async (draft: BoardDraft, then?: Omit<BoardMove, 'id'>) => {
+    if (then?.column === 'in_progress' && draft.assignee?.kind === 'agent') {
+      const fleet = useFleet.getState();
+      const host = merge(entries(fleet.hosts, fleet.order, useDivanStore.getState().snaps), Date.now() / 1000)
+        .hosts.find((h) => h.key === key);
+      const why = refusalForWork(host);
+      if (why) throw new Error(why);
+    }
     const { item } = await write(() => createBoardItem(key, draft));
     take((items) => withItem(items, item));
     if (then) void move({ ...then, id: item.id });
@@ -250,7 +277,7 @@ export function useBoardLive(key: string, open: string | null): BoardLive {
     () => base && (moves.length ? { ...base, items: moves.reduce(afterMove, base.items) } : base), [base, moves]);
 
   return {
-    board, none, unfiled, deciding, opened: opened?.id === open ? opened : null,
+    board, none, unfiled, refused: refused || undefined, deciding, opened: opened?.id === open ? opened : null,
     hold, move, create, update, comment, answer, decide, ask,
   };
 }

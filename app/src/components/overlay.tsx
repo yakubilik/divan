@@ -89,16 +89,42 @@ export function afterOverlays(run: () => void) {
 }
 const afterMenu = afterOverlays;
 
-/** Measure a view for `anchor` / `previewRect`. */
-export function measure(ref: React.RefObject<View | null>): Promise<Rect> {
+/** The longest a menu waits for the keyboard to say it has gone. */
+const KEYBOARD_GONE_MS = 700;
+
+/** Resolves once the keyboard is down and the screen laid out again, at once
+ *  when it is not up. The layer menus are drawn on sits under the iOS
+ *  keyboard, and a sheet or a box lifted above the keyboard moves back down
+ *  as it goes. */
+function keyboardGone(): Promise<void> {
+  if (!Keyboard.isVisible()) return Promise.resolve();
   return new Promise((resolve) => {
-    const v = ref.current as any;
-    if (!v?.measureInWindow) { resolve({ x: 0, y: 0, width: 0, height: 0 }); return; }
-    v.measureInWindow((x: number, y: number, width: number, height: number) => resolve({ x, y, width, height }));
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      sub.remove();
+      clearTimeout(late);
+      requestAnimationFrame(() => resolve());
+    };
+    const sub = Keyboard.addListener('keyboardDidHide', finish);
+    const late = setTimeout(finish, KEYBOARD_GONE_MS);
+    Keyboard.dismiss();
   });
 }
 
-export function MenuHost() {
+/** Measure a view for `anchor` / `previewRect`, where it is once the keyboard
+ *  is down: a menu opened over the keyboard would be drawn under it. */
+export function measure(ref: React.RefObject<View | null>): Promise<Rect> {
+  return keyboardGone().then(() => new Promise((resolve) => {
+    const v = ref.current as any;
+    if (!v?.measureInWindow) { resolve({ x: 0, y: 0, width: 0, height: 0 }); return; }
+    v.measureInWindow((x: number, y: number, width: number, height: number) => resolve({ x, y, width, height }));
+  }));
+}
+
+/** `hidden`: drawn nothing while something must cover the app (the lock). */
+export function MenuHost({ hidden = false }: { hidden?: boolean } = {}) {
   const c = useColors();
   const win = useWindowDimensions();
   const [spec, set] = useState<MenuSpec | null>(null);
@@ -111,7 +137,7 @@ export function MenuHost() {
     fade.setValue(0);
     Animated.timing(fade, { toValue: 1, duration: 140, easing: Easing.out(Easing.quad), useNativeDriver: true }).start();
   }, [spec?.anchor, fade]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (!spec) return null;
+  if (!spec || hidden) return null;
 
   const width = Math.min(spec.width ?? 236, Math.max(0, win.width - 24));
   const gap = spec.preview ? 12 : 8;
@@ -227,7 +253,8 @@ export function prompt(opts: {
   }));
 }
 
-export function DialogHost() {
+/** `hidden`: the dialog is kept, and drawn again once it is false. */
+export function DialogHost({ hidden = false }: { hidden?: boolean } = {}) {
   const c = useColors();
   const [spec, set] = useState<DialogSpec | null>(null);
   const [value, setValue] = useState('');
@@ -251,7 +278,7 @@ export function DialogHost() {
     const t = setTimeout(() => input.current?.focus(), 350);
     return () => clearTimeout(t);
   }, [spec]);
-  if (!spec) return null;
+  if (!spec || hidden) return null;
 
   const close = () => { Keyboard.dismiss(); noteClosed(); set(null); };
   async function confirm() {

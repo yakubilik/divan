@@ -9,12 +9,14 @@
 /** One ticket a tool call filed: its number and the title it was given. */
 export interface Filed { id: number; title: string }
 
-const QUEUED = /^#(\d+) queued: (.+?)(?:\s{2,}\(.*)?$/m;
+const QUEUED = /^#(\d+) queued: (.+?)(?:\s{2,}\(.*)?$/gm;
 
-/** The ticket a tool's output says it filed, or null. */
-export function filedBy(output: string | null | undefined): Filed | null {
-  const m = QUEUED.exec(String(output ?? ''));
-  if (!m) return null;
-  const title = m[2].trim();
-  return title ? { id: Number(m[1]), title } : null;
+/** Every ticket a tool's output says it filed. */
+export function filedBy(output: string | null | undefined): Filed[] {
+  const out: Filed[] = [];
+  for (const m of String(output ?? '').matchAll(QUEUED)) {
+    const title = m[2].trim();
+    if (title) out.push({ id: Number(m[1]), title });
+  }
+  return out;
 }

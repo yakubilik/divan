@@ -212,6 +212,42 @@ def test_expired_frame_forces_a_fresh_image_even_when_pixels_are_unchanged():
     asyncio.run(run())
 
 
+
+def test_a_frame_names_the_host_the_page_is_on_now():
+    """The place a person types a password into is said by the page's own
+    address as it is now, not as it was when the handover opened, and never by
+    its title. A page that moves to another site and looks the same is drawn
+    again, so the new host reaches a view that already has the picture."""
+    class MovingPage(StubPage):
+        url = "https://accounts.example.com/signin"
+
+        async def viewport(self):
+            return {"w": 100, "h": 100, "px": 0, "py": 0, "dpr": 1}
+
+        async def current_url(self):
+            return self.url
+
+        async def focused(self, follow=True):
+            return None
+
+        async def __call__(self, method, **params):
+            return {"data": "same-picture"} if method == "Page.captureScreenshot" else {}
+
+    async def run():
+        desk = captcha.Desk(lambda *_: asyncio.sleep(0))
+        c = _case(desk, {"x": 0, "y": 0, "w": 100, "h": 100})
+        c.page, c.whole, c.reason, c.title = MovingPage(), True, "login", "accounts.example.com"
+        assert (await desk.frame(c.id, viewer="v"))["host"] == "accounts.example.com"
+        c.page.url = "https://look-alike.example.net/signin"
+        moved = await desk.frame(c.id, viewer="v")
+        assert not moved.get("same") and moved["host"] == "look-alike.example.net"
+        c.page.url = "blob:https://maker.example.org/6d1c"
+        assert (await desk.frame(c.id, viewer="v"))["host"] == "maker.example.org"
+        c.page.url = "about:blank"
+        assert (await desk.frame(c.id, viewer="v"))["host"] == ""
+    asyncio.run(run())
+
+
 # ── handovers: login and code (`divan handover`) ─────────────────────────────
 
 def test_until_is_read_or_refused():

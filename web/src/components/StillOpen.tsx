@@ -24,7 +24,8 @@
 import { useState } from 'react';
 import { uptime } from '../lib/format';
 import { addOpenItem, commentOpenItem, setOpenItem } from '../lib/actions';
-import { nothingOpen, openLine, openRows, type OpenRow } from '../lib/project';
+import { nothingOpen, openHost, openLine, openRows, type OpenRow } from '../lib/project';
+import { unsent } from '../lib/drafts';
 import { RADIUS, T } from '../lib/theme';
 import { useDivanStore, type MergedProject } from '../lib/divan';
 import type { DivanOpenState } from '../lib/protocol';
@@ -51,19 +52,26 @@ export function StillOpen({ project: p, now }: { project: MergedProject; now: nu
   const [writing, setWriting] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
 
-  // A product is one row per machine; a write names the machine that holds it.
-  const host = p.hosts[0] ?? null;
+  // A product is one row per machine, and a write names the machine that
+  // holds it: an item is changed where it is kept, and a new one is added
+  // where the items on this list are kept, so that it joins them.
+  const at = (r: OpenRow | undefined) => (r ? (r.host ?? openHost(p, r.projectId)) : null) ?? p.hosts[0] ?? null;
+  const host = at(rows[0]);
   const id = host ? p.ids[host] : null;
+  const [adding, setAdding] = useState(false);
 
   /** Do it, then ask that machine for its board again, so everything else
-   *  drawn from the product catches up with the change. */
-  const write = async (go: Promise<unknown>) => {
+   *  drawn from the product catches up with the change. Whether it went: what
+   *  was typed for it is kept until it has. */
+  const write = async (on: string, go: () => Promise<unknown>): Promise<boolean> => {
     setFailed(null);
     try {
-      await go;
-      if (host) void useDivanStore.getState().load(host);
+      await go();
+      void useDivanStore.getState().load(on);
+      return true;
     } catch (e: any) {
       setFailed(e?.message ?? t('chatPaneThatDidNotReach'));
+      return false;
     }
   };
 
@@ -83,9 +91,13 @@ export function StillOpen({ project: p, now }: { project: MergedProject; now: nu
 
       {writing && id && host && (
         <Write
-          onSave={(fields) => {
-            setWriting(false);
-            void write(addOpenItem(host, id, fields));
+          busy={adding}
+          onSave={async (fields) => {
+            if (adding) return;
+            setAdding(true);
+            const went = await write(host, () => addOpenItem(host, id, fields));
+            setAdding(false);
+            if (went) setWriting(false);
           }}
         />
       )}
@@ -98,7 +110,7 @@ export function StillOpen({ project: p, now }: { project: MergedProject; now: nu
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
         {open.map((r) => (
-          <Item key={r.key} row={r} onWrite={write} host={host} projectId={id} />
+          <Item key={r.key} row={r} onWrite={write} host={at(r)} />
         ))}
       </div>
 
@@ -109,7 +121,7 @@ export function StillOpen({ project: p, now }: { project: MergedProject; now: nu
           <div className="dv-meta" style={{ paddingTop: 4 }}>{t('stillOpeSettled', { length: done.length })}</div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {done.map((r) => (
-              <Item key={r.key} row={r} onWrite={write} host={host} projectId={id} />
+              <Item key={r.key} row={r} onWrite={write} host={at(r)} />
             ))}
           </div>
         </>
@@ -122,14 +134,16 @@ export function StillOpen({ project: p, now }: { project: MergedProject; now: nu
   );
 }
 
-function Item({ row: r, onWrite, host, projectId }: {
+function Item({ row: r, onWrite, host }: {
   row: OpenRow;
-  onWrite: (go: Promise<unknown>) => void;
+  onWrite: (host: string, go: () => Promise<unknown>) => Promise<boolean>;
+  /** The computer that holds it. */
   host: string | null;
-  projectId: string | null;
 }) {
   const [open, setOpen] = useState(false);
   const [said, setSaid] = useState('');
+  const [saying, setSaying] = useState(false);
+  const projectId = r.projectId;
   const can = !!host && !!projectId;
   const toggle = () => setOpen((o) => !o);
 
@@ -188,15 +202,15 @@ function Item({ row: r, onWrite, host, projectId }: {
           >
             {!r.done && MOVES.filter((m) => m.state !== r.state).map((m) => (
               <button key={m.state} type="button" className="dv-btn dv-btn--ghost dv-hit" style={SMALL}
-                onClick={() => onWrite(setOpenItem(host!, projectId!, r.id, { state: m.state }))}>{m.word}</button>
+                onClick={() => void onWrite(host!, () => setOpenItem(host!, projectId, r.id, { state: m.state }))}>{m.word}</button>
             ))}
             {!r.done && (
               <button type="button" className="dv-btn dv-hit" style={SMALL}
-                onClick={() => onWrite(setOpenItem(host!, projectId!, r.id, { state: 'done' }))}>{t('loginDone')}</button>
+                onClick={() => void onWrite(host!, () => setOpenItem(host!, projectId, r.id, { state: 'done' }))}>{t('loginDone')}</button>
             )}
             {r.done && (
               <button type="button" className="dv-btn dv-hit" style={SMALL}
-                onClick={() => onWrite(setOpenItem(host!, projectId!, r.id, { state: 'todo' }))}>{t('stillOpeReopen')}</button>
+                onClick={() => void onWrite(host!, () => setOpenItem(host!, projectId, r.id, { state: 'todo' }))}>{t('stillOpeReopen')}</button>
             )}
           </span>
         )}
@@ -226,11 +240,17 @@ function Item({ row: r, onWrite, host, projectId }: {
               placeholder={t('stillOpeSaySomethingAboutThis')}
               value={said} onChange={setSaid}
               style={{ margin: 0 }}
-              onSend={() => {
+              onSend={async () => {
                 const text = said.trim();
-                if (!text) return;
-                setSaid('');
-                onWrite(commentOpenItem(host!, projectId!, r.id, text, 'you'));
+                if (!text || saying) return;
+                const typed = said;
+                setSaying(true);
+                // Out of the box once it is in the thread; what was typed
+                // meanwhile stays.
+                if (await onWrite(host!, () => commentOpenItem(host!, projectId, r.id, text, 'you'))) {
+                  setSaid((was) => unsent(was, typed));
+                }
+                setSaying(false);
               }}
             />
           )}
@@ -243,8 +263,10 @@ function Item({ row: r, onWrite, host, projectId }: {
 /** Writing one down: the line, what is needed, and which of the three it is.
  *  Nothing else — an item somebody has to fill a form in for is an item nobody
  *  writes down at the moment they notice it. */
-function Write({ onSave }: {
+function Write({ onSave, busy }: {
   onSave: (fields: { title: string; body: string; state: DivanOpenState; owner: string }) => void;
+  /** Being added: the form stays, as typed, until it has been. */
+  busy: boolean;
 }) {
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
@@ -287,7 +309,7 @@ function Write({ onSave }: {
           }}
         />
         <Button
-          small face="ink" label={t('preferenAdd')} disabled={!title.trim()}
+          small face="ink" label={t('preferenAdd')} disabled={!title.trim() || busy}
           onClick={() => onSave({ title: title.trim(), body: body.trim(), state, owner: owner.trim() })}
         />
       </div>

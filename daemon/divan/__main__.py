@@ -12,7 +12,7 @@ from pathlib import Path
 import sys
 import time
 
-from .config import CONFIG_DIR, CONFIG_PATH, Config, LOG_DIR, DEFAULT_PORT, lan_ip
+from .config import CONFIG_DIR, CONFIG_PATH, Config, LOG_DIR, DEFAULT_PORT, lan_ip, private_home
 
 
 def _sanitize_env() -> None:
@@ -1816,6 +1816,7 @@ def main() -> None:
                 stream.reconfigure(encoding="utf-8")
             except Exception:
                 pass
+    private_home()
     setup_logging(LOG_DIR)
     args.fn(args)
 

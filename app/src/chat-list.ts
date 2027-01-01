@@ -57,8 +57,12 @@ const rank = (c: Chat) => (c.pinned ? 0 : 1);
 /** Pinned first, then the most recently active. Sorts in place. */
 export const byRecency = (a: Chat[]) => a.sort((x, y) => rank(x) - rank(y) || y.updated_at - x.updated_at);
 
+/** Lower-case search folding that treats ASCII I/i and dotted/dotless forms alike. */
+export const foldSearch = (s: string) => s.toLowerCase().replace(/\u0131/g, 'i').replace(/\u0307/g, '');
+export const fold = foldSearch;
+
 /** What a typed search is compared as. */
-export const needle = (query: string) => query.trim().toLocaleLowerCase('tr');
+export const needle = (query: string) => foldSearch(query.trim());
 
 /** `q` is already a needle. */
 /** A chat nobody has written in: the pen pressed and put down. It is in no
@@ -69,10 +73,11 @@ export const isEmpty = (c: Chat) => !c.last_preview && c.status === 'idle' && !c
 /** Whether a chat is listed under a search; an empty chat never is. */
 export function matches(c: Chat, q: string): boolean {
   if (isEmpty(c)) return false;
-  if (!q) return true;
-  return (c.title || '').toLocaleLowerCase('tr').includes(q)
-    || (c.last_preview || '').toLocaleLowerCase('tr').includes(q)
-    || (c.cwd || '').toLocaleLowerCase('tr').includes(q);
+  const f = foldSearch(q);
+  if (!f) return true;
+  return foldSearch(c.title || '').includes(f)
+    || foldSearch(c.last_preview || '').includes(f)
+    || foldSearch(c.cwd || '').includes(f);
 }
 
 const hostName = (h: ListHost) => h.info?.name || h.cfg.name;
@@ -92,6 +97,10 @@ export function fleetSections(hosts: Record<string, ListHost>, order: string[], 
   return out;
 }
 
+/** Whether a chat is filed under `projectId`, excluding unfiled folder guesses. */
+export const isProductChat = (c: Chat, projectId: string) =>
+  c.project_id === projectId && !(c.project_by === 'folder' && !c.project_set);
+
 /** A product's own chats: the ones each computer filed under it and nothing
  *  else, today's first and the rest under an archive. A computer at a time,
  *  because a chat is opened on the computer that holds it — and with one
@@ -104,11 +113,12 @@ export function projectSections(
   const quiet: Section[] = [];
   for (const k of keys) {
     const name = hostName(hosts[k]);
-    const mine = byRecency(hosts[k].chats.filter((c) => c.project_id === ids[k] && matches(c, q)));
+    const mine = byRecency(hosts[k].chats.filter((c) => isProductChat(c, ids[k])
+      && !(c.archived && c.background) && matches(c, q)));
     const cur = mine.filter((c) => isCurrent(c, now));
     const old = mine.filter((c) => !isCurrent(c, now));
     if (cur.length) today.push({ key: `chats:${k}`, title: keys.length > 1 ? name : t('chats'), hostKey: k, chats: cur, kind: 'loose' });
-    if (old.length) quiet.push({ key: `__archive:${k}`, title: keys.length > 1 ? `Archive · ${name}` : t('archive'), hostKey: k, chats: old, kind: 'archive' });
+    if (old.length) quiet.push({ key: `__archive:${k}`, title: keys.length > 1 ? `${t('archive')} · ${name}` : t('archive'), hostKey: k, chats: old, kind: 'archive' });
   }
   return [...today, ...quiet];
 }

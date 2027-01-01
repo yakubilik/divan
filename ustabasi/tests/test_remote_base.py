@@ -309,6 +309,18 @@ class RefusedTest(RemoteBaseCase):
         self.assertNotIn(f"git -C {self.repo} merge", row["escalation"])
         self.assertEqual(self.checkout_state(), before)
 
+    def test_a_file_left_outside_commits_is_not_pushed_without_it(self):
+        self._cfg(merge_retry_minutes=0)
+        start = self.remote_head()
+        tid = self.remote_ticket(goal="add feature.txt FAKE_FILE=feature.txt FAKE_LOOSE=helper.py",
+                                 verify_cmd="test -f feature.txt && test -f helper.py")
+        head = self.run_until(tid, ENDED)
+        row, show = self.ticket_row(tid), self.events(tid)
+        self.assertIn("[blocked", head, show)
+        self.assertIn("worker left work outside commits: helper.py", show)
+        self.assertEqual(self.remote_head(), start, "nothing was pushed")
+        self.assertTrue((Path(row["worktree"]) / "helper.py").exists())
+
     def test_a_pre_push_hook_that_refuses_is_told_in_its_own_words(self):
         """Divan's checkout runs scripts/hooks/pre-push on every push, the queue's included,
         and a red scan refuses it before the remote hears anything. What the hook printed is

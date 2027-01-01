@@ -60,19 +60,36 @@ export function GroupNameDialog({ title, initial = '', confirm, onSubmit, onClos
  *  one thing worth saying before it happens. */
 export function DeleteGroupDialog({ name, onDelete, onClose }: {
   name: string;
-  onDelete: () => void;
+  onDelete: () => unknown;
   onClose: () => void;
 }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await onDelete();
+      onClose();
+    } catch (e: any) {
+      setError(e?.message ?? t('terminalThatDidNotWork'));
+      setBusy(false);
+    }
+  };
+
   return (
     <Modal onClose={onClose} width={440}>
       <div style={{ padding: 20 }}>
         <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 8 }}>{t('deleteGroup')}</div>
-        <div style={{ fontSize: 13, color: C.mute, lineHeight: '19px', marginBottom: 16 }}>
+        <div style={{ fontSize: 13, color: C.mute, lineHeight: '19px', marginBottom: error ? 10 : 16 }}>
           {t('groupDiaIsRemovedItsChats', { name })}
         </div>
+        {error && <div role="alert" style={{ fontSize: 12, color: C.danger, marginBottom: 12 }}>{error}</div>}
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
           <Btn onClick={onClose}>{t('cancel')}</Btn>
-          <Btn kind="danger" onClick={() => { onDelete(); onClose(); }}>{t('delete')}</Btn>
+          <Btn kind="danger" disabled={busy} onClick={() => { void submit(); }}>{t('delete')}</Btn>
         </div>
       </div>
     </Modal>

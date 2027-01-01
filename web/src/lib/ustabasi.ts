@@ -343,6 +343,26 @@ export function around(msgs: Msg[], at: number | null): { before: Msg[]; after: 
   return { before, after };
 }
 
+/** What is open for rewriting on a ticket's card, as its editor hands it back. */
+export interface CardFields { title: string; goal: string; done_criteria: string[]; verify_cmd: string }
+
+/** The part of an edited card that differs from the ticket as it is, and
+ *  nothing else: a field left as it was is not sent. A ticket filed without a
+ *  check keeps having none when only its title or goal is corrected, where
+ *  sending the empty box would ask the queue to empty the check. */
+export function cardChanges(t: Pick<Ticket, 'title' | 'goal' | 'done_criteria' | 'verify_cmd'>,
+                            card: CardFields): Partial<CardFields> {
+  const out: Partial<CardFields> = {};
+  if (card.title !== (t.title || '').trim()) out.title = card.title;
+  if (card.goal !== (t.goal || '').trim()) out.goal = card.goal;
+  const was = (t.done_criteria || []).map((c) => c.trim()).filter(Boolean);
+  if (card.done_criteria.length !== was.length || card.done_criteria.some((c, i) => c !== was[i])) {
+    out.done_criteria = card.done_criteria;
+  }
+  if (card.verify_cmd !== (t.verify_cmd || '').trim()) out.verify_cmd = card.verify_cmd;
+  return out;
+}
+
 export function hasDetails(t: Ticket): boolean {
   return (t.done_criteria?.length || 0) > 0 || !!t.verdict;
 }

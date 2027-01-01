@@ -141,11 +141,17 @@ function Item({ host, snap, item, detail }: {
     } catch (e) { sent.current = false; refused(e); } finally { setBusy(null); }
   };
 
+  const request = detail?.request ?? null;
+  // What is approved is the request as it is on this page: its digest goes
+  // with the approval, and the computer refuses one that has changed since.
   const decide = async (decision: 'approve' | 'reject', note?: string) => {
-    if (busy) return;
+    if (busy || !request) return;
     setBusy('decide');
     try {
-      await writeBoard(host, 'board.request.decide', { item_id: item.id, decision, ...(note ? { note } : {}) }, DECIDE_TIMEOUT_MS);
+      await writeBoard(host, 'board.request.decide', {
+        item_id: item.id, decision, ...(note ? { note } : {}),
+        ...(decision === 'approve' && request.digest ? { digest: request.digest } : {}),
+      }, DECIDE_TIMEOUT_MS);
     } finally { setBusy(null); }
   };
   // The person reads the reason, so it is asked for before anything is sent.
@@ -178,18 +184,20 @@ function Item({ host, snap, item, detail }: {
   };
 
   const say = async () => {
-    const text = comment.trim();
+    const typed = comment;
+    const text = typed.trim();
     if (busy || !text) return;
     setBusy('comment');
     sent.current = true;
     try {
       await writeBoard(host, 'board.comment', { item_id: item.id, text });
-      setDraft(commentKey, { text: '' });
+      // The box stays open while it goes, and what was typed since stays in it.
+      const now = useStore.getState().drafts[commentKey]?.text ?? '';
+      setDraft(commentKey, { text: now === typed ? '' : now.startsWith(typed) ? now.slice(typed.length).trimStart() : now });
     } catch (e) { sent.current = false; refused(e); } finally { setBusy(null); }
   };
   const sendable = !!comment.trim() && busy !== 'comment';
 
-  const request = detail?.request ?? null;
   const words = (request?.what_and_why || detail?.summary || '').trim();
   return (
     <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
@@ -206,8 +214,10 @@ function Item({ host, snap, item, detail }: {
         }}>
         <View key="head" style={{ paddingHorizontal: 20, paddingTop: 8, gap: 12 }}>
           <Text mono style={{ fontSize: 12.5, color: t.ink3 }}>{item.ref}</Text>
+          {/* A request's own title, as it is now: the card keeps the one it
+              was filed with. */}
           <Text accessibilityRole="header" selectable
-            style={{ fontSize: 22, lineHeight: 22 * 1.3, fontWeight: '600', letterSpacing: em(22, -0.015) }}>{item.title}</Text>
+            style={{ fontSize: 22, lineHeight: 22 * 1.3, fontWeight: '600', letterSpacing: em(22, -0.015) }}>{request?.title || item.title}</Text>
           <StatePill item={item} admin={snap.admin.name}
             choices={may.move ? () => columnMenu(T, BOARD_COLUMNS, shownIn(item), (c) => void moveTo(c)) : null} />
           {!!words && <Text selectable style={{ fontSize: 15, lineHeight: 15 * 1.55, color: t.ink2 }}>{words}</Text>}
@@ -243,11 +253,18 @@ function Item({ host, snap, item, detail }: {
           </View>
         )}
 
-        {may.decide && (
-          <View key="decide" style={{ flexDirection: 'row', gap: 10, marginTop: 18, marginHorizontal: 20, opacity: busy === 'decide' ? 0.5 : 1 }}>
-            <Button label={T('boApprove')} face="amber" style={{ flex: 1 }}
-              onPress={busy ? undefined : () => { decide('approve').catch(refused); }} />
-            <Button label={T('boReject')} face="outline" style={{ flex: 1 }} onPress={busy ? undefined : reject} />
+        {/* Nothing is decided before the request itself has been read, and
+            the repository and branch it goes into are beside the buttons. */}
+        {may.decide && !!request && (
+          <View key="decide" style={{ marginTop: 18, marginHorizontal: 20, gap: 10 }}>
+            <Text mono selectable style={{ fontSize: 12.5, color: t.ink3 }}>
+              {[request.repo, request.branch].filter(Boolean).join(' · ')}
+            </Text>
+            <View style={{ flexDirection: 'row', gap: 10, opacity: busy === 'decide' ? 0.5 : 1 }}>
+              <Button label={T('boApprove')} face="amber" style={{ flex: 1 }}
+                onPress={busy ? undefined : () => { decide('approve').catch(refused); }} />
+              <Button label={T('boReject')} face="outline" style={{ flex: 1 }} onPress={busy ? undefined : reject} />
+            </View>
           </View>
         )}
         {item.waiting_approval && question == null && !!may.waitingFor && (

@@ -36,8 +36,9 @@ import { NOTICE_PILL, NOTICE_ROW, STACK_GAP, type RowStatus } from '../task-row'
 import { DetailLine, TaskRow } from './task-row';
 import type { OutState } from '../outbox';
 
-export function UserBubble({ text, attachments, queued, held, onSendNow, onTicket, out, onOut, from }: {
+export function UserBubble({ text, attachments, queued, held, deliveryState, onSendNow, onTicket, out, onOut, from }: {
   text: string; attachments?: Attachment[]; queued?: boolean; held?: boolean; onSendNow?: () => void; onTicket?: (n: number) => void;
+  deliveryState?: string;
   /** The sending agent's name, on a note another agent's chat sent here
    *  (`from_chat` / `from_name` on the event): drawn as one line, not a bubble. */
   from?: string;
@@ -58,7 +59,7 @@ export function UserBubble({ text, attachments, queued, held, onSendNow, onTicke
   // A voice note sent on its own carries its transcript, or a placeholder
   // when there was none, as the message text; the bubble already says both.
   const T = useT();
-  const textIsTranscript = voices.length > 0 && (text === T('voiceMessage') || voices.some((v) => v.transcript && v.transcript === text));
+  const textIsTranscript = voices.some((v) => v.use_transcript || text === T('voiceMessage') || v.transcript === text);
   const media = images.length > 0 || videos.length > 0;
   if (from !== undefined) return <AgentNoteRow from={from} text={text} attachments={atts} queued={!!queued} />;
   if (notice) {
@@ -73,7 +74,8 @@ export function UserBubble({ text, attachments, queued, held, onSendNow, onTicke
     <View style={{ alignSelf: 'flex-end', maxWidth: '80%', alignItems: 'flex-end', gap: media ? 4 : 6 }}>
       {images.length > 0 && <ImageGroup items={images} group={group} />}
       {videos.map((v) => <VideoBubble key={v.path} item={v} stacked={images.length > 0} group={group} />)}
-      {voices.map((v) => <VoiceBubble key={v.path} item={v} />)}
+      {voices.map((v) => <VoiceBubble key={v.path} item={v}
+        hideProgress={!!out || held || deliveryState === 'cancelled' || deliveryState === 'failed'} />)}
       {files.map((f) => <FileChip key={f.path} item={f} />)}
       {!!text && !textIsTranscript && (
         <View style={{ backgroundColor: c.bubble, borderWidth: 1, borderColor: out === 'failed' ? c.danger : c.line,
@@ -90,7 +92,7 @@ export function UserBubble({ text, attachments, queued, held, onSendNow, onTicke
           <Text style={{ fontSize: 12, lineHeight: 17, color: c.faint, flexShrink: 1 }}>{T('tnHeld')}</Text>
         </View>
       )}
-      {queued && !out && !held && (
+      {queued && !out && !held && !voices.some((v) => v.transcribing) && (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
           <AgentOrb state={ORB_QUEUED} label={T('tnQueued')} />
           <Text mono style={{ fontSize: 11, color: c.faint }}>{T('tnQueued')}</Text>
@@ -256,6 +258,17 @@ export const rules = {
   fence: (node: any) => (fenceView(node) === 'diagram'
     ? <Diagram key={node.key} code={trimEnd(node.content)} />
     : <CodeBlock key={node.key} lang={fenceLang(node.sourceInfo)} code={trimEnd(node.content)} />),
+  /** A picture the agent wrote into its answer by address. Only one inside the
+   *  message itself (`data:`) is drawn as it arrives; one that lives on a
+   *  server is a line naming it, and the phone asks that server for it when
+   *  the line is tapped. Reading a message sends nothing anywhere. */
+  image: (node: any, children: any, parent: any, styles: any) => {
+    const src = String(node.attributes?.src ?? '');
+    const draw = (from: string[]) => (renderRules as any).image(node, children, parent, styles, from, null);
+    if (INLINE_IMAGES.some((p) => src.toLowerCase().startsWith(p))) return draw(INLINE_IMAGES);
+    if (!/^https?:\/\//i.test(src)) return null;
+    return <RemoteImage key={node.key} src={src} alt={String(node.attributes?.alt ?? '')} draw={() => draw([src])} />;
+  },
   list_item: (node: any, children: any, parent: any, styles: any, inherited: any = {}) => {
     // The nearest list is the one this item is in; an ordered list further
     // out must not number the bullets nested under one of its steps.
@@ -269,6 +282,27 @@ export const rules = {
     );
   },
 };
+
+/** The pictures a message may carry inside itself, drawn without asking. */
+const INLINE_IMAGES = ['data:image/png;base64', 'data:image/gif;base64', 'data:image/jpeg;base64'];
+
+/** A picture on a server, named until it is asked for: its caption, else the
+ *  server it is on. One tap loads it in place. */
+function RemoteImage({ src, alt, draw }: { src: string; alt: string; draw: () => React.ReactNode }) {
+  const c = useColors();
+  const [shown, setShown] = useState(false);
+  if (shown) return <>{draw()}</>;
+  const where = src.replace(/^https?:\/\//i, '').split(/[/?#]/)[0];
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={alt || where} onPress={() => setShown(true)} hitSlop={4}
+      style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', marginBottom: 9,
+        paddingVertical: 6, paddingHorizontal: 10, borderRadius: 10, borderWidth: 1, borderColor: c.line, backgroundColor: c.card },
+        pressed && { opacity: 0.6 }]}>
+      <Icon name="photo_library" size={18} color={c.muted} />
+      <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 14, color: c.text2 }}>{alt || where}</Text>
+    </Pressable>
+  );
+}
 
 /** Markdown, rendered so that a message can grow a token at a time.
  *
@@ -343,8 +377,8 @@ function rendererFor(c: Palette) {
       undefined,   // onLinkPress - the library's default opener
       null,        // maxTopLevelChildren
       null,        // topLevelMaxExceededItem
-      ['data:image/png;base64', 'data:image/gif;base64', 'data:image/jpeg;base64', 'https://', 'http://'],
-      'https://',
+      INLINE_IMAGES,
+      null,        // no default prefix: an address that is not a picture is not made into one
       false,
     );
     renderers.set(c.scheme, r);
@@ -671,11 +705,13 @@ function shortPath(p: string): string {
   return parts.length > 3 ? `${parts[0]}/…/${parts.slice(-2).join('/')}` : t;
 }
 
-/** A file inside the chat's own folder, named from there. */
-function relPath(p: string, cwd?: string): string {
+/** A file inside the chat's own folder, named from there. One outside it is
+ *  named by its tail, or with `whole` in full: where a permission is asked
+ *  for, which folder it is in is the question. */
+function relPath(p: string, cwd?: string, whole = false): string {
   const base = (cwd ?? '').replace(/[\/]+$/, '');
   if (base && p.startsWith(base + '/')) return p.slice(base.length + 1);
-  return shortPath(p);
+  return whole ? tildeAll(p) : shortPath(p);
 }
 
 /** A flat object the way a person writes it: one pair a line, braces hugging. */
@@ -685,11 +721,20 @@ function compactJson(v: any): string {
   return pairs.length ? `{ ${pairs.join(',\n  ')} }` : '{}';
 }
 
+/** The first of `keys` whose value is a string. A tool of some other server
+ *  can send an object or a list under the same name (a `query` that is a
+ *  structured search), which is not a line. */
+function firstText(input: any, keys: string[]): string {
+  for (const k of keys) if (typeof input?.[k] === 'string' && input[k]) return input[k];
+  return '';
+}
+
 function toolSummary(tool: string, input: any): string {
-  if (!input) return '';
-  if (tool === 'Bash') return tildeAll(input.command || '');
-  if (input.file_path || input.path) return shortPath(input.file_path || input.path);
-  return tildeAll(input.pattern || input.url || input.query || input.description || input.prompt || '');
+  if (!input || typeof input !== 'object') return '';
+  if (tool === 'Bash') return tildeAll(firstText(input, ['command']));
+  const file = firstText(input, ['file_path', 'path']);
+  if (file) return shortPath(file);
+  return tildeAll(firstText(input, ['pattern', 'url', 'query', 'description', 'prompt']));
 }
 
 const SEARCH_TOOLS = new Set(['Grep', 'Glob', 'WebSearch', 'WebFetch', 'LS', 'Read']);
@@ -720,23 +765,104 @@ export function ToolGroup({ items }: { items: { key: string; data: any; result?:
   );
 }
 
-function DiffLines({ input, pad = 12, max = 8 }: { input: any; pad?: number; max?: number }) {
+/** What a file change takes out and puts in: one pair for an Edit or a Write
+ *  (`content`), and one for each entry of a MultiEdit's `edits`. */
+export function diffSides(input: any): { old: string | null; new: string | null }[] {
+  const side = (v: any) => (v != null ? String(v) : null);
+  const edits: any[] = Array.isArray(input?.edits) ? input.edits : [input];
+  return edits
+    .map((e) => ({ old: side(e?.old_string), new: side(e?.new_string ?? e?.content) }))
+    .filter((s) => s.old != null || s.new != null);
+}
+
+/** The lines of a change, each side cut to `max`. With `more`, what was cut is
+ *  said in a row under them that opens the change whole. */
+function DiffLines({ input, pad = 12, max = 8, more = false }: { input: any; pad?: number; max?: number; more?: boolean }) {
   const c = useColors();
-  const oldS = input?.old_string != null ? String(input.old_string) : null;
-  const newS = input?.new_string != null ? String(input.new_string) : input?.content != null ? String(input.content) : null;
-  if (oldS == null && newS == null) return null;
-  const line = (t: string, sign: '−' | '+', i: number) => (
-    <Text key={sign + i} mono
-      style={{ fontSize: 11, lineHeight: 11 * 1.6, paddingHorizontal: pad,
-               backgroundColor: sign === '−' ? c.dangerBg : c.okBg, color: sign === '−' ? c.danger : c.ok }}>
-      {sign} {t}
-    </Text>
-  );
+  const T = useT();
+  const [whole, setWhole] = useState(false);
+  const sides = diffSides(input);
+  if (!sides.length) return null;
+  const cap = more && whole ? Infinity : max;
+  let hidden = 0;
+  const lines = (s: string | null, sign: '−' | '+', at: number) => {
+    if (s == null) return [];
+    const all = s.split('\n');
+    hidden += Math.max(0, all.length - cap);
+    return all.slice(0, cap).map((t, i) => (
+      <Text key={`${at}${sign}${i}`} mono
+        style={{ fontSize: 11, lineHeight: 11 * 1.6, paddingHorizontal: pad,
+                 backgroundColor: sign === '−' ? c.dangerBg : c.okBg, color: sign === '−' ? c.danger : c.ok }}>
+        {sign} {t}
+      </Text>
+    ));
+  };
+  const drawn = sides.map((s, i) => (
+    <View key={i} style={i ? { marginTop: 6 } : undefined}>{lines(s.old, '−', i)}{lines(s.new, '+', i)}</View>
+  ));
   return (
     <View>
-      {oldS != null && oldS.split('\n').slice(0, max).map((t, i) => line(t, '−', i))}
-      {newS != null && newS.split('\n').slice(0, max).map((t, i) => line(t, '+', i))}
+      {drawn}
+      {more && (hidden > 0 || whole) && (
+        <Pressable accessibilityRole="button" onPress={() => setWhole((w) => !w)} hitSlop={4}
+          style={{ paddingVertical: 6, paddingHorizontal: pad }}>
+          <Text mono style={{ fontSize: 11, color: c.muted, textDecorationLine: 'underline' }}>
+            {whole ? T('wgShowLess') : T('bdShowMore', { n: hidden })}
+          </Text>
+        </Pressable>
+      )}
     </View>
+  );
+}
+
+/** How much of a command the card shows before it says the rest is there. */
+export const SHOWN_CHARS = 240;
+export const SHOWN_LINES = 8;
+
+/** A command or a tool's input, cut where the card stops showing it: what is
+ *  drawn, and how many characters are left out. Nothing is cut where the whole
+ *  of it fits. */
+export function cut(text: string, chars = SHOWN_CHARS, lines = SHOWN_LINES): { shown: string; hidden: number } {
+  let end = Math.min(text.length, chars);
+  let at = -1;
+  for (let n = 0; n < lines; n++) {
+    at = text.indexOf('\n', at + 1);
+    if (at < 0) break;
+  }
+  if (at >= 0) end = Math.min(end, at);
+  return end >= text.length ? { shown: text, hidden: 0 } : { shown: text.slice(0, end), hidden: text.length - end };
+}
+
+/** What a waiting permission is for, whole: the command a shell call runs,
+ *  else every argument the tool was given. The daemon's `preview` is a line of
+ *  it cut for a list, and is what is left where the input says nothing. */
+export function askedFor(tool: string, input: any, preview: string): string {
+  if (tool === 'Bash' && typeof input?.command === 'string' && input.command) return input.command;
+  if (input && typeof input === 'object' && !Array.isArray(input) && Object.keys(input).length) return compactJson(input);
+  return preview;
+}
+
+/** The command in a waiting card, with the part past the card's length behind a
+ *  row that says how much there is and opens it. */
+function AskedFor({ text }: { text: string }) {
+  const c = useColors();
+  const T = useT();
+  const [whole, setWhole] = useState(false);
+  const part = cut(text);
+  const hidden = part.hidden > 0;
+  return (
+    <>
+      <Text mono selectable style={{ fontSize: 12.5, lineHeight: 12.5 * 1.5, color: c.ink }}>
+        {whole || !hidden ? text : `${part.shown}…`}
+      </Text>
+      {hidden && (
+        <Pressable accessibilityRole="button" onPress={() => setWhole((w) => !w)} hitSlop={6} style={{ marginTop: 6 }}>
+          <Text mono style={{ fontSize: 11.5, color: c.muted, textDecorationLine: 'underline' }}>
+            {whole ? T('wgShowLess') : T('bdShowMore', { n: part.hidden })}
+          </Text>
+        </Pressable>
+      )}
+    </>
   );
 }
 
@@ -826,10 +952,21 @@ export function ApprovalCard({ tool, input, preview, danger, decision, why, onDe
   const resolved = !!decision;
   const edit = tool === 'Edit' || tool === 'Write' || tool === 'MultiEdit';
   const money = isMoney(reason);
-  const path = edit ? relPath(String(input?.file_path ?? input?.path ?? preview.replace(/^\S+\s/, '') ?? ''), cwd) : '';
-  const decide = (d: 'allow' | 'allow_session' | 'deny') => {
+  const file = String(input?.file_path ?? input?.path ?? preview.replace(/^\S+\s/, '') ?? '');
+  const path = edit ? relPath(file, cwd, !resolved) : '';
+  // One answer per question. A second tap while the first is on its way would
+  // reach a computer that has already taken the answer, and say it failed.
+  // An answer that did not arrive frees the buttons for another try; one that
+  // did keeps them until the card turns into what was decided.
+  const [busy, setBusy] = useState(false);
+  const sending = React.useRef(false);
+  const decide = async (d: 'allow' | 'allow_session' | 'deny') => {
+    if (sending.current) return;
+    sending.current = true;
+    setBusy(true);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-    onDecide(d);
+    try { await onDecide(d); }
+    catch { sending.current = false; setBusy(false); }
   };
 
   if (resolved) {
@@ -866,11 +1003,11 @@ export function ApprovalCard({ tool, input, preview, danger, decision, why, onDe
   </View>;
 
   const buttons = (
-    <View style={{ flexDirection: 'row', gap: 8 }}>
-      <Pressable onPress={() => decide('deny')} style={({ pressed }) => [{ flex: 1, alignItems: 'center', padding: 10, borderRadius: 10, borderWidth: 1, borderColor: c.lineStrong }, pressed && { backgroundColor: c.fill }]}>
+    <View style={{ flexDirection: 'row', gap: 8, opacity: busy ? 0.5 : 1 }}>
+      <Pressable disabled={busy} onPress={() => void decide('deny')} style={({ pressed }) => [{ flex: 1, alignItems: 'center', padding: 10, borderRadius: 10, borderWidth: 1, borderColor: c.lineStrong }, pressed && { backgroundColor: c.fill }]}>
         <Text style={{ fontSize: 14, fontWeight: '600' }}>{T('deny')}</Text>
       </Pressable>
-      <Pressable onPress={() => decide('allow')} style={({ pressed }) => [{ flex: 1, alignItems: 'center', padding: 10, borderRadius: 10, backgroundColor: c.accent }, pressed && { opacity: 0.8 }]}>
+      <Pressable disabled={busy} onPress={() => void decide('allow')} style={({ pressed }) => [{ flex: 1, alignItems: 'center', padding: 10, borderRadius: 10, backgroundColor: c.accent }, pressed && { opacity: 0.8 }]}>
         <Text style={{ fontSize: 14, fontWeight: '600', color: '#FFFFFF' }}>{T('allow')}</Text>
       </Pressable>
     </View>
@@ -900,12 +1037,16 @@ export function ApprovalCard({ tool, input, preview, danger, decision, why, onDe
       </View>
       <View style={[{ borderRadius: 8, paddingVertical: 9, paddingHorizontal: 10 },
         danger ? { backgroundColor: c.dangerBg } : { backgroundColor: c.code, borderWidth: 1, borderColor: c.line }]}>
-        <Text mono selectable style={{ fontSize: 12.5, lineHeight: 12.5 * 1.5, color: c.ink }}>{edit ? path : tildeAll(preview)}</Text>
-        {edit && <View style={{ marginTop: 8, marginHorizontal: -10, borderRadius: 6, overflow: 'hidden' }}><DiffLines input={input} pad={10} max={8} /></View>}
+        {edit
+          ? <Text mono selectable style={{ fontSize: 12.5, lineHeight: 12.5 * 1.5, color: c.ink }}>{path}</Text>
+          : <AskedFor text={tildeAll(askedFor(tool, input, preview))} />}
+        {edit && <View style={{ marginTop: 8, marginHorizontal: -10, borderRadius: 6, overflow: 'hidden' }}><DiffLines input={input} pad={10} max={8} more /></View>}
       </View>
+      {/* Why the computer stopped to ask, in the guard's own words. */}
+      {!!reason && <Text selectable style={{ fontSize: 13, lineHeight: 19, color: danger ? c.danger : c.muted }}>{reason}</Text>}
       {buttons}
       {!danger && (
-        <Pressable onPress={() => decide('allow_session')} hitSlop={6} style={{ alignItems: 'center' }}>
+        <Pressable disabled={busy} onPress={() => void decide('allow_session')} hitSlop={6} style={{ alignItems: 'center', opacity: busy ? 0.5 : 1 }}>
           <Text style={{ fontSize: 12, color: c.muted, textDecorationLine: 'underline' }}>{T('allowSession', { tool })}</Text>
         </Pressable>
       )}

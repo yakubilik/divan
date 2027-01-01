@@ -395,7 +395,7 @@ same rules as the phone; what differs is what a browser has.
 **Where a call is placed.** A chat's head has a Call button about that chat
 (`kind: "chat"`, its `chat_id`), dialled to the chat's own computer: not to
 the computer that hears its dictation (`listener()`), which may be another
-one. The Machines page has one general call per computer (`kind: "general"`).
+one. The Machine header has a general call button for the focused computer (`kind: "general"`).
 A button is drawn only where that computer is connected and its
 `host.status` says `talk: true`; none where it says `false` or nothing. The
 panel holds one call at a time, and every other call button waits while it is

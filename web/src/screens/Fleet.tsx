@@ -25,7 +25,7 @@ import { Icon, P, Spinner, mono } from '../ui/kit';
 import { AgentOrb } from '../ui/orb';
 import { ORB_CONNECTING } from '../lib/orb';
 import {
-  Button, Card, Cell, EmptyState, NameCell, Quoted, Row, SectionHeader, Slider, StatusDot,
+  Button, Card, Cell, EmptyState, NameCell, Note, Quoted, Row, SectionHeader, Slider, StatusDot,
   Table, Tag, Well, type Column,
 } from '../ui/divan';
 import { ago, clock, cost, tilde, toolSummary, until, uptime, windowName } from '../lib/format';
@@ -137,39 +137,52 @@ const SESSIONS: Column[] = [
   { width: '96px' },
 ];
 
-function sessionRow(r: Running, live: Live, now: number,
+function sessionRow(r: Running, live: Live, now: number, online: boolean,
                     onOpen: () => void, onStop: () => void) {
   const chat = r.chat;
   const awaiting = chat.status === 'awaiting_approval';
   const since = live.since ?? chat.updated_at;
   const doing = live.tool ? `${live.tool} ${live.detail}`.trim() : t('wordRunningEllipsis');
+  const title = chat.title || t('newChat');
   return {
     key: `${r.hostKey}/${chat.id}`,
     tone: 'amber' as Tone,
-    wash: awaiting,
-    onClick: onOpen,
-    title: chat.title || t('newChat'),
+    wash: online && awaiting,
+    title,
     cells: [
-      <StatusDot state={awaiting ? 'asking' : 'running'} hollow={awaiting} />,
-      <NameCell title={chat.title || t('newChat')} note={tilde(chat.cwd)} />,
+      online
+        ? <StatusDot state={awaiting ? 'asking' : 'running'} hollow={awaiting} />
+        : <StatusDot state="quiet" hollow />,
+      <button
+        type="button" onClick={onOpen}
+        style={{
+          background: 'transparent', border: 'none', padding: 0, textAlign: 'left',
+          cursor: 'pointer', font: 'inherit', color: T.ink, minWidth: 0, width: '100%',
+        }}
+      >
+        <NameCell title={title} note={tilde(chat.cwd)} />
+      </button>,
       <Cell text={r.hostName} style={{ color: T.ink2 }} />,
       <>
         <Tag label={TOOL_NAMES[chat.provider] ?? chat.provider} />
         <Cell text={chat.effort ? `${chat.model} · ${chat.effort}` : chat.model} />
       </>,
       <Tag label={chat.perm_mode || t('fleetAsksFirst')} tone={permTone(chat.perm_mode)} />,
-      awaiting
-        ? <Cell text={live.approval || t('fleetWaitingForYouTo')} tone="amber" />
-        : <>
-            <AgentOrb state="working" label={doing} />
-            <Cell text={doing} tone={live.done ? 'ink3' : undefined} />
-          </>,
-      <Cell text={elapsed(now / 1000 - since)} tone={awaiting ? 'amber' : undefined} />,
+      !online
+        ? <Cell text={t('offline')} tone="ink3" />
+        : awaiting
+          ? <Cell text={live.approval || t('fleetWaitingForYouTo')} tone="amber" />
+          : <>
+              <AgentOrb state="working" label={doing} />
+              <Cell text={doing} tone={live.done ? 'ink3' : undefined} />
+            </>,
+      <Cell text={online ? elapsed(now / 1000 - since) : ''} tone={online && awaiting ? 'amber' : 'ink3'} />,
       <Cell text={cost(chat.total_cost_usd)} />,
       <span style={{ marginLeft: 'auto' }}>
-        {awaiting
-          ? <Button small face="amber" label={t('fleetAnswer')} onClick={onOpen} />
-          : <Button small face="outline" label={t('chatCompStop')} title={t('fleetStopThisTurn')} onClick={onStop} />}
+        {!online ? null
+          : awaiting
+            ? <Button small face="amber" label={t('fleetAnswer')} onClick={onOpen} />
+            : <Button small face="outline" label={t('chatCompStop')} title={t('fleetStopThisTurn')} onClick={onStop} />}
       </span>,
     ],
   };
@@ -177,14 +190,14 @@ function sessionRow(r: Running, live: Live, now: number,
 
 /** Every sign-in that has reported a window, grouped the way it is spent: one
  *  account on one machine. */
-function limitBlocks(hosts: Record<string, HostSlot>, order: string[]) {
+function limitBlocks(hosts: Record<string, HostSlot>, order: string[], nowSec: number) {
   const out: { key: string; host: string; label: string; id: string; windows: LimitWindow[] }[] = [];
   for (const k of order) {
     const slot = hosts[k];
     if (!slot) continue;
     for (const [id, windows] of Object.entries(slot.limits ?? {})) {
       const live = (windows ?? [])
-        .filter((w) => typeof w.utilization === 'number')
+        .filter((w) => typeof w.utilization === 'number' && (w.resets_at == null || w.resets_at > nowSec))
         .sort((a, b) => (b.utilization ?? 0) - (a.utilization ?? 0));
       if (!live.length) continue;
       out.push({
@@ -205,9 +218,14 @@ export function Fleet({ onOpenChat, onNewChat }: FleetProps) {
   const [live, setLive] = useState<Record<string, Live>>({});
   const [now, setNow] = useState(() => Date.now());
   const [busy, setBusy] = useState(false);
+  const [stopError, setStopError] = useState<string | null>(null);
 
   const running = useMemo(() => selectRunning(fleet), [fleet.hosts, fleet.order]);
-  const ticking = running.length > 0;
+  const onlineRunning = useMemo(
+    () => running.filter((r) => hosts[r.hostKey]?.status === 'online'),
+    [running, hosts],
+  );
+  const ticking = onlineRunning.length > 0;
 
   // Only the running rows need a second hand; when nothing runs the clock in
   // the page head is the only thing left to keep fresh.
@@ -257,8 +275,15 @@ export function Fleet({ onOpenChat, onNewChat }: FleetProps) {
   const openCost = running.reduce((n, r) => n + (Number(r.chat.total_cost_usd) || 0), 0);
   const onlineCount = order.filter((k) => hosts[k]?.status === 'online').length;
   const anyOnline = onlineCount > 0;
-  const blocks = useMemo(() => limitBlocks(hosts, order), [hosts, order]);
+  const blocks = useMemo(() => limitBlocks(hosts, order, now / 1000), [hosts, order, now]);
   const stamp = new Date(now);
+
+  const stopTurn = (hostKey: string, chatId: string) => {
+    setStopError(null);
+    interrupt(hostKey, chatId).catch((e: any) => {
+      setStopError(e?.message || t('chatPaneThatDidNotReach'));
+    });
+  };
 
   if (!order.length) {
     return (
@@ -342,22 +367,32 @@ export function Fleet({ onOpenChat, onNewChat }: FleetProps) {
         right={running.length ? t('fleetAcrossTheOpenChats', { cost: cost(openCost) }) : undefined}
         tone={awaiting ? 'amber' : undefined}
       >
-        {!!running.length && (
+        {!!onlineRunning.length && (
           <span style={{ marginLeft: 'auto' }}>
             <Button
               small face="outline" label={t('fleetStopEveryOne')}
-              onClick={() => { for (const r of running) interrupt(r.hostKey, r.chat.id).catch(() => {}); }}
+              onClick={() => {
+                setStopError(null);
+                for (const r of onlineRunning) {
+                  interrupt(r.hostKey, r.chat.id).catch((e: any) => {
+                    setStopError(e?.message || t('chatPaneThatDidNotReach'));
+                  });
+                }
+              }}
             />
           </span>
         )}
       </SectionHeader>
 
+      {!!stopError && <Note tone="red" icon={P.warn} title={stopError} />}
+
       <Table
         columns={SESSIONS}
         rows={running.map((r) => sessionRow(
           r, live[`${r.hostKey}/${r.chat.id}`] ?? EMPTY_LIVE, now,
+          hosts[r.hostKey]?.status === 'online',
           () => onOpenChat(r.hostKey, r.chat.id),
-          () => interrupt(r.hostKey, r.chat.id).catch(() => {}),
+          () => stopTurn(r.hostKey, r.chat.id),
         ))}
         empty={anyOnline
           ? t('fleetNothingIsRunningAnywhere')

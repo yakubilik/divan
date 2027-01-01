@@ -717,27 +717,39 @@ export const newItem = (snap: BoardSnapshot, project: string): NewItem => ({
   priority: 'medium', labels: [], column: null,
 });
 
+/** Which face of the board a new item is written from. The board's is the
+ *  product's active sprint where it has one; the backlog's lists what is in no
+ *  sprint and not finished. */
+export type BoardFace = 'board' | 'backlog';
+
 /** The columns a new item may land in, the first its own. Only the admin has a
  *  choice. The agent's starts at Queued and never in progress or finished:
- *  writing one down files no ticket, so it would say work that nobody does. */
-export function landings(snap: Pick<BoardSnapshot, 'you'>, agent: boolean): DivanColumn[] {
+ *  writing one down files no ticket, so it would say work that nobody does.
+ *  Written from the backlog, nothing lands finished: the backlog does not list
+ *  finished items, so it would be nowhere to be seen. */
+export function landings(snap: Pick<BoardSnapshot, 'you'>, agent: boolean, face: BoardFace = 'board'): DivanColumn[] {
   if (!snap.you.admin) return ['ice_box'];
-  return agent ? ['queued', 'ice_box'] : ['ice_box', 'queued', 'in_progress', 'done'];
+  if (agent) return ['queued', 'ice_box'];
+  return face === 'backlog' ? ['ice_box', 'queued', 'in_progress'] : ['ice_box', 'queued', 'in_progress', 'done'];
 }
 
-export const landing = (snap: Pick<BoardSnapshot, 'you'>, d: NewItem): DivanColumn => {
-  const may = landings(snap, d.agent);
+export const landing = (snap: Pick<BoardSnapshot, 'you'>, d: NewItem, face: BoardFace = 'board'): DivanColumn => {
+  const may = landings(snap, d.agent, face);
   return d.column && may.includes(d.column) ? d.column : may[0];
 };
 
-/** `board.item.create`, or null while there is nothing to send. */
-export function createOf(snap: Pick<BoardSnapshot, 'you'>, d: NewItem): Record<string, unknown> | null {
+/** `board.item.create`, or null while there is nothing to send. Written on the
+ *  board's face of a product with an active sprint, it goes into that sprint,
+ *  which is what that face shows; from the backlog, into none. */
+export function createOf(snap: Pick<BoardSnapshot, 'you' | 'sprints'>, d: NewItem, face: BoardFace = 'board'): Record<string, unknown> | null {
   const title = d.title.trim().replace(/\s+/g, ' ');
   if (!title || !d.project) return null;
+  const sprint = face === 'board' ? activeSprint(snap, d.project) : null;
   return {
     project_id: d.project, title, summary: d.summary.trim(), priority: d.priority, labels: d.labels,
-    column: landing(snap, d),
+    column: landing(snap, d, face),
     assignee: d.agent ? { kind: 'agent' } : { kind: 'person', ...(d.person ? { key: d.person } : {}) },
+    ...(sprint ? { sprint_id: sprint.id } : {}),
   };
 }
 
@@ -879,9 +891,9 @@ export const KIND_LABEL: Record<BoardKind, Key> = {
 };
 export const kindOf = (item: BoardItem): BoardKind => item.kind ?? 'task';
 
-export const sprintsOf = (snap: BoardSnapshot, project: string): BoardSprint[] => (
+export const sprintsOf = (snap: Pick<BoardSnapshot, 'sprints'>, project: string): BoardSprint[] => (
   (snap.sprints ?? []).filter((s) => s.project_id === project));
-export const activeSprint = (snap: BoardSnapshot, project: string): BoardSprint | null => (
+export const activeSprint = (snap: Pick<BoardSnapshot, 'sprints'>, project: string): BoardSprint | null => (
   sprintsOf(snap, project).find((s) => s.state === 'active') ?? null);
 
 /** The daemon's order in a sprint or the backlog (`divan.plan_order`): the

@@ -66,21 +66,28 @@ def _rule(category: str, pattern: str, why: str, flags: int = 0) -> Rule:
     return Rule(category, re.compile(pattern, flags), why)
 
 
+# `git` and up to eight of its own options (`-C DIR`, `-c KEY=VALUE`,
+# `--git-dir DIR`, `--bare`), read without going back over them: a line made
+# of nothing else is read in the same time from each `git` in it.
+_GIT = r"\bgit(?>(?:\s+(?:(?:-[Cc]|--(?:git-dir|work-tree|namespace|exec-path))\s+\S+|-\S+)){0,8})\s+"
+
 # What a regex can still say: these have one spelling, and no path to resolve.
 # They are matched against the command's *code* — quoted strings and heredoc
 # bodies blanked out (`_code`) — so a commit message or a JSON file that
-# mentions one is not one. `rm`, `git push`, `find`, `chmod`, `kill*`, the
+# mentions one is not one, while a command another one runs is
+# (`git submodule foreach git reset --hard`, `find … -execdir git reset --hard`,
+# `ssh host git reset --hard`). `rm`, `git push`, `find`, `chmod`, `kill*`, the
 # shutdown family, a download piped into a shell and the money and exposure
 # commands are parsed instead, further down.
 RULES = [
+    _rule(DESTRUCTION, _GIT + r"reset\b[^|;&\n]{0,256}?\s--hard\b", "git reset --hard throws away uncommitted work"),
+    _rule(DESTRUCTION, _GIT + r"(?:filter-branch|filter-repo)\b", "rewrites git history"),
     _rule(DESTRUCTION, r"\bdd\s+[^|;&\n]*\bof=/dev/", "dd onto a disk"),
     _rule(DESTRUCTION, r"\bmkfs\.", "formats a disk"),
     _rule(DESTRUCTION, r"\bdiskutil\s+(?:\S+\s+)?(?:erase\w*|zeroDisk|randomDisk|secureErase|"
                        r"partitionDisk|reformat|deleteContainer|deleteVolume)\b", "erases a disk"),
     _rule(DESTRUCTION, r">\s*/dev/r?(?:sd[a-z]|disk\d)", "writes straight onto a disk"),
     _rule(DESTRUCTION, r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:", "a fork bomb"),
-    _rule(DESTRUCTION, r"\bgit\s+reset\s+--hard\b", "git reset --hard throws away uncommitted work"),
-    _rule(DESTRUCTION, r"\bgit\s+(?:filter-branch|filter-repo)\b", "rewrites git history"),
     _rule(DESTRUCTION, r"security\s+delete-(?:keychain|generic-password|internet-password)",
           "deletes from the keychain"),
     _rule(DESTRUCTION, r"\blaunchctl\s+(?:unload|bootout|disable|remove)\b",
@@ -115,12 +122,33 @@ _SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "fish"}
 _INTERPRETERS = re.compile(r"^(?:python[0-9.]*|node|nodejs|deno|bun|perl|ruby|osascript)$")
 _SQL_CLIENTS = {"sqlite3", "psql", "mysql", "mariadb", "mongosh", "mongo", "redis-cli"}
 _POWER = {"shutdown", "reboot", "halt", "poweroff"}
-# Words that run the command after them, so the command is the next word.
-_WRAPPERS = {"command", "builtin", "exec", "nohup", "time", "nice", "env", "noglob",
-             "xargs", "caffeinate", "npx", "bunx", "pnpx"}
+# Words that run the command after them, so the command comes after their
+# options, and the options of each that take the next word as their value.
+_NPX_TAKES_VALUE = frozenset({"-p", "--package"})
+_TIMEOUT_TAKES_VALUE = frozenset({"-s", "--signal", "-k", "--kill-after"})
+_WRAPPERS: dict[str, frozenset[str]] = {
+    "command": frozenset(), "builtin": frozenset(), "nohup": frozenset(), "noglob": frozenset(),
+    "setsid": frozenset(), "exec": frozenset({"-a"}),
+    "time": frozenset({"-f", "-o", "--format", "--output"}),
+    "nice": frozenset({"-n", "--adjustment"}),
+    "env": frozenset({"-u", "--unset", "-C", "--chdir", "-P", "-S", "--split-string"}),
+    "xargs": frozenset({"-n", "-I", "-J", "-L", "-P", "-R", "-S", "-s", "-d", "-E", "-a", "--max-args",
+                        "--max-lines", "--max-procs", "--max-chars", "--delimiter", "--arg-file"}),
+    "caffeinate": frozenset({"-t", "-w"}),
+    "stdbuf": frozenset({"-i", "-o", "-e", "--input", "--output", "--error"}),
+    "npx": _NPX_TAKES_VALUE, "bunx": _NPX_TAKES_VALUE, "pnpx": _NPX_TAKES_VALUE,
+    "timeout": _TIMEOUT_TAKES_VALUE, "gtimeout": _TIMEOUT_TAKES_VALUE,
+}
+# How many words after its options are the wrapper's own: `timeout 60 cmd`.
+_WRAPPER_WORDS = {"timeout": 1, "gtimeout": 1}
+# Shell words in front of a command that are not one: `for …; do X`, `if …; then X`, `! X`.
+_KEYWORDS = {"if", "then", "elif", "else", "do", "while", "until", "!"}
 _SUDO_TAKES_VALUE = {"-u", "-g", "-h", "-p", "-C", "-D", "-U", "-T", "-R"}
 _GIT_TAKES_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
 _OPERATORS = frozenset(";<>|&\n")
+# What a run of operator characters is made of: redirections, and the words
+# that end one command and start the next.
+_OPERATOR_PIECE = re.compile(r"&>>|&>|<<<|<<|<>|<&|>>|>&|>\||<|>|&&|\|\||\|&|;;|\||;|&|\n")
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _SUBSTITUTION = re.compile(r"\$\(([^()]*)\)|`([^`]*)`")
 _GLOB = re.compile(r"[*?\[]|(?<!\$)\{")
@@ -305,48 +333,91 @@ def _tokens(cmd: str) -> list[str]:
         return [t.strip("\"'") for t in re.findall(r"[;<>|&\n]+|[^\s;<>|&]+", cmd)]
 
 
+def _is_redirect(op: str) -> bool:
+    return "<" in op or ">" in op
+
+
 def _segments(tokens: list[str]) -> list[tuple[list[str], str]]:
     """Each command of a pipeline or chain, and the operator in front of it.
 
-    The far side of a redirect arrives as a segment of its own, behind `>`,
-    `>>` or `<`: it is a file, not a command.
+    A redirection takes the one word after it, wherever it stands in the
+    command: `2>/dev/null rm -rf x` runs `rm -rf x`. Each arrives after its
+    command as a segment of its own, that word alone behind the operator
+    (`>`, `>>`, `<`, `<<<`, `&>`, `>&`…), led by the descriptor it names when
+    one is written (`2>`): it is a file, not a command.
     """
     out: list[tuple[list[str], str]] = []
     cur: list[str] = []
+    redirects: list[tuple[list[str], str]] = []
     op = ""
+    pending: str | None = None        # a redirection waiting for its word
     for t in tokens:
         if t and set(t) <= _OPERATORS:
-            if cur:
-                out.append((cur, op))
-            cur, op = [], t
+            for piece in _OPERATOR_PIECE.findall(t):
+                if _is_redirect(piece):
+                    fd = cur.pop() if cur and cur[-1].isdigit() and len(cur[-1]) < 3 else ""
+                    pending = fd + piece
+                    continue
+                pending = None
+                if cur:
+                    out.append((cur, op))
+                out.extend(redirects)
+                cur, redirects, op = [], [], piece
+        elif pending is not None:
+            redirects.append(([t], pending))
+            pending = None
         else:
             cur.append(t)
     if cur:
         out.append((cur, op))
+    out.extend(redirects)
     return out
 
 
 def _command(words: list[str]) -> tuple[str, list[str], bool]:
-    """The program a segment really runs, its arguments, and whether under sudo."""
+    """The program a segment really runs, its arguments, and whether under sudo.
+
+    What stands in front of it is looked through: assignments, `sudo`, the
+    wrappers and their options, the shell's own words (`do`, `then`, `!`, a
+    `case` pattern, a function's name) and the brackets of a group.
+    """
     words = list(words)
     if words and words[-1] != ")":
         words[-1] = words[-1].rstrip(")") or words[-1]
     sudo = False
+    first = True            # whether nothing but shell words came before
     i = 0
     while i < len(words):
-        w = words[i].lstrip("({") if i == 0 or words[i] in ("(", "{") else words[i]
+        w = words[i].lstrip("({") if first or words[i] in ("(", "{") else words[i]
         name = os.path.basename(w)
         if not w or _ASSIGNMENT.match(w):
             i += 1
+        elif first and name in _KEYWORDS:
+            i += 1
+        elif first and name == "case":
+            # `case WORD in PATTERN) X`: the command is after the pattern.
+            i = next((n + 1 for n in range(i + 1, len(words)) if words[n].endswith(")")), len(words))
+        elif first and name == "function":
+            i += 2
+        elif first and len(words) > i + 1 and w.endswith(")"):
+            i += 1              # a later `case` pattern, or `f()` in front of `{`
         elif name in ("sudo", "doas"):
             sudo = True
+            first = False
             i += 1
             while i < len(words) and words[i].startswith("-"):
                 i += 2 if words[i] in _SUDO_TAKES_VALUE else 1
         elif name in _WRAPPERS:
+            first = False
+            takes = _WRAPPERS[name]
             i += 1
-            while i < len(words) and (words[i].startswith("-") or _ASSIGNMENT.match(words[i])):
-                i += 1
+            while i < len(words) and ((words[i].startswith("-") and words[i] != "-")
+                                      or _ASSIGNMENT.match(words[i])):
+                if words[i] == "--":
+                    i += 1
+                    break
+                i += 2 if words[i] in takes else 1
+            i += _WRAPPER_WORDS.get(name, 0)
         else:
             return name, words[i + 1:], sudo
     return "", [], sudo
@@ -486,11 +557,22 @@ def _rm_reason(args: list[str], root: Path, here: Path | None, git_bash: bool = 
 
 
 def _git_reason(args: list[str]) -> str | None:
-    """Destruction: a force-push, which rewrites history others already have."""
+    """Destruction: a force-push, which rewrites history others already have;
+    `reset --hard`, which throws away uncommitted work; a history rewrite.
+
+    Read after git's own options (`-C DIR`, `-c KEY=VALUE`, `--git-dir=…`),
+    wherever the subcommand's flags stand."""
     i = 0
     while i < len(args) and args[i].startswith("-"):
         i += 2 if args[i] in _GIT_TAKES_VALUE else 1
-    if i >= len(args) or args[i] != "push":
+    if i >= len(args):
+        return None
+    sub = args[i]
+    if sub == "reset" and "--hard" in args[i + 1:]:
+        return f"{DESTRUCTION}: git reset --hard throws away uncommitted work"
+    if sub in ("filter-branch", "filter-repo"):
+        return f"{DESTRUCTION}: rewrites git history"
+    if sub != "push":
         return None
     short, long, rest = _flags(args[i + 1:])
     if "f" in short or long & {"--force", "--force-with-lease", "--force-if-includes", "--mirror"}:
@@ -664,7 +746,15 @@ def _mark_secrets(cmd: str) -> str:
     def one(m: re.Match) -> str:
         if not _live(cmd, m.start()):
             return m.group(0)
-        for words, _op in _segments(_tokens(m.group(1) or m.group(2) or "")):
+        name, args, words = "", [], []
+        for seg, op in _segments(_tokens(m.group(1) or m.group(2) or "")):
+            if _is_redirect(op):
+                # `$(cat < ~/.ssh/id_rsa)` reads the file as `$(cat ~/.ssh/id_rsa)` does,
+                # and so does the shell's own `$(< ~/.ssh/id_rsa)`.
+                if op.lstrip("0123456789") in ("<", "<>") and _reads_secret(name or "cat", args + seg, words):
+                    return _SECRET_WORD
+                continue
+            words = seg
             name, args, _sudo = _command(words)
             if _reads_secret(name, args, words):
                 return _SECRET_WORD
@@ -837,6 +927,22 @@ def _expand(arg: str, known: dict[str, str]) -> str | None:
     return None if missing else out
 
 
+def _cd_destination(name: str, args: list[str]) -> str | None:
+    """The folder `cd`/`pushd` ARGS names, past its options; None when the
+    command itself does not say (`cd -`, `popd`, `pushd +1`)."""
+    if name == "popd":
+        return None
+    n = 0
+    while n < len(args) and args[n].startswith("-") and args[n] != "-":
+        n += 1
+        if args[n - 1] == "--":
+            break
+    if n >= len(args):
+        return "~" if name == "cd" else None
+    dest = args[n]
+    return None if dest == "-" or (name == "pushd" and re.match(r"^[+-]\d+$", dest)) else dest
+
+
 def _parsed_reason(cmd: str, root: Path, here: Path | None, depth: int = 0,
                    tmpdir: str | None = None, git_bash: bool = False,
                    held: Set[str] = frozenset()) -> str | None:
@@ -872,8 +978,10 @@ def _parsed_reason(cmd: str, root: Path, here: Path | None, depth: int = 0,
             if "<" in op:
                 if _CREDENTIALS.pattern.search(target):
                     return _CREDENTIALS.reason()
-                if op.endswith("<<<") and _holds_secret([target], secret_vars):
-                    # A here-string feeds the command in front of it, as a pipe would.
+                # A here-string, or a key file given as stdin, feeds the command
+                # in front of it, as a pipe would.
+                if (op.endswith("<<<") and _holds_secret([target], secret_vars)) or \
+                        (op.lstrip("0123456789") in ("<", "<>") and _SECRET_FILE.search(target)):
                     reason = _send_secret_reason(name, args, True)
                     if reason:
                         return reason
@@ -892,11 +1000,13 @@ def _parsed_reason(cmd: str, root: Path, here: Path | None, depth: int = 0,
         if not piped:
             fed_secret = False
         reason = None
-        if name == "cd":
+        if name in ("cd", "pushd", "popd"):
             # Where the commands after this one run. A `cd` that cannot be
-            # followed leaves every relative path after it unknown.
-            dest = next((a for a in args if a != "--"), "~")
-            here = _resolve(dest, here, git_bash)
+            # followed leaves every relative path after it unknown: `cd -`
+            # goes back to a folder this command does not name, and so do
+            # `popd` and `pushd +1`.
+            dest = _cd_destination(name, args)
+            here = None if dest is None else _resolve(dest, here, git_bash)
         elif name == "rm":
             # Root can delete what the system needs, recursive or not.
             if not sudo and known:
@@ -947,9 +1057,11 @@ def _parsed_reason(cmd: str, root: Path, here: Path | None, depth: int = 0,
     return None
 
 
-# What a keychain value piped into these still ends up as: the tool's output.
+# What a keychain value piped into these still ends up as: their own output,
+# which goes on down the pipeline, into a file, or into the transcript.
 _SHOWS = {"cat", "head", "tail", "tee", "less", "more", "xxd", "od", "hexdump", "echo", "printf",
-          "base64", "strings", "rev", "nl", "column", "jq"}
+          "base64", "strings", "rev", "nl", "column", "jq", "sed", "awk", "gawk", "grep", "egrep",
+          "fgrep", "rg", "cut", "tr", "sort", "uniq", "fold", "paste", "iconv"}
 
 PRINTS_SECRET = (
     "Not run: this prints a keychain value, and whatever a command prints goes into the "
@@ -980,14 +1092,72 @@ PRINTS_ACCOUNT_TOKENS = (
     "(mac-bekci `accounts.py --all`).")
 
 
-def prints_secret(cmd: str) -> str | None:
+# Readers that print a file they are given, for Divan's config.
+_DUMPERS = {"cat", "less", "more", "bat", "nl", "head", "tail", "awk", "strings", "xxd", "od", "hexdump"}
+# Files a descriptor written into is still shown from.
+_SHOWN_FILES = {"/dev/stdout", "/dev/stderr", "/dev/tty", "/dev/fd/1", "/dev/fd/2"}
+_REDIRECTION = re.compile(r"^(\d*)(&?)([<>]+)(&?)\|?$")
+
+
+def _outputs(redirects: list[tuple[list[str], str]], piped: str) -> dict[int, str]:
+    """Where a command's stdout (1) and stderr (2) end up: "shown" (the
+    transcript), "pipe" (the next command of the pipeline) or "file".
+
+    `piped` is the operator to the next command ("|", "|&" or ""). The pipe is
+    set up first, then the redirections in their order, as the shell does:
+    `>f 2>&1` puts both in f, `2>&1 >f` only stdout."""
+    dest = {1: "pipe" if piped else "shown", 2: "pipe" if piped == "|&" else "shown"}
+    for words, op in redirects:
+        m = _REDIRECTION.match(op)
+        if not m or "<" in m.group(3):
+            continue
+        target = words[0] if words else ""
+        fds = (1, 2) if m.group(2) else (int(m.group(1) or 1),)
+        if m.group(4):                              # `2>&1`, `>&2`: a copy of another one
+            where = dest.get(int(target), "shown") if target.isdigit() else "shown"
+        else:
+            where = "shown" if target in _SHOWN_FILES else "file"
+        for fd in fds:
+            if fd in dest:
+                dest[fd] = where
+    return dest
+
+
+def _reaches_transcript(segs: list[tuple[list[str], str]], i: int, fds: set[int]) -> bool:
+    """Whether what the command at `segs[i]` writes on `fds` is shown: written
+    there, or carried along the pipeline by commands that only pass it on,
+    until one consumes it or it goes into a file."""
+    while True:
+        j = i + 1
+        redirects = []
+        while j < len(segs) and _is_redirect(segs[j][1]):
+            redirects.append(segs[j])
+            j += 1
+        piped = segs[j][1] if j < len(segs) and segs[j][1] in ("|", "|&") else ""
+        dest = _outputs(redirects, piped)
+        ends = {dest[fd] for fd in fds}
+        if "shown" in ends:
+            return True
+        if "pipe" not in ends:
+            return False
+        name, args, _sudo = _command(segs[j][0])
+        if name not in _SHOWS or (name in ("grep", "egrep", "fgrep", "rg")
+                                  and {"-q", "--quiet", "--silent"} & set(args)):
+            return False                            # consumed: `| program --password-stdin`
+        i, fds = j, {1}
+
+
+def prints_secret(cmd: str, depth: int = 0) -> str | None:
     """Why this command must not run: it would print a keychain value. Else None.
 
-    `security find-generic-password -w` (or `-g`, which prints it to stderr) as a
-    command of its own, or piped into something that only shows it. Inside
-    `$(…)` or backticks its output is a value handed to another command, which
-    is the way to use a key; piped into a program that consumes it, likewise.
-    Asked in every permission mode — no approval makes printing a key safe.
+    `security find-generic-password -w` (or `-g`, which prints it to stderr)
+    whose output reaches the transcript: as a command of its own, or piped
+    through commands that only pass it on (`| xxd -r -p`, `| sed …`) to the
+    end. Inside `$(…)` or backticks its output is a value handed to another
+    command, which is the way to use a key; piped into a program that
+    consumes it, or into a file, likewise. A script handed to `bash -c` or
+    `eval` is read the same way. Asked in every permission mode — no approval
+    makes printing a key safe.
 
     The item `sudo_secret` names is refused however it is read, `$(…)` included,
     and so is running the askpass script by hand: sudo -A is the only reader
@@ -997,7 +1167,7 @@ def prints_secret(cmd: str) -> str | None:
         return askpass.REFUSED
     if _DIVAN_CONFIG.search(cmd or "") and _DUMPS_ACCOUNTS.search(cmd):
         return PRINTS_ACCOUNT_TOKENS
-    if not cmd or "security" not in cmd:
+    if not cmd or depth > 4 or ("security" not in cmd and not _DIVAN_CONFIG.search(cmd)):
         return None
     try:
         flat = _inline_heredocs(cmd)
@@ -1008,24 +1178,25 @@ def prints_secret(cmd: str) -> str | None:
     except Exception:
         return None
     for i, (words, op) in enumerate(segs):
-        if op in (">", ">>", "<"):
+        if _is_redirect(op):
             continue
         name, args, _sudo = _command(words)
+        if name in _SHELLS or name == "eval":
+            script = " ".join(args) if name == "eval" else next(
+                (args[n + 1] for n, a in enumerate(args[:-1])
+                 if a.startswith("-") and not a.startswith("--") and "c" in a), None)
+            reason = prints_secret(script, depth + 1) if script else None
+            if reason:
+                return reason
+            continue
+        if name in _DUMPERS and _DIVAN_CONFIG.search(cmd):
+            return PRINTS_ACCOUNT_TOKENS
         if name != "security" or args[:1] not in (["find-generic-password"], ["find-internet-password"]):
             continue
-        if "-w" not in args and "-g" not in args:
-            continue
-        nxt = segs[i + 1] if i + 1 < len(segs) else None
-        if nxt and nxt[1] in (">", ">>"):
-            # `-w` prints on stdout, `-g` on stderr; `2>` sends only stderr away
-            stderr_only = words[-1] == "2"
-            if not stderr_only or "-w" not in args:
-                continue    # into a file: not the transcript
+        # `-w` prints the value on stdout, `-g` on stderr.
+        fds = {fd for flag, fd in (("-w", 1), ("-g", 2)) if flag in args}
+        if fds and _reaches_transcript(segs, i, fds):
             return _prints_secret_reason()
-        if nxt and nxt[1] == "|":
-            if _command(nxt[0])[0] not in _SHOWS:
-                continue
-        return _prints_secret_reason()
     return None
 
 
@@ -1072,9 +1243,16 @@ def destructive_reason(cmd: str, cwd: str | None = None, at: str | None = None,
 SECRET_PATTERNS = [f.pattern for f in FAMILIES]
 
 
-def redact(text: str) -> str:
-    if not text:
-        return text
+# How far past a cut a key may still end and be found whole: further than the
+# PEM block of a 4096-bit RSA key reaches.
+_CUT_MARGIN = 8192
+
+# A private key block whose END line is not in the text (a tool printed part of
+# a key file): from its BEGIN line on, everything a key block is written with.
+_OPEN_PEM = re.compile(r"-----BEGIN [A-Z0-9 ]{0,64}PRIVATE KEY-----[A-Za-z0-9+/=\s:,\\\-]*+")
+
+
+def _blanked(text: str) -> str:
     # The values of the keychain items the daemon knows (secret_values.py): a
     # plain password has no shape for the families to find.
     text = secret_values.scrub(text)
@@ -1084,7 +1262,27 @@ def redact(text: str) -> str:
         out.append("••••••")
         pos = h.end
     out.append(text[pos:])
-    return "".join(out)
+    return _OPEN_PEM.sub("••••••", "".join(out))
+
+
+def redact(text: str, keep: int | None = None) -> str:
+    """`text` with every key blanked. `keep`: the caller keeps only that many
+    characters, so only the start of `text` is looked through, as far as gives
+    that many blanked characters and a margin more: a key the cut runs through
+    then starts past what is kept, however many keys before it shrank to a
+    blank. A tool that prints megabytes costs what its first pages do; one
+    that prints little but keys, about what reading it all once does."""
+    if not text:
+        return text
+    if keep is None:
+        return _blanked(text)
+    limit = keep + _CUT_MARGIN
+    while True:
+        done = _blanked(text[:limit])
+        if limit >= len(text) or len(done) >= keep + _CUT_MARGIN:
+            return done[:keep]
+        # Further by as much as the text read shrank, and four times as far at least.
+        limit = max(limit * 4, limit * (keep + _CUT_MARGIN) // max(len(done), 1))
 
 
 # Files the phone must never be handed even when they sit inside an allowed
@@ -1186,14 +1384,25 @@ class PathPolicy:
         return None
 
     def list_projects(self) -> list[dict]:
+        """The folders one level under each allowed root. One the daemon may
+        not enter (another user's, mode 700) is left out, and a root it may
+        not read gives none; the rest are listed all the same."""
         out = []
         for r in self.roots:
-            if not r.is_dir():
+            try:
+                children = sorted(r.iterdir()) if r.is_dir() else []
+            except OSError:
                 continue
-            for child in sorted(r.iterdir()):
-                if child.is_dir() and not child.name.startswith("."):
-                    out.append({"path": str(child), "name": child.name,
-                                "is_git": (child / ".git").exists()})
+            for child in children:
+                if child.name.startswith("."):
+                    continue
+                try:
+                    if not child.is_dir() or not os.access(child, os.R_OK | os.X_OK):
+                        continue
+                    is_git = (child / ".git").exists()
+                except OSError:
+                    continue
+                out.append({"path": str(child), "name": child.name, "is_git": is_git})
         return out
 
 

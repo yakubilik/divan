@@ -102,19 +102,36 @@ function Sheet({ entries, groups, people, chat, onMove, onOwner, onNewGroup, onC
  *  happens. The chat's own menu and its row in the list both ask it, so it is
  *  one dialog rather than two that drift. */
 export function DeleteChatDialog({ onDelete, onClose }: {
-  onDelete: () => void;
+  onDelete: () => unknown;
   onClose: () => void;
 }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await onDelete();
+      onClose();
+    } catch (e: any) {
+      setError(e?.message ?? t('terminalThatDidNotWork'));
+      setBusy(false);
+    }
+  };
+
   return (
     <Modal onClose={onClose} width={440}>
       <div style={{ padding: 20 }}>
         <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 8 }}>{t('deleteChat')}</div>
-        <div style={{ fontSize: 13, color: C.mute, lineHeight: '19px', marginBottom: 16 }}>
+        <div style={{ fontSize: 13, color: C.mute, lineHeight: '19px', marginBottom: error ? 10 : 16 }}>
           {t('chatDeleteWholeHistory')}
         </div>
+        {error && <div role="alert" style={{ fontSize: 12, color: C.danger, marginBottom: 12 }}>{error}</div>}
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
           <Btn onClick={onClose}>{t('cancel')}</Btn>
-          <Btn kind="danger" onClick={() => { onDelete(); onClose(); }}>{t('delete')}</Btn>
+          <Btn kind="danger" disabled={busy} onClick={() => { void submit(); }}>{t('delete')}</Btn>
         </div>
       </div>
     </Modal>
@@ -126,38 +143,56 @@ export function ChatMenu({ chat, groups, people = [], onUpdate, onNewGroup, onDe
   groups: Group[];
   /** Who shares the computer this chat is on. */
   people?: string[];
-  onUpdate: (patch: Record<string, any>) => void;
+  onUpdate: (patch: Record<string, any>) => unknown;
   /** Make a group by this name and put this chat in it. */
   onNewGroup: (name: string) => Promise<unknown>;
-  onDelete: () => void;
+  onDelete: () => unknown;
   onClose: () => void;
 }) {
   const [renaming, setRenaming] = useState(false);
   // The name as the header and the list show it, not with the project in front.
   const [title, setTitle] = useState(() => bareTitle(chat.title, chat.cwd, chat.project));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [grouping, setGrouping] = useState(false);
+
+  const apply = (patch: Record<string, any>) => {
+    Promise.resolve(onUpdate(patch)).catch((e) => window.alert(e?.message ?? t('terminalThatDidNotWork')));
+  };
 
   const entries: Entry[] = [
     { label: t('rename'), icon: P.gear, keepOpen: true, onPick: () => setRenaming(true) },
     {
       label: chat.pinned ? t('unpin') : t('pin'),
       icon: P.bolt,
-      onPick: () => onUpdate({ pinned: chat.pinned ? 0 : 1 }),
+      onPick: () => apply({ pinned: chat.pinned ? 0 : 1 }),
     },
     {
       label: chat.archived ? t('unarchive') : t('archive'),
       icon: P.layout,
-      onPick: () => onUpdate({ archived: chat.archived ? 0 : 1 }),
+      onPick: () => apply({ archived: chat.archived ? 0 : 1 }),
     },
     { label: t('deleteChat'), icon: P.x, danger: true, keepOpen: true, onPick: () => setConfirming(true) },
   ];
 
   if (renaming) {
+    const submitRename = async () => {
+      if (busy) return;
+      setBusy(true);
+      setError(null);
+      try {
+        await onUpdate({ title: title.trim() || chat.title });
+        onClose();
+      } catch (e: any) {
+        setError(e?.message ?? t('terminalThatDidNotWork'));
+        setBusy(false);
+      }
+    };
     return (
       <Modal onClose={onClose} width={440}>
         <form
-          onSubmit={(e) => { e.preventDefault(); onUpdate({ title: title.trim() || chat.title }); onClose(); }}
+          onSubmit={(e) => { e.preventDefault(); void submitRename(); }}
           style={{ padding: 20 }}
         >
           <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 12 }}>{t('chatMenuRenameChat')}</div>
@@ -167,12 +202,13 @@ export function ChatMenu({ chat, groups, people = [], onUpdate, onNewGroup, onDe
             style={{
               width: '100%', boxSizing: 'border-box', height: 38, padding: '0 12px',
               background: C.bg, border: `1px solid ${C.border}`, borderRadius: R.input,
-              outline: 'none', fontSize: 14, color: C.text, marginBottom: 16,
+              outline: 'none', fontSize: 14, color: C.text, marginBottom: error ? 8 : 16,
             }}
           />
+          {error && <div role="alert" style={{ fontSize: 12, color: C.danger, marginBottom: 12 }}>{error}</div>}
           <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
             <Btn onClick={onClose}>{t('cancel')}</Btn>
-            <Btn kind="primary" type="submit">{t('save')}</Btn>
+            <Btn kind="primary" type="submit" disabled={busy}>{t('save')}</Btn>
           </div>
         </form>
       </Modal>
@@ -192,8 +228,8 @@ export function ChatMenu({ chat, groups, people = [], onUpdate, onNewGroup, onDe
       entries={entries} groups={groups} people={people} chat={chat}
       // Daily is out of every group and every product: a chat the computer
       // filed under a product would otherwise stay listed there.
-      onMove={(groupId) => onUpdate(groupId ? { group_id: groupId } : { group_id: null, project_id: '' })}
-      onOwner={(name) => onUpdate({ owner: name })}
+      onMove={(groupId) => apply(groupId ? { group_id: groupId } : { group_id: null, project_id: '' })}
+      onOwner={(name) => apply({ owner: name })}
       onNewGroup={() => setGrouping(true)}
       onClose={onClose}
     />
