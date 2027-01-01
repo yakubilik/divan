@@ -63,6 +63,8 @@ export interface Chat {
    *  daemon older than the product's Today. */
   task?: string | null;
   done?: string | null;
+  /** When each line of `done` first appeared, in seconds. */
+  done_times?: number[] | null;
   /** When a turn last ended here, and whether it ended in an error; when
    *  somebody last looked (`chat.seen`, from any screen); and what the chat
    *  left running in the background after its turn ended. Absent from a

@@ -307,7 +307,11 @@ that moves a card closes the gap behind it and opens one where it goes.
 `ice_box`, holds the ticket for as long as it stays there (`ustabasi hold`; a
 running one is stopped, its branch and session kept). Moved to `queued` or
 `in_progress`, the ticket goes on where it was. A held ticket is `held: true`
-with `status: "queued"` in `ustabasi.list`.
+with `status: "queued"` in `ustabasi.list`. `ustabasi.list` also takes an
+optional `closed_limit` (default 30) capping how many finished (`done` or
+`cancelled`) tickets are returned alongside all open and failed ones, reports
+`closed_total` on the reply, and carries `depends_status` on a ticket with
+`depends_on` (the dependency's status before trimming, or `"missing"`).
 
 **A card has two faces.** The human face is `title` — one line — and `summary`,
 two or three sentences. The agent face is `goal`, `done_criteria`, `verify_cmd`,
@@ -925,6 +929,9 @@ CLI's task type (`local_agent`, `local_bash`, `local_workflow`, …). `bg` is em
 the CLI closes and when the daemon starts. A row is lit, worst news first: awaiting
 approval, running, background work, then `done_at > seen_at` (green, or red when
 `done_failed`). An idle session with background work under three hours old is not reaped.
+Alongside `task` and `done`, `done_times` records the timestamp (in seconds) when
+each line of `done` first appeared, kept across recaps so a product's Today section
+lists only lines completed since midnight.
 
 ## Passwords
 
