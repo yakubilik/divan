@@ -134,7 +134,8 @@ def test_divan_codex_processes_disable_all_five_bundled_plugins(monkeypatch, tmp
 
 
 def test_real_codex_rollout_omits_bundled_plugins_while_terminal_codex_keeps_them(monkeypatch, tmp_path):
-    real_codex = shutil.which("codex")
+    monkeypatch.delenv("DIVAN_CODEX_CLI", raising=False)
+    real_codex = tools.find_cli("codex")
     if not real_codex:
         pytest.skip("codex CLI is not installed")
 

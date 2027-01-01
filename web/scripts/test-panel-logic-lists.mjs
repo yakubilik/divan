@@ -591,6 +591,12 @@ try {
     await act(async () => { document.querySelector('[data-show-pictures]').click(); });
     assert.ok(imgs().includes('https://pics.example.org/chart.png'), 'remote image loads after click');
 
+    await card('image_display_v0', {
+      images: [{ src: 'https://reader@www.media.example.org/harbour.jpg' }],
+    });
+    assert.deepEqual(imgs(), [], 'a different remote host waits for its own click');
+    assert.ok(document.querySelector('[data-picture-held="www.media.example.org"]'));
+
     await card('link_preview_display_v0', {
       links: [{ url: 'https://docs.example.org/guide', title: 'Guide', image: 'https://cdn.example.org/preview.png' }],
     });

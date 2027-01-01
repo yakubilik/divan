@@ -84,17 +84,6 @@ function CopyButton({ text }: { text: string }) {
   );
 }
 
-/** Two or more views of one card: the panel's segmented control. */
-function Seg<K extends string>({ value, options, onChange }: { value: K; options: { key: K; label: string }[]; onChange: (k: K) => void }) {
-  return (
-    <div className="dv-seg" role="group">
-      {options.map((o) => (
-        <button key={o.key} type="button" aria-pressed={o.key === value} onClick={() => onChange(o.key)}>{o.label}</button>
-      ))}
-    </div>
-  );
-}
-
 /** A picture kept on another site, as opposed to a file on the computer. */
 const remote = (src: unknown): src is string => typeof src === 'string' && /^https?:\/\//i.test(src);
 
@@ -135,6 +124,17 @@ function ShowPictures({ hosts, onShow }: { hosts: string[]; onShow: () => void }
     <button type="button" className="dv-btn" data-show-pictures="" onClick={onShow} style={{ alignSelf: 'flex-start' }}>
       <Icon path={P.image} size={15} color="currentColor" />{t('wgShowPictures', { host: hosts.join(', ') })}
     </button>
+  );
+}
+
+/** Two or more views of one card: the panel's segmented control. */
+function Seg<K extends string>({ value, options, onChange }: { value: K; options: { key: K; label: string }[]; onChange: (k: K) => void }) {
+  return (
+    <div className="dv-seg" role="group">
+      {options.map((o) => (
+        <button key={o.key} type="button" aria-pressed={o.key === value} onClick={() => onChange(o.key)}>{o.label}</button>
+      ))}
+    </div>
   );
 }
 
