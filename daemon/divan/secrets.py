@@ -74,10 +74,11 @@ def _password_like(value: str) -> bool:
     """A value someone typed as a password, not a word, a path, a shell expansion
     or a line of code.
 
-    It has a digit or a symbol in it (a full stop or an underscore does not
-    count: `process.env.DB_PASSWORD` is a name), and it passes `_typed_value`.
+    It has a digit or a symbol in it (a full stop, an underscore or an
+    apostrophe does not count: `process.env.DB_PASSWORD` is a name, `John's`
+    a word), and it passes `_typed_value`.
     """
-    return (_typed_value(value) and any(not (c.isalpha() or c in "._") for c in value.rstrip(".,;:)"))
+    return (_typed_value(value) and any(not (c.isalpha() or c in "._'") for c in value.rstrip(".,;:)"))
             and not _CODE.match(value))
 
 

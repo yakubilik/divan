@@ -98,6 +98,8 @@ ORDINARY = {
     "pwd in an env dump": "'PWD=/Users/me/projects/app' 'HOME=/Users/me'",
     "shell expansion": "pass=$(security find-generic-password -s x -w)",
     "type annotation": "function login(email: string, password: string, code2: number)",
+    "a name with an apostrophe after the word": "the password is John's birthday",
+    "a word with an apostrophe as the value": "password: John's",
 }
 
 

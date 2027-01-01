@@ -142,6 +142,22 @@ def test_a_password_with_half_an_emoji_is_kept():
     assert list(kc.stored.values()) == [value] and value not in got.text
 
 
+# audit: language-data — Turkish sentences saying where a password is kept, a name with its suffix after the word
+NAMES_WITH_A_SUFFIX = [
+    "şifre Ali'de",
+    "Gmail şifrem Chrome'da kayıtlı",
+    "mailin şifresi Ayşe'nin defterinde yazıyor",
+    "wifi şifresi Ahmet'in telefonunda",
+]
+# audit: end-language-data
+
+
+@pytest.mark.skipif(not secrets._TR_SAID_ONLY, reason="no language pack")
+@pytest.mark.parametrize("text", NAMES_WITH_A_SUFFIX)
+def test_a_name_with_its_suffix_after_the_pack_word_is_not_a_password(text):
+    assert secrets.find(text) == []
+
+
 @pytest.mark.parametrize("text", [
     "password_hash = bcrypt.hashpw(pw, salt)",
     "passwordConfirm: input()",
