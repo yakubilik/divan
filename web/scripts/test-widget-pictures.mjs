@@ -66,7 +66,7 @@ try {
   // ── pictures from elsewhere wait to be asked for ──────────────────────────
   await card('image_display_v0', { images: [
     { src: 'https://img.example.org/fjord.jpg', caption: 'The fjord' },
-    { src: '/Users/sam/Pictures/cabin.png' },
+    { src: '/srv/pictures/cabin.png' },
   ] });
   assert.ok(!pictures().includes('https://img.example.org/fjord.jpg'), 'the other site is not asked for the picture on its own');
   assert.ok(pictures().some((s) => s.includes('/files?')), 'the picture on the computer is drawn at once');
