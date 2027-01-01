@@ -615,7 +615,7 @@ class CodexProvider(Provider):
                 code = item.get("exitCode")
                 out = item.get("aggregatedOutput") or ""
                 status = item.get("status")
-                await self.emit("tool.result", {"id": iid, "output": redact(out)[:4000],
+                await self.emit("tool.result", {"id": iid, "output": redact(out, keep=4000),
                                                 "is_error": bool(status in ("failed", "declined") or (code not in (None, 0)))}, True)
             return
         if t == "fileChange":
@@ -649,7 +649,7 @@ class CodexProvider(Provider):
             else:
                 if iid in self._started_items:
                     res = item.get("result") or item.get("contentItems") or item.get("action") or ""
-                    await self.emit("tool.result", {"id": iid, "output": redact(json.dumps(res, ensure_ascii=False))[:4000] if not isinstance(res, str) else redact(res)[:4000],
+                    await self.emit("tool.result", {"id": iid, "output": redact(json.dumps(res, ensure_ascii=False), keep=4000) if not isinstance(res, str) else redact(res, keep=4000),
                                                     "is_error": item.get("status") == "failed" or item.get("error") is not None}, True)
             return
         # userMessage, reasoning, plan, contextCompaction … ignored

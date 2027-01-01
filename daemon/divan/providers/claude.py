@@ -1304,7 +1304,7 @@ class ClaudeProvider(Provider):
                                 await release_tools()
                                 await self.emit("tool.result", {
                                     "id": block.tool_use_id,
-                                    "output": redact(_result_text(block.content))[:4000],
+                                    "output": redact(_result_text(block.content), keep=4000),
                                     "is_error": bool(block.is_error),
                                 }, True)
                     continue
