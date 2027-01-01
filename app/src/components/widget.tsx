@@ -141,8 +141,8 @@ function LinksCard({ input }: { input: any }) {
     <View style={{ gap: 8 }}>
       {input.links.map((l: any, i: number) => {
         const url = safeUrl(l.url);
-        const localImage = typeof l.image === 'string' ? imageSource(l.image, fileUrl) : null;
         const remoteImage = safeUrl(l.image);
+        const localImage = !remoteImage && typeof l.image === 'string' ? imageSource(l.image, fileUrl) : null;
         const shownImage = localImage ?? (remoteImage && loaded.has(remoteImage) ? remoteImage : null);
         return (
         <Pressable key={i} disabled={!url} onPress={() => url && open(url)} accessibilityRole={url ? 'link' : undefined}

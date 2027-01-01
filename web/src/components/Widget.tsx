@@ -31,7 +31,7 @@ export function Widget({ tool, input, shown, hostKey, answer, onSend }: {
   // Drawn again when the person's language changes or its words arrive: the
   // rows a card sits in are memoised.
   useLang();
-  const img = (src: string, allowRemote = false) => imageSource(src, (p) => fileUrl(hostKey, p), allowRemote);
+  const img = (src: string) => imageSource(src, (p) => fileUrl(hostKey, p));
   const name = widgetOf(tool, input, shown);
   switch (name) {
     case 'chart_display_v0': return <Chart input={input} />;
@@ -362,17 +362,11 @@ export function Timer({ total, state, now, onPress, onReset, big }: {
   );
 }
 
-function Recipe({ input, img }: { input: any; img: (s: string, allowRemote?: boolean) => string | null }) {
+function Recipe({ input, img }: { input: any; img: (s: string) => string | null }) {
   const base = Number.isInteger(input.servings) && input.servings > 0 ? input.servings : undefined;
   const [servings, setServings] = useState(base ?? 1);
   const [cooking, setCooking] = useState<number | null>(null);
-  const [allowed, setAllowed] = useState<Set<string>>(() => new Set());
-  const rawImages: string[] = (input.images ?? []).filter((s: any): s is string => typeof s === 'string');
-  const images = rawImages.map((s) => {
-    const remote = safeUrl(s);
-    const uri = img(s, !!remote && allowed.has(remote));
-    return uri ? { kind: 'img' as const, src: uri } : remote ? { kind: 'pending' as const, remote } : null;
-  }).filter(Boolean) as ({ kind: 'img'; src: string } | { kind: 'pending'; remote: string })[];
+  const images = (input.images ?? []).map((s: any) => (typeof s === 'string' ? img(s) : null)).filter(Boolean) as string[];
   const steps: { text: string; timer_seconds?: number }[] = input.steps;
   const timers = useStepTimers(steps);
   const timer = (i: number, big?: boolean) => (steps[i].timer_seconds ?? 0) > 0 && (
@@ -421,10 +415,7 @@ function Recipe({ input, img }: { input: any; img: (s: string, allowRemote?: boo
     <Card name="recipe_display_v0" label={input.title}>
       {images.length > 0 && (
         <div style={{ display: 'flex', gap: 8, overflowX: 'auto', margin: '-2px -4px 0' }}>
-          {images.map((item, i) => item.kind === 'img'
-            ? <img key={`${item.src}:${i}`} src={item.src} alt="" style={{ height: 168, borderRadius: 12, objectFit: 'cover', flex: 'none' }} />
-            : <button key={`${item.remote}:${i}`} type="button" className="dv-btn" data-remote-image={item.remote}
-                onClick={() => setAllowed((cur) => new Set(cur).add(item.remote))}>{siteOf(item.remote)}</button>)}
+          {images.map((s) => <img key={s} src={s} alt="" style={{ height: 168, borderRadius: 12, objectFit: 'cover', flex: 'none' }} />)}
         </div>
       )}
       <Head big title={input.title} sub={input.description}
@@ -554,24 +545,14 @@ function Weather({ input }: { input: any }) {
 // ── links ───────────────────────────────────────────────────────────────────
 
 function Links({ input }: { input: any }) {
-  const [loaded, setLoaded] = useState<Set<string>>(() => new Set());
   return (
     <Card name="link_preview_display_v0" flush>
       {input.links.map((l: any, i: number) => {
         // Only http(s) becomes a link: a `javascript:` one would run in the panel's own origin.
         const url = safeUrl(l.url), image = safeUrl(l.image);
-        const showImg = image && loaded.has(image);
         const body = (
           <>
-            {showImg ? (
-              <img src={image} alt="" style={{ width: 52, height: 52, borderRadius: 10, objectFit: 'cover', flex: 'none' }} />
-            ) : image ? (
-              <button type="button" className="dv-btn" data-remote-image={image}
-                style={{ width: 52, height: 52, padding: 4, fontSize: 10, flex: 'none', overflow: 'hidden' }}
-                onClick={(e) => { e.preventDefault(); e.stopPropagation(); setLoaded((cur) => new Set(cur).add(image)); }}>
-                {siteOf(image)}
-              </button>
-            ) : null}
+            {image && <img src={image} alt="" style={{ width: 52, height: 52, borderRadius: 10, objectFit: 'cover', flex: 'none' }} />}
             <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
               <span style={{ fontWeight: 600 }}>{l.title || l.url}</span>
               {l.description && <span className="dv-wg-sub" style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{l.description}</span>}
@@ -753,24 +734,16 @@ function Places({ input }: { input: any }) {
 
 // ── images ──────────────────────────────────────────────────────────────────
 
-function Images({ input, img }: { input: any; img: (s: string, allowRemote?: boolean) => string | null }) {
-  const [allowed, setAllowed] = useState<Set<string>>(() => new Set());
+function Images({ input, img }: { input: any; img: (s: string) => string | null }) {
   return (
     <div data-widget="image_display_v0" lang={activeLang()} style={{ display: 'flex', flexWrap: 'wrap', gap: 10, maxWidth: 640 }}>
       {input.images.map((x: any, i: number) => {
-        const remote = safeUrl(x.src);
-        const src = img(x.src, !!remote && allowed.has(remote));
-        if (!src && !remote) return null;
-        return (
+        const src = img(x.src);
+        return src && (
           <figure key={i} style={{ margin: 0, display: 'flex', flexDirection: 'column', gap: 6, maxWidth: 320 }}>
-            {src ? (
-              <a href={src} target="_blank" rel="noopener noreferrer" style={{ display: 'block', borderRadius: 16, overflow: 'hidden', boxShadow: `inset 0 0 0 1px ${C.border}`, background: C.surface }}>
-                <img src={src} alt={x.caption ?? ''} style={{ maxWidth: 320, maxHeight: 320, display: 'block' }} />
-              </a>
-            ) : (
-              <button type="button" className="dv-btn" data-remote-image={remote!}
-                onClick={() => setAllowed((cur) => new Set(cur).add(remote!))}>{siteOf(remote!)}</button>
-            )}
+            <a href={src} target="_blank" rel="noopener noreferrer" style={{ display: 'block', borderRadius: 16, overflow: 'hidden', boxShadow: `inset 0 0 0 1px ${C.border}`, background: C.surface }}>
+              <img src={src} alt={x.caption ?? ''} style={{ maxWidth: 320, maxHeight: 320, display: 'block' }} />
+            </a>
             {x.caption && <figcaption className="dv-wg-meta">{x.caption}</figcaption>}
           </figure>
         );

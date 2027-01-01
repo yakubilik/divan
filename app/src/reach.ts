@@ -9,7 +9,7 @@
 // knows which computers that is true of.
 import { forgetLink, openLink } from '../modules/link';
 import type { HostConfig } from './protocol';
-import { callOnce, rememberDevice } from './ws';
+import { callOnce } from './ws';
 
 export interface Address { host: string; port: number }
 
@@ -46,7 +46,6 @@ export async function reach(h: Reachable): Promise<Address> {
 
 /** One authenticated request to a paired computer, including its pinned link. */
 export async function callHost<T = any>(h: HostConfig, type: string, data: Record<string, unknown>): Promise<T> {
-  if (!h.link && h.device_id) rememberDevice?.(h.token, h.device_id);
   const at = await reach(h);
   return callOnce<T>(at.host, at.port, h.token, type, data);
 }

@@ -260,11 +260,14 @@ async function main() {
 
   // 5. Remote http(s) widget pictures wait for a tap, keep distinct viewer items, and share without credentials.
   {
-    const file = (p) => `http://100.64.0.1:8790/files?path=${encodeURIComponent(p)}`;
-    check('widgets: imageSource withholds http(s) URLs until allowRemote is set and keeps local paths',
-      W.imageSource('https://cdn.example.org/a.png', file) === null
-      && W.imageSource('https://cdn.example.org/a.png', file, true) === 'https://cdn.example.org/a.png'
-      && W.imageSource('/tmp/local.png', file) === file('/tmp/local.png'));
+    const initial = asImages([
+      { src: 'https://cdn.example.org/a.png', caption: 'Remote' },
+      { src: '/tmp/local.png', caption: 'Local' },
+    ]);
+    const allowedOne = asImages([{ src: 'https://cdn.example.org/a.png', caption: 'Remote' }], new Set(['https://cdn.example.org/a.png']));
+    check('widgets: asImages withholds http(s) URLs until tapped and keeps local paths',
+      initial.length === 1 && initial[0].path === '/tmp/local.png'
+      && allowedOne.length === 1 && allowedOne[0].path === '' && allowedOne[0].localUri === 'https://cdn.example.org/a.png');
 
     R.store.reset();
     R.store.set({ locked: false, host: { host: '100.64.0.1', port: 8790, token: 'secret-token', device_id: 'h1' } });

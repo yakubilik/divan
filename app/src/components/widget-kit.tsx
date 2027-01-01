@@ -60,7 +60,7 @@ export function asImages(list: { src: string; caption?: string }[], allowed?: Re
   const out: Attachment[] = [];
   for (const x of list) {
     const remote = safeUrl(x.src);
-    const uri = imageSource(x.src, fileUrl, !!remote && !!allowed?.has(remote));
+    const uri = remote ? (allowed?.has(remote) ? remote : null) : imageSource(x.src, fileUrl);
     if (!uri) continue;
     out.push({
       kind: 'image',

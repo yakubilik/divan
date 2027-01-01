@@ -21,24 +21,31 @@ export function modelEffort(cat: ProviderCatalog | null | undefined, model: stri
     : efforts.includes('high') ? 'high' : efforts[0] ?? null;
 }
 
+function parseTurns(raw: string): number | null {
+  const s = raw.trim();
+  if (!s) return null;
+  const n = Number(s);
+  if (!/^\d+$/.test(s) || !Number.isSafeInteger(n) || n <= 0) throw new Error(t('errInvalidLimit'));
+  return n;
+}
+
+function parseBudget(raw: string): number | null {
+  const s = raw.trim();
+  if (!s) return null;
+  // A regional decimal keypad enters a comma; either separator names the same amount.
+  const clean = s.replace(/^\$\s*/, '').replace(',', '.');
+  const n = Number(clean);
+  if (!clean || !/^(?:\d+(?:\.\d+)?|\.\d+|\d+\.)$/.test(clean) || !Number.isFinite(n) || n <= 0) {
+    throw new Error(t('errInvalidLimit'));
+  }
+  return n;
+}
+
 export function chatLimits(provider: string, turns: string, budget: string) {
-  if (provider !== 'claude') return {};
-  const rawTurns = turns.trim();
-  let max_turns: number | null = null;
-  if (rawTurns) {
-    const n = Number(rawTurns);
-    if (!Number.isInteger(n) || n <= 0) throw new Error(t('errInvalidLimit'));
-    max_turns = n;
-  }
-  const rawBudget = budget.trim();
-  let max_budget_usd: number | null = null;
-  if (rawBudget) {
-    const cleaned = rawBudget.replace(/^\$/, '').trim().replace(',', '.');
-    const n = cleaned ? Number(cleaned) : NaN;
-    if (!Number.isFinite(n) || n <= 0) throw new Error(t('errInvalidLimit'));
-    max_budget_usd = n;
-  }
-  return { max_turns, max_budget_usd };
+  return provider === 'claude' ? {
+    max_turns: parseTurns(turns),
+    max_budget_usd: parseBudget(budget),
+  } : {};
 }
 
 type Model = ProviderCatalog['models'][number];

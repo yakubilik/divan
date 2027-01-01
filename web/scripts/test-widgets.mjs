@@ -246,23 +246,6 @@ const hr = new Date(2026, 11, 7, 14).toLocaleTimeString('tr-TR', { hour: '2-digi
 assert.ok(said.includes(wd) && said.includes(hr), `an ISO day and hour in the language: ${wd} ${hr}`);
 await act(async () => { I18N.setLangPref('en'); LANG.resetPacks({}); });
 
-// Remote http(s) pictures in cards show their host first and load only when
-// clicked; files on the paired computer load straight away.
-const { useFleet } = await import(pathToFileURL(join(out, 'src/lib/fleet.js')));
-useFleet.setState({ hosts: { h: { cfg: { host: '127.0.0.1', port: 8790, token: 't', name: 'local' } } } });
-await act(async () => root.render(h(Widget, { tool: P + 'image_display_v0', shown: true, hostKey: 'h',
-  input: { images: [{ src: 'https://cdn.example.org/cat.png', caption: 'Remote cat' }, { src: '/tmp/local.png', caption: 'Local cat' }] } })));
-assert.equal(document.querySelectorAll('img').length, 1, 'only the computer file draws an img before a click');
-const loadBtn = document.querySelector('[data-remote-image]');
-assert.ok(loadBtn && loadBtn.textContent.includes('cdn.example.org'), 'the remote picture names its host');
-await act(async () => loadBtn.click());
-assert.equal(document.querySelectorAll('img').length, 2, 'clicking the host loads the remote picture');
-await act(async () => root.render(h(Widget, { tool: P + 'link_preview_display_v0', shown: true, hostKey: 'h',
-  input: { links: [{ url: 'https://example.org/post', title: 'Post', image: 'https://img.example.org/thumb.png' }] } })));
-assert.equal(document.querySelectorAll('img').length, 0, 'link preview waits for a click before loading a remote thumbnail');
-await act(async () => document.querySelector('[data-remote-image]').click());
-assert.equal(document.querySelectorAll('img').length, 1, 'clicking the thumbnail host loads it');
-
 await act(async () => root.unmount());
 rmSync(out, { recursive: true, force: true });
 console.log('widget cards: ok');

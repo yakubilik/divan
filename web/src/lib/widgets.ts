@@ -212,12 +212,10 @@ export function mapsUrl(p: { name: string; address?: string; url?: string }): st
   return `https://maps.apple.com/?q=${encodeURIComponent([p.name, p.address].filter(Boolean).join(', '))}`;
 }
 
-/** An image's source: a path on the computer through `file` (the
- *  authenticated file route), an http(s) url only when `allowRemote` says the
- *  person asked to load it, anything else not at all. */
-export function imageSource(src: string, file: (path: string) => string | null, allowRemote = false): string | null {
-  const remote = safeUrl(src);
-  if (remote) return allowRemote ? remote : null;
+/** An image's source: an https url as it is, a path on the computer through
+ *  `file` (the authenticated file route), anything else not at all. */
+export function imageSource(src: string, file: (path: string) => string | null): string | null {
+  if (/^https?:\/\//i.test(src)) return src;
   if (src.startsWith('/') || src.startsWith('~/')) return file(src);
   return null;
 }
