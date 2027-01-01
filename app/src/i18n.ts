@@ -101,6 +101,7 @@ const en = {
   approvalExpired: 'Permission timed out, so it was not run', approvalDropped: 'Dropped when the daemon restarted, so it was not run',
   errorPrefix: 'Error: ', empty: '(empty)', stopped: 'stopped',
   dropHere: 'Drop to attach',
+  voiceTranscribing: 'Sent · Transcribing…',
   fileOpenFailed: 'The file could not be opened',
   photos: 'Photos', camera: 'Camera', video: 'Video', file: 'File', voiceMessage: 'Voice message', noTranscript: 'No transcript (transcription is off on the computer)', noSpeech: 'No speech detected', micDenied: 'Microphone access was not granted.',
   chatMenu: 'Chat', chatSettingsItem: 'Chat settings', moreSettings: 'More settings',

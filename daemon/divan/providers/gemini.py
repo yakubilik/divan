@@ -1772,14 +1772,14 @@ class GeminiProvider(Provider):
                 self._finished.add(tid)
                 await self.emit("tool.result", {
                     "id": tid,
-                    "output": redact(f"[Divan guard] Blocked: {guard_reason}")[:4000],
+                    "output": redact(f"[Divan guard] Blocked: {guard_reason}", keep=4000),
                     "is_error": True,
                 }, True)
             elif fallback_note is not None:
                 self._finished.add(tid)
                 await self.emit("tool.result", {
                     "id": tid,
-                    "output": redact(fallback_note)[:4000],
+                    "output": redact(fallback_note, keep=4000),
                     "is_error": True,
                 }, True)
 
@@ -1852,7 +1852,7 @@ class GeminiProvider(Provider):
                 else:
                     output = _text_of(u.get("content"))
                     is_error = status in ("failed", "cancelled", "rejected")
-                await self.emit("tool.result", {"id": tid, "output": redact(output)[:4000],
+                await self.emit("tool.result", {"id": tid, "output": redact(output, keep=4000),
                                                 "is_error": is_error}, True)
 
     async def _watch_prompt(self, prompt_task: asyncio.Task) -> tuple[str, Any, list[tuple[str, str]]] | None:

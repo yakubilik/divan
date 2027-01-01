@@ -142,6 +142,8 @@ export interface DeviceInfo { id: string; name: string; push_approval: boolean; 
  *  is matched against. `view` is the copy the computer kept for the bubble to
  *  draw, which outlives the original being deleted (see attachments.py). */
 export interface Attachment { path: string; view?: string; name: string; size?: number; kind?: 'image' | 'video' | 'audio' | 'file'; url?: string; transcript?: string; duration?: number; localUri?: string;
+  /** The computer has the recording and will fill in its words after receipt. */
+  transcribing?: boolean; use_transcript?: boolean;
   /** How loud the sound is across its length, 0-100, measured by the daemon (absent on older messages). */
   peaks?: number[] }
 
@@ -445,7 +447,7 @@ interface State {
   /** Somebody is looking at the chat: its light goes out on every screen. */
   markSeen: (id: string) => Promise<void>;
   respond: (id: string, requestId: string, decision: 'allow' | 'allow_session' | 'deny', response?: Record<string, unknown>) => Promise<void>;
-  uploadAttachment: (chatId: string, uri: string, name: string) => Promise<Attachment>;
+  uploadAttachment: (chatId: string, uri: string, name: string, voice?: boolean) => Promise<Attachment>;
   /** The computer's sign-ins. A call while one is in the air shares it; a
    *  picker asking as it opens passes `recent`, and an answer from the last
    *  few seconds (`ACCOUNTS_RECENT_MS`) stands rather than asking again. */
@@ -1948,14 +1950,14 @@ export const useStore = create<State>((set, get) => {
       await client.call('approval.respond', { chat_id: id, request_id: requestId, decision, ...(decision === 'allow' && response ? { response } : {}) });
     },
 
-    uploadAttachment: async (chatId, uri, name) => {
+    uploadAttachment: async (chatId, uri, name, voice = false) => {
       const h = get().host;
       if (!h) throw new Error(tt('wsNotConnected'));
       const form = new FormData();
       form.append('chat_id', chatId);
       form.append('file', { uri, name, type: guessMime(name) } as any);
       const at = await reach(h);
-      const res = await fetch(`${httpBase(at.host, at.port)}/upload`, {
+      const res = await fetch(`${httpBase(at.host, at.port)}/upload${voice ? '?voice=1' : ''}`, {
         method: 'POST', headers: { Authorization: `Bearer ${h.token}` }, body: form,
       });
       if (!res.ok) throw new Error((await res.json().catch(() => ({})))?.detail || `${tt('uploadFailed')} (${res.status})`);
@@ -2535,6 +2537,15 @@ export function buildTimeline(events: RacEvent[]): TimelineItem[] {
     }
     legacyBoundary(ev.event, ev.data);
     switch (ev.event) {
+      case 'message.transcribed': {
+        const index = userIdx.get(ev.data.seq);
+        if (index != null) {
+          const item = items[index];
+          // Only a subsequent delivery event can put this note in the agent's queue.
+          items[index] = { ...item, data: { ...item.data, text: ev.data.text, attachments: ev.data.attachments, queued: false } };
+        }
+        break;
+      }
       case 'message.user': {
         if (ev.seq != null) userIdx.set(ev.seq, items.length);
         const queued = ev.data?.delivery_state == null ? !!ev.data?.queued :

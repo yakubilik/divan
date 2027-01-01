@@ -347,6 +347,9 @@ function PersonBubble({ item, hostKey, onTicket, onSendNow }: {
     );
   }
   const held = !!item.held;
+  const voices = (item.attachments ?? []).filter((a) => a?.kind === 'audio');
+  const transcribing = voices.some((a) => a.transcribing);
+  const textInVoice = voices.some((a) => a.use_transcript || item.text === tl('voiceMessage') || a.transcript === item.text);
   const seq = item.queued && !held ? seqOf(item.id) : null;
   const pressSendNow = () => {
     if (!onSendNow || seq == null || sending) return;
@@ -364,7 +367,7 @@ function PersonBubble({ item, hostKey, onTicket, onSendNow }: {
           <span>{tl('timelineHeld')}</span>
         </div>
       )}
-      {item.queued && !held && (
+      {item.queued && !held && !transcribing && (
         <div style={{ ...mono, fontSize: 11, color: C.mute, marginBottom: 4, display: 'flex', alignItems: 'center', gap: 6 }}>
           <AgentOrb state={ORB_QUEUED} label={tl('timelineQueued')} /><span>{tl('timelineQueued')}</span>
           {onSendNow && seq != null && (
@@ -384,7 +387,10 @@ function PersonBubble({ item, hostKey, onTicket, onSendNow }: {
         </div>
       )}
       <Attachments list={item.attachments} hostKey={hostKey} />
-      {withSecrets(item.text)}
+      {transcribing && item.queued && !held && (
+        <div role="status" style={{ fontSize: 13, color: C.mute }}>{tl('transcribing')}</div>
+      )}
+      {!textInVoice && withSecrets(item.text)}
     </Bubble>
   );
 }
@@ -1004,6 +1010,10 @@ export function Timeline({ items, hostKey, chatId, onRespond, onSend, onSendNow,
 
   const [mounted] = useState(() => Date.now() / 1000);
   const rows = useMemo(() => blocks(items), [items]);
+  const firstVoice = useMemo(() => {
+    const note = items.find((i) => i.kind === 'user' && i.queued && i.attachments?.some((a) => a?.transcribing));
+    return note ? seqOf(note.id) ?? Infinity : Infinity;
+  }, [items]);
   // How each options card was answered, read from the conversation.
   const answers = useMemo(() => optionAnswers(items.map((it) => (
     it.kind === 'user' ? { kind: 'user', text: it.text } : it.kind === 'tool' ? { kind: 'tool', id: it.id, tool: it.tool } : { kind: it.kind }
@@ -1065,7 +1075,7 @@ export function Timeline({ items, hostKey, chatId, onRespond, onSend, onSendNow,
           );
         }
         return <Row key={b.item.id} item={b.item} hostKey={hostKey} chatId={chatId} onRespond={respond} prevTs={before}
-                    onSendNow={sendNow} onTicket={openTicket} />;
+                    onSendNow={(seqOf(b.item.id) ?? 0) < firstVoice ? sendNow : null} onTicket={openTicket} />;
       })}
       {waiting && <Waiting lang={lang} since={prevTs ?? mounted} />}
       {writing && <Waiting lang={lang} since={writing.ts} writing={writing} />}
