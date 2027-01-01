@@ -66,13 +66,22 @@ def _rule(category: str, pattern: str, why: str, flags: int = 0) -> Rule:
     return Rule(category, re.compile(pattern, flags), why)
 
 
+# `git` and up to eight of its own options (`-C DIR`, `-c KEY=VALUE`,
+# `--git-dir DIR`, `--bare`), read without going back over them: a line made
+# of nothing else is read in the same time from each `git` in it.
+_GIT = r"\bgit(?>(?:\s+(?:(?:-[Cc]|--(?:git-dir|work-tree|namespace|exec-path))\s+\S+|-\S+)){0,8})\s+"
+
 # What a regex can still say: these have one spelling, and no path to resolve.
 # They are matched against the command's *code* — quoted strings and heredoc
 # bodies blanked out (`_code`) — so a commit message or a JSON file that
-# mentions one is not one. `rm`, `git`, `find`, `chmod`, `kill*`, the
+# mentions one is not one, while a command another one runs is
+# (`git submodule foreach git reset --hard`, `find … -execdir git reset --hard`,
+# `ssh host git reset --hard`). `rm`, `git push`, `find`, `chmod`, `kill*`, the
 # shutdown family, a download piped into a shell and the money and exposure
 # commands are parsed instead, further down.
 RULES = [
+    _rule(DESTRUCTION, _GIT + r"reset\b[^|;&\n]{0,256}?\s--hard\b", "git reset --hard throws away uncommitted work"),
+    _rule(DESTRUCTION, _GIT + r"(?:filter-branch|filter-repo)\b", "rewrites git history"),
     _rule(DESTRUCTION, r"\bdd\s+[^|;&\n]*\bof=/dev/", "dd onto a disk"),
     _rule(DESTRUCTION, r"\bmkfs\.", "formats a disk"),
     _rule(DESTRUCTION, r"\bdiskutil\s+(?:\S+\s+)?(?:erase\w*|zeroDisk|randomDisk|secureErase|"

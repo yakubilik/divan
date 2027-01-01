@@ -61,6 +61,17 @@ def test_a_command_is_asked_about_wherever_it_stands(cmd, form):
     assert reason.startswith(COMMANDS[cmd] + ":"), reason
 
 
+@pytest.mark.parametrize("git", ["git reset --hard", "git filter-branch --force", "git filter-repo --force"])
+@pytest.mark.parametrize("form", [
+    "git submodule foreach X",
+    "find . -name .git -execdir X \\;",
+    "ssh host X",
+])
+def test_git_throwing_work_away_is_asked_about_inside_what_another_command_runs(form, git):
+    reason = destructive_reason(form.replace("X", git), CWD) or ""
+    assert reason.startswith(DESTRUCTION + ":"), reason
+
+
 # Printing a keychain value is refused in the same places.
 PRINTS = "security find-generic-password -s rac-secret-openai-12345678 -w"
 
