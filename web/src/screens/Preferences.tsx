@@ -339,7 +339,7 @@ export function LoginSheet({ hostKey, account, methods, auto, taken = [], onClos
             go(method.needs_key
               ? { type: 'refused', why: t('chatPaneThatDidNotReach') }
               : { type: 'unsent', why: t('chatPaneThatDidNotReach') });
-          } else if (cur.stage === 'waiting' && !cur.prompt) {
+          } else if ((cur.stage === 'waiting' || cur.stage === 'code') && !cur.prompt) {
             go({ type: 'refused', why: t('chatPaneThatDidNotReach') });
           }
         }, 350);

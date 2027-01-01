@@ -552,13 +552,15 @@ console.log('── Moving straight from one ticket to another never carries or 
   await click(findButton('Edit', doc.querySelector('[data-queue]')));
   await settle();
   assert.equal(doc.querySelector('#q-title')?.value, 'Queue B title');
+  await setInput(doc.querySelector('#q-goal'), 'Goal B updated');
   await act(async () => {
     doc.querySelector('form.dv-editor').dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }));
   });
   await settle();
   assert.equal(savedTickets.length, 1);
   assert.equal(savedTickets[0].ticket_id ?? savedTickets[0].id, 12);
-  assert.equal(savedTickets[0].title ?? savedTickets[0].card?.title, 'Queue B title',
+  assert.equal(savedTickets[0].goal, 'Goal B updated');
+  assert.equal(savedTickets[0].title, undefined,
     `saving on ticket B never writes ticket A's title: ${JSON.stringify(savedTickets)}`);
 }
 
@@ -639,6 +641,31 @@ console.log('── Preferences Claude default sign-in method, reconnect recover
   await settle();
   assert.equal(finished, 1, 'reconnect during LoginSheet reads account.list and finishes when signed in');
   assert(text().includes('Done') && text().includes('work@example.com'), `expected Done state: ${text()}`);
+
+  // When an older daemon sends no replay on reconnect and the account is still signed out,
+  // the 350ms post-reconnect timeout exits the spinner so Start can be pressed again.
+  listedLoggedIn = false;
+  await act(async () => { root.render(null); });
+  await settle();
+  await act(async () => {
+    root.render(h(B.LoginSheet, {
+      hostKey: 'studio', account: { ...acct, id: 'retry-claude' }, methods: realMethods, auto: false,
+      onClose() {}, onFinished() {},
+    }));
+  });
+  await settle();
+  await click(findButton('Start'));
+  await settle();
+  assert(!findButton('Start'), 'sheet enters in-flight stage without Start button');
+  await act(async () => {
+    B.useFleet.setState((s) => ({
+      hosts: { ...s.hosts, studio: { ...s.hosts.studio, lastOnline: 3000 } },
+    }));
+  });
+  await act(async () => { await wait(420); });
+  await settle();
+  assert(findButton('Start') && !findButton('Start').disabled,
+    '350ms post-reconnect fallback exits spinner and restores Start button when no replay arrives');
 }
 
 // ── 7 · Search case-folding for capital I & Projects git loading state ───────
@@ -704,6 +731,20 @@ console.log('── Search case-folding for capital I and Folders git loading st
   await setInput(doc.querySelector('input'), 'improve');
   await settle();
   assert(text().includes('Improve login'), 'Palette search finds Improve login for lower-case improve');
+
+  // Terminal wall search directly finds 'Improve login' when typing 'improve'.
+  w.localStorage.setItem('rac.terminal.wall', JSON.stringify(['studio/imp1']));
+  await act(async () => {
+    root.render(h(B.Terminal, { view: 'chats', onPeek() {}, onNewChat() {} }));
+  });
+  await settle();
+  const wallInput = [...doc.querySelectorAll('input')].find((i) =>
+    (i.getAttribute('placeholder') ?? '').toLowerCase().includes('filter')
+    || (i.getAttribute('placeholder') ?? '').toLowerCase().includes('search')
+    || i.type === 'text') ?? doc.querySelector('input');
+  await setInput(wallInput, 'improve');
+  await settle();
+  assert(text().includes('Improve login'), `Terminal wall search finds Improve login for lower-case improve: ${text()}`);
 }
 
 // ── 8 · Screen reconnect, slow frame watchdog, shortcut capture, wheel & zoom ─
