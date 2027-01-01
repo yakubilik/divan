@@ -78,7 +78,7 @@ export default function Machine() {
   const lines = machineLines(view, ago, { active: activeHostId, paired: hosts.map((h) => h.id) });
 
   return (
-    <Shell place="machine" badge={view.totals.needsYou}>
+    <Shell place="machine">
       <ScrollView contentContainerStyle={{ flexGrow: 1, paddingTop: 8, paddingHorizontal: 16,
                                            paddingBottom: 24, gap: 10 }}>
         <MachineTabs here="machines" />

@@ -74,8 +74,8 @@ const checks = [
     !M.waiting(of(held)) && W.kindOf(of(held)) === null && W.items(held).length === 0],
   ['…the Dashboard counts nothing for it under Needs you and asks nothing',
     held.totals.needsYou === 0 && D.asks(held).length === 0],
-  ['…the product chip and the All chip are not amber',
-    S.projectState(held.projects[0]) !== 'asking' && S.allState(held) !== 'asking'],
+  ['…the product chip is not amber',
+    S.projectState(held.projects[0]) !== 'asking'],
   ['…the board says it is running, and its card page asks nothing',
     B.status(of(held))?.kind === 'run' && C.asking(of(held), heldTicket, []) === null
       && !C.answered(of(held), [])],
@@ -85,7 +85,7 @@ const checks = [
     R.filedStatus(7, [of(held)], { tickets: [heldTicket] }).state === 'running'],
   ['handed over: the same card is a question waiting on him, counted, asked, badged and stopped',
     M.waiting(of(handed)) && W.kindOf(of(handed)) === 'question' && handed.totals.needsYou === 1
-      && D.asks(handed).length === 1 && S.allState(handed) === 'asking'
+      && D.asks(handed).length === 1
       && C.asking(of(handed), handedTicket, [])?.text === QUESTION && T.redCount([handedTicket]) === 1
       && R.filedStatus(7, [of(handed)], { tickets: [handedTicket] }).state === 'blocked'],
 ];

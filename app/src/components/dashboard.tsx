@@ -102,8 +102,8 @@ export function Greeting({ hello, said }: {
 
 /** One thing waiting (`dv-wait`): the product, how long, the question, and the
  *  answers as buttons — the first amber, the one the worker proposed. */
-export function WaitCard({ project, index, age, question, word, tone, actions, note, noteTone }: {
-  project: string; index: number | null; age: string | null; question: string;
+export function WaitCard({ project, age, question, word, tone, actions, note, noteTone }: {
+  project: string; age: string | null; question: string;
   word: string; tone: Tone;
   actions: { label: string; face: 'amber' | 'ink' | 'outline' | 'ghost'; onPress?: () => void }[];
   note?: string | null; noteTone?: Tone;
@@ -114,7 +114,7 @@ export function WaitCard({ project, index, age, question, word, tone, actions, n
     <View style={{ backgroundColor: t.s1, borderRadius: RADIUS.md, borderWidth: 1, borderColor: t.line,
                    padding: 14, paddingBottom: 12, gap: 8 }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-        <Monogram name={project} index={index} size={20} />
+        <Monogram name={project} size={20} />
         <Text numberOfLines={1} style={{ flex: 1, fontSize: 12.5, fontWeight: '500', color: t.ink2 }}>{project}</Text>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, height: 22, paddingHorizontal: 8,
                        borderRadius: RADIUS.pill, backgroundColor: c.bg }}>
@@ -145,8 +145,8 @@ export function WaitCard({ project, index, age, question, word, tone, actions, n
 }
 
 /** A project tile (`dv-tile`), two to a row on the phone. */
-export function Tile({ name, index, now, counts, when, onPress }: {
-  name: string; index: number; now: string;
+export function Tile({ name, now, counts, when, onPress }: {
+  name: string; now: string;
   counts: { state: State; n: number; word: string }[];
   when: string | null;
   onPress: () => void;
@@ -156,7 +156,7 @@ export function Tile({ name, index, now, counts, when, onPress }: {
     <Pressable accessibilityRole="link" accessibilityLabel={name} onPress={onPress}
       style={{ flex: 1, minWidth: 0, minHeight: 132, padding: 14, gap: 10, borderRadius: RADIUS.lg,
                backgroundColor: t.s1, borderWidth: 1, borderColor: t.line }}>
-      <Monogram name={name} index={index} size={30} />
+      <Monogram name={name} size={30} />
       <Text numberOfLines={1} style={{ fontSize: 15, lineHeight: 22, fontWeight: '600', color: t.ink }}>{name}</Text>
       <Text numberOfLines={2} style={{ fontSize: 13, lineHeight: 19, color: t.ink2 }}>{now}</Text>
       <View style={{ marginTop: 'auto', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
@@ -176,15 +176,15 @@ export function Tile({ name, index, now, counts, when, onPress }: {
 }
 
 /** A dormant product as one dimmed line (`dv-live`) under the tiles. */
-export function QuietRow({ name, index, meta, first, onPress }: {
-  name: string; index: number; meta: string; first?: boolean; onPress: () => void;
+export function QuietRow({ name, meta, first, onPress }: {
+  name: string; meta: string; first?: boolean; onPress: () => void;
 }) {
   const t = useTokens();
   return (
     <Pressable accessibilityRole="link" accessibilityLabel={name} onPress={onPress}
       style={{ flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 44, paddingVertical: 10,
                borderTopWidth: first ? 0 : 1, borderTopColor: t.line2 }}>
-      <Monogram name={name} index={index} size={20} />
+      <Monogram name={name} size={20} />
       <Text numberOfLines={1} style={{ flex: 1, fontSize: 13, color: t.ink3 }}>{name}</Text>
       <Text mono style={{ fontSize: 11.5, color: t.ink3 }}>{meta}</Text>
     </Pressable>

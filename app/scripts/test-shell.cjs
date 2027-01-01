@@ -82,7 +82,7 @@ checks.push(
     S.PLACES.every((p) => new RegExp(`<Shell place="${p}"`).test(src(SCREEN[S.PLACE_ROUTE[p]])))
     && !/TabBar/.test(dash) && !/TabBar/.test(chatPlace) && !/TabBar/.test(machine)],
   ['every glyph the shell names is one the app has generated',
-    [...Object.values(S.PLACE_ICON), ...S.machineRows({ machines: 1, unreachable: 0, executors: 1 }).map((r) => r.icon)]
+    [...Object.values(S.PLACE_ICON), ...S.MACHINE_TABS.flatMap((t) => t.pages.map((p) => p.icon))]
       .every((name) => Object.keys(icons.ICON_PATHS).some((k) => k.split(':')[0] === name))],
 );
 
@@ -200,35 +200,15 @@ const MINI = paired('h2', 'mini', {
 });
 
 const view = D.merge([STUDIO, MINI], NOW);
-const bar = S.chips(view, null, 'All');
 const named = (key) => view.projects.find((p) => p.key === key);
 
 checks.push(
-  ['the project bar names All and then every product',
-    bar[0].key === null && bar[0].label === 'All'
-    && eq(bar.slice(1).map((c) => c.label).sort(), ['Hush', 'Kanji Daily', 'Quire', 'The Long Walk'])],
-  ['…and a product on two machines is one chip, not two',
-    bar.length === view.projects.length + 1],
-  ['nothing selected means All is the one that is lit',
-    bar[0].selected && bar.slice(1).every((c) => !c.selected)],
-  ['selecting a product lights that one and puts All out',
-    (() => { const b = S.chips(view, 'quire', 'All'); return !b[0].selected && b.find((c) => c.key === 'quire').selected; })()],
-  ['a product that is no longer there leaves the bar on All',
-    S.chips(view, 'a-machine-that-was-unpaired', 'All')[0].selected === true],
-
-  // The dot in front of the name, which is the whole of what a chip says.
+  // The dot in front of the name, which is what a product picker chip says.
   ['a product whose agent was turned down is red', S.projectState(named('quire')) === 'stuck'],
   ['one that stopped to ask is amber', S.projectState(named('hush')) === 'asking'],
   ['one on a machine that has gone quiet is grey, whatever it was running',
     named('kanji-daily').running === 2 && S.projectState(named('kanji-daily')) === 'quiet'],
   ['one nobody has touched is grey too', S.projectState(named('the-long-walk')) === 'quiet'],
-  // Mobile1 V1 draws All amber while two of the projects under it are red:
-  // "two of these need you" is what that chip is for.
-  ['All is amber the moment anything needs a person, red or not',
-    view.totals.stuck > 0 && S.allState(view) === 'asking'],
-  ['…green when work is running and nothing needs anybody',
-    S.allState({ totals: { needsYou: 0, running: 3 } }) === 'running'],
-  ['…and grey on a quiet morning', S.allState({ totals: { needsYou: 0, running: 0 } }) === 'quiet'],
 );
 
 // Selecting a project enters it — pressed rather than read off the source. A
@@ -270,7 +250,7 @@ checks.push(
       scoped.includes('>bdBoard<') && scoped.includes('>pjChats<') && !greeted(scoped)],
     ['the line’s left end leads back to the chat list, not to every project', eq(back, [S.HOME])],
     ['there is no project bar any more: the products are tiles on the page',
-      !/<ProjectBar/.test(dash) && !/ProjectBar/.test(src('src/components/shell.tsx').split('export function ProjectBar')[0])],
+      !/<ProjectBar/.test(dash) && !/ProjectBar/.test(src('src/components/shell.tsx'))],
   );
   R.store.reset();
   R.params.reset();
@@ -278,29 +258,18 @@ checks.push(
 
 // ── 4 · everything about a computer is under Machine ────────────────────────
 
-const rows = S.machineRows({ machines: 3, unreachable: 0, executors: 9 });
-const routes = rows.map((r) => r.route);
+const routes = S.MACHINE_TAB_ROUTES;
+const infraRoutes = routes.filter((r) => !['/ustabasi', '/inbox', '/office'].includes(r));
 
 checks.push(
-  ['the Machine list holds the screens that were about a computer',
-    eq(routes, ['/machines', '/executors', '/screen', '/accounts', '/pool', '/talk', '/settings'])],
-  ['…in the frame’s shape: a name, a grey line, and a chevron one level deeper',
-    rows.every((r) => r.title && r.note) && /ListRow/.test(src('src/components/machine.tsx'))],
-  ['…and the machines row says how many answered',
-    rows[0].meta === 'mAllReachable' && rows[0].tone === 'run'
-    && S.machineRows({ machines: 3, unreachable: 1, executors: 9 })[0].meta === 'mUnreachable'],
-  ['nothing is coloured unless a machine is actually unreachable',
-    S.machineRows({ machines: 3, unreachable: 1, executors: 9 })[0].tone === 'red'
-    && rows.slice(1).every((r) => !r.tone)],
   // Computers · Accounts · Terminal · Settings (Yakup, 7 Nov 2026): the four
   // things he comes here for. Each computer's screen is a button on its card.
-  ['the Machine place is four tabs, and every one of those rows is a tab, a page under one, or a card’s button',
+  ['the Machine place is four tabs, and its routes cover every tab and page under it',
     S.MACHINE_TABS.map((t) => t.key).join() === 'machines,accounts,terminal,settings'
-    && routes.filter((r) => r !== '/machines' && r !== '/screen').every((r) => S.MACHINE_TAB_ROUTES.includes(r))
     && /<MachineTabs here="machines"/.test(machine) && /router\.push\('\/screen'\)/.test(machine)],
   // The call aside: the chat list has the general call in its header (#142).
-  ['…and no other place leads to one of them, the call aside',
-    routes.every((route) => !new RegExp(`'${route}'`).test(dash)
+  ['…and no other place leads to the infrastructure screens, the call aside',
+    infraRoutes.every((route) => !new RegExp(`'${route}'`).test(dash)
       && (route === '/talk' || !new RegExp(`'${route}'`).test(chatPlace)))],
   ['pairing is inside it too, behind the machines it adds one to',
     /'\/pair'|pathname: '\/pair'/.test(hostSheet) && /pathname: '\/pair'/.test(machine)],
@@ -324,8 +293,8 @@ checks.push(
     /<UnderTab here="machines"/.test(machine) && /<UnderTab here="accounts"/.test(src('app/accounts.tsx'))
     && !/UnderTab/.test(settings) && S.MACHINE_TABS.find((t) => t.key === 'settings').pages.length === 0
     && eq(S.MACHINE_TABS.find((t) => t.key === 'accounts').pages.map((p) => p.route), ['/pool', '/move-signin'])],
-  ['the ticket wall is work rather than infrastructure, so it is not in here',
-    !routes.includes('/ustabasi') && /'\/ustabasi'/.test(dash)],
+  ['the ticket wall is reachable from both Machine and the Dashboard',
+    routes.includes('/ustabasi') && /'\/ustabasi'/.test(dash)],
   ['the old top level is gone: nothing draws the computer picker any more',
     !files().some((f) => /HomeTop/.test(src(f)))],
 );
@@ -512,9 +481,8 @@ function leadsTo(file) {
   for (const m of code.matchAll(/router\.(?:push|replace)\(\s*['"`](\/[\w\-/[\]]+)['"`]/g)) out.add(m[1]);
   for (const m of code.matchAll(/pathname:\s*['"`](\/[\w\-/[\]]+)['"`]/g)) out.add(m[1]);
   for (const m of code.matchAll(/router\.(?:push|replace)\(\s*`(\/[\w-]+)\/\$\{/g)) out.add(`${m[1]}/[id]`);
-  // The Machine list pushes `row.route`, which is the list itself; that it
-  // does is checked above, and this is what the rows are.
-  if (file === 'app/machine.tsx') for (const route of routes) out.add(route);
+  // The Machine place renders `MachineTabs` and `UnderTab` from `MACHINE_TABS`.
+  if (file === 'app/machine.tsx') for (const route of S.MACHINE_TAB_ROUTES) out.add(route);
   return [...out];
 }
 
@@ -541,14 +509,14 @@ const fromMachine = reachable(S.PLACE_ROUTE.machine);
 
 checks.push(
   ['every screen about a computer is reachable from Machine',
-    routes.every((route) => fromMachine.has(route))],
+    infraRoutes.every((route) => fromMachine.has(route))],
   ['…and pairing with it, one level further in',
     fromMachine.has('/pair')],
   // The call is the one exception: it is a way of talking, so a conversation
   // has a phone in its header as well as the Machine list having a row.
   // The Dashboard opens conversations, so it reaches the phone through them.
   ['…and from neither of the other two places, the call aside',
-    routes.every((route) => route === '/talk' || (!fromDashboard.has(route) && !fromChat.has(route)))],
+    infraRoutes.every((route) => route === '/talk' || (!fromDashboard.has(route) && !fromChat.has(route)))],
   ['a conversation can pick up the phone',
     // …carrying the conversation's id, so the call talks to it (#143).
     fromChat.has('/talk') && /router\.push\(\{ pathname: '\/talk', params: \{ chat: id \} \}\)/.test(conversation)],

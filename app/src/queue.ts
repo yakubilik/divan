@@ -328,10 +328,6 @@ export function useCard(card: string, host: string | null | undefined): Open {
 /** The Divan view of every paired computer, kept fresh while a screen is looking
  *  at it.
  *
- *  `useDivanView`, not `useDivan`: the design system already has one of those
- *  (`components/divan.tsx`) and it hands out tokens. A screen that reached for
- *  the wrong one would be asking for a palette and getting a fleet.
- *
  *  Same shape as `useQueue` above and for the same reason — nothing on the other
  *  end pushes, so the only way to know is to ask — with two differences that
  *  come out of there being several computers rather than one.

@@ -570,9 +570,6 @@ checks.push(
   })()],
   ['…and does not mistake the design system for the view',
     !DRAWS.test("import { Card } from '../src/components/divan';")
-    // The design system has a `useDivan` of its own that hands out tokens. The
-    // view's hook is `useDivanView` so that neither the compiler nor this rule
-    // has to guess which one a screen meant.
     && !DRAWS.test(src('src/components/divan.tsx'))
     && /export function useDivanView/.test(src('src/queue.ts'))],
 );

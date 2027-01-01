@@ -208,8 +208,6 @@ const CALM = view([EASY]);
         .machine === 'shed'],
     ['a card off a machine that has gone quiet says so',
       byId.k1.stale === true && byId.q1.stale === false],
-    ['the product’s place in the list travels with the item, so one product is one hue',
-      list.every((i) => i.index === BUSY.projects.findIndex((p) => p.key === i.card.projectKey))],
     ['what a card says is what was said on it, in those words',
       byId.q1.said === RETRIES && byId.q2.said === SAFARI],
     ['…and a card nobody said anything about leaves its own title standing, never a blank card',

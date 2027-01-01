@@ -13,13 +13,12 @@ import { PROVIDERS, TOOL_NAMES } from '../protocol';
  *  those — the computer's own login too, when it is signed in, spelled with the
  *  app's own words rather than the computer's (`is_default`). The empty id is
  *  that one — it is "no account of ours", not an account named "". */
-export function accountOptions(accounts: CliAccount[], provider: Provider, defaultLabel: string, notSignedIn: string) {
+export function accountOptions(accounts: CliAccount[], provider: Provider, defaultLabel: string) {
   return accounts
     .filter((a) => a.provider === provider && a.logged_in)
     .map((a) => ({ id: a.is_default ? '' : a.id,
                    label: a.is_default ? defaultLabel : a.label,
-                   hint: a.logged_in ? a.detail : notSignedIn,
-                   signedIn: a.logged_in }));
+                   hint: a.detail }));
 }
 
 /** `cli 1.2.4` out of whatever the tool printed for its version. */

@@ -6,8 +6,8 @@ import { ForceScheme, useTokens, type Scheme } from '../src/theme';
 import { Text } from '../src/components/text';
 import { Icon } from '../src/components/icon';
 import {
-  Button, Card, ColumnTabs, Counter, EmptyState, ExecutorBadge, FaceTabs, FieldRow, Group, ListRow,
-  Monogram, Pill, RowButton, SectionHeader, Segments, Sheet, StateMark, StatusDot, Switch, TabBar,
+  Button, Card, EmptyState, ExecutorBadge, FieldRow, Group, ListRow,
+  Monogram, Pill, RowButton, SectionHeader, Segments, Sheet, StatusDot, Switch,
 } from '../src/components/divan';
 
 /** Every part of the Divan design system, on one screen, in whichever theme you
@@ -46,11 +46,7 @@ function Page({ onBack, scheme, onScheme, top, bottom }: {
   onBack: () => void; scheme: Scheme | null; onScheme: (s: Scheme | null) => void; top: number; bottom: number;
 }) {
   const t = useTokens();
-  const [tab, setTab] = useState('dashboard');
-  const [column, setColumn] = useState('progress');
   const [face, setFace] = useState('board');
-  const [read, setRead] = useState('human');
-  const [dragging, setDragging] = useState(false);
   const [sheet, setSheet] = useState(false);
   const [notify, setNotify] = useState(true);
   const [quiet, setQuiet] = useState(false);
@@ -75,23 +71,6 @@ function Page({ onBack, scheme, onScheme, top, bottom }: {
       </View>
 
       <ScrollView contentContainerStyle={{ paddingBottom: bottom + 24, gap: 18 }}>
-        <Part name="Counter" frame="Mobile1 V1 / V3 · Mobile5 S1">
-          <View style={{ flexDirection: 'row', gap: 6 }}>
-            <Counter value={2} label="Needs you" tone="amber" />
-            <Counter value={2} label="Stuck" tone="red" />
-            <Counter value={4} label="Running" />
-            <Counter value={0} label="Done today" tone="run" />
-          </View>
-          {/* Mobile5 S1's fourth tile: outlined in its tone, not washed with
-              it, because an unknown is not the same kind of fact as a demand. */}
-          <View style={{ flexDirection: 'row', gap: 6 }}>
-            <Counter value={2} label="Unknown" tone="amber" ring />
-            <Counter value={5} label="Paused" tone="red" />
-            <Counter value={9} label="Done today" />
-            <Counter value={0} label="Stuck" tone="red" />
-          </View>
-        </Part>
-
         <Part name="Section header" frame="Mobile1 V1 · Mobile5 S1 · Mobile6 S3">
           <SectionHeader kind="page" title="Overview" right="4 projects · Mon 28 Sep" />
           <SectionHeader kind="page" title="Overview" right="partly as of 21:02" tone="amber" />
@@ -111,11 +90,6 @@ function Page({ onBack, scheme, onScheme, top, bottom }: {
             <StatusDot state="quiet" />
             <StatusDot state="asking" hollow />
             <StatusDot state="running" size={7} />
-            <StateMark state="stuck" />
-            <StateMark state="asking" />
-            <StateMark state="running" />
-            <StateMark state="done" />
-            <StateMark state="yours" />
           </View>
         </Part>
 
@@ -152,8 +126,8 @@ function Page({ onBack, scheme, onScheme, top, bottom }: {
             <ExecutorBadge executor="coder" size={22} />
           </View>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 4 }}>
-            {['Quire', 'Kanji Daily', 'Hush', 'The Long Walk', 'Pebble'].map((p, i) => (
-              <Monogram key={p} name={p} index={i} />
+            {['Quire', 'Kanji Daily', 'Hush', 'The Long Walk', 'Pebble'].map((p) => (
+              <Monogram key={p} name={p} />
             ))}
             <Monogram name="Quire" size={26} />
           </View>
@@ -281,29 +255,6 @@ function Page({ onBack, scheme, onScheme, top, bottom }: {
           </View>
         </Part>
 
-        <Part name="FaceTabs" frame="Mobile4 T1">
-          <View style={{ paddingHorizontal: 16 }}>
-            <FaceTabs value={read} onChange={setRead}
-              faces={[{ key: 'human', label: 'Human' },
-                      { key: 'agent', label: 'Agent', count: 46 },
-                      { key: 'live', label: 'Live', live: true }]} />
-          </View>
-        </Part>
-
-        <Part name="Column tabs" frame="Mobile2 V5 · Mobile3 Drag frame">
-          <ColumnTabs value={column} onChange={setColumn} dragging={dragging} target="progress"
-            columns={[
-              { key: 'icebox', label: 'Ice Box', count: 11 },
-              { key: 'queued', label: 'Queued', count: 4 },
-              { key: 'progress', label: 'In Progress', count: 3 },
-              { key: 'done', label: 'Done', count: 48 },
-            ]} />
-          <View style={{ paddingHorizontal: 16 }}>
-            <Button label={dragging ? 'Put the card down' : 'Pick a card up'} face="outline"
-              onPress={() => setDragging((d) => !d)} />
-          </View>
-        </Part>
-
         <Part name="Empty state" frame="Mobile7 S6">
           <View style={{ height: 320, backgroundColor: t.s1, borderRadius: 16, marginHorizontal: 16 }}>
             <EmptyState
@@ -321,15 +272,6 @@ function Page({ onBack, scheme, onScheme, top, bottom }: {
           <View style={{ paddingHorizontal: 16 }}>
             <Button label="Open the sheet" face="outline" onPress={() => setSheet(true)} />
           </View>
-        </Part>
-
-        <Part name="Tab bar" frame="Mobile1 V1">
-          <TabBar value={tab} onChange={setTab} style={{ borderRadius: 0 }}
-            tabs={[
-              { key: 'dashboard', label: 'Dashboard', icon: 'grid_view', badge: 2 },
-              { key: 'chat', label: 'Chat', icon: 'chat_bubble' },
-              { key: 'machine', label: 'Machine', icon: 'dns' },
-            ]} />
         </Part>
       </ScrollView>
 
