@@ -69,12 +69,11 @@ const handedTicket = ticket({ status: 'blocked' });
 const handed = fleet(handedCard, 1, 0);
 
 const of = (view) => view.cards.find((c) => c.id === 'k7');
-const needsYou = (view) => D.counters(view).find((x) => x.key === 'cNeedsYou').value;
 const checks = [
   ['held: the card waits on nobody (divan.waiting), and is on no list of what does (waiting.kindOf, waiting.items)',
     !M.waiting(of(held)) && W.kindOf(of(held)) === null && W.items(held).length === 0],
-  ['…the Dashboard counts nothing for it under Needs you, asks nothing, and the morning is calm',
-    needsYou(held) === 0 && held.totals.needsYou === 0 && D.asks(held).length === 0 && D.calm(held)],
+  ['…the Dashboard counts nothing for it under Needs you and asks nothing',
+    held.totals.needsYou === 0 && D.asks(held).length === 0],
   ['…the product chip and the All chip are not amber',
     S.projectState(held.projects[0]) !== 'asking' && S.allState(held) !== 'asking'],
   ['…the board says it is running, and its card page asks nothing',
@@ -85,7 +84,7 @@ const checks = [
   ['…and the chat it was filed from draws its row as running, not stopped',
     R.filedStatus(7, [of(held)], { tickets: [heldTicket] }).state === 'running'],
   ['handed over: the same card is a question waiting on him, counted, asked, badged and stopped',
-    M.waiting(of(handed)) && W.kindOf(of(handed)) === 'question' && needsYou(handed) === 1
+    M.waiting(of(handed)) && W.kindOf(of(handed)) === 'question' && handed.totals.needsYou === 1
       && D.asks(handed).length === 1 && S.allState(handed) === 'asking'
       && C.asking(of(handed), handedTicket, [])?.text === QUESTION && T.redCount([handedTicket]) === 1
       && R.filedStatus(7, [of(handed)], { tickets: [handedTicket] }).state === 'blocked'],

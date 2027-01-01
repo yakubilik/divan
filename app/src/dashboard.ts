@@ -123,14 +123,6 @@ export function systemLine(view: DivanView): SystemLine {
   };
 }
 
-/** Which tone the line takes. Amber for a machine that has gone quiet, red for
- *  a fleet that has run out of quota, and nothing at all when both are well —
- *  a healthy line is `s1` with grey mono on it and says so by being unremarkable
- *  (Mobile1 V1 against Mobile5 S1 and S2). */
-export function systemTone(line: SystemLine): Tone | null {
-  return line.state === 'spent' ? 'red' : line.state === 'unreachable' ? 'amber' : null;
-}
-
 /** The left half of the line, in words: which computers answered.
  *
  *  With one machine down its name is what a person needs (`mini unreachable ·
@@ -241,65 +233,6 @@ export function staleness(view: DivanView): Staleness | null {
   };
 }
 
-// ── the four counters ───────────────────────────────────────────────────────
-
-/** One tile of the row across the top (Mobile1 V1). `ring` is Mobile5 S1's
- *  fourth tile: outlined in its own colour instead of washed with it, because
- *  "2 agents whose state nobody knows" is not the same kind of fact as "2
- *  things need you" and two amber washes side by side would say it was. */
-export interface CounterSpec {
-  key: Key;
-  value: number;
-  tone?: Tone;
-  ring?: boolean;
-}
-
-/** The three that are always there, and the fourth that says what the day is
- *  like.
- *
- *  Needs you, Stuck and Running are counted off the cards and the agents. The
- *  fourth is whichever of three truths applies, worst first: agents on a machine
- *  that has gone quiet (Mobile5 S1), agents stopped because the quota ran out
- *  (Mobile5 S2), or what was finished today (Mobile1 V1 and V3). With none of
- *  the three measurable — no machine could read a repository and everything is
- *  answering — there are three tiles rather than four, because a fourth reading
- *  `0` or `—` would be a number nobody counted. */
-export function counters(view: DivanView): CounterSpec[] {
-  const { totals } = view;
-  const four: CounterSpec[] = [
-    { key: 'cNeedsYou', value: totals.needsYou, tone: 'amber' },
-    { key: 'cStuck', value: totals.stuck, tone: 'red' },
-    { key: 'cRunning', value: totals.running },
-  ];
-  if (totals.unknown > 0) four.push({ key: 'cUnknown', value: totals.unknown, tone: 'amber', ring: true });
-  else if (totals.paused > 0) four.push({ key: 'cPaused', value: totals.paused, tone: 'red' });
-  else if (totals.doneToday != null) four.push({ key: 'cDoneToday', value: totals.doneToday });
-  return four;
-}
-
-/** Is this the calm morning of Mobile1 V3?
- *
- *  Nothing needs a person, and nothing is being kept from them: a screen that
- *  said "all clear" over two agents whose machine has gone quiet, or over work
- *  that stopped mid-task when a window closed, would be the one sentence on it
- *  that was not true. Each of those has its own way of saying so — the amber
- *  sentence, the outlined counter, a card's own corner — and that is what the
- *  reader should meet.
- *
- *  Paused counts as well as spent, and it has to: on a fleet where one computer
- *  is out of quota and another still has room the fleet is *not* spent, no red
- *  block is drawn, and without this clause the screen would print "All clear"
- *  directly above a card reading `⏸ 1 paused`.
- *
- *  A phone paired with nothing is not calm either — it has nothing to be calm
- *  about, and the empty state says so instead. */
-export function calm(view: DivanView): boolean {
-  return view.hosts.length > 0
-    && view.totals.needsYou === 0 && view.totals.stuck === 0
-    && view.totals.unknown === 0 && view.totals.paused === 0
-    && !view.quota.spent;
-}
-
 // ── what needs a person ─────────────────────────────────────────────────────
 
 /** Who is on a card, in one word. The frames write "Coder asks", "Your call",
@@ -352,33 +285,6 @@ export function asks(view: DivanView): Ask[] {
 }
 
 // ── a project card ──────────────────────────────────────────────────────────
-
-/** The mark and words in the corner of a project card: the worst true thing
- *  about that product, with the character that carries it when the colour does
- *  not (Mobile1 V2's `■ 1 stuck`, Mobile5 S1's `◌ stale 2h 14m`, S2's
- *  `⏸ 3 paused`). */
-export interface Chip {
-  mark: string;
-  key: Key;
-  params?: Record<string, string | number>;
-  tone: Tone;
-}
-
-/** Worst first, and the order is the order the question is asked in at three in
- *  the morning: something fell over, something is asking me, something is mine
- *  to do, these numbers are old, the agents are stopped, work is running,
- *  nothing is happening. */
-export function chip(p: MergedProject, now: number, ago: Ago): Chip {
-  const fell = p.cards.filter(stuck).length;
-  const asking = p.cards.filter((c) => c.agent_status === 'asking').length;
-  if (fell) return { mark: STATE_MARK.stuck, key: 'pcStuck', params: { n: fell }, tone: 'red' };
-  if (asking) return { mark: STATE_MARK.asking, key: 'pcAsking', params: { n: asking }, tone: 'amber' };
-  if (p.waiting > 0) return { mark: STATE_MARK.yours, key: 'pcYours', tone: 'amber' };
-  if (p.stale) return { mark: '◌', key: 'pcStale', params: { d: ago(staleFor(p, now)) }, tone: 'amber' };
-  if (p.paused > 0) return { mark: '⏸', key: 'pcPaused', params: { n: p.paused }, tone: 'red' };
-  if (p.running > 0) return { mark: STATE_MARK.running, key: 'pcRunning', params: { n: p.running }, tone: 'run' };
-  return { mark: '', key: 'pcQuiet', tone: 'ink3' };
-}
 
 /** How long the quiet machine under a product has been quiet — measured from
  *  this end's clock, which is the only one that can be. Null where it has never
@@ -448,20 +354,6 @@ export function dormant(p: MergedProject, now: number): boolean {
 export function age(p: MergedProject, now: number): number | null {
   const at = p.activity?.at;
   return at == null ? null : Math.max(0, now - at);
-}
-
-/** The second line of a project card, where there is one: the numbers the
- *  board's own marks stand for. `no agents` where none of them is anything,
- *  which is Mobile1 V2's own words for the quiet product. */
-export function marks(p: MergedProject): { mark: State; n: number }[] {
-  const of = (test: (c: MergedCard) => boolean) => p.cards.filter(test).length;
-  const found: { mark: State; n: number }[] = [
-    { mark: 'stuck', n: of(stuck) },
-    { mark: 'asking', n: of((c) => c.agent_status === 'asking') },
-    { mark: 'yours', n: of((c) => c.executor === 'human' && c.column === 'in_progress') },
-    { mark: 'running', n: of((c) => c.agent_status === 'running') },
-  ];
-  return found.filter((m) => m.n > 0);
 }
 
 /** The one thing worth saying about a run of cards in the corner of whatever

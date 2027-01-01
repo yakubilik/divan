@@ -22,7 +22,7 @@ import {
   type Line,
 } from '../src/project';
 import {
-  boardAddress, boardHostFor, COLUMN_LABEL, counts, faces, inProgress, status,
+  boardAddress, boardHostFor, COLUMN_LABEL, faces, inProgress, status, tabs,
   type Face,
 } from '../src/board';
 import {
@@ -600,7 +600,7 @@ function Overview({ project: p, view, now, ago, onBoard, onOpen }: {
           </Tap>
         </View>
         <BoardSummary label={T('bdBoard')} onPress={onBoard}
-          counts={counts(p, now).map((c) => ({ key: c.key, label: T(c.label), count: c.count }))} />
+          counts={tabs(p, now).map((c) => ({ key: c.key, label: T(c.label), count: c.count }))} />
         {blank(p) ? (
           <EmptyState title={T('prNewTitle')} body={T(body.key, body.params)} foot={T('prNewFoot')} />
         ) : !rows.length ? (

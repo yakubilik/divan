@@ -83,10 +83,7 @@ const quota = (o) => ({ enabled: true, accounts: 2, blocked: o.blocked || 0, spe
                         left: o.left ?? null, resets_at: o.resets_at ?? null, unknown: !!o.unknown });
 const snapshot = (machine, o) => ({ machine, os: 'Darwin', at: o.at ?? NOW, projects: o.projects || [],
   cards: o.cards || [], agents: o.agents || [], quota: o.quota ?? null, activity: o.activity || {},
-  pulls: o.pulls || {}, queue: {} });
-/** One pull request as the daemon reads it off the code host. */
-const pull = (number, title, o = {}) => ({ number, title, branch: `pr/${number}`,
-  draft: !!o.draft, checks: o.checks ?? null, failing: o.failing || 0, at: o.at ?? NOW - 600 });
+  queue: {} });
 const paired = (id, name, o) => ({ id, name, state: { snapshot: o.snapshot ?? null, at: o.at ?? null,
   reachable: !!o.reachable, error: o.error ?? null, old: false } });
 
@@ -182,17 +179,6 @@ const STUDIO = paired('h1', 'studio', {
     activity: { '/r/quire': { at: NOW - 3 * HOUR, week: 14, today: 3 },
                 '/r/kanji': { at: NOW - 2 * DAY, week: 4, today: 0 },
                 '/r/walk': { at: NOW - 23 * DAY, week: 0, today: 0 } },
-    // What the code host said about those repositories. Quire's two were both
-    // asked: three are open on the site and nothing is open on the web one,
-    // which is an answer and not a gap. Kanji Daily's is on no code host the
-    // daemon could ask, so it has no entry at all.
-    pulls: {
-      '/r/quire': { at: NOW - 200, open: [
-        pull(412, 'Bulk invite from CSV', { checks: 'pending', at: NOW - 40 * MIN }),
-        pull(410, 'GBP price localisation', { checks: 'failing', failing: 2, at: NOW - 5 * MIN }),
-        pull(409, 'Invoice PDF redesign', { checks: 'passing', draft: true, at: NOW - 90 * MIN })] },
-      '/r/quire-web': { at: NOW - 200, open: [] },
-    },
   }),
 });
 
@@ -375,8 +361,8 @@ const ago = (s) => (s == null ? '' : `${Math.round(s)}s`);
           // stopped on, which is the studio and only the studio.
           && said.clauses[0].said.params.on === 'studio';
       })()],
-    ['…and the label takes the same word the product\u2019s card in the list puts in its corner',
-      D.chip(mixed, NOW, ago).key === 'pcPaused' && P.nowWords(MIXED, mixed).tone === 'red'],
+    ['…and the row takes the red tone when agents are paused',
+      P.nowWords(MIXED, mixed).tone === 'red'],
     ['…and "this machine has nothing left to run on" is the merge\u2019s own reading of it',
       (() => {
         // One exported rule (`divan.ts outOfQuota`), three readers: the merge's
@@ -387,23 +373,6 @@ const ago = (s) => (s == null ? '' : `${Math.round(s)}s`);
         return stopped.size === 1 && stopped.has('h1') && held.length === mixed.paused
           && D.agentRows(MIXED).filter((r) => r.mark === '⏸').length === mixed.paused;
       })()],
-    ['the two readings cannot disagree, on any of the fleets here',
-      // `chip()` ranks a quiet machine over stopped agents over running work;
-      // this row is ordered by the same rule, so where the corner is about
-      // agents at all the tone is the corner's own colour.
-      [[MIXED, 'kanji-daily'], [OUT, 'kanji-daily'], [GONE, 'kanji-daily'],
-       [TWO, 'kanji-daily'], [ONE, 'kanji-daily'], [ONE, 'the-long-walk'], [ONE, 'pebble']]
-        .every(([v, key]) => {
-          const p = of(v, key);
-          const corner = D.chip(p, NOW, ago).key;
-          const tone = P.nowWords(v, p).tone;
-          if (corner === 'pcStale') return tone === 'amber';
-          if (corner === 'pcPaused') return tone === 'red';
-          if (corner === 'pcRunning') return tone === 'run';
-          // A corner about cards rather than agents (stuck, asking, yours) says
-          // nothing about this row, and a quiet product's row is quiet too.
-          return corner !== 'pcQuiet' || tone === null;
-        })],
 
     // ── the same fleet, counted rather than named ─────────────────────────
     // One agent is named and several are counted, and the counting sentence has

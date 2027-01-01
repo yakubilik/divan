@@ -607,10 +607,6 @@ group('the page is scoped, not a second screen');
   ok('how old the page is, is the oldest answer it was built out of',
     OV.staleness(view('stale')).asOf === NOW - 8 * 60
     && OV.staleness(view('fresh')) === null);
-  ok('a state nothing is in is left out rather than drawn as a zero',
-    eq(OV.marks({ stuck: 0, waiting: 0, running: 0 }), [])
-    && eq(OV.marks({ stuck: 1, waiting: 2, running: 3 }).map((m) => m.label),
-      ['1 stuck', '1 asking', '3 running']));
   ok('a product with no description says something true instead of nothing',
     OV.summaryOf({ summary: '', kind: 'web', counts: {}, cards: [{ column: 'ice_box' }] }) === 'web · 1 open card'
     && OV.summaryOf({ summary: '', kind: '', counts: { done: 2 }, cards: [] }) === 'nothing open'
@@ -635,12 +631,6 @@ group('the page is scoped, not a second screen');
       pageHead(scoped) === 'Quire' && /class="dv-greet"/.test(whole) && whole.includes('Hush'),
       `${pageHead(scoped)} vs ${pageHead(whole)}`);
   }
-
-  ok('the columns are the machines’ own counts added up, not the cards in hand',
-    eq(OV.columnCounts(D.project(view('fresh'), 'quire')),
-      { ice_box: 1, queued: 0, in_progress: 3, review: 0, done: 3 }));
-  ok('…so a product that shipped forty-eight things does not read as none',
-    OV.columnCounts({ counts: { done: 48 }, cards: [] }).done === 48);
 }
 
 // ── 6 · the bar is the design system’s, in both themes ─────────────────────

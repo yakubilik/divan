@@ -197,7 +197,7 @@ for (const [file, re] of OLD) ok(`${file}: no Spinner where an agent works`, !re
 const KEPT = {
   'app/chat/[id].tsx': 3, 'app/chat/index.tsx': 1, 'app/login-web.tsx': 2, 'app/move-signin.tsx': 2,
   'app/office.tsx': 1, 'app/screen.tsx': 1, 'app/ticket/[id].tsx': 3, 'app/ticket-about/[id].tsx': 1,
-  'src/components/chat.tsx': 2, 'src/components/plane.tsx': 1,
+  'src/components/chat.tsx': 2,
 };
 for (const [file, n] of Object.entries(KEPT)) {
   const got = (src(file).match(/<Spinner\b/g) || []).length;

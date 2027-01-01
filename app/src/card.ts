@@ -29,109 +29,26 @@
 // itself say it is not answering.
 import { column, shown, type DivanView, type MergedCard, type MergedProject } from './divan';
 import { clock, executorKey, type Ago, type Said } from './dashboard';
-import { answers, executorFace } from './waiting';
-import { arranged, mark, type Mark } from './board';
+import { answers } from './waiting';
+import { arranged, COLUMN_LABEL } from './board';
 import { marks } from './tickets';
 import { locale as appLocale, type Key } from './i18n';
 import type { DivanBrief, DivanCardDetail, DivanColumn, DivanExecutor, Ticket } from './protocol';
 import { attach, silence as silenceOf, trim, turns, type RunSilence, type Turn } from './transcript';
 import type { Tone } from './tokens';
 
-/** The three faces, left to right (Mobile4 T1, T2, T3). */
-export type Face = 'human' | 'agent' | 'live';
-
-export const FACES: Face[] = ['human', 'agent', 'live'];
-
-export const FACE_LABEL: Record<Face, Key> = {
-  human: 'caHuman', agent: 'caAgent', live: 'caLive',
-};
-
-/** Which face a card opens on. The human one, always: the brief is written for a
- *  machine and the run is a river, and neither is what somebody who has just
- *  tapped a card is asking about. */
-export const OPENS_ON: Face = 'human';
-
 /** The card being read, out of the merged view. By its own id and the machine it
  *  came from, because two computers number their own rows and a card id is only
  *  unique on the machine that wrote it.
  *
  *  The view rather than a request: a card whose machine has gone quiet is still
- *  in it, as it was when that machine last answered, which is the whole reason
- *  the human face can be drawn about an unreachable computer. */
+ *  in it, as it was when that machine last answered. */
 export function find(view: DivanView, id: string, host?: string | null): MergedCard | null {
   const wanted = (id || '').trim();
   if (!wanted) return null;
   return view.cards.find((c) => c.id === wanted && (!host || c.host === host))
     ?? view.cards.find((c) => c.id === wanted)
     ?? null;
-}
-
-/** The head every face wears, so that the context never changes between them
- *  (Mobile4 T1-T3, which draw the same seven lines over all three). */
-export interface Head {
-  /** The breadcrumb: the product, the branch it is work on, and the card's own
-   *  key. */
-  project: string;
-  branch: string;
-  /** `#142` where the queue has it, and the card's own short id where it does
-   *  not. The frames write `QUI-142`; nothing on the wire issues a key like
-   *  that, and a made-up one would be a key that finds nothing anywhere else. */
-  key: string;
-  title: string;
-  column: DivanColumn;
-  columnLabel: Key;
-  /** What is actually happening to it — the board's own chip, so a card reads
-   *  the same in the column and on its own page. */
-  mark: Mark | null;
-  /** …and how far the verifier has got through the criteria, where it has said
-   *  anything at all. */
-  progress: { met: number; of: number } | null;
-  /** Where it sits in its column, as the frame writes it: `#3 in column`. Null
-   *  in Done, which nobody arranges — it is drawn newest-finished-first
-   *  (`src/board.ts cards`), so a place in it would be a number the board itself
-   *  disagrees with. */
-  place: number | null;
-  of: number;
-  /** The computer the work is on, and when that computer last answered where it
-   *  has gone quiet. Never null: which machine a card runs on is part of the
-   *  card, on a board that is several computers at once. */
-  machine: { name: string; seen: number | null };
-}
-
-export function head(view: DivanView, card: MergedCard, project: MergedProject | null,
-                     ticket: Ticket | null, ago: Ago): Head {
-  const col = shown(card.column);
-  const list = project && arranged(col) ? column(project, col) : [];
-  const at = list.findIndex((c) => c.id === card.id && c.host === card.host);
-  const branch = project?.branches.find((b) => b.kind === card.branch);
-  const seen = view.hosts.find((h) => h.id === card.host);
-  return {
-    project: project?.name || '',
-    branch: branch?.name || card.branch || '',
-    key: card.ustabasi_id != null ? `#${card.ustabasi_id}` : short(card.id),
-    title: card.title,
-    column: col,
-    columnLabel: COLUMN_KEY[col],
-    mark: mark(card, view.now, ago),
-    progress: progress(ticket),
-    place: at < 0 ? null : at + 1,
-    of: list.length,
-    machine: { name: card.machine, seen: card.stale ? seen?.at ?? null : null },
-  };
-}
-
-/** What each column is called. The board's own words (`src/board.ts`), read
- *  through a table of this file's own so that the head does not have to import a
- *  board to name one column. Looked up with the column a person sees
- *  (`divan.ts` `shown`): a card the queue is checking is In Progress here. */
-const COLUMN_KEY: Record<DivanColumn, Key> = {
-  ice_box: 'bdIceBox', queued: 'bdQueued', in_progress: 'bdInProgress', done: 'bdDone',
-};
-
-/** A card's own id, cut to the eight characters that identify it. What the
- *  breadcrumb wears where the queue has no number for it. */
-function short(id: string): string {
-  return (id || '').trim().slice(0, 8);
 }
 
 /** How much of the brief the verifier has answered. Null where nothing has been
@@ -145,79 +62,8 @@ export function progress(ticket: Ticket | null | undefined): { met: number; of: 
   return { met: judged.filter((m) => m?.met).length, of: criteria.length };
 }
 
-/** The three tabs. The brief's own size is on the agent one — the frame's `46`,
- *  which is the only honest reading of it: how many lines the machine is being
- *  handed. Null where there is no brief to count, and the tab is then a word. */
-export function tabs(brief: DivanBrief | null | undefined, running: boolean):
-    { key: Face; label: Key; count: number | null; live: boolean }[] {
-  const n = brief ? lines(brief) : null;
-  return FACES.map((face) => ({
-    key: face,
-    label: FACE_LABEL[face],
-    count: face === 'agent' ? (n || null) : null,
-    live: face === 'live' && running,
-  }));
-}
-
-/** How many lines the brief is. */
-function lines(b: DivanBrief): number {
-  return split(b.goal).length + b.done_criteria.length + split(b.verify_cmd).length
-    + b.constraints.length + b.paths.length + split(b.notes).length;
-}
-
 function split(text: string | null | undefined): string[] {
   return (text || '').split('\n').map((l) => l.trim()).filter(Boolean);
-}
-
-// ── the human face ──────────────────────────────────────────────────────────
-
-/** One row of the list under the card's own sentences (Mobile4 T1's Jira-like
- *  block: a 96 pt label and the value beside it).
- *
- *  The frame has two more rows this does not: `Created by · Divan · from your
- *  chat`, and `by Coder` after the update. Nothing on the wire records who wrote
- *  a card or who touched it last, and a guessed author on the one face that is
- *  supposed to be a person's own writing is the worst place in the app to invent
- *  something. */
-export interface Detail {
-  key: 'executor' | 'created' | 'updated' | 'branch' | 'brief';
-  label: Key;
-  /** A plain value: a date, a branch's name. */
-  text?: string;
-  /** …or several sentences to be joined: the brief, counted. */
-  parts?: Said[];
-  /** …or the executor, which is a face, a name and a computer. */
-  who?: { face: string; name: Key; machine: { name: string; seen: number | null } };
-}
-
-export function details(view: DivanView, card: MergedCard, project: MergedProject | null,
-                        brief: DivanBrief | null | undefined, ago: Ago): Detail[] {
-  const seen = view.hosts.find((h) => h.id === card.host);
-  const branch = project?.branches.find((b) => b.kind === card.branch);
-  const out: Detail[] = [{
-    key: 'executor', label: 'caExecutor',
-    who: { face: executorFace(card), name: executorKey(card.executor),
-           machine: { name: card.machine, seen: card.stale ? seen?.at ?? null : null } },
-  }];
-  if (card.created_at) out.push({ key: 'created', label: 'caCreated', text: stamp(card.created_at) });
-  if (card.updated_at) {
-    out.push({ key: 'updated', label: 'caUpdated',
-               text: ago(Math.max(0, view.now - card.updated_at)) });
-  }
-  const name = branch?.name || card.branch;
-  if (name) out.push({ key: 'branch', label: 'caBranch', text: name });
-  // The brief, as its own size and nothing of its content — this row is the
-  // whole of the agent face that is allowed on this one.
-  if (brief) {
-    const parts: Said[] = [];
-    const count = (n: number, one: Key, many: Key) => (n === 1 ? { key: one } : { key: many, params: { n } });
-    if (brief.done_criteria.length) parts.push(count(brief.done_criteria.length, 'caOneCriterion', 'caCriteria'));
-    if (split(brief.verify_cmd).length) parts.push(count(split(brief.verify_cmd).length, 'caOneCommand', 'caCommands'));
-    if (brief.paths.length) parts.push(count(brief.paths.length, 'caOneFile', 'caFiles'));
-    out.push({ key: 'brief', label: 'caBrief',
-               parts: parts.length ? parts : [{ key: 'caBriefBare' }] });
-  }
-  return out;
 }
 
 /** `26 Sep, 21:40` — the frame's own stamp for a moment that is not today's. */
@@ -263,7 +109,7 @@ export function trail(card: MergedCard): Moment[] {
     }
   }
   if (card.moved_at && card.moved_at - (card.created_at || 0) > 1) {
-    out.push({ at: card.moved_at, said: { key: 'caMoved' }, col: COLUMN_KEY[shown(card.column)] });
+    out.push({ at: card.moved_at, said: { key: 'caMoved' }, col: COLUMN_LABEL[shown(card.column)] });
   }
   if (card.created_at) out.push({ at: card.created_at, said: { key: 'caMade' } });
   return out.sort((a, b) => b.at - a.at);
@@ -616,7 +462,7 @@ export function side(view: DivanView, card: MergedCard, project: MergedProject |
   const at = list.findIndex((c) => c.id === card.id && c.host === card.host);
   const seen = view.hosts.find((h) => h.id === card.host);
   return [
-    { key: 'column', label: 'tkColumn', word: COLUMN_KEY[col],
+    { key: 'column', label: 'tkColumn', word: COLUMN_LABEL[col],
       note: at < 0 ? null : { key: 'caInColumn', params: { n: at + 1 } } },
     { key: 'executor', label: 'caExecutor', word: executorKey(card.executor) },
     { key: 'machine', label: 'tkMachine', text: card.machine, mono: true, warn: card.stale,

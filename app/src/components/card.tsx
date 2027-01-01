@@ -1,171 +1,23 @@
-/** One card's three faces, out of the design system's parts and nothing else.
+/** What a ticket card draws: its activity trail, the agent's brief, the live
+ *  run lines, and the reply box, out of the design system's parts and nothing
+ *  else.
  *
- *  What each face *says* is decided in `src/card.ts`, where a check can reach it
- *  without a phone; this is the drawing of it. Every shape here was measured off
- *  `design/divan/frames/04-mobile4-ticket-human-agent-live-and-chat.html` — T1
- *  the human face, T2 the agent's, T3 the run as it is written — and the frame
- *  each came from is named above it.
+ *  What each block *says* is decided in `src/card.ts`, where a check can reach
+ *  it without a phone; this is the drawing of it.
  *
  *  Colour never comes from here: a tone is asked of the token table through
  *  `toneColours`, and the parts these are built out of (`components/divan`)
  *  bring their own. There is no placeholder in this file: a row with nothing in
- *  it is not drawn.
- *
- *  The head (`Crumbs`, `CardHead`) is deliberately one part used by all three
- *  faces rather than three copies of it. T1, T2 and T3 draw the same seven lines
- *  above the tab strip, character for character, and the note on T3 says why:
- *  the context must not change when the reader changes face. */
+ *  it is not drawn. */
 import React from 'react';
 import { View, type StyleProp, type ViewStyle } from 'react-native';
 import { Icon } from './icon';
 import { Text, TextInput } from './text';
-import { Card, ExecutorBadge, Monogram, Tap } from './divan';
+import { Tap } from './divan';
 import { RADIUS, toneColours, useTokens, em, type Tone } from '../theme';
 import { useT } from '../store';
 
-// ── 1 · the head every face wears ───────────────────────────────────────────
-
-/** T1's breadcrumb: the product's monogram and name, the branch, and the card's
- *  own key in mono on `s2`, with what kind of page this is at the far end.
- *  `500 12.5px` in `ink2` throughout, the separators in `ink3`. */
-export function Crumbs({ project, index, branch, ticket, label, style }: {
-  project: string;
-  /** The product's place in the list it came from, so its monogram is the hue
-   *  the Dashboard gave it. */
-  index?: number | null;
-  branch: string;
-  /** `#142`, or the card's own short id. */
-  ticket: string;
-  /** What this page is: `Ticket`. */
-  label: string;
-  style?: StyleProp<ViewStyle>;
-}) {
-  const t = useTokens();
-  const slash = <Text style={{ fontSize: 12.5, color: t.ink3 }}>/</Text>;
-  return (
-    <View style={[{ flexDirection: 'row', alignItems: 'center', gap: 7 }, style]}>
-      {!!project && <Monogram name={project} index={index} size={20} />}
-      {!!project && (
-        <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 12.5, fontWeight: '500', color: t.ink2 }}>
-          {project}
-        </Text>
-      )}
-      {!!project && !!branch && slash}
-      {!!branch && (
-        <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 12.5, fontWeight: '500', color: t.ink2 }}>
-          {branch}
-        </Text>
-      )}
-      {!!ticket && (project || branch) ? slash : null}
-      {!!ticket && (
-        <Text mono numberOfLines={1}
-          style={{ fontSize: 12, fontWeight: '600', backgroundColor: t.s2, overflow: 'hidden',
-                   paddingHorizontal: 7, paddingVertical: 3, borderRadius: 6 }}>{ticket}</Text>
-      )}
-      <View style={{ marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-        <Icon name="description" size={14} color={t.ink2} />
-        <Text mono style={{ fontSize: 11.5, fontWeight: '500', color: t.ink2 }}>{label}</Text>
-      </View>
-    </View>
-  );
-}
-
-/** T1's title and the line under it: which column the card is in, what is
- *  happening to it, and where it sits in that column.
- *
- *  The frame draws the column as a button with a chevron that moves the card
- *  without dragging. It is drawn here as what it is — a label — because moving a
- *  card is the board's gesture (`src/drag.ts`) and a chevron that opens nothing
- *  is worse than no chevron. */
-export function CardHead({ title, column, mark, place, style }: {
-  title: string;
-  column: string;
-  /** The board's own chip: its character, its words and its tone. */
-  mark?: { text: string; tone: Tone } | null;
-  /** `#3 in column`, where the card has a place in one. */
-  place?: string | null;
-  style?: StyleProp<ViewStyle>;
-}) {
-  const t = useTokens();
-  const col = mark ? toneColours(t, mark.tone) : null;
-  return (
-    <View style={[{ gap: 10 }, style]}>
-      <Text style={{ fontSize: 22, lineHeight: 22 * 1.2, fontWeight: '600', letterSpacing: em(22, -0.015) }}>
-        {title}
-      </Text>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-        <Text numberOfLines={1}
-          style={{ height: 30, lineHeight: 30, paddingHorizontal: 10, borderRadius: RADIUS.mark,
-                   backgroundColor: t.ink, color: t.bg, fontSize: 12.5, fontWeight: '600',
-                   overflow: 'hidden' }}>{column}</Text>
-        {!!mark && (
-          <Text mono numberOfLines={1}
-            style={{ fontSize: 11, fontWeight: '500', color: col!.fg, overflow: 'hidden',
-                     backgroundColor: mark.tone === 'ink2' ? 'transparent' : col!.bg,
-                     paddingHorizontal: 8, paddingVertical: 4, borderRadius: 7 }}>{mark.text}</Text>
-        )}
-        {!!place && (
-          <Text mono numberOfLines={1}
-            style={{ marginLeft: 'auto', fontSize: 11.5, color: t.ink3 }}>{place}</Text>
-        )}
-      </View>
-    </View>
-  );
-}
-
-/** The computer the work is on, in the words the board uses for it: a 11 pt
- *  monitor and the machine's name in mono, amber with when it was last heard
- *  from where that machine has gone quiet (T1's `studio`, Mobile8 S7's
- *  `mini · seen 21:02`). */
-export function Machine({ name, seen, style }: {
-  name: string; seen?: string | null; style?: StyleProp<ViewStyle>;
-}) {
-  const t = useTokens();
-  const colour = seen ? t.amber : t.ink3;
-  return (
-    <View style={[{ flexDirection: 'row', alignItems: 'center', gap: 5, flexShrink: 1 }, style]}>
-      <Icon name="monitor" size={11} color={colour} />
-      <Text mono numberOfLines={1} style={{ fontSize: 10.5, color: colour }}>
-        {seen ? `${name} · ${seen}` : name}
-      </Text>
-    </View>
-  );
-}
-
-// ── 2 · the human face (T1) ─────────────────────────────────────────────────
-
-/** The card's own sentences, in the fixed box the frame gives them: three lines
- *  at `15.5px/24`, on the design system's card. */
-export function Sentences({ text, style }: { text: string; style?: StyleProp<ViewStyle> }) {
-  const t = useTokens();
-  return (
-    <Card radius={RADIUS.tile} style={style}>
-      <Text numberOfLines={3} style={{ fontSize: 15.5, lineHeight: 24, color: t.ink }}>{text}</Text>
-    </Card>
-  );
-}
-
-/** One row of the list under it: a 96 pt label in `ink3` at 12 pt, the value
- *  beside it at `500 13.5`, over a hairline. */
-export function DetailRow({ label, children, style }: {
-  label: string; children: React.ReactNode; style?: StyleProp<ViewStyle>;
-}) {
-  const t = useTokens();
-  return (
-    <View style={[{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 9,
-                    borderTopWidth: 1, borderTopColor: t.line }, style]}>
-      <Text style={{ width: 96, fontSize: 12, color: t.ink3 }}>{label}</Text>
-      <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-        {children}
-      </View>
-    </View>
-  );
-}
-
-/** The plain value in one, which is most of them. */
-export function DetailValue({ text }: { text: string }) {
-  return <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 13.5, fontWeight: '500' }}>{text}</Text>;
-}
+// ── 1 · the activity trail ──────────────────────────────────────────────────
 
 /** One line of the activity trail: a 52 pt time in mono `ink3`, and what
  *  happened at 13 pt in `ink2`. */
@@ -242,26 +94,7 @@ export function Commands({ lines }: { lines: string[] }) {
   );
 }
 
-// ── 4 · the live face (T3) ──────────────────────────────────────────────────
-
-/** Who is working, where, and for how long: a 24 pt executor square, its name
- *  at `600 13`, the machine, and the run's age in mono `ink3`. */
-export function Worker({ face, who, machine, seen, age, size = 24, style }: {
-  face: string; who: string; machine?: string | null; seen?: string | null; age?: string | null;
-  /** T3's square is 24 and T1's row draws the same thing at 22. */
-  size?: number;
-  style?: StyleProp<ViewStyle>;
-}) {
-  const t = useTokens();
-  return (
-    <View style={[{ flexDirection: 'row', alignItems: 'center', gap: 9, minWidth: 0 }, style]}>
-      <ExecutorBadge executor={face} size={size} />
-      <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 13, fontWeight: '600' }}>{who}</Text>
-      {!!machine && <Machine name={machine} seen={seen} />}
-      {!!age && <Text mono numberOfLines={1} style={{ fontSize: 10.5, color: t.ink3 }}>{age}</Text>}
-    </View>
-  );
-}
+// ── 3 · the live face (T3) ──────────────────────────────────────────────────
 
 /** One line of the run: a 58 pt time and what happened, both mono, the whole row
  *  on the design's smallest corner. The step being written right now is the one

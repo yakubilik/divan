@@ -436,8 +436,7 @@ tick nobody measured is the one figure a branch page must never show.
 about a checkout whose `origin` is a GitHub remote, read out of the local git
 config, and only through a `gh` that is installed and answers; a repository that
 is neither has no entry at all. A client has to be able to tell "nothing to
-review" from "nobody could be asked", and the branch page draws the two
-differently (`app/src/branch.ts pulls`).
+review" from "nobody could be asked".
 
 The reading is cached for ten minutes — pull requests do not change minute to
 minute and every miss is a request over the network — a refusal is cached exactly
