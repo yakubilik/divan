@@ -164,7 +164,11 @@ jobs:
     name: web panel
     runs-on: ubuntu-latest
     steps:
+      # The whole history, with `origin/main`: test-divan.mjs holds each file
+      # under web/src this change touches to its copy at the merge base.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       # 22, not 20: the tests use the `navigator` global, which Node has had
       # only since 21. On 20 the first file that needs it threw and the rest
       # never ran.
