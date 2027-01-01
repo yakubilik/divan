@@ -438,7 +438,10 @@ for raw in sys.stdin:
             say({"id": rid, "result": None})
         elif meth == "session/prompt":
             blocks = p.get("prompt") or []
-            text = " ".join(b.get("text", "") for b in blocks)
+            text = " ".join(
+                b.get("text", "") for b in blocks
+                if not str(b.get("text", "")).startswith("<style-reminder>")
+            )
             cancel_ev = threading.Event()
             with cv:
                 cancels[rid] = cancel_ev

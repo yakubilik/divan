@@ -329,7 +329,7 @@ class CodexProvider(Provider):
 
     def _developer_instructions(self) -> str:
         bypass = BYPASS_LINE if self.cfg.perm_mode == "bypass" else None
-        return "\n\n".join(p for p in (self.cfg.preamble, bypass, self.cfg.agent_prompt) if p)
+        return "\n\n".join(p for p in (self.cfg.preamble, bypass, self.cfg.agent_prompt, self.cfg.style) if p)
 
     async def _ensure(self) -> None:
         if self._proc is not None and self._proc.returncode is None:
