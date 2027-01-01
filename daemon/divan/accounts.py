@@ -183,6 +183,17 @@ def agy_env(acc: Account) -> dict[str, str]:
     return env
 
 
+@contextmanager
+def agy_workdir():
+    """An empty folder of this user's alone, for an agy command that needs
+    no project: agy reads the folder it runs in for customizations (hooks,
+    plugins, MCP servers), and a folder others can write to, the shared temp
+    folder among them, could hand it some. Made afresh (0700) and removed
+    after."""
+    with tempfile.TemporaryDirectory(prefix="divan-agy-") as folder:
+        yield folder
+
+
 def agy_usage(acc: Account) -> tuple[dict | None, str]:
     """`agy usage --json` for this account: (the answer, or None where there
     was none, and what it printed). It costs no model turn."""
@@ -190,8 +201,10 @@ def agy_usage(acc: Account) -> tuple[dict | None, str]:
     if not cli:
         return None, "the agy CLI is not installed"
     try:
-        r = subprocess.run([cli, "usage", "--json"], capture_output=True, text=True, timeout=AGY_TIMEOUT_S,
-                           env=agy_env(acc), cwd=tempfile.gettempdir(), stdin=subprocess.DEVNULL)
+        with agy_workdir() as folder:
+            r = subprocess.run([cli, "usage", "--json"], capture_output=True, text=True,
+                               timeout=AGY_TIMEOUT_S, env=agy_env(acc), cwd=folder,
+                               stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         return None, "agy did not answer in time"
     except OSError as exc:
@@ -524,6 +537,11 @@ class Account:
     # worked on it, no new sign-in. A refusal while this stands is held for
     # AUTH_REPEAT_HOLD_S instead of AUTH_HOLD_S.
     auth_lapsed_at: float | None = None
+    # What the fields above `refresh` fills in are: the CLI's own last answer
+    # for this sign-in. Never copied (`replace` leaves it False), so a copy
+    # made to try a new sign-in on is not taken for the account it was made
+    # from, and cleared where the sign-in is changed in place.
+    answered: bool = field(default=False, init=False, repr=False, compare=False)
 
     def env(self) -> dict[str, str]:
         """Environment for running this account's CLI."""
@@ -643,61 +661,90 @@ def refresh(acc: Account) -> Account:
     used to be set to signed out first and filled in once the CLI answered,
     and whatever read it meanwhile (an overlapping `account.list`, a chat
     choosing its sign-in) saw a signed-in account as signed out: two of them
-    read as {logged_in: False} (8 Dec 2026)."""
+    read as {logged_in: False} (8 Dec 2026).
+
+    A CLI that gives no answer (it timed out, could not be started, or printed
+    no status) is not a CLI saying "signed out": an account the CLI has
+    answered for (`answered`) keeps what it last said, and the log says why.
+    Anything else, a copy made for a new sign-in among them, is then not known
+    to be signed in."""
     found = _status(replace(acc), acc)
-    acc.__dict__.update({k: getattr(found, k) for k in ("logged_in", "detail", "plan", "expires_at")})
+    acc.__dict__.update({k: getattr(found, k) for k in UNKNOWN})
+    acc.answered = acc.answered or found.answered
     return acc
+
+
+#: What `refresh` says of a sign-in, as it reads before anything is known.
+UNKNOWN = {"logged_in": False, "detail": "", "plan": "", "expires_at": None}
+
+
+class _NoAnswer(Exception):
+    """The status command ran and said nothing it could be read by."""
+
+
+def _ask(acc: Account) -> tuple[bool, str, str, dict]:
+    """The CLI's answer for `acc`: (signed in, whose, plan, what `claude auth
+    status` printed). Raises where there is no answer to give."""
+    if acc.provider == "claude":
+        cli = tools.find_cli("claude")
+        if not cli:
+            return False, "the claude CLI is not installed", "", {}
+        r = subprocess.run([cli, "auth", "status"], capture_output=True, text=True,
+                           timeout=25, env=acc.env())
+        data = json.loads(r.stdout or "null")
+        if not isinstance(data, dict) or "loggedIn" not in data:
+            raise _NoAnswer("no status in what it printed")
+        logged_in = bool(data.get("loggedIn"))
+        detail = data.get("email") or data.get("authMethod") or ""
+        # a key bills API usage and has no tier at all; saying "api" is
+        # the honest answer there, not a blank.
+        plan = str(data.get("subscriptionType") or "").strip().lower()
+        if not plan and logged_in and is_oauth_token(acc.api_key):
+            plan = "subscription"
+        if not plan and logged_in:
+            plan = "api" if (acc.api_key or data.get("apiProvider") not in (None, "firstParty")
+                             or data.get("authMethod") not in (None, "claude.ai")) else ""
+        return logged_in, detail, plan, data
+    if acc.provider == "gemini":
+        if not tools.find_cli("gemini"):
+            return False, "the agy CLI (Gemini) is not installed", "", {}
+        _recheck_verify(acc)
+        return (*_gemini_status(acc), {})
+    cli = tools.find_cli("codex")
+    if not cli:
+        return False, "the codex CLI is not installed", "", {}
+    if acc.home:
+        Path(acc.home).mkdir(parents=True, exist_ok=True)
+    r = subprocess.run([cli, "login", "status"], capture_output=True, text=True,
+                       timeout=25, env=acc.env())
+    out = (r.stdout or "") + (r.stderr or "")
+    if not out.strip():
+        raise _NoAnswer("it printed nothing")
+    logged_in = "Logged in" in out
+    detail = out.strip().splitlines()[0][:80]
+    m = re.search(r"\(([^)]{1,20})\)", detail)
+    plan = ""
+    if logged_in:
+        plan = ("api" if acc.api_key or "api key" in out.lower()
+                else m.group(1).strip().lower() if m else "")
+    return logged_in, detail, plan, {}
 
 
 def _status(acc: Account, real: Account) -> Account:
     """`refresh`'s asking, done on `acc`, a copy of `real`. A failed
     authentication that no longer stands is cleared on `real` itself."""
-    acc.logged_in, acc.detail, acc.plan = False, "", ""
-    acc.expires_at = None
-    data: dict = {}
     try:
-        if acc.provider == "claude":
-            cli = tools.find_cli("claude")
-            if not cli:
-                acc.detail = "the claude CLI is not installed"
-                return acc
-            r = subprocess.run([cli, "auth", "status"], capture_output=True, text=True,
-                               timeout=25, env=acc.env())
-            data = json.loads(r.stdout or "{}")
-            acc.logged_in = bool(data.get("loggedIn"))
-            acc.detail = data.get("email") or data.get("authMethod") or ""
-            # a key bills API usage and has no tier at all; saying "api" is
-            # the honest answer there, not a blank.
-            acc.plan = str(data.get("subscriptionType") or "").strip().lower()
-            if not acc.plan and acc.logged_in and is_oauth_token(acc.api_key):
-                acc.plan = "subscription"
-            if not acc.plan and acc.logged_in:
-                acc.plan = "api" if (acc.api_key or data.get("apiProvider") not in (None, "firstParty")
-                                     or data.get("authMethod") not in (None, "claude.ai")) else ""
-        elif acc.provider == "gemini":
-            if not tools.find_cli("gemini"):
-                acc.detail = "the agy CLI (Gemini) is not installed"
-                return acc
-            _recheck_verify(acc)
-            acc.logged_in, acc.detail, acc.plan = _gemini_status(acc)
-        else:
-            cli = tools.find_cli("codex")
-            if not cli:
-                acc.detail = "the codex CLI is not installed"
-                return acc
-            if acc.home:
-                Path(acc.home).mkdir(parents=True, exist_ok=True)
-            r = subprocess.run([cli, "login", "status"], capture_output=True, text=True,
-                               timeout=25, env=acc.env())
-            out = (r.stdout or "") + (r.stderr or "")
-            acc.logged_in = "Logged in" in out
-            acc.detail = out.strip().splitlines()[0][:80] if out.strip() else ""
-            m = re.search(r"\(([^)]{1,20})\)", acc.detail)
-            if acc.logged_in:
-                acc.plan = ("api" if acc.api_key or "api key" in out.lower()
-                            else m.group(1).strip().lower() if m else "")
+        logged_in, detail, plan, data = _ask(acc)
     except Exception as exc:
-        acc.detail = str(exc)[:80]
+        log.warning("account=%s: the %s CLI gave no sign-in status (%s); %s", acc.id, acc.provider,
+                    (str(exc) or type(exc).__name__)[:120],
+                    "keeping its last answer" if real.answered else "not known to be signed in")
+        if not real.answered:
+            acc.__dict__.update(UNKNOWN)
+        answered, data = False, {}
+    else:
+        answered = acc.answered = True
+        acc.logged_in, acc.detail, acc.plan, acc.expires_at = logged_in, detail, plan, None
     if acc.logged_in and auth_broken(real):
         acc.logged_in = False
         acc.detail = "sign-in expired — sign in again"
@@ -705,7 +752,7 @@ def _status(acc: Account, real: Account) -> Account:
             and acc.detail.strip().casefold() != acc.expected_email.strip().casefold()):
         acc.logged_in = False
         acc.detail = "sign-in identity does not match — sign in again"
-    if acc.logged_in:
+    if answered and acc.logged_in:
         acc.expires_at = sign_in_expiry(acc)
         if acc.expires_at is None and acc.provider == "claude":
             # On a Mac the tokens sit in the keychain, out of sign_in_expiry's
@@ -1480,6 +1527,7 @@ def logout(acc: Account) -> None:
     discard_staged_signins(acc)
     if acc.api_key:
         acc.api_key = acc.key_expires_at = None
+        acc.answered = False
         refresh(acc)
         return
     if acc.imported or acc.provider == "gemini":
@@ -1847,6 +1895,7 @@ def import_credentials(acc: Account, blob: dict) -> Account:
     acc.expected_email = None
     acc.auth_failed_at = acc.auth_lapsed_at = None
     acc.imported = True
+    acc.answered = False
     return refresh(acc)
 
 
@@ -2054,6 +2103,7 @@ def set_api_key(acc: Account, key: str) -> Account:
     if acc.provider != "claude":
         raise Err("unknown_method", "that sign-in method is not available")
     acc.api_key = key
+    acc.answered = False
     return refresh(acc)
 
 

@@ -33,7 +33,6 @@ import mimetypes
 import os
 import re
 import shlex
-import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -229,12 +228,18 @@ async def live_models(account: acct.Account | None = None, timeout: float = 30) 
     only, each with its thinking level in its id: the Claude models agy also
     has are on a quota of their own, and Divan runs Claude itself. None if agy
     is missing, signed out or slow."""
-    global _live_models
     cli = await tools.find_cli_async("gemini")
     if not cli or account is None:
         return None
+    with acct.agy_workdir() as folder:
+        return await _models(cli, account, folder, timeout)
+
+
+async def _models(cli: str, account: acct.Account, folder: str, timeout: float) -> list[dict] | None:
+    """`live_models`' run of `agy models`, in `folder`."""
+    global _live_models
     proc = await asyncio.create_subprocess_exec(
-        cli, "models", cwd=tempfile.gettempdir(), env=acct.agy_env(account),
+        cli, "models", cwd=folder, env=acct.agy_env(account),
         stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL)
     try:
