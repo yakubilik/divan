@@ -5,6 +5,7 @@ pairing QR. Nothing here is logged.
 """
 from __future__ import annotations
 
+import copy
 import os
 import re
 import hashlib
@@ -543,6 +544,9 @@ class Config:
         # The port of a second daemon on the same machine, beside DIVAN_HOME.
         if os.environ.get("DIVAN_PORT"):
             cfg.port = int(os.environ["DIVAN_PORT"])
+        # What a later save compares with, to tell this process's changes from
+        # the file's (`_merged`).
+        cfg._synced = copy.deepcopy(cfg._data())
         return cfg
 
     def save(self) -> None:
@@ -616,6 +620,68 @@ class Config:
         # saves every few seconds, and each save wrote its old device list back,
         # so a peer pairing link was dead before the other computer could use it.
         self.reload_devices()
+        data = self._merged(self._data())
+        # A temporary file of this write's own, made 0600: one fixed name
+        # shared by every process was a file another writer could replace or
+        # remove under this one.
+        fd, tmp = tempfile.mkstemp(dir=CONFIG_DIR, prefix="config.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w") as f:
+                f.write(tomli_w.dumps(data))
+            os.replace(tmp, CONFIG_PATH)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+        self._devices_mtime = _mtime(CONFIG_PATH)
+        self._disk_ids = set(self.devices)
+        self._hand_seen = self._hand_values()
+
+    #: Written from this process's own picture, whatever the file says: the
+    #: devices are folded in by `reload_devices` before every save.
+    _OWN_KEYS = ("devices", "revoked_tokens")
+
+    def _merged(self, data: dict) -> dict:
+        """What a save writes: for each setting, this process's value where
+        this process changed it since it last read or wrote the file, or where
+        the file has no line for it; the file's as it is now everywhere else,
+        a line added or changed by hand included. A process that changed
+        nothing of a setting has no business writing over it, however long
+        ago it read the file."""
+        base = getattr(self, "_synced", None)
+        self._synced = copy.deepcopy(data)
+        if base is None:
+            return data
+        try:
+            raw = tomllib.loads(CONFIG_PATH.read_text())
+        except (OSError, ValueError):
+            return data
+        missing = object()
+        out: dict = {}
+        for key in dict.fromkeys([*data, *raw]):
+            if key in self._OWN_KEYS:
+                if key in data:
+                    out[key] = data[key]
+                continue
+            ours, was = data.get(key, missing), base.get(key, missing)
+            value = ours if ours != was or key not in raw else raw[key]
+            if value is not missing:
+                out[key] = value
+        # `talk` says what the rest of the file would not: worked out again
+        # from the engine and the voice switch as they are written, and the
+        # old `voice_call` switch is folded into it.
+        out.pop("voice_call", None)
+        talk = self._talk_written(out.get("talk_engine"), out.get("voice"), self._talk_said(raw))
+        if talk is None:
+            out.pop("talk", None)
+        else:
+            out["talk"] = talk
+        return out
+
+    def _data(self) -> dict:
+        """This process's picture of config.toml."""
         # What the file says of the door, not what the environment opened.
         link, link_port, link_relay, link_tunnel = getattr(self, "_link_file", None) or (
             self.link, self.link_port, self.link_relay, self.link_tunnel)
@@ -699,23 +765,7 @@ class Config:
         # would make the one a person appends by hand a duplicate table.
         if self.executor:
             data["executor"] = self.executor
-        # A temporary file of this write's own, made 0600: one fixed name
-        # shared by every process was a file another writer could replace or
-        # remove under this one.
-        fd, tmp = tempfile.mkstemp(dir=CONFIG_DIR, prefix="config.", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w") as f:
-                f.write(tomli_w.dumps(data))
-            os.replace(tmp, CONFIG_PATH)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
-        self._devices_mtime = _mtime(CONFIG_PATH)
-        self._disk_ids = set(self.devices)
-        self._hand_seen = self._hand_values()
+        return data
 
     def plane_url(self, slug: str) -> str:
         """Where a product's board opens: its Plane project's work items, the
@@ -837,13 +887,22 @@ class Config:
         self._disk_ids = set(raw)
         return True
 
-    def _talk_written(self) -> bool | None:
-        """The `talk` line a save writes: the file's own, or none when it had
-        none; this process's value only where the file would not say it."""
-        said = getattr(self, "_talk_file", None)
-        if said is None and self.talk != self._talk_on({"talk_engine": self.talk_engine, "voice": self.voice}):
-            said = self.talk
-        return said
+    _UNSAID = object()
+
+    def _talk_written(self, engine: object = _UNSAID, voice: object = _UNSAID,
+                      said: object = _UNSAID) -> bool | None:
+        """The `talk` line a save writes: the file's own (none when it had
+        none), unless that, read back with the engine and voice switch that
+        are written beside it, would not give this process's value: then
+        that value."""
+        if said is self._UNSAID:
+            said = getattr(self, "_talk_file", None)
+        would = self._talk_on({
+            "talk": said,
+            "talk_engine": self.talk_engine if engine is self._UNSAID else engine,
+            "voice": self.voice if voice is self._UNSAID else voice,
+        })
+        return said if would == self.talk else self.talk
 
     @staticmethod
     def _talk_said(raw: dict) -> bool | None:
@@ -878,10 +937,8 @@ class Config:
         # or wrote it is a hand edit; one changed in memory (a test, a future
         # setting in the app) still wins.
         seen = getattr(self, "_hand_seen", {})
-        # `talk` is written as the file said it (see `_save`), unless this
-        # process turned calls on or off itself.
-        self._talk_file = (self.talk if "talk" in seen and self.talk != seen["talk"]
-                           else self._talk_said(raw))
+        # `talk` as the file says it now (`_talk_written`).
+        self._talk_file = self._talk_said(raw)
         for key in self._hand_values():
             if key in raw:
                 on = (raw[key] is not False if key == "voice" else

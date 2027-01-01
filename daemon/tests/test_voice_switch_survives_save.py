@@ -78,6 +78,19 @@ def test_default_lang_set_by_hand_survives_a_save():
     assert Config.load().default_lang == "tr"
 
 
+def test_a_setting_written_by_hand_while_the_daemon_runs_survives_its_save():
+    Config.load()
+    running = Config.load()
+    _set("host_name", '"studio"')
+    _set("talk_engine", '"gemini"')
+    running.pool = {"order": ["a"]}      # what the daemon changed itself
+    running.save()
+    again = Config.load()
+    assert again.host_name == "studio"
+    assert again.talk_engine == "gemini"
+    assert again.pool == {"order": ["a"]}
+
+
 def test_naming_an_engine_turns_calls_on_after_a_save_and_voice_off_is_not_for_good():
     cfgmod.CONFIG_PATH.unlink(missing_ok=True)
     Config.load()                         # a new install's first file
