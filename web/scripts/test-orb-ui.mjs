@@ -6,60 +6,14 @@
  *  states at both sizes through the panel's own `AgentOrb`.
  *
  *     CHROME=/path/to/chrome node scripts/test-orb-ui.mjs */
-import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
-import { createServer } from 'node:http';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { panelFonts } from './panel-fonts.mjs';
+import { rmSync } from 'node:fs';
+import { launch } from './walk-browser.mjs';
 
-/** Read once: the page is answered afresh for every request. */
-const fonts = panelFonts();
-
-const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const build = join(web, '.test-build', 'orb-ui');
-const chrome = [
-  process.env.CHROME, '/opt/browsers/chrome-bin',
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium',
-].filter(Boolean).find((p) => existsSync(p));
-if (!chrome) { console.error('no browser found — set CHROME to one'); process.exit(2); }
-
-rmSync(build, { recursive: true, force: true });
-mkdirSync(build, { recursive: true });
-execFileSync(join(web, 'node_modules', '.bin', 'esbuild'), [
-  'scripts/orbs-harness.tsx', '--bundle', '--format=iife', '--jsx=automatic', '--target=es2022',
-  `--outfile=${join(build, 'harness.js')}`, '--define:process.env.NODE_ENV="production"',
-  '--define:import.meta.env.DEV=false', '--loader:.png=dataurl', '--log-level=warning',
-], { cwd: web, stdio: 'inherit' });
-
-const server = createServer((req, res) => {
-  const path = (req.url ?? '/').split('?')[0];
-  if (path === '/harness.js' || path === '/harness.css') {
-    res.writeHead(200, { 'content-type': path.endsWith('.js') ? 'text/javascript' : 'text/css' });
-    res.end(existsSync(join(build, path)) ? readFileSync(join(build, path)) : '');
-  } else {
-    res.writeHead(200, { 'content-type': 'text/html' });
-    res.end('<!doctype html><html lang="en"><head><meta charset="utf-8"><link rel="stylesheet" href="/harness.css">' + fonts
-      + '<style>html,body{margin:0}</style></head><body><div id="root"></div><script src="/harness.js"></script></body></html>');
-  }
+const browser = await launch('orb-ui', {
+  harness: 'scripts/orbs-harness.tsx', bare: true, style: 'html,body,#root{height:auto}body{overflow:auto}',
 });
-await new Promise((done) => server.listen(0, '127.0.0.1', done));
-const local = `http://127.0.0.1:${server.address().port}`;
-
-const browser = spawn(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--remote-debugging-port=0',
-  `--user-data-dir=${join(build, 'profile')}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
-const endpoint = await new Promise((done) => {
-  let buf = '';
-  browser.stderr.on('data', (d) => { buf += d; const m = buf.match(/ws:\/\/[^\s]+/); if (m) done(m[0]); });
-});
-const ws = new WebSocket(endpoint);
-await new Promise((done) => { ws.onopen = done; });
-let id = 0;
-const waiting = new Map();
-ws.onmessage = (e) => { const m = JSON.parse(e.data); const w = waiting.get(m.id); if (w) { waiting.delete(m.id); w(m.result); } };
-const cdp = (method, params = {}, sessionId) => new Promise((done) => {
-  const n = ++id; waiting.set(n, done); ws.send(JSON.stringify({ id: n, method, params, sessionId }));
-});
+const { cdp } = browser;
+const local = browser.origin;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function open(theme, reduced) {
@@ -116,11 +70,8 @@ try {
     check(after[k] === fresh[k], `${k} after the switch is the light page's frame`);
   }
 } finally {
-  ws.close();
-  browser.kill();
-  server.close();
-  await sleep(300);
-  rmSync(build, { recursive: true, force: true });
+  await browser.close();
+  rmSync(browser.build, { recursive: true, force: true });
 }
 
 console.log(`test-orb-ui: ${passed} passed, ${failed} failed`);

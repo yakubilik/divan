@@ -1,55 +1,22 @@
 // Offline JSDOM checks for the Terminal chat wall, queue wall, Ticket page,
 // Waiting open-item routing, Update screen, Work board and shared Table/Choice parts.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { JSDOM } from 'jsdom';
+import { resolve } from 'node:path';
 import React, { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { build, page, web } from './mount-panel.mjs';
 
-const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const out = join(web, '.test-build/panel-walls');
-rmSync(out, { recursive: true, force: true });
-mkdirSync(out, { recursive: true });
-execFileSync(join(web, 'node_modules/.bin/tsc'), [
+const { out, load: loadOut } = build('panel-walls', [
   'src/screens/Terminal.tsx', 'src/screens/Ticket.tsx', 'src/screens/Update.tsx',
   'src/screens/Ustabasi.tsx', 'src/screens/Waiting.tsx', 'src/screens/Work.tsx',
   'src/ui/divan.tsx', 'src/vite-env.d.ts',
-  '--outDir', out, '--rootDir', '.', '--target', 'ES2022', '--module', 'ESNext',
-  '--moduleResolution', 'bundler', '--jsx', 'react-jsx', '--strict', '--skipLibCheck',
-], { cwd: web, stdio: 'inherit' });
-
-for (const f of readdirSync(out, { recursive: true, withFileTypes: true })) {
-  if (!f.name.endsWith('.js')) continue;
-  const p = join(f.parentPath ?? f.path, f.name);
-  writeFileSync(p, readFileSync(p, 'utf8').replace(/(from\s+['"])(\.[^'"]*?)(['"])/g,
-    (m, a, spec, z) => (spec.endsWith('.js') ? m : `${a}${spec}.js${z}`)));
-}
-mkdirSync(join(out, 'src/assets'), { recursive: true });
-for (const f of readdirSync(join(web, 'src/assets'))) {
-  if (f.endsWith('.png')) writeFileSync(join(out, 'src/assets', `${f}.js`), 'export default "fixture.png";\n');
-}
-
-const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost/work', pretendToBeVisual: true });
-for (const name of Object.getOwnPropertyNames(dom.window)) {
-  if (!(name in globalThis)) try { globalThis[name] = dom.window[name]; } catch { /* readonly */ }
-}
-Object.assign(globalThis, {
-  window: dom.window,
-  document: dom.window.document,
-  localStorage: dom.window.localStorage,
-  IS_REACT_ACT_ENVIRONMENT: true,
-});
+]);
+const { dom } = await page('http://localhost/work', '<div id="root"></div>');
 globalThis.fetch = async () => { throw new Error('Network forbidden in this test'); };
 globalThis.WebSocket = class { constructor() { throw new Error('Sockets forbidden in this test'); } };
-globalThis.ResizeObserver = class { observe() {} disconnect() {} };
-globalThis.IntersectionObserver = class { observe() {} disconnect() {} };
-dom.window.Element.prototype.scrollIntoView = function () {};
 const { createRoot } = await import('react-dom/client');
 
-const load = (p) => import(pathToFileURL(join(out, `src/${p}.js`)).href);
+const load = (p) => loadOut(`src/${p}.js`);
 const { RacClient } = await load('lib/ws');
 RacClient.prototype.connect = function () {};
 

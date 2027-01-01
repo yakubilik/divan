@@ -20,13 +20,12 @@
  *
  *  Writes `parity.json` (every comparison) and `parity-<theme>.png`. Not a
  *  check: it needs the network and a browser. */
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join, resolve } from 'node:path';
+import { launch, web } from './walk-browser.mjs';
 
-const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const build = join(web, '.test-build', 'orbs-shot');
 const args = process.argv.slice(2);
 const out = resolve(args.find((a, i) => !a.startsWith('--') && args[i - 1] !== '--sim') || build);
@@ -39,12 +38,6 @@ const INSTANTS = [1000, 2300, 4700];
 const STATES = ['working', 'searching', 'solving', 'listening', 'connecting', 'weaving', 'composing', 'breathing', 'shaping'];
 const PLAYGROUND = ['working', 'searching', 'solving', 'listening', 'connecting', 'composing', 'breathing'];
 const CARD = { weaving: 'Weaving…', shaping: 'Shaping…' };
-
-const chrome = [
-  process.env.CHROME, '/opt/browsers/chrome-bin',
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium',
-].filter(Boolean).find((p) => existsSync(p));
-if (!chrome) { console.error('no browser found — set CHROME to one'); process.exit(2); }
 
 execFileSync(join(web, 'node_modules', '.bin', 'esbuild'), [
   'scripts/orbs-harness.tsx', '--bundle', '--format=iife', '--jsx=automatic', '--target=es2022',
@@ -73,20 +66,8 @@ const server = createServer((req, res) => {
 await new Promise((done) => server.listen(0, '127.0.0.1', done));
 const local = `http://127.0.0.1:${server.address().port}`;
 
-const browser = spawn(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--remote-debugging-port=0',
-  '--hide-scrollbars', `--user-data-dir=${join(build, 'profile')}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
-const endpoint = await new Promise((done) => {
-  let buf = '';
-  browser.stderr.on('data', (d) => { buf += d; const m = buf.match(/ws:\/\/[^\s]+/); if (m) done(m[0]); });
-});
-const ws = new WebSocket(endpoint);
-await new Promise((done) => { ws.onopen = done; });
-let id = 0;
-const waiting = new Map();
-ws.onmessage = (e) => { const m = JSON.parse(e.data); const w = waiting.get(m.id); if (w) { waiting.delete(m.id); w(m.result); } };
-const cdp = (method, params = {}, sessionId) => new Promise((done) => {
-  const n = ++id; waiting.set(n, done); ws.send(JSON.stringify({ id: n, method, params, sessionId }));
-});
+const b = await launch('orbs-browser', { at: local, flags: ['--hide-scrollbars'] });
+const { cdp } = b;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** A tab whose clock reads `at` milliseconds, always. */
@@ -296,10 +277,7 @@ try {
     + (still.length ? ` (still: ${still.map((m) => `${m.state}-${m.size}`).join(' ')})` : ''));
   for (const r of bad) console.log(`  ${r.theme ?? 'dark'} ${r.state}-${r.size} @${r.at}: ${JSON.stringify(r.vsReference)} vs ${r.reference}`);
 } finally {
-  ws.close();
-  const gone = new Promise((done) => browser.once('exit', done));
-  browser.kill();
-  await gone;
+  await b.close();
   server.close();
 }
 process.exit(0);

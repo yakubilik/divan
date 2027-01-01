@@ -15,26 +15,19 @@
  *
  *     CHROME=/path/to/chrome node scripts/test-brand-pack-ui.mjs
  */
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { dirname, extname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { extname, join } from 'node:path';
 import { panelFonts } from './panel-fonts.mjs';
 import { exampleAnswer } from './brand-fixture.mjs';
+import { findChrome, launch, web } from './walk-browser.mjs';
 
-const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const build = join(web, '.test-build', 'brand-pack');
 const shots = process.env.USTABASI_SHOTS || '';
 rmSync(build, { recursive: true, force: true });
 mkdirSync(build, { recursive: true });
-const chrome = [
-  process.env.CHROME,
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  '/usr/bin/google-chrome', '/usr/bin/chromium',
-].filter(Boolean).find((p) => existsSync(p));
-if (!chrome) { console.error('no browser found — set CHROME to one'); process.exit(2); }
+if (!findChrome()) { console.error('no browser found — set CHROME to one'); process.exit(2); }
 
 execFileSync(join(web, 'node_modules', '.bin', 'esbuild'), [
   'scripts/brand-pack-harness.tsx', '--bundle', '--format=iife', '--jsx=automatic', '--target=es2022',
@@ -64,33 +57,15 @@ const server = createServer((req, res) => {
 await new Promise((done) => server.listen(0, '127.0.0.1', done));
 const base = `http://127.0.0.1:${server.address().port}`;
 
-const profile = process.env.CHROME_PROFILE || join(build, 'profile');
-const browser = spawn(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--remote-debugging-port=0',
-  `--user-data-dir=${profile}`, '--window-size=1440,900', 'about:blank'],
-{ stdio: ['ignore', 'ignore', 'pipe'] });
 let failures = 0;
 function ok(name, cond, detail) {
   if (cond) { console.log(`  ✓ ${name}`); return; }
   failures++;
   console.error(`  ✗ ${name}${detail !== undefined ? `\n    ${JSON.stringify(detail)}` : ''}`);
 }
+const browser = await launch('brand-pack-browser', { at: base });
+const { page } = browser;
 try {
-  const endpoint = await new Promise((done, fail) => {
-    let buf = '';
-    const t = setTimeout(() => fail(new Error('the browser did not start')), 20000);
-    browser.stderr.on('data', (d) => { buf += d; const m = buf.match(/ws:\/\/[^\s]+/); if (m) { clearTimeout(t); done(m[0]); } });
-  });
-  const ws = new WebSocket(endpoint);
-  await new Promise((done) => { ws.onopen = done; });
-  let id = 0;
-  const waiting = new Map();
-  ws.onmessage = (e) => { const m = JSON.parse(e.data); const w = waiting.get(m.id); if (w) { waiting.delete(m.id); w(m.result ?? m); } };
-  const cdp = (method, params = {}, sessionId) => new Promise((done) => {
-    const n = ++id; waiting.set(n, done); ws.send(JSON.stringify({ id: n, method, params, sessionId }));
-  });
-  const { targetId } = await cdp('Target.createTarget', { url: 'about:blank' });
-  const { sessionId } = await cdp('Target.attachToTarget', { targetId, flatten: true });
-  const page = (m, p) => cdp(m, p, sessionId);
   const evaluate = async (expr) => (await page('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true })).result?.value;
 
   const READ = `(async () => {
@@ -143,9 +118,8 @@ try {
   ok('search and check are the pack\'s SVGs, plus is still the kit\'s', b.search && b.check && !b.plus && b.plusPath, b);
   ok('the title, favicon, mark and word are the pack\'s', b.title === 'Harbor' && b.favicon.startsWith('data:image/svg+xml')
     && b.logo.startsWith('data:image/svg+xml') && b.logoOk && b.word.includes('Harbor'), b);
-  ws.close();
 } finally {
-  browser.kill();
+  await browser.close();
   server.close();
 }
 if (failures) { console.error(`\n${failures} failed`); process.exit(1); }

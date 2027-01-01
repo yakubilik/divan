@@ -28,13 +28,11 @@
  *  rendered in both themes, with nothing thrown and no colour of its own.
  */
 import { createRequire } from 'node:module';
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { build, web } from './mount-panel.mjs';
 
-const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const out = join(web, '.test-build', 'overview');
 const src = (p) => readFileSync(join(web, p), 'utf8');
 /** …and the phone's own files, which this check reads for the two lines its
  *  screen composes rather than its judgements. */
@@ -49,14 +47,7 @@ function ok(name, cond, detail) {
 function group(name) { console.log(`── ${name}`); }
 const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-// ── build ───────────────────────────────────────────────────────────────────
-// Both clients, into one tree: the panel's screens and the phone's judgements,
-// with the repository root as the root so that the two sit side by side and can
-// be handed the same board.
-
-rmSync(out, { recursive: true, force: true });
-mkdirSync(out, { recursive: true });
-execFileSync(join(web, 'node_modules', '.bin', 'tsc'), [
+const { out, load } = build('overview', [
   'web/src/App.tsx', 'web/src/lib/divan.ts', 'web/src/lib/overview.ts', 'web/src/lib/sessions.ts',
   'web/src/lib/project.ts', 'web/src/lib/ticket.ts',
   'web/src/screens/Overview.tsx', 'web/src/screens/Project.tsx',
@@ -65,26 +56,7 @@ execFileSync(join(web, 'node_modules', '.bin', 'tsc'), [
   'web/src/lib/transcript.ts', 'app/src/transcript.ts', 'web/src/lib/ustabasi.ts',
   'app/src/divan.ts', 'app/src/dashboard.ts', 'app/src/project.ts', 'app/src/waiting.ts',
   'app/src/i18n.ts',
-  '--outDir', out, '--rootDir', '.',
-  '--target', 'ES2022', '--module', 'ESNext', '--moduleResolution', 'bundler',
-  '--jsx', 'react-jsx', '--strict', '--skipLibCheck',
-], { cwd: resolve(web, '..'), stdio: 'inherit' });
-
-for (const f of readdirSync(out, { recursive: true, withFileTypes: true })) {
-  if (!f.name.endsWith('.js')) continue;
-  const path = join(f.parentPath ?? f.path, f.name);
-  writeFileSync(path, readFileSync(path, 'utf8')
-    .replace(/(from\s+['"])(\.[^'"]*?)(['"])/g, (m, a, spec, z) => (
-      spec.endsWith('.js') ? m : `${a}${spec}.js${z}`
-    )));
-}
-
-// A picture is a URL to the bundler; to node it is a module that says which.
-// The model pickers draw each tool's icon (components/ModelGroups.tsx).
-mkdirSync(join(out, 'web', 'src', 'assets'), { recursive: true });
-for (const f of readdirSync(join(web, 'src', 'assets'))) {
-  if (f.endsWith('.png')) writeFileSync(join(out, 'web', 'src', 'assets', `${f}.js`), `export default ${JSON.stringify(`/assets/${f}`)};\n`);
-}
+], { cwd: resolve(web, '..') });
 
 // ── a browser, as far as a static render needs one ──────────────────────────
 
@@ -107,8 +79,6 @@ globalThis.window = {
 };
 globalThis.matchMedia = globalThis.window.matchMedia;
 globalThis.location = globalThis.window.location;
-
-const load = (p) => import(pathToFileURL(join(out, p)).href);
 
 const K = await load('web/src/lib/theme.js');
 const D = await load('web/src/lib/divan.js');

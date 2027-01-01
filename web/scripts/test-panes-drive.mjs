@@ -26,13 +26,9 @@
  *  pointer position below is in that frame. The browser pass, with pictures,
  *  is `test-panes-ui.mjs`.
  */
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-
-const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const out = join(web, '.test-build', 'panes-drive');
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { build, page, web } from './mount-panel.mjs';
 
 let failures = 0;
 function ok(name, cond, detail) {
@@ -42,56 +38,8 @@ function ok(name, cond, detail) {
 }
 function group(name) { console.log(`── ${name}`); }
 
-// ── build ───────────────────────────────────────────────────────────────────
-
-rmSync(out, { recursive: true, force: true });
-mkdirSync(out, { recursive: true });
-execFileSync(join(web, 'node_modules', '.bin', 'tsc'), [
-  'src/App.tsx', 'src/vite-env.d.ts',
-  '--outDir', '.test-build/panes-drive', '--rootDir', '.',
-  '--target', 'ES2022', '--module', 'ESNext', '--moduleResolution', 'bundler',
-  '--jsx', 'react-jsx', '--strict', '--skipLibCheck',
-], { cwd: web, stdio: 'inherit' });
-for (const f of readdirSync(out, { recursive: true, withFileTypes: true })) {
-  if (!f.name.endsWith('.js')) continue;
-  const path = join(f.parentPath ?? f.path, f.name);
-  writeFileSync(path, readFileSync(path, 'utf8')
-    .replace(/(from\s+['"])(\.[^'"]*?)(['"])/g, (m, a, spec, z) => (
-      spec.endsWith('.js') ? m : `${a}${spec}.js${z}`
-    )));
-}
-mkdirSync(join(out, 'src', 'assets'), { recursive: true });
-for (const f of readdirSync(join(web, 'src', 'assets'))) {
-  if (f.endsWith('.png')) writeFileSync(join(out, 'src', 'assets', `${f}.js`), `export default ${JSON.stringify(`/assets/${f}`)};\n`);
-}
-
-// ── a document, opened on the Chat place ────────────────────────────────────
-
-const { JSDOM } = await import('jsdom');
-const dom = new JSDOM('<!doctype html><html><head></head><body><div id="root"></div></body></html>', {
-  url: 'http://127.0.0.1:5177/chats', pretendToBeVisual: true,
-});
-const w = dom.window;
-for (const name of Object.getOwnPropertyNames(w)) {
-  if (name in globalThis) continue;
-  try { globalThis[name] = w[name]; } catch { /* not ours */ }
-}
-for (const name of ['window', 'document', 'location', 'history', 'localStorage',
-                    'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame',
-                    'Node', 'Element', 'HTMLElement', 'Event', 'KeyboardEvent', 'MouseEvent']) {
-  try { globalThis[name] = w[name]; } catch { /* as above */ }
-}
-try { Object.defineProperty(globalThis, 'navigator', { value: w.navigator, configurable: true }); } catch { /* fine */ }
-globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-if (!globalThis.ResizeObserver) {
-  globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
-  w.ResizeObserver = globalThis.ResizeObserver;
-}
-if (!w.Element.prototype.scrollIntoView) w.Element.prototype.scrollIntoView = function () {};
-if (!globalThis.IntersectionObserver) {
-  globalThis.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} };
-  w.IntersectionObserver = globalThis.IntersectionObserver;
-}
+const { out } = build('panes-drive');
+const { dom, w } = await page('http://127.0.0.1:5177/chats');
 process.on('unhandledRejection', () => {});
 // Back and Forward land on a popstate the browser fires later; React's
 // complaint that it came outside act() is about the check, not the panel.

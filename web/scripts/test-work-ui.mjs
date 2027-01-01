@@ -27,25 +27,9 @@
  *
  *  Not in CI: it needs a browser on the machine.
  */
-import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { panelFonts } from './panel-fonts.mjs';
+import { checker, launch } from './walk-browser.mjs';
 
-const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const build = join(web, '.test-build', 'work-ui');
-mkdirSync(build, { recursive: true });
-const chrome = [
-  process.env.CHROME,
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
-  '/usr/bin/google-chrome', '/usr/bin/chromium',
-].filter(Boolean).find((p) => existsSync(p));
-if (!chrome) { console.error('no browser found — set CHROME to one'); process.exit(2); }
-
-let failures = 0;
+const { ok, done } = checker();
 /** A computed colour as the browser writes it — `rgb()`, `rgba()` or
  *  `color(srgb …)` — as [r, g, b] from 0 to 1. */
 function rgbOf(css) {
@@ -61,41 +45,10 @@ function contrast(a, b) {
   const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
   return (x + 0.05) / (y + 0.05);
 }
-function ok(name, cond, detail) {
-  if (cond) { console.log(`  ✓ ${name}`); return; }
-  failures++;
-  console.error(`  ✗ ${name}${detail ? `\n    ${detail}` : ''}`);
-}
 
-execFileSync(join(web, 'node_modules', '.bin', 'esbuild'), [
-  'scripts/work-harness.tsx', '--bundle', '--format=iife', '--jsx=automatic', '--target=es2022',
-  `--outfile=${join(build, 'harness.js')}`, '--define:process.env.NODE_ENV="production"',
-  '--define:import.meta.env.DEV=false', '--loader:.png=dataurl', '--log-level=warning',
-], { cwd: web, stdio: 'inherit' });
-writeFileSync(join(build, 'harness.html'),
-  '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="./harness.css">' + panelFonts()
-  + '<style>html,body,#root{height:100%;margin:0}body{overflow:hidden}</style>'
-  + '</head><body><div id="root"></div><script src="./harness.js"></script></body></html>');
-
-const browser = spawn(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--remote-debugging-port=0',
-  `--user-data-dir=${join(build, 'profile')}`, '--window-size=1720,1000', 'about:blank'],
-{ stdio: ['ignore', 'ignore', 'pipe'] });
+const b = await launch('work-ui', { harness: 'scripts/work-harness.tsx', bare: true });
+const { page } = b;
 try {
-  const endpoint = await new Promise((done) => {
-    let buf = '';
-    browser.stderr.on('data', (d) => { buf += d; const m = buf.match(/ws:\/\/[^\s]+/); if (m) done(m[0]); });
-  });
-  const ws = new WebSocket(endpoint);
-  await new Promise((done) => { ws.onopen = done; });
-  let id = 0;
-  const waiting = new Map();
-  ws.onmessage = (e) => { const m = JSON.parse(e.data); const w = waiting.get(m.id); if (w) { waiting.delete(m.id); w(m.result); } };
-  const cdp = (method, params = {}, sessionId) => new Promise((done) => {
-    const n = ++id; waiting.set(n, done); ws.send(JSON.stringify({ id: n, method, params, sessionId }));
-  });
-  const { targetId } = await cdp('Target.createTarget', { url: 'about:blank' });
-  const { sessionId } = await cdp('Target.attachToTarget', { targetId, flatten: true });
-  const page = (m, p) => cdp(m, p, sessionId);
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const run = async (expr) => (await page('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true })).result.value;
   /** Where the browser drew a thing, scrolled into view first. */
@@ -105,7 +58,7 @@ try {
   const open = async (width, height, mobile, query = '') => {
     await page('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 2 : 1, mobile });
     await page('Emulation.setTouchEmulationEnabled', { enabled: mobile, maxTouchPoints: mobile ? 5 : 0 });
-    await page('Page.navigate', { url: `file://${join(build, 'harness.html')}${query}` });
+    await page('Page.navigate', { url: `${b.origin}/${query}` });
     // Drawn when the cards are, not after a fixed wait: a busy machine takes longer.
     for (let i = 0; i < 150; i++) {
       await sleep(100);
@@ -350,9 +303,7 @@ try {
   await sleep(200);
   await finger(70, 'cancelled');
   ok('Failed → Cancelled by finger: ustabasi cancel', (await writes()) === '["priority 261 4","cancel 70"]', await writes());
-  ws.close();
 } finally {
-  browser.kill();
+  await b.close();
 }
-console.log(failures ? `\n${failures} failed` : '\nall passed');
-process.exit(failures ? 1 : 0);
+process.exit(done());

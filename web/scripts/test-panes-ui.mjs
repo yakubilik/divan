@@ -14,89 +14,15 @@
  *  `panes-resized.png` and `panes-maximized.png` there. The browser is closed
  *  and the server stopped on the way out, failing or not.
  */
-import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { panelFonts } from './panel-fonts.mjs';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { checker, launch } from './walk-browser.mjs';
 
-const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const out = join(web, '.test-build', 'panes-ui');
-const chrome = [
-  process.env.CHROME,
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
-  '/usr/bin/google-chrome', '/usr/bin/chromium',
-].filter(Boolean).find((p) => existsSync(p));
-if (!chrome) { console.error('no browser found — set CHROME to one'); process.exit(2); }
+const { ok, done } = checker();
+const b = await launch('panes-ui', { harness: 'scripts/panes-harness.tsx', bare: true });
+const { page, evaluate } = b;
 
-rmSync(join(out, 'profile'), { recursive: true, force: true });
-mkdirSync(out, { recursive: true });
-execFileSync(join(web, 'node_modules', '.bin', 'esbuild'), [
-  'scripts/panes-harness.tsx', '--bundle', '--format=iife', '--jsx=automatic', '--target=es2022',
-  `--outfile=${join(out, 'harness.js')}`, '--define:process.env.NODE_ENV="production"',
-  '--define:import.meta.env.DEV=false', '--loader:.png=dataurl', '--log-level=warning',
-], { cwd: web, stdio: 'inherit' });
-const html = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/harness.css">' + panelFonts()
-  + '<style>html,body,#root{height:100%;margin:0}body{overflow:hidden}button,input,textarea{font:inherit;color:inherit}</style>'
-  + '</head><body><div id="root"></div><script src="/harness.js"></script></body></html>';
-const server = createServer((req, res) => {
-  const path = (req.url ?? '/').split('?')[0];
-  if (path === '/harness.js' || path === '/harness.css') {
-    res.writeHead(200, { 'content-type': path.endsWith('.js') ? 'text/javascript' : 'text/css' });
-    res.end(existsSync(join(out, path)) ? readFileSync(join(out, path)) : '');
-    return;
-  }
-  const pic = join(web, 'public', path);
-  if (path.endsWith('.png') && existsSync(pic)) { res.writeHead(200, { 'content-type': 'image/png' }); res.end(readFileSync(pic)); return; }
-  res.writeHead(200, { 'content-type': 'text/html' });
-  res.end(html);
-});
-await new Promise((done) => server.listen(0, '127.0.0.1', done));
-const port = server.address().port;
-
-const browser = spawn(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
-  '--remote-debugging-port=0', `--user-data-dir=${join(out, 'profile')}`, '--window-size=1440,900', 'about:blank'],
-{ stdio: ['ignore', 'ignore', 'pipe'] });
-
-let failures = 0;
-function ok(name, cond, detail) {
-  if (cond) { console.log(`  · ${name}`); return; }
-  failures++;
-  console.error(`  ✗ ${name}${detail ? `\n    ${detail}` : ''}`);
-}
-
-let ws;
 try {
-  const endpoint = await new Promise((done, fail) => {
-    let buf = '';
-    const timer = setTimeout(() => fail(new Error('the browser never said where it was listening')), 30000);
-    browser.stderr.on('data', (d) => { buf += d; const m = buf.match(/ws:\/\/[^\s]+/); if (m) { clearTimeout(timer); done(m[0]); } });
-  });
-  ws = new WebSocket(endpoint);
-  await new Promise((done, fail) => { ws.onopen = done; ws.onerror = fail; });
-  let id = 0;
-  const waiting = new Map();
-  ws.onmessage = (e) => {
-    const m = JSON.parse(e.data);
-    const w = waiting.get(m.id);
-    if (!w) return;
-    waiting.delete(m.id);
-    m.error ? w.fail(new Error(m.error.message)) : w.done(m.result);
-  };
-  const cdp = (method, params = {}, sessionId) => new Promise((done, fail) => {
-    const n = ++id; waiting.set(n, { done, fail }); ws.send(JSON.stringify({ id: n, method, params, sessionId }));
-  });
-  const { targetId } = await cdp('Target.createTarget', { url: 'about:blank' });
-  const { sessionId } = await cdp('Target.attachToTarget', { targetId, flatten: true });
-  const page = (m, p) => cdp(m, p, sessionId);
-  const evaluate = async (expression) => {
-    const r = await page('Runtime.evaluate', { expression: `(async () => { ${expression} })()`, awaitPromise: true, returnByValue: true });
-    if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || 'threw');
-    return r.result.value;
-  };
   const until = (cond) => evaluate(`
     for (let i = 0; i < 150; i++) { if (${cond}) return true; await new Promise((r) => setTimeout(r, 100)); }
     return false;`);
@@ -136,7 +62,7 @@ try {
   const mouse = (type, x, y) => page('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1 });
 
   await page('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 2, mobile: false });
-  await page('Page.navigate', { url: `http://127.0.0.1:${port}/chats` });
+  await page('Page.navigate', { url: `${b.origin}/chats` });
   console.log('── to Panes at 1440×900');
   ok('the Chats screen is drawn', await until(`document.querySelector('.dv-chatlist') && document.querySelector('button[aria-label="Panes"]')`));
   await evaluate(`document.querySelector('button[aria-label="Panes"]').click();`);
@@ -282,10 +208,7 @@ try {
   ok('Back from Panes is the Chats screen it was opened from', await until(`location.pathname.startsWith('/chats') && !document.querySelector('[data-panes]')`),
     await evaluate(`return location.pathname;`));
 } finally {
-  try { ws?.close(); } catch { /* fine */ }
-  browser.kill();
-  server.close();
+  await b.close();
 }
 
-console.log(failures ? `\n${failures} failed` : '\nall good');
-process.exit(failures ? 1 : 0);
+process.exit(done());
