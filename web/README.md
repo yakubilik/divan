@@ -55,7 +55,7 @@ Machine list, and the old list is read out of git rather than typed out again.
 
 | File | Job |
 |---|---|
-| `lib/protocol.ts`, `lib/ws.ts`, `lib/i18n.ts` | **Copied verbatim** from the iOS app. Do not edit here; if the originals under `app/src/` change, copy them again. |
+| `lib/wire.ts`, `lib/protocol.ts`, `lib/ws.ts`, `lib/i18n.ts` | `lib/wire.ts` (re-exported by `lib/protocol.ts`) is kept byte for byte identical with `app/src/wire.ts` and held equal by a check; `lib/ws.ts` and `lib/i18n.ts` are the panel's socket client and English source table. |
 | `lib/fleet.ts` | The computers. `useFleet()` → `{hosts, order, focus, activity}`. Each `hosts[key]`: `{cfg, status, info, catalog, chats, groups, projects, accounts, limits}`. `onAnyEvent(cb)` gives you every event from every computer. `selectRunning(state)` dumps everything that is running. |
 | `lib/timeline.ts` | A chat's timeline. `useLogs().open(hostKey, chatId)` loads it and events stream in on their own. `logs[logKey(h,c)]` → `{items, busy, pending}`. |
 | `lib/actions.ts` | `send`, `interrupt`, `respond`, `ticketNote`, `moveCard`, `createChat`, `updateChat`, `deleteChat`, `listAgents`, `agentStore`, `installAgent`, `removeAgent`, `toolStatus`, `upload`, `fileUrl`, `parsePairing`. |

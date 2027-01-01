@@ -744,10 +744,10 @@ export function column(p: MergedProject, col: DivanColumn): MergedCard[] {
 
 /** The queue's own `review` column — a ticket a second agent is checking — is
  *  In Progress to a person (HANDOVER §4.3: four columns), with `testing` as its
- *  status. A daemon sends it; this phone's four columns do not have it. */
-export function shown(col: string): DivanColumn {
-  return (col === 'review' ? 'in_progress' : col) as DivanColumn;
+ *  status. */
+export function shown(col: DivanColumn): DivanColumn {
+  return col === 'review' ? 'in_progress' : col;
 }
 
 /** 1 for a card under review, which is drawn after the ones being written. */
-const review = (c: MergedCard) => ((c.column as string) === 'review' ? 1 : 0);
+const review = (c: MergedCard) => (c.column === 'review' ? 1 : 0);

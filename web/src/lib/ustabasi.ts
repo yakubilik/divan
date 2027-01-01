@@ -18,75 +18,14 @@
 
 import { uptime } from './format';
 import { t as tl } from './i18n';
+import type { Ticket, TicketCriterion, TicketEvent, TicketNote, TicketStatus, TicketVerdict } from './wire';
 
-export type Status = 'queued' | 'running' | 'done' | 'blocked' | 'failed' | 'cancelled';
-
-export interface Criterion { criterion: string; status: string; detail?: string }
-export interface Verdict { verdict?: string; findings?: Criterion[] }
-export interface Note { ts: number; from: string; text: string }
-export interface Event { ts: number; kind: string; msg: string }
-
-export interface Ticket {
-  id: number;
-  title: string;
-  status: Status;
-  stage: string;
-  round: number;
-  repo: string;
-  /** the project this is work on, by name: a ticket in quire/app is quire */
-  project: string | null;
-  branch: string | null;
-  created_at: number;
-  updated_at: number;
-  started_at: number | null;
-  /** when the round it is in began, which the queue's tickets table does not hold */
-  round_started_at: number | null;
-  finished_at: number | null;
-  /** what the worker has committed on the branch; null when there is nothing to say */
-  git: { commits: number; subject: string } | null;
-  goal: string;
-  done_criteria: string[];
-  /** The command that proves the criteria. Empty where the ticket has none. */
-  verify_cmd?: string;
-  escalation: string;
-  /** The question in plain words, when the queue kept it apart from the
-   *  escalation; the escalation is then the technical record behind it. Empty
-   *  (or absent, from an older daemon) means the escalation is the question. */
-  ask?: string;
-  /** A question Hermes still has: the ticket is blocked on it in the queue,
-   *  and the daemon hands it out as `running` until the question is handed to
-   *  the owner (`server._held_for_clients`). The question stays on it, for
-   *  whoever opens the ticket on purpose, and a note still answers it. */
-  held?: boolean;
-  verdict: Verdict | null;
-  notes: Note[];
-  note_count: number;
-  last_event: Event | null;
-  /** How the work reached the base, where the queue's events say it did —
-   *  `merged into main (4dd999f)`. Absent from an older daemon, null where
-   *  nothing was merged. */
-  merged?: string | null;
-  /** Its place in the queue's order: picked `ORDER BY priority, id`, lowest
-   *  first, 5 unless somebody said otherwise. Absent or null from an older
-   *  daemon. */
-  priority?: number | null;
-  /** Every run of every stage this ticket has been through, oldest first: what
-   *  the queue's own events add up to (`daemon/divan/ustabasi.py`).
-   *  What a ticket *is* on a board is this — the steps, ticking off. */
-  steps?: {
-    stage: string; round: number; at: number; ended_at?: number | null;
-    outcome?: string | null; model?: string | null; account?: string | null;
-    /** `claude`, or `gemini` for a run through Antigravity on a Gemini account. */
-    engine?: string | null;
-  }[];
-  /** False for a ticket the queue will not merge once it passes: it ends done
-   *  with its branch kept, for a person to merge or drop. Absent from an older
-   *  daemon, which merges as before. */
-  merges?: boolean;
-  /** A comparison run (`ustabasi add --no-merge`): the same ticket on another
-   *  engine or model beside it, of which only the better branch is merged. */
-  comparison?: boolean;
-}
+export type { Ticket };
+export type Status = TicketStatus;
+export type Criterion = TicketCriterion;
+export type Verdict = TicketVerdict;
+export type Note = TicketNote;
+export type Event = TicketEvent;
 
 /** What a run went through, as a person reads it: `Gemini ·
  *  gemini-4-neon-xhigh`, `Claude · claude-opus-5-5`, and `Gemini · agy

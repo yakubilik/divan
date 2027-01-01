@@ -2,13 +2,21 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { transform } = require('sucrase');
+const cache = new Map();
 function load(file) {
+  const full = path.resolve(__dirname, '..', file.endsWith('.ts') ? file : `${file}.ts`);
+  if (cache.has(full)) return cache.get(full);
   const module = { exports: {} };
-  new Function('module', 'exports', transform(fs.readFileSync(path.join(__dirname,'..',file), 'utf8'), { transforms: ['typescript', 'imports'] }).code)(module, module.exports);
+  cache.set(full, module.exports);
+  const req = (spec) => (spec.startsWith('.') ? load(path.relative(path.join(__dirname, '..'), path.resolve(path.dirname(full), spec))) : require(spec));
+  new Function('module', 'exports', 'require', transform(fs.readFileSync(full, 'utf8'), { transforms: ['typescript', 'imports'] }).code)(module, module.exports, req);
+  cache.set(full, module.exports);
   return module.exports;
 }
 const { permissionFor } = load('src/permissions.ts');
 const { approvalFields, approvalResponse, approvalUrl } = load('src/approval-input.ts');
+const { setLangPref } = load('src/i18n.ts');
+const { setPacks } = load('src/lang.ts');
 // The computer's declared default wins over any remembered word: one `ask`
 // picked once must not become every chat after it.
 const cat = { perm_modes: ['suggest', 'auto-edit', 'bypass'], default_perm_mode: 'bypass' };
@@ -27,4 +35,8 @@ assert.equal(approvalFields(q)[0].allowOther,false);
 assert.deepEqual(approvalResponse(q,approvalFields(q),{q:'One'}),{answers:{q:{answers:['One']}}});
 assert.equal(approvalUrl('javascript:alert(1)'),null);
 assert.equal(approvalUrl('https://user:secret@example.com'),null);
+setPacks('tr', { 'app/i18n': { strings: { approvalYes: 'Affirm', approvalNo: 'Decline' } } });
+setLangPref('tr');
+assert.deepEqual(approvalFields(input)[1].choices, [{ value: true, label: 'Affirm' }, { value: false, label: 'Decline' }]);
+setLangPref('en');
 console.log('Codex mobile permission and form checks passed');

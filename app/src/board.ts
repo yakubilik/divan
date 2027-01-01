@@ -46,7 +46,7 @@ import { COLUMNS, column, stuck, type MergedCard,
 import type { Said } from './dashboard';
 import { BOARD_ROUTE } from './shell';
 import type { Key } from './i18n';
-import type { BoardAssignee, BoardColumn, BoardEvent, BoardItem, BoardItemDetail, BoardKind, BoardPriority,
+import type { BoardAssignee, BoardEvent, BoardItem, BoardItemDetail, BoardKind, BoardPriority,
               BoardProject, BoardSame, BoardSnapshot, BoardSprint, BoardYou, DivanColumn } from './protocol';
 import { STATE_MARK, type Tone } from './tokens';
 
@@ -54,7 +54,7 @@ const DAY = 24 * 3600;
 
 /** What each column is called, left to right (Mobile2 V5, Mobile8 S7). */
 export const COLUMN_LABEL: Record<DivanColumn, Key> = {
-  ice_box: 'bdIceBox', queued: 'bdQueued', in_progress: 'bdInProgress', done: 'bdDone',
+  ice_box: 'bdIceBox', queued: 'bdQueued', in_progress: 'bdInProgress', review: 'bdInProgress', done: 'bdDone',
 };
 
 /** Which column a board opens on. In Progress in both frames, and it is the
@@ -103,7 +103,7 @@ export interface Status { kind: StatusKind; word: Key }
  *  knows: no fraction follows `testing`, because nothing on the wire counts a
  *  verifier's checks. A card in Ice Box carries none. */
 export function status(card: MergedCard): Status | null {
-  const col = card.column as string;
+  const col = card.column;
   if (col === 'done') {
     return card.agent_status === 'cancelled' ? { kind: 'idle', word: 'stCancelled' } : { kind: 'done', word: 'stDone' };
   }
@@ -276,7 +276,7 @@ export function productOn(snap: BoardSnapshot, wanted?: string | null): BoardPro
 export const BOARD_COLUMNS: readonly DivanColumn[] = COLUMNS;
 
 export const BOARD_LABEL: Record<DivanColumn, Key> = {
-  ice_box: 'boBacklog', queued: 'bdQueued', in_progress: 'boInProgress', done: 'bdDone',
+  ice_box: 'boBacklog', queued: 'bdQueued', in_progress: 'boInProgress', review: 'boInProgress', done: 'bdDone',
 };
 
 /** The column an item is drawn in: one the queue is checking is in progress to
@@ -291,7 +291,7 @@ export function shownIn(item: BoardItem): DivanColumn {
 export type StateIcon = 'backlog' | 'queued' | 'progress' | 'review' | 'asking' | 'stuck' | 'done' | 'cancelled';
 
 export const COLUMN_ICON: Record<DivanColumn, StateIcon> = {
-  ice_box: 'backlog', queued: 'queued', in_progress: 'progress', done: 'done',
+  ice_box: 'backlog', queued: 'queued', in_progress: 'progress', review: 'review', done: 'done',
 };
 
 export function stateIcon(item: BoardItem): StateIcon {
@@ -299,7 +299,7 @@ export function stateIcon(item: BoardItem): StateIcon {
   if (item.column === 'done') return 'done';
   if (item.asking) return 'asking';
   if (shownIn(item) === 'in_progress' && (item.status === 'failed' || item.status === 'blocked')) return 'stuck';
-  return item.column === 'review' ? 'review' : COLUMN_ICON[shownIn(item)];
+  return COLUMN_ICON[item.column];
 }
 
 /** A ticket somebody in the queue still has in hand. */
@@ -617,7 +617,7 @@ export function activity(snap: Names & Partial<Pick<BoardSnapshot, 'items' | 'sp
                          detail: Pick<BoardItemDetail, 'activity' | 'request'>,
                          say: (key: Key) => string): ActivityRow[] {
   const assignee = (a: any): string => (!a ? '' : a.kind === 'agent' ? say('exCoder') : a.key ? nameOf(snap, a.key) : '');
-  const columnName = (c: BoardColumn): string => say(BOARD_LABEL[c === 'review' ? 'in_progress' : c] ?? 'boBacklog');
+  const columnName = (c: DivanColumn): string => say(BOARD_LABEL[c] ?? 'boBacklog');
   const sprintOf = (id: string): string => (id ? snap.sprints?.find((s) => s.id === id)?.name ?? '' : '');
   const cardOf = (id: string): string => {
     const c = id ? snap.items?.find((i) => i.id === id) : undefined;

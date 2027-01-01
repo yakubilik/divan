@@ -102,6 +102,23 @@ const ready = (async () => {
   // ── one source of truth ─────────────────────────────────────────────────
   const same = fs.readFileSync(WEB_FILE, 'utf8') === fs.readFileSync(APP_FILE, 'utf8');
   checks.push([`the sectioning is one file, kept byte for byte the same in web/src/lib and app/src (${path.basename(APP_FILE)})`, same]);
+  const TWINS = [
+    'approval-input.ts',
+    'browser-complete.ts',
+    'captcha.ts',
+    'chat-list.ts',
+    'dictation.ts',
+    'light.ts',
+    'media-size.ts',
+    'model-settings.ts',
+    'widgets.ts',
+    'wire.ts',
+  ];
+  const drifted = TWINS.filter((name) =>
+    fs.readFileSync(path.join(root, 'src', name), 'utf8')
+      !== fs.readFileSync(path.join(root, '..', 'web', 'src', 'lib', name), 'utf8'));
+  checks.push([`every shared pure twin file is byte for byte equal across app/src and web/src/lib (${TWINS.join(', ')})`,
+    drifted.length === 0]);
   const sidebar = fs.readFileSync(path.join(root, '..', 'web/src/components/Sidebar.tsx'), 'utf8');
   const screen = fs.readFileSync(path.join(root, 'app/chat/index.tsx'), 'utf8');
   checks.push(['the web sidebar and the phone both read their sections from that file, and neither keeps its own copy of the rules',

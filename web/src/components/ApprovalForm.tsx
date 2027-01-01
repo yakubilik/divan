@@ -45,7 +45,7 @@ export function ApprovalForm({ input, onDecide }: {
             {selected ? '● ' : '○ '}{option.label}
           </button>;
         })}
-        {(!f.choices || f.freeText) && <input aria-label={f.label} value={String(values[f.id] ?? '')}
+        {(!f.choices?.length || (f.type === 'answer' && f.allowOther)) && <input aria-label={f.label} value={String(values[f.id] ?? '')}
           onChange={(e) => choose(f.id, e.target.value)} type={f.secret ? 'password' : ['number', 'integer'].includes(f.type) ? 'number' : 'text'}
           style={{ ...controlStyle, width: '100%', boxSizing: 'border-box' }} step={f.type === 'integer' ? 1 : 'any'} autoComplete="off" spellCheck={false}
           placeholder={f.type === 'answer' ? t('approvalChooseAnOptionOr') : undefined} />}

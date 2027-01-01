@@ -24,7 +24,7 @@ const FROM_AGENT: Record<string, RowState> = {
   failed: 'failed', verified: 'done', cancelled: 'cancelled',
 };
 const FROM_COLUMN: Record<string, RowState> = {
-  ice_box: 'queued', queued: 'queued', in_progress: 'running', done: 'done',
+  ice_box: 'queued', queued: 'queued', in_progress: 'running', review: 'running', done: 'done',
 };
 const FROM_TICKET: Record<string, RowState> = {
   queued: 'queued', running: 'running', done: 'done', blocked: 'blocked', failed: 'failed', cancelled: 'cancelled',

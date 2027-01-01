@@ -3,14 +3,14 @@
  *  stays tall and a landscape one stays wide. Only a shape more extreme than
  *  the frame allows is clamped, and only then is anything cropped.
  *
- *  The web twin of the phone's `app/src/media-size.ts` (#552): the same frame
- *  and the same rule, so a chat looks the same on both. Pure, so
- *  `scripts/test-media.mjs` checks it without a browser. */
+ *  Kept byte for byte identical in `app/src/media-size.ts` and
+ *  `web/src/lib/media-size.ts` so both clients draw the same bubble. */
 
 export interface Bounds { maxW: number; maxH: number; minW: number; minH: number }
 
-/** The frame a single photo or video bubble lives in — the phone's, so the
- *  two draw the same bubble for the same picture. */
+/** The frame a single photo or video bubble lives in. 250 wide fits the
+ *  80%-wide message column on the smallest phone the app runs on (iPhone SE,
+ *  375 points); 330 tall is a little under half of its screen. */
 export const BUBBLE: Bounds = { maxW: 250, maxH: 330, minW: 120, minH: 100 };
 
 export interface BoxSize {
@@ -46,13 +46,15 @@ export function isVideo(a: { kind?: string; name?: string; path?: string }): boo
   return a.kind === 'video' || (!a.kind && VIDEO_EXT.test(a.name || a.path || ''));
 }
 
-/** Where the viewer reads a picture from, best first: the original the message
- *  names, then the copy the computer kept for the bubble (`view`, at most
- *  1600 px — the daemon shrinks it), which outlives the original being deleted.
- *  The bubble itself starts from `view`, since that is what it was made for. */
-export function viewerSources(a: { path?: string; view?: string }, url: (p: string) => string | null): string[] {
+/** Where the viewer reads a picture from, best first: the phone's own copy
+ *  (a message still being sent), then the original the message names, then the
+ *  copy the computer kept for the bubble (`view`, at most 1600 px — the daemon
+ *  shrinks it), which outlives the original being deleted. The bubble itself
+ *  starts from `view`, since that is what it was made for. */
+export function viewerSources(a: { localUri?: string; path?: string; view?: string }, url: (p: string) => string | null): string[] {
   const out: string[] = [];
   const add = (u: string | null | undefined) => { if (u && !out.includes(u)) out.push(u); };
+  add(a.localUri);
   if (a.path) add(url(a.path));
   if (a.view) add(url(a.view));
   return out;
