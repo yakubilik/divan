@@ -185,11 +185,9 @@ def agy_env(acc: Account) -> dict[str, str]:
 
 @contextmanager
 def agy_workdir():
-    """An empty folder of this user's alone, for an agy command that needs
-    no project: agy reads the folder it runs in for customizations (hooks,
-    plugins, MCP servers), and a folder others can write to, the shared temp
-    folder among them, could hand it some. Made afresh (0700) and removed
-    after."""
+    """A private, empty folder (0700), made afresh and removed after, for an
+    agy command that runs outside any project: agy reads the folder it runs in
+    for project settings and customizations."""
     with tempfile.TemporaryDirectory(prefix="divan-agy-") as folder:
         yield folder
 
@@ -1379,7 +1377,8 @@ class LoginSession:
         if self.ok or self._candidate is None:
             # Legacy callers without a staged home must quarantine a mismatch;
             # staged failures leave the previous live identity untouched.
-            for name in ("logged_in", "detail", "plan", "expires_at", "auth_failed_at", "auth_lapsed_at", "expected_email", "api_key"):
+            for name in ("logged_in", "detail", "plan", "expires_at", "auth_failed_at",
+                         "auth_lapsed_at", "expected_email", "api_key", "answered"):
                 setattr(self.account, name, getattr(candidate, name))
         if self.ok:
             # A genuine sign-in on this machine can be revoked here again.

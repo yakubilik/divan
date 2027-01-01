@@ -88,7 +88,7 @@ def test_a_sign_in_being_made_is_not_taken_as_working_when_the_cli_gives_no_stat
 
 
 @pytest.mark.parametrize("command", ["usage", "models"])
-def test_agy_runs_in_a_folder_nobody_else_can_put_anything_in(tmp_path, monkeypatch, command):
+def test_agy_runs_in_a_private_empty_folder(tmp_path, monkeypatch, command):
     seen = {}
 
     def look(cwd):

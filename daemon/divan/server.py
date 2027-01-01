@@ -5841,7 +5841,9 @@ class Server:
         async def install(candidate, blob):
             async with self._credential_write(a):
                 await acct.complete_on_cancel(asyncio.to_thread(acct._install_credentials, a, blob))
-                self.accounts[a.id] = replace(candidate, home=a.home, imported=False)
+                installed = replace(candidate, home=a.home, imported=False)
+                installed.answered = candidate.answered
+                self.accounts[a.id] = installed
                 self._replace_account_quota(a.id, previous_identity)
                 self._save_accounts()
                 await self._refresh_account_chats(a.id)
