@@ -35,11 +35,33 @@ function read(): Record<string, string> {
   }
 }
 
-function write(drafts: Record<string, string>): void {
+function readShared(): Record<string, string> {
   try {
-    tabStorage?.setItem(KEY, JSON.stringify(drafts));
-    localStorage.setItem(KEY, JSON.stringify(drafts));
+    const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}');
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+function write(drafts: Record<string, string>, key: string): void {
+  try { tabStorage?.setItem(KEY, JSON.stringify(drafts)); } catch { /* private mode: memory only */ }
+  try {
+    const shared = readShared();
+    delete shared[key];
+    if (drafts[key]) shared[key] = drafts[key];
+    const keys = Object.keys(shared);
+    for (const old of keys.slice(0, Math.max(0, keys.length - MAX_DRAFTS))) delete shared[old];
+    localStorage.setItem(KEY, JSON.stringify(shared));
   } catch { /* private mode: memory only */ }
+}
+
+function readSharedAttached(): Record<string, any[]> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(ATTACHED_KEY) ?? '{}');
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    return Object.fromEntries(Object.entries(raw).filter((entry): entry is [string, any[]] => Array.isArray(entry[1])));
+  } catch { return {}; }
 }
 
 function readAttached(): Record<string, any[]> {
@@ -50,11 +72,14 @@ function readAttached(): Record<string, any[]> {
   } catch { return {}; }
 }
 
-function writeAttached(attached: Record<string, any[]>): void {
+function writeAttached(attached: Record<string, any[]>, key: string): void {
+  const stored = Object.fromEntries(Object.entries(attached).map(([k, list]) => [k, list.map(storedAttachment)]));
+  try { tabStorage?.setItem(ATTACHED_KEY, JSON.stringify(stored)); } catch { /* private mode: memory only */ }
   try {
-    const stored = Object.fromEntries(Object.entries(attached).map(([key, list]) => [key, list.map(storedAttachment)]));
-    tabStorage?.setItem(ATTACHED_KEY, JSON.stringify(stored));
-    localStorage.setItem(ATTACHED_KEY, JSON.stringify(stored));
+    const shared = readSharedAttached();
+    delete shared[key];
+    if (stored[key]?.length) shared[key] = stored[key];
+    localStorage.setItem(ATTACHED_KEY, JSON.stringify(shared));
   } catch { /* private mode: memory only */ }
 }
 
@@ -182,7 +207,7 @@ export const useDrafts = create<DraftState>((set, get) => ({
     const keys = Object.keys(text);
     // Insertion order is age: the oldest go first when there are too many.
     for (const old of keys.slice(0, Math.max(0, keys.length - MAX_DRAFTS))) delete text[old];
-    write(text);
+    write(text, key);
     set({ text, choiceErrors: { ...get().choiceErrors, [key]: error } });
   },
   setAttached: (key, next) => {
@@ -194,7 +219,7 @@ export const useDrafts = create<DraftState>((set, get) => ({
     }
     const attached = { ...get().attached };
     if (list.length) attached[key] = list; else delete attached[key];
-    writeAttached(attached);
+    writeAttached(attached, key);
     set({ attached, choiceErrors: { ...get().choiceErrors, [key]: error } });
   },
   acknowledge: (key, text, attached) => {
@@ -210,8 +235,8 @@ export const useDrafts = create<DraftState>((set, get) => ({
     const attached = { ...get().attached };
     delete text[key];
     delete attached[key];
-    write(text);
-    writeAttached(attached);
+    write(text, key);
+    writeAttached(attached, key);
     set({ text, attached, choiceErrors: { ...get().choiceErrors, [key]: error } });
   },
 }));

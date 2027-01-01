@@ -9,6 +9,7 @@
  *  on which screen asked. The agent rule is the panel's: what the last chat was
  *  opened with, or Hermes where it has never been chosen, and an explicit "No
  *  agent" stays one. */
+import { fold, needle } from '../src/chat-list';
 import { chatLimits, modelEffort, modelEfforts, modelRows } from '../src/model-settings';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
@@ -155,10 +156,10 @@ function Body() {
     return [...seen.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([p]) => p);
   }, [chats]);
   const filtered = useMemo(() => {
-    const q = query.trim().toLocaleLowerCase('tr');
+    const q = needle(query);
     if (!q) return projects.filter((p) => !recent.includes(p.path));
     return projects.filter((p) =>
-      p.name.toLocaleLowerCase('tr').includes(q) || p.path.toLocaleLowerCase('tr').includes(q));
+      fold(p.name).includes(q) || fold(p.path).includes(q));
   }, [projects, query, recent]);
 
   async function choosePerm(p: string) {

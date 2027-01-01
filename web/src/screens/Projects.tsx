@@ -15,6 +15,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { T, STATE_MARK } from '../lib/theme';
 import { P, mono } from '../ui/kit';
+import { fold, needle } from '../lib/chat-list';
 import { ago, tilde } from '../lib/format';
 import { useFleet } from '../lib/fleet';
 import type { Chat } from '../lib/protocol';
@@ -148,10 +149,10 @@ export function Projects({ onNewChatIn, onOpenChat }: ProjectsProps) {
         touched: Math.max(git?.committed_at ?? 0, open[0]?.updated_at ?? 0),
       };
     });
-    const q = query.trim().toLocaleLowerCase('tr');
+    const q = needle(query);
     const hit = q
-      ? out.filter((r) => r.name.toLocaleLowerCase('tr').includes(q)
-        || r.path.toLocaleLowerCase('tr').includes(q))
+      ? out.filter((r) => fold(r.name).includes(q)
+        || fold(r.path).includes(q))
       : out;
     const byName = (a: Row, b: Row) => a.name.localeCompare(b.name, 'tr');
     if (sort === 'name') return [...hit].sort(byName);

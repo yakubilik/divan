@@ -56,6 +56,23 @@ export function clock(at: number | null | undefined, locale = appLocale()): stri
     { hour: '2-digit', minute: '2-digit', hour12: false });
 }
 
+/** A moment on a project card: `clock(at)` on `now`'s own calendar day, and
+ *  with the weekday (within a week) or the date when it falls on another day. */
+export function freshClock(at: number | null | undefined, now: number = Date.now() / 1000, locale = appLocale()): string {
+  if (at == null || !Number.isFinite(at)) return '';
+  const d = new Date(at * 1000);
+  const ref = Number.isFinite(now) ? new Date(now * 1000) : new Date();
+  const loc = locale.startsWith('tr') ? 'tr-TR' : 'en-GB';
+  const time = d.toLocaleTimeString(loc, { hour: '2-digit', minute: '2-digit', hour12: false });
+  if (d.getFullYear() === ref.getFullYear() && d.getMonth() === ref.getMonth() && d.getDate() === ref.getDate()) {
+    return time;
+  }
+  const day = Math.abs(at - ref.getTime() / 1000) < 6 * 86_400
+    ? d.toLocaleDateString(loc, { weekday: 'short' })
+    : d.toLocaleDateString(loc, { day: 'numeric', month: 'short' });
+  return `${day} ${time}`;
+}
+
 // ── the system line ─────────────────────────────────────────────────────────
 
 /** The thin line under the project bar, and the only infrastructure on this
@@ -404,16 +421,16 @@ export function line(p: MergedProject, now: number): { key: Key; params?: Record
  *
  *  A quiet machine that has never answered at all has no clock to print and gets
  *  nothing rather than a guess; the corner still says it is stale. */
-export function freshness(p: MergedProject): Said | null {
+export function freshness(p: MergedProject, now: number = Date.now() / 1000): Said | null {
   if (p.stale) {
-    return p.lastSeen == null ? null : { key: 'pfLastSeen', params: { time: clock(p.lastSeen) } };
+    return p.lastSeen == null ? null : { key: 'pfLastSeen', params: { time: freshClock(p.lastSeen, now) } };
   }
   // The product's own clock and not the fleet's. On a fleet where one computer
   // is spent and another still has room, the fleet's figure is the *live*
   // machine's window: printing it here would tell somebody their stopped work
   // resumes at an hour measured on the computer that never stopped.
   if (p.paused > 0 && p.pausedUntil != null) {
-    return { key: 'pfResume', params: { time: clock(p.pausedUntil) } };
+    return { key: 'pfResume', params: { time: freshClock(p.pausedUntil, now) } };
   }
   return null;
 }

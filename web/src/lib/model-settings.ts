@@ -21,10 +21,23 @@ export function modelEffort(cat: ProviderCatalog | null | undefined, model: stri
 }
 
 export function chatLimits(provider: string, turns: string, budget: string) {
-  return provider === 'claude' ? {
-    max_turns: turns.trim() ? Number(turns) : null,
-    max_budget_usd: budget.trim() ? Number(budget.replace('$', '')) : null,
-  } : {};
+  if (provider !== 'claude') return {};
+  let max_turns: number | null = null;
+  if (turns.trim()) {
+    max_turns = Number(turns.trim());
+    if (!Number.isInteger(max_turns) || max_turns <= 0) {
+      throw new Error('Limits must be positive finite numbers; turns must be an integer.');
+    }
+  }
+  let max_budget_usd: number | null = null;
+  if (budget.trim()) {
+    const raw = budget.trim().replace(/^\$/, '').trim().replace(',', '.');
+    max_budget_usd = raw ? Number(raw) : NaN;
+    if (!Number.isFinite(max_budget_usd) || max_budget_usd <= 0) {
+      throw new Error('Limits must be positive finite numbers; turns must be an integer.');
+    }
+  }
+  return { max_turns, max_budget_usd };
 }
 
 type Model = ProviderCatalog['models'][number];

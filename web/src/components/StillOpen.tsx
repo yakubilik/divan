@@ -57,11 +57,11 @@ export function StillOpen({ project: p, now }: { project: MergedProject; now: nu
 
   /** Do it, then ask that machine for its board again, so everything else
    *  drawn from the product catches up with the change. */
-  const write = async (go: Promise<unknown>) => {
+  const write = async (go: Promise<unknown>, target: string | null = host) => {
     setFailed(null);
     try {
       await go;
-      if (host) void useDivanStore.getState().load(host);
+      if (target) void useDivanStore.getState().load(target);
     } catch (e: any) {
       setFailed(e?.message ?? t('chatPaneThatDidNotReach'));
     }
@@ -97,9 +97,11 @@ export function StillOpen({ project: p, now }: { project: MergedProject; now: nu
       )}
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-        {open.map((r) => (
-          <Item key={r.key} row={r} onWrite={write} host={host} projectId={id} />
-        ))}
+        {open.map((r) => {
+          const target = r.host ?? host;
+          const pid = target ? p.ids[target] ?? null : null;
+          return <Item key={r.key} row={r} onWrite={(go) => write(go, target)} host={target} projectId={pid} />;
+        })}
       </div>
 
       {/* What it was waiting for stays on the page once it is no longer waiting
@@ -108,9 +110,11 @@ export function StillOpen({ project: p, now }: { project: MergedProject; now: nu
         <>
           <div className="dv-meta" style={{ paddingTop: 4 }}>{t('stillOpeSettled', { length: done.length })}</div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {done.map((r) => (
-              <Item key={r.key} row={r} onWrite={write} host={host} projectId={id} />
-            ))}
+            {done.map((r) => {
+              const target = r.host ?? host;
+              const pid = target ? p.ids[target] ?? null : null;
+              return <Item key={r.key} row={r} onWrite={(go) => write(go, target)} host={target} projectId={pid} />;
+            })}
           </div>
         </>
       )}

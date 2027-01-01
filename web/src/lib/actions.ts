@@ -268,7 +268,7 @@ export const deleteChat = async (key: string, chatId: string) => {
  *  there all along and nobody asked for it again. */
 export const installTool = (key: string, provider: Provider, force = false) =>
   call<{ provider: string; version: string | null; already?: boolean; ok?: boolean }>(
-    key, 'tool.install', { provider, ...(force ? { force: true } : {}) });
+    key, 'tool.install', { provider, ...(force ? { force: true } : {}) }, 16 * 60_000);
 
 /** The account pool: what it is set to, and where every sign-in stands under
  *  it. The pool is what moves a chat onto another sign-in when the one it is on
@@ -310,6 +310,39 @@ function stillWelcome(cfg: HostConfig): void {
   if (r) throw new Error(refusalText(r).long);
 }
 
+function httpOriginUrl(raw: unknown): URL | null {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  try {
+    const u = new URL(raw.trim());
+    return u.protocol === 'http:' || u.protocol === 'https:' ? u : null;
+  } catch { return null; }
+}
+
+function bareHost(h: string): string {
+  return h.trim().replace(/^\[|\]$/g, '').toLowerCase();
+}
+
+function sharedDomain(a: string, b: string): boolean {
+  const ha = bareHost(a), hb = bareHost(b);
+  if (!ha || !hb || ha.includes(':') || hb.includes(':')
+      || /^\d+(?:\.\d+)*$/.test(ha) || /^\d+(?:\.\d+)*$/.test(hb)) return false;
+  const la = ha.split('.'), lb = hb.split('.');
+  let common = 0;
+  for (let i = 1; i <= la.length && i <= lb.length; i++) {
+    if (la[la.length - i] !== lb[lb.length - i]) break;
+    common++;
+  }
+  return common >= 2;
+}
+
+function validPlaneBase(raw: unknown, host: string): string {
+  const u = httpOriginUrl(raw);
+  if (!u) return '';
+  const target = bareHost(u.hostname), asked = bareHost(host);
+  if (target !== asked && !sharedDomain(asked, target)) return '';
+  return String(raw).trim().replace(/\/+$/, '');
+}
+
 /** The board (Plane) for one computer: where its gateway answers for this
  *  page, and the ticket the frame carries there to be let in. `base` empty is
  *  a computer with no way to show it here; `upstream` is Plane's own address,
@@ -323,9 +356,12 @@ export async function planePass(key: string): Promise<{ base: string; upstream: 
   if (!r.ok) throw new Error(cfg.via && r.status === 404
     ? t('planeGatewayUnavailable') : t('actionsTheBoardDidNot', { status: r.status }));
   const gate = await r.json();
+  const checkedBase = validPlaneBase(gate?.base, cfg.host);
+  const checkedUpstream = httpOriginUrl(gate?.upstream) ? String(gate.upstream).trim().replace(/\/+$/, '') : '';
+  const clean = { ...gate, base: checkedBase, upstream: checkedUpstream };
   // Older direct passes work locally, but do not prove a gateway can forward
   // a peer's board. Never embed a private peer address on that assumption.
-  return cfg.via && gate.forward !== true ? { ...gate, forward: false } : gate;
+  return cfg.via && clean.forward !== true ? { ...clean, forward: false } : clean;
 }
 
 /** Uploads go over plain HTTP, not the socket: the daemon shrinks images and

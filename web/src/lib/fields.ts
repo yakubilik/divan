@@ -13,6 +13,7 @@
  *  are its accounts, and the figure beside an account is the window it last
  *  reported. A plan nobody has run anything on says nothing rather than `0%`.
  */
+import { fold, needle } from './chat-list';
 import { modelEfforts, modelRows } from './model-settings';
 import { tilde } from './format';
 import type { Catalog, Chat, CliAccount, LimitWindow, Project } from './protocol';
@@ -121,10 +122,10 @@ export function fieldRows(field: Field, src: FieldSource): FieldRow[] {
       warn: m === 'bypass',
     }));
   }
-  const q = (src.query ?? '').trim().toLocaleLowerCase('tr');
+  const q = needle(src.query ?? '');
   return (src.projects ?? [])
-    .filter((p) => !q || p.name.toLocaleLowerCase('tr').includes(q)
-      || p.path.toLocaleLowerCase('tr').includes(q))
+    .filter((p) => !q || fold(p.name).includes(q)
+      || fold(p.path).includes(q))
     .map((p) => ({ value: p.path, label: p.name, right: tilde(p.path) }));
 }
 

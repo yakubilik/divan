@@ -14,7 +14,7 @@ import { planePass } from '../lib/actions';
 import { t } from '../lib/i18n';
 import { hostName, useFleet } from '../lib/fleet';
 import { dialable } from '../lib/ws';
-import { planeOf, useDivanStore } from '../lib/divan';
+import { httpBoardUrl, planeOf, useDivanStore } from '../lib/divan';
 import { Button, EmptyState } from '../ui/divan';
 import { P } from '../ui/kit';
 
@@ -24,8 +24,8 @@ function usePlaneOf(): { key: string | null; link: string } {
   // One string, so the store's own comparison is enough to keep it still.
   const found = useDivanStore((s) => {
     for (const key of order) {
-      const p = (s.snaps[key]?.snapshot?.projects ?? []).find((x) => !!x.plane);
-      if (p) return `${key}\n${p.plane}`;
+      const link = (s.snaps[key]?.snapshot?.projects ?? []).map((x) => httpBoardUrl(x.plane)).find((u) => !!u);
+      if (link) return `${key}\n${link}`;
     }
     return '';
   });
@@ -36,8 +36,10 @@ function usePlaneOf(): { key: string | null; link: string } {
 
 /** The workspace's own page, from any product's link: `<base>/<ws>/projects/`. */
 function workspaceOf(url: string): string {
-  const m = url.match(/^(https?:\/\/[^/]+\/[^/]+\/)/);
-  return m ? `${m[1]}projects/` : url;
+  const safe = httpBoardUrl(url);
+  if (!safe) return '';
+  const m = safe.match(/^(https?:\/\/[^/]+\/[^/]+\/)/);
+  return m ? `${m[1]}projects/` : safe;
 }
 
 type Gate = { base: string; upstream: string; ticket?: string; ticket_param?: string; forward?: boolean } | { error: string } | null;
@@ -73,7 +75,7 @@ export function PlaneFrame({ url, hostKey, fill }: { url?: string; hostKey?: str
   const key = hostKey ?? found.key;
   const peer = useFleet((s) => !!(key && s.hosts[key]?.cfg.via));
   const any = hostKey ? own.slice(2) : found.link;
-  const page = url || (any ? workspaceOf(any) : '');
+  const page = httpBoardUrl(url) || (any ? workspaceOf(any) : '');
   const [gate, setGate] = useState<Gate>(null);
   const [opened] = useState(() => Date.now().toString(36));
   // Asked again once there is a page to show: the ticket in the answer lives
@@ -127,7 +129,10 @@ export function PlaneFrame({ url, hostKey, fill }: { url?: string; hostKey?: str
   // The ticket lets this frame in: the gateway trades it for a pass of its
   // own and sends the frame on to the same address without it.
   const ticket = gate.ticket && served.startsWith(gate.base) ? `&${gate.ticket_param === 'divan_peer_pass' ? 'divan_peer_pass' : 'divan_pass'}=${encodeURIComponent(gate.ticket)}` : '';
-  const src = `${served}${served.includes('?') ? '&' : '?'}divan=${opened}${ticket}`;
+  const src = httpBoardUrl(`${served}${served.includes('?') ? '&' : '?'}divan=${opened}${ticket}`);
+  if (!src) {
+    return <EmptyState title={t('planeUnavailable')} body={t('planeItCannotBeShown')} />;
+  }
   return (
     <iframe
       data-plane="" title={t('shellBoard')} src={src}

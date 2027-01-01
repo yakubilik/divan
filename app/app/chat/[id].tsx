@@ -716,7 +716,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   // A ticket filed with no board card says its own status in the queue, so the
   // queue is asked while this chat has filed anything — once for the screen.
   const filesTickets = useMemo(() => (events ?? []).some((e: any) =>
-    e.event === 'tool.result' && !e.data?.is_error && !!filedBy(e.data?.output)), [events]);
+    e.event === 'tool.result' && !e.data?.is_error && filedBy(e.data?.output).length > 0), [events]);
   const queue = useQueueWhile(filesTickets);
   const queueNow = useRef(queue);
   queueNow.current = queue;
@@ -727,9 +727,9 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   // status (the ring and pill), its title and its latest detail (the dropdown).
   const boardWords = useMemo(() => cardWords(view.cards), [view.cards]);
   const links = (results: any[]) => {
-    const rows = results.map((r) => (r && !r.is_error ? filedBy(r.output) : null))
+    const rows = results.flatMap((r) => (r && !r.is_error ? filedBy(r.output) : []))
       // A folded run can file the same ticket twice: one card for it.
-      .filter((f, i, all): f is NonNullable<typeof f> => !!f && all.findIndex((x) => x?.id === f.id) === i)
+      .filter((f, i, all) => all.findIndex((x) => x.id === f.id) === i)
       .map((f, i) => {
         const card = cardsNow.current.find((c) => c.ustabasi_id === f.id);
         return (

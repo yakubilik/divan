@@ -40,6 +40,23 @@ export function clock(at: number | null | undefined): string {
     { hour: '2-digit', minute: '2-digit', hour12: false });
 }
 
+/** A moment on a project card: `clock(at)` on `now`'s own calendar day, and
+ *  with the weekday (within a week) or the date when it falls on another day. */
+export function freshClock(at: number | null | undefined, now: number = Date.now() / 1000): string {
+  if (at == null || !Number.isFinite(at)) return '';
+  const d = new Date(at * 1000);
+  const ref = Number.isFinite(now) ? new Date(now * 1000) : new Date();
+  const loc = uiLocale().startsWith('tr') ? 'tr-TR' : 'en-GB';
+  const time = d.toLocaleTimeString(loc, { hour: '2-digit', minute: '2-digit', hour12: false });
+  if (d.getFullYear() === ref.getFullYear() && d.getMonth() === ref.getMonth() && d.getDate() === ref.getDate()) {
+    return time;
+  }
+  const day = Math.abs(at - ref.getTime() / 1000) < 6 * 86_400
+    ? d.toLocaleDateString(loc, { weekday: 'short' })
+    : d.toLocaleDateString(loc, { day: 'numeric', month: 'short' });
+  return `${day} ${time}`;
+}
+
 /** `4 products`, `1 machine`. */
 export function count(n: number, what: string): string {
   return `${n} ${what}${n === 1 ? '' : 's'}`;
@@ -209,12 +226,12 @@ export function line(p: MergedProject, now: number): string {
  *  Null while everything about the product is current — the frames draw `live`
  *  there and this does not, because a line that says so on every card on every
  *  ordinary morning is a line nobody reads. */
-export function freshness(p: MergedProject): string | null {
-  if (p.stale) return p.lastSeen == null ? null : t('overviewLastSeen', { clock: clock(p.lastSeen) });
+export function freshness(p: MergedProject, now: number = Date.now() / 1000): string | null {
+  if (p.stale) return p.lastSeen == null ? null : t('overviewLastSeen', { clock: freshClock(p.lastSeen, now) });
   // The product's own clock and not the fleet's: on a fleet where one computer
   // is spent and another still has room, the fleet's figure belongs to the
   // machine that never stopped.
-  if (p.paused > 0 && p.pausedUntil != null) return t('overviewResumeAt', { clock: clock(p.pausedUntil) });
+  if (p.paused > 0 && p.pausedUntil != null) return t('overviewResumeAt', { clock: freshClock(p.pausedUntil, now) });
   return null;
 }
 
@@ -378,8 +395,8 @@ export function summaryOf(p: MergedProject): string {
   if (p.summary.trim()) return p.summary.trim();
   const bits: string[] = [];
   if (p.kind.trim()) bits.push(p.kind.trim());
-  // Every card in hand is an open one; the finished ones are a number.
-  const open = p.cards.length;
+  // Only open cards count here; recently finished ones also travel in `cards`.
+  const open = p.cards.filter((c) => c.column !== 'done').length;
   if (open) bits.push(t('overviewOpenCard', { open, v1: open === 1 ? '' : 's' }));
   else if (p.counts.done) bits.push(t('overviewNothingOpen'));
   return bits.length ? bits.join(' · ') : t('overviewNoDescriptionYet');
