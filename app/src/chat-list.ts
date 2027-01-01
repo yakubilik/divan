@@ -59,6 +59,7 @@ export const byRecency = (a: Chat[]) => a.sort((x, y) => rank(x) - rank(y) || y.
 
 /** Lower-case search folding that treats ASCII I/i and dotted/dotless forms alike. */
 export const foldSearch = (s: string) => s.toLowerCase().replace(/\u0131/g, 'i').replace(/\u0307/g, '');
+export const fold = foldSearch;
 
 /** What a typed search is compared as. */
 export const needle = (query: string) => foldSearch(query.trim());
@@ -96,6 +97,10 @@ export function fleetSections(hosts: Record<string, ListHost>, order: string[], 
   return out;
 }
 
+/** Whether a chat is filed under `projectId`, excluding unfiled folder guesses. */
+export const isProductChat = (c: Chat, projectId: string) =>
+  c.project_id === projectId && !(c.project_by === 'folder' && !c.project_set);
+
 /** A product's own chats: the ones each computer filed under it and nothing
  *  else, today's first and the rest under an archive. A computer at a time,
  *  because a chat is opened on the computer that holds it — and with one
@@ -108,11 +113,12 @@ export function projectSections(
   const quiet: Section[] = [];
   for (const k of keys) {
     const name = hostName(hosts[k]);
-    const mine = byRecency(hosts[k].chats.filter((c) => c.project_id === ids[k] && matches(c, q)));
+    const mine = byRecency(hosts[k].chats.filter((c) => isProductChat(c, ids[k])
+      && !(c.archived && c.background) && matches(c, q)));
     const cur = mine.filter((c) => isCurrent(c, now));
     const old = mine.filter((c) => !isCurrent(c, now));
     if (cur.length) today.push({ key: `chats:${k}`, title: keys.length > 1 ? name : t('chats'), hostKey: k, chats: cur, kind: 'loose' });
-    if (old.length) quiet.push({ key: `__archive:${k}`, title: keys.length > 1 ? `Archive · ${name}` : t('archive'), hostKey: k, chats: old, kind: 'archive' });
+    if (old.length) quiet.push({ key: `__archive:${k}`, title: keys.length > 1 ? `${t('archive')} · ${name}` : t('archive'), hostKey: k, chats: old, kind: 'archive' });
   }
   return [...today, ...quiet];
 }

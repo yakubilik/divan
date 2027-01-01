@@ -326,7 +326,7 @@ function ProductTile({ project: p, index, now, onPress }: {
   const fell = p.cards.filter(stuck).length;
   const asking = Math.max(0, p.waiting - fell);
   const ln = line(p, now);
-  const fresh = freshness(p);
+  const fresh = freshness(p, now);
   const since = age(p, now);
   const counts = [
     ...(p.running > 0 ? [{ state: 'running' as State, n: p.running, word: T('cmWorking', { n: '' }).trim() }] : []),

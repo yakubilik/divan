@@ -471,6 +471,11 @@ export function refusedWords(h: HostView, t: Thresholds): string {
     : tl('machineIsAtUnderThe', { machine: h.machine, pct: pct(h.quota?.left ?? 0), pct2: pct(t.stop) });
 }
 
+/** Null when new work may start on `h` under `t`, else the refusal sentence. */
+export function refusalForWork(h: HostView | null | undefined, t: Thresholds = useThresholds.getState().thresholds): string | null {
+  return !h || startsWork(h, t) ? null : refusedWords(h, t);
+}
+
 // ── 5 · admin (Web15 W17) ───────────────────────────────────────────────────
 
 /** One row of the Admin page: a thing about this installation, what is true of

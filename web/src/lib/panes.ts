@@ -420,10 +420,11 @@ export const usePanes = create<PanesState>((set, get) => {
       set({ area });
     },
     open: (host, chat, drop = null) => {
-      const { root, area } = get();
+      const { root, area, max } = get();
       const id = paneId(host, chat);
       if (has(root, id)) {
         if (drop) commit({ root: move(root, id, drop, area), max: null });
+        else if (max && max !== id) commit({ max: null });
         return;
       }
       commit({ root: insert(root, leaf(host, chat), drop, area), max: null });

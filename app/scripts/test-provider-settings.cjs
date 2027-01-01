@@ -15,8 +15,10 @@ assert.equal(modelEffort(catalog.codex, 'next', null), 'minimal');
 assert.equal(modelEffort(catalog.codex, 'next', 'minimal'), 'minimal');
 assert.deepEqual(chatLimits('codex', '3', '2.50'), {});
 assert.deepEqual(chatLimits('claude', '3', '$2.50'), { max_turns: 3, max_budget_usd: 2.5 });
+assert.deepEqual(chatLimits('claude', '', '2,50'), { max_turns: null, max_budget_usd: 2.5 });
 assert.deepEqual(chatLimits('claude', '', '5,50'), { max_turns: null, max_budget_usd: 5.5 });
 assert.deepEqual(chatLimits('claude', '  ', '$2,50'), { max_turns: null, max_budget_usd: 2.5 });
+assert.throws(() => chatLimits('claude', '1.5', ''), /integer/);
 for (const [turns, budget] of [['0', ''], ['2,5', ''], ['', '.'], ['', ','], ['', '$'], ['', '0'], ['', '1,2,3']]) {
   assert.throws(() => chatLimits('claude', turns, budget), /Limits must be positive finite numbers/);
 }

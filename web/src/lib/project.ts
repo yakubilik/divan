@@ -508,6 +508,7 @@ export function metaLine(p: MergedProject): string {
 export interface OpenRow {
   key: string;
   id: string;
+  host?: string;
   /** The product's id on the computer that holds this item (`openHost`). */
   projectId: string;
   title: string;
@@ -545,8 +546,9 @@ export function openRows(p: MergedProject, now: number, ago: Ago): OpenRow[] {
       : OPEN_LABEL[state];
     const at = state === 'done' ? (o.closed_at ?? o.updated_at) : o.created_at;
     return {
-      key: o.id,
+      key: o.host ? `${o.host}:${o.id}` : o.id,
       id: o.id,
+      ...(o.host ? { host: o.host } : {}),
       projectId: o.project_id,
       title: o.title,
       body: o.body,

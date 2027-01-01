@@ -55,7 +55,7 @@ export function StillOpen({ project: p, now }: { project: MergedProject; now: nu
   // A product is one row per machine, and a write names the machine that
   // holds it: an item is changed where it is kept, and a new one is added
   // where the items on this list are kept, so that it joins them.
-  const at = (r: OpenRow | undefined) => (r ? openHost(p, r.projectId) : null) ?? p.hosts[0] ?? null;
+  const at = (r: OpenRow | undefined) => (r ? (r.host ?? openHost(p, r.projectId)) : null) ?? p.hosts[0] ?? null;
   const host = at(rows[0]);
   const id = host ? p.ids[host] : null;
   const [adding, setAdding] = useState(false);

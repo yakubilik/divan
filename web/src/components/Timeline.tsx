@@ -877,10 +877,9 @@ const Steps = memo(function Steps({ steps, live, lang, prevTs, link }: {
   const gap = prevTs == null || steps[0].ts - prevTs > 1800;
   // One entry per ticket: a command run twice over the same card, or a replay
   // that hands the same output back, is still one card.
-  const filed = link ? steps.flatMap((s) => {
-    const f = s.kind === 'tool' && !s.isError ? filedBy(s.output) : null;
-    return f ? [f] : [];
-  }).filter((f, i, all) => all.findIndex((g) => g.id === f.id) === i) : [];
+  const filed = link ? steps.flatMap((s) => (
+    s.kind === 'tool' && !s.isError ? filedBy(s.output) : []
+  )).filter((f, i, all) => all.findIndex((g) => g.id === f.id) === i) : [];
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }} data-steps={steps.length}>
       {gap && <Divider ts={steps[0].ts} />}
@@ -983,10 +982,9 @@ export function Timeline({ items, hostKey, chatId, onRespond, onSend, onSendNow,
   // What is said about each ticket this chat filed. The stand-in below changes
   // only when that does — a card moved, a ticket started or ended — so a row
   // redraws for its own news and not for every render of the screen above.
-  const filedIds = useMemo(() => [...new Set(items.flatMap((it) => {
-    const f = it.kind === 'tool' && !it.isError ? filedBy(it.output) : null;
-    return f ? [f.id] : [];
-  }))], [items]);
+  const filedIds = useMemo(() => [...new Set(items.flatMap((it) => (
+    it.kind === 'tool' && !it.isError ? filedBy(it.output).map((f) => f.id) : []
+  )))], [items]);
   const told = tickets ? JSON.stringify(filedIds.map((id) => tickets.describe(id))) : '';
   const link = useMemo<TicketLink | null>(() => (tickets ? {
     open: (id) => ticketsNow.current?.open(id),

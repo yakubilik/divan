@@ -173,8 +173,8 @@ function PlateItem({ plate: p, view, onOpen, onChat, onGone }: {
   // An open item is changed on the computer that holds it, which is not always
   // the product's first.
   const host = p.kind === 'card' ? p.session.host
-    : (openHost(p.project, p.item.project_id) ?? p.project.hosts[0] ?? '');
-  const pid = p.kind === 'open' ? p.project.ids[host] : null;
+    : ((p.item as { host?: string }).host ?? openHost(p.project, p.item.project_id) ?? p.project.hosts[0] ?? '');
+  const pid = p.kind === 'open' ? (p.project.ids[host] ?? p.item.project_id ?? null) : null;
   const { busy, error, send } = useSend(host, onGone);
   const [writing, setWriting] = useState(false);
   const [words, setWords] = useState('');
