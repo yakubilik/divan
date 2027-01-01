@@ -236,7 +236,7 @@ class Run:
             f.status = "refused"
             return None
         f.status = "stored"
-        return secrets.placeholder(h.kind, service)
+        return secrets.placeholder(h.kind, service, value=h.value)
 
 
 class _Cursor:

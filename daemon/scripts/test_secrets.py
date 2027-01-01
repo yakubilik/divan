@@ -60,11 +60,12 @@ KEYS = {
     "jwt": "eyJhbGciOiJIUzI1NiJ9." + "eyJzdWIiOiJmYWtlIn0." + A[:20],
     "pem": "-----BEGIN RSA " + "PRIVATE KEY-----\nMIIEfake" + A + "\n" + A + "\n-----END RSA PRIVATE KEY-----",
 }
-# key=value: the name stays, only the value goes.
+# key=value: the name stays, only the value goes; a name with a password in it
+# makes the value a password.
 ASSIGNMENTS = {
-    "env assignment": ("DB_PASSWORD=", "hunter2" + A[:12]),
-    "json field": ('"client_secret": "', A[4:24]),
-    "yaml api key": ("api_key: ", A[:20]),
+    "env assignment": ("DB_PASSWORD=", "hunter2" + A[:12], "password"),
+    "json field": ('"client_secret": "', A[4:24], "secret"),
+    "yaml api key": ("api_key: ", A[:20], "secret"),
 }
 
 # A password said in a sentence, and an app password near the words that name it.
@@ -127,10 +128,10 @@ def detection():
               and secrets.service_for(kind, key) in masked
               and masked.startswith("here is a key [secret ") and masked.endswith("] use it"),
               f"{name} is detected and masked", f"kinds={[h.kind for h in hits]}")
-    for name, (prefix, value) in ASSIGNMENTS.items():
+    for name, (prefix, value, kind) in ASSIGNMENTS.items():
         text = f"set {prefix}{value} please"
         masked = secrets.mask(text)
-        check(value not in masked and prefix in masked and "[secret secret rac-secret-secret-" in masked,
+        check(value not in masked and prefix in masked and f"[secret {kind} rac-secret-{kind}-" in masked,
               f"{name}: the value is masked, the name stays")
     named = "OPENAI_API_KEY=" + OPENAI
     check([h.kind for h in secrets.find(named)] == ["openai"],
@@ -202,6 +203,25 @@ def keychain_long_value():
     finally:
         subprocess.run(["/usr/bin/security", "delete-generic-password", "-a", "divan-test",
                         "-s", service], capture_output=True)
+
+
+def keychain_read_back():
+    print("\nthe real keychain, read back with the placeholder's own command")
+    if sys.platform != "darwin":
+        print("  (skipped: not macOS)")
+        return
+    service = "rac-secret-test-readback"
+    for label, value in (("plain", "Plain-Value1!"), ("a letter beyond ASCII", "ab\u00f1cd12!"),
+                         ("a newline", "line one\nline two")):
+        try:
+            secrets.Keychain(account="divan-test").store(service, value)
+            read = secrets.placeholder("password", service, value=value).split("read with: ", 1)[1].rstrip("]")
+            got = subprocess.run(["/bin/sh", "-c", read], capture_output=True).stdout
+            check(got.rstrip(b"\n") == value.encode(), f"{label}: the command hands on the value itself",
+                  f"{len(got)} bytes")
+        finally:
+            subprocess.run(["/usr/bin/security", "delete-generic-password", "-a", "divan-test",
+                            "-s", service], capture_output=True)
 
 
 def capture_store():
@@ -306,6 +326,7 @@ async def main() -> int:
     detection()
     keychain_wrapper()
     keychain_long_value()
+    keychain_read_back()
     capture_store()
     await send_path()
     print(f"\n{'FAILED: ' + ', '.join(failures) if failures else 'all checks passed'}")
