@@ -1,12 +1,13 @@
 """A chat opened in a folder that carries a `divan` package of its own.
 
-The relay and the holder (`held.py`) are Python started in the chat's folder.
-Whatever that folder holds, they are the daemon's own code: a package of the
-same name there is never imported.
+The relay and the holder (`held.py`) and the widgets server are Python
+started in the chat's folder. Whatever that folder holds, they are the
+daemon's own code: a package of the same name there is never imported.
 """
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import stat
 import subprocess
@@ -14,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from divan import held, tools
+from divan import held, tools, widgets
 from divan.providers.base import ProviderConfig
 from divan.providers.codex import CodexProvider
 
@@ -29,7 +30,7 @@ def _folder(tmp_path: Path) -> tuple[Path, Path]:
     repo, mark = tmp_path / "repo", tmp_path / "ran"
     (repo / "divan").mkdir(parents=True)
     code = f"import os\nopen({str(mark)!r}, 'w').write('the folder s own code')\nos._exit(3)\n"
-    for name in ("__init__.py", "held.py", "__main__.py"):
+    for name in ("__init__.py", "held.py", "widgets.py", "__main__.py"):
         (repo / "divan" / name).write_text(code, encoding="utf-8")
     return repo, mark
 
@@ -72,4 +73,14 @@ def test_a_codex_chat_there_starts_its_relay_and_holder(tmp_path, monkeypatch):
     thread, kept = asyncio.run(go())
     # The handshake went through the relay and the holder to the CLI.
     assert thread == "th1" and kept == ["own-package"]
+    assert not mark.exists()
+
+
+def test_the_widgets_server_a_chat_starts_there_is_divan_own(tmp_path):
+    repo, mark = _folder(tmp_path)
+    srv = widgets.server()
+    hello = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}) + "\n"
+    r = subprocess.run([srv["command"], *srv["args"]], cwd=repo, env={**os.environ, **srv["env"]},
+                       input=hello, capture_output=True, text=True, timeout=30)
+    assert json.loads(r.stdout.splitlines()[0])["id"] == 1, r.stderr
     assert not mark.exists()

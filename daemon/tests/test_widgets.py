@@ -76,7 +76,7 @@ def test_a_claude_chat_gets_the_widgets_unasked(tmp_path):
     p = ClaudeProvider(_cfg(tmp_path), _emit, None)
     asyncio.run(p._prepare())
     srv = p._options().mcp_servers[widgets.SERVER]
-    assert srv["type"] == "stdio" and srv["args"] == ["-m", "divan.widgets"]
+    assert srv["type"] == "stdio" and srv["args"] == widgets.server()["args"]
     assert p._session_allow == {f"mcp__divan-widgets__{t}" for t in widgets.TOOLS}
 
 
@@ -104,7 +104,7 @@ def test_a_codex_chat_gets_the_widgets_unasked(tmp_path, monkeypatch):
         assert flag == "-c"
         key, _, value = pair.partition("=")
         given[key] = tomllib.loads(f"v = {value}")["v"]
-    assert given["mcp_servers.divan-widgets.args"] == ["-m", "divan.widgets"]
+    assert given["mcp_servers.divan-widgets.args"] == widgets.server()["args"]
     assert given["mcp_servers.divan-widgets.default_tools_approval_mode"] == "approve"
 
 
