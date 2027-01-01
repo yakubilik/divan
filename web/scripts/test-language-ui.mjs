@@ -36,7 +36,7 @@ const MARKED = { tr: { 'web/i18n': { strings } } };
 /** Every string the fixtures hold that a person could have written: a title,
  *  a name, a sentence. A lone lowercase word is not taken from here — that is
  *  what a status looks like (`'running'`), and a status is the panel's to say. */
-const FIXTURES = ['divan-fixture.js', 'panel-fixture.js', 'ticket-fixture.js', 'walk-harness.tsx']
+const FIXTURES = ['divan-fixture.js', 'panel-fixture.js', 'ticket-fixture.js', 'board-fixture.js', 'walk-harness.tsx']
   .map((f) => readFileSync(join(web, 'scripts', f), 'utf8'))
   // The step strip speaks the conversation's language, not the panel's
   // (`lib/steps.ts`, pack `web/steps`): an English chat's steps stay English.
@@ -59,9 +59,14 @@ const PIECES = new Set([...FIXTURES.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\
  *  repositories, the tools and the values a tool takes as they are written
  *  on its command line. Also the terminal's own label (xterm's, not ours). */
 const NAMES = new Set([
-  'divan', 'studio', 'mini', 'laptop', 'quire', 'quire-api', 'hush', 'claude', 'codex', 'gemini', 'darwin',
+  'divan', 'studio', 'mini', 'laptop', 'quire', 'quire-api', 'hush', 'babysee', 'ustabasi',
+  'claude', 'codex', 'gemini', 'darwin',
   'low', 'medium', 'high', 'default', 'bypass', 'accept-edits', 'plan', 'subscription', 'max',
-  'Terminal input', 'Ustabasi',
+  'Terminal input', 'Ustabasi', 'Havuz',
+  // The company board's labels, as its items carry them (`board-fixture.js`).
+  ...[...readFileSync(join(web, 'scripts', 'board-fixture.js'), 'utf8')
+    .matchAll(/\[\s*'[a-z_]+',\s*\d+,\s*'(?:[^'\\]|\\.)*',\s*\[([^\]]*)\]/g)]
+    .flatMap((m) => [...m[1].matchAll(/'([^']+)'/g)].map((l) => l[1])),
 ]);
 
 const data = (piece) => {
@@ -76,7 +81,10 @@ const data = (piece) => {
   if (/^\d{1,2} \p{L}+\.?( \d{4})? \d{1,2}$/u.test(p)) return true;
   // A path, a model, a version, an address, a command, `daemon 0.9.0`. A
   // sentence that merely starts with a figure (`1 agent is running…`) is not.
-  if (/^[~.…/]|[/@]|^v?\d+(\.\d+)+\b|^[a-z0-9]+(-[a-z0-9.]+)+$|^[a-z]+ v?\d[\d.]*$| --/.test(p)) return true;
+  if (/^[~.…/]|[/@]|^v?\d+(\.\d+)+\b|^[a-z0-9]+(-[a-z0-9.]*)+$|^[a-z]+ v?\d[\d.]*$| --/.test(p)) return true;
+  // A card's reference (`QUI-69`), and a queue stage with its round as the
+  // queue names them (`worker r2`).
+  if (/^[A-Z]{2,6}-\d+$|^(worker|check|verifier|merge|triage) r\d+$/.test(p)) return true;
   const lower = p[0].toLowerCase() + p.slice(1);
   // A lone word is data only where a fixture has it as a piece of its own: a
   // state word (`working`) found inside some sentence of a fixture is still
@@ -100,20 +108,46 @@ const unmarked = (text) => {
 const ROUTES = [
   ['dashboard', '/'], ['waiting', '/waiting'], ['project', '/p/quire'], ['project-dormant', '/p/hush'],
   ['board', '/p/quire/board'], ['project-chat', '/p/quire/chat/c1'], ['ticket', '/p/quire/c/k1'],
-  ['chat', '/chats'], ['work', '/work'],
+  ['chat', '/chats'], ['chat-new', '/chats/new'], ['work', '/work'], ['havuz', '/havuz'], ['panes', '/panes'],
+  ['company-board', '/board'], ['office', '/office'], ['meetings', '/meetings'],
   ...['machines', 'executors', 'terminal', 'settings', 'screen', 'accounts', 'quota', 'admin', 'fleet',
-      'projects', 'update', 'preferences', 'about'].map((v) => [`machine-${v}`, `/machine/${v}`]),
+      'projects', 'update', 'preferences', 'tools', 'security', 'about', 'passwords']
+    .map((v) => [`machine-${v}`, `/machine/${v}`]),
+  ['terminal-chats', '/machine/terminal/chats'], ['terminal-ustabasi', '/machine/terminal/ustabasi'],
 ];
+/** …which is every place the panel writes an address for (`lib/nav.ts`): the
+ *  paths `pathOf` spells out, every page of the Machine place and every wall
+ *  of the Terminal. A new place is read here as soon as it has an address. */
+{
+  const nav = readFileSync(join(web, 'src/lib/nav.ts'), 'utf8');
+  const body = nav.slice(nav.indexOf('export function pathOf'), nav.indexOf('\n}\n', nav.indexOf('export function pathOf')));
+  const machine = nav.match(/const MACHINE: View\[\] = \[([^\]]*)\]/)?.[1] ?? '';
+  const walls = nav.match(/terminal: \[([^\]]*)\]/)?.[1] ?? '';
+  const words = (list) => [...list.matchAll(/'([a-z]+)'/g)].map((m) => m[1]);
+  const places = [...new Set([...[...body.matchAll(/'(\/[a-z/]*)'/g)].map((m) => m[1]),
+    ...words(machine).map((v) => `/machine/${v}`), ...words(walls).map((w) => `/machine/terminal/${w}`)])];
+  const read = new Set(ROUTES.map(([, path]) => path));
+  const left = places.filter((p) => !read.has(p));
+  ok(`every place the panel has an address for is read (${places.length})`,
+    places.length > 20 && words(machine).length > 10 && words(walls).length > 0 && left.length === 0,
+    `not read: ${left.join(', ')}`);
+}
 const FIXTURE_KINDS = ['busy', 'empty', 'running'];
 /** The states the routes above do not reach (fixture `'states'`): the
  *  roster with an agent in every state, beside the chat it is in and in its
- *  own home chat; a chat window on a product's page whose chat is working; and a
- *  product with exactly one agent running that no agent row names. */
+ *  own home chat; a chat window on a product's page whose chat is working; a
+ *  product with exactly one agent running that no agent row names; and the
+ *  Terminal's chat wall with chats on it. */
 const WINDOW = `localStorage.setItem('rac.told', ${JSON.stringify(JSON.stringify({
   chats: [{ host: 'studio', chatId: 'c2', title: 'Safari login', at: 1 }], minimised: [], places: {} }))});`;
+/** The Terminal's chat wall with a tile for every kind of chat the fixture
+ *  has, among them a turn that finished with its figures and one without. */
+const WALL = `localStorage.setItem('rac.terminal.wall', ${JSON.stringify(JSON.stringify(
+  ['studio/c1', 'studio/c2', 'studio/c3', 'studio/c4']))});`;
 const STATES = [
   ['roster', '/chats', ''], ['roster-chat', '/chats/c1', ''],
   ['project-window', '/p/quire', WINDOW], ['project-one-running', '/p/quire', ''],
+  ['terminal-wall', '/machine/terminal/chats', WALL],
 ];
 /** What opens over a page: a chip's menu, the command palette. */
 const OVER = [

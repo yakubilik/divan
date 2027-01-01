@@ -41,21 +41,37 @@ def test_voice_timeout_or_cancel_preserves_private_worker_input(tmp_path, monkey
     def slow(path, prompt):
         paths.append(path)
         entered.set()
-        assert finish.wait(3)
+        assert finish.wait(30)
         reads.append(path.read_bytes())
         return {"text": "Dummy"}
     monkeypatch.setattr(transcribe, "available", lambda: True)
     monkeypatch.setattr(transcribe, "_backend", lambda: "mlx")
     monkeypatch.setattr(transcribe, "_transcribe_sync", slow)
-    wait_for = asyncio.wait_for
-    monkeypatch.setattr(transcribe.asyncio, "wait_for", lambda aw, timeout: wait_for(aw, .05))
+    audio_work, wait_for = transcribe._audio_work, asyncio.wait_for
+    model = []
+    async def work(fn, *args, **kw):
+        if fn is slow:
+            model.append(fn)
+        return await audio_work(fn, *args, **kw)
+    async def deadline(aw, timeout):
+        # The model's request runs out while the model works: its deadline, cut
+        # short, counts from when the model has the file, however long a busy
+        # machine took to hand it over. Every other wait keeps its own.
+        if model and asyncio.isfuture(aw):
+            await asyncio.to_thread(entered.wait, 30)
+            timeout = .05
+        return await wait_for(aw, timeout)
+    monkeypatch.setattr(transcribe, "_audio_work", work)
+    monkeypatch.setattr(transcribe.asyncio, "wait_for", deadline)
     async def run():
         task = asyncio.create_task(transcribe.transcribe(source))
         try:
-            assert await asyncio.to_thread(entered.wait, 1)
+            assert await asyncio.to_thread(entered.wait, 30)
             if cancel:
                 task.cancel()
-            done, _ = await asyncio.wait({task}, timeout=.3)
+            # Well short of the model's 30 s: a request that waited for the
+            # model would still be waiting here.
+            done, _ = await asyncio.wait({task}, timeout=10)
             assert done, "The model thread must not delay the request deadline"
             if cancel:
                 with pytest.raises(asyncio.CancelledError):

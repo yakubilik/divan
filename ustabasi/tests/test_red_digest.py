@@ -82,8 +82,10 @@ class RedEndingTest(LoopCase):
         self.assertEqual([n for n in self._all_notifications() if n["kind"] == "digest"], [])
 
     def test_quiet_hours_hold_the_daily_line(self):
+        # this hour and the next: the case may run across the turn of the hour
+        h = time.localtime().tm_hour
         self._cfg(reminder_max=1, reminder_first_minutes=0, reminder_every_minutes=0,
-                  quiet_hours=[time.localtime().tm_hour, (time.localtime().tm_hour + 1) % 24])
+                  quiet_hours=[h, (h + 2) % 24])
         self._go_red()
         self.cli("tick", env=self.env)
         self.assertEqual([n for n in self._all_notifications() if n["kind"] == "digest"], [],

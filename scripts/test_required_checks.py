@@ -13,6 +13,12 @@ of `.github/workflows/ci.yml` the way GitHub names them and fails when the two
 lists differ in either direction: a required name no job produces, or a job
 that runs on a pull request and that nothing requires.
 
+A required check only means something if it can go red and if it runs at all,
+so the workflow is also held to three things: no job or step may fail without
+failing its check (`continue-on-error`), a push to main is never cancelled by
+the next one (each merge is reported on by its own run), and `scripts/check.sh`,
+the check a merge waits for on a Mac, has a part for every job, by the job's id.
+
 `--live` also asks GitHub (through `gh`) for the ruleset it actually enforces,
 and fails if it has drifted from the file. That needs the network and a
 signed-in `gh`, so CI runs the offline half only.
@@ -37,6 +43,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
+CHECK_SH = ROOT / "scripts" / "check.sh"
+#: parts of check.sh that are no job of ci.yml, and why: they need macOS
+MAC_ONLY = {"people"}
 RULESET = ROOT / ".github" / "rulesets" / "main.json"
 REPO = "yakubilik/divan"
 GITHUB_ACTIONS = 15368          # the app id GitHub Actions reports its checks under
@@ -186,7 +195,45 @@ def problems(workflow: str, ruleset: dict) -> list[str]:
     return out
 
 
-def self_test(workflow: str, ruleset: dict) -> list[str]:
+def job_ids(text: str) -> list[str]:
+    body = text.split("\njobs:\n", 1)[1] if "\njobs:\n" in text else ""
+    return [m.group(1) for m in map(JOB.match, body.splitlines()) if m]
+
+
+def check_parts(check_sh: str) -> list[str]:
+    """The parts `sh scripts/check.sh` runs when it is given none."""
+    m = re.search(r'^PARTS="\$\{\*:-([^}"]*)\}"', check_sh, re.M)
+    if not m:
+        raise Unsupported("check.sh has no default PARTS line")
+    return m.group(1).split()
+
+
+def counting_problems(workflow: str, check_sh: str) -> list[str]:
+    """A job that cannot go red, a push run the next push cancels, a job check.sh skips."""
+    out = []
+    code = [ln.split("#", 1)[0] for ln in workflow.splitlines()]
+    if any(re.search(r"\bcontinue-on-error\s*:", ln) for ln in code):
+        out.append("a job or step has continue-on-error: its check is green whatever it did")
+    conc = re.search(r"^concurrency:\s*\n((?:[ \t]+.*\n)+)", workflow, re.M)
+    if conc:
+        block = conc.group(1)
+        cancel = re.search(r"cancel-in-progress:\s*(.+)", block)
+        cancel = cancel.group(1).strip() if cancel else "false"
+        if cancel == "true" or (cancel != "false" and "pull_request" not in cancel):
+            out.append("cancel-in-progress is not limited to pull requests: a push to main cancels the run of the one before")
+        elif cancel != "false" and "github.sha" not in block:
+            out.append("the concurrency group of a push is not its own commit")
+    parts = check_parts(check_sh)
+    for job in job_ids(workflow):
+        if job not in parts:
+            out.append(f"scripts/check.sh has no part for the ci.yml job {job!r}")
+    for part in parts:
+        if part not in job_ids(workflow) and part not in MAC_ONLY:
+            out.append(f"scripts/check.sh runs a part no ci.yml job has: {part!r}")
+    return out
+
+
+def self_test(workflow: str, ruleset: dict, check_sh: str = "") -> list[str]:
     """The checker fails on the mistakes it exists for, or it proves nothing."""
     bad = []
     renamed = workflow.replace('python: "3.11"', 'python: "3.12"', 1)
@@ -204,6 +251,19 @@ def self_test(workflow: str, ruleset: dict) -> list[str]:
     open_door["bypass_actors"] = []
     if not any("bypass" in p for p in problems(workflow, open_door)):
         bad.append("a ruleset without the admin bypass went unnoticed")
+    if check_sh:
+        steps = workflow.replace("      - name: Tests\n", "      - name: Tests\n        continue-on-error: true\n", 1)
+        if steps == workflow or not counting_problems(steps, check_sh):
+            bad.append("a step that may fail without failing its job went unnoticed")
+        cancelled = re.sub(r"cancel-in-progress:.*", "cancel-in-progress: true", workflow, count=1)
+        if not any("cancel-in-progress" in p for p in counting_problems(cancelled, check_sh)):
+            bad.append("a push run cancelled by the next push went unnoticed")
+        shared = re.sub(r"(concurrency:\s*\n\s*group:).*", r"\1 ci-${{ github.ref }}", workflow, count=1)
+        if not counting_problems(shared, check_sh):
+            bad.append("every push to main sharing one concurrency group went unnoticed")
+        fewer = check_sh.replace(" ustabasi ", " ", 1)
+        if fewer == check_sh or not any("'ustabasi'" in p for p in counting_problems(workflow, fewer)):
+            bad.append("a ci.yml job check.sh does not run went unnoticed")
     filtered = workflow.replace("  pull_request:\n", "  pull_request:\n    paths: [daemon/**]\n", 1)
     try:
         problems(filtered, ruleset)
@@ -247,10 +307,11 @@ def live(ruleset: dict) -> list[str]:
 def main(argv: list[str]) -> int:
     workflow = WORKFLOW.read_text(encoding="utf-8")
     ruleset = json.loads(RULESET.read_text(encoding="utf-8"))
-    bad = self_test(workflow, ruleset)
+    check_sh = CHECK_SH.read_text(encoding="utf-8")
+    bad = self_test(workflow, ruleset, check_sh)
     for b in bad:
         print(f"self-test: {b}")
-    found = problems(workflow, ruleset)
+    found = problems(workflow, ruleset) + counting_problems(workflow, check_sh)
     for p in found:
         print(p)
     if "--live" in argv:
@@ -264,6 +325,8 @@ def main(argv: list[str]) -> int:
     print(f"{len(names)} required check(s), every one a job in ci.yml:")
     for n in names:
         print(f"  {n}")
+    print(f"each can fail its check, no push to main cancels another, and scripts/check.sh "
+          f"runs every job: {' '.join(check_parts(check_sh))}")
     if "--live" in argv:
         print("and GitHub enforces the same ruleset")
     return 0
