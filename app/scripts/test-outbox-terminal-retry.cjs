@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const { R } = require('./render-chat.cjs');
 const { useStore } = require('../src/store.ts');
-const { Outbox, GIVE_UP_MS } = require('../src/outbox.ts');
+const { Outbox, GIVE_UP_MS, TICK_MS } = require('../src/outbox.ts');
 const { client } = require('../src/ws.ts');
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const boxes = [];
@@ -27,7 +27,11 @@ async function scenario(code) {
   const original = box(); original.link(false);
   const sent = await original.add('fixture', 'chat', 'retry me', [{ path: '/dummy/note.txt', name: 'note.txt' }]);
   await tick();
-  if (code === 'offline') { now += GIVE_UP_MS + 1; original.tick(); await tick(); }
+  if (code === 'offline') {
+    // The outbox's clock, ticking while the app is awake.
+    for (const end = now + GIVE_UP_MS + TICK_MS; now < end;) { now += TICK_MS; original.tick(); }
+    await tick();
+  }
   original.stop();
   assert.equal(JSON.parse(raw)[0].error_code, code === 'offline' ? undefined : code);
   const restored = box(); await restored.load();
