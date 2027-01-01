@@ -15,8 +15,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { T, STATE_MARK } from '../lib/theme';
 import { P, mono } from '../ui/kit';
-import { fold, needle } from '../lib/chat-list';
-import { ago, tilde } from '../lib/format';
+import { ago, foldSearch, tilde } from '../lib/format';
 import { useFleet } from '../lib/fleet';
 import type { Chat } from '../lib/protocol';
 import {
@@ -99,30 +98,41 @@ export function Projects({ onNewChatIn, onOpenChat }: ProjectsProps) {
   const [sort, setSort] = useState<Sort>('touched');
   const [repos, setRepos] = useState<Record<string, GitInfo>>({});
   const [gitOff, setGitOff] = useState(false);
+  const [gitSettled, setGitSettled] = useState<string | null>(null);
 
   const projects = slot?.projects ?? [];
   const chats = slot?.chats ?? [];
+  const stamp = focus && projects.length ? `${focus}:${projects.length}` : null;
 
   // Asked once, when the screen first has a folder list to ask about. The call
   // is new; a daemon that has not been restarted answers `unknown_method` and
   // the table just runs without a git column.
   const asked = useRef<string | null>(null);
   useEffect(() => {
-    if (!focus || !projects.length) return;
-    const stamp = `${focus}:${projects.length}`;
+    if (!focus || !stamp) return;
     if (asked.current === stamp) return;
     asked.current = stamp;
     let alive = true;
+    let settled = false;
     setRepos({});
     setGitOff(false);
     useFleet.getState()
       .call<{ repos?: Record<string, GitInfo> }>(focus, 'host.git', {
         paths: projects.map((p) => p.path),
       })
-      .then((r) => { if (alive) setRepos(r?.repos ?? {}); })
-      .catch(() => { if (alive) setGitOff(true); });
-    return () => { alive = false; };
-  }, [focus, projects.length]);
+      .then((r) => {
+        settled = true;
+        if (alive) { setRepos(r?.repos ?? {}); setGitSettled(stamp); }
+      })
+      .catch(() => {
+        settled = true;
+        if (alive) { setGitOff(true); setGitSettled(stamp); }
+      });
+    return () => {
+      alive = false;
+      if (!settled && asked.current === stamp) asked.current = null;
+    };
+  }, [focus, stamp]);
 
   const rows = useMemo<Row[]>(() => {
     const byCwd = new Map<string, Chat[]>();
@@ -149,10 +159,10 @@ export function Projects({ onNewChatIn, onOpenChat }: ProjectsProps) {
         touched: Math.max(git?.committed_at ?? 0, open[0]?.updated_at ?? 0),
       };
     });
-    const q = needle(query);
+    const q = foldSearch(query.trim());
     const hit = q
-      ? out.filter((r) => fold(r.name).includes(q)
-        || fold(r.path).includes(q))
+      ? out.filter((r) => foldSearch(r.name).includes(q)
+        || foldSearch(r.path).includes(q))
       : out;
     const byName = (a: Row, b: Row) => a.name.localeCompare(b.name, 'tr');
     if (sort === 'name') return [...hit].sort(byName);
@@ -164,8 +174,9 @@ export function Projects({ onNewChatIn, onOpenChat }: ProjectsProps) {
   }, [projects, chats, repos, query, sort]);
 
   const roots = slot?.info?.roots ?? [];
+  const gitLoading = !!stamp && gitSettled !== stamp;
   const gotGit = Object.keys(repos).length > 0;
-  const gitMissing = (gitOff || (!gotGit && projects.some((p) => p.is_git)))
+  const gitMissing = !gitLoading && (gitOff || (!gotGit && projects.some((p) => p.is_git)))
     && projects.length > 0;
 
   if (!slot) {
@@ -216,7 +227,9 @@ export function Projects({ onNewChatIn, onOpenChat }: ProjectsProps) {
               r.git?.subject
                 ? <NameCell title={<span style={{ fontWeight: 400, fontSize: 13 }}>{r.git.subject}</span>}
                     note={[ago(r.git.committed_at), r.git.author].filter(Boolean).join(' · ')} />
-                : <Cell text={t('projectsNothingCommitted')} tone="ink3" />,
+                : r.git?.is_git
+                  ? <Cell text={t('projectsNothingCommitted')} tone="ink3" />
+                  : null,
               <Cell
                 text={r.chats.length
                   ? t('projectsOpen', { v1: STATE_MARK[state], length: r.chats.length })

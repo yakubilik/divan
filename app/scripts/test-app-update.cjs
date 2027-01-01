@@ -3,6 +3,7 @@
  *
  *   · versions compare part by part as numbers: 1.1.10 > 1.1.9, 1.2 > 1.1.9,
  *     an equal or older live version is not "behind";
+ *   · a newer version that needs a later iOS than the phone has is "current";
  *   · every way the lookup can fail (offline, a non-200, a body without a
  *     version, a version that does not parse) is "unknown", and the app opens
  *     with no page and nothing said;
@@ -97,6 +98,15 @@ const ok = (name, cond) => checks.push([name, !!cond]);
   ok('equal live: current', (await U.checkStore('org.example.divan', '1.1.9')).kind === 'current');
   answer = found('1.1.8');
   ok('older live: current', (await U.checkStore('org.example.divan', '1.1.9')).kind === 'current');
+  // A newer one this phone's iOS is too old to install: nothing to update to.
+  const needs = (os) => reply(200, { resultCount: 1, results: [{ version: '1.1.10', minimumOsVersion: os, trackId: 42 }] });
+  const phoneOs = RN.Platform.Version;
+  RN.Platform.Version = '16.7';
+  answer = needs('17.0');
+  ok('newer live for a later iOS than the phone has: current', (await U.checkStore('org.example.divan', '1.1.9')).kind === 'current');
+  answer = needs('16.0');
+  ok('newer live for this iOS: behind', (await U.checkStore('org.example.divan', '1.1.9')).kind === 'behind');
+  RN.Platform.Version = phoneOs;
   for (const [name, a] of Object.entries(FAILURES)) {
     answer = a;
     ok(`${name}: unknown`, (await U.checkStore('org.example.divan', '1.1.9')).kind === 'unknown');

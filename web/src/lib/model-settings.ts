@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { PROVIDERS, type CliAccount, type Provider, type ProviderCatalog } from './protocol';
 
 /** Every model a chat can be on: the list every client reads, and the older
@@ -20,24 +21,31 @@ export function modelEffort(cat: ProviderCatalog | null | undefined, model: stri
     : efforts.includes('high') ? 'high' : efforts[0] ?? null;
 }
 
+function parseTurns(raw: string): number | null {
+  const s = raw.trim();
+  if (!s) return null;
+  const n = Number(s);
+  if (!/^\d+$/.test(s) || !Number.isSafeInteger(n) || n <= 0) throw new Error(t('errInvalidLimit'));
+  return n;
+}
+
+function parseBudget(raw: string): number | null {
+  const s = raw.trim();
+  if (!s) return null;
+  // A regional decimal keypad enters a comma; either separator names the same amount.
+  const clean = s.replace(/^\$\s*/, '').replace(',', '.');
+  const n = Number(clean);
+  if (!clean || !/^(?:\d+(?:\.\d+)?|\.\d+|\d+\.)$/.test(clean) || !Number.isFinite(n) || n <= 0) {
+    throw new Error(t('errInvalidLimit'));
+  }
+  return n;
+}
+
 export function chatLimits(provider: string, turns: string, budget: string) {
-  if (provider !== 'claude') return {};
-  let max_turns: number | null = null;
-  if (turns.trim()) {
-    max_turns = Number(turns.trim());
-    if (!Number.isInteger(max_turns) || max_turns <= 0) {
-      throw new Error('Limits must be positive finite numbers; turns must be an integer.');
-    }
-  }
-  let max_budget_usd: number | null = null;
-  if (budget.trim()) {
-    const raw = budget.trim().replace(/^\$/, '').trim().replace(',', '.');
-    max_budget_usd = raw ? Number(raw) : NaN;
-    if (!Number.isFinite(max_budget_usd) || max_budget_usd <= 0) {
-      throw new Error('Limits must be positive finite numbers; turns must be an integer.');
-    }
-  }
-  return { max_turns, max_budget_usd };
+  return provider === 'claude' ? {
+    max_turns: parseTurns(turns),
+    max_budget_usd: parseBudget(budget),
+  } : {};
 }
 
 type Model = ProviderCatalog['models'][number];

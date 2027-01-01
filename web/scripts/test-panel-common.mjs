@@ -904,7 +904,7 @@ try {
         assert.equal(dom.window.location.pathname, '/chats/c-new');
 
         // Sidebar row actions: failed delete keeps DeleteChatDialog open with error;
-        // failed archive and drag-and-drop move alert the error.
+        // failed archive and drag-and-drop move show the sidebar error banner.
         const olderRowBtn = document.querySelector('[data-chat-title="c-older"]')?.closest('button');
         assert.ok(olderRowBtn);
         await React.act(async () => { olderRowBtn.focus(); });
@@ -924,7 +924,7 @@ try {
         const sidebarArchBtn = olderRowBtn.parentElement.querySelector('button[title="Archive chat"]');
         assert.ok(sidebarArchBtn);
         await React.act(async () => { sidebarArchBtn.click(); await tick(20); });
-        assert.ok(alerts.includes('Archive refused'));
+        assert.equal(document.querySelector('[role="alert"][data-sidebar-error]')?.textContent, 'Archive refused');
 
         updateError = 'Move refused';
         const groupSection = document.querySelector('[data-section="g-work"]');
@@ -937,7 +937,7 @@ try {
           },
         });
         await React.act(async () => { groupSection.dispatchEvent(dropEv); await tick(20); });
-        assert.ok(alerts.includes('Move refused'));
+        assert.equal(document.querySelector('[role="alert"][data-sidebar-error]')?.textContent, 'Move refused');
         updateError = '';
 
         // Open menu -> Delete chat -> fails first: dialog stays open with error, address stays /chats/c-new.
@@ -948,7 +948,7 @@ try {
         const confirmDel = [...document.querySelectorAll('button')].find((b) => b.textContent === 'Delete');
         await React.act(async () => { confirmDel.click(); await tick(20); });
         assert.equal(dom.window.location.pathname, '/chats/c-new');
-        assert.equal(document.querySelector('[role="alert"]')?.textContent, 'Delete timed out');
+        assert.equal(document.querySelector('[role="alert"]:not([data-sidebar-error])')?.textContent, 'Delete timed out');
 
         // Retry delete -> succeeds: skips c-new immediately while chat.deleted is still in flight, selects c-older.
         failDelete = false;

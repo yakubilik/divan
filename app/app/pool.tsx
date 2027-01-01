@@ -17,10 +17,22 @@ const FIVE_HOUR = 'five_hour';
 const RESERVES = ['0.05', '0.1', '0.2'];
 const pct = (v: string) => `${Math.round(Number(v) * 100)}%`;
 
+/** When a blocked sign-in comes back, with the day when it is not today: the
+ *  weekday within the week, the date after that. A weekly window can keep a
+ *  sign-in away for days. */
+export function backAt(at: number, now = Date.now(), loc = appLocale()): string {
+  const d = new Date(at * 1000);
+  const time = d.toLocaleTimeString(loc, { hour: '2-digit', minute: '2-digit', hour12: false });
+  if (d.toDateString() === new Date(now).toDateString()) return time;
+  const day = at * 1000 - now < 6 * 86_400_000 ? d.toLocaleDateString(loc, { weekday: 'short' })
+    : d.toLocaleDateString(loc, { day: 'numeric', month: 'short' });
+  return `${day} ${time}`;
+}
+
 /** Where one sign-in stands, in as few words as the row has room for. */
 function standing(a: PoolAccount, T: (k: any, p?: any) => string, c: Palette): { text: string; color: string } {
   if (a.blocked) {
-    const back = a.until ? new Date(a.until * 1000).toLocaleTimeString(appLocale(), { hour: '2-digit', minute: '2-digit', hour12: false }) : null;
+    const back = a.until ? backAt(a.until) : null;
     return { text: back ? T('poolBlocked', { time: back }) : T('poolBlockedNoTime'), color: c.muted };
   }
   if (a.spending) return { text: T('poolSpending'), color: c.danger };

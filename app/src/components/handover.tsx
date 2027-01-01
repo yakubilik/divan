@@ -4,7 +4,7 @@ import { useIsFocused } from '@react-navigation/native';
 import { useStore, useT } from '../store';
 import { errText, type Key } from '../i18n';
 import { em, useColors } from '../theme';
-import { useHandover } from '../use-handover';
+import { pageHost, useHandover } from '../use-handover';
 import { Icon, Spinner, Text } from './ui';
 
 /** A handover in the chat: an agent's browser stopped at a captcha, a site's
@@ -42,14 +42,11 @@ export function closedLine(reason: string | undefined, state: string): { key: Ke
   return { key: 'hoGaveUp', ok: false };
 }
 
-/** Where the page is, said short: its host, else its title. */
-function where(url?: string, title?: string): string {
-  const m = /^[a-z]+:\/\/([^/:?#]+)/i.exec(url ?? '');
-  return m?.[1] ?? (title ?? '');
-}
-
-export function HandoverCard({ id, reason: raw, url, title, closed, onHold, onExpand }: {
-  id: string; reason?: string; url?: string; title?: string;
+export function HandoverCard({ id, reason: raw, url, closed, onHold, onExpand }: {
+  id: string; reason?: string; url?: string;
+  /** The page's title, which is not shown: the page writes it, and where the
+   *  page is is said by its address alone. */
+  title?: string;
   /** How it ended (`handover.closed`), or null while it waits. */
   closed: string | null;
   /** A finger went down on the picture (true) or came off it (false). */
@@ -83,6 +80,10 @@ export function HandoverCard({ id, reason: raw, url, title, closed, onHold, onEx
     errorText: (e) => errText(e?.code, e?.message),
   });
 
+  // Where the page is now, as the last picture of it said; the address it was
+  // opened at before the first one, or from a daemon that does not say.
+  const place = (v.frame?.host ?? pageHost(url)) || T('cUnknown');
+
   if (done) {
     const line = closedLine(reason, done);
     return (
@@ -92,7 +93,7 @@ export function HandoverCard({ id, reason: raw, url, title, closed, onHold, onEx
         <Icon name={line.ok ? 'check_circle' : 'block'} size={16} color={line.ok ? c.ok : c.faint} />
         <Text style={{ fontSize: 13, fontWeight: '600', color: line.ok ? c.ok : c.muted }}>{T(line.key)}</Text>
         <View style={{ flex: 1 }} />
-        <Text mono numberOfLines={1} style={{ fontSize: 11, color: c.faint, flexShrink: 1 }}>{where(url, title)}</Text>
+        <Text mono numberOfLines={1} style={{ fontSize: 11, color: c.faint, flexShrink: 1 }}>{place}</Text>
       </View>
     );
   }
@@ -120,7 +121,7 @@ export function HandoverCard({ id, reason: raw, url, title, closed, onHold, onEx
           {T(TITLE[reason]).toUpperCase()}
         </Text>
         <View style={{ flex: 1 }} />
-        <Text mono numberOfLines={1} style={{ fontSize: 11, color: c.muted, flexShrink: 1 }}>{where(url, title)}</Text>
+        <Text mono numberOfLines={1} style={{ fontSize: 11, color: c.muted, flexShrink: 1 }}>{place}</Text>
       </View>
 
       <View onLayout={(e: LayoutChangeEvent) => setWidth(Math.round(e.nativeEvent.layout.width))}

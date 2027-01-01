@@ -41,7 +41,7 @@ from .supervisor import supervisor
 from .updater import Updater
 from .config import CONFIG_DIR, Config, DB_PATH, SEEN_ADDRS_MAX, UPLOAD_DIR, Device, chat_scratch
 from .db import DB
-from . import agent_memory, askpass, hermes, secret_share, secret_values, vault as vaultmod, vault_lock
+from . import agent_memory, askpass, hermes, secret_share, secret_values, utf8, vault as vaultmod, vault_lock
 from .talk.service import TalkService, can_run as talk_can_run
 from . import lang as langmod
 from . import brand as brandmod
@@ -181,6 +181,20 @@ SIGNIN_WARN_DAYS = (3, 1)
 SIGNIN_TOLD_KEY = "signin_end_push:"
 #: meta: true while the phones were told no Claude account is signed in.
 CLAUDE_OUT_KEY = "claude_signed_out_told"
+
+# An update that could not be applied for hours (27 Dec 2026: three merges nobody
+# pushed held every update for 65 hours, in a log line only). Pack key
+# `update_push`. The other keys are `Updater.blockers()`'s own words, so that a
+# pack can say them in its language.
+UPDATE_PUSH_TEXT = {
+    "en": {"held": "Divan has not been able to update itself for {hours} hours: {why}.",
+           "uncommitted changes": "uncommitted changes", "unpushed commits": "unpushed commits",
+           "a turn is running": "a turn is running"},
+}
+#: How long an update waits before the phones hear of it.
+UPDATE_HELD_S = 6 * 3600
+#: meta: {"since": when the update began to wait, "told": whether the phones were}.
+UPDATE_HELD_KEY = "update_held"
 
 # The Turkish texts come from the language pack (tr/daemon/server.json).
 _TR = langmod.load("tr", "daemon/server")
@@ -574,6 +588,7 @@ class Server:
             request_restart=lambda: self.begin_restart("update"),
             record=lambda entry: self.db.meta_set("last_update", entry),
             last_update=self.db.meta_get("last_update"),
+            held=self._update_held,
         )
         self._load_accounts()
         # The other computers this one speaks for, and their credentials:
@@ -1366,7 +1381,7 @@ class Server:
             return None
         copy = chat_scratch(chat["id"]) / f"handoff-gemini-{chat['id']}.md"
         try:
-            copy.write_text("\n\n".join(lines) + "\n", encoding="utf-8")
+            copy.write_text("\n\n".join(lines) + "\n", encoding="utf-8", errors="replace")
         except OSError as exc:
             log.warning("chat %s: could not write its transcript: %s", chat["id"], exc)
             return None
@@ -2446,10 +2461,9 @@ class Server:
                 # enforce the old turn without redrawing the new account.
                 return
         # Nothing a client is sent holds the value of a keychain item the daemon knows.
-        msg = json.dumps({"type": "event", "event": event["event"], "chat_id": event.get("chat_id"),
+        msg = utf8.dumps({"type": "event", "event": event["event"], "chat_id": event.get("chat_id"),
                           "seq": event.get("seq"), "data": secret_values.scrub_obj(event.get("data")),
-                          "ts": event.get("ts")},
-                         ensure_ascii=False, default=str)
+                          "ts": event.get("ts")}, default=str)
         if (event.get("event") == "turn.done" and event.get("chat_id")
                 and "num_turns" in (event.get("data") or {})):
             # A turn the tool ran worked on this sign-in (a stopped or
@@ -2513,7 +2527,9 @@ class Server:
                      else str(payload.get("type")))
         if scrub:
             payload = secret_values.scrub_obj(payload)
-        self._enqueue(ws, json.dumps(payload, ensure_ascii=False, default=str), urgent, label)
+        # Written the way UTF-8 can hold it: half of a surrogate pair in a stored
+        # value goes out escaped rather than failing the writer and the socket.
+        self._enqueue(ws, utf8.dumps(payload, default=str), urgent, label)
 
     def _mark_dropped(self, ws: WebSocket, why: str) -> None:
         c = self.conns.get(ws)
@@ -2780,6 +2796,32 @@ class Server:
         elif told and not out:
             self.db.meta_set(CLAUDE_OUT_KEY, False)
 
+    def _update_held(self, why: list[str]) -> None:
+        """What keeps an update waiting, at every pass of the updater's loop
+        (empty: nothing). One push per wait, `UPDATE_HELD_S` after it began;
+        kept in meta, so a restart neither starts the clock again nor repeats it."""
+        held = self.db.meta_get(UPDATE_HELD_KEY) or {}
+        if not why:
+            if held:
+                self.db.meta_set(UPDATE_HELD_KEY, {})
+            return
+        now = time.time()
+        if not held:
+            self.db.meta_set(UPDATE_HELD_KEY, {"since": now, "told": False})
+        elif not held["told"] and now - held["since"] >= UPDATE_HELD_S:
+            self.db.meta_set(UPDATE_HELD_KEY, {**held, "told": True})
+            task = asyncio.create_task(self._update_push(why, int((now - held["since"]) // 3600)))
+            self._alerts.add(task)
+            task.add_done_callback(self._alerts.discard)
+
+    async def _update_push(self, why: list[str], hours: int) -> None:
+        for d in self._phones():
+            words = push_words(UPDATE_PUSH_TEXT, "update_push", d.lang)
+            text = words["held"].format(hours=hours, why=", ".join(words.get(w, w) for w in why))
+            await send_push([d.push_token], self.cfg.host_name, text, {
+                "kind": "update_held", "device_id": d.id, "host_name": self.cfg.host_name,
+            })
+
     def link_paired(self, new: Device) -> None:
         """Tell the phones already paired that another one just was (link.py),
         and every screen, so that a panel showing a pairing code can say it
@@ -2939,7 +2981,7 @@ class Server:
             target_dir = UPLOAD_DIR / safe_chat
             target_dir.mkdir(parents=True, exist_ok=True)
             head = file.file.read(UPLOAD_CHUNK)
-            found = sniff(head[:64])
+            found = sniff(head[:64], ext)
             kind, real_ext = found or (KINDS.get(ext, "file"), ext)
             suffix = real_ext if found and KINDS.get(ext) != kind else ext
             # Exclusive creation also covers concurrent uploads of the same name.
@@ -2956,11 +2998,17 @@ class Server:
                     if size > UPLOAD_MAX:
                         raise HTTPException(413, "file too large")
                     out.write(chunk)
+            original = None
             if kind == "image":
-                target = normalize_image(target)
-                created.append(target)
+                shown = normalize_image(target)
+                if shown != target:
+                    created.append(shown)
+                    original, target = target, shown
             result = {"path": str(target), "name": target.name, "size": target.stat().st_size, "kind": kind,
                       "url": f"/files?path={target}"}
+            if original is not None:
+                # The file as it was sent, beside the copy the model reads.
+                result["original"] = str(original)
             if kind == "audio":
                 shape = peaks(target)
                 if shape:
@@ -4717,7 +4765,9 @@ class Server:
             while True:
                 raw = await ws.receive_text()
                 try:
-                    req = json.loads(raw)
+                    # Half of a surrogate pair (`"\\ud83d"`) is no text anything
+                    # here can store or send: it is U+FFFD from here on.
+                    req = utf8.loads(raw)
                 except json.JSONDecodeError:
                     continue
                 # Valid JSON is not yet a request: a list, a number or a `type`
@@ -4990,6 +5040,8 @@ class Server:
         if d.get("lang") in DEVICE_LANGS:
             dev.lang = d["lang"]
         self.cfg.save()
+        if ws is not None:
+            await self._replay_account_logins(dev, ws)
         await self.learn_transcription()
         return {"host": await self.host_info_async(), "catalog": await self.catalog_async(),
                 "device": {"id": dev.id, "name": dev.name, "push_approval": dev.push_approval,
@@ -5807,10 +5859,20 @@ class Server:
         if len(live) >= acct.MAX_LOGINS:
             raise Err("too_many_logins", "too many sign-ins are already in progress")
 
+        state: dict[str, Any] = {
+            "device_id": getattr(dev, "id", None), "ws": ws, "prompt": None, "done": None,
+            "done_at": 0.0, "replayed_done": False,
+        }
+
         async def emit(kind: str, payload: dict) -> None:
-            # Only the phone that asked; never written to the event table.
-            await self.send_to(ws, {"type": "event", "event": kind, "chat_id": None,
-                                    "seq": None, "data": payload, "ts": time.time()})
+            # Only the device that asked; never written to the event table.
+            if kind == "account.login.prompt":
+                state["prompt"] = payload
+            elif kind == "account.login.done":
+                state["done"] = payload
+                state["done_at"] = time.time()
+            await self.send_to(state["ws"], {"type": "event", "event": kind, "chat_id": None,
+                                             "seq": None, "data": payload, "ts": time.time()})
 
         email = str(d.get("email") or "").strip()[:200]
         method = str(d.get("method") or "").strip() or acct.default_method(a.provider)
@@ -5847,6 +5909,7 @@ class Server:
 
         s = acct.LoginSession(a, emit, email=email, method=method, api_key=key,
                               captchas=self.captchas, install=install, keep_key=keep_key)
+        s._login_state = state  # type: ignore[attr-defined]
         self.logins[a.id] = s
         await s.start()
         return {"started": True, "provider": a.provider, "needs_code": s.needs_code}
@@ -5866,12 +5929,40 @@ class Server:
         return a, ok, why
 
     @account_operation
-    async def h_account_login_submit(self, dev: Device, d: dict) -> dict:
+    async def h_account_login_submit(self, dev: Device, d: dict, ws: WebSocket | None = None) -> dict:
         s = self.logins.get(d.get("account_id", ""))
         if s is None or s.done:
             raise Err("no_pending_login", "no sign-in is waiting for a code")
+        state = getattr(s, "_login_state", None)
+        if ws is not None and state and state.get("device_id") == getattr(dev, "id", None):
+            state["ws"] = ws
         await s.submit_code(str(d.get("code") or ""))
         return {}
+
+    async def _replay_account_logins(self, dev: Device, ws: WebSocket) -> None:
+        dev_id = getattr(dev, "id", None)
+        logins = getattr(self, "logins", None)
+        if not dev_id or not logins:
+            return
+        now = time.time()
+        for s in list(logins.values()):
+            state = getattr(s, "_login_state", None)
+            if not state or state.get("device_id") != dev_id:
+                continue
+            old_ws = state.get("ws")
+            state["ws"] = ws
+            if old_ws is ws:
+                continue
+            if state.get("done") is not None:
+                if not state.get("replayed_done") and now - float(state.get("done_at") or 0) < 900:
+                    state["replayed_done"] = True
+                    await self.send_to(ws, {"type": "event", "event": "account.login.done",
+                                            "chat_id": None, "seq": None,
+                                            "data": state["done"], "ts": now})
+            elif not s.done and state.get("prompt") is not None:
+                await self.send_to(ws, {"type": "event", "event": "account.login.prompt",
+                                        "chat_id": None, "seq": None,
+                                        "data": state["prompt"], "ts": now})
 
     @account_operation
     async def h_account_login_cancel(self, dev: Device, d: dict) -> dict:
@@ -6808,7 +6899,7 @@ class Server:
         card = self.db.divan.get_card(str(d.get("item_id") or ""), agent=True)
         # An item of a product this caller may not know of is no item: said
         # before `may`, so the two refusals cannot tell a hidden one from none.
-        if card is None or not divanmod.sees(actor, self.db.divan.get_project(card["project_id"])):
+        if card is None or not divanmod.sees(actor, self.db.divan.get_project(card["project_id"]), card):
             raise Err("no_such_item", "no such item")
         if not divanmod.may(actor, action, card):
             raise Err("not_allowed", f"you may not {action} this item")
@@ -7533,6 +7624,8 @@ class Server:
             "default_lang": self.cfg.default_lang if self.cfg.default_lang in DEVICE_LANGS else None,
             "active_sessions": self.sessions.active_count(),
             "connected_devices": len(self.clients),
+            "total_chats": (totals := self.db.chat_totals() if hasattr(getattr(self, "db", None), "chat_totals") else (0, 0.0))[0],
+            "total_cost_usd": totals[1],
             "lan": list(self.lan_addrs),
             "versions": self._versions, "roots": self.cfg.allowed_roots,
             # Where a new chat opens when nothing more specific was chosen —

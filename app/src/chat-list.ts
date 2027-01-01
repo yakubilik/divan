@@ -57,11 +57,12 @@ const rank = (c: Chat) => (c.pinned ? 0 : 1);
 /** Pinned first, then the most recently active. Sorts in place. */
 export const byRecency = (a: Chat[]) => a.sort((x, y) => rank(x) - rank(y) || y.updated_at - x.updated_at);
 
-/** Case-folded text, treating dotted and dotless forms of I as one letter. */
-export const fold = (s: string) => s.toLowerCase().replace(/\u0131/g, 'i').replace(/\u0307/g, '');
+/** Lower-case search folding that treats ASCII I/i and dotted/dotless forms alike. */
+export const foldSearch = (s: string) => s.toLowerCase().replace(/\u0131/g, 'i').replace(/\u0307/g, '');
+export const fold = foldSearch;
 
 /** What a typed search is compared as. */
-export const needle = (query: string) => fold(query.trim());
+export const needle = (query: string) => foldSearch(query.trim());
 
 /** `q` is already a needle. */
 /** A chat nobody has written in: the pen pressed and put down. It is in no
@@ -72,10 +73,11 @@ export const isEmpty = (c: Chat) => !c.last_preview && c.status === 'idle' && !c
 /** Whether a chat is listed under a search; an empty chat never is. */
 export function matches(c: Chat, q: string): boolean {
   if (isEmpty(c)) return false;
-  if (!q) return true;
-  return fold(c.title || '').includes(q)
-    || fold(c.last_preview || '').includes(q)
-    || fold(c.cwd || '').includes(q);
+  const f = foldSearch(q);
+  if (!f) return true;
+  return foldSearch(c.title || '').includes(f)
+    || foldSearch(c.last_preview || '').includes(f)
+    || foldSearch(c.cwd || '').includes(f);
 }
 
 const hostName = (h: ListHost) => h.info?.name || h.cfg.name;

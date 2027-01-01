@@ -89,7 +89,7 @@ const { Preferences, sectionOf } = await load('src/screens/Preferences.js');
 const { useFleet } = await load('src/lib/fleet.js');
 const { usePrefs } = await load('src/lib/prefs.js');
 const { setThemeChoice } = await load('src/lib/theme.js');
-const { host: fixtureHost } = await import(pathToFileURL(join(web, 'scripts', 'panel-fixture.js')).href);
+const { host: fixtureHost, NOW } = await import(pathToFileURL(join(web, 'scripts', 'panel-fixture.js')).href);
 
 const asked = [];
 const React = await import('react');
@@ -219,7 +219,7 @@ ok('Use this machine puts that computer in hand', useFleet.getState().focus === 
 await act(async () => { useFleet.getState().setFocus('studio'); });
 
 group('Accounts: the sign-ins, more, and the plan line');
-await mount({ section: 'accounts' });
+await mount({ section: 'accounts', now: NOW });
 const plan = doc.querySelector('[data-plan]');
 ok('the plan left is one line beside the title', /^Claude plan: \d+% left( · resets in .+)?$/.test(plan?.textContent ?? '')
   && plan?.closest('h1, [role="heading"], div')?.textContent.includes('Accounts'), plan?.textContent);

@@ -3,8 +3,7 @@ import { SHADOW, T } from '../lib/theme';
 import { Icon, P, mono } from '../ui/kit';
 import { AgentOrb } from '../ui/orb';
 import { Card, Row, SectionHeader, StatusDot, Tag, Write } from '../ui/divan';
-import { fold, needle } from '../lib/chat-list';
-import { tilde } from '../lib/format';
+import { foldSearch, tilde } from '../lib/format';
 import { useFleet } from '../lib/fleet';
 import { ProviderMark } from './Sidebar';
 import { t } from '../lib/i18n';
@@ -43,8 +42,8 @@ export function Palette({ commands, onOpenChat, onNewChatIn, onClose }: {
   const listRef = useRef<HTMLDivElement>(null);
 
   const rows = useMemo<Row[]>(() => {
-    const q = needle(query);
-    const hit = (s: string) => !q || fold(s).includes(q);
+    const q = foldSearch(query.trim());
+    const hit = (s: string) => !q || foldSearch(s).includes(q);
     const out: Row[] = [];
 
     for (const key of order) {

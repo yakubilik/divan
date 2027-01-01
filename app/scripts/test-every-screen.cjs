@@ -50,6 +50,10 @@ const ready = (async () => {
   R.words.real();
   const failed = [];
   const all = routes();
+  // A pushed page draws its own back button, and it has to sit under the
+  // status bar and the Dynamic Island, where a finger can reach it: somewhere
+  // above the button is the inset's top padding (47 in this harness) or more.
+  const uncovered = [];
   for (const file of all) {
     for (const scheme of ['dark', 'light']) {
       try {
@@ -64,6 +68,10 @@ const ready = (async () => {
         // A route that sends you elsewhere renders nothing of its own, which is
         // its answer; anything else has to draw something.
         if (typeof page !== 'string') failed.push(`${file} ${scheme}: no markup`);
+        const back = scheme === 'dark' && page.indexOf('data-label="Back"');
+        if (back > 0 && ![...page.slice(0, back).matchAll(/paddingTop&quot;:([\d.]+)/g)].some((m) => Number(m[1]) >= 47)) {
+          uncovered.push(file);
+        }
       } catch (e) {
         failed.push(`${file} ${scheme}: ${String(e && e.message || e).split('\n')[0]}`);
       }
@@ -82,6 +90,8 @@ const ready = (async () => {
 
   checks.push([`phone: all ${all.length} routes render in Night and in Day without throwing${failed.length ? ` — ${failed.join('; ')}` : ''}`,
     all.length >= 30 && !failed.length]);
+  checks.push([`phone: every page with a back button keeps it below the status bar${uncovered.length ? ` — not ${uncovered.join(', ')}` : ''}`,
+    !uncovered.length]);
 })();
 
 module.exports = { checks, ready };

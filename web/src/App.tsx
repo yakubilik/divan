@@ -1112,6 +1112,7 @@ export function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       const meta = e.metaKey || e.ctrlKey;
       if (!meta) return;
       if (e.key === 'k') { e.preventDefault(); setPalette((p) => !p); }
@@ -1137,17 +1138,22 @@ export function App() {
     <div data-whose="" style={{ padding: '8px 16px', flexShrink: 0 }}><ComputerPicker /></div>
   ) : null;
 
+  const [onboarding, setOnboarding] = useState(false);
+
   // Until boot knows what is paired — behind the tunnel it may be asking the
   // computer — neither the setup screen nor an empty panel is the answer yet.
   if (!fleet.ready) return <style>{themeCss()}</style>;
 
-  if (!fleet.order.length) {
+  if (!fleet.order.length || onboarding) {
     return (
       <>
         <style>{themeCss()}</style>
         <style>{KEYFRAMES}</style>
         {fleet.removalNotice && <div role="status" style={{ padding: 16 }}>{fleet.removalNotice}</div>}
-        <Onboarding onPaired={() => go(HOME)} />
+        <Onboarding
+          onConnecting={() => setOnboarding(true)}
+          onPaired={() => { setOnboarding(false); go(HOME); }}
+        />
         {fleet.urlPairing && (
           <UrlPairingModal
             cfg={fleet.urlPairing}
