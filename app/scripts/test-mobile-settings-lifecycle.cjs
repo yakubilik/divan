@@ -119,10 +119,26 @@ async function main() {
   await act(async () => finishSave());
   assert.equal(store.getState().chats.chat.perm_mode, 'bypass');
   client.call = async () => { throw Error('Dummy save failure'); };
+  const before = store.getState().defaults;
   await mount(ModelSheet);
   await select('safe', 'safe');
   assert.equal(alerts.length, 1, 'failed saves remain visible');
+  // The chat did not take it: the sheet shows what the chat is on, and new
+  // chats are not opened with it either.
+  const perms = root.root.findAllByType(Segments).find((n) => n.props.segments.some((x) => x.key === 'safe'));
+  assert.equal(perms.props.value, 'bypass', 'a refused choice is not left selected');
+  assert.deepEqual(store.getState().defaults, before, 'a refused choice is not kept for new chats');
   await unmount(); client.call = call;
+
+  // The computer's own sign-in, once chosen, is named by its real id, and its
+  // row is the one with the mark.
+  await patch({ chats: { chat: { ...store.getState().chats.chat, account_id: 'default-claude' } } });
+  await mount(ModelSheet);
+  const own = require('../src/i18n.ts').t('useDefaultAccount');
+  const marked = root.root.findAllByType(ListRow).filter((n) => n.props.right && [own, 'Second'].includes(n.props.title))
+    .map((n) => n.props.title);
+  assert.deepEqual(marked, [own], 'the computer\'s own sign-in is marked');
+  await unmount();
 
   // A focus owns one refresh; reconnecting while blurred must not load.
   for (const [Component, fields] of [[Accounts, ['loadAccounts', 'loadTools']], [Pool, ['loadPool']]]) {
