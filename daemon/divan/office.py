@@ -306,9 +306,12 @@ class DivanOffice:
         # () -> {product name: logo data URI}, the sign over each product's room
         self.marks = marks
         self.chats: dict[str, dict] = {}
-        # provider session id -> chat id, so a plugin line of a Divan chat is
-        # not shown twice
+        # every non-deleted Divan chat id (active or archived), and provider
+        # session id -> chat id, so plugin lines of a Divan chat are not routed
+        # to the Terminal room
+        self.known: set[str] = set()
         self.sessions: dict[str, str] = {}
+        self._terminal_sessions: dict[str, dict] = {}
         self.watchers: set[asyncio.Queue] = set()
         # What a polling page has not seen yet: (seq, item). Polling rather than
         # only a stream, because a stream through the Cloudflare tunnel can sit
@@ -333,10 +336,43 @@ class DivanOffice:
         except Exception as exc:  # noqa: BLE001
             log.warning("office: chat list: %s", exc)
             return
+        self._loaded = True
         for c in rows:
+            self._remember_sessions(c)
             if self._wanted(c):
                 self._adopt(c, quiet=True)
-        self._loaded = True
+
+    def _remember_sessions(self, chat: dict) -> None:
+        cid = str(chat.get("id") or "")
+        if not cid:
+            return
+        new_chat = cid not in self.known
+        self.known.add(cid)
+        aliases: set[str] = set()
+        if chat.get("provider_session_id"):
+            aliases.add(str(chat["provider_session_id"]))
+        try:
+            for sid in (json.loads(chat.get("session_ids") or "{}") or {}).values():
+                if sid:
+                    aliases.add(str(sid))
+        except Exception:  # noqa: BLE001
+            pass
+        forget = {cid} if new_chat else set()
+        for sid in aliases:
+            if self.sessions.get(sid) != cid:
+                forget.add(sid)
+            self.sessions[sid] = cid
+        if forget and hasattr(self.tap, "forget_sessions"):
+            self.tap.forget_sessions(forget)
+        now = time.time()
+        for sid in aliases | {cid}:
+            meta = self._terminal_sessions.pop(sid, None)
+            if meta is not None:
+                body = {"_pixtuoid_source": meta["source"], "_shim_ts_ms": int(now * 1000),
+                        "hook_event_name": "SessionEnd", "session_id": sid,
+                        "cwd": meta["cwd"], "transcript_path": meta["transcript_path"],
+                        "reason": "other"}
+                self._send(json.dumps(body, ensure_ascii=False), TERMINAL_ROOM, now)
 
     def _adopt(self, chat: dict, quiet: bool = False) -> dict:
         cid = chat["id"]
@@ -349,15 +385,7 @@ class DivanOffice:
             "last": cur["last"] if cur else None,  # the last state line
             "tool": cur["tool"] if cur else None,
         }
-        for key in ("provider_session_id",):
-            if chat.get(key):
-                self.sessions[str(chat[key])] = cid
-        try:
-            for sid in (json.loads(chat.get("session_ids") or "{}") or {}).values():
-                if sid:
-                    self.sessions[str(sid)] = cid
-        except Exception:  # noqa: BLE001
-            pass
+        self._remember_sessions(chat)
         self.chats[cid] = info
         changed = cur is None or any(cur.get(k) != info[k] for k in ("room", "title"))
         if cur is None and not quiet:
@@ -367,11 +395,14 @@ class DivanOffice:
         return info
 
     # ── what the daemon broadcasts ─────────────────────────────────────────
-    def _remove(self, cid: str) -> None:
+    def _remove(self, cid: str, *, drop_sessions: bool = True) -> None:
         info = self.chats.pop(cid, None)
         aliases = {sid for sid, owner in self.sessions.items() if owner == cid}
-        self.tap.forget_sessions(aliases | {cid})
-        self.sessions = {sid: owner for sid, owner in self.sessions.items() if owner != cid}
+        if hasattr(self.tap, "forget_sessions"):
+            self.tap.forget_sessions(aliases | {cid})
+        if drop_sessions:
+            self.known.discard(cid)
+            self.sessions = {sid: owner for sid, owner in self.sessions.items() if owner != cid}
         if info is not None:
             self._send(hook_line(cid, "SessionEnd", time.time(), reason="other"), info["room"])
             self._rooms_changed()
@@ -385,11 +416,12 @@ class DivanOffice:
             self.load()
         data = event.get("data") or {}
         if kind == "chat.deleted":
-            self._remove(cid)
+            self._remove(cid, drop_sessions=True)
             return
         if kind == "chat.updated" and isinstance(data, dict):
             if data.get("archived"):
-                self._remove(cid)
+                self._remember_sessions({"id": cid, **data})
+                self._remove(cid, drop_sessions=False)
                 return
             self._adopt(data)
             return
@@ -427,12 +459,24 @@ class DivanOffice:
 
     # ── lines the plugin reports ───────────────────────────────────────────
     def _tap_line(self, ts: float, line: str) -> None:
+        if not self._loaded:
+            self.load()
         try:
-            sid = str(json.loads(line).get("session_id") or "")
+            parsed = json.loads(line)
+            sid = str(parsed.get("session_id") or "")
         except Exception:  # noqa: BLE001
             return
-        if sid and (sid in self.sessions or sid in self.chats):
+        if sid and (sid in self.sessions or sid in self.chats or sid in self.known):
             return
+        if sid:
+            if parsed.get("hook_event_name") == "SessionEnd":
+                self._terminal_sessions.pop(sid, None)
+            else:
+                self._terminal_sessions.setdefault(sid, {
+                    "source": str(parsed.get("_pixtuoid_source") or SRC),
+                    "cwd": str(parsed.get("cwd") or ""),
+                    "transcript_path": str(parsed.get("transcript_path") or ""),
+                })
         self._send(line, TERMINAL_ROOM, ts)
 
     # ── the page ───────────────────────────────────────────────────────────
@@ -485,7 +529,7 @@ class DivanOffice:
                 sid = str(json.loads(line).get("session_id") or "")
             except Exception:  # noqa: BLE001
                 continue
-            if not (sid in self.sessions or sid in self.chats):
+            if not (sid in self.sessions or sid in self.chats or sid in self.known):
                 out.append((ts, line, TERMINAL_ROOM))
         out.sort(key=lambda x: x[0])
         return out
