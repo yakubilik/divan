@@ -27,6 +27,11 @@ const path = require('path');
 const root = path.join(__dirname, '..');
 const repo = path.join(root, '..');
 
+/** How long a child that imports the daemon is given to come up. Three minutes:
+ *  on 25 Oct 2026, at load 28, importing the daemon alone took 56 s of wall
+ *  clock for 3 s of CPU, and the peer came up after 88 s. */
+const DAEMON_START_MS = 180000;
+
 function python() {
   const tries = [process.env.PY, path.join(repo, 'daemon/.venv/bin/python'),
     path.join(os.homedir(), 'projects/divan/daemon/.venv312/bin/python'),
@@ -62,9 +67,7 @@ async function peer(py, extra = []) {
     });
     info = await new Promise((resolve, reject) => {
       let out = '';
-      // Three minutes: on 25 Oct 2026, at load 28, importing the daemon alone took 56 s
-      // of wall clock for 3 s of CPU, and the peer came up after 88 s.
-      const timer = setTimeout(() => reject(new Error(`soak_peer did not start:\n${log.slice(-20).join('\n')}`)), 180000);
+      const timer = setTimeout(() => reject(new Error(`soak_peer did not start:\n${log.slice(-20).join('\n')}`)), DAEMON_START_MS);
       proc.stdout.on('data', (b) => {
         out += b.toString();
         const nl = out.indexOf('\n');
@@ -207,4 +210,4 @@ function phone(script = 'ws-live-child.cjs', env = {}) {
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-module.exports = { python, peer, proxy, phone, wait, freePort };
+module.exports = { python, peer, proxy, phone, wait, freePort, DAEMON_START_MS };
