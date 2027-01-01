@@ -46,7 +46,7 @@ import { modelEffort, modelRows } from '../src/model-settings';
 import { BoardSummary, ProjectHead, QuietNote, StateLines } from '../src/components/project';
 import { statusDot } from '../src/components/board';
 import { Text } from '../src/components/text';
-import { useInboxPolling, unread, useInbox } from '../src/inbox';
+import { useInboxPolling, unread, useShownInbox } from '../src/inbox';
 import { em, useTokens, type State } from '../src/theme';
 import { Shell } from '../src/components/shell';
 
@@ -695,8 +695,7 @@ function Nothing() {
  *  screen; the push is still how a result arrives, this is where it stays. */
 function InboxRow({ onOpen }: { onOpen: () => void }) {
   const T = useT();
-  const items = useInbox((s) => s.items);
-  const seen = useInbox((s) => s.seen);
+  const { items, seen } = useShownInbox();
   useInboxPolling();
   const n = unread(items, seen);
   return (

@@ -337,7 +337,8 @@ const ready = (async () => {
     // put there for the length of this check.
     const initial = useInbox.getInitialState();
     const before = { ...initial };
-    Object.assign(initial, { host: 'studio', seen: 8, last: 9, items: [{ id: 9, ticket: 42, ts: Date.now() / 1000 - 60,
+    // The inbox of the computer in use (`h1`): another computer's is not drawn.
+    Object.assign(initial, { host: 'h1', seen: 8, last: 9, items: [{ id: 9, ticket: 42, ts: Date.now() / 1000 - 60,
       kind: 'done', headline: '', body: 'Live keys are in.', title: 'Stripe keys', status: 'done', project: 'Quire' }] });
     R.nav.reset();
     const dash = R.render('dark', h(require(path.join(root, 'app/dashboard.tsx')).Dashboard));
