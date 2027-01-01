@@ -7,7 +7,7 @@ import { Icon, P, mono } from '../ui/kit';
 import { AgentOrb } from '../ui/orb';
 import { orbOfCount } from '../lib/orb';
 import { ago, cost, duration, foldSearch, shortPath, tildeAll, tokens, toolSummary } from '../lib/format';
-import { useFleet } from '../lib/fleet';
+import { hostName, useFleet } from '../lib/fleet';
 import { emptyLog, logKey, useLogs, type ChatLog, type Item } from '../lib/timeline';
 import { deleteChat, respond, updateChat } from '../lib/actions';
 import { hasChatDrag, readChatDrag, setChatDrag } from '../lib/dnd';
@@ -559,7 +559,7 @@ function TerminalChats({ onPeek, onNewChat, header }: {
     for (const key of order) {
       const slot = hosts[key];
       if (!slot) continue;
-      const name = slot.info?.name || slot.cfg.name;
+      const name = hostName(slot);
       for (const chat of slot.chats) {
         if (chat.archived) continue;
         out.push({ hostKey: key, hostName: name, chat });
@@ -708,7 +708,7 @@ function TerminalChats({ onPeek, onNewChat, header }: {
                   dot={online ? (busy ? 'running' : 'done') : 'quiet'}
                   label={
                     <>
-                      <span style={{ fontWeight: 600 }}>{slot.info?.name || slot.cfg.name}</span>
+                      <span style={{ fontWeight: 600 }}>{hostName(slot)}</span>
                       <span style={{ color: T.ink3, marginLeft: 6 }}>
                         {online ? (busy ? tl('terminalActive', { busy }) : tl('terminalIdle')) : tl('offline')}
                       </span>

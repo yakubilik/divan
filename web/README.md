@@ -160,10 +160,10 @@ was decided; the artboards it quotes are private and not in this repository.
 
 ## Language
 
-The panel's own copy is English only. `lib/i18n.ts` is still here and still
-mirrors the phone's table, but it does one job now: turning the daemon's error
-codes into sentences. `main.tsx` pins the language rather than following the
-browser.
+`lib/i18n.ts` holds the panel's English source copy and error messages alongside
+the phone's table. `main.tsx` loads any installed language packs (`lib/lang.ts`)
+and follows the chosen language preference (or the connected computer's default
+language when set to System).
 
 ## The rule
 

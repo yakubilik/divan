@@ -25,17 +25,16 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import {
-  cancelTicket, cardGet, deleteTicket, editTicket, moveCard, prioritiseTicket, restartTicket, setExecutor,
-  ticketNote, updateCard,
+  cardGet, moveCard, setExecutor, ticketNote, updateCard,
 } from '../lib/actions';
 import { clock, executorWord } from '../lib/overview';
 import { status as statusOf } from '../lib/board';
 import { short } from '../lib/compose';
 import { uptime } from '../lib/format';
 import {
-  QUEUE_WORD, STEPS_SHOWN, brief, human, question, queueActs, side, steps,
-  type QueueAct, type Said,
+  QUEUE_WORD, STEPS_SHOWN, brief, human, question, side, steps, type Said,
 } from '../lib/ticket';
+import { QUEUE_DOING, useCardEditor, useTicketQueue } from '../lib/use-ticket-queue';
 import { UNAVAILABLE, usageFace, type TicketUsage } from '../lib/usage';
 import { useRun } from '../lib/run';
 import { RunLog } from '../components/RunLog';
@@ -46,7 +45,7 @@ import { useFleet } from '../lib/fleet';
 import { useDivanStore, type MergedCard, type MergedProject } from '../lib/divan';
 import type { DivanCardFull, DivanExecutor } from '../lib/protocol';
 import type { Ticket as QueueTicket } from '../lib/ustabasi';
-import { cardChanges, statusWord, type CardFields } from '../lib/ustabasi';
+import { statusWord, type CardFields } from '../lib/ustabasi';
 import { t } from '../lib/i18n';
 
 /** What came back from the machine that holds the card, and nothing invented
@@ -610,74 +609,37 @@ function Usage({ usage, now, loading }: {
 function Queue({ host, id, ticket, onChanged }: {
   host: string; id: number; ticket: QueueTicket | null; onChanged: () => void;
 }) {
-  const [doing, setDoing] = useState<QueueAct | null>(null);
-  const [said, setSaid] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [editing, setEditing] = useState(false);
-  const [deleting, setDeleting] = useState(false);
-  const acts = queueActs(ticket?.status);
+  const q = useTicketQueue({ host, id, ticket, onChanged });
   if (!ticket) return null;
-
-  const act = async (what: QueueAct, go: () => Promise<{ message?: string }>, after?: () => void) => {
-    if (doing) return;
-    setDoing(what);
-    setError(null);
-    setSaid(null);
-    try {
-      const r = await go();
-      setSaid((r?.message || '').trim() || `${QUEUE_WORD[what]} — done`);
-      after?.();
-      onChanged();
-    } catch (e: any) {
-      setError(e?.message || t('ticketTheQueueRefusedTo', { v1: QUEUE_WORD[what].toLowerCase() }));
-    } finally {
-      setDoing(null);
-    }
-  };
-
-  const press = (what: QueueAct) => {
-    if (what === 'edit') { setDeleting(false); setEditing((e) => !e); return; }
-    if (what === 'delete') { setEditing(false); setDeleting((d) => !d); return; }
-    const go = what === 'stop' ? () => cancelTicket(host, id)
-      : what === 'next' ? () => prioritiseTicket(host, id)
-      : () => restartTicket(host, id);
-    void act(what, go);
-  };
 
   return (
     <section aria-labelledby="t-queue" data-queue="">
       <div className="dv-sec"><h3 id="t-queue">{t('ticketTheQueueSTicket')}</h3><span className="dv-meta">#{id} · {statusWord(ticket.status)}</span></div>
       <div className="dv-wait-actions">
-        {acts.map((a) => (
-          <button key={a} type="button" disabled={!!doing}
+        {q.acts.map((a) => (
+          <button key={a} type="button" disabled={!!q.doing}
             className={`dv-btn dv-hit${a === 'stop' || a === 'delete' ? ' dv-btn--ghost dv-btn--danger' : ''}`}
-            aria-expanded={a === 'edit' ? editing : a === 'delete' ? deleting : undefined}
-            onClick={() => press(a)}>{doing === a ? `${QUEUE_WORD[a]}…` : QUEUE_WORD[a]}</button>
+            aria-expanded={a === 'edit' ? q.editing : a === 'delete' ? q.deleting : undefined}
+            onClick={() => q.press(a)}>{q.doing === a ? QUEUE_DOING[a] : QUEUE_WORD[a]}</button>
         ))}
       </div>
-      {editing && (
-        <Editor ticket={ticket} busy={doing === 'edit'} onClose={() => setEditing(false)}
-          onSave={(card) => {
-            // Only what was changed goes: a field left as it was is not rewritten.
-            const changes = cardChanges(ticket, card);
-            if (!Object.keys(changes).length) { setEditing(false); return; }
-            void act('edit', () => editTicket(host, id, changes), () => setEditing(false));
-          }} />
+      {q.editing && (
+        <Editor ticket={ticket} busy={q.doing === 'edit'} onClose={() => q.setEditing(false)} onSave={q.save} />
       )}
-      {deleting && (
+      {q.deleting && (
         <div className="dv-glass dv-confirm" role="group" aria-label={t('ticketDelete', { id })}>
           <p>{t('ticketChDeleteAndEverythingThe', { id })}</p>
           <div className="dv-wait-actions">
-            <button type="button" className="dv-btn dv-hit" onClick={() => setDeleting(false)}>{t('ticketChKeepIt')}</button>
-            <button type="button" className="dv-btn dv-btn--ghost dv-btn--danger dv-hit" disabled={!!doing}
-              onClick={() => void act('delete', () => deleteTicket(host, id), () => setDeleting(false))}>
-              {doing === 'delete' ? t('ticketChDeleting') : t('ticketChDeleteIt')}
+            <button type="button" className="dv-btn dv-hit" onClick={() => q.setDeleting(false)}>{t('ticketChKeepIt')}</button>
+            <button type="button" className="dv-btn dv-btn--ghost dv-btn--danger dv-hit" disabled={!!q.doing}
+              onClick={q.confirmDelete}>
+              {q.doing === 'delete' ? t('ticketChDeleting') : t('ticketChDeleteIt')}
             </button>
           </div>
         </div>
       )}
-      {!!said && <p className="dv-meta" style={{ margin: '10px 4px 0' }}>{said}</p>}
-      {!!error && <p className="dv-meta" style={{ margin: '10px 4px 0', color: 'var(--red)' }}>{error}</p>}
+      {!!q.said && <p className="dv-meta" style={{ margin: '10px 4px 0' }}>{q.said}</p>}
+      {!!q.error && <p className="dv-meta" style={{ margin: '10px 4px 0', color: 'var(--red)' }}>{q.error}</p>}
     </section>
   );
 }
@@ -689,27 +651,23 @@ function Editor({ ticket, busy, onSave, onClose }: {
   onSave: (card: CardFields) => void;
   onClose: () => void;
 }) {
-  const [title, setTitle] = useState(ticket.title);
-  const [goal, setGoal] = useState(ticket.goal);
-  const [criteria, setCriteria] = useState((ticket.done_criteria || []).join('\n'));
-  const [verify, setVerify] = useState(ticket.verify_cmd || '');
-  const lines = criteria.split('\n').map((c) => c.trim()).filter(Boolean);
+  const ed = useCardEditor(ticket);
   return (
     <form className="dv-glass dv-editor" onSubmit={(e) => {
       e.preventDefault();
-      onSave({ title: title.trim(), goal: goal.trim(), done_criteria: lines, verify_cmd: verify.trim() });
+      onSave(ed.fields());
     }}>
       <div className="dv-field"><label htmlFor="q-title">{t('ticketChTicketTitle')}</label>
-        <input id="q-title" value={title} onChange={(e) => setTitle(e.target.value)} /></div>
+        <input id="q-title" value={ed.title} onChange={(e) => ed.setTitle(e.target.value)} /></div>
       <div className="dv-field"><label htmlFor="q-goal">{t('ticketChGoal')}</label>
-        <textarea id="q-goal" rows={3} value={goal} onChange={(e) => setGoal(e.target.value)} /></div>
+        <textarea id="q-goal" rows={3} value={ed.goal} onChange={(e) => ed.setGoal(e.target.value)} /></div>
       <div className="dv-field"><label htmlFor="q-done">{t('ticketDoneCriteriaOneA')}</label>
-        <textarea id="q-done" rows={4} value={criteria} onChange={(e) => setCriteria(e.target.value)} /></div>
+        <textarea id="q-done" rows={4} value={ed.criteria} onChange={(e) => ed.setCriteria(e.target.value)} /></div>
       <div className="dv-field"><label htmlFor="q-verify">{t('ticketChVerifyCommand')}</label>
-        <input id="q-verify" value={verify} onChange={(e) => setVerify(e.target.value)} /></div>
+        <input id="q-verify" value={ed.verify} onChange={(e) => ed.setVerify(e.target.value)} /></div>
       <div className="dv-wait-actions" style={{ alignItems: 'center' }}>
         <span className="dv-meta" style={{ marginRight: 'auto' }}>
-          {lines.length} {lines.length === 1 ? t('ticketChCriterion') : t('ticketChCriteria')}
+          {ed.lines.length} {ed.lines.length === 1 ? t('ticketChCriterion') : t('ticketChCriteria')}
         </span>
         <button type="button" className="dv-btn dv-btn--ghost dv-hit" onClick={onClose}>{t('cancel')}</button>
         <button type="submit" className="dv-btn dv-btn--primary dv-hit" disabled={busy}>{busy ? t('ticketChSaving') : t('save')}</button>

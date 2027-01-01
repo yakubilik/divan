@@ -24,6 +24,7 @@ import { MachinesMenu } from './MachinesMenu';
 import { locale as uiLocale, t as tl } from '../lib/i18n';
 import { brandLogo, brandShortName, hasBrand, useBrand } from '../lib/brand';
 import { useAnswered } from '../lib/first-pass';
+import { useDismiss } from '../lib/use-dismiss';
 
 const SVG = (d: string) => (
   <svg viewBox="0 0 24 24" aria-hidden="true"><path d={d} /></svg>
@@ -94,22 +95,12 @@ function Sys({ fleet, view, here, dots, onView, inbox, work, board, office, meet
   const toggle = useRef<HTMLButtonElement>(null);
   const nav = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!menu) return undefined;
-    // Opened, it takes focus into its first button; Esc puts it away and gives
-    // focus back to the button that opened it, and a press elsewhere closes it.
-    nav.current?.querySelector<HTMLElement>('button')?.focus();
-    const away = (e: MouseEvent) => { if (!(e.target as Element).closest('.sys')) setMenu(false); };
-    const esc = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopPropagation();
-      setMenu(false);
-      toggle.current?.focus();
-    };
-    window.addEventListener('mousedown', away);
-    window.addEventListener('keydown', esc, true);
-    return () => { window.removeEventListener('mousedown', away); window.removeEventListener('keydown', esc, true); };
+    if (menu) nav.current?.querySelector<HTMLElement>('button')?.focus();
   }, [menu]);
+  useDismiss(menu, () => setMenu(false), {
+    inside: (t) => !!t.closest?.('.sys'),
+    restoreFocus: () => toggle.current,
+  });
   // The buttons' words go when the line has no room for them, and come back
   // when it has: measured with them drawn, in whatever language and with
   // whatever buttons the line carries, again whenever the room changes, the

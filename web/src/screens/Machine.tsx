@@ -11,7 +11,7 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { MACHINE_TABS, machineTab, updateWaiting, type View } from '../lib/shell';
-import { useFleet } from '../lib/fleet';
+import { hostName, removeWords, removedWords, useFleet } from '../lib/fleet';
 import { signIns, signInsWanting, quotaVerdict, useThresholds } from '../lib/machine';
 import { useDivanStore, type DivanView } from '../lib/divan';
 import { sources } from '../lib/account-display';
@@ -31,6 +31,7 @@ import { Card, Row, SectionHeader } from '../ui/divan';
 import { Icon, P } from '../ui/kit';
 import { CallButton } from '../components/Call';
 import { t as tl } from '../lib/i18n';
+import { useDismiss } from '../lib/use-dismiss';
 
 export interface MachineProps {
   view: View;
@@ -99,24 +100,11 @@ export function Machine(props: MachineProps) {
   }, [online, refreshAccounts]);
 
   // Outside click and Escape close the title computer picker.
-  useEffect(() => {
-    if (!pickerOpen) return;
-    const close = () => { setPickerOpen(false); setConfirming(null); };
-    const away = (e: MouseEvent) => {
-      if (pickerBox.current && !pickerBox.current.contains(e.target as Node)) close();
-    };
-    const esc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { close(); pickerBtn.current?.focus(); }
-    };
-    document.addEventListener('mousedown', away);
-    document.addEventListener('click', away);
-    window.addEventListener('keydown', esc);
-    return () => {
-      document.removeEventListener('mousedown', away);
-      document.removeEventListener('click', away);
-      window.removeEventListener('keydown', esc);
-    };
-  }, [pickerOpen]);
+  useDismiss(pickerOpen, () => { setPickerOpen(false); setConfirming(null); }, {
+    ref: pickerBox,
+    click: true,
+    restoreFocus: () => pickerBtn.current,
+  });
 
   const paired = order.length > 0 || fleet.hosts.length > 0;
   const keys = [...order];
@@ -128,8 +116,7 @@ export function Machine(props: MachineProps) {
     const h = fleet.hosts.find((x) => x.key === key) ?? null;
     const reported = !!h && (!h.missing || h.error != null || !slot);
     const name = (h && !h.missing ? h.machine?.replace(/\.local$/, '') : null)
-      || slot?.info?.name?.replace(/\.local$/, '')
-      || slot?.cfg.name
+      || (slot ? hostName(slot) : null)
       || h?.machine?.replace(/\.local$/, '')
       || h?.name
       || key;
@@ -173,7 +160,7 @@ export function Machine(props: MachineProps) {
     setRemoval(tl('removingHost'));
     try {
       const result = await removeHost(key);
-      setRemoval(tl(result === 'revoked' ? 'removeHostRevoked' : result === 'local' ? 'removeHostLocal' : 'removeHostDirectoryDone'));
+      setRemoval(removedWords(result));
     } catch {
       setRemoval(tl('removeHostFailed'));
     } finally {
@@ -239,8 +226,7 @@ export function Machine(props: MachineProps) {
                         selected={m.key === held}
                         confirming={confirming === m.key}
                         removing={removing !== null}
-                        confirmNote={tl(hosts[m.key]?.cfg.via ? 'removeHostDirectory'
-                          : hosts[m.key]?.status === 'online' ? 'removeHostOnline' : 'removeHostOffline')}
+                        confirmNote={removeWords(hosts[m.key])}
                         onPick={() => pick(m.key)}
                         onRetry={() => {
                           setConfirming(null);
@@ -311,7 +297,7 @@ export function ComputerPicker() {
   const { hosts, order, focus, setFocus } = useFleet();
   const held = (focus && hosts[focus]) ? focus : order[0] ?? null;
   if (!order.length) return null;
-  const name = (k: string) => hosts[k]?.info?.name?.replace(/\.local$/, '') || hosts[k]?.cfg.name || k;
+  const name = (k: string) => (hosts[k] ? hostName(hosts[k]) : k);
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
       <span className="dv-meta">{tl('machineComputer')}</span>

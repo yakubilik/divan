@@ -19,8 +19,9 @@
  *  them, with when each refills and how old the reading is. The judgements are
  *  `planUse` in `lib/machine.ts`; what is here is the arrangement.
  */
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { C, R, SHADOW } from '../lib/theme';
+import { useDismiss } from '../lib/use-dismiss';
 import { limitTone, planUse, type ContextUse, type LimitTone } from '../lib/machine';
 import type { LimitWindow } from '../lib/protocol';
 import { mono } from '../ui/kit';
@@ -100,20 +101,7 @@ export function LimitsRing({ windows, now, accountLabel, context }: {
       maxHeight: Math.max(160, room - EDGE),
     });
   }, [open]);
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      const el = e.target as HTMLElement;
-      if (ref.current && !ref.current.contains(el)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
-    window.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [open]);
+  useDismiss(open, () => setOpen(false), { ref });
 
   const use = planUse(windows, now);
   const share = use.top ? use.top.share : null;

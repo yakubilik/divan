@@ -19,7 +19,7 @@ import { useEffect, useState } from 'react';
 import { cost } from '../lib/format';
 import { adminLines, signIns, signInsWanting, type AdminSource } from '../lib/machine';
 import { sources } from '../lib/account-display';
-import { useFleet } from '../lib/fleet';
+import { hostName, useFleet } from '../lib/fleet';
 import type { HostInfo } from '../lib/protocol';
 import { updateWaiting, type View } from '../lib/shell';
 import { T } from '../lib/theme';
@@ -76,7 +76,7 @@ export function Admin({ now, onView }: { now: number; onView: (view: View, part?
       ? { chats: slot.info.total_chats, spend: slot.info.total_cost_usd }
       : null);
   const source: AdminSource = {
-    machine: slot.info?.name || slot.cfg.name,
+    machine: hostName(slot),
     online: slot.status === 'online',
     behind: slot.info?.update?.behind ?? 0,
     webStale: slot.info?.update?.web?.stale === true,

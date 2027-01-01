@@ -54,6 +54,8 @@ try {
         "export { flights } from './src/lib/work';",
         "export { useFleet } from './src/lib/fleet';",
         "export { useDivanStore } from './src/lib/divan';",
+        "export { setLangPref } from './src/lib/i18n';",
+        "export { clearPacks, setPacks } from './src/lib/lang';",
       ].join('\n'),
       resolveDir: web,
     },
@@ -67,10 +69,12 @@ try {
 
   const wire = [];
   M.useDivanStore.setState({ load: async () => {} });
+  let holdPriority = null;
   M.useFleet.setState({
     call: async (key, type, data = {}) => {
       if (type === 'ustabasi.run') return { available: false, events: [], cursor: null };
       wire.push([key, type, data]);
+      if (type === 'ustabasi.priority' && holdPriority) await holdPriority;
       return { ok: true, message: 'edited' };
     },
   });
@@ -119,6 +123,26 @@ try {
   shown.length = 0;
   await click(button('Delete'));
   assert.ok(shown.some((el) => el.contains(button('Delete it'))), 'the question before a delete is brought into view');
+
+  // ── Run next shows Moving… while in flight even under a language pack ─────
+  M.setPacks('tr', { 'web/i18n': { strings: {
+    ticketChRunNext: 'Make next',
+    ticketChRunNext2: 'make next',
+    ticketChMoving: 'Moving now...',
+  } } });
+  M.setLangPref('tr');
+  let releasePriority;
+  holdPriority = new Promise((r) => { releasePriority = r; });
+  await render(chat(ticket({})));
+  const runNextBtn = button('Make next');
+  assert.ok(runNextBtn, 'translated Run next button is shown');
+  await act(async () => { runNextBtn.dispatchEvent(new w.MouseEvent('click', { bubbles: true })); });
+  assert.ok(button('Moving now...'), 'button switches to translated Moving… while priority request is in flight');
+  releasePriority();
+  holdPriority = null;
+  await settle();
+  M.setLangPref('en');
+  M.clearPacks();
 
   // ── whose words are on which side ─────────────────────────────────────────
   await render(chat(ticket({

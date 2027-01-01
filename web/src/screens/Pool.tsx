@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { poolGet, poolSet } from '../lib/actions';
-import { onAnyEvent, useFleet } from '../lib/fleet';
+import { hostName, onAnyEvent, useFleet } from '../lib/fleet';
 import { T } from '../lib/theme';
 import { t, locale as uiLocale } from '../lib/i18n';
 import type { PoolView } from '../lib/protocol';
@@ -85,7 +85,7 @@ export function Pool({ hostKey, slot }: {
     <Card>
       <SectionHeader
         title={t('poolWhenASignIn')}
-        note={slot?.info?.name ?? hostKey}
+        note={slot ? hostName(slot) : hostKey}
         right={view ? (on ? t('poolTriesAnotherEligibleSign') : t('poolTheTurnStops')) : undefined}
         tone={on ? 'run' : undefined}
       />

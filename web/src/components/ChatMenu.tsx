@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { C, R, SHADOW } from '../lib/theme';
+import { useDismiss } from '../lib/use-dismiss';
 import { Icon, P } from '../ui/kit';
 import { Modal } from './Modal';
 import { GroupNameDialog } from './GroupDialogs';
@@ -31,18 +32,7 @@ function Sheet({ entries, groups, people, chat, onMove, onOwner, onNewGroup, onC
   const ref = useRef<HTMLDivElement>(null);
   const [moving, setMoving] = useState(false);
 
-  useEffect(() => {
-    const onDown = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) onClose();
-    };
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    window.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [onClose]);
+  useDismiss(true, onClose, { ref });
 
   const row = (label: string, icon: string, onPick: () => void, danger?: boolean, on?: boolean) => (
     <button

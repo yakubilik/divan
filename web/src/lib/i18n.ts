@@ -684,6 +684,10 @@ const en = {
   rosterForYou: '{attention} for you',
   rosterYou: '{plural} you',
   rosterAbout: 'About {v1}',
+  rosterRunsOn: 'RUNS ON',
+  rosterDefault: 'Default',
+  rosterNoLongerOffered: '{model} (no longer offered)',
+  rosterDefaultEffort: 'Default effort',
   // components/RunLog.tsx
   runLogNothingHasRunOn: 'Nothing has run on this ticket yet.',
   runLogThatRunHasBeen: 'That run has been cleared away.',
@@ -711,6 +715,7 @@ const en = {
   // components/ShareChip.tsx
   shareChiCouldNotCopy: '⚠︎ could not copy',
   shareChiCopyToTheClipboard: 'Copy to the clipboard',
+  shareChiExpired: 'expired',
   // components/Shell.tsx
   shellSwitchToTheTheme: 'Switch to the {other} theme',
   shellWeeklyLimitResets: 'Weekly limit · resets {v1}',
@@ -896,6 +901,7 @@ const en = {
   timelineTicket: 'Ticket #{id}',
   timelineGoDetails: 'Go details',
   timelineShowTheChangesTo: 'Show the changes to {name}',
+  anNote: 'Note from {name}',
   // lib/actions.ts
   actionsTheBoardDidNot: 'The board did not answer ({status})',
   // lib/approval-input.ts

@@ -17,6 +17,7 @@ import {
   type BoardMove, type BoardState,
 } from '../lib/board';
 import { t } from '../lib/i18n';
+import { useDismiss } from '../lib/use-dismiss';
 import type { BoardDraft, BoardKind, BoardPriority, BoardSnapshot } from '../lib/protocol';
 import { KINDS, kindName } from '../lib/plan';
 import { Monogram } from '../ui/divan';
@@ -94,25 +95,10 @@ export function useDrop(width = 220) {
       window.removeEventListener('resize', sync);
     };
   }, [!!at, width]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    if (!at) return undefined;
-    const away = (e: MouseEvent) => { if (!slot.current?.contains(e.target as Node)) setAt(null); };
-    // Before the dialog hears it: this Esc puts the list away and keeps what
-    // has been written.
-    const esc = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopPropagation();
-      setAt(null);
-      slot.current?.querySelector('button')?.focus();
-    };
-    window.addEventListener('mousedown', away);
-    window.addEventListener('keydown', esc, true);
-    return () => {
-      window.removeEventListener('mousedown', away);
-      window.removeEventListener('keydown', esc, true);
-    };
-  }, [at]);
+  useDismiss(!!at, () => setAt(null), {
+    ref: slot,
+    restoreFocus: () => slot.current?.querySelector('button'),
+  });
   return { slot, at, toggle: () => (at ? setAt(null) : open()), close: () => setAt(null) };
 }
 

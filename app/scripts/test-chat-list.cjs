@@ -176,6 +176,11 @@ const ready = (async () => {
     folderWeb === 'Divan 2[f2,f3] | Daily 2[f1,f4]' && folderPhone.includes('Daily 2[f1,f4]') && folderPhone.includes('Divan 2[f2,f3]')]);
   checks.push(['filedProject: no product for a folder-filed chat, its product otherwise',
     web.filedProject(guessed.chats[0]) === null && web.filedProject(guessed.chats[1]) === 'Divan' && web.filedProject(guessed.chats[2]) === 'Divan']);
+  const macSections = web.fleetSections({
+    h1: { cfg: { name: 'fallback' }, info: { name: 'studio-mac.local' }, chats: [chat('m1', 'Deploy', { updated_at: NOW - 10 })] },
+  }, ['h1'], '');
+  checks.push(['fleetSections strips .local from a computer hostname',
+    macSections.length === 1 && macSections[0].title === 'studio-mac']);
 
   // ── parity: the same answers, every way the list can be asked ───────────
   const cases = [];

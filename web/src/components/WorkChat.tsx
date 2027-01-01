@@ -14,6 +14,7 @@
  *  off the newest snapshot of the queue, so it follows the card as it moves.
  */
 import { useEffect, useRef, useState } from 'react';
+import { useViewport } from './Asking';
 import { useCornerMoved } from '../lib/corner';
 import { ticketNote } from '../lib/actions';
 import { draftText, ticketDraft, unsent, useDrafts } from '../lib/drafts';
@@ -31,21 +32,6 @@ const BOTTOM = 22;
 const GAP = 8;
 /** Narrower than this and the window takes the width of the screen. */
 const NARROW = 640;
-
-/** The size of the browser, followed. */
-function useViewport() {
-  const read = () => ({
-    width: typeof window === 'undefined' ? 1440 : window.innerWidth,
-    height: typeof window === 'undefined' ? 900 : window.innerHeight,
-  });
-  const [size, setSize] = useState(read);
-  useEffect(() => {
-    const on = () => setSize(read());
-    window.addEventListener('resize', on);
-    return () => window.removeEventListener('resize', on);
-  }, []);
-  return size;
-}
 
 export function WorkChat({ f, machine, onClose, onSent }: {
   f: Flight;
