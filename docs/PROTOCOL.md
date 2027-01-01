@@ -1342,7 +1342,7 @@ carries its thinking level, so there are no effort levels.
 | perm_mode | agy session mode | who answers |
 |---|---|---|
 | ask | default | the phone, for every command and file write |
-| accept-edits | default | the daemon allows file writes; the phone the rest |
+| accept-edits | default | the daemon allows file writes in the chat's folder and its scratch folder; the phone the rest |
 | plan | plan | the daemon refuses everything but looking |
 | bypass | default | the daemon, except the destructive list (as on Codex) |
 

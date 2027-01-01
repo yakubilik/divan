@@ -1661,10 +1661,21 @@ class GeminiProvider(Provider):
             if bypass or _mcp_of(call) in self._unasked or tool in self._session_allowed:
                 return "allow", None
             return self._remember(tool, await self._ask(tool, args, None)), None
-        if (bypass or tool in self._session_allowed
-                or (what == "file" and self.cfg.perm_mode == "accept-edits")):
+        if bypass or tool in self._session_allowed:
             return "allow", None
+        if what == "file" and self.cfg.perm_mode == "accept-edits":
+            # Accept-edits answers a write in the chat's own folders, as
+            # Claude and Codex do; one anywhere else goes to the phone.
+            roots = self._own_folders()
+            outside = [(t, a) for t, a, _ in calls if not _inside(a["file_path"], roots)]
+            if not outside:
+                return "allow", None
+            tool, args = outside[0]
         return self._remember(tool, await self._ask(tool, args, None)), None
+
+    def _own_folders(self) -> list[str]:
+        """The chat's folder and its scratch folder, as absolute paths."""
+        return [_local(r, "/") for r in [self.cfg.cwd] + ([self.scratch_dir()] if self.cfg.chat_id else [])]
 
     async def _decide_look(self, call: dict, bypass: bool) -> str:
         """A call that only looks. Inside the chat's folder and its scratch
@@ -1678,7 +1689,7 @@ class GeminiProvider(Provider):
                 return "allow"
             url = _first(_raw(call), URL_KEYS) or str(call.get("title") or "")
             return self._remember("WebFetch", await self._ask("WebFetch", {"url": url}, None))
-        roots = [_local(r, "/") for r in [self.cfg.cwd] + ([self.scratch_dir()] if self.cfg.chat_id else [])]
+        roots = self._own_folders()
         outside = [p for p in _paths_of(call, self.cfg.cwd) if not _inside(p, roots)]
         if not outside or bypass or "Read" in self._session_allowed:
             return "allow"

@@ -279,6 +279,26 @@ def test_what_acts_goes_through_the_hooks_and_what_only_looks_does_not(fake_gemi
     asyncio.run(go())
 
 
+def test_accept_edits_asks_before_a_write_outside_the_chats_folder(fake_gemini):
+    def write(path: str) -> dict:
+        return {"name": "write_to_file", "kind": "edit", "title": f"Writing to {path}",
+                "args": {"TargetFile": path, "CodeContent": "x"}}
+
+    async def go():
+        events, asked = [], []
+        p = provider(events, asked, perm="accept-edits", answer="deny")
+        cwd = Path(p.cfg.cwd).resolve()
+        outside = Path(tempfile.mkdtemp(prefix="dv-elsewhere-")).resolve() / ".zshenv"
+        assert await p._decide(write(str(cwd / "notes" / "x.txt"))) == ("allow", None)
+        assert await p._decide(write("notes/y.txt")) == ("allow", None)
+        assert not asked
+        assert await p._decide(write(str(outside))) == ("deny", None)
+        assert await p._decide(write(f"../{cwd.name}-not/.ssh/authorized_keys")) == ("deny", None)
+        assert [a["file_path"] for _, a in asked] == [str(outside), str(cwd.parent / f"{cwd.name}-not/.ssh/authorized_keys")]
+        await p.close()
+    asyncio.run(go())
+
+
 def test_an_account_google_has_not_verified_is_not_used(fake_gemini):
     from divan import accounts as acct
 
