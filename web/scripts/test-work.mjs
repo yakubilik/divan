@@ -366,6 +366,13 @@ group('started: first in line, or exactly what holds it');
   ok('…or until the pause the queue is in ends', block(44, queue(), { paused_until: NOW + 3600 })
     === `usage limit until ${new Date((NOW + 3600) * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`);
   ok('a worker that asked to wait', block(204) === 'the worker asked to wait until 18:00', block(204));
+  // a limit that reopens soon holds its one ticket by wake_at, and it is still a limit
+  const soon = queue().map((x) => (x.id === 201 ? { ...x, wake_at: NOW + 1800 } : x));
+  const at = new Date((NOW + 1800) * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  ok('a limit waited out by its one ticket reads as the limit, on the board and its card',
+    block(201, soon) === `usage limit until ${at}`
+    && W.flights('studio', { available: true, tickets: soon }, NOW).find((f) => f.ticket.id === 201).word === 'usage limit',
+    block(201, soon));
   // the queue words its lines in the owner's language (ustabasi/words.py): the clock is read without the word before it
   const said = (msg) => queue().map((x) => (x.id === 201 ? { ...x, last_event: { ts: NOW - 20, kind: 'limit', msg } } : x));
   ok('the time of a limit is read from a line in another language, with its date when it has one',

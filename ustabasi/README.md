@@ -56,7 +56,9 @@ you ──▶ chat ──▶ ticket in SQLite ◀── ustabasi ls / show / not
 - **Lead**: a ticket that runs out of rounds does not go to your phone as a finding list.
   The triage session (Hermes) reads the card, the last report, the last verdict and the
   diff and decides: accept (merges as it stands), one narrowed retry, or a single one-line
-  question to you when the choice is genuinely yours. See *Triage*.
+  question to you when the choice is genuinely yours. A round that ran out on its own red
+  check is never accepted: the lead reads that check, and an accept becomes the retry, or
+  your question once the retry is spent. See *Triage*.
 - **Supervisor**: `ustabasi tick`. Reaps finished runs, gets stuck ones out of the way,
   restarts crashed ones, starts the next stage, keeps the concurrency at `slots` (default
   1), pauses the whole queue when a usage limit is hit. See *Interrupting a run* for what
@@ -127,7 +129,10 @@ ticket session, and a round that fails the check or verifier after one is follow
 not a fresh round. Night watch A52 (24 Oct 2026): ten such resumes of <=30 turns cost $593.
 
 Usage limits follow the same logic. A window that reopens within `limit_wait_minutes`
-(30) is waited out rather than switched away from. When the queue does move to another
+(30) is waited out rather than switched away from, by the ticket whose session is on that
+account: the other tickets carry on on another Claude account, and the whole queue waits only
+when no Claude account is free. A ticket pinned to an account (`"account"` on the card)
+waits for that account alone, limited or signed out, and nothing else is held for it. When the queue does move to another
 account, the session moves with it: the transcript is copied into the second account's
 config dir, because sessions are stored per config dir and the second account would
 otherwise start from nothing. Only when the conversation genuinely cannot travel does the
@@ -442,7 +447,8 @@ a missing folder is left to trip the next `worktree add`. Everything else keeps 
 a ticket that is queued, running, blocked or failed is never touched, whatever its branch
 looks like, because the next round, the answer to a block and the hand merge all happen
 there; and a `done` ticket whose branch never reached the base (no merge right) keeps the
-only checkout of that work. `clean N` is still there for those, by hand — for a finished,
+only checkout of that work, as does one whose worktree still holds files no commit has
+(changed, staged or new, anything git does not ignore). `clean N` is still there for those, by hand — for a finished,
 blocked or failed ticket; one that is running or queued between its stages is refused, since
 its worktree is where the next stage runs. A cancelled ticket that is `restart`ed gets a new
 worktree on the branch it had, commits and all.
@@ -673,8 +679,9 @@ and says so in the done notification. It refuses, and tells
 you why, if the checkout is on another branch, is in the middle of a merge, rebase,
 cherry-pick or revert, has uncommitted changes in a file the merge would overwrite (git's
 own refusal; a dirty file the branch does not touch is merged around and left as it was),
-or the worker left uncommitted files; a conflicting merge is aborted and the base branch is
-left untouched.
+or the worker left work outside its commits (a changed, staged or new file git does not
+ignore, named in the refusal: the check ran with it there, the merge would go on without it);
+a conflicting merge is aborted and the base branch is left untouched.
 Add `"push"` to push the base branch afterwards. A card's own `allowed` list is added to the
 default, never used instead of it: a card that lists only `["pip installs"]` is still merged.
 To keep a ticket from being merged, put `"no-merge"` in its `allowed` list
@@ -986,7 +993,10 @@ a person can settle it.
 - **Out of rounds** goes through triage too, as the lead (`triage_kind = ceiling`, prompt
   `ceiling_prompt`). Three outcomes: `accept` — the criteria hold in substance and the
   verifier's last objection is a test the card never asked for or a scope it kept widening
-  (never a real bug); the ticket is done and merges. `retry` — one concrete thing is
+  (never a real bug); the ticket is done and merges. Not after a last round that ended on
+  its own red check: the lead is told the check failed and that the verdict is an earlier
+  round's, and an accept there is the retry (brief: make the check pass) or, once that is
+  spent, your question. `retry` — one concrete thing is
   missing, or a real bug is still there; one more round with the lead's brief as a
   `[triage]` note, once per ticket. `ask` — only you can settle it, which includes a real
   bug left after the retry; you get the worker's own sentence, where it is stuck, and the lead's one-line

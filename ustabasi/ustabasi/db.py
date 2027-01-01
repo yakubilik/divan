@@ -190,6 +190,9 @@ MIGRATIONS = [
     ("tickets", "checkout_held", "REAL"),
     # The status `ustabasi release` gives back to a `held` ticket. Read only while it is held.
     ("tickets", "held_from", "TEXT"),
+    # The round that ran out of rounds on its own red check: the lead reads that check, and
+    # that round never merges as it stands. A check that passes clears it (0 = none).
+    ("tickets", "red_round", "INTEGER NOT NULL DEFAULT 0"),
 ]
 
 

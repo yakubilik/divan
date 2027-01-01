@@ -316,6 +316,21 @@ class LoopTest(LoopCase):
         self.assertIn("WORK IS DONE", show)          # the note the resuming worker reads
         self.assertEqual((self.repo / "feature.txt").read_text(), "edited by a human meanwhile\n")
 
+    def test_a_file_left_outside_commits_holds_the_merge_and_stays(self):
+        """A new file the worker never added passes a check that runs in the worktree: the
+        merge is refused naming it, nothing reaches main, and the worktree keeps it."""
+        self._cfg(merge_retry_minutes=0)
+        tid = self.ticket(goal="add feature.txt FAKE_FILE=feature.txt FAKE_LOOSE=helper.py",
+                          verify_cmd="test -f feature.txt && test -f helper.py")
+        head = self.run_until(tid, ["[done", "[blocked", "[failed"])
+        show = self.cli("show", str(tid))
+        self.assertIn("[blocked", head, show)
+        self.assertIn("worker left work outside commits: helper.py", show)
+        self.assertNotIn("Merge ustabasi", subprocess.run(
+            ["git", "-C", str(self.repo), "log", "--oneline"], capture_output=True, text=True).stdout)
+        wt = Path(self.ticket_row(tid)["worktree"])
+        self.assertTrue((wt / "helper.py").exists(), show)
+
     def test_a_busy_checkout_is_waited_out_not_escalated(self):
         """#105, 2 Oct 2026: a chat was mid-commit in the main checkout, the merge was
         skipped and the ticket sat red for 18 minutes over a state that cleared in four."""
@@ -646,7 +661,9 @@ class SessionTest(LoopCase):
         show = self.cli("show", str(tid))
         self.assertIn("waiting it out", show, show)
         self.assertNotIn("switching to", show)
-        self.assertIn("PAUSED", self.cli("ls"))
+        # the ticket waits for its account, and only it: b runs the rest (test_limits.OneAccountTest)
+        self.assertIsNotNone(self.ticket_row(tid)["wake_at"])
+        self.assertNotIn("PAUSED", self.cli("ls"))
         self.assertIn("[queued", self.status(tid))
 
     def test_a_session_that_moves_account_replaces_the_handoff_note(self):
