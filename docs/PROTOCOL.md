@@ -185,7 +185,9 @@ return `supervised: false` with an explanation in `detail`, shown by the panel.
 `host.info` carries three more that describe the process rather than the code:
 `started_at` (when this daemon came up), `restarts` (how many times it ever
 has — a restart is the one event a daemon cannot watch itself have, so it is
-counted on the way back in), and `last_update`.
+counted on the way back in), and `last_update`. It also carries `total_chats`
+and `total_cost_usd` across every chat in the database, archived or not, so a
+summary screen need not page through the archive to count them.
 
 `web`, on `update.status` and inside `host.info`'s `update`:
 
@@ -865,6 +867,7 @@ than on the list.
 | `chat.created` / `chat.updated` / `chat.deleted` | – | chat |
 | `groups.changed` / `chats.changed` | – | `{groups}` / `{chats}` — the full list, when another device changes a group |
 | `message.user` | ✓ | `{text, attachments, delivery_state?, queued?, from_chat?, from_name?}` — `delivery_state` is the current per-message ledger state; `queued` is its compatibility projection |
+| `message.transcribed` | ✓ | `{seq, text, attachments}` replaces the text and attachments of the existing user message at `data.seq`. Its own event sequence lets a reconnect catch up. The original history row also carries the result. |
 | `message.delivery` | ✓ | `{deliveries: [{seq, state}]}` — updates only the user rows with these event sequence numbers, including messages without a client ID |
 | `turn.started` | – | – |
 | `text.delta` | – | `{segment, text, reset?}` — the same `segment` appends to the same bubble; when `reset` is true, any open streaming bubble for `segment` is cleared first (and replaced with `text` when non-empty), so an aborted attempt that the provider retries leaves no partial fragment on screen |
@@ -1234,6 +1237,16 @@ Files stay under `~/.divan/uploads/<chat_id>/`. A HEIC picture, or one over
 copy, and `original` is the file as it was sent, kept beside it, which the
 agent is told of. The attachment is sent on as it came back, `original` with it.
 
+For a recorded note, `POST /upload?voice=1` returns the saved audio with
+`transcribing: true` before decoding it. Pass this attachment to `chat.send`
+with `use_transcript: true` only when the text is a placeholder for the voice.
+The daemon accepts the message durably, then measures the waveform and
+transcribes it in the background. Show progress on the received voice bubble
+until `message.transcribed` arrives or delivery is cancelled or fails. The
+recording stays playable when no words are found. Later sends in that chat
+keep their order. Other uploads and older daemons return any transcript in
+the upload response and need no later event.
+
 ## HTTP: files, both directions
 
 `GET /files?path=<abs>&token=<token>[&download=1]` serves a file to a client.
@@ -1425,7 +1438,7 @@ has no date says nothing about one rather than guessing.
 |---|---|---|
 | `account.list` | – | `{accounts: [{id, provider, label, logged_in, detail, plan, imported, has_key, expires_at, shared_with, is_default}], sharing?: {people}}` — `sharing` only where `account.share` would be answered (see *Sharing a sign-in*) |
 | `account.create` | `{provider, label, account_id?}` | account. `account_id` (the provider, `-` and hex) is a shared sign-in's id on the admin's daemon; `bad_request` when taken |
-| `account.login` | `{account_id, method?, email?, api_key?}` | `{started, provider, needs_code}` — the prompt goes **only to the asking socket**. `method` is one of the tool's `login_methods` ids, the first by default |
+| `account.login` | `{account_id, method?, email?, api_key?}` | `{started, provider, needs_code}` — the prompt and result go **only to the asking device**, replayed to its new socket if it reconnects or submits after a drop. `method` is one of the tool's `login_methods` ids, the first by default |
 | `account.login.submit` | `{account_id, code}` | – (Claude, and Gemini's `google` method: the code Google's page shows at the end) |
 | `account.login.cancel` | `{account_id}` | – |
 | `account.logout` | `{account_id}` | account |

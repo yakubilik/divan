@@ -16,14 +16,36 @@ import re
 
 MASK = "«redacted»"
 
-# a PEM block, however many lines it spans
-_PEM = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S)
+# a PEM block, however many lines it spans. Its body never holds five dashes in a row, so
+# a run of BEGIN lines without an END is read once, not once from each of them.
+_PEM = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?>[^-]*(?:-(?!----)[^-]*)*)"
+                  r"-----END [A-Z ]*PRIVATE KEY-----")
 
-# "CF_API_TOKEN=abc123", "password: hunter2nothanks", "the token is eyJ..."
+_CREDENTIAL_WORDS = (r"(?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|token|secret"
+                     r"|password|passwd|pwd|credential|bearer|private[_-]?key)")
+
+# "CF_API_TOKEN=abc123", "password: hunter2nothanks", '"client_secret": "…"', "the token
+# is eyJ...". A name is at most 64 word characters either side of the word in it, and starts
+# where a word does: a long line is then read once, not once from every place in it.
 _LABELLED = re.compile(
-    r"(?i)\b([A-Za-z0-9_]*(?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|token|secret"
-    r"|password|passwd|pwd|credential|bearer|private[_-]?key)[A-Za-z0-9_]*)"
-    r"(\s*[:=]\s*|\s+is\s+)(['\"]?)([^\s'\",;]{6,})")
+    r"(?i)(?<![A-Za-z0-9_])([A-Za-z0-9_]{0,64}" + _CREDENTIAL_WORDS + r"[A-Za-z0-9_]{0,64})"
+    r"(['\"]?\s*[:=]\s*|\s+is\s+)(['\"]?)([^\s'\",;]{6,})")
+
+# an HTTP credential after its header or scheme, whatever its shape: "Authorization: Bearer
+# 9f8e…", "Authorization: token …", "Bearer tok_…", "Basic dXNlcjpwYXNz"
+_AUTHORIZATION = re.compile(
+    r"(?i)(\bauthorization['\"]?\s*[:=]\s*['\"]?(?:[A-Za-z]+\s+)?)([^\s'\",;]{6,})")
+_SCHEME = re.compile(r"(?i)(\b(?:bearer|basic)\s+)([A-Za-z0-9._~+/\-]{6,}=*)")
+
+# "--token 9f8e…", "--db-password=…": a flag that names a credential, and its value. One
+# that names where the value is (`--token-file`, `--password-stdin`) is left alone.
+_FLAG = re.compile(
+    r"(?i)(?<![A-Za-z0-9_\-])(--?[A-Za-z0-9_\-]{0,64}" + _CREDENTIAL_WORDS + r"[A-Za-z0-9_\-]{0,64})"
+    r"(\s+|=)(['\"]?)([^\s'\"]{4,})")
+_FLAG_NAMES_A_PLACE = re.compile(r"(?i)(?:file|path|dir|stdin|env|name|id)$")
+
+# "postgres://user:hunter2@db": the password in a URL
+_URL_PASSWORD = re.compile(r"(?i)(\b[a-z][a-z0-9+.\-]{0,31}://[^\s/:@'\"]{0,256}:)([^\s/@'\"]{1,256})(?=@)")
 
 # shapes that are a credential and nothing else, whatever they are called
 _PREFIXED = re.compile(
@@ -51,7 +73,22 @@ def _labelled(m: re.Match) -> str:
     connector, value = m.group(2), m.group(4)
     if "=" not in connector and ":" not in connector and _is_prose(value):
         return m.group(0)
-    return f"{m.group(1)}{connector}{MASK}"
+    return f"{m.group(1)}{connector}{m.group(3)}{MASK}"
+
+
+def _schemed(m: re.Match) -> str:
+    """Keep the header and scheme, drop the credential; "Bearer tokens are…" and "the
+    Authorization: header" are prose."""
+    return m.group(0) if _is_prose(m.group(2)) else f"{m.group(1)}{MASK}"
+
+
+def _flagged(m: re.Match) -> str:
+    """Keep the flag, drop its value; not when the flag names where the value is, the
+    word after it is another flag or a variable, or it is prose ("the --token flag")."""
+    name, value = m.group(1), m.group(4)
+    if _FLAG_NAMES_A_PLACE.search(name) or value[0] in "-$" or (m.group(2) != "=" and _is_prose(value)):
+        return m.group(0)
+    return f"{name}{m.group(2)}{m.group(3)}{MASK}"
 
 
 def _is_slug(s: str) -> bool:
@@ -90,6 +127,10 @@ def _looks_random(s: str) -> bool:
 def scrub_text(text: str) -> str:
     out = _PEM.sub(MASK, text)
     out = _PREFIXED.sub(MASK, out)
+    out = _AUTHORIZATION.sub(_schemed, out)
+    out = _SCHEME.sub(_schemed, out)
+    out = _URL_PASSWORD.sub(lambda m: f"{m.group(1)}{MASK}", out)
+    out = _FLAG.sub(_flagged, out)
     out = _LABELLED.sub(_labelled, out)
     return _CANDIDATE.sub(lambda m: MASK if _looks_random(m.group(0)) else m.group(0), out)
 

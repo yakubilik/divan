@@ -9,7 +9,7 @@ import * as VideoThumbnails from 'expo-video-thumbnails';
 import { StatusBar } from 'expo-status-bar';
 import { useColors } from '../theme';
 import { fileUrl, useStore, useT, type Attachment } from '../store';
-import { Icon, Text } from './ui';
+import { Icon, Spinner, Text } from './ui';
 import { claim, fmt, nextSpeed, phase, playedBars, release, rememberSpeed, rememberedSpeed, seekFor, speedLabel, timeLabel, waveform } from '../voicenote';
 import { bubbleSize, isVideo, viewerSources } from '../media-size';
 import { openFile } from '../open-file';
@@ -397,7 +397,7 @@ export function VideoBubble({ item, stacked, group }: { item: Attachment; stacke
  *  than one the person spoke: it sits on the left under its file name, and
  *  nobody looked for speech in it. What a touch seeks to, which bubble keeps
  *  playing and what the time says are decided in `voicenote.ts`. */
-export function VoiceBubble({ item, sent }: { item: Attachment; sent?: boolean }) {
+export function VoiceBubble({ item, sent, hideProgress }: { item: Attachment; sent?: boolean; hideProgress?: boolean }) {
   const T = useT();
   const c = useColors();
   const { width: screen } = useWindowDimensions();
@@ -512,7 +512,12 @@ export function VoiceBubble({ item, sent }: { item: Attachment; sent?: boolean }
           </View>
         </View>
       </View>
-      {sent ? null : spoke ? (
+      {sent ? null : item.transcribing ? !hideProgress && (
+        <View testID="voice-transcribing" style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingRight: 4 }}>
+          <Spinner size={10} color={c.muted} />
+          <Text accessibilityLiveRegion="polite" style={{ fontSize: 12, color: c.muted }}>{T('voiceTranscribing')}</Text>
+        </View>
+      ) : spoke ? (
         <Text style={{ fontSize: 13, color: c.muted, fontStyle: 'italic', textAlign: 'right' }}>“{item.transcript}”</Text>
       ) : (
         <Text style={{ fontSize: 12, color: c.faint, fontStyle: 'italic' }}>{transcriptionOn ? T('noSpeech') : T('noTranscript')}</Text>

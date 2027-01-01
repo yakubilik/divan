@@ -5,7 +5,7 @@ import { C, R, SHADOW } from '../lib/theme';
 import { Dot, Icon, P, mono } from '../ui/kit';
 import { AgentOrb } from '../ui/orb';
 import { ORB_CONNECTING, orbOfCount } from '../lib/orb';
-import { ago, titleParts, uptime } from '../lib/format';
+import { ago, foldSearch, titleParts, uptime } from '../lib/format';
 import { hostAddr, hostName, useFleet, type HostSlot } from '../lib/fleet';
 import { createGroup, deleteChat, deleteGroup, renameGroup, updateChat } from '../lib/actions';
 import { hasChatDrag, hasSectionDrag, readChatDrag, readSectionDrag, setChatDrag, setSectionDrag } from '../lib/dnd';
@@ -373,7 +373,7 @@ function ChatRow({ chat, mark, projectMark, selected, onPick, onDrag, onArchive,
   const parts = titleParts(chat.title, chat.cwd, chat.project);
   const { title } = parts.head || !under ? parts : titleParts(chat.title, chat.cwd, under);
   const named = parts.head ?? chat.project ?? null;
-  const where = under || !named || named.toLocaleLowerCase('tr') === heading?.toLocaleLowerCase('tr') ? null : named;
+  const where = under || !named || foldSearch(named) === (heading ? foldSearch(heading) : '') ? null : named;
   return (
     <div
       style={{ position: 'relative' }}

@@ -30,7 +30,7 @@ def multipart(data):
             b'Content-Type: text/plain\r\n\r\n' + data + b'\r\n--dummy--\r\n')
 
 
-async def upload(srv, chunks, length=None, pause=None):
+async def upload(srv, chunks, length=None, pause=None, query=b""):
     messages = []
     consumed = []
     headers = [(b"content-type", b"multipart/form-data; boundary=dummy")]
@@ -50,12 +50,29 @@ async def upload(srv, chunks, length=None, pause=None):
         return {"type": "http.request", "body": chunk, "more_body": True}
     await srv.app({"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
                    "method": "POST", "path": "/upload", "raw_path": b"/upload",
-                   "query_string": b"", "scheme": "http", "headers": headers,
+                   "query_string": query, "scheme": "http", "headers": headers,
                    "client": ("127.0.0.1", 1234), "server": ("dummy", 80)},
                   receive, AsyncMock(side_effect=messages.append))
     status = next(m["status"] for m in messages if m["type"] == "http.response.start")
     body = b"".join(m.get("body", b"") for m in messages if m["type"] == "http.response.body")
     return status, body, consumed
+
+
+def test_recording_receipt_needs_only_the_saved_file(upload_server, monkeypatch):
+    hear = AsyncMock(return_value={"text": "spoken words"})
+    shape = Mock(return_value=[12, 45])
+    monkeypatch.setattr(server, "transcribe", hear)
+    monkeypatch.setattr(server, "peaks", shape)
+    part = multipart(b"recording").replace(b"note.txt", b"voice.m4a")
+    status, body, _ = asyncio.run(upload(upload_server, [part], query=b"voice=1"))
+    receipt = json.loads(body)
+    assert status == 200 and receipt["kind"] == "audio" and receipt["transcribing"]
+    assert server.Path(receipt["path"]).read_bytes() == b"recording"
+    hear.assert_not_awaited()
+    shape.assert_not_called()
+    _, body, _ = asyncio.run(upload(upload_server, [part]))
+    assert json.loads(body)["transcript"] == "spoken words"
+    assert json.loads(body)["peaks"] == [12, 45]
 
 
 @pytest.mark.parametrize("length", [None, 1, 1000])
