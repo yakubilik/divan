@@ -704,6 +704,10 @@ the socket's group one the daemons' users share, and in each person's
 talk_engine = "/Users/Shared/divan/talk.sock"
 ```
 
+Naming the engine is enough to turn calls on, with no `talk` line. A
+`talk = false` line still keeps them off (older daemons wrote one into every
+file): set it to `true`, or take it out.
+
 A daemon uses that socket only if it could not have been put there by just
 anybody: the socket and its folder must belong to this user, root or an
 administrator, and neither may be writable by everybody. (`/Users/Shared`

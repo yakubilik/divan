@@ -513,6 +513,7 @@ class Config:
         cfg.voice = raw.get("voice") is not False
         cfg.talk_engine = raw.get("talk_engine") if isinstance(raw.get("talk_engine"), str) else ""
         cfg.talk = cls._talk_on(raw)
+        cfg._talk_file = cls._talk_said(raw)
         for key in ("talk_voice_tr", "talk_voice_en"):
             if isinstance(raw.get(key), str) and raw[key]:
                 setattr(cfg, key, raw[key])
@@ -568,7 +569,30 @@ class Config:
             if change(fresh):
                 fresh._save()
 
+    def _unreadable(self) -> bool:
+        """Whether config.toml is there but is not TOML, said once per state of
+        the file. Every step of a save reads the file back to keep what was
+        written in it by hand, and cannot from a file it cannot read: writing
+        this process's copy over it would put every line back as it was before
+        the edit, the ones typed right with the one typed wrong. So a save waits
+        until the file reads again, and this process keeps its settings."""
+        try:
+            tomllib.loads(CONFIG_PATH.read_text())
+        except FileNotFoundError:
+            return False
+        except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
+            seen = _mtime(CONFIG_PATH)
+            if seen != getattr(self, "_unreadable_seen", None):
+                self._unreadable_seen = seen
+                log.error("config.toml cannot be read (%s); it is left as it is, and nothing is written "
+                          "to it until it can", exc)
+            return True
+        self._unreadable_seen = None
+        return False
+
     def _save(self) -> None:
+        if self._unreadable():
+            return
         # The tunnel's settings are only ever written by hand, so the file is
         # right and this process's copy may be stale. Written back unread, a
         # push token arriving would undo an edit nobody had asked the tunnel
@@ -616,7 +640,10 @@ class Config:
             "remote_control": self.remote_control,
             "terminal": self.terminal,
             "voice": self.voice,
-            "talk": self.talk,
+            # What the file said, not what it works out to (`_talk_on`): a
+            # `talk = false` written for a file that named no engine, or while
+            # voice was off, would keep calls off after either changed.
+            **({"talk": talk} if (talk := self._talk_written()) is not None else {}),
             "talk_engine": self.talk_engine,
             "talk_voice_tr": self.talk_voice_tr,
             "talk_voice_en": self.talk_voice_en,
@@ -799,6 +826,20 @@ class Config:
         self._disk_ids = set(raw)
         return True
 
+    def _talk_written(self) -> bool | None:
+        """The `talk` line a save writes: the file's own, or none when it had
+        none; this process's value only where the file would not say it."""
+        said = getattr(self, "_talk_file", None)
+        if said is None and self.talk != self._talk_on({"talk_engine": self.talk_engine, "voice": self.voice}):
+            said = self.talk
+        return said
+
+    @staticmethod
+    def _talk_said(raw: dict) -> bool | None:
+        """`talk` as the file has it: true, false, or None for no such line."""
+        said = raw.get("talk")
+        return said if isinstance(said, bool) else None
+
     @staticmethod
     def _talk_on(raw: dict) -> bool:
         """Calls are on when the file asks for them and nothing older says no."""
@@ -826,6 +867,10 @@ class Config:
         # or wrote it is a hand edit; one changed in memory (a test, a future
         # setting in the app) still wins.
         seen = getattr(self, "_hand_seen", {})
+        # `talk` is written as the file said it (see `_save`), unless this
+        # process turned calls on or off itself.
+        self._talk_file = (self.talk if "talk" in seen and self.talk != seen["talk"]
+                           else self._talk_said(raw))
         for key in self._hand_values():
             if key in raw:
                 on = (raw[key] is not False if key == "voice" else
