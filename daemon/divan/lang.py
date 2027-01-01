@@ -25,7 +25,7 @@ from pathlib import Path
 
 log = logging.getLogger("divan.lang")
 
-_cache: dict[tuple[str, str, str], dict] = {}
+_cache: dict[tuple[str, str, str], tuple[tuple[int, int, int] | None, dict]] = {}
 _told: set[tuple[str, str, str]] = set()
 # A language code and a pack name, as they may appear in a path.
 _LANG = re.compile(r"^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$")
@@ -137,13 +137,25 @@ def valid(lang: str, name: str) -> bool:
 def load(lang: str, name: str) -> dict:
     """The pack `<lang>/<name>.json` as a dict, or {} when it is missing,
     unreadable, not an object, or its name is not a plain relative path."""
+    if not valid(lang, name):
+        return {}
     root = lang_dir()
     key = (str(root), str(lang), str(name))
-    if key in _cache:
-        return _cache[key]
+    path = root / lang / f"{name}.json"
+    try:
+        st = path.stat()
+        stamp: tuple[int, int, int] | None = (st.st_mtime_ns, st.st_size, st.st_ino)
+    except OSError:
+        stamp = None
+    hit = _cache.get(key)
+    if hit is not None and hit[0] == stamp:
+        return hit[1]
+    if hit is not None:
+        _told.discard(key)
     data: dict = {}
-    if valid(lang, name):
-        path = root / lang / f"{name}.json"
+    if stamp is None:
+        _tell(key, "no language pack %s", path)
+    else:
         try:
             loaded = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
@@ -151,10 +163,11 @@ def load(lang: str, name: str) -> dict:
             else:
                 _tell(key, "language pack %s is not a JSON object", path)
         except FileNotFoundError:
+            stamp = None
             _tell(key, "no language pack %s", path)
         except (OSError, ValueError) as e:
             _tell(key, "language pack %s unreadable: %s", path, e)
-    _cache[key] = data
+    _cache[key] = (stamp, data)
     return data
 
 

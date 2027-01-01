@@ -515,7 +515,7 @@ def stub_host(db, accounts, sessions, **settings):
     host._sweep_later = host.swept.append
     for name in ("_limit_rows", "_sessions_on", "_pool_next", "_pool_next_for", "_pool_plan",
                  "_pool_on", "_pool_pick", "_pool_sweep", "_remember_limits", "_fresh_usage",
-                 "_recheck_blocked", "_pool_other_tool", "_handoff_note"):
+                 "_recheck_blocked", "_pool_other_tool", "_handoff_note", "_log_transcript"):
         setattr(host, name, getattr(Server, name).__get__(host))
     host._learn_steps = Server._learn_steps          # a staticmethod, not bound
     host.CODEX_PERM, host.SPOKEN = Server.CODEX_PERM, Server.SPOKEN
@@ -1410,6 +1410,27 @@ async def scenario_codex_edges(db) -> None:
               "an agent Codex lacks goes on to Gemini when Gemini has it", str(plan))
         check(stays(await pick(accounts=with_gemini, agent_id=server_mod.agents.CREATOR_ID)),
               "the agent creator never leaves Claude")
+
+        # The nightly memory digest attaches on every tool and has no agent file on disk.
+        server_mod.agents.find = lambda *a, **k: None
+        plan = await pick(accounts=with_gemini, agent_id=server_mod.agent_memory.DIGEST_ID, perm="bypass")
+        check(isinstance(plan, dict) and plan["provider"] == "codex" and plan["perm_mode"] == "bypass",
+              "the memory digest moves to Codex even with no agent file on disk", str(plan))
+        signed_out.add("cx")
+        plan = await pick(accounts=with_gemini, agent_id=server_mod.agent_memory.DIGEST_ID, perm="bypass")
+        check(isinstance(plan, dict) and plan["provider"] == "gemini" and plan["perm_mode"] == "bypass",
+              "the memory digest moves on to Gemini when Codex is unavailable", str(plan))
+        signed_out.clear()
+
+        # A spent Gemini chat moves to Claude when Claude has room.
+        gem_chat = db.create_chat(title="g", provider="gemini", model="gemini-4-neon-high", effort=None,
+                                  perm_mode="bypass", cwd="/tmp", account_id="gm")
+        db.append_event(gem_chat["id"], "turn.done", {})
+        host = stub_host(db, with_gemini, {})
+        host.limits.update({"gm": spent(4)})
+        plan = await host._pool_pick(gem_chat)
+        check(isinstance(plan, dict) and plan["provider"] == "claude" and plan["perm_mode"] == "bypass",
+              "a spent Gemini chat moves to Claude when Claude has room", str(plan))
     finally:
         server_mod.acct.refresh, server_mod.agents.find = real_refresh, real_find
 

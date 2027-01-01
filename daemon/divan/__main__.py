@@ -226,6 +226,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
                 self._captured_signals.clear()
 
         def handle_exit(self, sig, frame) -> None:
+            srv.stopping = True
             super().handle_exit(sig, frame)
             for s in (*servers, *boards):
                 s.should_exit = True
@@ -381,6 +382,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
             new commit within seconds.
             """
             await srv.restart_requested.wait()
+            srv.stopping = True
             print("update staged — stopping so the supervisor can restart us")
             for s in (*servers, *boards):
                 s.should_exit = True

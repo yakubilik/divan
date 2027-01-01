@@ -1155,6 +1155,8 @@ class Config:
             if remember:
                 self.revoked_tokens = [*self.revoked_tokens, gone.token_hash][-REVOKED_MAX:]
             self.save()
+            from . import link
+            link.drop_codes(by=device_id)
             return True
         return False
 

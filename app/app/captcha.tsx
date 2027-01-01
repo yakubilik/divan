@@ -89,17 +89,19 @@ export default function CaptchaScreen() {
         <View style={{ flex: 1, marginLeft: 6 }}>
           <Text numberOfLines={1} style={{ color: '#fff', fontSize: 16, fontWeight: '600' }}>{t(title)}</Text>
           {frame?.host !== undefined && (
-            <Text mono numberOfLines={1} style={{ color: '#bbb', fontSize: 12 }}>{frame.host || t('cUnknown')}</Text>
+            <Text mono numberOfLines={1} ellipsizeMode="head" style={{ color: '#bbb', fontSize: 12 }}>{frame.host || t('cUnknown')}</Text>
           )}
         </View>
         {!ended && (
-          <Pressable onPress={() => v.finish(true)} hitSlop={10} style={{ paddingHorizontal: 10 }}>
+          <Pressable disabled={v.finishing} onPress={() => v.finish(true)} hitSlop={10}
+            style={[{ paddingHorizontal: 10 }, v.finishing && { opacity: 0.5 }]}>
             <Text style={{ color: '#bbb', fontSize: 14 }}>{t('capGiveUp')}</Text>
           </Pressable>
         )}
         {!ended && (
-          <Pressable onPress={() => v.finish(false)} hitSlop={10}
-            style={{ paddingHorizontal: 14, height: 32, borderRadius: 16, justifyContent: 'center', backgroundColor: c.accent }}>
+          <Pressable disabled={v.finishing} onPress={() => v.finish(false)} hitSlop={10}
+            style={[{ paddingHorizontal: 14, height: 32, borderRadius: 16, justifyContent: 'center', backgroundColor: c.accent },
+                    v.finishing && { opacity: 0.5 }]}>
             <Text style={{ color: '#fff', fontSize: 14, fontWeight: '600' }}>{t('capDone')}</Text>
           </Pressable>
         )}

@@ -43,6 +43,10 @@ import logging
 import os
 import re
 import secrets as _secrets
+import shutil
+import socket
+import stat
+import struct
 import subprocess
 import time
 import urllib.parse
@@ -128,7 +132,7 @@ FOCUS_JS = """((follow) => {
   }
   return {x: r.left, y: r.top, w: r.width, h: r.height,
           secret: tag === 'input' && (e.type || '').toLowerCase() === 'password'};
-})()"""
+})"""
 #: What lands at a place on the picture, and so belongs to the frame it was
 #: made on. A key or text goes to the focused field whatever was shown since.
 PLACED = ("tap", "drag", "scroll")
@@ -156,14 +160,68 @@ class CaptchaError(Exception):
 
 # ── finding the browser ──────────────────────────────────────────────────────
 
-def debug_ports() -> list[int]:
-    """Every DevTools port a browser on this machine is listening on.
-
-    Read off the command lines of running browsers. A browser started with
-    `--remote-debugging-port=0` picked its own port and wrote it in its
-    profile's DevToolsActivePort, so that file is read for those."""
+def _port_owned(port: int) -> bool:
+    """Whether the IPv4 loopback listener on `port` belongs to this OS user."""
+    if not isinstance(port, int) or not (0 < port < 65536):
+        return False
+    if not hasattr(os, "getuid"):
+        return True
+    uid = os.getuid()
+    if Path("/proc/net/tcp").is_file():
+        loop4 = f"{struct.unpack('=I', socket.inet_aton('127.0.0.1'))[0]:08X}"
+        valid = {
+            "/proc/net/tcp": {loop4, "00000000"},
+            "/proc/net/tcp6": {"0" * 32, f"0000000000000000FFFF0000{loop4}"},
+        }
+        owners: set[int] = set()
+        for table, addrs in valid.items():
+            try:
+                lines = Path(table).read_text().splitlines()[1:]
+            except OSError:
+                continue
+            for line in lines:
+                parts = line.split()
+                if len(parts) <= 7 or parts[3] != "0A":
+                    continue
+                addr_hex, _, port_hex = parts[1].partition(":")
+                try:
+                    if int(port_hex, 16) == port and addr_hex.upper() in addrs:
+                        owners.add(int(parts[7]))
+                except ValueError:
+                    continue
+        return owners == {uid}
+    lsof = shutil.which("lsof", path=f"{os.environ.get('PATH', '')}:/usr/sbin:/sbin")
+    if lsof is None:
+        return False
     try:
-        out = subprocess.run(["ps", "-Ao", "args"], capture_output=True, text=True, timeout=5).stdout
+        out = subprocess.run([lsof, "-nP", "-a", "-u", str(uid), f"-i4TCP:{port}", "-sTCP:LISTEN", "-F", "un"],
+                             capture_output=True, text=True, timeout=5).stdout
+    except Exception:
+        return False
+    seen = set(out.splitlines())
+    return f"u{uid}" in seen and bool(seen & {f"n127.0.0.1:{port}", f"n*:{port}"})
+
+
+def _local_ws(ws_url: str, port: int) -> bool:
+    """Whether a tab's debugger socket stays on 127.0.0.1 and the chosen port."""
+    try:
+        u = urllib.parse.urlsplit(str(ws_url or ""))
+    except ValueError:
+        return False
+    return (u.scheme == "ws" and u.hostname == "127.0.0.1" and u.port == port
+            and not u.username and not u.password)
+
+
+def debug_ports() -> list[int]:
+    """Every DevTools port a browser of this user is listening on.
+
+    Read off the command lines of this user's running browsers. A browser
+    started with `--remote-debugging-port=0` picked its own port and wrote it
+    in its profile's DevToolsActivePort, so that file is read when owned by
+    this user."""
+    cmd = ["ps", "-U", str(os.getuid()), "-o", "args="] if hasattr(os, "getuid") else ["ps", "-Ao", "args"]
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=5).stdout
     except Exception:
         return []
     ports: list[int] = []
@@ -175,17 +233,27 @@ def debug_ports() -> list[int]:
         if port == 0:
             d = re.search(r"--user-data-dir=(\S+)", line)
             try:
-                port = int(Path(d.group(1)).joinpath("DevToolsActivePort").read_text().split()[0]) if d else 0
+                if d:
+                    active = Path(d.group(1)).joinpath("DevToolsActivePort")
+                    if hasattr(os, "getuid"):
+                        st = active.lstat()
+                        if stat.S_ISLNK(st.st_mode) or st.st_uid != os.getuid():
+                            active = None
+                    port = int(active.read_text().split()[0]) if active is not None else 0
             except Exception:
                 port = 0
-        if port and port not in ports:
+        if 0 < port < 65536 and port not in ports:
             ports.append(port)
     return ports
 
 
 def pages(port: int) -> list[dict]:
+    port = int(port)
+    if not _port_owned(port):
+        raise CaptchaError("no_browser", f"port {port} is not a browser of this user")
     with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=3) as r:
-        return [t for t in json.load(r) if t.get("type") == "page" and t.get("webSocketDebuggerUrl")]
+        return [t for t in json.load(r)
+                if t.get("type") == "page" and _local_ws(t.get("webSocketDebuggerUrl", ""), port)]
 
 
 # ── one page, over CDP ───────────────────────────────────────────────────────
@@ -256,25 +324,27 @@ class Page:
         return {"w": css.get("clientWidth", 0), "h": css.get("clientHeight", 0),
                 "px": css.get("pageX", 0), "py": css.get("pageY", 0), "dpr": max(1.0, dpr)}
 
-    async def boxes(self, extra: str | None = None) -> list[dict]:
-        """The captcha boxes on this page that can be seen right now, in
-        viewport coordinates, the largest first. A challenge parked off-screen
+    async def boxes(self, extra: str | None = None, *, known: bool = True) -> list[dict]:
+        """The boxes on this page that can be seen right now, in viewport
+        coordinates, the largest first. A challenge parked off-screen
         (reCAPTCHA keeps its picture grid at top:-9999 between rounds) is not
         one of them."""
-        # One query for every known box, so a frame costs a handful of calls
-        # rather than one per selector; a person's own selector goes on its
-        # own, where a typo in it cannot take the known ones down with it.
-        sels = ([extra] if extra else []) + [", ".join(FRAME_SELECTORS + PAGE_SELECTORS)]
+        # For a sign-in or code handover (`not known`), only the caller's own
+        # selector is looked for; for a captcha, the caller's selector comes
+        # first and the known widgets are a fallback when none matched.
+        sels = ([extra] if extra else []) + ([", ".join(FRAME_SELECTORS + PAGE_SELECTORS)] if known else [])
+        if not sels:
+            return []
         doc = await self("DOM.getDocument", depth=-1, pierce=True)
         root = doc["root"]["nodeId"]
         vp = await self.viewport()
         seen: set[int] = set()
-        out: list[dict] = []
         for sel in sels:
             try:
                 ids = (await self("DOM.querySelectorAll", nodeId=root, selector=sel))["nodeIds"]
             except CaptchaError:
                 continue
+            out: list[dict] = []
             for nid in ids:
                 if nid in seen:
                     continue
@@ -290,8 +360,10 @@ class Page:
                 if x + w <= 0 or y + h <= 0 or x >= vp["w"] or y >= vp["h"]:
                     continue
                 out.append({"node": nid, "x": x, "y": y, "w": w, "h": h, "sel": sel})
-        out.sort(key=lambda b: b["w"] * b["h"], reverse=True)
-        return out
+            if out:
+                out.sort(key=lambda b: b["w"] * b["h"], reverse=True)
+                return out
+        return []
 
     async def current_url(self) -> str:
         """Where the tab is now. From the navigation history, which needs no
@@ -340,6 +412,9 @@ def _within(focus: dict | None, box: dict) -> dict | None:
     """The focused field in 0..1 across the box shown, for the phone to mark
     it and to hide what is typed into a password field. Never its value."""
     if not focus or not box.get("w") or not box.get("h"):
+        return None
+    if (focus["x"] + focus["w"] <= box["x"] or focus["x"] >= box["x"] + box["w"]
+            or focus["y"] + focus["h"] <= box["y"] or focus["y"] >= box["y"] + box["h"]):
         return None
     return {"x": (focus["x"] - box["x"]) / box["w"], "y": (focus["y"] - box["y"]) / box["h"],
             "w": focus["w"] / box["w"], "h": focus["h"] / box["h"], "secret": bool(focus.get("secret"))}
@@ -409,6 +484,7 @@ class Case:
     until: tuple[str, str] | None = None
     start_url: str = ""
     focus: dict | None = None        # the focused field, viewport CSS px (login, code)
+    shown_host: str | None = None    # the host read for the last frame shown
     # The person scrolled the page: it is left where they put it, rather than
     # the focused field being brought back into the window, until a tap or a key.
     free: bool = False
@@ -471,15 +547,23 @@ class Desk:
             if url_match:
                 tabs = [t for t in tabs if url_match in (t.get("url") or "")]
             for t in tabs:
-                pg = Page(t["webSocketDebuggerUrl"])
+                ws_url = t.get("webSocketDebuggerUrl") or ""
+                if not _local_ws(ws_url, p):
+                    continue
+                if any(x.state == "open" and x.page.ws_url == ws_url for x in self.cases.values()):
+                    continue
+                pg = Page(ws_url)
                 try:
                     await pg.connect()
-                    found = [] if whole else await pg.boxes(selector)
+                    found = [] if whole else await pg.boxes(selector, known=reason == "captcha")
                 except Exception as exc:
                     await pg.close()
                     tried.append(f"{p} {t.get('url', '')[:60]}: {exc}")
                     continue
                 if not found and not (whole and (url_match or len(tabs) == 1)):
+                    await pg.close()
+                    continue
+                if any(x.state == "open" and x.page.ws_url == ws_url for x in self.cases.values()):
                     await pg.close()
                     continue
                 c = Case(id=_secrets.token_hex(8), chat_id=chat_id, port=p, url=t.get("url", ""),
@@ -519,16 +603,20 @@ class Desk:
                     await self.finish(c.id, "gone")
                     return
                 if (c.until and c.until[0] != "gone") or c.reason != "captcha":
+                    need = GONE_AFTER if c.selector and not (c.until and c.until[0] != "gone") else 1
                     try:
-                        if await self._over(c):
-                            await self.finish(c.id, "solved")
-                            return
+                        over = await self._over(c)
                     except CaptchaError as exc:
                         if exc.code == "browser_gone":
                             await self.finish(c.id, "gone")
                             return
+                        over = False
                     except Exception:
-                        pass
+                        over = False
+                    empty = empty + 1 if over else 0
+                    if empty >= need:
+                        await self.finish(c.id, "solved")
+                        return
                     continue
                 if await c.page.solved_token():
                     await self.finish(c.id, "solved")
@@ -536,7 +624,7 @@ class Desk:
                 if c.whole:
                     continue
                 try:
-                    found = await c.page.boxes(c.selector)
+                    found = await c.page.boxes(c.selector, known=c.reason == "captcha")
                 except CaptchaError as exc:
                     if exc.code == "browser_gone":
                         await self.finish(c.id, "gone")
@@ -578,9 +666,15 @@ class Desk:
         asyncio.get_running_loop().call_later(120, self.cases.pop, cid, None)
         return c.public()
 
-    async def wait(self, cid: str) -> dict:
+    async def wait(self, cid: str, *, cancel_on_drop: Callable[[], bool] | bool = False) -> dict:
         c = self.get(cid)
-        await c.done.wait()
+        try:
+            await c.done.wait()
+        except asyncio.CancelledError:
+            drop = cancel_on_drop() if callable(cancel_on_drop) else bool(cancel_on_drop)
+            if drop and c.state == "open":
+                await asyncio.shield(self.finish(cid, "cancelled"))
+            raise
         return c.public()
 
     async def frame(self, cid: str, width: int = FRAME_W, viewer: str = "") -> dict:
@@ -604,25 +698,28 @@ class Desk:
         if c.state != "open":
             return {"state": c.state}
         async with c.page.lock:
+            refresh = time.monotonic() - c.box_at >= BOX_FRESH_S or not c.box
+            if c.reason != "captcha" and refresh:
+                c.focus = await c.page.focused(follow=not c.free)
             vp = await c.page.viewport()
             # Where the page is now, with every picture of it: a page can move
             # to another site between two frames and look the same.
             try:
                 host = site(await c.page.current_url())
+                c.shown_host = host
             except Exception:                              # noqa: BLE001 — then nobody can say
                 host = ""
             if c.whole:
                 # A login or a code is the page as it is, never closed in on a
                 # field: the person taps the next one as on a page of their
                 # own. The focused field is only marked on it.
-                if c.reason != "captcha" and (time.monotonic() - c.box_at >= BOX_FRESH_S or not c.box):
-                    c.focus = await c.page.focused(follow=not c.free)
+                if refresh:
                     c.box_at = time.monotonic()
                 box = {"x": 0, "y": 0, "w": vp["w"], "h": vp["h"]}
-            elif c.box and time.monotonic() - c.box_at < BOX_FRESH_S:
+            elif not refresh:
                 box = c.box     # walking the whole DOM every frame halves the rate
             else:
-                found = await c.page.boxes(c.selector)
+                found = await c.page.boxes(c.selector, known=c.reason == "captcha")
                 if found:
                     b = found[0]
                     x0, y0 = max(0, b["x"] - PAD), max(0, b["y"] - PAD)
@@ -638,7 +735,9 @@ class Desk:
                              clip={"x": box["x"] + vp["px"], "y": box["y"] + vp["py"],
                                    "width": box["w"], "height": box["h"], "scale": scale})
             c.box = box
-            digest = hashlib.blake2b(f"{box}|{host}".encode() + r["data"].encode(), digest_size=12).hexdigest()
+            shown_focus = _within(c.focus, box) if c.reason != "captcha" else None
+            digest = hashlib.blake2b(f"{box}|{host}|{shown_focus}".encode() + r["data"].encode(),
+                                     digest_size=12).hexdigest()
             now = time.monotonic()
             had = c.sent.get(viewer) if viewer else None
             same = bool(had) and had[0] == digest and now - had[1] < VIEWER_IDLE_S
@@ -657,17 +756,30 @@ class Desk:
         out = {"state": c.state, "jpeg": r["data"], "w": box["w"], "h": box["h"], "frame": c.seq, "host": host}
         if c.reason != "captcha":
             out["reason"] = c.reason
-            out["focus"] = _within(c.focus, box)
+            out["focus"] = shown_focus
         return out
 
-    async def input(self, cid: str, actions: list[dict], frame: int | None = None) -> None:
+    async def input(self, cid: str, actions: list[dict], frame: int | None = None,
+                    host: str | None = None) -> None:
         """Touches, in 0..1 across the box of the frame the person was looking
         at (the challenge can replace the checkbox between two frames, and a
-        tap belongs to the picture it was made on). Nothing can land outside it."""
+        tap belongs to the picture it was made on). Nothing can land outside it,
+        or on a different site than the one the person was shown."""
         c = self.get(cid)
         if c.state != "open":
             raise CaptchaError("closed", "that captcha is already done")
         actions = actions[:20]
+        want_host = str(host) if host is not None else c.shown_host
+        if want_host is not None and callable(getattr(c.page, "current_url", None)):
+            try:
+                now_host = site(await c.page.current_url())
+            except CaptchaError as exc:
+                if exc.code == "browser_gone":
+                    raise
+                now_host = None
+            if now_host != want_host:
+                c.sent.clear()
+                raise CaptchaError("stale_frame", "the page moved to another site; wait for a fresh frame")
         # Only what lands at a place is held to the picture it was made on.
         # Keys go to the focused field: refusing them for a frame gone by
         # (twelve are kept, for every open view together) would drop letters
