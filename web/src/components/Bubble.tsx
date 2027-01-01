@@ -119,7 +119,10 @@ function inline(text: string, keyBase: string) {
         }}>{m[4]}</code>,
       );
     } else if (m[5] != null) {
-      out.push(<strong key={key} style={{ fontWeight: 600 }}>{m[5]}</strong>);
+      // Bold comes before a link in the pattern, so what it holds is read again
+      // for links and code: a bold link is still a link. It holds no asterisk,
+      // so this ends.
+      out.push(<strong key={key} style={{ fontWeight: 600 }}>{inline(m[5], key)}</strong>);
     } else if (m[6] != null) {
       out.push(<Link key={key} href={m[7]}>{m[6]}</Link>);
     } else {

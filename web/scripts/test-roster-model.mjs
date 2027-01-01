@@ -153,6 +153,35 @@ ok('…and the stored effort', select('Effort')?.value === 'max', select('Effort
 await pick('Model', '');
 ok('Default clears the model', JSON.stringify(sets().at(-1)) === JSON.stringify({ agent_id: 'user:coach', model: '' }));
 
+// ── the chat an agent opens on ──────────────────────────────────────────────
+// The held `home_chat_id` ('home') names no chat in the list: it was deleted.
+// The computer is asked, and its answer is the chat that opens.
+
+const opened = [];
+let home = async () => ({ chat_id: 'new-home' });
+useFleet.setState({ call: async (key, type, data) => {
+  asked.push({ key, type, data });
+  if (type === 'resident.home') return home();
+  if (type === 'routine.list') return { routines: [], runs: [] };
+  return { resident };
+} });
+await act(async () => {
+  root.render(React.createElement(Roster, { hostKey: 'mac', selected: null, onOpen: (k, c) => opened.push([k, c]) }));
+});
+const pressCoach = async () => {
+  await act(async () => {
+    document.querySelector('[role="button"][aria-label^="Coach"]').click();
+    await new Promise((r) => setTimeout(r, 0));
+  });
+};
+await pressCoach();
+ok('an agent whose home chat is gone opens on the one the computer names',
+  JSON.stringify(opened) === JSON.stringify([['mac', 'new-home']]), JSON.stringify(opened));
+home = async () => { throw new Error('offline'); };
+await pressCoach();
+ok('…and when the computer cannot be asked, the gone chat is not opened',
+  opened.length === 1, JSON.stringify(opened));
+
 // ── recovery after a failed resident.list, without a page reload ────────────
 
 const sockets = [];

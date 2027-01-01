@@ -192,6 +192,27 @@ try {
   assert.equal(upwardCalls, 1, 'scrolling toward the top loads an older page');
   await act(async () => root.render(null)); releaseScroll();
 
+  // Reading on while that page is on its way: it lands keeping the line the
+  // reader is on then, not the one they were on when it was asked for.
+  client.call = async () => ({ events: [event('older', 10)], truncated: true });
+  logs().forget(host, 'older');
+  const releaseMoved = logs().retain(host, 'older'); releases.push(releaseMoved);
+  await logs().open(host, 'older');
+  const slowPage = defer();
+  client.call = () => slowPage.promise;
+  await act(async () => root.render(React.createElement(OlderReader)));
+  const movedBox = document.getElementById('scroll');
+  let movedHeight = 1000;
+  Object.defineProperty(movedBox, 'scrollHeight', { get: () => movedHeight });
+  for (const top of [100, 20, 200]) {
+    await act(async () => { movedBox.scrollTop = top; movedBox.dispatchEvent(new dom.window.Event('scroll')); });
+  }
+  movedHeight = 1300;
+  await act(async () => { slowPage.resolve({ events: [event('older', 9)], truncated: false }); await flush(); });
+  assert.equal(current('older').firstSeq, 9);
+  assert.equal(movedBox.scrollTop, 500, 'a page that lands after the reader moved keeps the line they are on now');
+  await act(async () => root.render(null)); releaseMoved();
+
   // Reading older history is independent of the current live cursor.
   client.call = async () => ({ events: [event('older-failure', 10)], truncated: true });
   const releaseOlderFailure = logs().retain(host, 'older-failure'); releases.push(releaseOlderFailure);

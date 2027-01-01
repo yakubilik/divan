@@ -378,7 +378,7 @@ export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, 
   sending: boolean;
   onPopOut: () => void;
   onSend: (text: string, attachments: any[], clientId: string) => Promise<unknown>;
-  onInterrupt: () => void;
+  onInterrupt: () => unknown;
   onRespond: (requestId: string, d: 'allow' | 'allow_session' | 'deny', response?: ApprovalResponse) => unknown;
   onEdit: (f: Field) => void;
   /** Settles once the computer has answered, where the caller waits for it. */

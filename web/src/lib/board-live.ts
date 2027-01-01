@@ -65,7 +65,7 @@ export interface BoardLive {
   comment: (id: string, text: string) => Promise<void>;
   /** The admin's two. */
   answer: (id: string, text: string) => Promise<void>;
-  decide: (id: string, decision: 'approve' | 'reject', note: string) => Promise<void>;
+  decide: (id: string, decision: 'approve' | 'reject', note: string, digest?: string) => Promise<void>;
   /** The requests being decided: it can take the computer two minutes. */
   deciding: readonly string[];
   /** Any other write to the board (`board.item.plan`, `board.sprint.*`,
@@ -225,10 +225,10 @@ export function useBoardLive(key: string, open: string | null): BoardLive {
 
   // Not a `write`: it can take two minutes, and the board is not held for it.
   // Only what was asked before the answer is thrown away.
-  const decide = useCallback(async (id: string, decision: 'approve' | 'reject', note: string) => {
+  const decide = useCallback(async (id: string, decision: 'approve' | 'reject', note: string, digest = '') => {
     setDeciding((ids) => [...ids, id]);
     try {
-      const { item } = await decideBoardRequest(key, id, decision, note);
+      const { item } = await decideBoardRequest(key, id, decision, note, digest);
       now.current.turn += 1;
       settle(id, item);
     } finally {

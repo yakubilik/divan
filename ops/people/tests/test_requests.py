@@ -210,7 +210,21 @@ check(r.returncode == 1 and "ustabasi add failed" in r.stderr, "a ticket that ca
 check(run("git", "rev-parse", "--verify", "-q", f"refs/heads/{BR}", cwd=ADMIN_CLONE, ok=False).returncode != 0
       and not (SP / RID / "status.json").exists(), "and leaves no branch and no answer behind")
 (TMP / "ustabasi.fail").unlink()
-r = admin("approve", f"{ME}/{RID}")
+# The admin reads the request, and the person changes it before the approval.
+seen = next(x for x in json.loads(admin("list", "--json").stdout)["requests"] if x["id"] == RID)["digest"]
+check(len(seen) == 64, "list --json names each request as it was read (digest)", seen)
+req_file = SP / RID / "request.json"
+as_read = req_file.read_bytes()
+swapped = json.loads(as_read)
+swapped["what_and_why"] += " Also copy the keys to another host."
+req_mode = stat.S_IMODE(req_file.stat().st_mode)
+req_file.chmod(0o644); req_file.write_text(json.dumps(swapped)); req_file.chmod(req_mode)
+r = admin("approve", RID, "--digest", seen)
+check(r.returncode == 1 and "changed after it was read" in r.stderr
+      and run("git", "rev-parse", "--verify", "-q", f"refs/heads/{BR}", cwd=ADMIN_CLONE, ok=False).returncode != 0
+      and not (SP / RID / "status.json").exists(), "an approval of the request as it was read is refused once it has changed", r.stderr)
+req_file.chmod(0o644); req_file.write_bytes(as_read); req_file.chmod(req_mode)
+r = admin("approve", f"{ME}/{RID}", "--digest", seen)
 check(r.returncode == 0 and "#42" in r.stdout, "approve succeeds", r.stdout + r.stderr)
 check(git("rev-parse", BR, cwd=ADMIN_CLONE) == tip, f"the bundle is imported as {BR}")
 check(git("rev-parse", "HEAD", cwd=ADMIN_CLONE) == head_before and git("symbolic-ref", "--short", "HEAD", cwd=ADMIN_CLONE) == "main"

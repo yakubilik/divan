@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ApprovalForm } from './ApprovalForm';
 import { structuredInput, type ApprovalResponse } from '../lib/approval-input';
 import { C, R } from '../lib/theme';
@@ -9,7 +9,7 @@ import { isMoney, moneyWhy } from '../lib/money';
 import { tilde, toolSummary } from '../lib/format';
 import type { Chat } from '../lib/protocol';
 import { copyText } from '../lib/clipboard';
-import { sendError, t } from '../lib/i18n';
+import { locale, sendError, t } from '../lib/i18n';
 
 export interface Pending {
   hostKey: string;
@@ -46,11 +46,47 @@ function Line({ label, value, right }: { label: string; value: string; right?: s
   );
 }
 
+/** How long a request that has just come up takes no answer. When one is
+ *  answered and the next takes its place, the buttons are where they were: a
+ *  second press meant for the first, or a double click, would otherwise allow
+ *  a command nobody has read. */
+export const SETTLE_MS = 700;
+
+/** The dialog draws this much of the command before it says where it cut it. */
+const SHOWN_CHARS = 360;
+const SHOWN_LINES = 6;
+
+/** The whole of what would run: the command itself where the tool has one,
+ *  else the same field the daemon's one-line preview is made from, whole; the
+ *  preview only where the input has neither. */
+export function approvalText(tool: string, input: any, preview: string): string {
+  if (typeof input?.command === 'string' && input.command.trim()) return input.command;
+  for (const k of ['file_path', 'path', 'pattern', 'url', 'query', 'prompt', 'description']) {
+    const v = input?.[k];
+    if (typeof v === 'string' && v) return `${tool} ${v}`;
+  }
+  return preview || toolSummary(tool, input);
+}
+
+/** Where a long text is cut for the dialog: at most SHOWN_LINES lines and
+ *  SHOWN_CHARS characters; null when it fits whole. */
+export function cutAt(text: string): number | null {
+  let at = Math.min(text.length, SHOWN_CHARS);
+  let lines = 0;
+  for (let i = 0; i < at; i++) {
+    if (text[i] === '\n' && ++lines === SHOWN_LINES) { at = i; break; }
+  }
+  return at < text.trimEnd().length ? at : null;
+}
+
 /** Raised for approvals the daemon flagged as dangerous, on any paired
  *  computer. Quiet approvals stay in the conversation where they happened;
  *  this one blocks, because a destructive command waiting on a chat nobody has
- *  open is exactly the thing the panel is supposed to catch. */
-export function ApprovalModal({ pending, chat, queued, onRespond, onOpenChat, onClose }: {
+ *  open is exactly the thing the panel is supposed to catch.
+ *
+ *  Each request is a dialog of its own (keyed by its id): nothing said on one,
+ *  an error or an answer on its way, is carried over to the next. */
+export function ApprovalModal(props: {
   pending: Pending;
   chat: Chat | null;
   queued: number;
@@ -58,11 +94,36 @@ export function ApprovalModal({ pending, chat, queued, onRespond, onOpenChat, on
   onOpenChat: () => void;
   onClose: () => void;
 }) {
+  return <Dialog key={props.pending.requestId} {...props} />;
+}
+
+function Dialog({ pending, chat, queued, onRespond, onOpenChat, onClose }: Parameters<typeof ApprovalModal>[0]) {
   const [error, setError] = useState('');
-  async function decide(d: 'allow' | 'allow_session' | 'deny') {
-    try { await onRespond(d); setError(''); } catch (e: any) { setError(sendError(e)); }
+  // Locked while an answer is on its way, and for a moment after the request
+  // comes up.
+  const [busy, setBusy] = useState(false);
+  const [settled, setSettled] = useState(false);
+  const going = useRef(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setSettled(true), SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  const locked = busy || !settled;
+  async function once(run: () => unknown) {
+    if (going.current || !settled) return;
+    going.current = true;
+    setBusy(true);
+    try { await run(); } finally {
+      going.current = false;
+      setBusy(false);
+    }
   }
-  const command = pending.preview || toolSummary(pending.tool, pending.input);
+  const decide = (d: 'allow' | 'allow_session' | 'deny') => once(async () => {
+    try { await onRespond(d); setError(''); } catch (e: any) { setError(sendError(e)); }
+  });
+  const command = approvalText(pending.tool, pending.input, pending.preview);
+  const cut = cutAt(command);
+  const [whole, setWhole] = useState(false);
   const money = isMoney(pending.reason);
   return (
     <Modal onClose={onClose} width={560}>
@@ -105,10 +166,19 @@ export function ApprovalModal({ pending, chat, queued, onRespond, onOpenChat, on
           marginBottom: 14,
         }}>
           <span style={{ ...mono, fontSize: 13, color: C.faint, flexShrink: 0 }}>$</span>
-          <span style={{
-            ...mono, fontSize: 13, lineHeight: '19px', color: C.text2, flex: 1,
-            whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: 140, overflowY: 'auto',
-          }}>{command}</span>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div data-approval-command="" style={{
+              ...mono, fontSize: 13, lineHeight: '19px', color: C.text2,
+              whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+              ...(whole ? { maxHeight: '40vh', overflowY: 'auto' } : null),
+            }}>{cut == null || whole ? command : `${command.slice(0, cut)}…`}</div>
+            {cut != null && !whole && (
+              <button type="button" data-approval-whole="" onClick={() => setWhole(true)} style={{
+                ...mono, fontSize: 12, color: C.warn, background: 'transparent', border: 'none',
+                padding: 0, marginTop: 6, cursor: 'pointer', textAlign: 'left',
+              }}>{t('approvalShowWholeCommand', { n: command.length.toLocaleString(locale()) })}</button>
+            )}
+          </div>
           <button
             type="button" title={t('copy')}
             onClick={() => void copyText(command)}
@@ -146,13 +216,22 @@ export function ApprovalModal({ pending, chat, queued, onRespond, onOpenChat, on
 
         {error && <div role="alert">{error}</div>}
         <div style={{ display: 'flex', gap: 8 }}>
-          {structuredInput(pending.input) ? <ApprovalForm key={pending.requestId} input={pending.input} onDecide={onRespond} /> : <>
-          <Btn kind="danger" onClick={() => void decide('deny')}>{t('deny')}</Btn>
-          <Btn kind="primary" onClick={() => void decide('allow')}>{t('allow')}</Btn>
-          {!money && <Btn onClick={() => void decide('allow_session')}>{t('timelineAlwaysAllowThisSession')}</Btn>}
-          </>}
+          <fieldset disabled={locked} aria-busy={busy || undefined} style={{
+            display: 'flex', gap: 8, border: 0, margin: 0, padding: 0, minWidth: 0,
+          }}>
+            {structuredInput(pending.input)
+              // The form says its own errors, so what went wrong is handed back to it.
+              ? <ApprovalForm input={pending.input} onDecide={(d, response) => once(() => onRespond(d, response))} />
+              : <>
+                <Btn kind="danger" disabled={locked} onClick={() => void decide('deny')}>{t('deny')}</Btn>
+                <Btn kind="primary" disabled={locked} onClick={() => void decide('allow')}>{t('allow')}</Btn>
+                {!money && <Btn disabled={locked} onClick={() => void decide('allow_session')}>{t('timelineAlwaysAllowThisSession')}</Btn>}
+              </>}
+          </fieldset>
           <span style={{ flex: 1 }} />
-          <Btn kind="quiet" onClick={onOpenChat}>{t('approvalGoToTheChat')}</Btn>
+          {/* The chat is read with the dialog put away; its own timeline still
+              holds the request. */}
+          <Btn kind="quiet" onClick={() => { onOpenChat(); onClose(); }}>{t('approvalGoToTheChat')}</Btn>
         </div>
       </div>
     </Modal>
