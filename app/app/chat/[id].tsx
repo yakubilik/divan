@@ -346,6 +346,11 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   }, [id]);
 
   const items = useMemo(() => buildTimeline(events || []), [events]);
+  // Later messages have receipts too, but cannot skip the recording to reach the agent.
+  const firstVoice = useMemo(() => {
+    const note = items.find((i) => i.kind === 'user' && i.data.queued && i.data.attachments?.some((a: Attachment) => a.transcribing));
+    return note ? Number(note.key.slice(1)) : Infinity;
+  }, [items]);
   // How each options card was answered, from the conversation and the outbox.
   const answers = useMemo(() => chatOptionAnswers(items, outgoing, events), [items, outgoing, events]);
   const typed = useTypewriter(live?.text ?? '', live ? live.segment : null);
@@ -444,8 +449,10 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
 
   // ── sending ────────────────────────────────────────────────────────────
   async function sendNow(t: string, atts: Attachment[]) {
-    const voice = atts.find((a) => a.kind === 'audio');
+    const voice = atts.find((a) => a.transcribing) ?? atts.find((a) => a.kind === 'audio');
     const body = t || voice?.transcript || (voice ? T('voiceMessage') : T('lookAtFile'));
+    // Let the words replace only our placeholder, never a typed caption.
+    if (voice?.transcribing) atts = atts.map((a) => a === voice ? { ...a, use_transcript: !t } : a);
     // Into the outbox, which delivers it whenever the computer can be reached:
     // a connection that is coming back is not a reason to say anything. Only
     // a phone paired with no computer at all gets here with an error.
@@ -588,7 +595,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
     setUploading((n) => n + 1);
     let up: Attachment;
     try {
-      up = await uploadAttachment(id!, note.uri, `voice-${Date.now()}.m4a`);
+      up = await uploadAttachment(id!, note.uri, `voice-${Date.now()}.m4a`, true);
     } catch (e: any) {
       setVoice(note);
       putBack(t, atts);
@@ -761,7 +768,8 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
       case 'user': {
         const seq = item.key.startsWith('u') ? Number(item.key.slice(1)) : NaN;
         return <UserBubble text={item.data.text} attachments={item.data.attachments} queued={item.data.queued} held={item.data.held} onTicket={openTicket}
-          onSendNow={item.data.queued && !item.data.held && Number.isInteger(seq) && seq > 0 ? () => sendQueuedNow(seq) : undefined}
+          deliveryState={item.data.delivery_state}
+          onSendNow={item.data.queued && !item.data.held && Number.isInteger(seq) && seq > 0 && seq < firstVoice ? () => sendQueuedNow(seq) : undefined}
           from={item.data.from_chat ? String(item.data.from_name ?? '') : undefined}
           out={item.data.out} onOut={item.data.client_id ? () => onOutboxTap(item.data.client_id, item.data.error) : undefined} />;
       }
@@ -819,7 +827,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
                               from={accountLabel(item.data.from)} window={fullest(item.data.from)} reason={item.data.reason} />;
       default: return null;
     }
-  }, [id, respond, sendQueuedNow, T, accounts, limits, turnStart, progress, queueWords, boardWords, answers]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [id, respond, sendQueuedNow, firstVoice, T, accounts, limits, turnStart, progress, queueWords, boardWords, answers]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const composerBottom = kbVisible ? 8 : Math.max(insets.bottom - 4, 10);
 

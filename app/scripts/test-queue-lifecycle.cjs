@@ -9,6 +9,28 @@ const notice = '🔔 ustabasi #157 is done: Dummy task\n\nDummy result.\n\nYou f
 const event = (seq, event, data) => ({ seq, chat_id: 'dummy', event, data, ts: 1 });
 const user = (seq, text, state) => event(seq, 'message.user', { text, queued: true, ...(state ? { delivery_state: state } : {}) });
 const change = (seq, target, state) => event(seq, 'message.delivery', { deliveries: [{ seq: target, state }] });
+{
+  const audio = { kind: 'audio', path: '/dummy/note.m4a', name: 'note.m4a', duration: 7 };
+  const receipt = event(11, 'message.user', { delivery_state: 'pending', queued: true,
+    text: 'Voice message', attachments: [{ ...audio, transcribing: true }] });
+  const draw = (events, out) => {
+    const rows = buildTimeline(events);
+    assert.equal(rows.length, 1);
+    const data = rows[0].data;
+    return R.render('dark', h(UserBubble, { ...data, deliveryState: data.delivery_state, out }));
+  };
+  const pending = draw([receipt]);
+  assert(pending.includes('Sent · Transcribing…'));
+  assert(!/No speech detected|Sending…|>queued</.test(pending));
+  assert(!draw([receipt], 'sending').includes('Transcribing'));
+  assert(!draw([receipt, change(12, 11, 'cancelled')]).includes('Transcribing'));
+  const words = 'Spoken once';
+  const done = event(12, 'message.transcribed', { seq: 11, text: words,
+    attachments: [{ ...audio, transcript: words, peaks: [1, 50] }] });
+  const rendered = draw([receipt, done, change(13, 11, 'running')]);
+  assert.equal(rendered.split(words).length, 2);
+  assert(!rendered.includes('Transcribing'));
+}
 const history = [user(1, 'First dummy', 'running'), user(2, 'Second dummy', 'pending'), user(3, notice, 'held')];
 function badges(events, expected) {
   const rows = buildTimeline(events).filter((row) => row.kind === 'user');

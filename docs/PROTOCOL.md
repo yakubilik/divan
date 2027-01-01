@@ -869,6 +869,7 @@ than on the list.
 | `chat.created` / `chat.updated` / `chat.deleted` | – | chat |
 | `groups.changed` / `chats.changed` | – | `{groups}` / `{chats}` — the full list, when another device changes a group |
 | `message.user` | ✓ | `{text, attachments, delivery_state?, queued?, from_chat?, from_name?}` — `delivery_state` is the current per-message ledger state; `queued` is its compatibility projection |
+| `message.transcribed` | ✓ | `{seq, text, attachments}` replaces the text and attachments of the existing user message at `data.seq`. Its own event sequence lets a reconnect catch up. The original history row also carries the result. |
 | `message.delivery` | ✓ | `{deliveries: [{seq, state}]}` — updates only the user rows with these event sequence numbers, including messages without a client ID |
 | `turn.started` | – | – |
 | `text.delta` | – | `{segment, text, reset?}` — the same `segment` appends to the same bubble; when `reset` is true, any open streaming bubble for `segment` is cleared first (and replaced with `text` when non-empty), so an aborted attempt that the provider retries leaves no partial fragment on screen |
@@ -1237,6 +1238,16 @@ Files stay under `~/.divan/uploads/<chat_id>/`. A HEIC picture, or one over
 600 KB, is given to the model as a JPEG of at most 1600 px: `path` is that
 copy, and `original` is the file as it was sent, kept beside it, which the
 agent is told of. The attachment is sent on as it came back, `original` with it.
+
+For a recorded note, `POST /upload?voice=1` returns the saved audio with
+`transcribing: true` before decoding it. Pass this attachment to `chat.send`
+with `use_transcript: true` only when the text is a placeholder for the voice.
+The daemon accepts the message durably, then measures the waveform and
+transcribes it in the background. Show progress on the received voice bubble
+until `message.transcribed` arrives or delivery is cancelled or fails. The
+recording stays playable when no words are found. Later sends in that chat
+keep their order. Other uploads and older daemons return any transcript in
+the upload response and need no later event.
 
 ## HTTP: files, both directions
 

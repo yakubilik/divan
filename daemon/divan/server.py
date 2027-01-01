@@ -75,7 +75,7 @@ from . import naming
 from . import divan as divanmod
 from . import golive as golivemod
 from . import boarddoor
-from .session import (NEW_CHAT_TITLE, PROVIDER_FIELDS, PROVIDERS, TITLE_MAX, TITLE_SEP, SessionManager,
+from .session import (MAX_QUEUED, NEW_CHAT_TITLE, PROVIDER_FIELDS, PROVIDERS, TITLE_MAX, TITLE_SEP, SessionManager,
                       approval_gone, handoff_note, plain,
                       with_project)
 from .providers.claude_models import live_models as claude_live_models
@@ -493,6 +493,10 @@ def account_operation(handler):
     return serialized
 
 
+def _pending_voice(files) -> bool:
+    return any(isinstance(a, dict) and a.get("transcribing") is True for a in files or ())
+
+
 class Server:
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -541,6 +545,7 @@ class Server:
         self._recovery: asyncio.Task | None = None
         self._recovery_chats: dict[str, asyncio.Task] = {}
         self._send_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        self._voicing: dict[str, asyncio.Task] = {}
         self.accounts: dict[str, acct.Account] = {}
         self._notice_state: dict | None = None
         #: The newest queue notification the follower has gone past (`follow_tickets`).
@@ -2307,6 +2312,10 @@ class Server:
             except KeyError:
                 continue                      # the chat was deleted meanwhile
             for message in plan["messages"]:
+                if message[2] is not None and _pending_voice(message[1]):
+                    # The rest of this chat follows the recording in ledger order.
+                    self._start_voice(cid, message[2])
+                    break
                 try:
                     await sess.resume([message])
                 except Err as exc:
@@ -2937,7 +2946,8 @@ class Server:
                 file, chat_id = form.get("file"), form.get("chat_id", "")
                 if not isinstance(file, StarletteUploadFile) or not isinstance(chat_id, str):
                     raise HTTPException(422, "expected file and optional chat_id")
-                out = await self._save_upload(file, chat_id, authorization, cf_connecting_ip)
+                out = await self._save_upload(file, chat_id, authorization, cf_connecting_ip,
+                                              voice=request.query_params.get("voice") == "1")
             except MultiPartException as exc:
                 raise HTTPException(400, exc.message)
             finally:
@@ -2947,7 +2957,9 @@ class Server:
                     for spool in parser._files_to_close_on_error:
                         spool.close()
                 await workers.thread(close_spools)
-        return await self._transcribe_upload(out)
+        # A recorded voice note is about to be sent. Its chat owns the
+        # decoding, so even the waveform cannot hold up the upload receipt.
+        return out if out.get("transcribing") else await self._transcribe_upload(out)
 
     async def upload(self, file: UploadFile = File(...), chat_id: str = Form(""), authorization: str = Header(default=""),
                      cf_connecting_ip: str | None = Header(default=None)) -> dict:
@@ -2966,7 +2978,7 @@ class Server:
             raise
 
     async def _save_upload(self, file: UploadFile, chat_id: str, authorization: str,
-                           cf_connecting_ip: str | None) -> dict:
+                           cf_connecting_ip: str | None, *, voice: bool = False) -> dict:
         self._device(authorization, cf_connecting_ip)
         safe_chat = "".join(c for c in (chat_id or "misc") if c.isalnum())[:32] or "misc"
         # The name arrives percent-encoded. Without decoding it the `%` was then
@@ -3009,7 +3021,9 @@ class Server:
             if original is not None:
                 # The file as it was sent, beside the copy the model reads.
                 result["original"] = str(original)
-            if kind == "audio":
+            if kind == "audio" and voice:
+                result["transcribing"] = True
+            elif kind == "audio":
                 shape = peaks(target)
                 if shape:
                     result["peaks"] = shape
@@ -5544,6 +5558,86 @@ class Server:
     # within seconds or minutes; anything older is found in the delivery ledger.
     SENT_KEEP = 2000
 
+    @staticmethod
+    def _voice_path(cid: str, a: dict) -> Path:
+        # A chat.send attachment is client input. Only decode a direct upload
+        # for this chat, never a path elsewhere on the computer.
+        try:
+            path = Path(a["path"])
+            root = UPLOAD_DIR.resolve()
+            if (a.get("kind") == "audio" and cid.isalnum() and path.parent == UPLOAD_DIR / cid
+                    and not path.is_symlink() and path.resolve(strict=True).parent == root / cid
+                    and path.is_file() and KINDS.get(path.suffix.lower()) == "audio"):
+                return path
+        except (KeyError, OSError, TypeError, ValueError, RuntimeError):
+            pass
+        raise Err("delivery_failed", "This recording is unavailable. Attach it again and resend.")
+
+    def _start_voice(self, cid: str, seq: int) -> None:
+        if cid in self._voicing:
+            return
+        task = self._voicing[cid] = asyncio.create_task(self._deliver_voice(cid, seq))
+        self._dispatches.add(task)
+        task.add_done_callback(self._dispatches.discard)
+
+    async def _transcribe_note(self, cid: str, text: str, files: list[dict]) -> str:
+        for a in files:
+            if a.pop("transcribing", False) is not True:
+                continue
+            path = await workers.run(self._voice_path, cid, a)
+            use_text = a.pop("use_transcript", False) is True
+            a.pop("transcript", None)
+            shape = await workers.run(peaks, path)
+            if shape:
+                a["peaks"] = shape
+            heard = await transcribe(path)
+            if heard and heard.get("text"):
+                words = await self.sessions.get(cid)._capture_secrets(heard["text"])
+                a["transcript"] = words
+                if use_text:
+                    text = words
+        return text
+
+    async def _deliver_voice(self, cid: str, seq: int) -> None:
+        """One reader per chat. The ledger, not the socket or the recording
+        screen, owns this note and anything sent while it is being decoded."""
+        try:
+            while True:
+                # Check for another arrival under the admission lock. Never
+                # hold it across decoding: the next send gets its own receipt.
+                async with self._send_locks.setdefault(cid, asyncio.Lock()):
+                    rows = self.db.deliveries(cid, ("pending",) if self.draining else ("pending", "held"))
+                    msg = next((row for row in rows if row["seq"] >= seq), None)
+                    if msg is None:
+                        return
+                    seq = msg["seq"] + 1
+                try:
+                    text, files = msg["text"], msg["attachments"]
+                    if _pending_voice(files):
+                        if msg["state"] == "held":
+                            await self.sessions.get(cid)._broadcast_delivery(self.db.delivery_state(msg["seq"], "pending"))
+                        text = await self._transcribe_note(cid, text, files)
+                        event = self.db.finish_voice(cid, msg["seq"], text, files)
+                        if event is None:
+                            continue
+                        await self.sessions.get(cid)._broadcast_delivery(event)
+                        await self._route_first(cid, text, msg["seq"])
+                    await self.sessions.get(cid).release(text, files, msg["seq"], steer=True)
+                except Exception as exc:
+                    if self.db.get_chat(cid) is None:
+                        return
+                    failure = self.db.delivery_state(msg["seq"], "failed")
+                    if failure:
+                        sess = self.sessions.get(cid)
+                        await sess._broadcast_delivery(failure)
+                        # This failure does not finish another turn already in progress.
+                        await sess._broadcast_delivery(self.db.append_event(cid, "turn.error", {
+                            "message": f"This message could not start: {exc}"}))
+                    log.warning("could not deliver message %s in %s: %s", msg["seq"], cid, exc)
+        finally:
+            if self._voicing.get(cid) is asyncio.current_task():
+                self._voicing.pop(cid)
+
     async def h_chat_send(self, dev: Device, d: dict, ws: WebSocket | None = None) -> dict:
         text = str(d.get("text") or "").strip()
         if not text:
@@ -5556,6 +5650,7 @@ class Server:
         elif _scripted(getattr(self, "conns", {}), ws) and (self.db.get_chat(chat_id) or {}).get("background"):
             sender = {**(sender or {}), "quiet": True}
         client_id = str(d.get("client_id") or "")[:100] or None
+        voicing = getattr(self, "_voicing", {})
         key = (chat_id, client_id)
         answer = None
         if client_id:
@@ -5597,20 +5692,33 @@ class Server:
                 if existing:
                     if existing["state"] == "failed":
                         raise Err("delivery_failed", "This message could not start. Send it again to retry.")
-                    if existing["state"] in ("pending", "running", "held") and not self.draining:
+                    if (existing["state"] in ("pending", "running", "held") and not self.draining
+                            and chat_id not in voicing):
                         older = [(m["text"], m.get("attachments") or [], m["seq"])
                                  for m in self.db.deliveries(chat_id, ("pending", "held", "running"))
                                  if m["seq"] < existing["seq"]]
                         if older:
                             await self._resume_plans([{"chat_id": chat_id, "messages": older}])
-                        await self.sessions.get(chat_id).release(existing["text"], existing.get("attachments") or [], existing["seq"])
+                        if _pending_voice(existing.get("attachments")):
+                            self._start_voice(chat_id, existing["seq"])
+                        elif chat_id not in voicing:
+                            await self.sessions.get(chat_id).release(existing["text"], existing.get("attachments") or [], existing["seq"])
                     ack = {"accepted": True, "queued": bool(existing.get("queued")), "client_id": client_id}
                     if existing.get("held"):
                         ack["held"] = True
                     if existing.get("ack"):
                         ack = json.loads(existing["ack"])
                 else:
-                    await self._route_first(chat_id, text)
+                    files = d.get("attachments")
+                    voice = _pending_voice(files)
+                    if voice:
+                        for a in files:
+                            if not isinstance(a, dict):
+                                raise Err("delivery_failed", "Invalid recording attachment.")
+                            if a.get("transcribing") is True:
+                                await workers.run(self._voice_path, chat_id, a)
+                    else:
+                        await self._route_first(chat_id, text)
                     if self.draining:
                         ack = await self._hold(self.sessions.get(chat_id), chat_id, text, d.get("attachments"), client_id, phone, sender, via)
                     else:
@@ -5618,14 +5726,22 @@ class Server:
                         # preparation must not block or revive on a fresh send.
                         older = [(m["text"], m.get("attachments") or [], m["seq"])
                                  for m in self.db.deliveries(chat_id, ("pending", "held", "running"))]
-                        if older:
+                        if older and chat_id not in voicing:
                             await self._resume_plans([{"chat_id": chat_id, "messages": older}])
                         if dev is not None and (prev := self.db.get_chat(chat_id)) and \
                                 (prev.get("done_at") or 0) > (prev.get("seen_at") or 0):
                             self.db.mark_chat(chat_id, seen_at=time.time())
-                        queued = await self.sessions.get(chat_id).send(text, d.get("attachments"), client_id=client_id,
-                                              silent=bool(d.get("silent")) and not client_id and sender is None,
-                                              phone=phone, sender=sender, via=via)
+                        session = self.sessions.get(chat_id)
+                        if voice or chat_id in voicing:
+                            if len(self.db.deliveries(chat_id, ("pending",))) >= MAX_QUEUED:
+                                raise Err("busy", "too many queued messages")
+                            receipt = await session.defer(text, files, client_id, phone, sender, via)
+                            self._start_voice(chat_id, receipt["seq"])
+                            queued = True
+                        else:
+                            queued = await session.send(text, files, client_id=client_id,
+                                                        silent=bool(d.get("silent")) and not client_id and sender is None,
+                                                        phone=phone, sender=sender, via=via)
                         ack = {"accepted": True, "queued": queued,
                                **({"client_id": client_id} if client_id else {})}
             if answer is not None:
@@ -5670,7 +5786,7 @@ class Server:
     #: the general one the phone opens chats with.
     ROUTE_FROM = {None, "", "hermes"}
 
-    async def _route_first(self, chat_id: str, text: str) -> None:
+    async def _route_first(self, chat_id: str, text: str, seq: int | None = None) -> None:
         """Hand a new chat to the agent its first message is about.
 
         A chat opened with the general agent (or none) whose first line is,
@@ -5684,7 +5800,7 @@ class Server:
             return
         if (chat.get("agent_id") or "").split(":", 1)[-1] not in self.ROUTE_FROM:
             return
-        if self.db.tail_events(chat_id, ("message.user",), limit=1):
+        if self.db.first_message(chat_id) != seq:
             return
         home = self._account(chat.get("account_id"), chat["provider"]).home
         to = await asyncio.to_thread(agents.route, text, home, chat.get("cwd"))
@@ -5709,6 +5825,10 @@ class Server:
         failed = set()
         for m in self.db.deliveries():
             if m["chat_id"] in failed:
+                continue
+            if _pending_voice(m.get("attachments")):
+                self._start_voice(m["chat_id"], m["seq"])
+            if m["chat_id"] in getattr(self, "_voicing", {}):
                 continue
             try:
                 sess = self.sessions.get(m["chat_id"])
@@ -5744,12 +5864,17 @@ class Server:
         return {"chat": chat}
 
     async def h_chat_interrupt(self, dev: Device, d: dict) -> dict:
-        s = self.sessions.peek(d["chat_id"])
+        cid = d["chat_id"]
+        s = self.sessions.peek(cid)
         if s:
             await s.interrupt()
+            # A cancelled recording cannot hold the next send behind its decoder.
+            # A new receipt may already have arrived while the provider stopped.
+            if cid in getattr(self, "_voicing", {}) and not self.db.deliveries(cid, ("pending", "held")):
+                self._voicing.pop(cid).cancel()
         # Stop always works: a chat still drawn working with no turn behind
         # it is put back to idle now, not at the reaper's next round.
-        await self.sessions.settle(d["chat_id"])
+        await self.sessions.settle(cid)
         return {}
 
     async def h_chat_send_now(self, dev: Device, d: dict) -> dict:

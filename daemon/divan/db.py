@@ -448,6 +448,23 @@ class DB:
             "WHERE d.chat_id=? AND d.client_id=?", (chat_id, client_id))
         return {"attachments": [], **json.loads(row["payload"]), **dict(row)} if row else None
 
+    def finish_voice(self, chat_id: str, seq: int, text: str, files: list[dict]) -> dict | None:
+        """Update history and append the change for readers past the receipt,
+        in one transaction. A stopped or deleted message stays stopped."""
+        with self._lock, self._c:
+            row = self._one("SELECT e.payload FROM events e JOIN deliveries d ON e.seq=d.seq "
+                            "WHERE e.chat_id=? AND e.seq=? AND d.state IN ('pending','held')", (chat_id, seq))
+            if not row:
+                return None
+            change = secret_values.scrub_obj({"text": text, "attachments": files})
+            self._c.execute("UPDATE events SET payload=? WHERE seq=?",
+                            (utf8.dumps({**json.loads(row["payload"]), **change}), seq))
+            return self.append_event(chat_id, "message.transcribed", {"seq": seq, **change})
+
+    def first_message(self, chat_id: str) -> int | None:
+        row = self._one("SELECT MIN(seq) FROM events WHERE chat_id=? AND type='message.user'", (chat_id,))
+        return row[0] if row else None
+
     def delivery_state(self, seq: int, state: str, turn_id: str | None = None) -> dict | None:
         with self._lock, self._c:
             changed = self._c.execute("UPDATE deliveries SET state=?, turn_id=?, "

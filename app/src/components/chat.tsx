@@ -36,8 +36,9 @@ import { NOTICE_PILL, NOTICE_ROW, STACK_GAP, type RowStatus } from '../task-row'
 import { DetailLine, TaskRow } from './task-row';
 import type { OutState } from '../outbox';
 
-export function UserBubble({ text, attachments, queued, held, onSendNow, onTicket, out, onOut, from }: {
+export function UserBubble({ text, attachments, queued, held, deliveryState, onSendNow, onTicket, out, onOut, from }: {
   text: string; attachments?: Attachment[]; queued?: boolean; held?: boolean; onSendNow?: () => void; onTicket?: (n: number) => void;
+  deliveryState?: string;
   /** The sending agent's name, on a note another agent's chat sent here
    *  (`from_chat` / `from_name` on the event): drawn as one line, not a bubble. */
   from?: string;
@@ -58,7 +59,7 @@ export function UserBubble({ text, attachments, queued, held, onSendNow, onTicke
   // A voice note sent on its own carries its transcript, or a placeholder
   // when there was none, as the message text; the bubble already says both.
   const T = useT();
-  const textIsTranscript = voices.length > 0 && (text === T('voiceMessage') || voices.some((v) => v.transcript && v.transcript === text));
+  const textIsTranscript = voices.some((v) => v.use_transcript || text === T('voiceMessage') || v.transcript === text);
   const media = images.length > 0 || videos.length > 0;
   if (from !== undefined) return <AgentNoteRow from={from} text={text} attachments={atts} queued={!!queued} />;
   if (notice) {
@@ -73,7 +74,8 @@ export function UserBubble({ text, attachments, queued, held, onSendNow, onTicke
     <View style={{ alignSelf: 'flex-end', maxWidth: '80%', alignItems: 'flex-end', gap: media ? 4 : 6 }}>
       {images.length > 0 && <ImageGroup items={images} group={group} />}
       {videos.map((v) => <VideoBubble key={v.path} item={v} stacked={images.length > 0} group={group} />)}
-      {voices.map((v) => <VoiceBubble key={v.path} item={v} />)}
+      {voices.map((v) => <VoiceBubble key={v.path} item={v}
+        hideProgress={!!out || held || deliveryState === 'cancelled' || deliveryState === 'failed'} />)}
       {files.map((f) => <FileChip key={f.path} item={f} />)}
       {!!text && !textIsTranscript && (
         <View style={{ backgroundColor: c.bubble, borderWidth: 1, borderColor: out === 'failed' ? c.danger : c.line,
@@ -90,7 +92,7 @@ export function UserBubble({ text, attachments, queued, held, onSendNow, onTicke
           <Text style={{ fontSize: 12, lineHeight: 17, color: c.faint, flexShrink: 1 }}>{T('tnHeld')}</Text>
         </View>
       )}
-      {queued && !out && !held && (
+      {queued && !out && !held && !voices.some((v) => v.transcribing) && (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
           <AgentOrb state={ORB_QUEUED} label={T('tnQueued')} />
           <Text mono style={{ fontSize: 11, color: c.faint }}>{T('tnQueued')}</Text>
