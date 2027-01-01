@@ -736,8 +736,9 @@ def _status(acc: Account, real: Account) -> Account:
     try:
         logged_in, detail, plan, data = _ask(acc)
     except Exception as exc:
-        log.warning("account=%s: the %s CLI gave no sign-in status (%s); %s", acc.id, acc.provider,
-                    (str(exc) or type(exc).__name__)[:120],
+        why = (f"no answer in {exc.timeout:g} s" if isinstance(exc, subprocess.TimeoutExpired)
+               else str(exc)[:120] or type(exc).__name__)
+        log.warning("account=%s: the %s CLI gave no sign-in status (%s); %s", acc.id, acc.provider, why,
                     "keeping its last answer" if real.answered else "not known to be signed in")
         if not real.answered:
             acc.__dict__.update(UNKNOWN)
