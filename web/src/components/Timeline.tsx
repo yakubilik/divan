@@ -1,7 +1,7 @@
 import { ApprovalForm } from './ApprovalForm';
 import { HandoverCard } from './Handover';
 import { structuredInput, type ApprovalResponse } from '../lib/approval-input';
-import { memo, useCallback, useId, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { C, MEDIA, R } from '../lib/theme';
 import { Elapsed, Icon, P, Shimmer, mono } from '../ui/kit';
 import { AgentOrb } from '../ui/orb';
@@ -333,6 +333,9 @@ function PersonBubble({ item, hostKey, onTicket, onSendNow }: {
   onSendNow?: ((seq: number) => unknown) | null;
 }) {
   const [sending, setSending] = useState(false);
+  /** Why the last press on Send now did not go: the message is still queued,
+   *  and the button alone would not say that anything was tried. */
+  const [refused, setRefused] = useState('');
   const notice = useMemo(
     () => (item.attachments?.length ? null : ticketNotice(item.text)), [item.text, item.attachments]);
   if (notice) {
@@ -348,7 +351,10 @@ function PersonBubble({ item, hostKey, onTicket, onSendNow }: {
   const pressSendNow = () => {
     if (!onSendNow || seq == null || sending) return;
     setSending(true);
-    Promise.resolve(onSendNow(seq)).catch(() => {}).finally(() => setSending(false));
+    setRefused('');
+    Promise.resolve(onSendNow(seq))
+      .catch((e: any) => setRefused(sendError(e)))
+      .finally(() => setSending(false));
   };
   return (
     <Bubble>
@@ -374,6 +380,7 @@ function PersonBubble({ item, hostKey, onTicket, onSendNow }: {
               }}
             >{tl('timelineSendNow')}</button>
           )}
+          {!!refused && <span role="alert" data-send-now-error="" style={{ color: C.danger, whiteSpace: 'normal' }}>{refused}</span>}
         </div>
       )}
       <Attachments list={item.attachments} hostKey={hostKey} />
@@ -507,11 +514,17 @@ function DiffBody({ input }: { input: any }) {
  *  about in a chip. After the Tool Chips on beautifului.dev — forty of these
  *  are a list one can read down, where forty cards were a wall. The row opens
  *  on what the tool said back (or the thought, or the edit's diff). */
-function StepRow({ step, open, onToggle }: { step: Step; open: boolean; onToggle: (id: string) => void }) {
+function StepRow({ step, open, live, onToggle }: {
+  step: Step; open: boolean;
+  /** The run this step is in is still going. A tool a finished turn left
+   *  without a result is not running: it is over, with nothing said back. */
+  live: boolean;
+  onToggle: (id: string) => void;
+}) {
   const face = stepFace(step);
   const tool = step.kind === 'tool' ? step : null;
   const bad = !!tool?.isError;
-  const running = !!tool?.running;
+  const running = live && !!tool?.running;
   const work = workOf(step);
   const glyph = bad ? P.x : WORK_ICON[work] ?? P.terminal;
   const isEdit = !!tool && (tool.tool === 'Edit' || tool.tool === 'Write');
@@ -567,14 +580,70 @@ function StepRow({ step, open, onToggle }: { step: Step; open: boolean; onToggle
   );
 }
 
+/** How long an approval that has just come up takes no answer. One answered
+ *  is followed, as the conversation moves on, by the next one drawn where the
+ *  eye and the pointer already are: a second press meant for the first, or a
+ *  double click, would otherwise allow a command nobody has read. */
+export const APPROVAL_SETTLE_MS = 700;
+
+/** The card draws this much of what would run before it says where it cut it. */
+const SHOWN_CHARS = 360;
+const SHOWN_LINES = 6;
+
+/** What an approval lets run, whole: the command where the tool has one, else
+ *  every field of its input — a file's content, a call's arguments — and the
+ *  one-line preview only where the input says nothing. */
+function approvalBody(tool: string, input: any, preview: string): string {
+  if (typeof input?.command === 'string' && input.command.trim()) return input.command;
+  if (input && typeof input === 'object' && !Array.isArray(input)) {
+    const lines = Object.entries(input)
+      .filter(([, v]) => v != null && v !== '')
+      .map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v, null, 2)}`);
+    if (lines.length) return lines.join('\n');
+  }
+  return preview || toolSummary(tool, input);
+}
+
+/** Where a long text is cut on the card: at most SHOWN_LINES lines and
+ *  SHOWN_CHARS characters; null when it fits whole. */
+function cutAt(text: string): number | null {
+  let at = Math.min(text.length, SHOWN_CHARS);
+  let lines = 0;
+  for (let i = 0; i < at; i++) {
+    if (text[i] === '\n' && ++lines === SHOWN_LINES) { at = i; break; }
+  }
+  return at < text.trimEnd().length ? at : null;
+}
+
 function Approval({ item, onRespond }: {
   item: Extract<Item, { kind: 'approval' }>;
   onRespond: (d: 'allow' | 'allow_session' | 'deny', response?: ApprovalResponse) => unknown;
 }) {
   const [error, setError] = useState('');
-  async function decide(d: 'allow' | 'allow_session' | 'deny') {
-    try { await onRespond(d); setError(''); } catch (e: any) { setError(sendError(e)); }
+  // Locked for a moment after it comes up, and while an answer is on its way.
+  const [ready, setReady] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const going = useRef(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setReady(true), APPROVAL_SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  const locked = busy || !ready;
+  async function track(run: () => unknown) {
+    going.current = true;
+    setBusy(true);
+    try { await run(); } finally {
+      going.current = false;
+      setBusy(false);
+    }
   }
+  async function decide(d: 'allow' | 'allow_session' | 'deny') {
+    if (going.current || !ready) return;
+    await track(async () => {
+      try { await onRespond(d); setError(''); } catch (e: any) { setError(sendError(e)); }
+    });
+  }
+  const [whole, setWhole] = useState(false);
   const settled = item.decision != null;
   const money = isMoney(item.reason);
   const word = item.decision === 'allow' ? tl('wordAllowed')
@@ -611,33 +680,59 @@ function Approval({ item, onRespond }: {
         <div style={{ fontSize: 14, lineHeight: '21px', color: settled ? C.mute : C.text }}>
           <Marked text={moneyWhy(item.input, item.reason)} quiet={settled} />
         </div>
-      ) : <div style={{
+      ) : structuredInput(item.input) ? <div style={{
         ...mono, fontSize: 12, lineHeight: '18px', background: C.bg, borderRadius: R.btn,
         border: `1px solid ${C.border}`, padding: '8px 10px', color: C.text2,
         whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: 120, overflowY: 'auto',
-      }}>{item.preview || toolSummary(item.tool, item.input)}</div>}
+      }}>{item.preview || toolSummary(item.tool, item.input)}</div> : (() => {
+        // What the answer lets run, all of it: a long one is cut where the
+        // card says so, and opens whole.
+        const body = approvalBody(item.tool, item.input, item.preview);
+        const cut = whole ? null : cutAt(body);
+        return (
+          <div style={{
+            ...mono, fontSize: 12, lineHeight: '18px', background: C.bg, borderRadius: R.btn,
+            border: `1px solid ${C.border}`, padding: '8px 10px', color: C.text2,
+          }}>
+            <div data-approval-body="" style={{
+              whiteSpace: 'pre-wrap', wordBreak: 'break-word', overflowY: 'auto', maxHeight: whole ? '40vh' : 120,
+            }}>{cut == null ? body : `${body.slice(0, cut)}…`}</div>
+            {cut != null && (
+              <button type="button" data-approval-whole="" onClick={() => setWhole(true)} style={{
+                ...mono, fontSize: 12, color: C.warn, background: 'transparent', border: 'none',
+                padding: 0, marginTop: 6, cursor: 'pointer', textAlign: 'left',
+              }}>{tl('approvalShowWholeCommand', { n: body.length.toLocaleString(uiLocale()) })}</button>
+            )}
+          </div>
+        );
+      })()}
       {item.reason && !money && (
         <div style={{ fontSize: 12, color: C.mute, marginTop: 6 }}>{item.reason}</div>
       )}
       {error && <div role="alert">{error}</div>}
-      {!settled && structuredInput(item.input) && <ApprovalForm key={item.requestId} input={item.input} onDecide={onRespond} />}
-      {!settled && !structuredInput(item.input) && (
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
-          <button type="button" onClick={() => void decide('deny')} style={btn('ghost')}>{tl('deny')}</button>
-          <button type="button" onClick={() => void decide('allow')} style={btn('primary')}>{tl('allow')}</button>
-          {!money && <button type="button" onClick={() => void decide('allow_session')} style={btn('ghost')}>
-            {tl('timelineAlwaysAllowThisSession')}
-          </button>}
-        </div>
+      {!settled && (
+        <fieldset disabled={locked} aria-busy={busy || undefined} data-approval-answers="" style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
+          {structuredInput(item.input)
+            ? <ApprovalForm key={item.requestId} input={item.input} onDecide={(d, response) => track(() => onRespond(d, response))} />
+            : (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
+                <button type="button" disabled={locked} onClick={() => void decide('deny')} style={btn('ghost', locked)}>{tl('deny')}</button>
+                <button type="button" disabled={locked} onClick={() => void decide('allow')} style={btn('primary', locked)}>{tl('allow')}</button>
+                {!money && <button type="button" disabled={locked} onClick={() => void decide('allow_session')} style={btn('ghost', locked)}>
+                  {tl('timelineAlwaysAllowThisSession')}
+                </button>}
+              </div>
+            )}
+        </fieldset>
       )}
     </div>
   );
 }
 
-function btn(kind: 'ghost' | 'primary') {
+function btn(kind: 'ghost' | 'primary', locked = false) {
   return {
     height: 32, padding: '0 14px', borderRadius: R.btn, fontSize: 13, fontWeight: 600,
-    cursor: 'pointer', whiteSpace: 'nowrap',
+    cursor: locked ? 'default' : 'pointer', whiteSpace: 'nowrap',
     border: `1px solid ${kind === 'primary' ? C.accent : C.border}`,
     background: kind === 'primary' ? C.accent : C.surface2,
     color: kind === 'primary' ? C.onAccent : C.text,
@@ -802,7 +897,7 @@ const Steps = memo(function Steps({ steps, live, lang, prevTs, link }: {
       </button>
       {open && (
         <div className="dv-steps" style={{ marginRight: 32 }}>
-          {steps.map((s) => <StepRow key={s.id} step={s} open={openRows.has(s.id)} onToggle={toggleRow} />)}
+          {steps.map((s) => <StepRow key={s.id} step={s} open={openRows.has(s.id)} live={live} onToggle={toggleRow} />)}
           {files.length > 0 && (
             <div className="dv-step-files">
               {files.map((f) => (
@@ -933,10 +1028,12 @@ export function Timeline({ items, hostKey, chatId, onRespond, onSend, onSendNow,
   // second one under the message would read as two things running at once.
   // Only this turn's tools count: one a finished turn left open is not running.
   let toolRunning = false;
+  /** Where the last turn ended: every row above it is a finished turn's. */
+  let ended = -1;
   for (let i = rows.length - 1; i >= 0; i--) {
     const b = rows[i];
-    if (b.kind === 'item' && (b.item.kind === 'turn' || b.item.kind === 'error')) break;
-    if (b.kind === 'steps' && b.steps.some((s) => s.kind === 'tool' && s.running)) { toolRunning = true; break; }
+    if (b.kind === 'item' && (b.item.kind === 'turn' || b.item.kind === 'error')) { ended = i; break; }
+    if (!toolRunning && b.kind === 'steps' && b.steps.some((s) => s.kind === 'tool' && s.running)) toolRunning = true;
   }
   const waiting = busy && !toolRunning && !(top?.kind === 'steps')
     && !(top?.kind === 'item' && (top.item.kind === 'approval'
@@ -951,8 +1048,10 @@ export function Timeline({ items, hostKey, chatId, onRespond, onSend, onSendNow,
         const before = prevTs;
         if (b.kind === 'steps') {
           prevTs = b.steps[b.steps.length - 1].ts;
-          const live = b.steps.some((s) => s.kind === 'tool' && s.running)
-            || (busy && i === head);
+          // Only while a turn runs, and only in that turn: a tool a finished
+          // turn left open (its CLI died, the stream broke) is not running.
+          const live = busy && i > ended
+            && (b.steps.some((s) => s.kind === 'tool' && s.running) || i === head);
           return <Steps key={b.id} steps={b.steps} live={live} lang={lang} prevTs={before} link={link} />;
         }
         prevTs = b.item.ts;
