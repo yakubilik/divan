@@ -1169,6 +1169,12 @@ class Config:
         one above the door."""
         return self.resolve_link_port() + 1
 
+    def waiting_binds(self) -> list[str]:
+        """The `auto` and `lan` entries of `bind` that have no address yet: a
+        daemon that starts with the computer can be up before Tailscale or the
+        Wi-Fi is (`cmd_serve` listens there once they are)."""
+        return [b for b in self.bind if (b == "auto" and not tailscale_ip()) or (b == "lan" and not lan_ip())]
+
     def resolve_bind(self) -> list[str]:
         out: list[str] = []
         for b in self.bind:

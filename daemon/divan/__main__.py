@@ -134,6 +134,36 @@ async def _serve_board(server) -> None:
         await server.serve(sockets=[listener])
 
 
+#: How often a daemon whose `auto` or `lan` address was not there at start
+#: looks for it again.
+BIND_POLL_S = 15.0
+
+
+async def _bind_later(resolve, bound: set[str], start, waiting, every: float = BIND_POLL_S) -> None:
+    """Listen on each address `resolve()` gives that is not `bound` yet, until
+    `waiting()` says no `auto` or `lan` entry is without an address and every
+    address there is is listened on. `start(host)` says whether it is listened
+    on now; one that could not be is tried again."""
+    while True:
+        await asyncio.sleep(every)
+        hosts = resolve()
+        for host in hosts:
+            if host not in bound and start(host):
+                bound.add(host)
+        if not waiting() and set(hosts) <= bound:
+            return
+
+
+def _listen(host: str, port: int) -> socket.socket | None:
+    """A listening socket on host:port, or None (logged) where it cannot be had."""
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    try:
+        return socket.create_server((host, port), family=family)
+    except (OSError, OverflowError) as exc:
+        logging.getLogger("rac.serve").warning("cannot listen on %s:%s yet: %s", host, port, exc)
+        return None
+
+
 def _panel_built() -> bool:
     return (Path(__file__).parent / "webui" / "index.html").exists()
 
@@ -159,6 +189,12 @@ def cmd_serve(args: argparse.Namespace) -> None:
     if not binds:
         print("No address to bind to (is Tailscale down?). Try --bind 127.0.0.1.", file=sys.stderr)
         sys.exit(2)
+    waiting = cfg.waiting_binds()
+    if waiting:
+        said = (f"no address yet for bind {', '.join(waiting)} (Tailscale or the network is not up); "
+                f"listening there as soon as there is one")
+        print(said, file=sys.stderr)
+        logging.getLogger("rac.serve").warning(said)
     if not cfg.devices:
         print("No paired device yet. Run: divan pair", file=sys.stderr)
 
@@ -187,6 +223,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
 
     servers: list = []
     boards: list = []
+    late: list[asyncio.Task] = []
 
     async def main() -> None:
         for host in binds:
@@ -223,6 +260,33 @@ def cmd_serve(args: argparse.Namespace) -> None:
                     proxy_headers=False,
                     ws_ping_interval=None, ws_ping_timeout=None, timeout_graceful_shutdown=5)))
         print(f"divan {cfg.host_name} listening on: " + ", ".join(f"ws://{h}:{cfg.port}/ws" for h in binds))
+
+        def start_on(host: str) -> bool:
+            """A server on an address that came after the start (Tailscale up
+            after the login that started this daemon), beside the others."""
+            listener = _listen(host, cfg.port)
+            if listener is None:
+                return False
+            extra = Uvicorn(uvicorn.Config(srv.app, host=host, port=cfg.port, log_level="warning",
+                                           proxy_headers=False, ws_ping_interval=None, ws_ping_timeout=None,
+                                           timeout_graceful_shutdown=10))
+            servers.append(extra)
+
+            async def run() -> None:
+                with listener:
+                    await extra.serve(sockets=[listener])
+            late.append(asyncio.create_task(run()))
+            # The board's gateway stays on the addresses of the start: which
+            # origins may frame it was settled then (`plane_gateway`).
+            here = lan_ip()
+            if here and host == here:
+                srv.lan_addrs.append(host)
+            print(f"divan {cfg.host_name} now also listening on ws://{host}:{cfg.port}/ws")
+            logging.getLogger("rac.serve").info("now also listening on %s:%s", host, cfg.port)
+            return True
+
+        binder = asyncio.create_task(_bind_later(cfg.resolve_bind, set(binds), start_on,
+                                                 lambda: bool(cfg.waiting_binds()))) if waiting else None
         # The link door (link.py), if it was turned on: TLS on every interface,
         # handing what passes to this daemon's own port. Loopback when the
         # daemon is bound there, which it is unless `--bind` said otherwise.
@@ -317,6 +381,11 @@ def cmd_serve(args: argparse.Namespace) -> None:
         try:
             await asyncio.gather(*(s.serve() for s in servers), *(_serve_board(s) for s in boards))
         finally:
+            if binder is not None:
+                binder.cancel()
+            for s in (*servers, *boards):
+                s.should_exit = True
+            await asyncio.gather(*late, return_exceptions=True)
             linked.cancel()
             reaper.cancel()
             revoked.cancel()
