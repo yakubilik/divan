@@ -54,7 +54,7 @@ const url = `http://127.0.0.1:${server.address().port}/`;
 const profile = join(web, '.test-build', 'brand-profile');
 rmSync(profile, { recursive: true, force: true });
 const browser = spawn(chrome, [
-  '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+  '--headless=new', '--use-mock-keychain', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
   '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--window-size=1440,900', 'about:blank',
 ], { stdio: ['ignore', 'ignore', 'pipe'] });
 const endpoint = await new Promise((done, fail) => {

@@ -25,6 +25,7 @@
         },
         "NSFaceIDUsageDescription": "To lock the app, to open your passwords, and to confirm before a chat enters bypass mode.",
         "NSPhotoLibraryUsageDescription": "To attach a photo to a chat.",
+        "NSSupportsLiveActivities": true,
         "NSMicrophoneUsageDescription": "To record a voice message, and to hear you on a call.",
         "UIBackgroundModes": [
           "audio",
@@ -96,6 +97,7 @@
         }
       ],
       "./plugins/with-share-extension.js",
+      "./plugins/with-voice-note.js",
       "./plugins/with-pod-deployment-floor.js",
       "./plugins/with-scene-lifecycle.js"
     ],

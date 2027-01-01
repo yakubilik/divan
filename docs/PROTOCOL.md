@@ -84,6 +84,7 @@ socket, not as the device connecting and disconnecting.
 | `chat.interrupt` | `{chat_id}` | – |
 | `chat.send_now` | `{chat_id, seq}` | `{ok, steered}` — run a queued user message (`message.user` with `queued: true` at `seq`) immediately: removes it from the queue, emits `message.delivery` (`state: "running"`), and either steers it into the running turn (`steered: true`) when the provider supports steering or stops the running turn and starts this message next while keeping the rest of the queue in order behind it (`steered: false`). `no_chat`, `not_queued` |
 | `chat.seen` | `{chat_id}` | `{chat}` — somebody is looking at the chat, on any screen: `seen_at` is stamped and every screen gets a `chat.updated`, so the list's "finished, not seen" light goes out on the phone and the panel alike. Nothing is stamped or broadcast when nothing has ended since the last look. `updated_at` does not move. A `chat.send` from a device counts as a look too |
+| `secret.put` | `{value, kind?}` | `{service, placeholder}` — keep a secret typed into the masked composer box directly in the login keychain (`rac-secret-<kind>-<hash>`, `kind` is `password` or `secret`, defaulting to `password`) and return only its placeholder for `chat.send`. Never logged and never an event; registered in `secret_values` at once so anything that later prints the value is blanked. `empty_secret` on an empty value, `keychain_refused` when the keychain refuses |
 | `approval.respond` | `{chat_id, request_id, decision: allow \| allow_session \| deny \| cancel, response?}` | – |
 | `limits.get` | `{fresh?}` | `{accounts: {<account_id>: [window, …]}}` — the last word on every plan. With `fresh`, every Claude sign-in is asked of the service first (at most once per three minutes each) |
 | `pool.get` | `{provider?}` | `{settings, accounts}` — see *The account pool* |
@@ -1256,6 +1257,14 @@ until `message.transcribed` arrives or delivery is cancelled or fails. The
 recording stays playable when no words are found. Later sends in that chat
 keep their order. Other uploads and older daemons return any transcript in
 the upload response and need no later event.
+
+`POST /voice-note?voice=1&id=<recording id>` (multipart: `file`) is for a
+recording made while the app is not running, by the iPhone's Action button. It
+opens a new chat with Hermes, sends the recording in it as above and returns
+`{chat_id}`. `provider`, `model`, `effort` and `account_id` in the query are the phone's remembered choices for a new chat; one the computer no
+longer offers is dropped. The same `id` again returns the same chat and sends
+nothing. The model is told the message was spoken from outside the app, and the
+end of its turn is pushed however quick the answer was.
 
 ## HTTP: files, both directions
 

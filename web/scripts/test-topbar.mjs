@@ -331,7 +331,7 @@ async function laidOut(chrome) {
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
   const url = `http://127.0.0.1:${server.address().port}/`;
   const browser = spawn(chrome, [
-    '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+    '--headless=new', '--use-mock-keychain', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
     // A Linux runner's kernel may refuse the sandbox its namespaces; the page is this harness.
     ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
     '--remote-debugging-port=0', `--user-data-dir=${join(build, 'profile')}`, 'about:blank',
