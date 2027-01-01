@@ -16,6 +16,7 @@ import logging
 import sqlite3
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -29,6 +30,9 @@ from divan.server import Server                        # noqa: E402
 from divan.session import ChatSession                  # noqa: E402
 
 failures: list[str] = []
+# The login keychain is one for every checkout on this Mac, and checks of
+# several branches run at the same time: each run writes items of its own.
+RUN = uuid.uuid4().hex[:12]
 
 
 def check(ok: bool, label: str, detail: str = "") -> None:
@@ -187,7 +191,7 @@ def keychain_long_value():
         print("  (skipped: not macOS)")
         return
     kc = secrets.Keychain(account="divan-test")
-    service = "rac-secret-test-longvalue"
+    service = f"rac-secret-test-longvalue-{RUN}"
     # A long value in the shape of a PEM key, not a key. The header is put
     # together here so the line is not itself a key header to the audit scan.
     pem = "PRIVATE " + "KEY-----"
@@ -210,7 +214,7 @@ def keychain_read_back():
     if sys.platform != "darwin":
         print("  (skipped: not macOS)")
         return
-    service = "rac-secret-test-readback"
+    service = f"rac-secret-test-readback-{RUN}"
     for label, value in (("plain", "Plain-Value1!"), ("a letter beyond ASCII", "ab\u00f1cd12!"),
                          ("a newline", "line one\nline two")):
         try:
