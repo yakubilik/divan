@@ -144,6 +144,7 @@ final class Playout {
 
   func append(_ utt: Int, _ samples: [Float]) {
     os_unfair_lock_lock(&lock); defer { os_unfair_lock_unlock(&lock) }
+    guard !dropped.contains(utt), !samples.isEmpty else { return }
     if let i = queue.firstIndex(where: { $0.id == utt }) {
       queue[i].samples.append(contentsOf: samples)
     } else {
@@ -172,12 +173,25 @@ final class Playout {
       for u in queue { dropped.insert(u.id) }
       queue.removeAll()
     }
-    if dropped.count > 256 { dropped.removeAll() }
+    if dropped.count > 256 { dropped = [utt] }
     held = false
   }
 
   func hold(_ on: Bool) {
     os_unfair_lock_lock(&lock); held = on; os_unfair_lock_unlock(&lock)
+  }
+
+  /// After a reconnect, any utterance still waiting for its end will not get
+  /// what was skipped while the socket was gone: play out what arrived without
+  /// reporting it as heard whole, and release any hold.
+  func resumed() {
+    os_unfair_lock_lock(&lock); defer { os_unfair_lock_unlock(&lock) }
+    held = false
+    for i in queue.indices where !queue[i].ended {
+      dropped.insert(queue[i].id)
+      queue[i].ended = true
+    }
+    if dropped.count > 256 { dropped = Set(queue.map(\.id)) }
   }
 
   func reset() {
@@ -216,7 +230,9 @@ final class Playout {
       }
       if left == 0 {
         if queue[0].ended {
-          report.played.append(queue[0].id)
+          if !dropped.contains(queue[0].id) {
+            report.played.append(queue[0].id)
+          }
           queue.removeFirst()
           continue
         }
@@ -317,6 +333,9 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
     /// "call", or "dictate": words back into the text box and nothing said
     /// (docs/PROTOCOL.md, "Dictation").
     var mode: String = "call"
+    var muted: Bool = false
+    var speaker: Bool = true
+    var headless: Bool = false
   }
 
   /// The latest voice levels, 0-1, of whichever line is up: the caller's
@@ -342,7 +361,7 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
   private let engine = AVAudioEngine()
   private var sink: AVAudioSinkNode?
   private var source: AVAudioSourceNode?
-  private let playout = Playout()
+  let playout = Playout()
   private var opus: OpusPair?
   private var codec = "pcm16"
   private var resampler: AVAudioConverter?
@@ -354,8 +373,10 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
 
   private var callId: String?
   private var phase = "connecting"
+  private var remotePhase = "listening"
   private var ended = false
   private var muted = false
+  private var speaker = true
   private var ready = false
   private var seq: UInt32 = 0
   private var pcm: [Int16] = []                 // captured, not yet a whole frame
@@ -404,22 +425,29 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
   init(id: Int, options: Options, emit: @escaping ([String: Any]) -> Void) {
     self.id = id
     self.opt = options
+    self.muted = options.mode == "dictate" ? false : options.muted
+    self.speaker = options.speaker
     self.emitRaw = emit
     super.init()
     session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
   }
 
+  var isMuted: Bool { q.sync { muted } }
+  var isSpeakerOn: Bool { q.sync { speaker } }
+
   // MARK: life
 
   func start() {
     q.async {
-      self.opus = OpusPair()
+      self.opus = self.opt.headless ? nil : OpusPair()
       self.codec = self.opus != nil ? "opus" : "pcm16"
-      do {
-        try self.startAudio()
-      } catch {
-        self.finish("audio", "\(error.localizedDescription)")
-        return
+      if !self.opt.headless {
+        do {
+          try self.startAudio()
+        } catch {
+          self.finish("audio", "\(error.localizedDescription)")
+          return
+        }
       }
       if self.dictating {
         // The microphone is open: the start sound now, not when the socket is.
@@ -436,8 +464,10 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
       t.setEventHandler { [weak self] in self?.tick() }
       t.resume()
       self.timer = t
+      #if os(iOS)
       NotificationCenter.default.addObserver(self, selector: #selector(self.interrupted(_:)),
                                              name: AVAudioSession.interruptionNotification, object: nil)
+      #endif
       NotificationCenter.default.addObserver(self, selector: #selector(self.reconfigured(_:)),
                                              name: .AVAudioEngineConfigurationChange, object: self.engine)
     }
@@ -559,9 +589,25 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
 
   func setMuted(_ on: Bool) { q.async { self.muted = on } }
 
+  #if os(iOS)
+  var categoryOptions: AVAudioSession.CategoryOptions {
+    speaker ? [.defaultToSpeaker, .allowBluetooth] : [.allowBluetooth]
+  }
+  #endif
+
   func setSpeaker(_ on: Bool) {
     q.async {
-      try? AVAudioSession.sharedInstance().overrideOutputAudioPort(on ? .speaker : .none)
+      self.speaker = on
+      guard !self.ended, !self.dictating, !self.opt.headless else { return }
+      #if os(iOS)
+      let s = AVAudioSession.sharedInstance()
+      do {
+        try s.setCategory(.playAndRecord, mode: .voiceChat, options: self.categoryOptions)
+        try s.overrideOutputAudioPort(on ? .speaker : .none)
+      } catch {
+        log.error("speaker route change failed: \(error.localizedDescription, privacy: .public)")
+      }
+      #endif
     }
   }
 
@@ -582,9 +628,11 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
     NotificationCenter.default.removeObserver(self)
     engine.stop()
     playout.reset()
-    if ownsSession {
+    #if os(iOS)
+    if ownsSession, !opt.headless {
       try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
+    #endif
     let n = numbers()
     log.notice("call \(self.callId ?? "-", privacy: .public) ended (\(reason, privacy: .public)): \(String(describing: n), privacy: .public)")
     NSLog("[talk] call %@ ended (%@): %@", callId ?? "-", reason, String(describing: n))
@@ -616,10 +664,15 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
   // MARK: audio
 
   private func startAudio() throws {
+    #if os(iOS)
     let s = AVAudioSession.sharedInstance()
-    try s.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetooth])
+    try s.setCategory(.playAndRecord, mode: .voiceChat, options: categoryOptions)
     try? s.setPreferredIOBufferDuration(0.01)
     try s.setActive(true)
+    if !dictating, !speaker {
+      try? s.overrideOutputAudioPort(.none)
+    }
+    #endif
     try buildGraph()
   }
 
@@ -688,6 +741,7 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
     if let name = pendingCue { playCue(name) } else if let (name, at, asked) = resume { playCue(name, from: at, asked: asked) }
   }
 
+  #if os(iOS)
   @objc private func interrupted(_ note: Notification) {
     guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
           AVAudioSession.InterruptionType(rawValue: raw) == .ended else { return }
@@ -697,6 +751,7 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
       try? self.buildGraph()
     }
   }
+  #endif
 
   @objc private func reconfigured(_ note: Notification) {
     q.async {
@@ -734,7 +789,12 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
     guard n > 0, let p = outBuf.int16ChannelData?[0] else { return }
     if clockZero == 0 {
       // Sample 0 was at the microphone this long ago.
-      clockZero = now - Double(frames) / hw.sampleRate - AVAudioSession.sharedInstance().inputLatency
+      #if os(iOS)
+      let inLatency = AVAudioSession.sharedInstance().inputLatency
+      #else
+      let inLatency: TimeInterval = 0
+      #endif
+      clockZero = now - Double(frames) / hw.sampleRate - inLatency
     }
     feed(Array(UnsafeBufferPointer(start: p, count: n)))
   }
@@ -920,11 +980,14 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
       loading = true
       setPhase("preparing")
     case "ready":
+      let resumed = (m["resumed"] as? Bool) == true || callId != nil
       callId = m["call"] as? String
       if let c = m["codec"] as? String { codec = c }
       ready = true
       lostAt = 0
-      setPhase("listening")
+      remotePhase = "listening"
+      if !dictating, resumed { playout.resumed() }
+      setPhase(!dictating && playout.speaking ? "speaking" : "listening")
       if dictating {
         // In one go, and on a slow line the ping behind it is answered late:
         // one goes along with every second of it, and the answers say how far
@@ -937,7 +1000,10 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
       }
     case "state":
       waitForWords()
-      if let s = m["s"] as? String, !(s == "listening" && playout.speaking) { setPhase(s) }
+      if let s = m["s"] as? String {
+        remotePhase = s
+        if !(s == "listening" && playout.speaking) { setPhase(s) }
+      }
     case "utt":
       if let u = m["utt"] as? Int, let e = m["eos_t"] as? Int { eosByUtt[u] = e }
     case "utt_end":
@@ -1025,7 +1091,11 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
     let r = playout.take()
     underrunSamples += r.underrunSamples
     if r.underrunSamples > 0, bumpMs < 180 { bumpMs += 60; retune() }
-    let outLatency = AVAudioSession.sharedInstance().outputLatency
+    #if os(iOS)
+    let outLatency = opt.headless ? 0 : AVAudioSession.sharedInstance().outputLatency
+    #else
+    let outLatency: TimeInterval = 0
+    #endif
     for f in r.first {
       setPhase("speaking")
       guard let eos = eosByUtt.removeValue(forKey: f.utt), clockZero > 0 else { continue }
@@ -1045,8 +1115,8 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
         played["t_ms"] = Int((ProcessInfo.processInfo.systemUptime + outLatency - clockZero) * 1000)
       }
       sendJSON(played)
-      if !playout.speaking && phase == "speaking" { setPhase("listening") }
     }
+    if !playout.speaking, phase == "speaking", remotePhase == "listening" { setPhase("listening") }
     // A dictation's box draws its waveform from these: more often than a call needs.
     if ticks % (dictating ? 2 : 5) == 0 {
       let mic = muted ? 0 : min(1, micPeak * 2.5), out = min(1, r.peak * 2.5)
