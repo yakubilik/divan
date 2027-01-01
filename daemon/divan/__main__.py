@@ -1362,8 +1362,10 @@ def cmd_install(args: argparse.Namespace) -> None:
         },
     }
     path = _plist_path()
+    from .config import make_home
     path.parent.mkdir(parents=True, exist_ok=True)
-    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    make_home()
+    LOG_DIR.mkdir(exist_ok=True)
     with path.open("wb") as f:
         plistlib.dump(plist, f)
     uid = subprocess.run(["id", "-u"], capture_output=True, text=True).stdout.strip()
@@ -1386,8 +1388,10 @@ SYSTEMD_UNIT = Path.home() / ".config" / "systemd" / "user" / "divan.service"
 def _install_systemd() -> None:
     import subprocess
     exe = Path(sys.argv[0]).resolve()
+    from .config import make_home
     SYSTEMD_UNIT.parent.mkdir(parents=True, exist_ok=True)
-    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    make_home()
+    LOG_DIR.mkdir(exist_ok=True)
     SYSTEMD_UNIT.write_text(f"""[Unit]
 Description=divan daemon
 After=network-online.target
@@ -1447,8 +1451,12 @@ def setup_logging(log_dir: Path, stderr=None) -> list[logging.Handler]:
     launchd.err.log, which used to receive every line a second time and never
     rotated."""
     from logging.handlers import RotatingFileHandler
+    from .config import make_home
     stderr = sys.stderr if stderr is None else stderr
-    log_dir.mkdir(parents=True, exist_ok=True)
+    # Usually the first thing any command makes: the data home around the
+    # logs is made private first, not by the logs folder's `parents=True`.
+    make_home(log_dir.parent)
+    log_dir.mkdir(exist_ok=True)
     handlers: list[logging.Handler] = [RotatingFileHandler(
         log_dir / "daemon.log", maxBytes=LOG_MAX_BYTES, backupCount=LOG_BACKUPS, encoding="utf-8")]
     try:

@@ -74,6 +74,11 @@ fi
 
 # ── service ───────────────────────────────────────────────────────────────────
 BIN="$VENV/bin/divan"
+# The data home holds the chats' database and the logs: private from the start.
+# (`mkdir -p -m` would give the mode to the last folder only, so it is made alone.)
+if [ ! -d "$DIVAN_HOME" ]; then
+  mkdir -p "$(dirname "$DIVAN_HOME")" && mkdir -m 700 "$DIVAN_HOME"
+fi
 case "$(uname -s)" in
   Darwin)
     LABEL="com.yakup.divan"

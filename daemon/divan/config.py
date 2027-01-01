@@ -111,6 +111,17 @@ LANGUAGES = {"en": "English", "tr": "Turkish", "de": "German", "fr": "French", "
              "ja": "Japanese", "zh": "Chinese", "ko": "Korean"}
 
 
+def make_home(home: Path | None = None) -> Path:
+    """The data home (`CONFIG_DIR`, or `home`), made private (0700) when it is
+    made. It keeps the chats' database, the logs and the keys' pointers; a
+    folder made inside it first (`logs`, with `parents=True`) would bring it
+    into being with the umask's mode instead, and a later mkdir with a mode
+    does not change a folder that is already there."""
+    home = CONFIG_DIR if home is None else home
+    home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return home
+
+
 def language_name(code: str | None) -> str:
     """"tr" -> "Turkish"; empty for no language set."""
     code = (code or "").strip()
@@ -135,7 +146,7 @@ def _writing():
     the whole read-and-write; a reader needs none, as the file is only ever
     replaced whole.
     """
-    CONFIG_DIR.mkdir(mode=0o700, exist_ok=True)
+    make_home()
     fd = os.open(CONFIG_DIR / "config.lock", os.O_RDWR | os.O_CREAT, 0o600)
     try:
         if sys.platform == "win32":
@@ -535,7 +546,7 @@ class Config:
         return cfg
 
     def save(self) -> None:
-        CONFIG_DIR.mkdir(mode=0o700, exist_ok=True)
+        make_home()
         LOG_DIR.mkdir(exist_ok=True)
         with _writing():
             self._save()
@@ -559,7 +570,7 @@ class Config:
         With no file yet there is nothing to write over, and this process's
         own picture becomes the file, as `save()` would make it.
         """
-        CONFIG_DIR.mkdir(mode=0o700, exist_ok=True)
+        make_home()
         LOG_DIR.mkdir(exist_ok=True)
         with _writing():
             try:
