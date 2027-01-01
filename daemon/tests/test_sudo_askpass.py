@@ -173,6 +173,37 @@ def test_reading_the_sudo_item_or_running_askpass_is_refused():
         assert security.prints_secret(cmd) is None, cmd
 
 
+def test_running_askpass_through_a_shell_a_quote_or_a_home_spelling_is_refused(monkeypatch):
+    tmp = Path(tempfile.mkdtemp())
+    monkeypatch.setenv("HOME", str(tmp))
+    askpass.configure(_cfg(NAME), home=tmp / ".divan", security="/usr/bin/false")
+    path = str(tmp / ".divan" / "askpass")
+    refused = [
+        "/bin/zsh -lc '$SUDO_ASKPASS'",             # how Codex sends every command
+        f"/bin/bash -lc {path}",
+        'sh -c "$SUDO_ASKPASS"',
+        "bash -lc 'cd /tmp && $SUDO_ASKPASS | cat'",
+        'source "$SUDO_ASKPASS"',
+        '. "$SUDO_ASKPASS"',
+        'eval "$SUDO_ASKPASS"',
+        f"'{path}'",
+        "~/.divan/askpass",
+        '"$HOME/.divan/askpass"',
+        "cd ~/.divan && ./askpass",
+        "true\n$SUDO_ASKPASS",
+    ]
+    for cmd in refused:
+        assert security.prints_secret(cmd) == askpass.REFUSED, cmd
+    allowed = [
+        "bash -lc 'sudo -A -v'",
+        "SUDO_ASKPASS=$SUDO_ASKPASS sudo -A true",
+        "ls -la $SUDO_ASKPASS",
+        "cat ./askpass.md",
+    ]
+    for cmd in allowed:
+        assert security.prints_secret(cmd) is None, cmd
+
+
 def test_sudo_secret_is_read_and_written_back_by_hand():
     cfg = Config.load()
     assert cfg.sudo_secret == ""

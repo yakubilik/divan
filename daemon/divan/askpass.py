@@ -117,14 +117,39 @@ REFUSED = ("Not run: this reads the keychain item that holds sudo's password. Us
            "SUDO_ASKPASS gives sudo the password without it passing through you or the chat.")
 
 
+#: Where a command starts: the line's start, a new line, a list or pipe
+#: operator, a subshell, a group or a command substitution.
+_STARTS = r"(?:^|[\n;&|(`{]|\$\()"
+#: Words that run what follows them as a command, or read it as a script:
+#: assignments, the wrappers, the shells with their flags (`bash -lc …`, the
+#: form Codex sends every command in), `source`, `.` and `eval`.
+_RUNNERS = (r"(?:(?:\w+=\S*|exec|env|command|builtin|nohup|nice|time|sudo|source|\.|eval|if|then|do|else|"
+            r"elif|while|until|!|(?:\S*/)?(?:sh|bash|zsh|dash|ksh|fish)|-[\w-]+)\s+)*")
+
+
+def _askpass_refs() -> str:
+    """Every spelling of the script as a word: `$SUDO_ASKPASS`, `${SUDO_ASKPASS}`,
+    its path, and that path from `~` or `$HOME`, or relative (`./askpass`)."""
+    refs = [r"\$\{?" + ENV + r"\}?"]
+    if _path:
+        refs.append(re.escape(_path))
+        home = os.path.expanduser("~").rstrip("/")
+        if home and _path.startswith(home + "/"):
+            refs.append(r"(?:~|\$\{?HOME\}?)" + re.escape(_path[len(home):]))
+        refs.append(r"(?:\.\.?/)(?:[^\s;&|()`]*/)?" + re.escape(os.path.basename(_path)))
+    return "(?:" + "|".join(refs) + r")(?![\w/.-])"
+
+
 def reads_sudo_item(cmd: str) -> bool:
     """Whether `cmd` reads the sudo item: names it beside a keychain read, or runs
-    the askpass script itself (`$SUDO_ASKPASS`, or its path, as a command)."""
+    the askpass script itself (`$SUDO_ASKPASS`, or its path, as a command, in
+    any quoting, through a shell's `-c`, `source` or `eval` too)."""
     service = _service
     if not cmd or not service:
         return False
     if re.search(re.escape(service) + r"(?![a-z0-9-])", cmd) and re.search(
             r"\b(?:find-generic-password|find-internet-password|dump-keychain)\b", cmd):
         return True
-    runs = r"\"?(?:\$\{?" + ENV + r"\}?" + (r"|" + re.escape(_path) if _path else "") + r")\"?(?![\w/.-])"
-    return bool(re.search(r"(?:^|[;&|(`{]|\$\(|\b(?:sh|bash|zsh|exec|env|command)\s)\s*(?:\w+=\S*\s+)*" + runs, cmd))
+    # Quotes only group words: `bash -lc '$SUDO_ASKPASS'` runs it all the same.
+    bare = re.sub(r"[\"'\\]", "", cmd)
+    return bool(re.search(_STARTS + r"\s*" + _RUNNERS + _askpass_refs(), bare))
