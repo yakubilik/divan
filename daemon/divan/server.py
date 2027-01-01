@@ -5498,9 +5498,10 @@ class Server:
             raise Err("empty_message", "empty message")
         chat_id = d["chat_id"]
         sender = self._sender(chat_id, d.get("from_chat"))
-        if dev is None and d.get("quiet"):
-            # The daemon's own note into a job's hidden chat (`_follow_pass`).
-            sender = {**(sender or {}), "quiet": True}
+        if dev is None:
+            # The daemon's own note (the ticket queue's, `_follow_pass`): not
+            # the person's words, and quiet into a job's hidden chat.
+            sender = {**(sender or {}), "notice": True, **({"quiet": True} if d.get("quiet") else {})}
         elif _scripted(getattr(self, "conns", {}), ws) and (self.db.get_chat(chat_id) or {}).get("background"):
             sender = {**(sender or {}), "quiet": True}
         client_id = str(d.get("client_id") or "")[:100] or None

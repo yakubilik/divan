@@ -199,6 +199,13 @@ the profile what holds for the owner everywhere. It is shown each store with
 how full it is, and asked to fold and replace rather than add. Its `memory`
 tool takes one more argument, `agent`, and writes nowhere else.
 
+Only the owner's own messages count as the owner speaking. A note another
+agent sent into a chat is shown as that agent's, and the daemon's own notices
+(the ticket queue's) are left out, along with a chat that had nothing else.
+Each message is one line whose words are a single JSON string, so nothing in
+an answer can pass for a line of the owner's. A repository's agent is shown
+by its name and folder alone, never by what its file says of itself.
+
 It reads the oldest first, up to a fixed size. A day with more than that
 (one long chat is enough) is not cut short: the run records how far it read,
 and the next one reads on from there, so nothing is skipped and nothing read

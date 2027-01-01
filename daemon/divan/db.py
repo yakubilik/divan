@@ -1180,12 +1180,17 @@ class DB:
     def spoken_between(self, since: float, until: float, limit: int = 20000) -> list[dict]:
         """What was said after `since` and up to `until`, by either side, in
         every chat the person said something in then: what the nightly memory
-        digest reads (`agent_memory.collect`). Oldest first, at most `limit`;
-        the rest is for a read that starts where this one ended."""
+        digest reads (`agent_memory.collect`). A note from another agent's
+        chat (`from_chat`) or from the daemon (`notice`, `quiet`) is not the
+        person saying something. Oldest first, at most `limit`; the rest is
+        for a read that starts where this one ended."""
         with self._lock:
             rows = self._all(
                 "SELECT * FROM events WHERE type IN ('message.user','message.assistant') AND ts>? AND ts<=? "
-                "AND chat_id IN (SELECT chat_id FROM events WHERE type='message.user' AND ts>? AND ts<=?) "
+                "AND chat_id IN (SELECT chat_id FROM events WHERE type='message.user' AND ts>? AND ts<=? "
+                "AND json_extract(payload, '$.from_chat') IS NULL "
+                "AND NOT COALESCE(json_extract(payload, '$.notice'), 0) "
+                "AND NOT COALESCE(json_extract(payload, '$.quiet'), 0)) "
                 "ORDER BY ts, seq LIMIT ?",
                 (float(since), float(until), float(since), float(until), int(limit)))
             return self._event_rows(rows)
