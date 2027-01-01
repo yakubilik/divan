@@ -3286,7 +3286,7 @@ class Server:
         doc = await self._meeting_answer(asyncio.to_thread, self.meetings.document, id)
         if doc[kind] is None:
             raise HTTPException(status_code=404, detail="this meeting has no list of decisions")
-        data = await asyncio.to_thread(self._meeting_pdf_bytes, doc, kind)
+        data = await self._meeting_answer(asyncio.to_thread, self._meeting_pdf_bytes, doc, kind)
         return Response(content=data, media_type="application/pdf", headers={"Cache-Control": "no-store"})
 
     @staticmethod
