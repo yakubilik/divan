@@ -338,6 +338,14 @@ for (const scheme of ['dark', 'light']) {
       && !B.landings(planned, false, 'backlog').includes('done')],
     ['…and one written on a product with no sprint names none',
       !('sprint_id' in B.createOf(admin, d(admin)))],
+    ['a card reopened after its sprint closed is listed in the backlog section, while a done one stays in history',
+      (() => {
+        const reopened = { ...made, id: 'reopened', column: 'in_progress', sprint_id: 's1' };
+        const finished = { ...made, id: 'finished', column: 'done', sprint_id: 's1' };
+        const secs = B.backlogSections({ ...planned, items: [reopened, finished] }, 'p1');
+        const backlog = secs.find((s) => s.sprint === null);
+        return !!backlog && eq(backlog.items.map((i) => i.id), ['reopened']);
+      })()],
   );
 }
 

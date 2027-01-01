@@ -88,6 +88,7 @@ const en = {
   wgTimerStart: 'Start a {t} timer', wgTimerPause: 'Pause the timer, {t} left', wgTimerResume: 'Resume the timer, {t} left',
   wgTimerAgain: 'Timer done. Start it again', wgTimerDone: 'Done', wgTimerReset: 'Reset the timer', wgTimerFinishedStep: 'Step {n}: timer finished',
   wgFewer: 'Fewer servings', wgMore: 'More servings', wgExitCooking: 'Leave cooking mode',
+  wgShowPictures: 'Show pictures from {host}',
   wgStartCooking: 'Start cooking', wgStepOf: 'Step {n} of {total}', wgDone: 'Done', wgChart: 'Chart',
   loginTypeThisCode: 'Type this code on the page',
   creatingAccount: 'Adding\u2026',
@@ -2196,6 +2197,14 @@ const en = {
   withCode: ' with {code}',
   oneStep: '1 step',
   nSteps: '{n} steps',
+  poolExhausted: 'Every sign-in is out of plan. This turn will stop when the limit does.',
+  poolExhaustedUntil: 'Every sign-in is out of plan until {time}. This turn will stop when the limit does.',
+  poolMovedTo: 'Moved to ',
+  poolReached: '{from} reached its {window} limit',
+  poolSignedOut: '{from} could not sign in',
+  limPlan: 'plan',
+  hermesLearned: 'Hermes learned: ',
+  workOlderFinishedNotLoaded: '{n} older finished not loaded',
   wordShell: 'shell',
 };
 export type Key = keyof typeof en;

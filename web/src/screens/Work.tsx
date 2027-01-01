@@ -36,8 +36,8 @@ import { useFleet } from '../lib/fleet';
 import { WorkChat } from '../components/WorkChat';
 import { cancelTicket, prioritiseTicket, restartTicket } from '../lib/actions';
 import {
-  COLUMNS, PRESETS, boardColumns, cardMeta, columnOf, finished, flights, headLine, matches, moveOf,
-  nothing, projectCounts, reorder, spanOf, tintOf, within,
+  COLUMNS, PRESETS, boardColumns, cardMeta, closedLimitFor, columnOf, finished, flights, headLine, matches,
+  missingClosed, moveOf, nothing, projectCounts, reorder, spanOf, tintOf, within,
   type ColumnKey, type Flight, type QueueSnap,
 } from '../lib/work';
 import { t as tl } from '../lib/i18n';
@@ -116,6 +116,12 @@ export function Work({ onOpen, layout, onLayout }: {
   const asked = useRef<Record<string, number>>({});
   const drawn = useRef<Record<string, number>>({});
 
+  const searching = !!shown.search.trim();
+  const closedLimit = useMemo(
+    () => closedLimitFor(shown.range, searching),
+    [shown.range, searching],
+  );
+
   /** Read one computer's queue now, whatever else is out: what `reload` does
    *  once a move has been answered, because a poll already in flight was asked
    *  before the move and cannot have it. */
@@ -124,7 +130,7 @@ export function Work({ onOpen, layout, onLayout }: {
     asked.current[key] = n;
     out.current[key] = (out.current[key] ?? 0) + 1;
     const fresh = () => n > (drawn.current[key] ?? 0);
-    return call(key, 'ustabasi.list', {})
+    return call(key, 'ustabasi.list', { closed_limit: closedLimit })
       .then((snap) => {
         if (!fresh()) return;
         drawn.current[key] = n;
@@ -135,7 +141,7 @@ export function Work({ onOpen, layout, onLayout }: {
       // has nothing in flight: either way it adds no cards.
       .catch((e: any) => { if (fresh()) setErrors((had) => ({ ...had, [key]: e?.message || tl('workDidNotAnswer') })); })
       .finally(() => { out.current[key] -= 1; setNow(Date.now() / 1000); });
-  }, [call]);
+  }, [call, closedLimit]);
 
   /** The poll: every computer whose last read has answered. */
   const load = useCallback(() => {
@@ -172,7 +178,11 @@ export function Work({ onOpen, layout, onLayout }: {
   const answered = online.filter((k) => snaps[k] !== undefined || errors[k]);
   const reading = online.length > 0 && answered.length === 0;
   const silent = online.length > 0 && answered.length === online.length && online.every((k) => errors[k]);
-  const narrowed = !!shown.search.trim() || !!shown.project;
+  const narrowed = searching || !!shown.project;
+  const omitted = useMemo(
+    () => missingClosed(online.map((k) => snaps[k]), span, searching),
+    [online, snaps, span, searching],
+  );
 
   // The scroll this address was left at, put back once the cards are drawn.
   const pane = useRef<HTMLDivElement>(null);
@@ -214,8 +224,8 @@ export function Work({ onOpen, layout, onLayout }: {
             {!online.length ? tl('workNoComputerIsConnected')
               : reading ? tl('workReadingEveryQueue')
               : silent ? tl('workNoQueueAnswered')
-              : rows.length ? headLine(rows, shown.range)
-              : narrowed ? tl('workNothingHereMatches') : nothing(shown.range)}
+              : rows.length ? headLine(rows, shown.range, omitted)
+              : narrowed ? tl('workNothingHereMatches') : nothing(shown.range, omitted)}
           </p>
           <div className="dv-work-bar" data-work-bar="">
             <Dates range={shown.range} first={span.first} last={span.last}

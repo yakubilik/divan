@@ -67,10 +67,11 @@ export interface PlanSection { sprint: BoardSprint | null; items: BoardItem[] }
 export function sections(items: readonly BoardItem[], sprints: readonly BoardSprint[]): PlanSection[] {
   const open = sprints.filter((s) => s.state !== 'closed')
     .sort((a, b) => (a.state === 'active' ? -1 : b.state === 'active' ? 1 : a.seq - b.seq));
+  const openIds = new Set(open.map((s) => s.id));
   const cards = items.filter((i) => onBoard(i) && !i.cancelled);
   return [
     ...open.map((sprint) => ({ sprint, items: cards.filter((i) => i.sprint_id === sprint.id).sort(planOrder) })),
-    { sprint: null, items: cards.filter((i) => !i.sprint_id && stateOf(i) !== 'done').sort(planOrder) },
+    { sprint: null, items: cards.filter((i) => (!i.sprint_id || !openIds.has(i.sprint_id)) && stateOf(i) !== 'done').sort(planOrder) },
   ];
 }
 

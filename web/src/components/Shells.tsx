@@ -153,9 +153,15 @@ function ShellPane({ shell, visible }: { shell: Shell; visible: boolean }) {
       if (dead) { v.dispose(); return; }
       view.current = v;
       const { write, resize } = useShells.getState();
-      v.write(scrollback(shell.id));
+      // What the shell printed before is drawn again, and whatever the view
+      // answers to the queries in it (a device-attributes request, a cursor
+      // report) is an answer to a question the shell asked long ago: nothing
+      // is sent to it until the old output has been read.
+      let replayed = false;
+      v.onData((d) => { if (replayed) write(shell.id, d); });
+      const kept = scrollback(shell.id);
+      if (kept) v.write(kept, () => { replayed = true; }); else replayed = true;
       unsub = subscribe(shell.id, (d) => v.write(d));
-      v.onData((d) => write(shell.id, d));
       v.onResize(({ cols, rows }) => resize(shell.id, cols, rows));
       if (shown.current) { v.fit(); v.focus(); }
       watch?.observe(box);

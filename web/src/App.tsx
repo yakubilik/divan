@@ -349,7 +349,7 @@ export function App() {
    *  page, which is a chat about nothing in particular. */
   const scope: Scoped | null = useMemo(() => {
     const p = projectIn(divan, project);
-    return p ? { name: p.name, repos: p.repos, hosts: p.hosts } : null;
+    return p ? { name: p.name, repos: p.repos, hosts: p.hosts, reposByHost: p.reposByHost } : null;
   }, [divan, project]);
 
   /** Which of the three the panel is in, worked out from the screen rather than
@@ -583,7 +583,7 @@ export function App() {
    *  that belongs to none has only the Chat place to be read in. */
   const ask = useCallback(async (text: string, key: string | null, picks: ToldPicks, files: SendFile[] = [], clientId?: string) => {
     const p = projectIn(divan, key);
-    const told = await tell(text, p ? { name: p.name, repos: p.repos, hosts: p.hosts } : null, picks, files, clientId);
+    const told = await tell(text, p ? { name: p.name, repos: p.repos, hosts: p.hosts, reposByHost: p.reposByHost } : null, picks, files, clientId);
     // It is read where chats are read, not as a window on the Dashboard.
     useTold.getState().close(idOfTold(told));
     const home = p ?? (told.projectId

@@ -26,31 +26,68 @@ export interface Waiting {
   plate: Plate[];
 }
 
+export type Me = string | readonly (string | null | undefined)[] | null | undefined;
+
+/** The names and keys a host knows the current person by: their key in
+ *  `people.me`, and — when this browser is the host's admin — `owner_name`. */
+export function personNames(slot?: {
+  people?: { names?: readonly string[]; me?: string | null } | null;
+  info?: { owner_name?: string | null } | null;
+} | null): string[] {
+  if (!slot) return [];
+  const me = slot.people?.me?.trim() || '';
+  const names = slot.people?.names ?? [];
+  const admin = !me || !names.length || me === names[0];
+  const owner = admin ? (slot.info?.owner_name?.trim() || '') : '';
+  return [me, owner, !names.length && admin ? 'owner' : ''].filter(Boolean);
+}
+
 /** Whose a Still open item is. Done is nobody's; one with a person named on it
  *  is that person's, and on this page only when that person is you; one with
  *  nobody named is yours unless it is waiting on somebody. */
-export function mine(item: DivanOpenItem): boolean {
+export function mine(item: DivanOpenItem, me?: Me): boolean {
   if (item.state === 'done') return false;
   const owner = (item.owner || '').trim();
-  if (owner) return /^(yakup|you|me)$/i.test(owner);
+  if (owner) {
+    const low = owner.toLowerCase();
+    if (low === 'you' || low === 'me') return true;
+    const list = typeof me === 'string' ? [me] : (me ?? []);
+    return list.some((n) => !!n && n.trim().toLowerCase() === low);
+  }
   return item.state !== 'waiting';
+}
+
+function namesForProject(p: MergedProject, item: DivanOpenItem, me?: Me | Record<string, Me>): Me {
+  if (!me || typeof me === 'string' || Array.isArray(me)) return me as Me;
+  const byHost = me as Record<string, Me>;
+  const itemHost = (item as DivanOpenItem & { host?: string }).host;
+  const keys = itemHost && byHost[itemHost] !== undefined ? [itemHost] : p.hosts;
+  const out: string[] = [];
+  for (const k of keys) {
+    const v = byHost[k];
+    if (typeof v === 'string') out.push(v);
+    else if (Array.isArray(v)) for (const x of v) if (x) out.push(x);
+  }
+  return out;
 }
 
 /** Oldest first; a thing nothing stamped goes last, because not knowing when
  *  is not the same as just now. */
 const oldest = (a: { age: number | null }, b: { age: number | null }) => (b.age ?? -1) - (a.age ?? -1);
 
-export function waitingOn(view: DivanView): Waiting {
+export function waitingOn(view: DivanView, me?: Me | Record<string, Me>): Waiting {
   const all = sessions(view);
   const asking = all.filter((s) => s.kind === 'question' || s.kind === 'stuck').sort(oldest);
   const decision = all.filter((s) => s.kind === 'decision').sort(oldest);
   const plate: Plate[] = [
     ...all.filter((s) => s.kind === 'yours')
       .map((s) => ({ kind: 'card' as const, id: s.id, session: s, age: s.age })),
-    ...view.projects.flatMap((p) => (p.open ?? []).filter(mine).map((item) => ({
-      kind: 'open' as const, id: `${p.key}:${item.id}`, project: p, item,
-      age: item.created_at ? Math.max(0, view.now - item.created_at) : null,
-    }))),
+    ...view.projects.flatMap((p) => (p.open ?? [])
+      .filter((item) => mine(item, namesForProject(p, item, me)))
+      .map((item) => ({
+        kind: 'open' as const, id: `${p.key}:${item.id}`, project: p, item,
+        age: item.created_at ? Math.max(0, view.now - item.created_at) : null,
+      }))),
   ].sort(oldest);
   return { asking, decision, plate };
 }

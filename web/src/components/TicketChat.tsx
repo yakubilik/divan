@@ -372,7 +372,7 @@ export function TicketChat({ t, tone, hostKey, onClose, onNote, onChanged }: {
   const at = currentStep(rounds);
   // …and what the agent on it is doing right now, drawn under the step it
   // belongs to rather than as a wall of its own.
-  const run = useRun(hostKey, t.id);
+  const run = useRun(hostKey, t.id, t);
   /** The question a stopped ticket ended on, which is the only thing here
    *  addressed to a person. */
   const asked = (t.ask || t.escalation || '').trim();

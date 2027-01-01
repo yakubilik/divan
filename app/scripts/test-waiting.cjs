@@ -237,11 +237,13 @@ const CALM = view([EASY]);
           area: '', sort: 0, comments: [], created_at: NOW - age, updated_at: NOW, closed_at: null });
         const v = view([paired('h1', 'studio', { reachable: true, at: NOW, snapshot: snapshot('studio', {
           projects: [{ ...project('Hush'), open_items: [item('o1', 'todo', '', HOUR), item('o2', 'waiting', 'Bedirhan', 9 * HOUR),
-                                                         item('o3', 'done', '', 9 * HOUR), item('o4', 'blocked', 'Yakup', 3 * HOUR)] }],
+                                                         item('o3', 'done', '', 9 * HOUR), item('o4', 'blocked', 'Sam', 3 * HOUR)] }],
           cards: [card('s2', { project: 'Hush-id', executor: 'human', moved: NOW - 2 * HOUR, title: 'Write the email' })] }) })]);
-        const plate = W.buckets(v)[0];
+        const plate = W.buckets(v, 'Sam')[0];
+        const other = W.buckets(v, 'Alex')[0];
         return plate.bucket === 'plate'
           && eq(plate.entries.map((e) => (e.kind === 'open' ? e.open.id : e.item.card.id)), ['o4', 's2', 'o1'])
+          && eq(other.entries.map((e) => (e.kind === 'open' ? e.open.id : e.item.card.id)), ['s2', 'o1'])
           && eq(W.headline([plate]), [{ key: 'waitTasks', params: { n: 3 } }])
           && plate.entries[0].open.projectId === 'Hush-id' && plate.entries[0].open.host === 'h1';
       })()],

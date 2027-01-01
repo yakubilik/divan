@@ -95,6 +95,49 @@ function Seg<K extends string>({ value, options, onChange }: { value: K; options
   );
 }
 
+/** A picture kept on another site, as opposed to a file on the computer. */
+const remote = (src: unknown): src is string => typeof src === 'string' && /^https?:\/\//i.test(src);
+
+/** The full host a picture's address reaches, read by URL. */
+function hostOf(src: string): string {
+  try { return new URL(src).host || siteOf(src); } catch { return siteOf(src); }
+}
+
+/** A card's pictures that are kept on other sites are fetched from there only
+ *  once somebody asks: until then each is a tile naming its site, and one
+ *  button under the card loads them. Pictures on the computer load at once. */
+function usePictures(sources: unknown[]) {
+  const hosts = [...new Set(sources.filter(remote).map(hostOf))];
+  const key = hosts.join(' ');
+  const [asked, setAsked] = useState('');
+  return { shown: !hosts.length || asked === key, hosts, show: () => setAsked(key) };
+}
+
+/** Where a held picture stands, the size it would be drawn at. */
+function Held({ src, width, height, radius, named = true }: {
+  src: string; width: number; height: number; radius: number; named?: boolean;
+}) {
+  const site = hostOf(src);
+  return (
+    <span data-picture-held={site} role="img" aria-label={site} title={site} style={{
+      width, height, borderRadius: radius, flex: 'none', boxSizing: 'border-box', padding: 6,
+      display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 4,
+      background: C.surface2, color: C.mute, fontSize: 11, textAlign: 'center', overflowWrap: 'anywhere',
+    }}>
+      <Icon path={P.image} size={16} color="currentColor" />
+      {named && site}
+    </span>
+  );
+}
+
+function ShowPictures({ hosts, onShow }: { hosts: string[]; onShow: () => void }) {
+  return (
+    <button type="button" className="dv-btn" data-show-pictures="" onClick={onShow} style={{ alignSelf: 'flex-start' }}>
+      <Icon path={P.image} size={15} color="currentColor" />{t('wgShowPictures', { host: hosts.join(', ') })}
+    </button>
+  );
+}
+
 function Progress({ at, of }: { at: number; of: number }) {
   return (
     <div className="dv-wg-progress" role="progressbar" aria-valuemin={0} aria-valuemax={of} aria-valuenow={at}>
@@ -366,7 +409,10 @@ function Recipe({ input, img }: { input: any; img: (s: string) => string | null 
   const base = Number.isInteger(input.servings) && input.servings > 0 ? input.servings : undefined;
   const [servings, setServings] = useState(base ?? 1);
   const [cooking, setCooking] = useState<number | null>(null);
-  const images = (input.images ?? []).map((s: any) => (typeof s === 'string' ? img(s) : null)).filter(Boolean) as string[];
+  const sources: string[] = (input.images ?? []).filter((s: any) => typeof s === 'string');
+  const pictures = usePictures(sources);
+  const images = sources.map((s) => ({ src: img(s), far: remote(s) }))
+    .filter((x): x is { src: string; far: boolean } => !!x.src);
   const steps: { text: string; timer_seconds?: number }[] = input.steps;
   const timers = useStepTimers(steps);
   const timer = (i: number, big?: boolean) => (steps[i].timer_seconds ?? 0) > 0 && (
@@ -415,9 +461,12 @@ function Recipe({ input, img }: { input: any; img: (s: string) => string | null 
     <Card name="recipe_display_v0" label={input.title}>
       {images.length > 0 && (
         <div style={{ display: 'flex', gap: 8, overflowX: 'auto', margin: '-2px -4px 0' }}>
-          {images.map((s) => <img key={s} src={s} alt="" style={{ height: 168, borderRadius: 12, objectFit: 'cover', flex: 'none' }} />)}
+          {images.map(({ src, far }) => (far && !pictures.shown
+            ? <Held key={src} src={src} width={224} height={168} radius={12} />
+            : <img key={src} src={src} alt="" style={{ height: 168, borderRadius: 12, objectFit: 'cover', flex: 'none' }} />))}
         </div>
       )}
+      {images.length > 0 && !pictures.shown && <ShowPictures hosts={pictures.hosts} onShow={pictures.show} />}
       <Head big title={input.title} sub={input.description}
         meta={input.time ? <><Icon path={P.clock} size={13} color="currentColor" />{input.time}</> : undefined} />
       {base != null && (
@@ -545,6 +594,7 @@ function Weather({ input }: { input: any }) {
 // ── links ───────────────────────────────────────────────────────────────────
 
 function Links({ input }: { input: any }) {
+  const pictures = usePictures(input.links.map((l: any) => safeUrl(l.image)));
   return (
     <Card name="link_preview_display_v0" flush>
       {input.links.map((l: any, i: number) => {
@@ -552,7 +602,9 @@ function Links({ input }: { input: any }) {
         const url = safeUrl(l.url), image = safeUrl(l.image);
         const body = (
           <>
-            {image && <img src={image} alt="" style={{ width: 52, height: 52, borderRadius: 10, objectFit: 'cover', flex: 'none' }} />}
+            {image && (pictures.shown
+              ? <img src={image} alt="" style={{ width: 52, height: 52, borderRadius: 10, objectFit: 'cover', flex: 'none' }} />
+              : <Held src={image} width={52} height={52} radius={10} named={false} />)}
             <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
               <span style={{ fontWeight: 600 }}>{l.title || l.url}</span>
               {l.description && <span className="dv-wg-sub" style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{l.description}</span>}
@@ -565,6 +617,9 @@ function Links({ input }: { input: any }) {
           ? <a key={i} className="dv-wg-row" href={url} target="_blank" rel="noopener noreferrer" style={i ? undefined : { boxShadow: 'none' }}>{body}</a>
           : <div key={i} className="dv-wg-row" style={i ? undefined : { boxShadow: 'none' }}>{body}</div>;
       })}
+      {!pictures.shown && (
+        <div style={{ padding: '10px 14px' }}><ShowPictures hosts={pictures.hosts} onShow={pictures.show} /></div>
+      )}
     </Card>
   );
 }
@@ -735,19 +790,25 @@ function Places({ input }: { input: any }) {
 // ── images ──────────────────────────────────────────────────────────────────
 
 function Images({ input, img }: { input: any; img: (s: string) => string | null }) {
+  const pictures = usePictures(input.images.map((x: any) => x.src));
   return (
     <div data-widget="image_display_v0" lang={activeLang()} style={{ display: 'flex', flexWrap: 'wrap', gap: 10, maxWidth: 640 }}>
       {input.images.map((x: any, i: number) => {
         const src = img(x.src);
         return src && (
           <figure key={i} style={{ margin: 0, display: 'flex', flexDirection: 'column', gap: 6, maxWidth: 320 }}>
-            <a href={src} target="_blank" rel="noopener noreferrer" style={{ display: 'block', borderRadius: 16, overflow: 'hidden', boxShadow: `inset 0 0 0 1px ${C.border}`, background: C.surface }}>
-              <img src={src} alt={x.caption ?? ''} style={{ maxWidth: 320, maxHeight: 320, display: 'block' }} />
-            </a>
+            {remote(x.src) && !pictures.shown ? <Held src={src} width={240} height={160} radius={16} /> : (
+              <a href={src} target="_blank" rel="noopener noreferrer" style={{ display: 'block', borderRadius: 16, overflow: 'hidden', boxShadow: `inset 0 0 0 1px ${C.border}`, background: C.surface }}>
+                <img src={src} alt={x.caption ?? ''} style={{ maxWidth: 320, maxHeight: 320, display: 'block' }} />
+              </a>
+            )}
             {x.caption && <figcaption className="dv-wg-meta">{x.caption}</figcaption>}
           </figure>
         );
       })}
+      {!pictures.shown && (
+        <div style={{ flexBasis: '100%', display: 'flex' }}><ShowPictures hosts={pictures.hosts} onShow={pictures.show} /></div>
+      )}
     </div>
   );
 }

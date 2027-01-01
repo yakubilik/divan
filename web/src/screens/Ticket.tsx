@@ -127,7 +127,7 @@ export function TicketPage({
   const [answered, setAnswered] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const say = useRef<HTMLInputElement | null>(null);
-  const run = useRun(card.host, card.ustabasi_id);
+  const run = useRun(card.host, card.ustabasi_id, got.ticket);
 
   const refresh = () => {
     void useDivanStore.getState().load(card.host);
