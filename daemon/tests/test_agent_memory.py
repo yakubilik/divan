@@ -21,7 +21,7 @@ import pytest
 from divan import agent_memory, hermes, residents
 from divan.db import DB
 from divan.providers.base import ProviderConfig
-from divan.providers.claude import ClaudeProvider
+from divan.providers.claude import ClaudeProvider, appended
 
 #: The stand-in's budget for an agent's notes, from its config.
 NOTES_LIMIT = 200
@@ -259,7 +259,7 @@ def test_each_agent_keeps_its_own_memory_and_shares_the_owner_profile(install):
     p, o = _started(tmp, "user:alpha", "You are Alpha, the owner's bookkeeper.")
     srv = o.mcp_servers[hermes.SERVER]
     assert srv["env"]["DIVAN_AGENT_MEMORY"] == str(tmp / "agent-memory" / "user" / "alpha")
-    text = o.system_prompt["append"]
+    text = appended(o)
     # the agent's own definition first, then its memory, Hermes's guidance for
     # it (notes only, no skills), and the profile it reads
     assert text.index("You are Alpha") < text.index("Hermes Agent's memory tool") \
@@ -280,7 +280,7 @@ def test_each_agent_keeps_its_own_memory_and_shares_the_owner_profile(install):
 
     _, alpha_next = _started(tmp, "user:alpha", "You are Alpha, the owner's bookkeeper.", "chat-2")
     _, beta = _started(tmp, "user:beta", "You are Beta, the owner's coach.", "chat-3")
-    a_text, b_text = alpha_next.system_prompt["append"], beta.system_prompt["append"]
+    a_text, b_text = appended(alpha_next), appended(beta)
     assert "invoices go out on the 1st" in a_text and "Owner is vegetarian." in a_text
     assert "invoices go out on the 1st" not in b_text and "Owner is vegetarian." in b_text
     assert beta.mcp_servers[hermes.SERVER]["env"]["DIVAN_AGENT_MEMORY"] == str(tmp / "agent-memory" / "user" / "beta")
@@ -347,7 +347,7 @@ def test_a_hermes_md_of_ones_own_still_gets_nothing(install):
     tmp = install
     p, o = _started(tmp, "project:hermes", "You are my own Hermes.")
     assert p.brain is None and hermes.SERVER not in o.mcp_servers
-    assert o.system_prompt["append"].endswith("You are my own Hermes.")
+    assert appended(o).endswith("You are my own Hermes.")
 
 
 # ── 2. the review after a turn ──────────────────────────────────────────────
@@ -539,7 +539,7 @@ def test_the_nightly_digest(install):
     assert (run["status"], run["until"]) == ("quiet", _at(1, 23, 0, 30))
     # the next chat of Alpha's starts with it
     _, alpha_next = _started(tmp, "user:alpha", "You are Alpha.", "chat-9")
-    assert "Writes amounts in euros." in alpha_next.system_prompt["append"]
+    assert "Writes amounts in euros." in appended(alpha_next)
 
     # the next night reads only what came after
     _said(db, plain, _at(2, 9), "The quarterly deadline moved to Friday.")
@@ -883,7 +883,7 @@ def test_without_an_install_an_agent_is_what_it_was(tmp_path, monkeypatch):
     monkeypatch.setattr(hermes, "_runtime", (0.0, None))
     p, o = _started(tmp_path, "user:alpha", "You are Alpha.")
     assert p.brain is None and hermes.SERVER not in o.mcp_servers
-    assert o.system_prompt["append"].endswith("You are Alpha.")
+    assert appended(o).endswith("You are Alpha.")
     assert "CLAUDE_CODE_DISABLE_AUTO_MEMORY" not in o.env
     db = DB(tmp_path / "db.sqlite")
     assert agent_memory.arm(db.residents, "23:00", hermes.launcher() is not None, "claude", None, "/w") is None
@@ -994,7 +994,7 @@ def test_the_daemon_arms_the_digest_and_tells_only_of_a_failure(install, monkeyp
     assert run_chat["agent_id"] == agent_memory.DIGEST_ID
     p, o = _started(tmp, agent_memory.DIGEST_ID, None, run_chat["id"])
     assert o.mcp_servers[hermes.SERVER]["env"]["DIVAN_AGENT_DIGEST"] == str(agent_memory.plan_file())
-    assert "You keep the memory of the owner's agents" in o.system_prompt["append"]
+    assert "You keep the memory of the owner's agents" in appended(o)
     # the daemon's own job, out of sight: its memory writes wake no phone
     assert f"mcp__{hermes.SERVER}__memory" in p._session_allow
     assert o.env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1"

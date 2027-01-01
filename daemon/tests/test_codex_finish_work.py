@@ -29,12 +29,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from divan import held, hermes, naming, preamble, tools
+from divan import held, naming, preamble, tools
 from divan.config import Config
 from divan.db import DB
 from divan.providers import codex
 from divan.providers.base import ProviderConfig
-from divan.providers.claude import ClaudeProvider
+from divan.providers.claude import ClaudeProvider, appended
 from divan.session import ChatSession
 
 BUNDLED = (
@@ -106,11 +106,11 @@ def test_divan_codex_processes_disable_all_five_bundled_plugins(monkeypatch, tmp
     # Hermes review fork and naming/recap helper disable the same five plugins.
     captured: list[list[str]] = []
 
-    async def fake_review_cli(review_argv, _cwd, _env):
+    async def fake_review_turn(review_argv, _cwd, _env, _fork, _turn):
         captured.append(list(review_argv))
-        return b""
+        return []
 
-    monkeypatch.setattr(hermes, "run_review_cli", fake_review_cli)
+    monkeypatch.setattr(codex, "_review_turn", fake_review_turn)
     p._thread_id = "th1"
     assert asyncio.run(p.review("check", {"command": sys.executable, "args": []})) == []
     review_parsed = _overrides_in(captured[0])
@@ -359,7 +359,7 @@ def test_codex_finish_work_line_is_in_codex_chats_and_absent_from_claude_chats(m
         claude_provider = claude_sess._make_provider(claude_chat)
         assert isinstance(claude_provider, ClaudeProvider)
         asyncio.run(claude_provider._prepare())
-        claude_append = claude_provider._options().system_prompt["append"]
+        claude_append = appended(claude_provider._options())
         assert preamble.CODEX_FINISH_LINE not in claude_append
         assert "Short applies to the reply, not to the work" not in claude_append
 

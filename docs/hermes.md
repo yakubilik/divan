@@ -107,8 +107,10 @@ the chat's own tool and sign-in.
 - **What runs.** A copy of the chat's session that is not saved: on Claude
   Code, the session resumed with `fork_session` and the chat's own options, so
   that the conversation is read from the prompt cache instead of sent again,
-  as Hermes keeps its own fork's tools for the same reason; on Codex, `codex
-  exec fork --ephemeral` in a read-only sandbox. It is asked the prompt Hermes
+  as Hermes keeps its own fork's tools for the same reason; on Codex, the
+  chat's thread forked ephemeral (`thread/fork`) on a `codex app-server` of the
+  review's own, in a read-only sandbox, told the chat's instructions over its
+  stdin as the chat is. It is asked the prompt Hermes
   picks for what is due, as Hermes's install has it, and a memory review gets a
   paragraph more (`KEEP_TRUE`): an entry the conversation contradicts is changed
   and one it shows to be over is removed, instead of a second one being added

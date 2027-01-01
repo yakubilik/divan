@@ -318,13 +318,20 @@ def _from_init(listed: list) -> list[dict] | None:
 def _asked(path: str) -> list[dict] | None:
     """The model list the CLI gives when asked, in an empty home: none of this
     machine's settings, plugins or sign-ins, so the list is the CLI's own, as
-    the catalog in the binary was."""
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as home:
+    the catalog in the binary was. The home is a folder of the daemon's own
+    home, not of the shared temp folder, where another user could leave a
+    settings or MCP file in a folder above it; and the CLI is told to read no
+    settings file and no MCP server but its own."""
+    from ..config import CONFIG_DIR
+    below = CONFIG_DIR / "tmp"
+    below.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=below, ignore_cleanup_errors=True) as home:
         env = {k: v for k, v in os.environ.items() if not k.startswith(("ANTHROPIC_", "CLAUDE_"))}
         env.update(HOME=home, USERPROFILE=home, CLAUDE_CONFIG_DIR=home)
         try:
             done = subprocess.run(
-                [path, "--output-format", "stream-json", "--input-format", "stream-json", "--verbose"],
+                [path, "--output-format", "stream-json", "--input-format", "stream-json", "--verbose",
+                 "--setting-sources", "", "--strict-mcp-config"],
                 input=_INIT, capture_output=True, cwd=home, env=env, timeout=10)
         except (OSError, subprocess.SubprocessError) as exc:
             log.warning("could not ask %s for its models: %s", path, exc)

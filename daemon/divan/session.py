@@ -2059,7 +2059,7 @@ class ChatSession:
         await self.emit("turn.done", {"cost_usd": 0.0, "stop_reason": "interrupted"}, True)
 
     def _stop_review(self) -> None:
-        # Its CLI goes with it (`hermes.run_review_cli`); a daemon that comes
+        # Its CLI goes with it (`codex._review_turn`); a daemon that comes
         # back counts the chat again.
         if self._reviewing and not self._reviewing.done():
             self._reviewing.cancel()

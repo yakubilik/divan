@@ -13,6 +13,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import time
 import tomllib
 from pathlib import Path
@@ -43,6 +44,82 @@ def _auth_failed(error) -> bool:
         return True
     return isinstance(info, dict) and any(
         isinstance(v, dict) and v.get("httpStatusCode") == 401 for v in info.values())
+
+
+async def _review_turn(argv: list[str], cwd: str, env: dict[str, str], fork: dict,
+                       turn: dict) -> list[dict] | None:
+    """One turn of a review on its own `codex app-server`: the thread forked
+    with `fork`, asked `turn`, and every item that completed in it; None when
+    it could not start, was refused or ran out of time. In a process group of
+    its own, which goes when the review does, cancelled included: `codex` is
+    a wrapper whose child would outlive a kill of the wrapper, and a review
+    left running past a daemon restart would go on writing Hermes's memory
+    with nobody to say so."""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *argv, cwd=cwd, env=env, stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            start_new_session=True, limit=32 * 1024 * 1024)
+    except OSError as exc:
+        log.warning("hermes review: could not start %s: %s", argv[0], exc)
+        return None
+    assert proc.stdin and proc.stdout
+    items: list[dict] = []
+
+    async def send(msg: dict) -> None:
+        proc.stdin.write((json.dumps(msg) + "\n").encode())
+        await proc.stdin.drain()
+
+    async def until(done) -> dict:
+        while True:
+            line = await proc.stdout.readline()
+            if not line:
+                raise EOFError("codex app-server exited")
+            try:
+                m = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(m, dict):
+                continue
+            if "id" in m and "method" in m:
+                # Nobody is there to answer a question in a review.
+                await send({"id": m["id"], "error": {"code": -32000, "message": "A review asks nobody."}})
+                continue
+            if m.get("method") == "item/completed" and isinstance((m.get("params") or {}).get("item"), dict):
+                items.append(m["params"]["item"])
+            if done(m):
+                return m
+
+    async def call(rid: int, method: str, params: dict) -> dict:
+        await send({"id": rid, "method": method, "params": params})
+        r = await until(lambda m: m.get("id") == rid and "method" not in m)
+        if "error" in r:
+            raise CodexError(r["error"] if isinstance(r["error"], dict) else {"message": str(r["error"])})
+        return r.get("result") or {}
+
+    async def talk() -> None:
+        await call(1, "initialize", {"clientInfo": {"name": "divan", "version": "0.1.0"}})
+        await send({"method": "initialized"})
+        thread = (await call(2, "thread/fork", fork)).get("thread") or {}
+        await call(3, "turn/start", {"threadId": thread.get("id"), **turn})
+        await until(lambda m: m.get("method") == "turn/completed")
+
+    try:
+        await asyncio.wait_for(talk(), hermes.REVIEW_TIMEOUT_S)
+        return items
+    except asyncio.TimeoutError:
+        log.warning("hermes review ran out of time")
+        return None
+    except (EOFError, CodexError, OSError) as exc:
+        log.warning("hermes review: %s", redact(str(exc)))
+        return None
+    finally:
+        if proc.returncode is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        await proc.wait()
 
 
 class CodexError(RuntimeError):
@@ -269,11 +346,14 @@ class CodexProvider(Provider):
         return names
 
     async def review(self, prompt: str, server: dict) -> list[dict] | None:
-        """The chat's thread forked and not saved (`codex exec fork
-        --ephemeral`), asked `prompt` once with `server` beside it, in a
-        read-only sandbox that asks nothing: what Hermes's review fork is, on
-        Codex. Codex keeps its own shell; the sandbox is what keeps it from
-        writing anywhere but through Hermes's tools. Not yet run against a
+        """The chat's thread forked and not saved (`thread/fork`, ephemeral),
+        asked `prompt` once with `server` beside it, in a read-only sandbox
+        that asks nothing: what Hermes's review fork is, on Codex. Codex keeps
+        its own shell; the sandbox is what keeps it from writing anywhere but
+        through Hermes's tools. Its own `codex app-server`, told what the chat
+        is told (`_developer_instructions`) over stdin as the chat's is: that
+        text holds the owner's profile and the agent's memory, and a program's
+        arguments are anyone's to read with `ps`. Not yet run against a
         signed-in Codex."""
         if not self._thread_id:
             return None
@@ -294,30 +374,26 @@ class CodexProvider(Provider):
             log.warning("hermes review: a Codex MCP server name cannot be turned off; no review")
             return None
         theirs = [a for name in sorted(names) for a in ("-c", f"mcp_servers.{name}.enabled=false")]
-        effort = model_effort(self.catalog(), self.cfg.model, self.cfg.effort)
-        argv = [cli, "exec", "fork", "--ephemeral", "--json", "--skip-git-repo-check",
-                "-m", self.cfg.model,
-                *(["-c", "model_reasoning_effort=" + json.dumps(effort)] if effort else []),
-                "-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"',
-                *PLUGIN_OVERRIDES, *theirs,
+        argv = [cli, "app-server", *PLUGIN_OVERRIDES, *theirs,
                 # as the chat runs (`_ensure`): one memory, and the same prompt
                 *(["-c", "features.memories=false"] if getattr(getattr(self, "brain", None), "memory", False) else []),
                 "-c", f'mcp_servers.{hermes.SERVER}.default_tools_approval_mode="approve"',
-                "-c", "developer_instructions=" + json.dumps(
-                    self._developer_instructions(), ensure_ascii=False),
-                *hermes.codex_overrides(hermes.SERVER, server), self._thread_id, prompt]
-        out = await hermes.run_review_cli(argv, self.cfg.cwd, self._env())
-        if out is None:
+                *hermes.codex_overrides(hermes.SERVER, server)]
+        fork: dict = {"threadId": self._thread_id, "ephemeral": True, "cwd": self.cfg.cwd,
+                      "model": self.cfg.model, "sandbox": "read-only", "approvalPolicy": "never"}
+        instructions = self._developer_instructions()
+        if instructions:
+            fork["developerInstructions"] = instructions
+        turn: dict = {"input": [{"type": "text", "text": prompt, "text_elements": []}]}
+        effort = model_effort(self.catalog(), self.cfg.model, self.cfg.effort)
+        if effort:
+            turn["effort"] = effort
+        items = await _review_turn(argv, self.cfg.cwd, self._env(), fork, turn)
+        if items is None:
             return None
         messages: list[dict] = []
-        for line in out.decode("utf-8", "replace").splitlines():
-            try:
-                ev = json.loads(line)
-                item = ev["item"] if ev.get("type") == "item.completed" else {}
-            except (ValueError, KeyError, TypeError):
-                continue
-            if not isinstance(item, dict) or item.get("type") != "mcp_tool_call" \
-                    or item.get("server") != hermes.SERVER:
+        for item in items:
+            if item.get("type") != "mcpToolCall" or item.get("server") != hermes.SERVER:
                 continue
             content = (item.get("result") or {}).get("content") or []
             text = "".join(x.get("text", "") for x in content if isinstance(x, dict))
@@ -489,7 +565,9 @@ class CodexProvider(Provider):
                     decision = await self.approve("Bash", {"command": cmd, "cwd": params.get("cwd")}, reason, hazard)
                 if decision == "allow_session" and reason is None:
                     self._session_allow_cmds = True
-                result = {"decision": {"allow": "accept", "allow_session": "acceptForSession"}.get(decision, "decline")}
+                # This command only, either way: which commands later run
+                # unasked is the daemon's to say, and it says so above.
+                result = {"decision": "accept" if decision in ("allow", "allow_session") else "decline"}
             elif method == "item/fileChange/requestApproval":
                 if self.cfg.perm_mode == "bypass":
                     decision = "allow"
@@ -522,6 +600,8 @@ class CodexProvider(Provider):
         request["kind"] = "mcp_elicitation" if mcp else "user_input"
         if mcp:
             request.setdefault("mode", "form")
+        # A cancel is not answered: the daemon is going, and a CLI kept through
+        # the restart puts the question to the next one (`held.py`).
         try:
             structured_approval.check_request(request)
             if self.cfg.perm_mode == "bypass" and _computer_use_app_permission(request):
@@ -531,8 +611,6 @@ class CodexProvider(Provider):
             decision = answered.get("decision", "deny") if isinstance(answered, dict) else answered
             payload = answered.get("response") if isinstance(answered, dict) else None
             validated = structured_approval.validate_response(request, decision, payload)
-        except asyncio.CancelledError:
-            validated = {"decision": "cancel"}
         except Exception as exc:
             # Do not print request/response values (they can contain secrets).
             message = str(exc) if isinstance(exc, Err) else "Divan could not collect this tool's requested input."
@@ -646,7 +724,9 @@ class CodexProvider(Provider):
                     name, args = f"mcp__{widgets.SERVER}__{name}", item.get("arguments") or {}
                 await self.emit("tool.use", {"id": iid, "tool": name, "input": args}, True)
             else:
-                if iid in self._started_items:
+                # Started in a turn carried over a restart, the call was drawn
+                # by the daemon before; its result is this one's to add.
+                if iid in self._started_items or self._carried:
                     res = item.get("result") or item.get("contentItems") or item.get("action") or ""
                     await self.emit("tool.result", {"id": iid, "output": redact(json.dumps(res, ensure_ascii=False))[:4000] if not isinstance(res, str) else redact(res)[:4000],
                                                     "is_error": item.get("status") == "failed" or item.get("error") is not None}, True)

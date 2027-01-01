@@ -11,6 +11,7 @@ here, which is the only place the real shape can be observed.
 """
 from __future__ import annotations
 
+import shutil
 import sys
 from pathlib import Path
 
@@ -161,14 +162,23 @@ def asked() -> None:
     import os
     import tempfile
 
+    from divan.config import CONFIG_DIR
+
     cm._cache = None
+    seen = Path(tempfile.mkdtemp()) / "seen"
     with tempfile.NamedTemporaryFile("w", suffix="-claude", delete=False) as fh:
-        fh.write(f"#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{_INIT_ANSWER}'\n")
+        fh.write(f"#!/bin/sh\ncat >/dev/null\n{{ pwd; printf '%s\\n' \"$@\"; }} > '{seen}'\n"
+                 f"printf '%s\\n' '{_INIT_ANSWER}'\n")
         stub = fh.name
     os.chmod(stub, 0o755)
     real, cm.cli_path = cm.cli_path, lambda: stub
     try:
         rows = cm.models()
+        where, *argv = seen.read_text().splitlines()
+        check(Path(where).resolve().parent == (CONFIG_DIR / "tmp").resolve(),
+              "asked in a folder of the daemon's own home, not of the shared temp folder", where)
+        check("--strict-mcp-config" in argv and argv[argv.index("--setting-sources") + 1] == "",
+              "with no settings file and no MCP server but the CLI's own", repr(argv))
         check([(r["id"], r["model_id"], r["label"]) for r in rows or []]
               == [("opus", "claude-opus-5-5", "Opus 5.5"), ("fable", "claude-fable-5-2", "Fable 5.2"),
                   ("haiku", "claude-haiku-5-5", "Haiku 5.5")],
@@ -179,6 +189,7 @@ def asked() -> None:
     finally:
         cm.cli_path = real
         Path(stub).unlink(missing_ok=True)
+        shutil.rmtree(seen.parent, ignore_errors=True)
         cm._cache = None
 
 

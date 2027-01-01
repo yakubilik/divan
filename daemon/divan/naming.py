@@ -141,9 +141,9 @@ async def call(text: str, system: str, env: dict[str, str], *,
                     "-c", "developer_instructions=" + json.dumps(system),
                     *PLUGIN_OVERRIDES,
                     *[arg for name in servers for arg in ("-c", f"mcp_servers.{name}.enabled=false")],
-                    *(["--model", model] if model else []), text]
+                    *(["--model", model] if model else []), "-"]
         else:
-            argv = [cli, "-p", text, "--model", MODEL, "--output-format", "json",
+            argv = [cli, "-p", "--model", MODEL, "--output-format", "json",
                     "--system-prompt", system, "--setting-sources", "", "--strict-mcp-config",
                     "--tools", "", "--disable-slash-commands", "--no-session-persistence"]
         try:
@@ -153,9 +153,12 @@ async def call(text: str, system: str, env: dict[str, str], *,
                 # takes eighteen seconds instead of two.
                 cwd=cwd, env=({**env, "MAX_THINKING_TOKENS": "0"} if provider == "claude"
                               else {k: v for k, v in env.items() if not k.startswith(("CLAUDE", "ANTHROPIC"))}),
-                stdin=asyncio.subprocess.DEVNULL,
+                # The question goes in on stdin, never as an argument: it
+                # quotes the chat or the meeting, and anyone on this computer
+                # reads a program's arguments with `ps`.
+                stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL) as proc:
-                out, _ = await asyncio.wait_for(proc.communicate(), TIMEOUT_S)
+                out, _ = await asyncio.wait_for(proc.communicate(text.encode("utf-8")), TIMEOUT_S)
         except OSError as exc:
             log.info("naming: could not start the CLI: %s", exc)
             return None
