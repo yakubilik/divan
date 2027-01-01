@@ -68,7 +68,11 @@ MAX_QUEUED = 20
 # The note a turn opens with when the person changes where they write from
 # (`Session._surface_note`); the system prompt says what it means.
 SURFACES = {"phone": "Sent from the Divan app on the phone",
-            "web": "Sent from the Divan web panel in a browser"}
+            "web": "Sent from the Divan web panel in a browser",
+            "shortcut": "Spoken with the iPhone's Action button (or a shortcut), without opening the app; "
+                        "this new chat was opened for it. It can be a small errand or the start of long "
+                        "work such as deep research: judge which from the words. The person is not looking "
+                        "at the chat and is notified when your turn ends"}
 # A chat archived by hand while a turn is running stays archived through the
 # rest of that turn; only these bring it back before the turn is over — the
 # person wrote to it, or it needs the person.
@@ -398,7 +402,9 @@ class ChatSession:
             if type_ == "message.user" and not quiet:
                 self._job = False
                 if payload.get("phone"):
-                    self._asked_at = time.time()
+                    # Spoken from outside the app: nobody is looking, so even a
+                    # quick answer is news.
+                    self._asked_at = time.time() - (DONE_PUSH_AFTER_S if payload.get("via") == "shortcut" else 0)
                 elif payload.get("from_chat") and not payload.get("queued"):
                     # A note from another agent starts a turn of its own; an
                     # earlier phone message already answered is not owed a
@@ -1033,19 +1039,26 @@ class ChatSession:
             said["via"] = via
         return said
 
-    def _surface_note(self, text: str | None) -> tuple[str | None, str]:
+    def _surface_note(self, text: str | None, fresh: bool = False) -> tuple[str | None, str]:
         """The surface the message this turn runs was typed on, and the line
         that tells the model so, when that is news to this provider: its first
         such message, or a move between the phone and the web panel. Nothing
         for a turn that is not the person's own words (a restart's carry-on,
-        a note from another agent, a script)."""
+        a note from another agent, a script). `fresh`: what runs it has heard
+        nothing yet, whatever the provider before it was told."""
         seq = getattr(self, "_turn_seq", None)
         said = self.db.events(self.chat_id, seq - 1, 1) if seq and text else []
         via = (said[0]["data"].get("via") if said and said[0]["event"] == "message.user"
                and said[0]["data"].get("text") == text else None)
-        if via not in SURFACES or via == getattr(self.provider, "surface_told", None):
+        if via not in SURFACES or (not fresh and via == getattr(self.provider, "surface_told", None)):
             return None, ""
         return via, f"[{SURFACES[via]}]\n\n"
+
+    def _said_afresh(self, text: str | None) -> str:
+        """The person's words for a retry that starts a session over, with the
+        note the refused attempt's prompt opened with."""
+        self._surface_pending, surface = self._surface_note(text, fresh=True)
+        return f"{surface}{text}"
 
     async def send(self, text: str, attachments: list[dict] | None,
                    client_id: str | None = None, silent: bool = False, phone: bool = False,
@@ -1739,7 +1752,7 @@ class ChatSession:
                 again = REVIVE_PROMPT if resumable or not replay else prompt
                 files = None if resumable or not replay else attachments
                 if not resumable and (rebuild or not replay):
-                    again = text if replay else REVIVE_PROMPT
+                    again = self._said_afresh(text) if replay else REVIVE_PROMPT
                     recap = self._build_recap((text or "") if replay else "", handover=not replay)
                     again = f"{recap or ''}{again}"
                 if rebuild:
@@ -1843,7 +1856,7 @@ class ChatSession:
                 chat = self.db.get_chat(self.chat_id) or chat
                 if owner != self._provider_owner and not chat.get("provider_session_id"):
                     recap = self._build_recap(text or "", handover=text is None)
-                    again = f"{recap or ''}{text if text is not None else REVIVE_PROMPT}"
+                    again = f"{recap or ''}{self._said_afresh(text) if text is not None else REVIVE_PROMPT}"
             else:
                 nxt = None
                 if self.live_account:
@@ -1863,7 +1876,7 @@ class ChatSession:
                 # which this path sends itself (only `_turn` reads `_handoff`).
                 handoff, self._handoff = self._handoff, None
                 recap = handoff or self._build_recap(text or "", handover=text is None)
-                body = text if text is not None else REVIVE_PROMPT
+                body = self._said_afresh(text) if text is not None else REVIVE_PROMPT
                 again = f"{recap}{body}" if recap else body
             if await self._retry_needs_handover(chat):
                 break
@@ -1988,7 +2001,7 @@ class ChatSession:
                     again, files = f"{handoff or ''}{NET_PROMPT}", None
             else:
                 recap = handoff or self._build_recap((text or "") if replay else "", handover=not replay)
-                again = f"{recap or ''}{text if replay else NET_PROMPT}"
+                again = f"{recap or ''}{self._said_afresh(text) if replay else NET_PROMPT}"
                 files = attachments if replay else None
             try:
                 await self._swap_provider(chat)

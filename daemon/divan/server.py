@@ -644,6 +644,8 @@ class Server:
         self._uploads = asyncio.Semaphore(UPLOAD_SLOTS)
         self._upload_admission = asyncio.Semaphore(UPLOAD_SLOTS + UPLOAD_WAITERS)
         self.app.post("/upload")(self.upload_request)
+        self._note_lock = asyncio.Lock()
+        self.app.post("/voice-note")(self.voice_note)
         # Dictation, which is an upload with nothing to upload: see `dictate`.
         self.app.post("/dictate")(self.dictate)
         self.app.post("/dictate/warm")(self.dictate_warm)
@@ -2988,6 +2990,57 @@ class Server:
                      cf_connecting_ip: str | None = Header(default=None)) -> dict:
         out = await Server._save_upload(self, file, chat_id, authorization, cf_connecting_ip)
         return await Server._transcribe_upload(self, out)
+
+    async def voice_note(self, request: Request, authorization: str = Header(default=""),
+                         cf_connecting_ip: str | None = Header(default=None)) -> dict:
+        """A recording made outside the app (the iPhone's Action button): a new
+        chat with Hermes opens on it. One request, because the app that would
+        make the chat and send the message is not running. `id` names the
+        recording: a phone that lost the answer sends it again, and gets the
+        chat the first one opened."""
+        dev = self._device(authorization, cf_connecting_ip)
+        q = request.query_params
+        note = q.get("id", "")
+        if not re.fullmatch(r"[A-Za-z0-9-]{8,64}", note):
+            raise HTTPException(422, "expected the recording's id")
+        async with self._note_lock:
+            if chat_id := self.db.chat_of_client(note):
+                return {"chat_id": chat_id}
+            up = await self.upload_request(request, authorization, cf_connecting_ip)
+            path, chat = Path(up["path"]), None
+            try:
+                if not up.get("transcribing"):
+                    raise HTTPException(422, "expected a recording, with voice=1")
+                chat = await self._open_note_chat(dev, {k: q[k] for k in self.NOTE_CHAT if q.get(k)})
+                mine = UPLOAD_DIR / chat["id"] / path.name
+                await workers.run(lambda: (mine.parent.mkdir(parents=True, exist_ok=True), path.rename(mine)))
+                path = mine
+                await self.h_chat_send(dev, {
+                    "chat_id": chat["id"], "client_id": note, "text": "Voice message", "via": "shortcut",
+                    "attachments": [{**up, "path": str(mine), "url": f"/files?path={mine}", "use_transcript": True}]})
+            except BaseException as exc:
+                # The phone still has the recording and sends it again.
+                if chat:
+                    await self.h_chat_delete(None, {"chat_id": chat["id"]})
+                await workers.run(path.unlink, True)
+                if isinstance(exc, Err):
+                    raise HTTPException(409, str(exc)) from None
+                raise
+        return {"chat_id": chat["id"]}
+
+    #: What the phone may say about the chat a voice note opens: its own
+    #: remembered choices for a new one.
+    NOTE_CHAT = ("provider", "model", "effort", "account_id")
+
+    async def _open_note_chat(self, dev: Device, spec: dict) -> dict:
+        """With Hermes where the computer has it. A choice the phone remembers
+        and the computer no longer offers costs the choice, not the message."""
+        for d in ({**spec, "agent_id": self.NOTICE_AGENT}, {"agent_id": self.NOTICE_AGENT}, spec):
+            try:
+                return await self.h_chat_create(dev, d)
+            except Err as exc:
+                log.warning("voice note chat with %s: %s", sorted(d), exc)
+        return await self.h_chat_create(dev, {})
 
     async def _transcribe_upload(self, out: dict) -> dict:
         try:
@@ -5725,6 +5778,8 @@ class Server:
                 conn = getattr(self, "conns", {}).get(ws) if ws is not None else None
                 if dev is None or sender is not None:
                     via = None
+                elif d.get("via") == "shortcut":
+                    via = "shortcut"            # `voice_note`
                 elif conn is not None and conn.surface is not None:
                     via = conn.surface or None
                 elif getattr(dev, "name", "") == "cli":

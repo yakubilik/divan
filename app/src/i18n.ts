@@ -440,6 +440,8 @@ const en = {
   stop: 'Stop',
   send: 'Send',
   record: 'Record a voice note',
+  // The Action button's recording, on the Lock Screen and in the Dynamic Island.
+  noteRecording: 'Recording', noteSending: 'Sending', noteSent: 'Sent', noteKept: 'Not sent yet. Open Divan to send it.',
   dictate: 'Dictate', dictateStop: 'Stop dictating', dictateHold: 'Hold to record a voice note instead',
   dictateFailed: 'Dictation stopped: {why}', dictateLost: 'Dictation lost the connection to the computer.',
   dictateShort: 'The connection dropped before the last words were written down. Check the end of the text.',

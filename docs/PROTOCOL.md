@@ -1258,6 +1258,14 @@ recording stays playable when no words are found. Later sends in that chat
 keep their order. Other uploads and older daemons return any transcript in
 the upload response and need no later event.
 
+`POST /voice-note?voice=1&id=<recording id>` (multipart: `file`) is for a
+recording made while the app is not running, by the iPhone's Action button. It
+opens a new chat with Hermes, sends the recording in it as above and returns
+`{chat_id}`. `provider`, `model`, `effort` and `account_id` in the query are the phone's remembered choices for a new chat; one the computer no
+longer offers is dropped. The same `id` again returns the same chat and sends
+nothing. The model is told the message was spoken from outside the app, and the
+end of its turn is pushed however quick the answer was.
+
 ## HTTP: files, both directions
 
 `GET /files?path=<abs>&token=<token>[&download=1]` serves a file to a client.
