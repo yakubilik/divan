@@ -6,8 +6,9 @@ import { useStore, useT } from '../src/store';
 import { useDivanView } from '../src/queue';
 import { projectState } from '../src/shell';
 import {
-  LANDINGS, SUMMARY_MAX, draft, filing, opens, writer, type Landing,
+  LANDINGS, SUMMARY_MAX, draft, fileCard, opens, writer, type Landing,
 } from '../src/compose';
+import { alert } from '../src/components/overlay';
 import { Button, EmptyState, Segments } from '../src/components/divan';
 import type { Key } from '../src/i18n';
 import { ComposeBar, ComposeFoot, ProjectRow, SentenceBox, TitleBox } from '../src/components/compose';
@@ -30,9 +31,10 @@ import { useTokens } from '../src/theme';
  *  phone. What is left here is the arrangement and the one thing that file
  *  cannot do: press the button and say what came back.
  *
- *  Ice Box and Queued are piles; Start now files the card straight into In
- *  Progress, which is what starts the work — the same as dragging it there,
- *  and like the drag it asks nothing first.
+ *  Ice Box and Queued are piles; Start now puts the card in In Progress on the
+ *  coding agent, which files it with the queue — the same as dragging such a
+ *  card there, and like the drag it asks nothing first. When the queue does not
+ *  take it, the board it lands on comes up with a dialog saying why.
  *
  *  A card is written on one machine even where the product is on three. When
  *  that machine does not take it, what was typed stays in the boxes and the
@@ -55,6 +57,7 @@ export default function NewTicket({ opening = '', sentences = '' }: {
   const insets = useSafeAreaInsets();
   const view = useDivanView();
   const createCard = useStore((s) => s.createCard);
+  const moveCard = useStore((s) => s.moveCard);
   const params = useLocalSearchParams<{ project?: string; into?: string }>();
   const one = (v?: string | string[]) => (Array.isArray(v) ? v[0] : v) || null;
 
@@ -88,8 +91,10 @@ export default function NewTicket({ opening = '', sentences = '' }: {
     setBusy(true);
     setFailed(null);
     try {
-      await createCard({ host: to.host, card: filing(to, d, into) });
-      router.replace(`/dashboard?project=${project.key}&tab=board&col=${into}`);
+      const made = await fileCard({ createCard, moveCard }, to, d, into);
+      router.replace(`/dashboard?project=${project.key}&tab=board&col=${made.column}`);
+      // Written down, and not started: said over the board it is on.
+      if (made.error) alert(T('couldNotStart'), made.error);
     } catch (e: any) {
       setFailed(e?.message || T('ntNotFiled', { machine: to.machine }));
     } finally {

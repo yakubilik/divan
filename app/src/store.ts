@@ -281,8 +281,8 @@ interface State {
    *  Queued starts nothing. Which machine it goes to and what it carries are
    *  `src/compose.ts`'s; what is here is the pair of requests it takes — the
    *  card, and then that machine's board again, so the board the phone lands on
-   *  already has it. */
-  createCard: (what: { host: string; card: Filing }) => Promise<void>;
+   *  already has it. Answers with the card as it was written. */
+  createCard: (what: { host: string; card: Filing }) => Promise<DivanCard>;
   /** A page of what the agent on a ticket has printed. Nothing of it is kept
    *  here: the log is a river and only the page being read is worth holding,
    *  which is the screen's business and not the store's. */
@@ -2171,6 +2171,7 @@ export const useStore = create<State>((set, get) => {
       // done. Best effort and only that machine: the board is already right
       // without it, and a quiet one's read runs to the timeout.
       void get().loadDivan(host);
+      return made;
     },
 
     noteTicket: async (id, text) => {

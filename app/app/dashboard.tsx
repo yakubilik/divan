@@ -29,7 +29,7 @@ import {
   KIND_TONE, actions, items as waitingItems, type Doing, type Item as WaitItem,
 } from '../src/waiting';
 import {
-  MODES, MODE_COLUMN, NO_DRAFT, accountValues, workingAccount, cardOf, draft as draftOf, filing, greeting, limitsKey,
+  MODES, MODE_COLUMN, NO_DRAFT, accountValues, workingAccount, cardOf, draft as draftOf, fileCard, greeting, limitsKey,
   lowQuota, mention, modelOptions, modelValue, readModel, short, summary, writer, type Mode,
 } from '../src/compose';
 import { WARN_AT } from '../src/machine';
@@ -370,6 +370,7 @@ function DashComposer({ view, lock = null }: {
   const createChat = useStore((s) => s.createChat);
   const send = useStore((s) => s.send);
   const createCard = useStore((s) => s.createCard);
+  const moveCard = useStore((s) => s.moveCard);
   const [agents, setAgents] = React.useState<Agent[] | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [note, setNote] = React.useState<{ text: string; red?: boolean } | null>(null);
@@ -457,9 +458,12 @@ function DashComposer({ view, lock = null }: {
         const w = writer(view, p);
         if (!p || !w) throw new Error(T('cmNotOnHost', { project: p?.name ?? key ?? '' }));
         const c = cardOf(words);
-        await createCard({ host: w.host, card: filing(w, draftOf(c.title, c.summary), MODE_COLUMN[draft.mode]) });
+        const made = await fileCard({ createCard, moveCard }, w, draftOf(c.title, c.summary), MODE_COLUMN[draft.mode]);
         setCompose({ text: '', picks: {} });
-        setNote({ text: T('cmFiled', { col: T(COLUMN_LABEL[MODE_COLUMN[draft.mode]]), project: p.name }) });
+        // Written down either way; a Start now the queue did not take says why.
+        setNote(made.error
+          ? { text: `${T('couldNotStart')}: ${made.error}`, red: true }
+          : { text: T('cmFiled', { col: T(COLUMN_LABEL[made.column]), project: p.name }) });
       }
     } catch (e: any) {
       setNote({ text: e?.message ?? T('error'), red: true });
