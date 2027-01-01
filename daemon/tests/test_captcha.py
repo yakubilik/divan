@@ -353,6 +353,14 @@ def test_discovery_and_pages_stay_on_this_users_local_ports(monkeypatch, tmp_pat
         )
         return SimpleNamespace(stdout=text, returncode=0)
 
+    import socket
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        probe.listen(1)
+        probe_port = probe.getsockname()[1]
+        assert captcha._port_owned(probe_port) is True
+    assert captcha._port_owned(probe_port) is False
+
     monkeypatch.setattr(captcha.subprocess, "run", fake_run)
     ports = captcha.debug_ports()
     if hasattr(os, "getuid"):

@@ -39,6 +39,9 @@ def chats(srv: Server) -> int:
 
 @pytest.fixture
 def srv(monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    monkeypatch.setattr(config, "CONFIG_DIR", home)
+    monkeypatch.setattr(config, "CONFIG_PATH", home / "config.toml")
     # No network is needed for a route: the tunnel is one, the addresses none.
     monkeypatch.setattr(config, "lan_ip", lambda: None)
     monkeypatch.setattr(config, "tailscale_ip", lambda: None)
@@ -221,5 +224,7 @@ def test_revoking_a_device_drops_the_pairing_codes_it_minted(srv):
     code2 = parse_qs(urlsplit(got2["link"]).query)["code"][0]
 
     assert srv.cfg.revoke(d1.id) is True
-    assert link.take_code(code1, active_devices=srv.cfg.devices) is None
+    assert link.take_code(code1) is None
+    raced = link.mint_code("iPhone", by=d1.id)
+    assert link.take_code(raced, active_devices=srv.cfg.devices) is None
     assert link.take_code(code2, active_devices=srv.cfg.devices) == "iPhone"
