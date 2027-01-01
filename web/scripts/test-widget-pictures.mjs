@@ -75,6 +75,13 @@ try {
   assert.ok(pictures().includes('https://img.example.org/fjord.jpg'), 'asked for, it is drawn');
   assert.ok(!document.querySelector('[data-picture-held]'), 'and its tile is gone');
 
+  await card('image_display_v0', { images: [
+    { src: 'https://reader@www.media.example.org/harbour.jpg' },
+  ] });
+  assert.deepEqual(pictures(), [], 'another site waits to be asked for on its own');
+  assert.ok(document.querySelector('[data-picture-held="www.media.example.org"]'), 'the full host of the address is named');
+  assert.ok(button('Show pictures from www.media.example.org'));
+
   await card('link_preview_display_v0', { links: [
     { url: 'https://news.example.com/story', title: 'A story', image: 'https://cdn.example.com/thumb.png' },
   ] });

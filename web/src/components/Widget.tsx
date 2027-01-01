@@ -95,20 +95,26 @@ function CopyButton({ text }: { text: string }) {
 /** A picture kept on another site, as opposed to a file on the computer. */
 const remote = (src: unknown): src is string => typeof src === 'string' && /^https?:\/\//i.test(src);
 
+/** The full host a picture's address reaches, read by URL. */
+function hostOf(src: string): string {
+  try { return new URL(src).host || siteOf(src); } catch { return siteOf(src); }
+}
+
 /** A card's pictures that are kept on other sites are fetched from there only
  *  once somebody asks: until then each is a tile naming its site, and one
  *  button under the card loads them. Pictures on the computer load at once. */
 function usePictures(sources: unknown[]) {
-  const [asked, setAsked] = useState(false);
-  const hosts = [...new Set(sources.filter(remote).map((s) => siteOf(s)))];
-  return { shown: asked || !hosts.length, hosts, show: () => setAsked(true) };
+  const hosts = [...new Set(sources.filter(remote).map(hostOf))];
+  const key = hosts.join(' ');
+  const [asked, setAsked] = useState('');
+  return { shown: !hosts.length || asked === key, hosts, show: () => setAsked(key) };
 }
 
 /** Where a held picture stands, the size it would be drawn at. */
 function Held({ src, width, height, radius, named = true }: {
   src: string; width: number; height: number; radius: number; named?: boolean;
 }) {
-  const site = siteOf(src);
+  const site = hostOf(src);
   return (
     <span data-picture-held={site} role="img" aria-label={site} title={site} style={{
       width, height, borderRadius: radius, flex: 'none', boxSizing: 'border-box', padding: 6,
