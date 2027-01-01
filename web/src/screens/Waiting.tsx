@@ -169,7 +169,11 @@ function PlateItem({ plate: p, view, onOpen, onChat, onGone }: {
   plate: Plate; view: DivanView; onOpen: (card: MergedCard) => void;
   onChat?: (host: string, chatId: string) => void; onGone: () => void;
 }) {
-  const host = p.kind === 'card' ? p.session.host : (p.project.hosts[0] ?? '');
+  const host = p.kind === 'card'
+    ? p.session.host
+    : ((p.project as { openHost?: string | null }).openHost
+      ?? p.project.hosts.find((h) => p.project.ids[h] === p.item.project_id)
+      ?? p.project.hosts[0] ?? '');
   const pid = p.kind === 'open' ? p.project.ids[host] : null;
   const { busy, error, send } = useSend(host, onGone);
   const [writing, setWriting] = useState(false);
