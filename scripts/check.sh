@@ -1,14 +1,14 @@
 #!/bin/sh
 # Every check CI runs, on this computer, side by side.
 #
-#     sh scripts/check.sh                 # all six parts
+#     sh scripts/check.sh                 # all seven parts
 #     sh scripts/check.sh daemon web      # only those
 #
 # The parts are the jobs of .github/workflows/ci.yml, command for command:
-# audit, docs, daemon, app, web; and people, the multi-user tools of
-# ops/people, which need macOS and so are checked here, not on CI. Each writes to a log of its own; the last
-# lines printed say which passed, and a failed part's log tail is shown. The
-# exit status is non-zero if any part failed.
+# audit, docs, daemon, ustabasi, app, web; and people, the multi-user tools of
+# ops/people, which need macOS and so are checked here, not on CI. Each writes
+# to a log of its own; the last lines printed say which passed, and a failed
+# part's log tail is shown. The exit status is non-zero if any part failed.
 #
 # This is the check to wait for before a merge. GitHub runs the same jobs on
 # Linux and on the two ends of the Python range, which this cannot; that run
@@ -82,6 +82,15 @@ part_daemon() {
     && PYTHON="$PYTHON" sh scripts/ci.sh
 }
 
+part_ustabasi() {
+  # The ticket queue's own suite. scripts/test.sh gives its modules a Divan home
+  # of their own; scratch files go here rather than under a chat's $TMPDIR, as
+  # for the daemon part.
+  TMPDIR="$LOGS/ustabasi-tmp"; export TMPDIR
+  mkdir -p "$TMPDIR"
+  sh "$ROOT/ustabasi/scripts/test.sh"
+}
+
 part_people() {
   # A daemon home of its own, as for the daemon part.
   DIVAN_HOME="$LOGS/people-home"; export DIVAN_HOME
@@ -102,9 +111,9 @@ part_web() {
   test -s ../daemon/divan/webui/build.json
 }
 
-PARTS="${*:-audit docs daemon app web people}"
+PARTS="${*:-audit docs daemon ustabasi app web people}"
 for part in $PARTS; do
-  case "$part" in audit|docs|daemon|app|web|people) ;; *) echo "no such part: $part" >&2; exit 2 ;; esac
+  case "$part" in audit|docs|daemon|ustabasi|app|web|people) ;; *) echo "no such part: $part" >&2; exit 2 ;; esac
 done
 # Installed before anything runs, and not side by side: two `npm ci` at once
 # fight over the cache.

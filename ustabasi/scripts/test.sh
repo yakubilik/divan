@@ -14,6 +14,10 @@
 # Each `ok`/`FAIL` line ends with the module's wall-clock seconds, and the run ends with
 # the five slowest modules: the suite took 37-40 min on a loaded Mac and was killed at the
 # check ceiling on #344 and #345 with nobody knowing which modules were slow (19 Oct 2026).
+#
+# The modules run with a Divan home of their own (DIVAN_HOME), a fresh folder whoever
+# starts this: the delivery stage restarts the daemon that DIVAN_HOME names, and a chat's
+# environment names the running one.
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root" || exit 2
@@ -22,6 +26,9 @@ py=${PYTHON:-python3}
 out=$(mktemp -d "${TMPDIR:-/tmp}/ustabasi-test.XXXXXX") || exit 2
 trap 'rm -rf "$out"' EXIT
 trap 'exit 130' INT TERM
+DIVAN_HOME="$out/divan-home"
+mkdir -p "$DIVAN_HOME" || exit 2
+export DIVAN_HOME
 
 if [ $# -gt 0 ]; then
     printf '%s\n' "$@"

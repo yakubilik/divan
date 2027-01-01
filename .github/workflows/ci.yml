@@ -14,9 +14,12 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request replaces the run of the older one. Every push to
+# main keeps a run of its own to the end: each merge is reported on by its own
+# commit, and a run cancelled by the next merge would read as a red one.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   daemon:
@@ -58,16 +61,14 @@ jobs:
     runs-on: ${{ matrix.os }}
     # The ticket queue in ustabasi/ (docs/ustabasi.md): its whole suite, with the fake
     # claude, gh, npm and xcrun of ustabasi/tests/fakebin, so no token is spent. macOS left
-    # GitHub CI in Dec 2026 (its runners stopped being assigned; scripts/check.sh runs the
-    # suite on a Mac before every merge). Linux reports without failing the build
-    # (`experimental`, on the step: a job-level flag would still leave a red check for the
-    # ruleset to block on) until it has been seen green there; then the flag goes.
+    # GitHub CI in Dec 2026 (its runners stopped being assigned); scripts/check.sh runs the
+    # same suite, as its `ustabasi` part, on a Mac before every merge.
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, experimental: true }
+          - { os: ubuntu-latest }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -80,7 +81,6 @@ jobs:
           git config --global user.email "ci@example.com"
           git config --global init.defaultBranch main
       - name: Tests
-        continue-on-error: ${{ matrix.experimental }}
         env:
           USTABASI_TEST_JOBS: "4"
         run: sh ustabasi/scripts/test.sh
