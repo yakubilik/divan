@@ -6,8 +6,11 @@ import DivanVoiceNote
 ///
 /// A locked phone is unlocked first, both by this policy: what is said is work
 /// for an agent on the person's computer, not a memo.
+///
+/// `LiveActivityIntent` is what lets the recording's activity start while the
+/// app is in the background; `AudioRecordingIntent` alone is refused it.
 @available(iOS 18.0, *)
-struct VoiceNoteIntent: AudioRecordingIntent {
+struct VoiceNoteIntent: AudioRecordingIntent, LiveActivityIntent {
   static let title: LocalizedStringResource = "Speak to Divan"
   static let description = IntentDescription(
     "Starts recording. Run it again to stop: a new chat opens on your computer with what you said.")

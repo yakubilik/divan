@@ -1,5 +1,5 @@
 import Foundation
-import RacLink
+@preconcurrency import RacLink
 import Security
 
 /// The computer a recording goes to, as the app last said (src/voice-note.ts).

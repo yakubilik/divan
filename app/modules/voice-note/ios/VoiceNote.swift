@@ -7,8 +7,8 @@ import UIKit
 /// it and the same press ends it (plugins/voice-note/VoiceNoteIntent.swift).
 /// The computer opens a new chat on what was said.
 ///
-/// Nothing of JavaScript in here: iOS starts the app for the press without a
-/// scene, and React Native starts with the scene. A recording is a file until
+/// Nothing of JavaScript in here: iOS starts the app for the press, and the
+/// press does not wait for React Native to be up. A recording is a file until
 /// the computer has answered for it; one that could not be sent goes with the
 /// next press or the next time the app is opened.
 @available(iOS 18.0, *)
@@ -110,7 +110,13 @@ public final class VoiceNote: NSObject, AVAudioRecorderDelegate {
     await shown?.update(content(.sending, target))
     await sendKept()
     let sent = !FileManager.default.fileExists(atPath: kept.path)
-    await shown?.end(content(sent ? .sent : .kept, target), dismissalPolicy: .after(.now + (sent ? 4 : 60)))
+    // The Dynamic Island drops an activity the moment it ends, so how it went
+    // is shown before that; one still on the phone is said out loud.
+    let last = content(sent ? .sent : .kept, target)
+    await shown?.update(last, alertConfiguration: sent ? nil : AlertConfiguration(
+      title: "Divan", body: "\(last.state.label)", sound: .default))
+    try? await Task.sleep(for: .seconds(3))
+    await shown?.end(last, dismissalPolicy: sent ? .immediate : .after(.now + 60))
   }
 
   /// Everything still on the phone, oldest first, one run at a time.
