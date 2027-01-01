@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { View } from 'react-native';
 import { useRouter } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
 import { useStore, useT } from '../src/store';
 import { httpBase } from '../src/ws';
@@ -16,6 +17,7 @@ import { BackBar, Button, EmptyState, Spinner } from '../src/components/ui';
  *  is an office at night in both themes; there is no light version of it. */
 export default function OfficeScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const T = useT();
   const c = useColors();
   const host = useStore((s) => s.host);
@@ -26,7 +28,8 @@ export default function OfficeScreen() {
   const url = host && at ? `${httpBase(at.host, at.port)}/office/?token=${encodeURIComponent(host.token)}` : '';
 
   return (
-    <View style={{ flex: 1, backgroundColor: c.bg }}>
+    // A pushed page of its own: the back button sits under the status bar.
+    <View style={{ flex: 1, backgroundColor: c.bg, paddingTop: insets.top }}>
       <BackBar onPress={() => router.back()} />
       {!url || down ? (
         <EmptyState icon="cloud_off" title={T('officeDown')} body={T('officeDownBody')}
