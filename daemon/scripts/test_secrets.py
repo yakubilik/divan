@@ -185,8 +185,11 @@ def keychain_long_value():
     if _sys.platform != "darwin":
         print("  (skipped: not macOS)")
         return
+    import os as _os
     kc = secrets.Keychain(account="divan-test")
-    service = "rac-secret-test-longvalue"
+    # The login keychain is one for every checkout on this computer: a name of
+    # this run's own, so a second run beside it cannot delete it mid-test.
+    service = f"rac-secret-test-longvalue-{_os.getpid()}"
     # A long value in the shape of a PEM key, not a key. The header is put
     # together here so the line is not itself a key header to the audit scan.
     pem = "PRIVATE " + "KEY-----"
