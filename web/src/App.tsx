@@ -991,7 +991,7 @@ export function App() {
     groups: slot?.groups ?? [],
     onSend: doSend,
     onUpload: doUpload,
-    onInterrupt: () => { if (sel) interrupt(sel.hostKey, sel.chatId).catch(() => {}); },
+    onInterrupt: () => (sel ? interrupt(sel.hostKey, sel.chatId) : undefined),
     onRespond: (rid: string, d: 'allow' | 'allow_session' | 'deny', response?: ApprovalResponse) => {
       if (!sel) return Promise.reject(new Error(t('errChatUnavailable')));
       return respond(sel.hostKey, sel.chatId, rid, d, response);
