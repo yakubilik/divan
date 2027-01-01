@@ -4,11 +4,12 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Doc } from '../components/Report';
+import { useFleet } from '../lib/fleet';
 import { duration } from '../lib/format';
 import { locale, t } from '../lib/i18n';
 import {
-  getMeeting, listMeetings, meetingPeople, nameSpeaker, renameMeeting, retryMeeting, saveMeetingPdf,
-  shareMeeting, speakerName, startMeeting, stopMeeting, useMeetings, withNames,
+  getMeeting, listMeetings, meetingPeople, moveLocalMeeting, nameSpeaker, renameMeeting, retryLocalMeeting,
+  retryMeeting, saveMeetingPdf, shareMeeting, speakerName, startMeeting, stopMeeting, useMeetings, withNames,
   type Line, type Local, type MeetingFull, type MeetingView, type Person, type Speaker,
 } from '../lib/meeting';
 import { T, type State } from '../lib/theme';
@@ -381,7 +382,7 @@ function ShareSection({ meeting, people, sharing, onShare, onCancel }: {
 }
 
 function LiveSection({
-  recTitle, recLocal, waiting, problem, stopping, liveFull, onRename, onStop,
+  recTitle, recLocal, waiting, problem, stopping, liveFull, onRename, onStop, onRetryUpload,
 }: {
   recTitle: string;
   recLocal: Local | null;
@@ -391,6 +392,7 @@ function LiveSection({
   liveFull: MeetingFull | null;
   onRename: (title: string) => Promise<void>;
   onStop: () => void;
+  onRetryUpload?: () => void;
 }) {
   const status = uploadStatus(recLocal, waiting, problem);
   const ring = status.tone === 'red' ? 'red' : status.tone === 'amber' ? 'amber' : 'run';
@@ -435,6 +437,9 @@ function LiveSection({
             ? <Spinner size={12} color={T.ink3} />
             : <StatusDot state={statusColour} />}
           <span>{status.text}</span>
+          {!!recLocal?.refused && !!onRetryUpload && (
+            <Button small face="outline" label={t('tryAgain')} onClick={onRetryUpload} style={{ marginLeft: 'auto' }} />
+          )}
         </div>
       </Card>
 
@@ -462,8 +467,13 @@ function LiveSection({
   );
 }
 
-function UnsentSection({ items, waiting, problem }: {
-  items: Local[]; waiting: boolean; problem: string | null;
+function UnsentSection({ items, hosts, problems, storageProblem, onRetry, onMove }: {
+  items: Local[];
+  hosts: Record<string, unknown>;
+  problems: Record<string, string>;
+  storageProblem: string | null;
+  onRetry: (id: string) => void;
+  onMove: (id: string) => void;
 }) {
   if (!items.length) return null;
   return (
@@ -475,18 +485,27 @@ function UnsentSection({ items, waiting, problem }: {
           const meta = total > 0
             ? t('meetingPartsSent', { sent: m.sent, total })
             : t('meetingFinishingSend');
+          const unpaired = !Object.prototype.hasOwnProperty.call(hosts, m.host);
+          const rowProblem = problems[m.id] ?? storageProblem;
+          const rowWaiting = !!rowProblem;
           const note = m.refused
             ? <span style={{ color: T.red }}>{m.refused}</span>
-            : waiting ? (problem || t('meetingNoAnswer')) : t('meetingSendingNow');
+            : unpaired ? `${m.host} · ${t('callRefused')}`
+            : rowWaiting ? (rowProblem || t('meetingNoAnswer')) : t('meetingSendingNow');
+          const right = m.refused
+            ? <Button small face="outline" label={t('tryAgain')} onClick={() => onRetry(m.id)} />
+            : unpaired ? <Button small face="outline" label={t('moveButton')} onClick={() => onMove(m.id)} />
+            : undefined;
           return (
             <Row
               key={m.id}
               first={i === 0}
-              lead={<StatusDot state={m.refused ? 'stuck' : waiting ? 'asking' : 'running'} />}
+              lead={<StatusDot state={m.refused ? 'stuck' : unpaired || rowWaiting ? 'asking' : 'running'} />}
               title={m.title || formatDateTime(m.started_at)}
               note={note}
               meta={meta}
-              tone={m.refused ? 'red' : waiting ? 'amber' : 'ink2'}
+              right={right}
+              tone={m.refused ? 'red' : unpaired || rowWaiting ? 'amber' : 'ink2'}
             />
           );
         })}
@@ -496,7 +515,7 @@ function UnsentSection({ items, waiting, problem }: {
 }
 
 function MeetingDetail({
-  hostKey, meeting, full, loading, error, actionError, retrying, recId, others, everyone, sharing,
+  hostKey, meeting, full, loading, error, actionError, notice, retrying, recId, others, everyone, sharing,
   onBack, onRename, onNameSpeaker, onRetry, onOpenChat, onPdf, onShare,
 }: {
   hostKey: string;
@@ -505,6 +524,7 @@ function MeetingDetail({
   loading: boolean;
   error: string | null;
   actionError: string | null;
+  notice: string | null;
   retrying: boolean;
   recId: string | null;
   /** The people it can be shared with: everyone of the Divan but its owner. */
@@ -556,6 +576,7 @@ function MeetingDetail({
         </div>
       )}
 
+      {!!notice && !recId && <p className="dv-meet-error" role="status">{notice}</p>}
       {!!error && <p className="dv-meet-error" role="status">{error}</p>}
       {!!actionError && <p className="dv-meet-error" role="status">{actionError}</p>}
 
@@ -755,9 +776,10 @@ export function MeetingsScreen({ hostKey, onOpenChat }: {
   const recHost = useMeetings((s) => s.rec?.host ?? null);
   const recTitle = useMeetings((s) => s.rec?.title ?? '');
   const local = useMeetings((s) => s.local);
-  const waiting = useMeetings((s) => s.waiting);
-  const problem = useMeetings((s) => s.problem);
+  const problems = useMeetings((s) => s.problems);
+  const storageProblem = useMeetings((s) => s.storageProblem);
   const notice = useMeetings((s) => s.notice);
+  const hosts = useFleet((s) => s.hosts);
 
   const [meetings, setMeetings] = useState<MeetingView[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
@@ -817,6 +839,13 @@ export function MeetingsScreen({ hostKey, onOpenChat }: {
       clearInterval(timer);
     };
   }, [loadList]);
+
+  const prevLocalCount = useRef(local.length);
+  useEffect(() => {
+    const prev = prevLocalCount.current;
+    prevLocalCount.current = local.length;
+    if (local.length < prev) void loadList();
+  }, [local.length, loadList]);
 
   // Poll what the computer has written so far for the active recording every 10 s.
   // It 404s until the first part arrives, so errors here are ignored.
@@ -1011,9 +1040,10 @@ export function MeetingsScreen({ hostKey, onOpenChat }: {
     () => (recId ? local.find((m) => m.id === recId) ?? null : null),
     [local, recId],
   );
+  const recProblem = (recId ? problems[recId] : null) ?? storageProblem;
   const unsent = useMemo(
-    () => local.filter((m) => m.host === hostKey && m.id !== recId),
-    [local, hostKey, recId],
+    () => local.filter((m) => m.id !== recId && (m.host === hostKey || !Object.prototype.hasOwnProperty.call(hosts, m.host))),
+    [local, hostKey, hosts, recId],
   );
   const preview = useMemo(
     () => (openId ? meetings?.find((m) => m.id === openId) ?? null : null),
@@ -1032,6 +1062,7 @@ export function MeetingsScreen({ hostKey, onOpenChat }: {
             loading={detailLoading}
             error={detailError}
             actionError={actionError}
+            notice={notice}
             retrying={retrying}
             recId={recId}
             others={others}
@@ -1078,16 +1109,24 @@ export function MeetingsScreen({ hostKey, onOpenChat }: {
               <LiveSection
                 recTitle={recTitle}
                 recLocal={recLocal}
-                waiting={waiting}
-                problem={problem}
+                waiting={!!recProblem}
+                problem={recProblem}
                 stopping={stopping}
                 liveFull={liveFull}
                 onRename={onRenameLive}
                 onStop={() => void onStop()}
+                onRetryUpload={recId ? () => void retryLocalMeeting(recId) : undefined}
               />
             )}
 
-            <UnsentSection items={unsent} waiting={waiting} problem={problem} />
+            <UnsentSection
+              items={unsent}
+              hosts={hosts}
+              problems={problems}
+              storageProblem={storageProblem}
+              onRetry={(id) => void retryLocalMeeting(id)}
+              onMove={(id) => void moveLocalMeeting(id, hostKey)}
+            />
 
             <section className="dv-meet-section">
               {!!listError && <p className="dv-meet-error" role="status">{listError}</p>}
