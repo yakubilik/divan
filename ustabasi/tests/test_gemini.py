@@ -427,6 +427,87 @@ class PiecesTest(unittest.TestCase):
         (run / "stderr.log").write_text("Error: authentication required. Run 'antigravity' to log in, then retry.")
         self.assertTrue(supervisor._auth_lost(run, None))
 
+    def test_agy_usage_and_models_run_in_a_private_empty_state_directory(self):
+        from ustabasi import config, db
+        tmp = Path(tempfile.mkdtemp())
+        caller_cwd = tmp / "caller"
+        (caller_cwd / ".agents").mkdir(parents=True)
+        (caller_cwd / ".agents" / "hooks.json").write_text('{"PreToolUse": []}')
+        cwd_log = tmp / "cwd.jsonl"
+        cfg = {"gemini_bin": str(GEMINI), "claude_accounts": [], "claude_config_dir": str(tmp / "claude"),
+               "gemini_accounts": [{"name": "g1", "dir": str(google_home(tmp / "g1"))}]}
+        prev_cwd = os.getcwd()
+        os.environ["FAKE_GEMINI_CWD_LOG"] = str(cwd_log)
+        try:
+            supervisor._gemini_usage.clear()
+            os.chdir(caller_cwd)
+            with db.tx() as conn:
+                supervisor.account_limits(conn, cfg)
+            offered, problems = supervisor.gemini_models_offered(cfg)
+            self.assertEqual(problems, [])
+            self.assertTrue(offered)
+        finally:
+            os.chdir(prev_cwd)
+            os.environ.pop("FAKE_GEMINI_CWD_LOG", None)
+            supervisor._gemini_usage.clear()
+        expected = str((config.paths()["state"] / "agy-cwd").resolve())
+        records = [json.loads(line) for line in cwd_log.read_text().splitlines()]
+        self.assertEqual([r["cmd"] for r in records], ["usage", "models"])
+        for rec in records:
+            self.assertEqual(str(Path(rec["cwd"]).resolve()), expected)
+            self.assertEqual(rec["mode"], 0o700)
+            self.assertEqual(list(Path(rec["cwd"]).iterdir()), [])
+        import shutil
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+class GeminiSecondAccountFailoverTest(LoopCase):
+    """When a ticket moves from one Gemini account to a second Gemini account, the second
+    account starts a new conversation seeded with the first account's transcript rather than
+    passing the first account's conversation id to `--conversation`."""
+
+    def setUp(self):
+        super().setUp()
+        self.g1 = google_home(self.tmp / "g1")
+        self.g2 = google_home(self.tmp / "g2")
+        self.prompts = self.tmp / "gemini-prompts.jsonl"
+        self._cfg(claude_accounts=[{"name": "a", "dir": str(self.acct)}],
+                  gemini_bin=str(GEMINI),
+                  gemini_accounts=[{"name": "g1", "dir": str(self.g1)},
+                                   {"name": "g2", "dir": str(self.g2)}])
+        self.env.update({"FAKE_GEMINI_PROMPTS": str(self.prompts)})
+        supervisor._gemini_usage.clear()
+
+    def tearDown(self):
+        supervisor._gemini_usage.clear()
+        super().tearDown()
+
+    def test_second_gemini_account_starts_fresh_with_first_account_handoff(self):
+        # Bench Claude so every worker/verifier run uses Gemini.
+        self.cli("ls")
+        conn = sqlite3.connect(self.state / "ustabasi.db")
+        conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('limit_until:a', ?)",
+                     (str(time.time() + 7200),))
+        conn.commit()
+        conn.close()
+
+        tid = self.ticket()
+        # Round 1 worker runs on g1 and records g1's conversation_id; check passes; verifier
+        # on g1 fails round 1 because test_feature.txt is not written until round 2, starting r2 worker on g1.
+        for _ in range(8):
+            self.tick_and_settle(tid, env=self.env)
+            if list((self.state / "runs").glob(f"{tid}-*/r1-verifier-*/exit.code")):
+                break
+        # Let g1 hit quota when round 2's worker starts, forcing failover from g1 to g2.
+        env_r2 = {**self.env, "FAKE_GEMINI_QUOTA_ACCOUNT": "g1"}
+        self.run_until(tid, ["[done", "[failed", "[blocked"], ticks=30, env=env_r2)
+        self.assertIn("[done", self.status(tid), self.cli("show", str(tid), "--events", "100"))
+        self.assertEqual(self.ticket_row(tid)["crashes"], 0)
+        calls = [json.loads(line) for line in self.prompts.read_text().splitlines() if line.strip()]
+        g2_workers = [c for c in calls if c["role"] == "worker" and "handoff-gemini-" in c["prompt"]]
+        self.assertTrue(g2_workers, "g2 worker did not receive g1's handoff transcript")
+        self.assertNotIn("--conversation", g2_workers[0]["argv"])
+
 
 if __name__ == "__main__":
     unittest.main()

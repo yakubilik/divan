@@ -174,3 +174,24 @@ def test_a_refused_e_mail_is_not_asked_for_again(monkeypatch):
     except M.Unsupported as exc:
         assert "Too many login attempts" in str(exc)
     assert len(clicks) == 1
+
+
+def test_a_computer_set_up_for_several_people_signs_in_only_with_the_site_browser(tmp_path, monkeypatch):
+    """Its DevTools port is reachable by any local process, so on a shared
+    computer only the site's wrapper, which keeps it in this user's
+    firewalled span, drives a sign-in; anywhere else a browser it finds does."""
+    other = tmp_path / "chromium"
+    other.write_text("#!/bin/sh\n")
+    other.chmod(0o755)
+    monkeypatch.delenv("DIVAN_BROWSER", raising=False)
+    monkeypatch.setattr(M.shutil, "which", lambda name: str(other) if name == "chromium" else None)
+    conf = tmp_path / "site.conf"
+    monkeypatch.setenv("DIVAN_PEOPLE_CONF", str(conf))
+    assert M.find_browser() is not None                 # no site here: any browser found
+    wrapper = tmp_path / "browsers" / "chrome-bin"
+    conf.write_text(f"ADMIN='root'\nCHROME='{wrapper}'\n")
+    assert M.find_browser() is None                     # the site's wrapper is not there: no other one
+    wrapper.parent.mkdir()
+    wrapper.write_text("#!/bin/sh\n")
+    wrapper.chmod(0o755)
+    assert M.find_browser() == str(wrapper)

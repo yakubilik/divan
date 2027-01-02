@@ -63,13 +63,21 @@ def window(name: str, util: float, *, resets_in: float = HOUR, status: str = "al
     return row
 
 
-def make_pool(limits: dict[str, list[dict]], **settings) -> Pool:
-    accounts = {
-        "default-claude": Account(id="default-claude", provider="claude", label="this computer"),
+def paying(row: dict) -> dict:
+    """A row of a turn's report that paid usage is covering sends, stamped
+    the way the server stamps one as it arrives."""
+    return dict(row, is_using_overage=True,
+                using_overage_until=poolmod.spending_ends([row], time.time()))
+
+
+def make_pool(limits: dict[str, list[dict]], accounts: dict | None = None, **settings) -> Pool:
+    accounts = accounts or {
+        "default-claude": Account(id="default-claude", provider="claude", label="this computer",
+                                  logged_in=True),
         "acct-2": Account(id="acct-2", provider="claude", label="second", home="/tmp/a2",
-                          created_at=2),
+                          created_at=2, logged_in=True),
         "acct-3": Account(id="acct-3", provider="claude", label="third", home="/tmp/a3",
-                          created_at=3),
+                          created_at=3, logged_in=True),
     }
     return Pool(Settings.from_dict(settings), lambda: accounts, lambda k: limits.get(k, []))
 
@@ -114,6 +122,23 @@ def scenario_reading() -> None:
     check(not make_pool({"acct-2": [window("five_hour", 0.96)]},
                         thresholds={"five_hour": 0.99}).state("acct-2", "claude").blocked,
           "and the lines are the user's to move")
+
+    # Two windows spent: free when the last of them rolls over, not the first.
+    now = time.time()
+    two = make_pool({"acct-2": [window("five_hour", 1.0, status="rejected", resets_in=600),
+                                window("seven_day", 1.0, status="rejected", resets_in=3 * 24 * HOUR)]})
+    st = two.state("acct-2", "claude", now)
+    check(st.blocked and st.until is not None and abs(st.until - (now + 3 * 24 * HOUR)) < 5,
+          "two spent windows block until the later one rolls over", f"until={st.until}")
+    check(two.state("acct-2", "claude", now + 1200).blocked,
+          "…so the five-hour one rolling over does not free it")
+    check(not two.state("acct-2", "claude", now + 3 * 24 * HOUR + 60).blocked,
+          "…and it is free once both have")
+    st = make_pool({"acct-2": [window("five_hour", 1.0, status="rejected", resets_in=600),
+                               dict(window("seven_day", 1.0, status="rejected"), resets_at=None)]}
+                   ).state("acct-2", "claude", now)
+    check(st.blocked and st.until is None, "a spent window with no known reset means no known end",
+          f"until={st.until}")
 
     p = make_pool({"acct-2": []})
     st = p.state("acct-2", "claude")
@@ -205,6 +230,50 @@ def scenario_quota() -> None:
     check(q["resets_at"] is not None and abs(q["resets_at"] - (time.time() + 2 * HOUR)) < 5,
           "…and the first one back is when it can again", repr(q))
 
+    # The share left and its clock are one window's: the weekly at 80% is the
+    # fullest, so its reset is the time beside the 20%, not the five-hour one's.
+    p = make_pool({"acct-2": [window("five_hour", 0.05, resets_in=HOUR),
+                              window("seven_day", 0.80, resets_in=4 * 24 * HOUR)]},
+                  accounts={"acct-2": Account(id="acct-2", provider="claude", label="second",
+                                              home="/tmp/a2", logged_in=True)})
+    q = p.quota()
+    check(abs((q["left"] or 0) - 0.2) < 1e-6 and q["resets_at"] is not None
+          and abs(q["resets_at"] - (time.time() + 4 * 24 * HOUR)) < 5,
+          "what is left and when it goes back up belong to the same window", repr(q))
+
+    # A spent machine comes back when its first sign-in is free of every
+    # window, not when one of two spent windows rolls over.
+    p = make_pool({"acct-2": [window("five_hour", 1.0, status="rejected", resets_in=600),
+                              window("seven_day", 1.0, status="rejected", resets_in=3 * 24 * HOUR)]},
+                  accounts={"acct-2": Account(id="acct-2", provider="claude", label="second",
+                                              home="/tmp/a2", logged_in=True)})
+    q = p.quota()
+    check(q["spent"] and q["resets_at"] is not None
+          and abs(q["resets_at"] - (time.time() + 3 * 24 * HOUR)) < 5,
+          "a machine spent on two windows is back when the later one rolls over", repr(q))
+
+    # The built-in sign-ins of tools nobody signed into, and a key that bills
+    # per call, are no room: with every signed-in subscription full the
+    # machine is spent.
+    full = {"acct-2": [window("five_hour", 1.0, status="rejected", resets_in=2 * HOUR)]}
+    accounts = {
+        "acct-2": Account(id="acct-2", provider="claude", label="second", home="/tmp/a2",
+                          logged_in=True),
+        "default-codex": Account(id="default-codex", provider="codex", label="this computer"),
+        "default-gemini": Account(id="default-gemini", provider="gemini", label="this computer"),
+        "key": Account(id="key", provider="claude", label="key", home="/tmp/k", api_key="sk-dummy",
+                       plan="api", logged_in=True),
+    }
+    q = make_pool(full, accounts=accounts).quota()
+    check(q["spent"] and q["left"] == 0.0 and q["accounts"] == 1
+          and abs((q["resets_at"] or 0) - (time.time() + 2 * HOUR)) < 5,
+          "signed-out built-in sign-ins and metered keys do not keep a spent machine from being spent",
+          repr(q))
+    accounts["default-codex"].logged_in = True
+    q = make_pool(full, accounts=accounts).quota()
+    check(not q["spent"] and q["accounts"] == 2,
+          "…while a signed-in Codex sign-in is room the machine has", repr(q))
+
     # A machine nobody has run anything on. The tool only measures while a turn
     # is running, so there is nothing to report — which is not a full plan and
     # not an empty one.
@@ -234,7 +303,7 @@ def scenario_never_spend() -> None:
 
     # Nothing about the windows is over the line, but the tool says paid usage
     # is covering sends *right now*. That is the trip wire.
-    rows = [dict(window("five_hour", 0.4, overage="allowed"), is_using_overage=True)]
+    rows = [paying(window("five_hour", 0.4, overage="allowed"))]
     st = make_pool({"acct-2": rows}, use_overage="never").state("acct-2", "claude")
     check(st.blocked and st.window == "overage",
           "money going out right now blocks, whatever the windows say",
@@ -247,7 +316,7 @@ def scenario_never_spend() -> None:
 
     # The flag stays set after the allowance itself is gone; the CLI's own note
     # says to read it with the status rather than alone.
-    spent = [dict(window("five_hour", 0.4, overage="rejected"), is_using_overage=True)]
+    spent = [paying(window("five_hour", 0.4, overage="rejected"))]
     check(not make_pool({"acct-2": spent}, use_overage="never").state("acct-2", "claude").spending,
           "a flag left set after the allowance ran out is not spending")
 
@@ -295,10 +364,8 @@ def scenario_never_spend() -> None:
           str(p.candidates("claude")))
 
     # Per account: one sign-in spending past its plan, another never.
-    both = {"default-claude": [dict(window("five_hour", 0.4, overage="allowed"),
-                                    is_using_overage=True)],
-            "acct-2": [dict(window("five_hour", 0.4, overage="allowed"),
-                            is_using_overage=True)]}
+    both = {"default-claude": [paying(window("five_hour", 0.4, overage="allowed"))],
+            "acct-2": [paying(window("five_hour", 0.4, overage="allowed"))]}
     p = make_pool(both, use_overage="account", overage_by_account={"acct-2": "never"})
     check(not p.state("default-claude", "claude").blocked,
           "the sign-in that is allowed to spend keeps going")
@@ -306,6 +373,21 @@ def scenario_never_spend() -> None:
           "the one that is not is stopped, on the same machine at the same moment")
     check(p.state("acct-2", "claude").strict and not p.state("default-claude", "claude").strict,
           "and each says which rule it is under")
+
+    # The report said paid usage was covering sends; its five-hour window has
+    # rolled over since, and a reading asked for between turns renewed the
+    # row's `at` and `resets_at` and kept the flag. The plan has room again.
+    now = time.time()
+    rows = [dict(window("five_hour", 0.4, overage="allowed", resets_in=4 * HOUR),
+                 is_using_overage=True, using_overage_until=now - HOUR)]
+    st = make_pool({"acct-2": rows}, use_overage="never").state("acct-2", "claude")
+    check(not st.blocked and not st.spending,
+          "paid usage reported once does not block past the window it came with",
+          f"blocked={st.blocked} spending={st.spending}")
+    rows = [paying(window("five_hour", 0.4, overage="allowed", resets_in=HOUR))]
+    st = make_pool({"acct-2": rows}, use_overage="never").state("acct-2", "claude", now)
+    check(st.blocked and st.until is not None and abs(st.until - (now + HOUR)) < 5,
+          "…and until then it says when it is free", f"until={st.until}")
 
 
 def scenario_choosing() -> None:
@@ -674,6 +756,34 @@ async def scenario_fresh_reading(db) -> None:
               str(host.limits["acct-2"]["seven_day"]["utilization"]))
         saved = db.load_limits().get("acct-2", {}).get("seven_day", {})
         check(saved.get("utilization") == 0.02, "and so is the row written down", str(saved))
+
+        # Paid usage was reported once on a sign-in that must never spend.
+        # Later readings from the service do not carry the flag and keep it on
+        # the row, yet once the window that report came with has rolled over
+        # the sign-in is free again.
+        host = stub_host(db, accounts(), {}, order=order, use_overage="never")
+        t0 = time.time()
+        host._remember_limits({"event": "limits", "data": {
+            "window": "five_hour", "status": "allowed", "utilization": 0.9,
+            "resets_at": t0 + HOUR, "overage_status": "allowed", "is_using_overage": True,
+            "windows": [{"window": "five_hour", "status": "allowed", "utilization": 0.9,
+                         "resets_at": t0 + HOUR}]}}, key="acct-2")
+        check(host.pool.state("acct-2", "claude").spending
+              and host.pool.state("acct-2", "claude").blocked,
+              "paid usage reported on a never-spend sign-in blocks it")
+        usagemod.read = lambda a: [{"window": "five_hour", "utilization": 0.0,
+                                    "resets_at": time.time() + 5 * HOUR}]
+        await host._fresh_usage("acct-2")
+        row = host.limits["acct-2"]["five_hour"]
+        check(row.get("is_using_overage") and row["utilization"] == 0.0,
+              "a later reading keeps the flag on the row", str(row))
+        later = host.pool.state("acct-2", "claude", t0 + 2 * HOUR)
+        check(not later.blocked and not later.spending,
+              "…and the sign-in is free once the window the report came with rolled over",
+              f"blocked={later.blocked} spending={later.spending}")
+        saved = db.load_limits().get("acct-2", {}).get("five_hour", {})
+        check(saved.get("using_overage_until") == row.get("using_overage_until"),
+              "the end of that report is written down with the row", str(saved))
 
         # Nothing to say: a token that ran out, a key, a timeout.
         host = stub_host(db, accounts(), {}, order=order)

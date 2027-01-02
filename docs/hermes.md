@@ -107,8 +107,10 @@ the chat's own tool and sign-in.
 - **What runs.** A copy of the chat's session that is not saved: on Claude
   Code, the session resumed with `fork_session` and the chat's own options, so
   that the conversation is read from the prompt cache instead of sent again,
-  as Hermes keeps its own fork's tools for the same reason; on Codex, `codex
-  exec fork --ephemeral` in a read-only sandbox. It is asked the prompt Hermes
+  as Hermes keeps its own fork's tools for the same reason; on Codex, the
+  chat's thread forked ephemeral (`thread/fork`) on a `codex app-server` of the
+  review's own, in a read-only sandbox, told the chat's instructions over its
+  stdin as the chat is. It is asked the prompt Hermes
   picks for what is due, as Hermes's install has it, and a memory review gets a
   paragraph more (`KEEP_TRUE`): an entry the conversation contradicts is changed
   and one it shows to be over is removed, instead of a second one being added
@@ -196,6 +198,13 @@ corrections, preferences and facts that matter to that agent's job, and in
 the profile what holds for the owner everywhere. It is shown each store with
 how full it is, and asked to fold and replace rather than add. Its `memory`
 tool takes one more argument, `agent`, and writes nowhere else.
+
+Only the owner's own messages count as the owner speaking. A note another
+agent sent into a chat is shown as that agent's, and the daemon's own notices
+(the ticket queue's) are left out, along with a chat that had nothing else.
+Each message is one line whose words are a single JSON string, so nothing in
+an answer can pass for a line of the owner's. A repository's agent is shown
+by its name and folder alone, never by what its file says of itself.
 
 It reads the oldest first, up to a fixed size. A day with more than that
 (one long chat is enough) is not cut short: the run records how far it read,

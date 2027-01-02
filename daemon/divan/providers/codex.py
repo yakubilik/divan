@@ -13,17 +13,18 @@ import os
 import re
 import shlex
 import shutil
-import sys
+import signal
 import time
 import tomllib
 from pathlib import Path
 from typing import Any
 
+from ..accounts import USAGE_LIMIT_RE
 from ..errors import Err
 from ..security import asked, destructive_reason, prints_secret, redact
 from .. import held, hermes, legacy, tools, structured_approval, widgets
 from .. import attachments as attachmod
-from .base import Provider, ProviderConfig, TurnResult
+from .base import QUOTA_HOLD_S, Provider, ProviderConfig, TurnResult
 from .settings import model_effort
 from .strength import version
 
@@ -47,10 +48,109 @@ def _auth_failed(error) -> bool:
         isinstance(v, dict) and v.get("httpStatusCode") == 401 for v in info.values())
 
 
+def _usage_limited(error) -> bool:
+    """Whether Codex refused for the plan's usage limit."""
+    if isinstance(error, BaseException):
+        return bool(getattr(error, "usage_limited", False)) or (
+            error.__cause__ is not None and _usage_limited(error.__cause__))
+    if not isinstance(error, dict):
+        return False
+    if error.get("codexErrorInfo") == "usageLimitExceeded":
+        return True
+    data = error.get("data")
+    return isinstance(data, dict) and _usage_limited(data)
+
+
+async def _review_turn(argv: list[str], cwd: str, env: dict[str, str], fork: dict,
+                       turn: dict) -> list[dict] | None:
+    """One turn of a review on its own `codex app-server`: the thread forked
+    with `fork`, asked `turn`, and every item that completed in it; None when
+    it could not start, was refused or ran out of time. In a process group of
+    its own, which goes when the review does, cancelled included: `codex` is
+    a wrapper whose child would outlive a kill of the wrapper, and a review
+    left running past a daemon restart would go on writing Hermes's memory
+    with nobody to say so."""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *argv, cwd=cwd, env=env, stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            start_new_session=True, limit=32 * 1024 * 1024)
+    except OSError as exc:
+        log.warning("hermes review: could not start %s: %s", argv[0], exc)
+        return None
+    assert proc.stdin and proc.stdout
+    items: list[dict] = []
+
+    async def send(msg: dict) -> None:
+        proc.stdin.write((json.dumps(msg) + "\n").encode())
+        await proc.stdin.drain()
+
+    async def until(done) -> dict:
+        while True:
+            line = await proc.stdout.readline()
+            if not line:
+                raise EOFError("codex app-server exited")
+            try:
+                m = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(m, dict):
+                continue
+            if "id" in m and "method" in m:
+                # Nobody is there to answer a question in a review.
+                await send({"id": m["id"], "error": {"code": -32000, "message": "A review asks nobody."}})
+                continue
+            if m.get("method") == "item/completed" and isinstance((m.get("params") or {}).get("item"), dict):
+                items.append(m["params"]["item"])
+            if done(m):
+                return m
+
+    async def call(rid: int, method: str, params: dict) -> dict:
+        await send({"id": rid, "method": method, "params": params})
+        r = await until(lambda m: m.get("id") == rid and "method" not in m)
+        if "error" in r:
+            raise CodexError(r["error"] if isinstance(r["error"], dict) else {"message": str(r["error"])})
+        return r.get("result") or {}
+
+    async def talk() -> None:
+        await call(1, "initialize", {"clientInfo": {"name": "divan", "version": "0.1.0"}})
+        await send({"method": "initialized"})
+        thread = (await call(2, "thread/fork", fork)).get("thread") or {}
+        await call(3, "turn/start", {"threadId": thread.get("id"), **turn})
+        await until(lambda m: m.get("method") == "turn/completed")
+
+    try:
+        await asyncio.wait_for(talk(), hermes.REVIEW_TIMEOUT_S)
+        return items
+    except asyncio.TimeoutError:
+        log.warning("hermes review ran out of time")
+        return None
+    except (EOFError, CodexError, OSError) as exc:
+        log.warning("hermes review: %s", redact(str(exc)))
+        return None
+    finally:
+        proc.stdin.close()
+        if proc.returncode is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        await proc.wait()
+        transport = getattr(proc, "_transport", None)
+        if transport is not None:
+            transport.close()
+
+
 class CodexError(RuntimeError):
     def __init__(self, error: dict):
         super().__init__(error.get("message") or "Codex request failed")
         self.auth_failed = _auth_failed(error)
+        self.usage_limited = _usage_limited(error)
+
+
+# Codex's rate-limit windows by their length in minutes, as the windows Divan
+# knows; one of another length is named by its place in the report.
+CODEX_WINDOWS = {300: "five_hour", 10080: "seven_day"}
 
 EFFORTS = ["low", "medium", "high", "xhigh"]
 # perm_mode -> (approvalPolicy, sandbox)
@@ -205,6 +305,10 @@ class CodexProvider(Provider):
         self._turn_result: dict | None = None
         self._turn_error: str | None = None
         self._turn_auth_failed = False
+        self._turn_usage_limited = False
+        # The windows of Codex's last rate-limit report (`_note_rate_limits`),
+        # for when a turn is refused for the plan's usage.
+        self._rate_windows: dict[str, dict] = {}
         self._usage: dict | None = None
         self._session_allow_cmds = False
         # per-turn streaming state
@@ -271,11 +375,14 @@ class CodexProvider(Provider):
         return names
 
     async def review(self, prompt: str, server: dict) -> list[dict] | None:
-        """The chat's thread forked and not saved (`codex exec fork
-        --ephemeral`), asked `prompt` once with `server` beside it, in a
-        read-only sandbox that asks nothing: what Hermes's review fork is, on
-        Codex. Codex keeps its own shell; the sandbox is what keeps it from
-        writing anywhere but through Hermes's tools. Not yet run against a
+        """The chat's thread forked and not saved (`thread/fork`, ephemeral),
+        asked `prompt` once with `server` beside it, in a read-only sandbox
+        that asks nothing: what Hermes's review fork is, on Codex. Codex keeps
+        its own shell; the sandbox is what keeps it from writing anywhere but
+        through Hermes's tools. Its own `codex app-server`, told what the chat
+        is told (`_developer_instructions`) over stdin as the chat's is: that
+        text holds the owner's profile and the agent's memory, and a program's
+        arguments are anyone's to read with `ps`. Not yet run against a
         signed-in Codex."""
         if not self._thread_id:
             return None
@@ -296,30 +403,26 @@ class CodexProvider(Provider):
             log.warning("hermes review: a Codex MCP server name cannot be turned off; no review")
             return None
         theirs = [a for name in sorted(names) for a in ("-c", f"mcp_servers.{name}.enabled=false")]
-        effort = model_effort(self.catalog(), self.cfg.model, self.cfg.effort)
-        argv = [cli, "exec", "fork", "--ephemeral", "--json", "--skip-git-repo-check",
-                "-m", self.cfg.model,
-                *(["-c", "model_reasoning_effort=" + json.dumps(effort)] if effort else []),
-                "-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"',
-                *PLUGIN_OVERRIDES, *theirs,
+        argv = [cli, "app-server", *PLUGIN_OVERRIDES, *theirs,
                 # as the chat runs (`_ensure`): one memory, and the same prompt
                 *(["-c", "features.memories=false"] if getattr(getattr(self, "brain", None), "memory", False) else []),
                 "-c", f'mcp_servers.{hermes.SERVER}.default_tools_approval_mode="approve"',
-                "-c", "developer_instructions=" + json.dumps(
-                    self._developer_instructions(), ensure_ascii=False),
-                *hermes.codex_overrides(hermes.SERVER, server), self._thread_id, prompt]
-        out = await hermes.run_review_cli(argv, self.cfg.cwd, self._env())
-        if out is None:
+                *hermes.codex_overrides(hermes.SERVER, server)]
+        fork: dict = {"threadId": self._thread_id, "ephemeral": True, "cwd": self.cfg.cwd,
+                      "model": self.cfg.model, "sandbox": "read-only", "approvalPolicy": "never"}
+        instructions = self._developer_instructions()
+        if instructions:
+            fork["developerInstructions"] = instructions
+        turn: dict = {"input": [{"type": "text", "text": prompt, "text_elements": []}]}
+        effort = model_effort(self.catalog(), self.cfg.model, self.cfg.effort)
+        if effort:
+            turn["effort"] = effort
+        items = await _review_turn(argv, self.cfg.cwd, self._env(), fork, turn)
+        if items is None:
             return None
         messages: list[dict] = []
-        for line in out.decode("utf-8", "replace").splitlines():
-            try:
-                ev = json.loads(line)
-                item = ev["item"] if ev.get("type") == "item.completed" else {}
-            except (ValueError, KeyError, TypeError):
-                continue
-            if not isinstance(item, dict) or item.get("type") != "mcp_tool_call" \
-                    or item.get("server") != hermes.SERVER:
+        for item in items:
+            if item.get("type") != "mcpToolCall" or item.get("server") != hermes.SERVER:
                 continue
             content = (item.get("result") or {}).get("content") or []
             text = "".join(x.get("text", "") for x in content if isinstance(x, dict))
@@ -369,7 +472,7 @@ class CodexProvider(Provider):
         if self.cfg.chat_id and held.enabled():
             key = self.cfg.chat_id
             env.update(held.relay_env(self.cfg.chat_id, "codex", cli))
-            argv = [sys.executable, "-P", "-m", "divan.held", "relay", "app-server", *extra]
+            argv = [*held.command("relay"), "app-server", *extra]
         self._proc = await asyncio.create_subprocess_exec(
             *argv,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
@@ -515,7 +618,9 @@ class CodexProvider(Provider):
                     decision = await self.approve("Bash", {"command": cmd, "cwd": params.get("cwd")}, reason, hazard)
                 if decision == "allow_session" and reason is None:
                     self._session_allow_cmds = True
-                result = {"decision": {"allow": "accept", "allow_session": "acceptForSession"}.get(decision, "decline")}
+                # This command only, either way: which commands later run
+                # unasked is the daemon's to say, and it says so above.
+                result = {"decision": "accept" if decision in ("allow", "allow_session") else "decline"}
             elif method == "item/fileChange/requestApproval":
                 if self.cfg.perm_mode == "bypass":
                     decision = "allow"
@@ -548,6 +653,8 @@ class CodexProvider(Provider):
         request["kind"] = "mcp_elicitation" if mcp else "user_input"
         if mcp:
             request.setdefault("mode", "form")
+        # A cancel is not answered: the daemon is going, and a CLI kept through
+        # the restart puts the question to the next one (`held.py`).
         try:
             structured_approval.check_request(request)
             if self.cfg.perm_mode == "bypass" and _computer_use_app_permission(request):
@@ -557,8 +664,6 @@ class CodexProvider(Provider):
             decision = answered.get("decision", "deny") if isinstance(answered, dict) else answered
             payload = answered.get("response") if isinstance(answered, dict) else None
             validated = structured_approval.validate_response(request, decision, payload)
-        except asyncio.CancelledError:
-            validated = {"decision": "cancel"}
         except Exception as exc:
             # Do not print request/response values (they can contain secrets).
             message = str(exc) if isinstance(exc, Err) else "Divan could not collect this tool's requested input."
@@ -604,19 +709,54 @@ class CodexProvider(Provider):
             await self._item(p.get("item") or {}, started=False)
         elif method == "thread/tokenUsage/updated":
             self._usage = p.get("tokenUsage") or p
+        elif method == "account/rateLimits/updated":
+            self._note_rate_limits(p.get("rateLimits"))
         elif method == "error":
             err = (p.get("error") or {}).get("message")
             if err and not p.get("willRetry"):
                 self._turn_error = err
                 self._turn_auth_failed = _auth_failed(p.get("error"))
+                self._turn_usage_limited = _usage_limited(p.get("error"))
         elif method == "turn/completed":
             turn = p.get("turn") or {}
             self._turn_result = turn
             if turn.get("status") == "failed" and turn.get("error"):
                 self._turn_error = turn["error"].get("message") or self._turn_error
                 self._turn_auth_failed = self._turn_auth_failed or _auth_failed(turn["error"])
+                self._turn_usage_limited = self._turn_usage_limited or _usage_limited(turn["error"])
             if self._turn_done:
                 self._turn_done.set()
+
+    def _note_rate_limits(self, snapshot) -> None:
+        """Keep the windows of a rate-limit report: the plan's own limit, not
+        one a model has of its own (another `limitId`). Reports are sparse, so
+        a window one leaves out keeps what was known of it."""
+        if not isinstance(snapshot, dict) or snapshot.get("limitId") not in (None, "codex"):
+            return
+        for place, fallback in (("primary", "five_hour"), ("secondary", "seven_day")):
+            w = snapshot.get(place)
+            if not isinstance(w, dict) or not isinstance(w.get("usedPercent"), (int, float)):
+                continue
+            name = CODEX_WINDOWS.get(w.get("windowDurationMins"), fallback)
+            resets = w.get("resetsAt")
+            self._rate_windows[name] = {
+                "window": name, "utilization": max(0.0, min(1.0, float(w["usedPercent"]) / 100)),
+                "resets_at": float(resets) if isinstance(resets, (int, float)) else None}
+
+    async def _spent(self, message: str) -> str:
+        """File this sign-in's plan as spent, so the pool moves its chats off it
+        and leaves it until it comes back, and say so in the words the session
+        hands a turn to the pool by (LIMIT_BLIP_RE). What comes back when is
+        the windows Codex last reported at their end, each with its own reset;
+        where it reported none, the five-hour window for QUOTA_HOLD_S."""
+        now = time.time()
+        rows = [dict(w, status="rejected") for w in self._rate_windows.values()
+                if w["utilization"] >= 1.0 and (w["resets_at"] or 0) > now]
+        if not rows:
+            rows = [{"window": "five_hour", "status": "rejected", "utilization": 1.0,
+                     "resets_at": now + QUOTA_HOLD_S}]
+        await self.emit("limits", {**rows[0], "windows": rows}, False)
+        return message if USAGE_LIMIT_RE.search(message) else f"Codex usage limit reached: {message}"
 
     async def _item(self, item: dict, started: bool) -> None:
         t = item.get("type")
@@ -672,7 +812,9 @@ class CodexProvider(Provider):
                     name, args = f"mcp__{widgets.SERVER}__{name}", item.get("arguments") or {}
                 await self.emit("tool.use", {"id": iid, "tool": name, "input": args}, True)
             else:
-                if iid in self._started_items:
+                # Started in a turn carried over a restart, the call was drawn
+                # by the daemon before; its result is this one's to add.
+                if iid in self._started_items or self._carried:
                     res = item.get("result") or item.get("contentItems") or item.get("action") or ""
                     await self.emit("tool.result", {"id": iid, "output": redact(json.dumps(res, ensure_ascii=False), keep=4000) if not isinstance(res, str) else redact(res, keep=4000),
                                                     "is_error": item.get("status") == "failed" or item.get("error") is not None}, True)
@@ -683,13 +825,16 @@ class CodexProvider(Provider):
     async def run(self, prompt: str, attachments: list[dict] | None = None) -> TurnResult:
         started = time.monotonic()
         self._usage = None
-        self._turn_auth_failed = False
+        self._turn_auth_failed = self._turn_usage_limited = False
         try:
             await self._ensure()
         except Exception as exc:
             await self.close()
+            message = f"codex could not start: {exc}"
+            if _usage_limited(exc):
+                message = await self._spent(message)
             return TurnResult(self._thread_id, None, None, None, None, True,
-                              self._error_detail(f"codex could not start: {exc}"), auth_failed=_auth_failed(exc))
+                              self._error_detail(message), auth_failed=_auth_failed(exc))
 
         self._segment, self._seg_text, self._streamed = 0, [], 0
         self._started_items = set()
@@ -724,8 +869,11 @@ class CodexProvider(Provider):
             self._turn_id = (r or {}).get("turn", {}).get("id")
         except Exception as exc:
             await self.close()
+            message = f"turn/start failed: {exc}"
+            if _usage_limited(exc):
+                message = await self._spent(message)
             return TurnResult(self._thread_id, None, None, None, None, True,
-                              self._error_detail(f"turn/start failed: {exc}"), auth_failed=_auth_failed(exc))
+                              self._error_detail(message), auth_failed=_auth_failed(exc))
 
         return await self._finish_turn(started)
 
@@ -768,13 +916,16 @@ class CodexProvider(Provider):
         turn = self._turn_result or {}
         status = turn.get("status")
         is_err = status == "failed" or (self._turn_error is not None and status != "completed")
+        message = self._turn_error or "Codex turn failed"
+        if is_err and self._turn_usage_limited:
+            message = await self._spent(message)
         usage = None
         if self._usage:
             last = self._usage.get("last") or {}
             usage = {"input_tokens": last.get("inputTokens"), "output_tokens": last.get("outputTokens"),
                      "total_tokens": last.get("totalTokens")}
         return TurnResult(session_id=self._thread_id, cost_usd=None, usage=usage, duration_ms=dur,
-                          num_turns=None, is_error=is_err, error=self._error_detail(self._turn_error or "Codex turn failed") if is_err else None,
+                          num_turns=None, is_error=is_err, error=self._error_detail(message) if is_err else None,
                           stop_reason=status, auth_failed=is_err and self._turn_auth_failed)
 
     async def interrupt(self) -> None:

@@ -58,7 +58,7 @@ Installed as root (by `divan-people install`, below):
 | `/usr/local/sbin/divan-firewall` | writes and loads the pf anchor; run at boot, every five minutes, and when somebody is added |
 | `/usr/local/sbin/divan-clean-chat.py` | the disk clean-up chat in a person's own Divan |
 | `/usr/local/bin/divan-request` | a person's agent sends a prototype branch to the admin (plus any `requests.aliases`) |
-| `<paths.browsers>/chrome-bin` | the shared browser, kept inside each user's DevTools span |
+| `<paths.browsers>/chrome-bin` | the shared browser, kept inside each user's DevTools span; the only one a daemon here drives a Claude sign-in with (`CHROME` in site.conf) |
 | `/Library/LaunchDaemons/com.divan.firewall.plist` | runs the firewall |
 | `/etc/divan-people/site.conf`, `messages.json` | root's copy of the site pack |
 

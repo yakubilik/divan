@@ -59,6 +59,7 @@ import asyncio
 import hashlib
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -272,13 +273,20 @@ def is_detaching(pid: int | None = None) -> bool:
         return False
 
 
+def command(*args: str) -> list[str]:
+    """This module run by this interpreter: the relay and the holder start in
+    the chat's folder, and `-P` keeps that folder off the import path, so a
+    `divan` package a repository carries is never the one that runs."""
+    return [sys.executable, "-P", "-m", "divan.held", *args]
+
+
 def relay_script() -> str:
     """An executable that is the relay, for the SDK's `cli_path` (which takes a
     program, not a program and arguments)."""
     d = held_dir() / "bin"
     d.mkdir(exist_ok=True)
     p = d / "relay"
-    body = f'#!/bin/sh\nexec "{sys.executable}" -P -m divan.held relay "$@"\n'
+    body = f'#!/bin/sh\nexec {shlex.join(command("relay"))} "$@"\n'
     try:
         if p.read_text() == body:
             return str(p)
@@ -958,7 +966,7 @@ def _spawn_holder(key: str, dialect: str, fp: str, argv: list[str]) -> None:
         orig = env.get("PYTHONPATH")
         env[ENV_ORIG_PP] = _PP_UNSET if orig is None else orig
     env["PYTHONPATH"] = _safe_pythonpath(env.get("PYTHONPATH"))
-    subprocess.Popen([sys.executable, "-P", "-m", "divan.held", "hold", key, dialect, fp, "--", *argv],
+    subprocess.Popen([*command("hold", key, dialect, fp, "--"), *argv],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errlog,
                      cwd=os.getcwd(), env=env, start_new_session=True,
                      close_fds=True)

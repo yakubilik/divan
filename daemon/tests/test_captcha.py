@@ -805,7 +805,7 @@ def test_the_preamble_sends_sign_ins_and_codes_to_a_handover(tmp_path):
     from divan.providers.base import ProviderConfig
 
     line = preamble.captcha_line()
-    assert f"{sys.executable} -m divan handover --reason captcha|login|code" in line
+    assert f"{sys.executable} -P -m divan handover --reason captcha|login|code" in line
     assert "A sign-in in a browser you drive is yours first" in line and "never solve one" in line
     for rule in ("Never retry a password a site refused", "signing in is not signing up", "or use a solving service",
                  # no credential: one message, two safe ways, a card only on a yes
@@ -831,7 +831,7 @@ def test_the_preamble_sends_sign_ins_and_codes_to_a_handover(tmp_path):
     for cmd in ("security dump-keychain | grep svce",
                 "/opt/browsers/chrome-bin --headless=new --window-size=430,900 --remote-debugging-port=0 "
                 "--user-data-dir=\"$HOME/.divan/browser/site\" https://site.example/login",
-                f"{sys.executable} -m divan handover --reason login --port 9222 --url-match site.example "
+                f"{sys.executable} -P -m divan handover --reason login --port 9222 --url-match site.example "
                 "--until url:/home"):
         assert security.prints_secret(cmd) is None, cmd
         assert security.destructive_reason(cmd, cwd=str(tmp_path)) is None, cmd

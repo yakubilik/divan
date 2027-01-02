@@ -583,11 +583,11 @@ def ensure_dirs() -> None:
     """The state directory and the two below it. The state directory is the owner's alone
     (0700): cards, notes, prompts, run logs and worktrees are all under it."""
     p = paths()
-    p["state"].mkdir(mode=0o700, parents=True, exist_ok=True)
-    try:
-        if p["state"].stat().st_mode & 0o777 != 0o700:
-            p["state"].chmod(0o700)
-    except OSError:
-        pass
-    for key in ("runs", "worktrees"):
-        p[key].mkdir(parents=True, exist_ok=True)
+    for key in ("state", "runs", "worktrees"):
+        p[key].mkdir(mode=0o700, parents=True, exist_ok=True)
+    for key in ("state", "runs"):
+        try:
+            if p[key].stat().st_mode & 0o777 != 0o700:
+                p[key].chmod(0o700)
+        except OSError:
+            pass

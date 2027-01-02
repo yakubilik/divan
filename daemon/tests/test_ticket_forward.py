@@ -292,3 +292,27 @@ def test_home_check_without_netcat(home, capsys, monkeypatch):
     monkeypatch.setattr(cli, "NC", "/nonexistent/nc")
     assert forward(home, capsys) == (0, f"forwarded {PEER} #77")
     assert run(cli._home([home.dead])) is False
+
+
+@pytest.mark.parametrize("answer", ["lost", "slow_cli"])
+def test_a_ticket_sent_whose_answer_is_lost_is_not_filed_here_as_well(home, capsys, monkeypatch, answer):
+    from websockets.exceptions import ConnectionClosedError
+    send = home.peer.send
+
+    async def add_then(raw):
+        await send(raw)
+        if json.loads(raw)["type"] == "ustabasi.add":
+            home.peer._out.pop()                      # the answer to the add never comes back
+            if answer == "slow_cli":
+                home.peer._out.append(json.dumps({"id": "3", "type": "error", "data": {
+                    "code": "ustabasi_refused", "message": "ustabasi did not answer"}}))
+    home.peer.send = add_then
+
+    async def recv():
+        if not home.peer._out:
+            raise ConnectionClosedError(None, None)
+        return home.peer._out.pop(0)
+    home.peer.recv = recv
+    code, out = forward(home, capsys)
+    assert code == 4 and out.startswith("unknown: "), out
+    assert home.peer.types[-1] == "ustabasi.add"
