@@ -5,7 +5,7 @@ import { AgentOrb } from '../ui/orb';
 import { Card, Row, SectionHeader, StatusDot, Tag, Write } from '../ui/divan';
 import { foldSearch, tilde } from '../lib/format';
 import { hostName, useFleet } from '../lib/fleet';
-import { ProviderMark } from './Sidebar';
+import { ProviderMark } from './ProviderMark';
 import { t } from '../lib/i18n';
 import type { Provider } from '../lib/protocol';
 

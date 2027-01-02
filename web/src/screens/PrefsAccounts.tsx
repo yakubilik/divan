@@ -4,7 +4,7 @@ import { T, toneColours, type Tone } from '../lib/theme';
 import { P, Spinner, mono } from '../ui/kit';
 import { Button, Row, Tag } from '../ui/divan';
 import { Modal, ModalHead } from '../components/Modal';
-import { ProviderMark } from '../components/Sidebar';
+import { ProviderMark } from '../components/ProviderMark';
 import { Pool } from './Pool';
 import { useFleet, type HostSlot } from '../lib/fleet';
 import { t } from '../lib/i18n';

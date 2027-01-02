@@ -800,8 +800,8 @@ group('the panels the screens open over themselves');
     TicketWall: ['src/screens/Ustabasi.js', 'Wall', {
       groups: ticketGroups, now: ticketNow, onOpen() {},
     }],
-    ProviderMarkDim: ['src/components/Sidebar.js', 'ProviderMark', { provider: 'codex', dim: true }],
-    ProviderMarkLive: ['src/components/Sidebar.js', 'ProviderMark', { provider: 'claude' }],
+    ProviderMarkDim: ['src/components/ProviderMark.js', 'ProviderMark', { provider: 'codex', dim: true }],
+    ProviderMarkLive: ['src/components/ProviderMark.js', 'ProviderMark', { provider: 'claude' }],
   };
   const broken = [];
   const strayed = [];
