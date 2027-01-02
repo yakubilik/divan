@@ -14,8 +14,10 @@ const doc = readFileSync(join(repo, 'docs', 'divan-ui-migration.md'), 'utf8');
 const read = (p) => readFileSync(join(repo, p), 'utf8');
 const app = readdirSync(join(repo, 'app', 'scripts')).filter((f) => /^test-.*\.cjs$/.test(f))
   .map((f) => read(`app/scripts/${f}`)).join('\n');
+const drive = readdirSync(join(repo, 'web', 'scripts')).filter((f) => /^test-drive(?:-[\w-]+)?\.mjs$/.test(f))
+  .map((f) => read(`web/scripts/${f}`)).join('\n');
 const SOURCES = {
-  drive: read('web/scripts/test-drive.mjs'),
+  drive,
   actions: read('web/scripts/test-actions-ui.mjs'),
   walk: read('web/scripts/test-walk-ui.mjs'),
   machine: read('web/scripts/test-machine.mjs'),

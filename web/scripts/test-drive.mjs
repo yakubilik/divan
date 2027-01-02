@@ -29,358 +29,21 @@
  *  goes out on mount finds no socket and is left to fail, which is itself one of
  *  the states the panel has to survive.
  */
-import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { page as mountPage, web } from './mount-panel.mjs';
-import { panelBuild } from './panel-build.mjs';
+import { mountWorld } from './panel-world.mjs';
 
-let failures = 0;
-function ok(name, cond, detail) {
-  if (cond) return;
-  failures++;
-  console.error(`  ✗ ${name}${detail ? `\n    ${detail}` : ''}`);
-}
-function group(name) { console.log(`── ${name}`); }
-
-const { out } = panelBuild('drive');
-const { dom, w } = await mountPage('http://127.0.0.1:5177/panel');
-
-// A screen that asks an unreachable computer something rejects, and a rejection
-// nobody catches takes the whole process down on Node's default. They are
-// collected instead and asserted at the end: "renders with an unreachable
-// machine without throwing" is one of this ticket's constraints, so a screen
-// that loses one is a failure here rather than a crash.
-const unhandled = [];
-process.on('unhandledRejection', (e) => unhandled.push(String(e?.message ?? e)));
-
-// ── the panel ───────────────────────────────────────────────────────────────
-
-const load = (p) => import(pathToFileURL(join(out, p)).href);
-const { App } = await load('src/App.js');
-const { tell } = await load('src/lib/tell.js');
-const { HOME: HOME_PLACE } = await load('src/lib/nav.js');
-const { useFleet } = await load('src/lib/fleet.js');
-const { useDivanStore, answered, silent } = await load('src/lib/divan.js');
-const { useDock } = await load('src/lib/sessions.js');
-const { useAsking } = await load('src/lib/asking.js');
-const { themeScheme, setThemeChoice } = await load('src/lib/theme.js');
-const { MACHINE_ROWS, MACHINE_TABS } = await load('src/lib/shell.js');
-const { useThresholds, DEFAULT_THRESHOLDS } = await load('src/lib/machine.js');
-const fixture = await import(pathToFileURL(join(web, 'scripts', 'divan-fixture.js')).href);
-const { boards } = await import(pathToFileURL(join(web, 'scripts', 'overview-fixture.js')).href);
-const { wall: tickets, ticket: queueTicket } = await import(pathToFileURL(join(web, 'scripts', 'ticket-fixture.js')).href);
-const { host: fixtureHost, chat: fakeChat, NOW } = await import(pathToFileURL(join(web, 'scripts', 'panel-fixture.js')).href);
-/** The fixture's computer, with its chats a minute old by this machine's clock.
- *  The fixture is set at one fixed moment and the chat list keeps only the last
- *  day, so read as it stands every chat on it would be in the archive. */
-const fakeHost = () => {
-  const host = fixtureHost();
-  const at = Date.now() / 1000 - 60;
-  // The plan windows likewise: one past its reset is not quoted at all.
-  const shift = Date.now() / 1000 - NOW;
-  const limits = Object.fromEntries(Object.entries(host.limits ?? {}).map(([k, ws]) => [k,
-    ws.map((w) => ({ ...w, at: w.at + shift, resets_at: w.resets_at == null ? null : w.resets_at + shift }))]));
-  return { ...host, limits, chats: host.chats.map((c) => ({ ...c, updated_at: at })) };
-};
-
-const React = await import('react');
-const { createRoot } = await import('react-dom/client');
-// React 18.3 carries `act` itself; older trees keep it in the test utilities.
-const act = React.act ?? (await import('react-dom/test-utils')).act;
-
-/** A store is seeded on both sides: `setState` for the live copy, and the
- *  initial state because that is what a first render is handed. */
-const seed = (store, patch) => {
-  Object.assign(store.getInitialState(), patch);
-  store.setState(patch);
-};
-
-/** Everything the panel asked a computer for, and nothing answered by a socket:
- *  what a pressed answer actually sends is the one thing about a session that a
- *  render cannot say. */
-const asked = [];
-/** The two reads the queue's inbox and a ticket's report make, kept for the whole run. */
-const queueReads = [];
-/** Every `ustabasi.run` this panel made, so a poll that asks for the same page
- *  twice — or never carries the cursor — is visible. */
-const runAsks = [];
-/** …and everything the panel asked the queue to *do*. */
-const queueAsks = [];
-let made_n = 0;
-/** The pool this fake computer is set to, so that setting it actually moves. */
-let pool = {
-  settings: { enabled: false, threshold: 0.9, thresholds: {}, use_overage: 'account',
-              overage_by_account: {}, reserve: 0.05, order: {}, max_hops: 3 },
-  accounts: [{ account_id: 'a2', provider: 'claude', label: 'yakup@…', blocked: true,
-               window: '5h', until: null, utilization: 1, on_overage: false, spending: false,
-               step: null }],
-};
-/** Set while the computer is to refuse the one request a page in here makes of
- *  it: an older daemon that has never heard of it, or one that times out. */
-let accountsFail = false;
-let revokeFail = false;
-/** The board this computer answers `divan.snapshot` with, where a group gives one. */
-let snapshotAnswer = null;
-seed(useFleet, {
-  hosts: { studio: fakeHost() }, order: ['studio'], focus: 'studio', ready: true,
-  call: async (key, type, data) => {
-    asked.push({ key, type, data });
-    if (type === 'chat.send') return { accepted: true, queued: false, client_id: data.client_id };
-    if (type === 'device.revoke_self' && revokeFail) throw new Error('Fixture revocation failure');
-    if (type === 'ustabasi.notifications' || type === 'ustabasi.report') queueReads.push({ type, data });
-    // The board is the one thing not answered from here: the snapshots are
-    // seeded below, and a socket that answered `{}` would replace a fixture with
-    // an empty board. A poll that fails is one of the states the panel has to
-    // survive anyway, and it is the state the groups above are read in.
-    // …except where a group sets one: what the daemon answers after a product
-    // was changed on it (`divan.project.update`), read back by the real poll.
-    if (type === 'divan.snapshot' && snapshotAnswer) return snapshotAnswer;
-    if (type === 'divan.snapshot') throw new Error('That computer did not answer');
-    // The one other request a page in here makes of a computer. Answered from
-    // the same fixture the slot is seeded with, so what the panel does with the
-    // answer is what is being read rather than what it was handed.
-    if (type === 'account.list') {
-      if (accountsFail) throw new Error('unknown type account.list');
-      return { accounts: fakeHost().accounts };
-    }
-    // …and the one the command bar makes: a chat, answered the way the daemon
-    // answers it, so that what the bar does with the answer is what is read.
-    // The queue, and what the worker on a ticket is printing: the wall is a
-    // screen in this panel now, and the run under a ticket is the thing this
-    // group is about.
-    if (type === 'pool.get' || type === 'pool.set') {
-      pool = { ...pool, ...(type === 'pool.set' ? { settings: { ...pool.settings, ...data } } : {}) };
-      return pool;
-    }
-    if (type === 'tool.install') return { provider: data.provider, version: '1.9.0' };
-    if (type === 'daemon.status') {
-      return {
-        started_at: 1, uptime_s: 100, restarts: 2,
-        pending: [{ chat_id: 'c2', busy: true, queued: 3 }],
-        draining: null, last_restart: null,
-        supervisor: { supervised: false, how: 'systemd:divan',
-          detail: "the unit's Restart is 'on-failure', which does not restart after a clean exit" },
-      };
-    }
-    if (type === 'ustabasi.list') {
-      return { available: true, tickets: tickets(), queue: { last_tick: Date.now() / 1000 } };
-    }
-    // What the panel can now do to a ticket. The queue's own CLI owns what
-    // each of them means; a fake only has to answer in the shape it answers —
-    // a sentence — and record that it was asked.
-    // What a ticket came back with, in the shape the daemon reads it back:
-    // nothing written yet, which the ticket page draws as no Report at all.
-    if (type === 'ustabasi.report') {
-      return { id: data.id, title: '', status: '', summary: '', verdict: '', verdict_summary: '', files: [] };
-    }
-    if (type.startsWith('ustabasi.') && type !== 'ustabasi.run') {
-      queueAsks.push({ type, data });
-      if (type === 'ustabasi.edit' && !(data.done_criteria ?? []).length) {
-        throw new Error('a ticket with no done criteria cannot be verified');
-      }
-      return { ok: true, message: `#${data.id} ${type.split('.')[1]}d` };
-    }
-    if (type === 'ustabasi.run') {
-      runAsks.push(data);
-      return {
-        available: true, reason: '', run: 'r-7',
-        events: [
-          { k: 'system', subtype: 'init' },
-          { k: 'text', text: 'Reading the webhook handler first.' },
-          { k: 'tool', id: 't1', name: 'Bash', input: { command: 'npm test -- retries' } },
-          { k: 'result', id: 't1', text: '2 failing', error: true },
-        ],
-        cursor: 'c-1', reset: !data.cursor, live: true, caught_up: false,
-        // What a ticket about a screen leaves behind: the finished state, as a
-        // file on the computer that did the work.
-        shots: [{ path: '/Users/x/.ustabasi/runs/7/shots/onboarding.png',
-                  name: 'onboarding', at: Date.now() / 1000, size: 40_000 }],
-      };
-    }
-    if (type === 'divan.card.create') {
-      return { id: `card${++made_n}`, ...data, executor: null, agent_status: null };
-    }
-    if (type === 'agent.list') {
-      return { agents: [{ id: 'hermes', name: 'hermes', label: 'Hermes', installed: true, scope: 'account' }] };
-    }
-    if (type === 'chat.create') {
-      // A new id every time, the way the daemon hands one out: two chats
-      // started from the bar are two chats, and a fake that answered with one
-      // id would have them overwrite each other in the dock.
-      const made = fakeChat({ id: `told${++made_n}`, title: data.title ?? 'New chat', status: 'idle',
-                              cwd: data.cwd ?? '/Users/x/projects/quire', model: data.model,
-                              account_id: data.account_id ?? '' });
-      // The daemon broadcasts `chat.created` beside the answer, which is what
-      // puts the new chat in that computer's list. There is no socket here, so
-      // the list is moved by hand — without it the panel would be reading a
-      // computer that has never heard of the chat it just opened.
-      const slot = useFleet.getState().hosts[key];
-      useFleet.setState({ hosts: { ...useFleet.getState().hosts,
-                                   [key]: { ...slot, chats: [made, ...slot.chats] } } });
-      return made;
-    }
-    // Groups, answered the way the daemon answers them: the making of one with
-    // the group, and all three with a new list broadcast beside the answer.
-    // There is no socket, so the list is moved by hand — as it is for a chat.
-    if (type.startsWith('group.') || (type === 'chat.update' && ('group_id' in data || 'project_id' in data))) {
-      const slot = useFleet.getState().hosts[key];
-      const made = { id: `g-made${++made_n}`, name: data.name, sort: 99, created_at: 0 };
-      const groups = type === 'group.create' ? [...slot.groups, made]
-        : type === 'group.rename' ? slot.groups.map((g) => (g.id === data.group_id ? { ...g, name: data.name } : g))
-        : type === 'group.delete' ? slot.groups.filter((g) => g.id !== data.group_id)
-        : slot.groups;
-      const chats = slot.chats.map((c) => (
-        type === 'chat.update' && c.id === data.chat_id ? {
-          ...c,
-          ...('group_id' in data ? { group_id: data.group_id } : {}),
-          ...('project_id' in data ? { project_id: data.project_id, project_set: 1,
-            project: fixture.studio().projects.find((p) => p.id === data.project_id)?.name ?? null } : {}),
-        }
-        : type === 'group.delete' && c.group_id === data.group_id ? { ...c, group_id: null }
-        : c));
-      useFleet.setState({ hosts: { ...useFleet.getState().hosts, [key]: { ...slot, groups, chats } } });
-      return type === 'group.create' ? made : {};
-    }
-    // …and `chat.deleted` is broadcast beside this one's answer.
-    if (type === 'chat.delete') {
-      const slot = useFleet.getState().hosts[key];
-      useFleet.setState({ hosts: { ...useFleet.getState().hosts,
-        [key]: { ...slot, chats: slot.chats.filter((c) => c.id !== data.chat_id) } } });
-    }
-    return {};
-  },
-});
-seed(useDivanStore, { snaps: { studio: answered(fixture.studio(), Date.now() / 1000) } });
-setThemeChoice('dark');
-
-let root = createRoot(w.document.getElementById('root'));
-await act(async () => { root.render(React.createElement(App)); });
-
-// ── what is on screen ───────────────────────────────────────────────────────
-
-const doc = w.document;
-const text = () => doc.body.textContent ?? '';
-/** The place the bar says you are in, and the Machine page its list says you
- *  are on: both are `aria-current="page"`, which is how the frames' "filled"
- *  nav item and side panel row say the same thing to a reader who cannot see
- *  the fill. */
-const place = () => {
-  const header = doc.querySelector('header');
-  if (!header) return null;
-  const cur = (header.querySelector('[aria-current="page"]')?.textContent ?? '').trim();
-  if (!cur || cur === 'divan') return 'Dashboard';
-  // The Machine place has no button of its own: the machines count is current
-  // on its pages, and Settings on the one page of it the line names.
-  return cur.startsWith('Chats') ? 'Chat'
-    : /machines/.test(cur) || cur.startsWith('Settings') ? 'Machine' : cur;
-};
-/** The machines count at the left of the system line. A press opens a box of
- *  the machines; the way into the Machine place is the box's foot. */
-const machinesBtn = () => doc.querySelector('header button[data-sys="machines"]');
-const toMachines = async () => {
-  await click(machinesBtn());
-  await click(doc.querySelector('header [role="dialog"] button[data-all-machines]'));
-};
-/** On the Dashboard itself, unscoped: the page with the greeting on it. */
-const home = () => !!doc.querySelector('h1.dv-greet');
-/** A product's tile on the Dashboard. */
-const tile = (key) => doc.querySelector(`a[data-tile="${key}"]`);
-/** A place's button on the line, whatever light it carries after its name. */
-const nav = (label) => [...(doc.querySelector('header')?.querySelectorAll('button') ?? [])]
-  .find((b) => (b.textContent ?? '').trim().startsWith(label)) ?? null;
-// …read off the row's own name and not its whole line, which also carries the
-// count of what is waiting under it.
-// There is no row of sub-page links under the tabs (6 Dec 2026): the page is
-// the tab.
-const page = () => doc.querySelector('[aria-label="Machine"] [aria-pressed="true"]')?.firstChild?.textContent?.trim() ?? null;
-/** A tab of the Machine place, by its name. */
-const machineTab = (label) => [...doc.querySelectorAll('[aria-label="Machine"] button')]
-  .find((b) => (b.firstChild?.textContent ?? '').trim() === label) ?? null;
-/** The page under the bar, as markup: what a theme change must not touch. */
-const body = () => doc.querySelector('header')?.nextElementSibling?.innerHTML ?? '';
-/** Its head — the one 28 pt line on a Divan page. */
-const head = () => doc.querySelector('h1[data-project-head]')?.textContent?.trim()
-  ?? [...doc.querySelectorAll('span, div')]
-    .find((e) => e.style.fontSize === '28px')?.textContent?.trim() ?? null;
-
-const press = async (key) => {
-  await act(async () => {
-    w.dispatchEvent(new w.KeyboardEvent('keydown', { key, metaKey: true, bubbles: true }));
-  });
-};
-/** The button whose label is this word, anywhere on the page. */
-const find = (label, within = doc) => [...within.querySelectorAll('button')]
-  .find((b) => (b.textContent ?? '').trim() === label) ?? null;
-/** The link whose words are these, anywhere on the page. */
-const link = (label, within = doc) => [...within.querySelectorAll('a')]
-  .find((a) => (a.textContent ?? '').trim() === label) ?? null;
-/** An icon button, by the name it is read out as. */
-const labelledBtn = (label) => [...doc.querySelectorAll('button')]
-  .find((b) => b.getAttribute('aria-label') === label) ?? null;
-const click = async (el) => {
-  await act(async () => { el.dispatchEvent(new w.MouseEvent('click', { bubbles: true })); });
-};
-/** Home, by the top line: the word at its head, or — from a page that shows
- *  Back in its place — Back until the word is there again. */
-const goHome = async () => {
-  for (let i = 0; i < 6 && !(home() && w.location.pathname === '/'); i++) {
-    const header = doc.querySelector('header');
-    const was = w.location.pathname;
-    const word = header?.querySelector('a.dv-word');
-    if (!word && !header?.querySelector('button.dv-back')) await click(nav('Dashboard') ?? find('Dashboard', header));
-    else await click(word ?? header.querySelector('button.dv-back'));
-    // Back from a card is the browser's own, which jsdom delivers some turns
-    // later: the address is waited for rather than a number of ticks.
-    await act(async () => {
-      for (let n = 0; n < 50 && w.location.pathname === was; n++) await new Promise((r) => setTimeout(r, 10));
-    });
-  }
-};
-/** A page of the Machine place, by the name on its row: the place, the tab the
- *  page is under, and — for a page that is not its tab's own — its address,
- *  since the row of sub-page links went on 6 Dec 2026. */
-const goMachine = async (label) => {
-  const view = MACHINE_ROWS.find((r) => r.label === label).view;
-  const tab = MACHINE_TABS.find((t) => t.pages.includes(view));
-  if (place() !== 'Machine') await toMachines();
-  // A page no tab lists (Admin, since 7 Nov 2026) is still an address: it is
-  // gone to the way a link kept to it would go there.
-  if (!tab || tab.pages[0] !== view) {
-    await act(async () => { w.history.pushState(null, '', `/machine/${view}`); w.dispatchEvent(new w.PopStateEvent('popstate')); });
-    return;
-  }
-  await click(machineTab(tab.label));
-};
-/** Typing, as a controlled field sees it. React listens for `input` and reads
- *  the value off the element, so the value goes in through the prototype's own
- *  setter: assigning `el.value` on a React-managed input is the one thing it
- *  does not notice. */
-const type = async (el, value) => {
-  await act(async () => {
-    // Whichever of the two it is: a textarea's `value` lives on its own
-    // prototype, and the input's setter refuses an element that is not one.
-    const proto = el.tagName === 'TEXTAREA' ? w.HTMLTextAreaElement : w.HTMLInputElement;
-    Object.getOwnPropertyDescriptor(proto.prototype, 'value').set.call(el, value);
-    el.dispatchEvent(new w.Event('input', { bubbles: true }));
-  });
-};
-
-/** jsdom has neither `DragEvent` nor `DataTransfer`, so the payload the board
- *  agrees on (`lib/dnd.ts`) is carried by this — the three methods and the type
- *  list a drop target is allowed to read during `dragover`, and nothing else. */
-class Transfer {
-  constructor() { this.held = new Map(); this.effectAllowed = 'none'; this.dropEffect = 'none'; }
-  setData(type, value) { this.held.set(type, String(value)); }
-  getData(type) { return this.held.get(type) ?? ''; }
-  get types() { return [...this.held.keys()]; }
-}
-const drag = async (el, type, dataTransfer) => {
-  await act(async () => {
-    const ev = new w.Event(type, { bubbles: true, cancelable: true });
-    Object.defineProperty(ev, 'dataTransfer', { value: dataTransfer });
-    el.dispatchEvent(ev);
-  });
-};
+const {
+  load, w, doc, act,
+  tell, HOME_PLACE, useFleet, useDivanStore, answered, silent,
+  useDock, useAsking, themeScheme, MACHINE_ROWS,
+  useThresholds, DEFAULT_THRESHOLDS,
+  fixture, boards, queueTicket, fakeChat, fakeHost,
+  seed, asked, queueReads, runAsks, queueAsks, unhandled, state,
+  remount,
+  text, place, machinesBtn, toMachines, home, tile, nav, page, machineTab,
+  body, head, press, find, link, labelledBtn, click, goHome, goMachine,
+  type, Transfer, drag,
+  ok, group, finish,
+} = await mountWorld('drive');
 
 group('the panel comes up');
 {
@@ -464,10 +127,7 @@ group('the line: Settings, and the machines count');
     before.startsWith('/chats') && w.location.pathname === before && place() === 'Chat',
     `${before} → ${w.location.pathname} · ${place()}`);
 
-  await act(async () => { root.unmount(); });
-  w.history.replaceState(null, '', '/machine/settings');
-  root = createRoot(w.document.getElementById('root'));
-  await act(async () => { root.render(React.createElement(App)); });
+  await remount('/machine/settings');
   for (let i = 0; i < 3; i++) await act(async () => {});
   ok('…and a reload on it lands on Settings',
     page() === 'Settings' && nav('Settings')?.getAttribute('aria-current') === 'page',
@@ -949,10 +609,7 @@ group('a card can be corrected and handed to somebody');
   // card written in one line that wants the sentences under it, an agent that
   // was the wrong guess. All three are writes this panel could not make.
   // The board that used to be the way in is Plane now: the card's own address.
-  await act(async () => { root.unmount(); });
-  w.history.replaceState(null, '', '/p/quire/c/k3');
-  root = createRoot(w.document.getElementById('root'));
-  await act(async () => { root.render(React.createElement(App)); });
+  await remount('/p/quire/c/k3');
   for (let i = 0; i < 3; i++) await act(async () => {});
   ok('a card that nobody is waiting on opens as its own page',
     head() === 'CSV export' || text().includes('CSV export'), `${head()}`);
@@ -1045,7 +702,7 @@ group('the sign-in that is expiring is counted before that page is opened');
     asked.filter((a) => a.type === 'account.list').length <= 2,
     `${asked.filter((a) => a.type === 'account.list').length} asks`);
 
-  accountsFail = true;
+  state.accountsFail = true;
   await click(find('Dashboard', header));
   await act(async () => {
     seed(useFleet, { hosts: { studio: { ...fakeHost(), accounts: [], loading: {} } } });
@@ -1062,7 +719,7 @@ group('the sign-in that is expiring is counted before that page is opened');
     text().includes('the update, the logs, the keys') && text().includes('not read yet') && !text().includes('0 connected')
     && asked.filter((a) => a.type === 'account.list').length === 1,
     `${page()} · ${asked.filter((a) => a.type === 'account.list').length} asks`);
-  accountsFail = false;
+  state.accountsFail = false;
 }
 
 group('a ticket shows what the worker is doing right now');
@@ -1320,9 +977,7 @@ group('the computers on the All computers list are dragged into an order');
     salure: machine('salure', 'salure-5986', 's1', 'Salure thread'),
   });
   const reload = async () => {
-    await act(async () => { root.unmount(); });
-    root = createRoot(w.document.getElementById('root'));
-    await act(async () => { root.render(React.createElement(App)); });
+    await remount();
     for (let i = 0; i < 3; i++) await act(async () => {});
   };
   w.localStorage.removeItem('rac.fleetOrder');
@@ -1760,12 +1415,12 @@ group('the four things the panel could not do to a computer');
   await click(removeOnCard());
   ok('…which asks first, and says what it will do',
     text().includes('Remove computer') && /revoke this browser.s key/.test(text()));
-  revokeFail = true;
+  state.revokeFail = true;
   await click(confirmModalBtn());
   for (let i = 0; i < 3; i++) await act(async () => {});
   ok('a failed removal is visible and keeps the computer available to retry',
     text().includes('Removal was not confirmed') && !!useFleet.getState().hosts.studio);
-  revokeFail = false;
+  state.revokeFail = false;
   await click(removeOnCard());
   await click(confirmModalBtn());
   for (let i = 0; i < 3; i++) await act(async () => {});
@@ -1928,7 +1583,7 @@ group('the Dashboard and its Composer (HANDOVER §4.1, §5)');
   const order = tiles.map((a) => `${a.dataset.tile}${a.closest('[data-project-card]')?.classList.contains('dv-tile--dormant') ? '*' : ''}`);
   await act(async () => { seed(useDivanStore, { snaps: board('busy') }); });
   const busyLine = doc.querySelector('[data-summary]')?.textContent ?? '';
-  const totals = (await import(pathToFileURL(join(out, 'src/lib/divan.js')).href))
+  const totals = (await load('src/lib/divan.js'))
     .merge([{ key: 'studio', name: 'studio', state: board('busy').studio }], now).totals;
   await click(tile('quire'));
   const tileWent = w.location.pathname;
@@ -1949,10 +1604,7 @@ group('the Dashboard and its Composer (HANDOVER §4.1, §5)');
   const backHome = home() && w.location.pathname === '/';
   const reloads = [];
   for (const path of ['/p/quire', '/machine/accounts', '/chats', '/']) {
-    await act(async () => { root.unmount(); });
-    w.history.replaceState(null, '', path);
-    root = createRoot(w.document.getElementById('root'));
-    await act(async () => { root.render(React.createElement(App)); });
+    await remount(path);
     await settle();
     reloads.push(path === '/p/quire' ? head() === 'Quire' : path === '/' ? home()
       : path === '/chats' ? place() === 'Chat' : page() === 'Accounts');
@@ -2009,10 +1661,7 @@ group('the project page, its board and its Composer (HANDOVER §4.2, §4.3)');
   const onBoardPage = () => /No board yet|The board is in Plane/.test(doc.body.textContent ?? '') && !doc.querySelector('section.dv-col');
   const onProductPage = () => !!doc.querySelector('[data-counts]');
   const reload = async (path) => {
-    await act(async () => { root.unmount(); });
-    w.history.replaceState(null, '', path);
-    root = createRoot(w.document.getElementById('root'));
-    await act(async () => { root.render(React.createElement(App)); });
+    await remount(path);
     await settle();
   };
   const goBack = async () => {
@@ -2159,7 +1808,7 @@ group('the project page, its board and its Composer (HANDOVER §4.2, §4.3)');
   const working = () => [...doc.querySelectorAll('[data-in-progress] [data-row]')]
     .map((r) => `${r.querySelector('.dv-status')?.textContent}·${r.querySelector('.t')?.textContent}`).join(' | ');
   const answer = async (next) => {
-    snapshotAnswer = next;
+    state.snapshotAnswer = next;
     asked.length = 0;
     await act(async () => { await useDivanStore.getState().load('studio'); });
     await settle();
@@ -2216,7 +1865,7 @@ group('the project page, its board and its Composer (HANDOVER §4.2, §4.3)');
   ok('a stage word the rail does not have is named as it is, with no steps drawn',
     odd.stage === 'unknown' && odd.now === '“paused”' && odd.steps === '' && !odd.percent, JSON.stringify(odd));
 
-  snapshotAnswer = null;
+  state.snapshotAnswer = null;
   await act(async () => { seed(useDivanStore, { snaps: { studio: answered(snap, now) } }); });
   await reload('/p/quire');
 }
@@ -2283,10 +1932,7 @@ group('the ticket and Waiting on you (HANDOVER §4.4, §4.6)');
     useDock.setState({ minimised: ['studio:k2', 'studio:dc', 'studio:s1', 'studio:h1'], closed: {}, raised: [] });
   });
   const reload = async (path) => {
-    await act(async () => { root.unmount(); });
-    w.history.replaceState(null, '', path);
-    root = createRoot(w.document.getElementById('root'));
-    await act(async () => { root.render(React.createElement(App)); });
+    await remount(path);
     await settle();
   };
   const backBtn = () => doc.querySelector('header .dv-back');
@@ -2552,10 +2198,7 @@ group('Chat and Machine (HANDOVER §4.8, §4.9), and where a branch link leads')
   const { useLogs, logKey } = await load('src/lib/timeline.js');
   const settle = async () => { for (let i = 0; i < 4; i++) await act(async () => {}); };
   const reload = async (path) => {
-    await act(async () => { root.unmount(); });
-    w.history.replaceState(null, '', path);
-    root = createRoot(w.document.getElementById('root'));
-    await act(async () => { root.render(React.createElement(App)); });
+    await remount(path);
     await settle();
   };
   const sent = (type, pred = () => true) => asked.some((a) => a.type === type && pred(a.data ?? {}));
@@ -3144,7 +2787,4 @@ group('nothing was lost on the way');
     unhandled.length === 0, [...new Set(unhandled)].slice(0, 5).join('\n    '));
 }
 
-await act(async () => { root.unmount(); });
-
-console.log(failures ? `\n${failures} failed` : '\nall good');
-process.exit(failures ? 1 : 0);
+await finish();
