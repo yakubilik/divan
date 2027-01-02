@@ -160,6 +160,7 @@ for (const [orb, want] of [[undefined, 'working-20'], ['searching', 'searching-2
 // What each screen hands the orb, read off its source: a call is drawn at 64
 // from its phase, the rest at 20. These screens need a socket or a call to
 // render, which the checks above stand in for part by part.
+const { chatComponentFiles } = require('./sources.cjs');
 const src = (f) => fs.readFileSync(path.join(root, f), 'utf8');
 const PLACES = [
   ['app/talk.tsx', /<AgentOrb state=\{orb\} size=\{64\}/, /const orb = orbOfTalk\(phase\)/],
@@ -180,8 +181,10 @@ for (const [file, ...want] of PLACES) {
 // …and none of the agent places still turns a Spinner: the lines that said
 // what an agent is doing no longer carry one.
 const OLD = [
-  ['src/components/chat.tsx', /<Spinner \/>\s*<\/View>\s*<Text numberOfLines=\{3\}/],
-  ['src/components/chat.tsx', /<Spinner size=\{11\} color=\{c\.warn\}/],
+  ...chatComponentFiles().flatMap((f) => [
+    [f, /<Spinner \/>\s*<\/View>\s*<Text numberOfLines=\{3\}/],
+    [f, /<Spinner size=\{11\} color=\{c\.warn\}/],
+  ]),
   ['src/components/agents.tsx', /<Spinner/],
   ['app/agent.tsx', /<Spinner/],
   ['src/components/ticket.tsx', /<Spinner/],

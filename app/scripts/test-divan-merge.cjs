@@ -30,6 +30,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
+const { storeFiles, storeSource } = require('./sources.cjs');
+
 const root = path.join(__dirname, '..');
 const src = (file) => fs.readFileSync(path.join(root, file), 'utf8');
 
@@ -468,10 +470,11 @@ const checks = [
 // that belongs to one computer is wiped when the phone switches to another one
 // (`perHost`), and a Divan snapshot in there would mean a dashboard that goes
 // blank because somebody opened a terminal on the other machine.
-const store = src('src/store.ts');
-const perHost = store.slice(store.indexOf('const perHost = ()'), store.indexOf('function settleSwitch'));
-const switching = store.slice(store.indexOf('function connectTo'), store.indexOf('async function persistHosts'));
-const removeHost = store.slice(store.indexOf('removeHost: async'), store.indexOf('setDefaults: async'));
+const storeEntry = src('src/store.ts');
+const store = storeSource();
+const perHost = storeEntry.slice(storeEntry.indexOf('const perHost = ()'), storeEntry.indexOf('function settleSwitch'));
+const switching = storeEntry.slice(storeEntry.indexOf('function connectTo'), storeEntry.indexOf('async function persistHosts'));
+const removeHost = storeEntry.slice(storeEntry.indexOf('removeHost: async'), storeEntry.indexOf('setDefaults: async'));
 
 checks.push(
   ['the snapshots are kept per paired machine, not for the active one',
@@ -543,13 +546,14 @@ const walk = (dir) => fs.readdirSync(path.join(root, dir), { withFileTypes: true
 // `src/components/divan.tsx` is the design system and a different module; the
 // merged view is `src/divan.ts` and is imported as a path ending in `/divan`.
 const DRAWS = /from '(?:\.{1,2}\/)+(?:src\/)?divan'|\buseDivanView\b/;
+const storePaths = new Set(storeFiles().map((f) => path.normalize(f)));
 const readers = [...walk('app'), ...walk('src')]
   .filter((f) => /\.tsx?$/.test(f))
   .filter((f) => DRAWS.test(src(f)))
   // The store is the one exemption and it is a narrow one: it reads the active
   // host to decide which socket carries a request. That is a transport, not a
   // scope, and it keeps one snapshot per paired machine either way.
-  .filter((f) => f !== path.join('src', 'store.ts'))
+  .filter((f) => !storePaths.has(f))
   // …and the Machine page, which is where the transport is changed (#206): it
   // reads the active host to mark that card `current` and to leave the switch
   // off it, and for nothing else — every machine is drawn either way.

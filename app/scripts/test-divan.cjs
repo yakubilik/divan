@@ -26,6 +26,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
+const { chatComponentFiles, chatScreenFiles, chatUiFiles } = require('./sources.cjs');
+
 const root = path.join(__dirname, '..');
 
 const src = (file) => fs.readFileSync(path.join(root, file), 'utf8');
@@ -198,21 +200,21 @@ checks.push(['…and nothing links to it outside one',
 checks.push(['the only screen that may ask for a theme is the gallery',
   /ForceScheme/.test(gallery)
   && !['app/dashboard.tsx', 'app/machine.tsx', 'app/chat/index.tsx',
-       'app/index.tsx', 'app/settings.tsx', 'app/ustabasi.tsx', 'src/components/chat.tsx']
+       'app/index.tsx', 'app/settings.tsx', 'app/ustabasi.tsx', ...chatComponentFiles(), ...chatScreenFiles()]
        .some((f) => /ForceScheme/.test(src(f)))]);
 
 // 7 · the chat screens are left alone ───────────────────────────────────────
 // Yakup likes them. They follow the new palette because everything does, but
 // nothing in them was restyled, and the parts above are not for them.
-for (const f of ['src/components/chat.tsx', 'app/chat/[id].tsx', 'src/components/media.tsx']) {
+for (const f of [...chatComponentFiles(), ...chatScreenFiles(), 'src/components/media.tsx']) {
   checks.push([`${f} was not rebuilt out of the new parts`, !/components\/divan/.test(src(f))]);
 }
 // A colour an element brings with it — white on a photo, black behind a video —
 // does not follow the page and never came from the palette.
 const OWN_BACKGROUND = /^(#fff(fff)?|#000(000)?|rgba?\(255,\s*255,\s*255[^)]*\)|rgba?\(0,\s*0,\s*0[^)]*\))$/i;
 checks.push(['…and they still take every colour that follows the page from the palette',
-  ['src/components/chat.tsx', 'app/chat/[id].tsx'].every((f) => /useColors\(\)/.test(src(f))
-    && coloursInCode(src(f)).every((c) => OWN_BACKGROUND.test(c)))]);
+  [...chatComponentFiles(), ...chatUiFiles()].every((f) => /useColors\(\)/.test(src(f)))
+  && [...chatComponentFiles(), ...chatScreenFiles()].every((f) => coloursInCode(src(f)).every((c) => OWN_BACKGROUND.test(c)))]);
 
 // 8 · the palette that was replaced is gone ─────────────────────────────────
 // The surest sign a palette was added rather than replaced is the old one

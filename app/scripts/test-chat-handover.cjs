@@ -219,7 +219,8 @@ const ready = (async () => {
       page.includes('Captcha solved') && !page.includes(T('hoCaptcha').toUpperCase())]);
     checks.push(['chat: a turn waiting on a handover does not also say it is working',
       !page.includes(T('wsStarting')) && !page.includes(T('wsWorking'))]);
-    const src = fs.readFileSync(path.join(root, 'app/chat/[id].tsx'), 'utf8');
+    const { chatScreenSource } = require('./sources.cjs');
+    const src = chatScreenSource();
     checks.push(['chat: the old captcha bar over the chat is gone (no captcha.list, no banner, no capBanner)',
       !src.includes("'captcha.list'") && !src.includes('capBanner') && !page.includes('A captcha is waiting for you')
       && !fs.readFileSync(path.join(root, 'src/i18n.ts'), 'utf8').includes('capBanner')]);
