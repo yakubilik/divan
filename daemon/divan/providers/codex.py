@@ -129,12 +129,16 @@ async def _review_turn(argv: list[str], cwd: str, env: dict[str, str], fork: dic
         log.warning("hermes review: %s", redact(str(exc)))
         return None
     finally:
+        proc.stdin.close()
         if proc.returncode is None:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError):
                 pass
         await proc.wait()
+        transport = getattr(proc, "_transport", None)
+        if transport is not None:
+            transport.close()
 
 
 class CodexError(RuntimeError):
