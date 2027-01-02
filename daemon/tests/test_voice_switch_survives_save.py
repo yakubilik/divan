@@ -9,10 +9,13 @@ with `voice = false` in memory; its next save (every `hello` saves) put
 """
 from __future__ import annotations
 
+import errno
 import os
 import sys
 import tempfile
 from pathlib import Path
+
+import pytest
 
 os.environ["DIVAN_HOME"] = tempfile.mkdtemp(prefix="divan-voice-")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -76,3 +79,64 @@ def test_default_lang_set_by_hand_survives_a_save():
     running.save()
     assert running.default_lang == "tr"  # host_info sends it without a restart
     assert Config.load().default_lang == "tr"
+
+
+def test_a_setting_written_by_hand_while_the_daemon_runs_survives_its_save():
+    Config.load()
+    running = Config.load()
+    _set("host_name", '"studio"')
+    _set("talk_engine", '"gemini"')
+    running.pool = {"order": ["a"]}      # what the daemon changed itself
+    running.save()
+    again = Config.load()
+    assert again.host_name == "studio"
+    assert again.talk_engine == "gemini"
+    assert again.pool == {"order": ["a"]}
+
+
+def test_a_change_whose_save_could_not_be_written_is_written_by_the_next_save(monkeypatch):
+    Config.load()
+    running = Config.load()
+    running.pool = {"order": ["after-a-full-disk"]}    # switched from the phone
+
+    def full(*_a, **_k):
+        raise OSError(errno.ENOSPC, "No space left on device")
+    monkeypatch.setattr(cfgmod.os, "replace", full)
+    with pytest.raises(OSError):
+        running.save()
+    monkeypatch.undo()
+    running.save()                        # a later save, with room on the disk again
+    assert Config.load().pool == {"order": ["after-a-full-disk"]}
+
+
+def test_naming_an_engine_turns_calls_on_after_a_save_and_voice_off_is_not_for_good():
+    cfgmod.CONFIG_PATH.unlink(missing_ok=True)
+    Config.load()                         # a new install's first file
+    Config.load().save()                  # and a save before anybody named an engine
+    assert "talk =" not in cfgmod.CONFIG_PATH.read_text()
+    _set("talk_engine", '"/tmp/talk.sock"')
+    assert Config.load().talk is True
+
+    _set("talk", "true")
+    _set("voice", "false")
+    paused = Config.load()
+    assert paused.talk is False           # no speech at all while voice is off
+    paused.save()
+    _set("voice", "true")
+    assert Config.load().talk is True     # and calls are back with it
+
+
+def test_a_config_toml_that_cannot_be_read_is_left_alone_and_the_old_settings_kept():
+    Config.load()
+    _set("owner_name", '"Ada"')
+    running = Config.load()
+    _set("default_lang", '"tr')           # one quote missing in a hand edit
+    broken = cfgmod.CONFIG_PATH.read_text()
+    running.record()                      # what a phone connecting does
+    running.save()
+    assert cfgmod.CONFIG_PATH.read_text() == broken
+    assert running.owner_name == "Ada"
+    _set("default_lang", '"tr"')
+    running.save()                        # readable again: the edit is kept, and saves go on
+    again = Config.load()
+    assert again.default_lang == "tr" and again.owner_name == "Ada"
