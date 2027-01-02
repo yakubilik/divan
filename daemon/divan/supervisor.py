@@ -66,15 +66,22 @@ def _launchd() -> dict:
 
 def _systemd() -> dict:
     """Linux. A --user unit answers for itself; anything else is a guess."""
+    other_supervisor = os.getppid() == 1 or bool(os.environ.get("INVOCATION_ID"))
     rc, out = _run("systemctl", "--user", "show", "divan",
-                   "--property=Restart", "--property=MainPID")
+                   "--property=LoadState", "--property=Restart", "--property=MainPID")
     if rc != 0:
-        return {"supervised": None if os.getppid() == 1 else False, "how": None,
+        return {"supervised": None if other_supervisor else False, "how": None,
                 "detail": "no systemd --user unit answers for this daemon"}
     fields = dict(ln.split("=", 1) for ln in out.splitlines() if "=" in ln)
     if fields.get("MainPID") != str(os.getpid()):
-        return {"supervised": None, "how": None,
-                "detail": "a unit exists but this is not the process it runs"}
+        missing = fields.get("LoadState") == "not-found"
+        if other_supervisor:
+            detail = ("started under another supervisor; no systemd --user unit named divan is installed"
+                      if missing else "a unit exists but this is not the process it runs")
+            return {"supervised": None, "how": None, "detail": detail}
+        detail = ("started by hand — no systemd --user unit is installed"
+                  if missing else "started by hand — not the process the systemd unit runs")
+        return {"supervised": False, "how": None, "detail": detail}
     restart = (fields.get("Restart") or "no").strip()
     how = "systemd:divan"
     if restart not in ("always", "on-success"):
