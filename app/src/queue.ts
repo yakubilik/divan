@@ -9,6 +9,21 @@ import { opening, type Open } from './card';
 import { BOARD_POLL_MS, NO_BOARD, unfinished, type HostBoard, type OpenBoardItem } from './board';
 import type { Ticket, UstabasiSnapshot } from './protocol';
 
+/** Run `reload` on focus, every `ms` while focused, and on returning to the
+ *  foreground. Tied to focus rather than to being mounted so a buried screen
+ *  does not keep polling behind the one opened over it. */
+function useFocusPoll(reload: () => void, ms: number, on = true): void {
+  const effect = useCallback(() => {
+    if (!on) return;
+    reload();
+    const timer = setInterval(reload, ms);
+    const sub = AppState.addEventListener('change', (st) => { if (st === 'active') reload(); });
+    return () => { clearInterval(timer); sub.remove(); };
+  }, [reload, ms, on]);
+  effect.toString = () => `${Function.prototype.toString.call(effect)} /* ${reload} */`;
+  useFocusEffect(effect);
+}
+
 /** The ustabasi queue, kept fresh for as long as a screen is looking at it.
  *
  *  The queue is somebody else's program and sends this app nothing: no event, no
@@ -28,16 +43,7 @@ export function useQueue(): {
   const online = conn === 'online';
 
   const reload = useCallback(() => { if (online) void loadUstabasi(); }, [online, loadUstabasi]);
-
-  // Tied to focus rather than to being mounted: the wall stays mounted under an
-  // opened ticket, and two screens polling the same queue is two requests every
-  // eight seconds for one answer.
-  useFocusEffect(useCallback(() => {
-    reload();
-    const timer = setInterval(reload, POLL_MS);
-    const sub = AppState.addEventListener('change', (st) => { if (st === 'active') reload(); });
-    return () => { clearInterval(timer); sub.remove(); };
-  }, [reload]));
+  useFocusPoll(reload, POLL_MS);
 
   return { snapshot, tickets: snapshot?.tickets ?? [], error,
            state: wall({ online, snapshot, error, oldHost: old }) , reload };
@@ -62,13 +68,8 @@ export function useQueueBadge(): { available: boolean; red: number } {
   const old = useStore((s) => s.ustabasiOld);
   const loadUstabasi = useStore((s) => s.loadUstabasi);
 
-  useFocusEffect(useCallback(() => {
-    if (conn !== 'online' || old) return;
-    void loadUstabasi();
-    const timer = setInterval(() => void loadUstabasi(), BADGE_POLL_MS);
-    const sub = AppState.addEventListener('change', (st) => { if (st === 'active') void loadUstabasi(); });
-    return () => { clearInterval(timer); sub.remove(); };
-  }, [conn, old, loadUstabasi]));
+  const ask = useCallback(() => { void loadUstabasi(); }, [loadUstabasi]);
+  useFocusPoll(ask, BADGE_POLL_MS, conn === 'online' && !old);
 
   return {
     available: !!snapshot?.available,
@@ -91,13 +92,8 @@ export function useQueueWhile(on: boolean): UstabasiSnapshot | null {
   const old = useStore((s) => s.ustabasiOld);
   const loadUstabasi = useStore((s) => s.loadUstabasi);
 
-  useFocusEffect(useCallback(() => {
-    if (!on || conn !== 'online' || old) return;
-    void loadUstabasi();
-    const timer = setInterval(() => void loadUstabasi(), POLL_MS);
-    const sub = AppState.addEventListener('change', (st) => { if (st === 'active') void loadUstabasi(); });
-    return () => { clearInterval(timer); sub.remove(); };
-  }, [on, conn, old, loadUstabasi]));
+  const ask = useCallback(() => { void loadUstabasi(); }, [loadUstabasi]);
+  useFocusPoll(ask, POLL_MS, on && conn === 'online' && !old);
 
   return snapshot;
 }
@@ -268,12 +264,8 @@ export function useRun(ticketId: number): {
   // begun, so the log is asked for again.
   useEffect(() => { over.current = false; }, [moved]);
 
-  useFocusEffect(useCallback(() => {
-    void poll();
-    const timer = setInterval(() => { void poll(); }, RUN_POLL_MS);
-    const sub = AppState.addEventListener('change', (st) => { if (st === 'active') void poll(); });
-    return () => { clearInterval(timer); sub.remove(); };
-  }, [poll, moved]));
+  const ask = useCallback(() => { void poll(); }, [poll, moved]); // eslint-disable-line react-hooks/exhaustive-deps
+  useFocusPoll(ask, RUN_POLL_MS);
 
   return { turns: list, live, loading, silence: quiet, jumped };
 }
@@ -311,26 +303,16 @@ export function useCard(card: string, host: string | null | undefined): Open {
   const live = !!open?.live;
   const mine = useMemo(() => open ?? opening(card, host || ''), [open, card, host]);
 
-  useFocusEffect(useCallback(() => {
-    if (!card || !host) return;
-    const ask = () => { void loadCard({ card, host }); };
-    ask();
-    // Three seconds is for a worker being watched; a card nobody is working on
-    // is a minute's worth of gentle, which is what a board itself costs.
-    const timer = setInterval(ask, live ? RUN_POLL_MS : DIVAN_POLL_MS);
-    const sub = AppState.addEventListener('change', (st) => { if (st === 'active') ask(); });
-    return () => { clearInterval(timer); sub.remove(); };
-  }, [card, host, live, conn, loadCard]));
+  // Three seconds is for a worker being watched; a card nobody is working on
+  // is a minute's worth of gentle, which is what a board itself costs.
+  const ask = useCallback(() => { if (card && host) void loadCard({ card, host }); }, [card, host, conn, loadCard]); // eslint-disable-line react-hooks/exhaustive-deps
+  useFocusPoll(ask, live ? RUN_POLL_MS : DIVAN_POLL_MS, !!card && !!host);
 
   return mine;
 }
 
 /** The Divan view of every paired computer, kept fresh while a screen is looking
  *  at it.
- *
- *  `useDivanView`, not `useDivan`: the design system already has one of those
- *  (`components/divan.tsx`) and it hands out tokens. A screen that reached for
- *  the wrong one would be asking for a palette and getting a fleet.
  *
  *  Same shape as `useQueue` above and for the same reason — nothing on the other
  *  end pushes, so the only way to know is to ask — with two differences that
@@ -356,16 +338,7 @@ export function useDivanView(): DivanView & { reload: () => void } {
   const now = useNow();
 
   const reload = useCallback(() => { void loadDivan(); }, [loadDivan]);
-
-  // Tied to focus rather than to being mounted: a dashboard stays mounted under
-  // the project page opened from it, and two screens polling four machines is
-  // eight requests for one answer.
-  useFocusEffect(useCallback(() => {
-    reload();
-    const timer = setInterval(reload, DIVAN_POLL_MS);
-    const sub = AppState.addEventListener('change', (st) => { if (st === 'active') reload(); });
-    return () => { clearInterval(timer); sub.remove(); };
-  }, [reload]));
+  useFocusPoll(reload, DIVAN_POLL_MS);
 
   // The clock the merge aged the machines against comes back on the view itself
   // (`DivanView.now`): a screen that asked for its own would be a second timer

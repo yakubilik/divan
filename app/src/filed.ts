@@ -15,20 +15,26 @@ import type { DivanColumn, TicketStatus } from './protocol';
 /** One ticket a tool call filed: its number and the title it was given. */
 export interface Filed { id: number; title: string }
 
-const QUEUED = /^#(\d+) queued: (.+?)(?:\s{2,}\(.*)?$/m;
+const QUEUED = /^#(\d+) queued: (.+?)(?:\s{2,}\(.*)?$/gm;
 
-/** The ticket a tool's output says it filed, or null. */
-export function filedBy(output: string | null | undefined): Filed | null {
-  const m = QUEUED.exec(String(output ?? ''));
-  if (!m) return null;
-  const title = m[2].trim();
-  return title ? { id: Number(m[1]), title } : null;
+/** Every ticket a tool's output says it filed. */
+export function filedBy(output: string | null | undefined): Filed[] {
+  const out: Filed[] = [];
+  for (const m of String(output ?? '').matchAll(QUEUED)) {
+    const title = m[2].trim();
+    if (title) out.push({ id: Number(m[1]), title });
+  }
+  return out;
 }
 
 /** Where a filed ticket opens on the phone: its card where a board has one,
  *  and the bare ticket where none does. */
-export function ticketRoute(cards: { id: string; host: string; ustabasi_id: number | null }[], id: number): string {
-  const card = cards.find((c) => c.ustabasi_id === id);
+export function ticketRoute(
+  cards: { id: string; host: string; ustabasi_id: number | null }[],
+  id: number,
+  host?: string | null,
+): string {
+  const card = cards.find((c) => c.ustabasi_id === id && (host == null || c.host === host));
   return card ? `/card/${card.id}?host=${card.host}&from=chat` : `/ticket/${id}?from=chat`;
 }
 
@@ -44,11 +50,12 @@ export function ticketRoute(cards: { id: string; host: string; ustabasi_id: numb
  *  "Queued" long after it was merged). */
 export function filedLabel(
   id: number,
-  cards: { ustabasi_id: number | null; column: DivanColumn }[],
+  cards: { ustabasi_id: number | null; column: DivanColumn; host?: string }[],
   snapshot: { tickets: { id: number; status: TicketStatus }[] } | null | undefined,
   T: (key: Key, params?: Record<string, string | number>) => string,
+  host?: string | null,
 ): string {
-  const card = cards.find((c) => c.ustabasi_id === id);
+  const card = cards.find((c) => c.ustabasi_id === id && (host == null || c.host === host));
   const column = card ? COLUMN_LABEL[shown(card.column)] : undefined;
   if (column) return T(column);
   const ticket = snapshot?.tickets?.find((t) => t.id === id);

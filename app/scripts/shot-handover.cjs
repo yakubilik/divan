@@ -34,7 +34,7 @@ function signInPage() {
 </div></body></html>`);
   const out = path.join(tmp, 'login.png');
   try {
-    execFileSync(process.env.CHROME, ['--headless=new', '--disable-gpu', '--hide-scrollbars', `--user-data-dir=${path.join(tmp, 'p')}`,
+    execFileSync(process.env.CHROME, ['--headless=new', '--use-mock-keychain', '--disable-gpu', '--hide-scrollbars', `--user-data-dir=${path.join(tmp, 'p')}`,
       '--window-size=480,360', `--screenshot=${out}`, `file://${path.join(tmp, 'login.html')}`], { stdio: 'ignore', timeout: 120000 });
   } catch { /* the browser can linger after writing the file */ }
   return out;
@@ -60,6 +60,8 @@ function html(node) {
   // The focus mark where the password field is in this picture.
   fixture.FRAME.focus = { x: 0.21, y: 0.47, w: 0.62, h: 0.1, secret: true };
   fixture.stand();
+  // The site the page is on now, as the computer names it with each picture.
+  fixture.WS.host = 'login.shop.example';
   let tree;
   await act(async () => { tree = TR.create(h(R.theme.ForceScheme, { scheme: 'dark' }, h(Conversation, { id: 'c1' }))); });
   const card = () => tree.root.findAll((n) => n.type === fixture.HandoverCard && n.props.id === 'hl')[0];

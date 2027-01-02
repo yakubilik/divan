@@ -143,6 +143,21 @@ async function deciding() {
       { item_id: 'i69', decision: 'reject', note: 'Not with made-up text' }])]);
   r.close();
 
+  // The request as it is now, with the repository and branch it goes into,
+  // is what is approved: its digest goes with the approval. Before the
+  // request itself has been read there is nothing to decide.
+  const now = { ...F.REQUEST, request: { ...F.REQUEST.request, title: 'Dark mode, and a new font', digest: 'a'.repeat(64) } };
+  const d = await open(Item, { detail: now }, ITEM(now));
+  const shown = d.text();
+  await d.press('Approve');
+  d.close();
+  const unread = await open(Item, { detail: null }, ITEM(F.REQUEST));
+  checks.push(['the admin approves the request as it is shown, its title, repository and branch, and nothing before it is read',
+    shown.includes('Dark mode, and a new font') && shown.includes('quire · dark')
+    && eq(d.calls.map((c) => c.data), [{ item_id: 'i69', decision: 'approve', digest: 'a'.repeat(64) }])
+    && !unread.find('Approve').length && !unread.find('Reject').length]);
+  unread.close();
+
   for (const [name, detail] of [['a question', F.ASKING], ['a request', F.REQUEST]]) {
     const w = await open(Item, { who: 'sam', detail }, ITEM(detail));
     checks.push([`anybody else reads "Waiting for Yakup" under ${name}, and no button`,
@@ -172,6 +187,30 @@ async function reading() {
   const going = { ...F.ASKING, activity: [...F.ASKING.activity, F.step('worker', 3, 0)] };
   checks.push(['a step is said once it has ended, so a line already read never changes place',
     B.activity(F.snapshot(), going, (k) => I.t(k)).length === rows.length]);
+
+  // Planning changes and limit-stopped steps carry their phrase and reason.
+  const snapWithPlan = { ...F.snapshot('sam'),
+    sprints: [{ id: 's1', project_id: 'p1', name: 'Sprint 4', state: 'active', seq: 1 }],
+    items: [...F.snapshot('sam').items, { id: 'ep1', ref: 'Q-10', title: 'Billing', project_id: 'p1', column: 'in_progress' }] };
+  const planRows = B.activity(snapWithPlan, { request: null, activity: [
+    F.ev(20, 40, 'kind', 'yakup', { to: 'bug' }),
+    F.ev(21, 35, 'sprint', 'yakup', { to: 's1' }),
+    F.ev(22, 30, 'sprint', 'yakup', { to: '' }),
+    F.ev(23, 25, 'epic', 'yakup', { to: 'ep1' }),
+    F.ev(24, 20, 'epic', 'yakup', { to: '' }),
+    F.ev(25, 15, 'parent', 'yakup', { to: 'ep1' }),
+    { kind: 'step', who: '', at: F.NOW - 10, data: { stage: 'worker', round: 1, outcome: 'limited', ended_at: F.NOW - 10, note: '5h window exhausted' } },
+  ] }, (k) => I.t(k));
+  const planLines = planRows.map((r) => `${typeof r.who === 'string' ? r.who : I.t(r.who.key)} · ${I.t(r.what.key, r.what.params)}${r.note ? ` (${r.note})` : ''}`);
+  checks.push(['planning events and limit-stopped steps show their phrase and reason', eq(planLines, [
+    'Yakup · set the type to Bug',
+    'Yakup · moved it to Sprint 4',
+    'Yakup · moved it to the backlog',
+    'Yakup · added it to Q-10 Billing',
+    'Yakup · took it out of its epic',
+    'Yakup · made it a subtask of Q-10 Billing',
+    'Coder · hit the usage limit (5h window exhausted)',
+  ])]);
 
   const s = await open(Item, { who: 'sam', detail: F.ASKING }, ITEM(F.ASKING));
   const list = () => s.scroller('Activity');
@@ -205,6 +244,18 @@ async function reading() {
       eq(polled, []) && eq(typing, [['Activity', 760]]) && eq(s.calls.map((c) => [c.type, c.data.text]), [['board.comment', 'Thanks']])
       && eq(SENT, [['Activity', 'end']])],
   );
+  // Words typed while a comment is on its way stay in the box once it has gone.
+  let arrived;
+  R.store.set({ writeBoard: (host, type, data) => { s.calls.push({ host, type, data });
+    return new Promise((done) => { arrived = () => done({ event: null }); }); } });
+  s.redraw();
+  await s.type('Leave a comment', 'On it');
+  await s.press('Send');
+  await s.type('Leave a comment', 'On it and one more thing');
+  await act(async () => { arrived(); });
+  await flush();
+  checks.push(['words typed while a comment is being sent stay in the box after it has gone',
+    R.state().drafts['board-comment:h1:i66']?.text === 'and one more thing']);
   // The foot is outside every scroll view and inside the view the keyboard lifts.
   const above = [];
   for (let n = s.field('Leave a comment').parent; n; n = n.parent) above.push(n.type);

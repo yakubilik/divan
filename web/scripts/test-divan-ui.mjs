@@ -17,123 +17,55 @@
  *  of each theme in `.test-build/divan/`, which is the thing to hold up against
  *  `design/divan/frames/12-web12-*.html` and `13-web13-*.html`.
  */
-import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { panelFonts } from './panel-fonts.mjs';
+import { execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { checker, launch, web } from './walk-browser.mjs';
 
-const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const out = join(web, '.test-build', 'divan');
-
-const CHROMES = [
-  process.env.CHROME,
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
-  '/usr/bin/google-chrome',
-  '/usr/bin/chromium',
-].filter(Boolean);
-const chrome = CHROMES.find((p) => existsSync(p));
-if (!chrome) {
-  console.error('no browser found — set CHROME to one');
-  process.exit(2);
-}
+const { ok, done } = checker();
+const b = await launch('divan-ui', {
+  harness: 'scripts/divan-ui-harness.tsx',
+  style: 'html,body,#root{height:auto}body{overflow:auto}',
+});
+const out = b.build;
+const { page, evaluate } = b;
 
 // ── the palette, as the check's own answer key ──────────────────────────────
 // Read out of the panel's own module, not transcribed again: what this check is
 // about is whether the browser resolved them, and `npm test` is what holds them
 // to the artboards.
-const { DARK, LIGHT, MEDIA, ON_COLOUR, EXECUTORS } =
-  await (async () => {
-    mkdirSync(out, { recursive: true });
-    execFileSync(join(web, 'node_modules', '.bin', 'esbuild'), [
-      'src/lib/theme.ts', '--bundle', '--format=esm', '--target=es2022',
-      `--outfile=${join(out, 'theme.mjs')}`, '--loader:.png=dataurl', '--log-level=warning',
-    ], { cwd: web, stdio: 'inherit' });
-    return import(`file://${join(out, 'theme.mjs')}`);
-  })();
+const { DARK, LIGHT, MEDIA, ON_COLOUR, EXECUTORS } = await (async () => {
+  execFileSync(join(web, 'node_modules', '.bin', 'esbuild'), [
+    'src/lib/theme.ts', '--bundle', '--format=esm', '--target=es2022',
+    `--outfile=${join(out, 'theme.mjs')}`, '--loader:.png=dataurl', '--log-level=warning',
+  ], { cwd: web, stdio: 'inherit' });
+  return import(`file://${join(out, 'theme.mjs')}`);
+})();
 
-// ── build the page ──────────────────────────────────────────────────────────
+// The token sheet's own names (`divan-tokens.css`), which `.dv-*` classes read:
+// `{ '--glass-1': '#202125', … }` for each theme, as the sheet writes them. The
+// night block is also the sheet's default.
+const SHEET = (() => {
+  const css = readFileSync(join(web, 'src/styles/divan-tokens.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const block = (head) => {
+    const at = css.indexOf(head);
+    if (at < 0) return {};
+    const body = css.slice(css.indexOf('{', at) + 1, css.indexOf('}', at));
+    return Object.fromEntries([...body.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
+  };
+  const base = block('.dv-root {');
+  const night = block('.dv-root[data-theme="dark"] {');
+  return { dark: { ...base, ...night }, light: { ...base, ...night, ...block('.dv-root[data-theme="light"] {') } };
+})();
 
-execFileSync(join(web, 'node_modules', '.bin', 'esbuild'), [
-  'scripts/divan-ui-harness.tsx',
-  // A plain script, not a module: a module loaded from a file:// page is a
-  // cross-origin request, and the page comes up empty.
-  '--bundle', '--format=iife', '--jsx=automatic', '--target=es2022',
-  `--outfile=${join(out, 'ui-harness.js')}`,
-  '--define:process.env.NODE_ENV="development"',
-  // The panel is built by vite, which gives it `import.meta.env`; a bundle that
-  // has to be a plain script has to be told what that is.
-  '--define:import.meta.env.DEV=false',
-  '--loader:.png=dataurl', '--log-level=warning',
-], { cwd: web, stdio: 'inherit' });
-
-writeFileSync(join(out, 'ui-harness.html'),
-  '<!doctype html><html lang="en"><head><meta charset="utf-8">'
-  + '<title>Divan · both themes</title><link rel="stylesheet" href="./ui-harness.css">' + panelFonts() + '<style>'
-  + 'html,body,#root{margin:0;background:Canvas;color:CanvasText;'
-  + 'font-family:-apple-system,system-ui,sans-serif}'
-  // As the panel's own index.html has it: a button takes its words' colour.
-  + 'button{font:inherit;color:inherit}</style></head>'
-  + '<body><div id="root"></div><script src="./ui-harness.js"></script></body></html>');
-
-// ── drive it ────────────────────────────────────────────────────────────────
-
-const browser = spawn(chrome, [
-  '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
-  '--remote-debugging-port=0', '--user-data-dir=' + join(out, 'chrome-profile'),
-  '--window-size=1440,900', 'about:blank',
-], { stdio: ['ignore', 'ignore', 'pipe'] });
-
-const endpoint = await new Promise((done, fail) => {
-  let buf = '';
-  const timer = setTimeout(() => fail(new Error('the browser never said where it was listening')), 20000);
-  browser.stderr.on('data', (d) => {
-    buf += d;
-    const m = buf.match(/ws:\/\/[^\s]+/);
-    if (m) { clearTimeout(timer); done(m[0]); }
-  });
-  browser.on('exit', (code) => { clearTimeout(timer); fail(new Error(`the browser stopped (${code})`)); });
-});
-
-const ws = new WebSocket(endpoint);
-await new Promise((done, fail) => { ws.onopen = done; ws.onerror = fail; });
-
-let id = 0;
-const waiting = new Map();
-ws.onmessage = (e) => {
-  const msg = JSON.parse(e.data);
-  const w = waiting.get(msg.id);
-  if (!w) return;
-  waiting.delete(msg.id);
-  msg.error ? w.fail(new Error(msg.error.message)) : w.done(msg.result);
-};
-const cdp = (method, params = {}, sessionId) => new Promise((done, fail) => {
-  const n = ++id;
-  waiting.set(n, { done, fail });
-  ws.send(JSON.stringify({ id: n, method, params, sessionId }));
-});
-
-const { targetId } = await cdp('Target.createTarget', { url: 'about:blank' });
-const { sessionId } = await cdp('Target.attachToTarget', { targetId, flatten: true });
-const page = (method, params) => cdp(method, params, sessionId);
-
-async function evaluate(expression) {
-  const r = await page('Runtime.evaluate', {
-    expression: `(async () => { ${expression} })()`,
-    awaitPromise: true, returnByValue: true,
-  });
-  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || 'threw');
-  return r.result.value;
-}
-
-let failures = 0;
-function ok(name, cond, detail) {
-  if (cond) { console.log(`  · ${name}`); return; }
-  failures++;
-  console.error(`  ✗ ${name}${detail ? `\n    ${detail}` : ''}`);
-}
+// The frames the harness names, in the order it draws them: its `SCREENS` and
+// then its `OVERLAYS`.
+const NAMED = (() => {
+  const src = readFileSync(join(web, 'scripts/divan-ui-harness.tsx'), 'utf8');
+  const from = src.indexOf('const SCREENS');
+  const to = src.indexOf('\n];', src.indexOf('const OVERLAYS'));
+  return from < 0 || to < 0 ? [] : [...src.slice(from, to).matchAll(/^  \['(\w+)',/gm)].map((m) => m[1]);
+})();
 
 /** `#131210` and `rgba(236,232,225,.08)` as the browser writes them back. */
 function asRgb(value) {
@@ -152,11 +84,13 @@ function asRgb(value) {
   return `rgba(${nums.slice(0, 3).join(', ')}, ${a})`;
 }
 
-/** Every colour a theme is allowed to have resolved to, as Chrome spells it. */
-function allowed(tokens) {
+/** Every colour a theme is allowed to have resolved to, as Chrome spells it:
+ *  the panel's table, and the token sheet's colours for the same theme. */
+function allowed(tokens, sheet) {
   const own = [ON_COLOUR,
                ...Object.values(EXECUTORS).map((e) => e.fill).filter(Boolean),
-               ...Object.values(MEDIA)];
+               ...Object.values(MEDIA),
+               ...Object.values(sheet).flatMap((v) => v.match(/#[0-9a-f]{3,6}\b|rgba?\([^)]*\)/gi) ?? [])];
   const set = new Set([...Object.entries(tokens).filter(([k]) => k !== 'scheme').map(([, v]) => asRgb(v)),
                        ...own.map(asRgb),
                        'rgba(0, 0, 0, 0)', 'transparent']);
@@ -175,7 +109,7 @@ try {
   for (const scheme of ['dark', 'light']) {
     const tokens = scheme === 'dark' ? DARK : LIGHT;
     console.log(`── the ${scheme} theme, as a browser resolves it`);
-    await page('Page.navigate', { url: `file://${join(out, 'ui-harness.html')}?theme=${scheme}` });
+    await page('Page.navigate', { url: `${b.origin}/?theme=${scheme}` });
     // The last thing the harness renders, so that waiting for it is waiting
     // for the whole page. It used to wait for a screen called `Dashboard`,
     // which this harness has never had a frame of — so this check stopped at
@@ -198,6 +132,18 @@ try {
     const wrong = vars.filter(([n, v]) => v !== tokens[n]);
     ok('every name in the table is declared on the document, with this theme’s value',
       wrong.length === 0, wrong.map(([n, v]) => `${n}: ${v || 'nothing'}`).join(', '));
+
+    // The token sheet's names are declared on the app root, under `.dv-root`
+    // and its theme, which is what every `.dv-*` class reads them from.
+    const sheet = SHEET[scheme];
+    const onRoot = await evaluate(`
+      const cs = getComputedStyle(document.getElementById('root'));
+      return ${JSON.stringify(Object.keys(sheet))}.map((n) => [n, cs.getPropertyValue(n).trim()]);
+    `);
+    const unset = onRoot.filter(([n, v]) => v.replace(/\s+/g, ' ') !== sheet[n].replace(/\s+/g, ' '));
+    ok('every name in the token sheet is declared on the app root, with this theme’s value',
+      Object.keys(sheet).length > 20 && unset.length === 0,
+      unset.map(([n, v]) => `${n}: ${v || 'nothing'} (sheet: ${sheet[n]})`).join(', '));
 
     const resolved = await evaluate(`
       const out = { strayed: [], screens: [], painted: 0, where: {} };
@@ -224,14 +170,15 @@ try {
         .map((el) => getComputedStyle(el).boxShadow).filter((s) => s && s !== 'none'))];
       return out;
     `);
-    const palette = allowed(tokens);
+    const palette = allowed(tokens, SHEET[scheme]);
     const strayed = resolved.strayed.filter((v) => !palette.has(v));
     ok('every colour the browser resolved on every screen is one of this theme’s',
       strayed.length === 0, strayed.slice(0, 8).map((v) => `${v} — ${resolved.where[v]}`).join('\n    '));
     ok('…and there were enough of them for that to mean something',
       resolved.painted > 2000, String(resolved.painted));
     ok('every screen and every panel it opens is on the page',
-      resolved.screens.length === 27, resolved.screens.join(', '));
+      NAMED.length > 0 && JSON.stringify(resolved.screens) === JSON.stringify(NAMED),
+      `drawn: ${resolved.screens.join(', ')}\n    named: ${NAMED.join(', ')}`);
     ok('the page itself is the theme’s own background',
       resolved.body === asRgb(tokens.bg), resolved.body);
     const shadowStray = resolved.shadows
@@ -404,7 +351,8 @@ try {
 
   // The page is still on the light theme from the loop above, and a screen — as
   // opposed to the gallery — carries no theme of its own, which is the panel's
-  // own arrangement: one attribute on `<html>` and everything follows.
+  // own arrangement: the theme module writes the attribute on `<html>` and on
+  // the app root, and everything follows.
   console.log('── the switch, in a browser');
   const switched = await evaluate(`
     const cards = [...document.querySelectorAll('[data-screen] div')]
@@ -413,19 +361,20 @@ try {
     const before = getComputedStyle(card).backgroundColor;
     const beforeVar = getComputedStyle(document.documentElement).getPropertyValue('--dv-bg').trim();
     document.documentElement.dataset.theme = 'dark';
+    document.getElementById('root').dataset.theme = 'dark';
     const after = getComputedStyle(card).backgroundColor;
     const afterVar = getComputedStyle(document.documentElement).getPropertyValue('--dv-bg').trim();
     return { before, after, beforeVar, afterVar, cards: cards.length };
   `);
-  ok('one attribute repaints the page', switched.beforeVar === LIGHT.bg && switched.afterVar === DARK.bg,
+  ok('the theme switch repaints the page', switched.beforeVar === LIGHT.bg && switched.afterVar === DARK.bg,
     JSON.stringify(switched));
   ok('…and every card on every screen with it',
     switched.cards > 5 && switched.before === asRgb(LIGHT.s1) && switched.after === asRgb(DARK.s1),
     JSON.stringify(switched));
 } finally {
-  ws.close();
-  browser.kill();
+  await b.close();
 }
 
-console.log(failures ? `\n${failures} failed` : `\nall good — screenshots in ${out}`);
-process.exit(failures ? 1 : 0);
+const code = done();
+if (!code) console.log(`screenshots in ${out}`);
+process.exit(code);

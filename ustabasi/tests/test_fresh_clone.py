@@ -50,6 +50,9 @@ class FreshCloneTest(unittest.TestCase):
             shutil.copy2(ROOT / rel, dst)
         self.home = self.tmp / "home"
         self.home.mkdir()
+        # a git identity, as any person running the queue has one: in the home, because the
+        # queue's own runs keep HOME and not the variables of whoever started them
+        (self.home / ".gitconfig").write_text("[user]\n\tname = t\n\temail = t@example.com\n")
         self.state = self.tmp / "state"
         self.repo = self.tmp / "toy"
         self.repo.mkdir()
@@ -58,9 +61,6 @@ class FreshCloneTest(unittest.TestCase):
             "USTABASI_STATE_DIR": str(self.state), "TMPDIR": str(self.tmp / "tmp"),
             # the fake claude (and the fake xcrun/osascript) stand in for the real tools
             "PATH": str(self.clone / "tests" / "fakebin") + os.pathsep + os.environ.get("PATH", ""),
-            # the queue commits a merge: a git identity, as any person running it has one
-            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
-            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com",
             # the machine's own readings, faked as every loop test does: this must not wait on
             # the network, the disk, the load or the battery of whatever computer runs it
             "USTABASI_FAKE_NET": "up", "USTABASI_FAKE_FREE_GB": "100",

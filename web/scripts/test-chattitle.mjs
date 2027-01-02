@@ -13,13 +13,10 @@
  *  what was typed, Escape and Discard send nothing, and the row in the list
  *  says the new name as soon as the computer answers — no event, no reload.
  */
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-
-const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const out = join(web, '.test-build', 'chattitle');
+import { rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { build, page, web } from './mount-panel.mjs';
 
 let failures = 0;
 function ok(name, cond, detail) {
@@ -29,63 +26,13 @@ function ok(name, cond, detail) {
 }
 function group(name) { console.log(`── ${name}`); }
 
-// ── build ───────────────────────────────────────────────────────────────────
-
-rmSync(out, { recursive: true, force: true });
-mkdirSync(out, { recursive: true });
-execFileSync(join(web, 'node_modules', '.bin', 'tsc'), [
-  'src/App.tsx', 'src/vite-env.d.ts',
-  '--outDir', '.test-build/chattitle', '--rootDir', '.',
-  '--target', 'ES2022', '--module', 'ESNext', '--moduleResolution', 'bundler',
-  '--jsx', 'react-jsx', '--strict', '--skipLibCheck',
-], { cwd: web, stdio: 'inherit' });
-
-for (const f of readdirSync(out, { recursive: true, withFileTypes: true })) {
-  if (!f.name.endsWith('.js')) continue;
-  const path = join(f.parentPath ?? f.path, f.name);
-  writeFileSync(path, readFileSync(path, 'utf8')
-    .replace(/(from\s+['"])(\.[^'"]*?)(['"])/g, (m, a, spec, z) => (
-      spec.endsWith('.js') ? m : `${a}${spec}.js${z}`
-    )));
-}
-mkdirSync(join(out, 'src', 'assets'), { recursive: true });
-for (const f of readdirSync(join(web, 'src', 'assets'))) {
-  if (f.endsWith('.png')) writeFileSync(join(out, 'src', 'assets', `${f}.js`), `export default ${JSON.stringify(`/assets/${f}`)};\n`);
-}
-
-// ── a document ──────────────────────────────────────────────────────────────
-
-const { JSDOM } = await import('jsdom');
-const dom = new JSDOM('<!doctype html><html><head></head><body><div id="root"></div></body></html>', {
-  url: 'http://127.0.0.1:5177/', pretendToBeVisual: true,
-});
-const w = dom.window;
-for (const name of Object.getOwnPropertyNames(w)) {
-  if (name in globalThis) continue;
-  try { globalThis[name] = w[name]; } catch { /* not ours */ }
-}
-for (const name of ['window', 'document', 'location', 'history', 'localStorage',
-                    'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame',
-                    'Node', 'Element', 'HTMLElement', 'Event', 'KeyboardEvent', 'MouseEvent']) {
-  try { globalThis[name] = w[name]; } catch { /* as above */ }
-}
-try {
-  Object.defineProperty(globalThis, 'navigator', { value: w.navigator, configurable: true });
-} catch { /* node's own is good enough */ }
-globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-for (const name of ['ResizeObserver', 'IntersectionObserver']) {
-  if (!globalThis[name]) {
-    globalThis[name] = class { observe() {} unobserve() {} disconnect() {} };
-    w[name] = globalThis[name];
-  }
-}
-if (!w.Element.prototype.scrollIntoView) w.Element.prototype.scrollIntoView = function scrollIntoView() {};
+const { out, load } = build('chattitle');
+const { dom, w } = await page();
 // Nothing here reaches a network: a poll that finds no socket is left to fail.
 process.on('unhandledRejection', () => {});
 
 // ── the panel ───────────────────────────────────────────────────────────────
 
-const load = (p) => import(pathToFileURL(join(out, p)).href);
 const { App } = await load('src/App.js');
 const { useFleet } = await load('src/lib/fleet.js');
 const { useDivanStore, answered } = await load('src/lib/divan.js');

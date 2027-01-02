@@ -1,7 +1,7 @@
 /** The phone's ticket page and Waiting on you (HANDOVER §4.4, §4.6), one check
  *  per criterion of ustabasi #126.
  *
- *  Run: node scripts/test-handover-ticket.cjs  (also folded into test-ustabasi.cjs.)
+ *  Run: node scripts/test-handover-ticket.cjs
  */
 const fs = require('fs');
 const path = require('path');
@@ -70,6 +70,8 @@ const READ = C.took(C.opening('a1', 'h1'), detail(FIRST, 'c1'), NOW - 30);
 const MOVED = C.took(READ, detail(SECOND, 'c2'), NOW);
 
 let calls = [];
+/** What the screen keeps as drafts, as the store's `setDraft` left it. */
+let drafts = {};
 const flush = async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0)); };
 function stand(o = {}) {
   R.store.reset();
@@ -77,7 +79,7 @@ function stand(o = {}) {
   R.nav.reset();
   R.menus.reset();
   calls = [];
-  let drafts = {};
+  drafts = {};
   let openCard = o.open === undefined ? READ : o.open;
   R.store.set({
     hosts: [{ id: 'h1', name: 'studio' }], divan: { h1: (o.fleet ?? fleet(CARDS)).state }, host: { id: 'h1' },
@@ -94,7 +96,10 @@ function stand(o = {}) {
     answerCard: async (to, text) => { calls.push(['ustabasi.note', { ...to, text }]); },
     moveCard: async (what) => { calls.push(['divan.card.move', what]); return { error: '' }; },
     handCard: async (what, executor) => { calls.push(['divan.card.executor', { ...what, executor }]); },
-    openItem: async (what, d) => { calls.push(['divan.project.open', { ...what, ...d }]); },
+    openItem: async (what, d) => {
+      calls.push(['divan.project.open', { ...what, ...d }]);
+      if (o.unreachable) throw new Error('wsTimeout');
+    },
   });
   if (o.params) R.params.set(o.params);
   return R.render('dark', h(o.screen ?? CardScreen));
@@ -151,7 +156,7 @@ const ready = (async () => {
       checks.push(['phone: Live shows the run’s latest steps as a mono time and a sentence, and a new page of the run appears on the poll without a reload',
         first.includes('Reading the payment handler first.') && !first.includes('Wrote the checkout route.')
         && moved.includes('Wrote the checkout route.') && times.length >= 1
-        && /setInterval\(ask, live \? RUN_POLL_MS : DIVAN_POLL_MS\)/.test(src('src/queue.ts'))]);
+        && /useFocusPoll\(ask, live \? RUN_POLL_MS : DIVAN_POLL_MS/.test(src('src/queue.ts'))]);
     }
 
     // 4 · the agent face, and the side column's controls
@@ -207,6 +212,22 @@ const ready = (async () => {
                        ['divan.card.move', { do: 'move', card: 'h1', host: 'h1', column: 'done' }]])
         && eq(calls, [['divan.project.open', { host: 'h1', project: 'Quire-id', item: 'o1', comment: 'Bedirhan has the account' }]])
         && /'divan\.project\.open', \{/.test(src('src/store.ts'))]);
+    }
+
+    // 5b · a comment the computer did not take is still in its box
+    {
+      stand({ screen: Waiting, unreachable: true });
+      press(byText('waitComment'));
+      stand({ screen: Waiting, keep: true, unreachable: true });
+      R.typeInto('waitCommentBox', 'Bedirhan has the account');
+      draw(Waiting);
+      press(byLabel('send'));
+      await flush();
+      const after = draw(Waiting);
+      checks.push(['phone: a comment on Waiting on you that the computer did not take stays in its box, open, with the words typed',
+        eq(calls, [['divan.project.open', { host: 'h1', project: 'Quire-id', item: 'o1', comment: 'Bedirhan has the account' }]])
+        && drafts['comment:h1:o1']?.text === 'Bedirhan has the account'
+        && R.params.get().comment === 'h1:o1' && after.includes('data-placeholder="waitCommentBox"')]);
     }
 
     // 6 · nothing waiting

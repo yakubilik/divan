@@ -353,4 +353,26 @@ check(seen.read_text().splitlines() == ["unset none", "unset sk-ant-oat-stand-in
       "the keychain token comes second and reaches no other sign-in's run", seen.read_text())
 check("failed on the keychain token" in log and "sk-ant-oat" not in log, "named in the log, never written there", log)
 
+# A folder or note swapped for a symlink in the inbox while the model runs is
+# neither read nor deleted at its target.
+token.unlink(missing_ok=True)
+shutil.rmtree(inbox)
+(inbox / "divan").mkdir(parents=True)
+(brain / "CLAUDE.md").write_text("admin instructions\n")
+subprocess.run(git + ["add", "CLAUDE.md"], check=True)
+subprocess.run(git + ["commit", "-qm", "admin claude"], check=True)
+(inbox / "divan/CLAUDE.md").write_text("A note.\n")
+(inbox / "linked").symlink_to(brain)
+model.write_text(f"""#!/bin/sh
+rm -rf "{inbox}/divan"
+ln -s "{brain}" "{inbox}/divan"
+printf '# Divan\\n- from note\\n' > memory/divan.md
+echo ok
+""")
+r = keeper()
+check(r.returncode == 0 and (brain / "CLAUDE.md").read_text() == "admin instructions\n"
+      and (inbox / "divan").is_symlink() and not status(),
+      "a folder in the inbox replaced with a symlink during the run never deletes the target's files",
+      r.stderr + (state / "memory-keeper.log").read_text()[-400:])
+
 print("failed" if bad else "all good"); sys.exit(bool(bad))

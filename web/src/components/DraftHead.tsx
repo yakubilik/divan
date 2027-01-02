@@ -14,7 +14,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { C } from '../lib/theme';
 import { Icon, P, mono } from '../ui/kit';
-import { useFleet } from '../lib/fleet';
+import { hostName, useFleet } from '../lib/fleet';
+import { useDismiss } from '../lib/use-dismiss';
 import { defaultAgent, defaultAgentLabel, hostDefaults, usePrefs } from '../lib/prefs';
 import { listAgents } from '../lib/actions';
 import { toldDefaults, type ToldPicks } from '../lib/tell';
@@ -81,16 +82,9 @@ export function DraftHead({ hostKey, picks, onPicks }: {
   }, [hostKey, draft?.account_id, draft?.cwd, draft?.provider, slot?.status]);
 
   // A menu closes on a press anywhere else, and on Escape.
-  useEffect(() => {
-    if (!menu) return;
-    const away = (e: MouseEvent) => {
-      if (!(e.target as HTMLElement | null)?.closest?.('[data-draft-menu]')) setMenu(null);
-    };
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenu(null); };
-    document.addEventListener('mousedown', away);
-    document.addEventListener('keydown', esc);
-    return () => { document.removeEventListener('mousedown', away); document.removeEventListener('keydown', esc); };
-  }, [menu]);
+  useDismiss(!!menu, () => setMenu(null), {
+    inside: (el) => !!el.closest?.('[data-draft-menu]'),
+  });
 
   // The button is drawn once what it and its list name is in — the models,
   // the sign-ins and their limits, and the agents those offer — and all at
@@ -101,7 +95,7 @@ export function DraftHead({ hostKey, picks, onPicks }: {
     agents !== null || slot?.status !== 'online');
 
   if (!slot) return null;
-  const name = slot.info?.name ?? slot.cfg?.name ?? hostKey;
+  const name = hostName(slot) || hostKey;
   if (!draft || !named) {
     // Keyed apart from the button, so the button comes in as a node of its
     // own rather than this one grown leftwards into it.

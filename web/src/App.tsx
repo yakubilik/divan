@@ -15,7 +15,7 @@ import { Asking, useAskingRoom } from './components/Asking';
 import { DraftHead } from './components/DraftHead';
 import { Palette, type Command } from './components/Palette';
 import { FieldSheet, accountName, type Field } from './components/FieldSheet';
-import { ApprovalModal, isGone, type Pending } from './components/ApprovalModal';
+import { ApprovalModal, isGone, useApprovalQueue } from './components/ApprovalModal';
 import { CallWindow } from './components/Call';
 import { ComputerPicker, Machine } from './screens/Machine';
 import { Panes } from './screens/Panes';
@@ -28,8 +28,8 @@ import { bootMeetings, useMeetings } from './lib/meeting';
 import type { WorkLayout } from './screens/Work';
 import { Composer } from './components/Composer';
 import { Onboarding } from './screens/Onboarding';
-import { useFleet, onAnyEvent, onAnyStatus, pickedKey, pokeAll, putChat } from './lib/fleet';
-import { HandoverSheet, HO_TITLE, reasonOf, where as pageAt } from './components/Handover';
+import { hostName, useFleet, onAnyEvent, onAnyStatus, pickedKey, pokeAll, putChat } from './lib/fleet';
+import { HandoverSheet, handKey, useHandovers } from './components/Handover';
 import { live, useAnswered } from './lib/first-pass';
 import { project as projectIn, useDivanView } from './lib/divan';
 import { idOf } from './lib/sessions';
@@ -47,6 +47,7 @@ import { Report } from './components/Report';
 import { Modal, ModalHead } from './components/Modal';
 import { POLL_MS, announce, useInbox, type Notice } from './lib/inbox';
 import { createGroup, deleteChat, interrupt, markSeen, respond, send, updateChat, upload } from './lib/actions';
+import { isProductChat } from './lib/chat-list';
 import { unseen } from './lib/light';
 import { idOfTold, tell, useTold, type Scoped, type ToldPicks } from './lib/tell';
 import type { SendFile } from './lib/delivery';
@@ -55,28 +56,6 @@ import type { BoardItem, Chat } from './lib/protocol';
 
 interface Selection { hostKey: string; chatId: string }
 
-/** A handover open in a chat, on one computer (App's `hands`). */
-interface Hand { hostKey: string; id: string; chatId: string; reason: string; place: string }
-
-/** Handovers already seen in their chat or dismissed from the sheet, kept as
- *  `${hostKey}/${id}` so a closed or visited one does not pop up over another
- *  page or after a reload. */
-const HANDOVER_SEEN_KEY = 'rac.handover.seen';
-const HANDOVER_SEEN_MAX = 50;
-const handKey = (hostKey: string, id: string) => `${hostKey}/${id}`;
-
-function loadSeenHands(): Set<string> {
-  try {
-    const raw = localStorage.getItem(HANDOVER_SEEN_KEY);
-    const list = raw ? JSON.parse(raw) : null;
-    return new Set(Array.isArray(list) ? list.filter((k): k is string => typeof k === 'string').slice(-HANDOVER_SEEN_MAX) : []);
-  } catch { return new Set(); }
-}
-
-function saveSeenHands(seen: Set<string>): void {
-  try { localStorage.setItem(HANDOVER_SEEN_KEY, JSON.stringify([...seen].slice(-HANDOVER_SEEN_MAX))); } catch { /* private mode */ }
-}
-
 export function App() {
   // A language pack arriving for the first time re-renders the panel in it.
   useLang();
@@ -84,8 +63,9 @@ export function App() {
   useBrand();
   const fleet = useFleet(useShallow((s) => ({
     hosts: s.hosts, order: s.order, focus: s.focus, pending: s.pending,
-    ready: s.ready, allHosts: s.allHosts, removalNotice: s.removalNotice,
-    boot: s.boot, setFocus: s.setFocus, setAllHosts: s.setAllHosts,
+    ready: s.ready, allHosts: s.allHosts, removalNotice: s.removalNotice, urlPairing: s.urlPairing,
+    boot: s.boot, confirmUrlPairing: s.confirmUrlPairing, dismissUrlPairing: s.dismissUrlPairing,
+    setFocus: s.setFocus, setAllHosts: s.setAllHosts,
     refreshAccounts: s.refreshAccounts, refreshLimits: s.refreshLimits,
   })));
   /** The computer the Board and the Office are about: the one picked. */
@@ -137,9 +117,6 @@ export function App() {
   const [sending, setSending] = useState(false);
   const [liveTokens, setLiveTokens] = useState<number | null>(null);
   const [liveContext, setLiveContext] = useState<number | null>(null);
-  const [pending, setPending] = useState<Pending[]>([]);
-  // Closed by hand: the chat still shows it, the dialog does not raise it again.
-  const dismissed = useRef(new Set<string>());
   // Terminal mode opens a chat over the wall rather than leaving it: the point
   // of the wall is that you can answer one thing and still be looking at the
   // other eleven. It is the same selection the chat screen uses, so everything
@@ -217,6 +194,8 @@ export function App() {
    *  arrived at, not a step from it, so it takes the entry over rather than
    *  pushing one Back would land on and bounce off. */
   const landing = useRef(false);
+  /** Chats with an in-flight delete, skipped when choosing the newest chat. */
+  const deleting = useRef(new Set<string>());
 
   // An address with a chat in it — "open in a new window", a link somebody
   // sent, or a reload of a chat that was open — is honoured once the computer
@@ -229,13 +208,20 @@ export function App() {
     const chatId = opened.current.chat;
     if (!chatId || sel) { chatHonoured.current = true; return; }
     const wanted = opened.current.host;
-    const key = wanted && fleet.hosts[wanted] ? wanted : hostOfChat(chatId);
-    if (!key) return;
-    chatHonoured.current = true;
-    // The chat is the page that was opened, not a step from it.
-    landing.current = true;
-    select(key, chatId);
-  }, [fleet.ready, fleet.hosts, sel, hostOfChat]);
+    const onWanted = wanted && fleet.hosts[wanted]?.chats.some((c) => c.id === chatId);
+    const key = onWanted ? wanted : (wanted && fleet.hosts[wanted]?.unheard?.chats ? null : hostOfChat(chatId));
+    if (key) {
+      // `chatHonoured` flips on the render that receives `sel`, so the
+      // newest-chat effect below does not take over in this commit pass.
+      // The chat is the page that was opened, not a step from it.
+      landing.current = true;
+      select(key, chatId);
+      return;
+    }
+    if (fleet.order.length > 0 && !fleet.pending && fleet.order.every((k) => !fleet.hosts[k]?.unheard?.chats)) {
+      chatHonoured.current = true;
+    }
+  }, [fleet.ready, fleet.pending, fleet.hosts, fleet.order, sel, hostOfChat]);
 
   // …and the same for a card: a link to one is a link to a card on whichever
   // machine has it, and which machine that is cannot be known until that
@@ -349,7 +335,7 @@ export function App() {
    *  page, which is a chat about nothing in particular. */
   const scope: Scoped | null = useMemo(() => {
     const p = projectIn(divan, project);
-    return p ? { name: p.name, repos: p.repos, hosts: p.hosts } : null;
+    return p ? { name: p.name, repos: p.repos, hosts: p.hosts, reposByHost: p.reposByHost } : null;
   }, [divan, project]);
 
   /** Which of the three the panel is in, worked out from the screen rather than
@@ -420,8 +406,6 @@ export function App() {
     fleet.setFocus(hostKey);
   }, []);
 
-  // …and the other direction: the browser hands an entry back, and the panel
-  // is drawn where that entry says. Never a push, or Back would be a loop.
   const cardKeyRef = useRef(cardKey);
   cardKeyRef.current = cardKey;
 
@@ -482,10 +466,10 @@ export function App() {
   /** A chat the place is about to select by itself — the one the address
    *  names, or the newest: until it is, the middle is that chat's page in the
    *  making, not the empty chat's. */
-  const named = opened.current.view === 'chats' ? opened.current.chat : null;
+  const named = !chatHonoured.current && opened.current.view === 'chats' ? opened.current.chat : null;
   const selecting = view === 'chats' && !sel && !fresh && (named
-    ? !chatHonoured.current && !!hostOfChat(named)
-    : fleet.order.some((k) => fleet.hosts[k]?.chats.some((c) => !c.archived)));
+    ? !!hostOfChat(named) || fleet.order.some((k) => !!fleet.hosts[k]?.unheard?.chats)
+    : fleet.order.some((k) => fleet.hosts[k]?.chats.some((c) => !c.archived && !deleting.current.has(`${k}/${c.id}`))));
   /** The Chat place's middle is drawn once it can be drawn at its final size,
    *  with the chat it opens on: the boards say whether a question's window
    *  takes room at the right (`useAskingRoom`), the lists which chat that is,
@@ -501,12 +485,28 @@ export function App() {
   // choosing one. An address that names a chat is honoured instead (above).
   useEffect(() => {
     if (view !== 'chats' || sel || fresh || !fleet.ready) return;
-    if (opened.current.chat && opened.current.view === 'chats') return;
+    if (!chatHonoured.current && opened.current.chat && opened.current.view === 'chats') return;
     const newest = fleet.order
-      .flatMap((k) => (fleet.hosts[k]?.chats ?? []).filter((c) => !c.archived).map((c) => ({ k, c })))
+      .flatMap((k) => (fleet.hosts[k]?.chats ?? [])
+        .filter((c) => !c.archived && !deleting.current.has(`${k}/${c.id}`))
+        .map((c) => ({ k, c })))
       .sort((a, b) => b.c.updated_at - a.c.updated_at)[0];
     if (newest) { landing.current = true; select(newest.k, newest.c.id); }
   }, [view, sel, fresh, fleet.ready, fleet.hosts, fleet.order]);
+
+  // A chat deleted from the sidebar or from another device clears its selection.
+  useEffect(() => onAnyEvent((key, ev) => {
+    if (ev.event !== 'chat.deleted') return;
+    const deletedId = String((ev.data as any)?.id ?? ev.chat_id ?? '');
+    if (!deletedId) return;
+    deleting.current.delete(`${key}/${deletedId}`);
+    setSel((cur) => {
+      if (!cur || cur.hostKey !== key || cur.chatId !== deletedId) return cur;
+      replacing.current = true;
+      setPeek(false);
+      return null;
+    });
+  }), []);
 
   // An empty composer asked for in the Chat place is for that visit: coming
   // back to the place later opens on the newest chat again.
@@ -583,7 +583,7 @@ export function App() {
    *  that belongs to none has only the Chat place to be read in. */
   const ask = useCallback(async (text: string, key: string | null, picks: ToldPicks, files: SendFile[] = [], clientId?: string) => {
     const p = projectIn(divan, key);
-    const told = await tell(text, p ? { name: p.name, repos: p.repos, hosts: p.hosts } : null, picks, files, clientId);
+    const told = await tell(text, p ? { name: p.name, repos: p.repos, hosts: p.hosts, reposByHost: p.reposByHost } : null, picks, files, clientId);
     // It is read where chats are read, not as a window on the Dashboard.
     useTold.getState().close(idOfTold(told));
     const home = p ?? (told.projectId
@@ -674,167 +674,9 @@ export function App() {
   // …and it belongs to the chat it was measured in.
   useEffect(() => { setLiveContext(null); }, [sel?.hostKey, sel?.chatId]);
 
-  // Approvals from every paired computer, not just the chat on screen. A
-  // destructive command sitting on a chat nobody has open is the exact thing
-  // this panel is here to catch, so the queue is filled two ways: live events,
-  // and a read of any chat the daemon already reports as waiting.
-  useEffect(() => onAnyEvent((key, ev) => {
-    if (!ev.chat_id) return;
-    if (ev.event === 'approval.request') {
-      const d: any = ev.data ?? {};
-      const slot = useFleet.getState().hosts[key];
-      setPending((q) => (
-        q.some((p) => p.requestId === d.request_id) ? q : [...q, {
-          hostKey: key, hostName: slot?.info?.name ?? slot?.cfg.name ?? key,
-          chatId: ev.chat_id!, requestId: d.request_id, tool: d.tool ?? '?',
-          input: d.input ?? {}, preview: d.preview ?? '', danger: !!d.danger,
-          reason: d.reason ?? null, ts: ev.ts,
-        }]
-      ));
-    }
-    if (ev.event === 'approval.resolved') {
-      const rid = (ev.data as any)?.request_id;
-      setPending((q) => q.filter((p) => p.requestId !== rid));
-    }
-  }), []);
-
-  // Cold start: a chat can already be waiting when the panel opens. Reading it
-  // once fills in the request the live stream never carried.
-  const waiting = useMemo(() => fleet.order.flatMap((k) =>
-    (fleet.hosts[k]?.chats ?? [])
-      .filter((c) => c.status === 'awaiting_approval')
-      .map((c) => `${k}/${c.id}`)), [fleet.hosts, fleet.order]);
-
-  const waitingLogs = useLogs(useShallow((s) => waiting.map((id) => s.logs[id])));
-  useEffect(() => {
-    const releases = waiting.map((id) => {
-      const split = id.lastIndexOf('/');
-      return useLogs.getState().retain(id.slice(0, split), id.slice(split + 1));
-    });
-    return () => { for (const release of releases) release(); };
-  }, [waiting.join('\n')]);
-
-  useEffect(() => {
-    for (let i = 0; i < waiting.length; i++) {
-      const id = waiting[i];
-      const [hostKey, chatId] = [id.slice(0, id.lastIndexOf('/')), id.slice(id.lastIndexOf('/') + 1)];
-      const existing = waitingLogs[i];
-      if (!existing || pending.some((p) => p.hostKey === hostKey && p.chatId === chatId)) continue;
-      const slot = useFleet.getState().hosts[hostKey];
-      const open = existing.items.filter((it: any) => it.kind === 'approval' && it.decision == null
-        && existing.pending.includes(it.requestId) && !dismissed.current.has(it.requestId));
-      if (!open.length) continue;
-      setPending((q) => {
-        const add = open
-          .filter((it: any) => !q.some((p) => p.requestId === it.requestId))
-          .map((it: any) => ({
-            hostKey, hostName: slot?.info?.name ?? slot?.cfg.name ?? hostKey, chatId,
-            requestId: it.requestId, tool: it.tool, input: it.input, preview: it.preview,
-            danger: it.danger, reason: it.reason, ts: it.ts,
-          }));
-        return add.length ? [...q, ...add] : q;
-      });
-    }
-  }, [waiting, waitingLogs, pending]);
-
-  const blocking = pending.find((p) => p.danger) ?? null;
-
-  // Handovers from every paired computer (captcha.py): an agent's browser
-  // waiting on the person's hands in a chat nobody has open used to time out
-  // unseen. The phone is pushed one that is never muted; here it comes up
-  // over the screen as a dangerous approval does, unless its chat is the one
-  // being read (its card is right there), and a hidden tab gets a browser
-  // notification. A computer that comes online is asked what is open, so a
-  // panel opened late still sees one.
-  const [hands, setHands] = useState<Hand[]>([]);
-  const [seenHands, setSeenHands] = useState(loadSeenHands);
-  const seenHandsRef = useRef(seenHands);
-  seenHandsRef.current = seenHands;
-  const readingRef = useRef(reading);
-  readingRef.current = reading;
-  const openRef = useRef(open);
-  openRef.current = open;
-  const updateSeenHands = useCallback((fn: (cur: Set<string>) => Set<string>) => {
-    setSeenHands((cur) => {
-      const next = fn(cur);
-      if (next === cur) return cur;
-      seenHandsRef.current = next;
-      saveSeenHands(next);
-      return next;
-    });
-  }, []);
-  const seeHands = useCallback((keys: string[]) => {
-    if (!keys.length) return;
-    updateSeenHands((cur) => {
-      let next: Set<string> | null = null;
-      for (const k of keys) {
-        if (!cur.has(k)) {
-          next ??= new Set(cur);
-          next.add(k);
-        }
-      }
-      return next ?? cur;
-    });
-  }, [updateSeenHands]);
-  useEffect(() => {
-    if (!reading) return;
-    seeHands(hands
-      .filter((h) => h.hostKey === reading.hostKey && h.chatId === reading.chatId)
-      .map((h) => handKey(h.hostKey, h.id)));
-  }, [hands, reading?.hostKey, reading?.chatId, seeHands]);
-  useEffect(() => {
-    let alive = true;
-    const hand = (hostKey: string, d: any): Hand => ({
-      hostKey, id: String(d.id), chatId: String(d.chat_id), reason: d.reason ?? 'captcha', place: pageAt(d.url),
-    });
-    const ask = (key: string) => {
-      const before = new Set([...seenHandsRef.current].filter((k) => k.slice(0, k.lastIndexOf('/')) === key));
-      useFleet.getState().call<{ handovers?: any[] }>(key, 'handover.list', {}).then((r) => {
-        if (!alive || !Array.isArray(r?.handovers)) return;
-        const open = r.handovers.filter((h) => h?.id && h.chat_id && h.state === 'open');
-        const openKeys = new Set(open.map((h) => handKey(key, String(h.id))));
-        const onScreen = open
-          .filter((h) => readingRef.current?.hostKey === key && readingRef.current?.chatId === String(h.chat_id))
-          .map((h) => handKey(key, String(h.id)));
-        updateSeenHands((cur) => {
-          let changed = false;
-          const next = new Set<string>();
-          for (const k of cur) {
-            if (before.has(k) && !openKeys.has(k)) { changed = true; continue; }
-            next.add(k);
-          }
-          for (const k of onScreen) {
-            if (!next.has(k)) { next.add(k); changed = true; }
-          }
-          return changed ? next : cur;
-        });
-        setHands((q) => [...q.filter((h) => h.hostKey !== key), ...open.map((h) => hand(key, h))]);
-      }).catch(() => { /* a computer from before handovers */ });
-    };
-    const offEvents = onAnyEvent((key, ev) => {
-      const d: any = ev.data;
-      if (ev.event !== 'captcha' || !d?.id || !d.chat_id) return;
-      const id = String(d.id), chatId = String(d.chat_id);
-      if (d.what !== 'open') { setHands((q) => q.filter((h) => !(h.hostKey === key && h.id === id))); return; }
-      if (readingRef.current?.hostKey === key && readingRef.current?.chatId === chatId) {
-        seeHands([handKey(key, id)]);
-      }
-      setHands((q) => (q.some((h) => h.hostKey === key && h.id === id) ? q : [...q, hand(key, d)]));
-      if (document.hidden && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-        const shown = new Notification(t(HO_TITLE[reasonOf(d.reason)]), { body: pageAt(d.url), tag: `handover-${id}` });
-        shown.onclick = () => { window.focus(); openRef.current(key, chatId); shown.close(); };
-      }
-    });
-    for (const key of useFleet.getState().order) {
-      if (useFleet.getState().hosts[key]?.status === 'online') ask(key);
-    }
-    const offStatus = onAnyStatus((key, status) => {
-      if (status === 'online') ask(key);
-    });
-    return () => { alive = false; offEvents(); offStatus(); };
-  }, [seeHands, updateSeenHands]);
-  const handing = blocking ? null : hands.find((h) => !seenHands.has(handKey(h.hostKey, h.id))
-    && !(reading && reading.hostKey === h.hostKey && reading.chatId === h.chatId)) ?? null;
+  const approvals = useApprovalQueue();
+  const blocking = approvals.blocking;
+  const { handing, seeHand } = useHandovers(reading, open, !!blocking);
 
   // Escape closes the chat held over terminal mode — but only when it is the
   // topmost thing. A field sheet or an approval opened from inside it gets the
@@ -914,7 +756,7 @@ export function App() {
    *  gives it: its name, and the key its own page is addressed by, for the
    *  middle of the chat's head. */
   const filedIn = chat?.project_id && sel
-    ? divan.projects.find((p) => p.ids[sel.hostKey] === chat.project_id) ?? null
+    ? divan.projects.find((p) => !!p.ids[sel.hostKey] && isProductChat(chat, p.ids[sel.hostKey])) ?? null
     : null;
   const filedProject = useMemo(
     () => (filedIn ? { name: filedIn.name, key: filedIn.key } : null), [filedIn?.name, filedIn?.key]);
@@ -998,11 +840,10 @@ export function App() {
     },
     onEdit: setField,
     onUpdate: (patch: Record<string, any>) => {
-      if (!sel) return;
-      const { hostKey } = sel;
-      return updateChat(hostKey, sel.chatId, patch)
-        .then((chat) => { if (chat?.id) putChat(hostKey, chat); })
-        .catch(() => {});
+      if (!sel) return Promise.reject(new Error(t('errNoChatOpen')));
+      const { hostKey, chatId } = sel;
+      return updateChat(hostKey, chatId, patch)
+        .then((c) => { if (c?.id) putChat(hostKey, c); });
     },
     // A group made from a chat's own menu is made for that chat, so the two
     // go out together: the name, and then the chat into what it named.
@@ -1011,14 +852,21 @@ export function App() {
       const made = await createGroup(sel.hostKey, name);
       await updateChat(sel.hostKey, sel.chatId, { group_id: made.id });
     },
-    onDelete: () => {
+    onDelete: async () => {
       if (!sel) return;
       const { hostKey, chatId } = sel;
+      const id = `${hostKey}/${chatId}`;
+      deleting.current.add(id);
+      try {
+        await deleteChat(hostKey, chatId);
+      } catch (e) {
+        deleting.current.delete(id);
+        throw e;
+      }
       // The chat is gone, and so is its page: Back is not to a chat that is not there.
       replacing.current = true;
-      setSel(null);
       setPeek(false);
-      deleteChat(hostKey, chatId).catch(() => {});
+      setSel((cur) => (cur && cur.hostKey === hostKey && cur.chatId === chatId ? null : cur));
     },
   };
 
@@ -1029,7 +877,7 @@ export function App() {
       // the one list of everywhere you can go, so it says the same thing the
       // shell does and in the same order.
       { id: 'dashboard', label: PLACE_LABEL.dashboard, hint: t('appEveryProduct'), run: () => goView(PLACE_VIEW.dashboard) },
-      { id: 'chat', label: PLACE_LABEL.chat, hint: slot?.info?.name, run: () => goView(PLACE_VIEW.chat) },
+      { id: 'chat', label: PLACE_LABEL.chat, hint: slot ? hostName(slot) : undefined, run: () => goView(PLACE_VIEW.chat) },
       { id: 'machine', label: PLACE_LABEL.machine, hint: t('appTheComputers'), run: () => goView(PLACE_VIEW.machine) },
       // The line's own button: Settings, which is a tab of the Machine place.
       { id: 'settings-line', label: t('settings'), shortcut: '⌘,', hint: t('appTheButtonOnThe'), run: () => goView('settings') },
@@ -1059,7 +907,7 @@ export function App() {
       list.push({
         id: 'all-hosts',
         label: fleet.allHosts ? t('appShowOneComputer') : t('appShowEveryComputer'),
-        hint: fleet.allHosts ? (slot?.info?.name ?? undefined) : t('nPaired', { n: fleet.order.length }),
+        hint: fleet.allHosts ? (slot ? hostName(slot) : undefined) : t('nPaired', { n: fleet.order.length }),
         run: () => { fleet.setAllHosts(!fleet.allHosts); goView(PLACE_VIEW.chat); },
       });
     }
@@ -1079,6 +927,7 @@ export function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       const meta = e.metaKey || e.ctrlKey;
       if (!meta) return;
       if (e.key === 'k') { e.preventDefault(); setPalette((p) => !p); }
@@ -1104,17 +953,29 @@ export function App() {
     <div data-whose="" style={{ padding: '8px 16px', flexShrink: 0 }}><ComputerPicker /></div>
   ) : null;
 
+  const [onboarding, setOnboarding] = useState(false);
+
   // Until boot knows what is paired — behind the tunnel it may be asking the
   // computer — neither the setup screen nor an empty panel is the answer yet.
   if (!fleet.ready) return <style>{themeCss()}</style>;
 
-  if (!fleet.order.length) {
+  if (!fleet.order.length || onboarding) {
     return (
       <>
         <style>{themeCss()}</style>
         <style>{KEYFRAMES}</style>
         {fleet.removalNotice && <div role="status" style={{ padding: 16 }}>{fleet.removalNotice}</div>}
-        <Onboarding onPaired={() => go(HOME)} />
+        <Onboarding
+          onConnecting={() => setOnboarding(true)}
+          onPaired={() => { setOnboarding(false); go(HOME); }}
+        />
+        {fleet.urlPairing && (
+          <UrlPairingModal
+            cfg={fleet.urlPairing}
+            onConfirm={() => fleet.confirmUrlPairing()}
+            onCancel={() => fleet.dismissUrlPairing()}
+          />
+        )}
       </>
     );
   }
@@ -1331,7 +1192,7 @@ export function App() {
               <span style={{
                 ...mono, flex: 1, minWidth: 0, fontSize: 12.5, color: T.ink3,
                 whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-              }}>{slot?.info?.name ?? slot?.cfg.name ?? sel.hostKey}</span>
+              }}>{slot ? hostName(slot) : sel.hostKey}</span>
               <Button
                 small face="outline" icon={P.external} label={t('machineOpen')}
                 title={t('appOpenInTheChat')}
@@ -1360,14 +1221,14 @@ export function App() {
       {/* A voice call, over every page; an approval it cannot take by voice
           opens its chat, and the dialog again if it was put away. */}
       <CallWindow onOpenChat={(hostKey, chatId, requestId) => {
-        if (requestId) dismissed.current.delete(requestId);
+        if (requestId) approvals.undismiss(requestId);
         open(hostKey, chatId);
       }} />
 
       {blocking && (
         <ApprovalModal
           pending={blocking}
-          queued={pending.length}
+          queued={approvals.pending.length}
           chat={fleet.hosts[blocking.hostKey]?.chats.find((c) => c.id === blocking.chatId) ?? null}
           onRespond={async (d, response) => {
             try {
@@ -1375,25 +1236,22 @@ export function App() {
             } catch (e) {
               if (!isGone(e)) throw e;
             }
-            setPending((q) => q.filter((p) => p.requestId !== blocking.requestId));
+            approvals.resolve(blocking.requestId);
           }}
           onOpenChat={() => open(blocking.hostKey, blocking.chatId)}
-          onClose={() => {
-            dismissed.current.add(blocking.requestId);
-            setPending((q) => q.filter((p) => p.requestId !== blocking.requestId));
-          }}
+          onClose={() => approvals.dismiss(blocking.requestId)}
         />
       )}
 
       {handing && (
         <HandoverSheet key={handKey(handing.hostKey, handing.id)} hostKey={handing.hostKey} id={handing.id} reason={handing.reason}
           subtitle={[fleet.hosts[handing.hostKey]?.chats.find((c) => c.id === handing.chatId)?.title, handing.place,
-                     fleet.hosts[handing.hostKey]?.info?.name].filter(Boolean).join(' · ')}
+                     fleet.hosts[handing.hostKey] ? hostName(fleet.hosts[handing.hostKey]) : undefined].filter(Boolean).join(' · ')}
           onOpenChat={() => {
-            seeHands([handKey(handing.hostKey, handing.id)]);
+            seeHand(handing.hostKey, handing.id);
             open(handing.hostKey, handing.chatId);
           }}
-          onClose={() => seeHands([handKey(handing.hostKey, handing.id)])} />
+          onClose={() => seeHand(handing.hostKey, handing.id)} />
       )}
 
       {field && chat && sel && (
@@ -1411,12 +1269,45 @@ export function App() {
           onClose={() => setField(null)}
         />
       )}
+      {fleet.urlPairing && (
+        <UrlPairingModal
+          cfg={fleet.urlPairing}
+          onConfirm={() => fleet.confirmUrlPairing()}
+          onCancel={() => fleet.dismissUrlPairing()}
+        />
+      )}
     </>
   );
 }
 
+function UrlPairingModal({ cfg, onConfirm, onCancel }: {
+  cfg: { host: string; port: number; name: string };
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  const addr = `${cfg.host}:${cfg.port}`;
+  return (
+    <Modal onClose={onCancel} width={440}>
+      <ModalHead
+        title={t('pairAddTitle')}
+        subtitle={cfg.name && cfg.name !== cfg.host ? `${cfg.name} · ${addr}` : addr}
+        onClose={onCancel}
+      />
+      <div style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <div style={{ fontSize: 13.5, lineHeight: 1.5, color: T.ink2 }}>
+          {t('onboardiOncePairingIsDone')}
+        </div>
+        <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+          <Button face="outline" label={t('cancel')} onClick={onCancel} />
+          <Button label={t('machinesPair')} onClick={onConfirm} />
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 const COLUMN_WORD: Record<string, string> = {
-  get ice_box() { return t('overviewIceBox'); }, get queued() { return t('overviewQueued'); }, get in_progress() { return t('overviewInProgress'); }, get done() { return t('loginDone'); },
+  get ice_box() { return t('overviewIceBox'); }, get queued() { return t('overviewQueued'); }, get in_progress() { return t('overviewInProgress'); }, get review() { return t('boardInReview'); }, get done() { return t('loginDone'); },
 };
 
 /** A place, as the words the way back to it says: `Waiting on you`,
@@ -1429,7 +1320,7 @@ function placeName(p: Place, view: ReturnType<typeof useDivanView>): string {
   }
   const name = projectIn(view, p.project)?.name ?? p.project;
   if (p.card) return name;
-  if (p.tab === 'board') return `${name} · Board`;
+  if (p.tab === 'board') return `${name} · ${t('wordBoard')}`;
   return name;
 }
 

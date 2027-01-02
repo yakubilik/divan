@@ -132,6 +132,17 @@ run(t4, f"r2-worker-{T0 + 900}", [init("s-again"), result("s-again", "q", 0.5, (
 
 # 5 · a ticket nobody has started.
 ticket(5, "queued", None)
+
+# 6 · round 2 resumed round 1's session and was cut off before its closing line, and no
+#     run after it closed that session: round 1's line does not cover what round 2 used.
+t6 = ticket(6, "failed", f"r2-worker-{T0 + 900}")
+run(t6, f"r1-worker-{T0}", [init("s-kept"), result("s-kept", "k1", 1.0, (10, 100, 0, 0))], took=100)
+run(t6, f"r2-worker-{T0 + 900}", [init("s-kept"), streamed("m6", 40)], took=50)
+
+# 7 · …and the other way round: the cut-off round is covered by the one that resumed it.
+t7 = ticket(7, "done", f"r2-worker-{T0 + 900}")
+run(t7, f"r1-worker-{T0}", [init("s-on"), streamed("m7", 40)], took=100)
+run(t7, f"r2-worker-{T0 + 900}", [init("s-on"), result("s-on", "o1", 1.0, (10, 100, 0, 0))], took=100)
 conn.commit()
 conn.close()
 
@@ -170,6 +181,11 @@ check("a run that said zero is zero, the one cut off is unreported, and a key pa
 four = u.telemetry(4)
 check("a session that started counting again is not read as a negative",
       (four["cost_usd"], four["tokens"]["output"]), (2.5, 560))
+
+check("a resumed round cut off after its session's earlier close is unreported",
+      u.telemetry(6)["unreported"], 1)
+check("a cut-off round whose session a later round resumed and closed is counted there",
+      u.telemetry(7)["unreported"], 0)
 
 check("a ticket that never ran has nothing to say", u.telemetry(5), None)
 check("…and neither has one that does not exist", u.telemetry(99), None)

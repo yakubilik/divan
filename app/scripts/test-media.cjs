@@ -52,7 +52,7 @@ checks.push(['a small picture is drawn at the frame, not at its pixel size',
 checks.push(['a size not known yet gets a 4:3 placeholder', eq(unknown, { width: B.maxW, height: Math.round(B.maxW * 0.75), cropped: true })]);
 checks.push(['the frame fits the message column on a 375-point phone', B.maxW <= Math.floor(375 * 0.8) - 2]);
 checks.push(['photos and videos are told apart by kind, then by name',
-  S.isPhoto({ kind: 'image' }) && S.isPhoto({ name: 'a.HEIC' }) && !S.isPhoto({ kind: 'video', name: 'a.png' })
+  S.isPhoto({ kind: 'image' }) && S.isPhoto({ name: 'a.HEIC' }) && S.isPhoto({ name: 'a.avif' }) && !S.isPhoto({ kind: 'video', name: 'a.png' })
   && S.isVideo({ kind: 'video' }) && S.isVideo({ name: 'clip.MOV' }) && !S.isVideo({ name: 'a.jpg' })]);
 const url = (p) => `u:${p}`;
 checks.push(['the viewer reads the original first, the kept copy after',

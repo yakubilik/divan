@@ -23,24 +23,16 @@
  *
  *  With a shots-dir it leaves `handover-card.png` and `handover-open.png` there.
  */
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join, resolve } from 'node:path';
 import { panelFonts } from './panel-fonts.mjs';
+import { checker, findChrome, launch, web } from './walk-browser.mjs';
 
-const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const out = join(web, '.test-build', 'handover-ui');
 const shots = process.argv[2] ? resolve(process.argv[2]) : null;
-const chrome = [
-  process.env.CHROME,
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
-  '/usr/bin/google-chrome', '/usr/bin/chromium',
-].filter(Boolean).find((p) => existsSync(p));
-if (!chrome) { console.error('no browser found — set CHROME to one'); process.exit(2); }
+if (!findChrome()) { console.error('no browser found — set CHROME to one'); process.exit(2); }
 
 mkdirSync(out, { recursive: true });
 if (shots) mkdirSync(shots, { recursive: true });
@@ -78,41 +70,15 @@ const server = createServer((req, res) => {
 await new Promise((done) => server.listen(0, '127.0.0.1', done));
 const origin = `http://127.0.0.1:${server.address().port}`;
 
-const browser = spawn(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
-  '--remote-debugging-port=0', `--user-data-dir=${join(out, 'profile')}`, '--window-size=1280,900', 'about:blank'],
-{ stdio: ['ignore', 'ignore', 'pipe'] });
-const endpoint = await new Promise((done, fail) => {
-  let buf = '';
-  const timer = setTimeout(() => fail(new Error('the browser never said where it was listening')), 20000);
-  browser.stderr.on('data', (d) => { buf += d; const m = buf.match(/ws:\/\/[^\s]+/); if (m) { clearTimeout(timer); done(m[0]); } });
-});
-const ws = new WebSocket(endpoint);
-await new Promise((done, fail) => { ws.onopen = done; ws.onerror = fail; });
-let id = 0;
-const waiting = new Map();
-ws.onmessage = (e) => {
-  const m = JSON.parse(e.data);
-  const w = waiting.get(m.id);
-  if (!w) return;
-  waiting.delete(m.id);
-  m.error ? w.fail(new Error(m.error.message)) : w.done(m.result);
-};
-const cdp = (method, params = {}, sessionId) => new Promise((done, fail) => {
-  const n = ++id; waiting.set(n, { done, fail }); ws.send(JSON.stringify({ id: n, method, params, sessionId }));
-});
+const { ok, done } = checker();
+const b = await launch('handover-browser', { at: origin });
+const { cdp } = b;
 const tab = async () => {
   const { targetId } = await cdp('Target.createTarget', { url: 'about:blank' });
   const { sessionId } = await cdp('Target.attachToTarget', { targetId, flatten: true });
   return (m, p) => cdp(m, p, sessionId);
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-let failures = 0;
-function ok(name, cond, detail) {
-  if (cond) { console.log(`  · ${name}`); return; }
-  failures++;
-  console.error(`  ✗ ${name}${detail ? `\n    ${detail}` : ''}`);
-}
 
 /** What the page's fields hold after the actions, Tab moving to the next
  *  one, and the Enters: the page as the daemon would leave it. */
@@ -334,13 +300,9 @@ try {
       JSON.stringify(fin));
   }
 } finally {
-  ws.close();
-  const gone = new Promise((done) => browser.once('exit', done));
-  browser.kill();
-  await gone;
+  await b.close();
   server.close();
 }
 
 if (shots) console.log(`\npictures in ${shots}`);
-console.log(failures ? `\n${failures} failed` : '\nall good');
-process.exit(failures ? 1 : 0);
+process.exit(done());

@@ -11,6 +11,6 @@ export function chatOptionAnswers(items: TimelineItem[], outgoing: OutMsg[], eve
   const have = delivered(events);
   return optionAnswers([
     ...items.map((i) => ({ kind: i.kind, id: i.data?.id, tool: i.data?.tool, text: i.data?.text })),
-    ...outgoing.filter((m) => !have.has(m.client_id)).map((m) => ({ kind: 'user', text: m.text })),
+    ...outgoing.filter((m) => m.state !== 'failed' && !have.has(m.client_id)).map((m) => ({ kind: 'user', text: m.text })),
   ]);
 }

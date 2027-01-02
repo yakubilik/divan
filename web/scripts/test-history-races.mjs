@@ -2,43 +2,16 @@
 // as the panel. No daemon, provider, browser notification or network is started.
 import assert from 'node:assert/strict';
 import { historyPage } from './chat-history-fixture.mjs';
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { JSDOM } from 'jsdom';
+import { resolve } from 'node:path';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
+import { build, page, web } from './mount-panel.mjs';
 
-const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const out = join(web, '.test-build/history-races');
-rmSync(out, { recursive: true, force: true });
-mkdirSync(out, { recursive: true });
-execFileSync(join(web, 'node_modules/.bin/tsc'), ['src/App.tsx', 'src/vite-env.d.ts', '--outDir', out,
-  '--rootDir', '.', '--target', 'ES2022', '--module', 'ESNext', '--moduleResolution', 'bundler',
-  '--jsx', 'react-jsx', '--strict', '--skipLibCheck'], { cwd: web, stdio: 'inherit' });
-for (const f of readdirSync(out, { recursive: true, withFileTypes: true })) {
-  if (!f.name.endsWith('.js')) continue;
-  const path = join(f.parentPath ?? f.path, f.name);
-  writeFileSync(path, readFileSync(path, 'utf8').replace(/(from\s+['"])(\.[^'"]*?)(['"])/g,
-    (m, a, spec, z) => spec.endsWith('.js') ? m : `${a}${spec}.js${z}`));
-}
-mkdirSync(join(out, 'src/assets'), { recursive: true });
-for (const f of readdirSync(join(web, 'src/assets'))) {
-  if (f.endsWith('.png')) writeFileSync(join(out, 'src/assets', `${f}.js`), 'export default "fixture.png";\n');
-}
-const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost/', pretendToBeVisual: true });
-for (const name of Object.getOwnPropertyNames(dom.window)) {
-  if (!(name in globalThis)) try { globalThis[name] = dom.window[name]; } catch { /* readonly */ }
-}
-Object.assign(globalThis, { window: dom.window, document: dom.window.document, localStorage: dom.window.localStorage,
-  IS_REACT_ACT_ENVIRONMENT: true });
+const { out, load: loadOut } = build('history-races');
+const { dom } = await page('http://localhost/', '<div id="root"></div>');
 globalThis.fetch = async () => { throw new Error('Network forbidden in this test'); };
 globalThis.WebSocket = class { constructor() { throw new Error('Sockets forbidden in this test'); } };
-globalThis.ResizeObserver = class { observe() {} disconnect() {} };
-globalThis.IntersectionObserver = class { observe() {} disconnect() {} };
-dom.window.Element.prototype.scrollIntoView = function () {};
-const load = (p) => import(pathToFileURL(join(out, `src/${p}.js`)));
+const load = (p) => loadOut(`src/${p}.js`);
 const { RacClient } = await load('lib/ws');
 RacClient.prototype.connect = function () {};
 const { useFleet, clientFor, hostKey } = await load('lib/fleet');

@@ -66,6 +66,10 @@ function Call() {
   const [appChat, setAppChat] = React.useState<string | null>(null);
   const [muted, setMuted] = React.useState(false);
   const [speaker, setSpeaker] = React.useState(true);
+  const mutedRef = React.useRef(muted);
+  mutedRef.current = muted;
+  const speakerRef = React.useRef(speaker);
+  speakerRef.current = speaker;
   const [numbers, setNumbers] = React.useState<TalkNumbers | null>(null);
   const [problem, setProblem] = React.useState<string | null>(null);
   const [seconds, setSeconds] = React.useState(0);
@@ -127,10 +131,13 @@ function Call() {
           url, kind: chatId ? 'chat' : 'general', chatId,
           lang: typeof params.lang === 'string' && params.lang ? params.lang : hasLang('tr') ? 'tr' : 'en',
           audioFile: __DEV__ && typeof params.file === 'string' ? params.file : null,
+          muted: mutedRef.current, speaker: speakerRef.current,
         });
         mine = line;
         lineRef.current = line;
-        if (!live) void stopTalk(line);
+        if (!live) { void stopTalk(line); return; }
+        setTalkMuted(mutedRef.current);
+        setTalkSpeaker(speakerRef.current);
       }).catch((err) => {
         if (!live || err?.code === 'cancelled') return;
         setPhase('ended');

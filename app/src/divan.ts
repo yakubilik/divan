@@ -34,7 +34,7 @@
 // snapshots are the whole input.
 import type {
   DivanAgent, DivanBranch, DivanCard, DivanColumn, DivanProject, DivanQuota, DivanSnapshot,
-  RepoActivity, RepoPulls,
+  RepoActivity,
   DivanMilestone, DivanOpenItem,
 } from './protocol';
 
@@ -87,6 +87,15 @@ export const NO_DIVAN: HostDivan = { snapshot: null, at: null, reachable: false,
  *  The shape is filled in here rather than trusted, because a daemon one version
  *  older than this screen is an ordinary thing to be paired with and a missing
  *  list must read as an empty one, not crash a dashboard. */
+function httpBoardUrl(raw: string | null | undefined): string {
+  const text = (raw ?? '').trim();
+  if (!text) return '';
+  try {
+    const u = new URL(text);
+    return u.protocol === 'http:' || u.protocol === 'https:' ? text : '';
+  } catch { return ''; }
+}
+
 export function answered(snap: Partial<DivanSnapshot> | null | undefined, at: number): HostDivan {
   return {
     snapshot: {
@@ -94,8 +103,10 @@ export function answered(snap: Partial<DivanSnapshot> | null | undefined, at: nu
       door: snap?.door,
       os: snap?.os, os_version: snap?.os_version, daemon_version: snap?.daemon_version,
       at: typeof snap?.at === 'number' ? snap.at : at,
-      projects: snap?.projects ?? [],
+      projects: (snap?.projects ?? []).map((p) => (
+        p.plane !== undefined ? { ...p, plane: httpBoardUrl(p.plane) } : p)),
       cards: snap?.cards ?? [],
+      unfiled: snap?.unfiled ?? [],
       agents: snap?.agents ?? [],
       quota: snap?.quota ?? null,
       activity: snap?.activity ?? {},
@@ -266,9 +277,6 @@ export interface MergedProject {
    *  the machine it is written on — which is where a change to it goes. */
   open: (DivanOpenItem & { host: string })[];
   repos: string[];
-  /** Its board: the Plane page the first machine that has one named. Empty
-   *  when none of them has a Plane. */
-  plane: string;
   /** The paired computers this product has work on, and their names. */
   hosts: string[];
   machines: string[];
@@ -317,22 +325,6 @@ export interface MergedProject {
    *  What a product *earns* is the third figure and has no source yet, so there
    *  is no field for it here at all. */
   activity: ProjectActivity | null;
-  /** …and the same readings unfolded, by repository path: what git said about
-   *  each of the repositories this product owns.
-   *
-   *  The fold above is what a project card draws — one product, one history —
-   *  and a sum cannot be taken apart again. A path git would not answer about is absent
-   *  rather than zero, which is the same rule the wire is keyed by. */
-  repoActivity: Record<string, RepoActivity>;
-  /** …and what the code host says about them: the pull requests open on each,
-   *  and how the checks on those stand.
-   *
-   *  A path with no entry is a repository nobody could be asked about — not a
-   *  GitHub checkout, or a machine with no `gh` — and one whose entry has an
-   *  empty `open` is a repository with nothing open. The two are not the same
-   *  thing, so the difference has to survive the merge: this map holds
-   *  only the paths that were actually answered for. */
-  repoPulls: Record<string, RepoPulls>;
   /** One of the machines it lives on has gone quiet, so these numbers are not
    *  all current. */
   stale: boolean;
@@ -387,6 +379,7 @@ export interface DivanView {
   hosts: HostView[];
   projects: MergedProject[];
   cards: MergedCard[];
+  unfiled: MergedCard[];
   agents: MergedAgent[];
   totals: Totals;
   quota: MergedQuota;
@@ -417,7 +410,8 @@ export function waiting(card: { column: string; agent_status: string | null; exe
 /** A card an agent gave up on or was turned down on. Red, and a subset of the
  *  above: it needs a person, and it needs one because something went wrong
  *  rather than because somebody was asked a question. */
-export function stuck(card: { agent_status: string | null }): boolean {
+export function stuck(card: { column?: string; agent_status: string | null }): boolean {
+  if (card.column === 'done') return false;
   return card.agent_status === 'blocked' || card.agent_status === 'failed';
 }
 
@@ -494,6 +488,7 @@ export function merge(list: HostEntry[], now: number): DivanView {
   }
 
   const cards: MergedCard[] = [];
+  const unfiled: MergedCard[] = [];
   const agents: MergedAgent[] = [];
   for (const e of list) {
     const h = byId.get(e.id)!;
@@ -502,6 +497,10 @@ export function merge(list: HostEntry[], now: number): DivanView {
     for (const c of snap.cards) {
       cards.push({ ...c, host: h.id, hostName: h.name, machine: (c.machine || '').trim() || h.machine,
                    projectKey: keyOf.get(`${h.id}:${c.project_id}`) ?? '', stale: h.stale });
+    }
+    for (const c of snap.unfiled ?? []) {
+      unfiled.push({ ...c, host: h.id, hostName: h.name, machine: (c.machine || '').trim() || h.machine,
+                     projectKey: '', stale: h.stale });
     }
     for (const a of snap.agents) {
       agents.push({ ...a, host: h.id, hostName: h.name, machine: (a.machine || '').trim() || h.machine,
@@ -515,6 +514,7 @@ export function merge(list: HostEntry[], now: number): DivanView {
   for (const e of list) {
     const h = byId.get(e.id)!;
     for (const p of e.state.snapshot?.projects ?? []) {
+      if (p.hidden) continue;
       const key = projectKey(p);
       const found = byKey.get(key);
       if (!found) {
@@ -528,7 +528,6 @@ export function merge(list: HostEntry[], now: number): DivanView {
           milestones: [...(p.milestones || [])].sort((a, b) => a.at - b.at),
           open: (p.open_items || []).map((o) => ({ ...o, host: h.id })),
           repos: [...(p.repos || [])],
-          plane: p.plane || '',
           hosts: [h.id],
           machines: [h.machine],
           ids: { [h.id]: p.id },
@@ -543,8 +542,6 @@ export function merge(list: HostEntry[], now: number): DivanView {
           paused: 0,
           pausedUntil: null,
           activity: null,
-          repoActivity: {},
-          repoPulls: {},
           updated_at: p.updated_at || 0,
           stale: h.stale,
           staleMachines: h.stale ? [h.machine] : [],
@@ -567,7 +564,6 @@ export function merge(list: HostEntry[], now: number): DivanView {
       found.open = [...found.open, ...(p.open_items || []).map((o) => ({ ...o, host: h.id }))];
       found.updated_at = Math.max(found.updated_at, p.updated_at || 0);
       found.repos = [...new Set([...found.repos, ...(p.repos || [])])].sort();
-      found.plane = found.plane || p.plane || '';
       found.hosts = [...new Set([...found.hosts, h.id])];
       found.machines = [...new Set([...found.machines, h.machine])];
       found.ids[h.id] = p.id;
@@ -603,18 +599,6 @@ export function merge(list: HostEntry[], now: number): DivanView {
     }
   }
 
-  // …and what the code host said about them, by the same rule: two machines
-  // holding one checkout asked one code host, and the later answer is the one
-  // worth keeping. A machine that has been asleep for two hours asked two hours
-  // ago, and the pull request it saw open may be merged.
-  const reviews = new Map<string, RepoPulls>();
-  for (const e of list) {
-    for (const [path, a] of Object.entries(e.state.snapshot?.pulls ?? {})) {
-      const had = reviews.get(path);
-      if (!had || (a.at ?? 0) > (had.at ?? 0)) reviews.set(path, a);
-    }
-  }
-
   // A machine with no quota left has stopped its agents where they were; that is
   // a different thing from a machine that is not answering, and a project card
   // has to be able to say which (Mobile5 S1 against S2).
@@ -634,10 +618,6 @@ export function merge(list: HostEntry[], now: number): DivanView {
       .filter((at): at is number => at != null)
       .sort((x, y) => x - y)[0] ?? null;
     p.activity = fold(p.repos.map((path) => history.get(path)));
-    p.repoActivity = Object.fromEntries(
-      p.repos.map((path) => [path, history.get(path)]).filter((pair): pair is [string, RepoActivity] => !!pair[1]));
-    p.repoPulls = Object.fromEntries(
-      p.repos.map((path) => [path, reviews.get(path)]).filter((pair): pair is [string, RepoPulls] => !!pair[1]));
   }
 
   // ── the counters ─────────────────────────────────────────────────────────
@@ -646,9 +626,10 @@ export function merge(list: HostEntry[], now: number): DivanView {
   // machine is unreachable, and nothing but a person changes it. What cannot be
   // carried over is what an agent is *doing*, which is why running and unknown
   // are two counters and not one.
+  const all = [...cards, ...unfiled];
   const totals: Totals = {
-    needsYou: cards.filter(waiting).length,
-    stuck: cards.filter(stuck).length,
+    needsYou: all.filter(waiting).length,
+    stuck: all.filter(stuck).length,
     running: agents.filter((a) => !a.unknown && !stopped.has(a.host)).length,
     unknown: agents.filter((a) => a.unknown).length,
     queued: cards.filter((c) => c.column === 'queued').length,
@@ -664,7 +645,7 @@ export function merge(list: HostEntry[], now: number): DivanView {
       : [...history.values()].reduce((n, a) => n + (a.today || 0), 0),
   };
 
-  return { hosts, projects, cards, agents, totals, quota: fleetQuota(hosts), now };
+  return { hosts, projects, cards, unfiled, agents, totals, quota: fleetQuota(hosts), now };
 }
 
 /** The branches of a product that is on two machines. A branch is a face of the
@@ -772,10 +753,10 @@ export function column(p: MergedProject, col: DivanColumn): MergedCard[] {
 
 /** The queue's own `review` column — a ticket a second agent is checking — is
  *  In Progress to a person (HANDOVER §4.3: four columns), with `testing` as its
- *  status. A daemon sends it; this phone's four columns do not have it. */
-export function shown(col: string): DivanColumn {
-  return (col === 'review' ? 'in_progress' : col) as DivanColumn;
+ *  status. */
+export function shown(col: DivanColumn): DivanColumn {
+  return col === 'review' ? 'in_progress' : col;
 }
 
 /** 1 for a card under review, which is drawn after the ones being written. */
-const review = (c: MergedCard) => ((c.column as string) === 'review' ? 1 : 0);
+const review = (c: MergedCard) => (c.column === 'review' ? 1 : 0);

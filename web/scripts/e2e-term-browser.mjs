@@ -16,51 +16,18 @@
  *  and Enter (`hi` comes back), the window made smaller (`stty size` in the
  *  shell reports the new grid), `+` and the new tab's × (the daemon's log then
  *  says `term … killed: closed`). Leaves `terminal.png` in the shot dir. */
-import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { checker, launch, web } from './walk-browser.mjs';
 
-const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const panel = process.argv[2];
 if (!panel) { console.error('usage: e2e-term-browser.mjs <panel url> [shot-dir]'); process.exit(2); }
 const shots = resolve(process.argv[3] || join(web, '.test-build', 'e2e-term'));
-const profile = join(web, '.test-build', 'e2e-term', 'profile');
 mkdirSync(shots, { recursive: true });
-mkdirSync(profile, { recursive: true });
-const chrome = [
-  process.env.CHROME,
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
-  '/usr/bin/google-chrome', '/usr/bin/chromium',
-].filter(Boolean).find((p) => existsSync(p));
-if (!chrome) { console.error('no browser found — set CHROME to one'); process.exit(2); }
 
-let failures = 0;
-function ok(name, cond, detail) {
-  if (cond) { console.log(`  ✓ ${name}`); return; }
-  failures++;
-  console.error(`  ✗ ${name}${detail ? `\n    ${detail}` : ''}`);
-}
-
-const browser = spawn(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--remote-debugging-port=0',
-  `--user-data-dir=${profile}`, '--window-size=1440,900', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
-const endpoint = await new Promise((done) => {
-  let buf = '';
-  browser.stderr.on('data', (d) => { buf += d; const m = buf.match(/ws:\/\/[^\s]+/); if (m) done(m[0]); });
-});
-const ws = new WebSocket(endpoint);
-await new Promise((done) => { ws.onopen = done; });
-let id = 0;
-const waiting = new Map();
-ws.onmessage = (e) => { const m = JSON.parse(e.data); const w = waiting.get(m.id); if (w) { waiting.delete(m.id); w(m.result ?? m.error); } };
-const cdp = (method, params = {}, sessionId) => new Promise((done) => {
-  const n = ++id; waiting.set(n, done); ws.send(JSON.stringify({ id: n, method, params, sessionId }));
-});
-const { targetId } = await cdp('Target.createTarget', { url: 'about:blank' });
-const { sessionId } = await cdp('Target.attachToTarget', { targetId, flatten: true });
-const page = (m, p) => cdp(m, p, sessionId);
+const { ok, done } = checker();
+const b = await launch('e2e-term-browser', { at: panel });
+const { page } = b;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const js = async (expr) => (await page('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true }))?.result?.value;
 async function until(expr, ms = 15000) {
@@ -134,7 +101,6 @@ try {
   writeFileSync(join(shots, 'terminal.png'), Buffer.from(shot.data, 'base64'));
   console.log(`  · ${join(shots, 'terminal.png')}`);
 } finally {
-  browser.kill();
+  await b.close();
 }
-console.log(failures ? `\n${failures} failed` : '\nall passed');
-process.exit(failures ? 1 : 0);
+process.exit(done());

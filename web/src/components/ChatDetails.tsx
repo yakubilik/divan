@@ -7,6 +7,7 @@ import type { Field } from './FieldSheet';
 import type { Chat } from '../lib/protocol';
 import type { Item } from '../lib/timeline';
 import { sendError, t as tl } from '../lib/i18n';
+import { useDismiss } from '../lib/use-dismiss';
 
 const W = 340;
 
@@ -140,21 +141,12 @@ export function ChatDetails({ chat, items, busy, liveTokens, accountLabel, accou
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [stopError, setStopError] = useState('');
-  useEffect(() => {
-    const onDown = (e: MouseEvent) => {
-      // the button that opens this sits outside it; without the guard its own click
-      // would close the popover in the same gesture that opened it
-      const el = e.target as HTMLElement;
-      if (ref.current && !ref.current.contains(el) && !el.closest('[data-chat-details-toggle]')) onClose();
-    };
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    window.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [onClose]);
+  // The button that opens this sits outside it; exempting it prevents its own
+  // click from closing the popover in the same gesture.
+  useDismiss(true, onClose, {
+    ref,
+    inside: (el) => !!el.closest?.('[data-chat-details-toggle]'),
+  });
 
   const tools = chat ? recentTools(items) : [];
   const spent = chat?.total_cost_usd ?? 0;

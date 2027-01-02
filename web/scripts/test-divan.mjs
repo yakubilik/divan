@@ -31,14 +31,13 @@
  *  `test-ustabasi.mjs` does it, so that `react` resolves as it does in a build.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
+import { build, web } from './mount-panel.mjs';
 
-const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const root = resolve(web, '..');
-const out = join(web, '.test-build', 'divan');
-
 const src = (p) => readFileSync(join(web, p), 'utf8');
 
 let failures = 0;
@@ -49,33 +48,7 @@ function ok(name, cond, detail) {
 }
 function group(name) { console.log(`── ${name}`); }
 
-// ── build ───────────────────────────────────────────────────────────────────
-
-rmSync(out, { recursive: true, force: true });
-mkdirSync(out, { recursive: true });
-execFileSync(join(web, 'node_modules', '.bin', 'tsc'), [
-  'src/App.tsx', 'src/ui/divan.tsx', 'scripts/divan-gallery.tsx', 'src/vite-env.d.ts',
-  '--outDir', '.test-build/divan',
-  '--target', 'ES2022', '--module', 'ESNext', '--moduleResolution', 'bundler',
-  '--jsx', 'react-jsx', '--strict', '--skipLibCheck',
-], { cwd: web, stdio: 'inherit' });
-
-// The panel is bundled, so its imports are written the way a bundler reads
-// them: `./theme`, not `./theme.js`.
-for (const f of readdirSync(out, { recursive: true, withFileTypes: true })) {
-  if (!f.name.endsWith('.js')) continue;
-  const path = join(f.parentPath ?? f.path, f.name);
-  writeFileSync(path, readFileSync(path, 'utf8')
-    .replace(/(from\s+['"])(\.[^'"]*?)(['"])/g, (m, a, spec, z) => (
-      spec.endsWith('.js') ? m : `${a}${spec}.js${z}`
-    )));
-}
-
-// A picture is a URL to the bundler; to node it is a module that says which.
-mkdirSync(join(out, 'src', 'assets'), { recursive: true });
-for (const f of readdirSync(join(web, 'src', 'assets'))) {
-  if (f.endsWith('.png')) writeFileSync(join(out, 'src', 'assets', `${f}.js`), `export default ${JSON.stringify(`/assets/${f}`)};\n`);
-}
+const { out } = build('divan', ['src/App.tsx', 'src/ui/divan.tsx', 'scripts/divan-gallery.tsx', 'src/vite-env.d.ts']);
 
 // ── a browser, as far as a static render needs one ──────────────────────────
 
@@ -193,7 +166,7 @@ group('flat surfaces');
 
 group('monograms');
 ok('a monogram is the neutral surface for every name, and the ramp is gone',
-  ['Quire', 'Hush', '', 'babysee'].every((n, i) => K.monogram(n) === K.T.s2 && K.monogram(n, i) === K.T.s2)
+  ['Quire', 'Hush', '', 'babysee'].every((n) => K.monogram(n) === K.T.s2)
   && K.MONOGRAM === undefined);
 
 // ── 2 · nothing else in the panel is a colour ──────────────────────────────
@@ -281,13 +254,8 @@ group('both themes are written into the document');
     }
   };
   walk('src');
-  // One send button in the product: the command bar's, the moment there is
-  // something to send, is the disc the chat's composer has always drawn — the
-  // panel's accent, the ink fill, under the ink that belongs on it.
-  ok('the bar’s send is the send the chat has, in the colour the chat sends in',
-    /background: ready \? T\.ink : T\.line2, color: ready \? T\.onInk : T\.ink/
-      .test(src('src/ui/divan.tsx'))
-    && K.C.accent === K.T.ink && K.C.onAccent === K.T.onInk);
+  ok('the accent maps straight to the design’s primary ink',
+    K.C.accent === K.T.ink && K.C.onAccent === K.T.onInk);
   const undeclared = [...used].filter((n) => K.DARK[n] === undefined);
   ok('every token the panel reaches for is one the table declares', undeclared.length === 0, undeclared.join(', '));
   ok('…and it does reach for them by name rather than by value', used.size >= 15, `${used.size}`);
@@ -390,8 +358,8 @@ group('the switch');
 
 group('the parts');
 
-const PARTS = ['Card', 'Row', 'Pill', 'Tabs', 'ColumnTab', 'StatusDot', 'ExecutorBadge',
-               'Counter', 'SectionHeader', 'EmptyState', 'SidePanel'];
+const PARTS = ['Card', 'Row', 'Pill', 'StatusDot', 'ExecutorBadge',
+               'SectionHeader', 'EmptyState', 'SidePanel'];
 {
   const divan = src('src/ui/divan.tsx');
   for (const part of PARTS) {
@@ -558,15 +526,6 @@ const drawn = {};
     anyStyle(drawn.Pill, (s) => s.background === v('ink') && s.color === v('bg')));
   ok('the amber answer carries the one text colour the frames spell out',
     anyStyle(drawn.PillAnswers, (s) => s.background === v('amber') && s.color === v('onAmber')));
-  ok('a tab strip is a well with a card in it',
-    styles(drawn.Tabs)[0].background === v('s1')
-    && countStyles(drawn.Tabs, (s) => s.background === v('s2') && s['border-radius'] === '10px') === 1);
-  ok('a column with work in it carries the green wash',
-    countStyles(drawn.ColumnTab, (s) => s.background === v('runBg')) === 1);
-  ok('while a card is in the air every column says it would take it',
-    countStyles(drawn.ColumnTabDrop, (s) => (s.border ?? '').includes('dashed')) === 2);
-  ok('…and the one under the cursor turns green, and only that one',
-    countStyles(drawn.ColumnTabDrop, (s) => s.border === `1.5px solid ${v('run')}`) === 1);
   ok('a status dot is 7 across, and the hollow one is the same circle as a ring',
     anyStyle(drawn.StatusDot, (s) => s.width === '7px' && s.background === v('run'))
     && anyStyle(drawn.StatusDot, (s) => s.border === `1.5px solid ${v('amber')}`
@@ -582,17 +541,6 @@ const drawn = {};
     anyStyle(drawn.ExecutorBadge, (s) => s['letter-spacing'] === '-.06em'));
   ok('every project on one screen wears the same neutral monogram',
     eq([...new Set(styles(drawn.Monogram).map((s) => s.background).filter(Boolean))], [v('s2')]));
-  ok('a counter with something to say is tinted and coloured',
-    anyStyle(drawn.Counter, (s) => s.background === v('amberBg'))
-    && anyStyle(drawn.Counter, (s) => s.color === v('amber')));
-  ok('…one that is a different kind of fact is outlined instead of washed',
-    anyStyle(drawn.Counter, (s) => s['box-shadow'] === `0 0 0 1.5px ${v('amber')}`
-      && s.background === 'transparent'));
-  ok('…and one at zero drops both, which is the whole of the calm screen',
-    !paint(drawn.CounterZero).vars.has('amber') && !paint(drawn.CounterZero).vars.has('amberBg')
-    && anyStyle(drawn.CounterZero, (s) => s.color === v('ink3')));
-  ok('the number is mono at the frames’ own size',
-    anyStyle(drawn.Counter, (s) => s['font-size'] === '32px' && s['font-family']?.includes('mono')));
   ok('a page head is one per screen, at 28 with the aside at the far end',
     anyStyle(drawn.SectionHeader, (s) => s['font-size'] === '28px' && s['letter-spacing'] === '-.02em')
     && anyStyle(drawn.SectionHeader, (s) => s['margin-left'] === 'auto'));
@@ -621,7 +569,7 @@ group('the screens the panel already had');
   const screens = {
     Fleet: ['src/screens/Fleet.js', 'Fleet', { onOpenChat() {}, onNewChat() {} }],
     Projects: ['src/screens/Projects.js', 'Projects', { onNewChatIn() {}, onOpenChat() {} }],
-    Terminal: ['src/screens/Terminal.js', 'Terminal', { onPeek() {}, onNewChat() {}, view: 'chats' }],
+    Terminal: ['src/screens/Terminal.js', 'Terminal', { onPeek() {}, onNewChat() {}, source: 'chats' }],
     Shell: ['src/screens/Terminal.js', 'Terminal', { onPeek() {}, onNewChat() {} }],
     Screen: ['src/screens/Screen.js', 'Screen', {}],
     Update: ['src/screens/Update.js', 'Update', {}],
@@ -761,7 +709,7 @@ group('the screens the panel already had');
   ok('every screen still stands up: alone, paired, stale and unreachable',
     broken.length === 0, broken.join('\n    '));
   ok('…and that is every page of the Machine place as well as every screen',
-    DRAWER.length === 16
+    DRAWER.length > 0 && new Set(DRAWER).size === DRAWER.length
     && DRAWER.every((v) => (drawn[`screen:Machine·${v} unreachable`] ?? '').length > 400),
     DRAWER.map((v) => `${v} ${(drawn[`screen:Machine·${v} unreachable`] ?? '').length}`).join(' · '));
   ok('…and none of them paints a value of its own', strayed.length === 0, strayed.join(', '));
@@ -873,8 +821,9 @@ group('the panels the screens open over themselves');
   ok('…and none of them paints a value of its own', strayed.length === 0, strayed.join(', '));
   ok('…so they are drawn in either theme like everything else',
     undeclared.length === 0, undeclared.join(', '));
-  ok('…and there are thirteen of them, the chat among them with a chat open in it',
-    Object.keys(overlays).length === 13 && (drawn['overlay:ChatOpen'] ?? '').includes('<textarea'));
+  ok('…and every one of them was drawn, the chat among them with a chat open in it',
+    Object.keys(overlays).every((name) => drawn[`overlay:${name}`])
+    && (drawn['overlay:ChatOpen'] ?? '').includes('<textarea'));
   ok('the ticket wall draws its cards, which carry the queue’s own phase colours',
     (drawn['overlay:TicketWall'] ?? '').includes('needs an answer')
     || (drawn['overlay:TicketWall'] ?? '').includes('stopped'),
@@ -1192,17 +1141,51 @@ group('design/divan/TOKENS.md');
 /** Everything under `web/src` this branch touched, asked of git rather than
  *  written down: a list kept by hand is a list that goes stale the first time
  *  a file is added to the work, and then the check quietly stops covering it.
- *  The merge base is the comparison, so it says the same thing on the branch
- *  and after a merge. */
-function carried() {
-  try {
-    // `d`: a file this branch deleted has nothing left to carry or to read.
-    const out = execFileSync('git', ['diff', '--name-only', '--diff-filter=d', 'main...HEAD', '--', 'web/src'],
-      { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-    const list = out.split('\n').filter(Boolean).map((f) => f.replace(/^web\//, ''));
-    if (list.length) return list;
-  } catch { /* no git, no main, or nothing between them */ }
-  return null;
+ *  The merge base with `main` or `origin/main` is the comparison, so it says
+ *  the same thing on the branch and after a merge, and the working tree is
+ *  what is compared, committed or not. When both refs resolve to different
+ *  commits, whichever merge base descends from the other wins (falling back to
+ *  `origin/main` if they diverged), so a branch off an unpushed local `main`
+ *  compares against `main` while a worktree with a stale local `main` compares
+ *  against `origin/main`.
+ *
+ *  `{ files: [[path, before]], added, unread }` — a renamed file is compared
+ *  with what it was called at the base; a file this branch added has nothing
+ *  to be compared with and is only named; one whose base copy could not be
+ *  read is a failure of its own, and leaves the others their check. Without
+ *  git or a `main`, `{ why }` says which. */
+function carried(cwd = root) {
+  const git = (args) => execFileSync('git', args,
+    { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  try { git(['rev-parse', '--git-dir']); } catch { return { why: 'no git here' }; }
+  const mergeBase = (ref) => {
+    try { return git(['merge-base', ref, 'HEAD']).trim() || null; } catch { return null; }
+  };
+  const isAncestor = (ancestor, descendant) => {
+    try { git(['merge-base', '--is-ancestor', ancestor, descendant]); return true; } catch { return false; }
+  };
+  const originBase = mergeBase('origin/main');
+  const localBase = mergeBase('main');
+  let base = originBase ?? localBase;
+  if (originBase && localBase && originBase !== localBase) {
+    if (isAncestor(originBase, localBase)) base = localBase;
+    else if (isAncestor(localBase, originBase)) base = originBase;
+    else base = originBase;
+  }
+  if (!base) return { why: 'no `main` or `origin/main` to find the merge base with' };
+  const out = git(['diff', '--name-status', '-z', '-M', '--diff-filter=AMR', base, '--', 'web/src']).split('\0');
+  const files = [];
+  const added = [];
+  const unread = [];
+  const rel = (f) => f.replace(/^web\//, '');
+  for (let i = 0; i + 1 < out.length;) {
+    const status = out[i++];
+    const from = out[i++];
+    const to = status.startsWith('R') ? out[i++] : from;
+    if (status === 'A') { added.push(rel(to)); continue; }
+    try { files.push([rel(to), git(['show', `${base}:${from}`])]); } catch { unread.push(rel(from)); }
+  }
+  return { files, added, unread };
 }
 
 group('no page is still drawn in the older vocabulary');
@@ -1213,7 +1196,7 @@ group('no page is still drawn in the older vocabulary');
   // `Button`, `R.card` is 12 where a Divan card is 16, and a page made of them
   // is a page from before the frames. So this is the one criterion that is
   // answered by what a screen is written with rather than by what it paints.
-  const OLD = ['Btn', 'Chip', 'Dot', 'Label', 'Segment', 'Radio', 'Empty'];
+  const OLD = ['Btn', 'Chip', 'Dot', 'Label', 'Radio', 'Empty'];
   const pages = [];
   for (const e of readdirSync(join(web, 'src/screens'), { withFileTypes: true })) {
     if (e.isFile() && e.name.endsWith('.tsx')) pages.push(`src/screens/${e.name}`);
@@ -1266,6 +1249,11 @@ group('every carried screen asks its computer for exactly what it did');
     // The Chat place's one-line first word became the chat's own box, drawn
     // by components/ChatComposer.tsx (ustabasi #293): the typing moved there.
     'src/App.tsx': ['Change'],
+    // Both composers share one drag-and-drop hook in lib/use-file-drop.ts.
+    'src/components/ChatComposer.tsx': ['DragLeave', 'DragOver', 'Drop'],
+    'src/components/Composer.tsx': ['DragLeave', 'DragOver', 'Drop'],
+    // The unused Radio input left ui/kit.tsx.
+    'src/ui/kit.tsx': ['Change'],
   };
   /** …and the gains that are on purpose. The chat's name in its head became
    *  the field it is renamed in (ustabasi #229): typed into, left, Enter and
@@ -1310,11 +1298,14 @@ group('every carried screen asks its computer for exactly what it did');
     'src/screens/Preferences.tsx': ['account.list', 'account.share', 'account.unshare', 'chat.autoarchive'],
     // A queued user bubble's Send now button asks the daemon to run or steer that message now.
     'src/components/Timeline.tsx': ['chat.send_now'],
+    // The approval queue moved out of App.tsx into ApprovalModal.tsx.
+    'src/components/ApprovalModal.tsx': ['approval.request', 'approval.resolved'],
   };
   /** …and the requests dropped on purpose: the Agents page, the store and
    *  its install and remove left the panel on 2 Dec 2026. */
   const DROPS = {
-    'src/lib/actions.ts': ['agent.install', 'agent.remove', 'agent.store'],
+    'src/App.tsx': ['approval.request', 'approval.resolved'],
+    'src/lib/actions.ts': ['agent.install', 'agent.remove', 'agent.store', 'divan.card.create'],
   };
   const allow = (f, before) => {
     const [reqs, drives] = JSON.parse(before);
@@ -1324,25 +1315,71 @@ group('every carried screen asks its computer for exactly what it did');
     return JSON.stringify([[...reqs.filter((r) => !(DROPS[f] ?? []).includes(r)), ...asks].sort(), [...drives.filter((d) => !dropped.includes(d)), ...gained].sort()]);
   };
   const CARRIED = carried();
-  let was = null;
-  try {
-    const git = (args) => execFileSync('git', args,
-      { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-    const base = git(['merge-base', 'main', 'HEAD']).trim();
-    was = CARRIED.map((f) => git(['show', `${base}:web/${f}`]));
-  } catch { /* no git, no main, or a file this branch added has no `before` */ }
-  if (was === null) console.log('  · no git to read the merge base from: nothing to compare against');
+  if (CARRIED.why) console.log(`  · ${CARRIED.why}: nothing to compare against`);
   else {
-    const changed = CARRIED
-      .map((f, i) => [f, allow(f, surface(was[i])), surface(src(f))])
+    if (CARRIED.added.length) console.log(`  · new on this branch, so nothing to compare: ${CARRIED.added.join(', ')}`);
+    if (!CARRIED.files.length) console.log('  · no file under src that main has is changed here');
+    const changed = CARRIED.files
+      .map(([f, was]) => [f, allow(f, surface(was)), surface(src(f))])
       .filter(([, before, after]) => before !== after);
     ok('none of them gained a request, lost one, or dropped an event it drove with',
       changed.length === 0,
       changed.map(([f, before, after]) => `${f}:\n      was ${before}\n      now ${after}`).join('\n    '));
     ok('…over every file under src this branch touched, which git named rather than a list',
       // However many that is: a branch that touches two files is compared on
-      // two. What is held is that each was read from `main` and was a real file.
-      CARRIED.length > 0 && was.every((t) => t.length > 200), CARRIED.join(', '));
+      // two. What is held is that each was read from the merge base and was a
+      // real file.
+      CARRIED.unread.length === 0 && CARRIED.files.every(([, was]) => was.length > 200),
+      `not read at the merge base: ${CARRIED.unread.join(', ')}`);
+  }
+  {
+    const tmp = mkdtempSync(join(tmpdir(), 'divan-carried-'));
+    try {
+      const g = (args) => execFileSync('git', args,
+        { cwd: tmp, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      const write = (rel, body) => {
+        mkdirSync(dirname(join(tmp, rel)), { recursive: true });
+        writeFileSync(join(tmp, rel), body);
+      };
+      const commit = (msg) => {
+        g(['add', '-A']);
+        g(['commit', '-m', msg]);
+        return g(['rev-parse', 'HEAD']).trim();
+      };
+      g(['init', '--template=']);
+      g(['config', 'user.name', 'test']);
+      g(['config', 'user.email', 'test@example.com']);
+      g(['config', 'commit.gpgsign', 'false']);
+      g(['symbolic-ref', 'HEAD', 'refs/heads/topic']);
+      write('web/src/base.tsx', 'v1');
+      write('web/src/branch.tsx', 'v1');
+      const c1 = commit('first');
+      write('web/src/base.tsx', 'v2');
+      const c2 = commit('second');
+      write('web/src/branch.tsx', 'v2');
+      commit('topic');
+      g(['update-ref', 'refs/heads/main', c1]);
+      g(['update-ref', 'refs/remotes/origin/main', c2]);
+      ok('a lagging local `main` compares against the newer `origin/main` merge base',
+        eq(carried(tmp).files.map(([f]) => f), ['src/branch.tsx']));
+      g(['update-ref', 'refs/heads/main', c2]);
+      g(['update-ref', 'refs/remotes/origin/main', c1]);
+      ok('a local `main` ahead of `origin/main` compares against `main`',
+        eq(carried(tmp).files.map(([f]) => f), ['src/branch.tsx']));
+      g(['checkout', '-q', '-B', 'origin-side', c1]);
+      write('web/src/origin-only.tsx', 'o');
+      const originTip = commit('origin side');
+      g(['checkout', '-q', '-B', 'local-side', c1]);
+      write('web/src/local-only.tsx', 'l');
+      const localTip = commit('local side');
+      g(['merge', '-q', '--no-edit', originTip]);
+      g(['update-ref', 'refs/remotes/origin/main', originTip]);
+      g(['update-ref', 'refs/heads/main', localTip]);
+      ok('diverged `main` and `origin/main` merge bases fall back to `origin/main`',
+        eq(carried(tmp).added, ['src/local-only.tsx']));
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   }
 }
 

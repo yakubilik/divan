@@ -12,7 +12,7 @@ from pathlib import Path
 import sys
 import time
 
-from .config import CONFIG_DIR, CONFIG_PATH, Config, LOG_DIR, DEFAULT_PORT, lan_ip
+from .config import CONFIG_DIR, CONFIG_PATH, Config, LOG_DIR, DEFAULT_PORT, lan_ip, private_home
 
 
 def _sanitize_env() -> None:
@@ -45,6 +45,81 @@ def _answers(port: int) -> bool:
         return False
 
 
+def _listener_mine(port: int, proc: str = "/proc") -> bool | None:
+    """Whether what listens on this TCP port runs as this user. None when
+    nothing does, or when this computer cannot say (Windows)."""
+    uid = os.getuid() if hasattr(os, "getuid") else None
+    if uid is None:
+        return None
+    if sys.platform.startswith("linux"):
+        owners: set[int] = set()
+        for name in ("net/tcp", "net/tcp6"):
+            try:
+                rows = Path(proc, name).read_text().splitlines()[1:]
+            except OSError:
+                continue
+            for row in rows:
+                f = row.split()
+                # local address, remote address, state (0A is LISTEN), ..., uid
+                if len(f) > 7 and f[3] == "0A" and int(f[1].rsplit(":", 1)[1], 16) == port:
+                    owners.add(int(f[7]))
+        return (uid in owners) if owners else None
+    if sys.platform == "darwin":
+        if not _answers(port):
+            return None
+        import subprocess
+        try:
+            r = subprocess.run(["/usr/sbin/lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-Fu"],
+                               capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        # lsof lists only the processes this user may look into: another
+        # user's listener is not in it, even though it answers.
+        return uid in {int(ln[1:]) for ln in r.stdout.splitlines() if ln[:1] == "u" and ln[1:].isdigit()}
+    return None
+
+
+def _own_daemon(port: int) -> None:
+    """Refuse to go on when what answers on the daemon's port is not this
+    user's own process. A command hands the daemon a token it mints; on a
+    computer with other users, any of them may take the port while the daemon
+    is down and keep what is sent to it."""
+    if _listener_mine(port) is False:
+        raise SystemExit(f"What answers on port {port} is not a process of this user, so it is not this "
+                         "user's daemon: nothing was sent to it.")
+
+
+def _open_panel(url: str) -> None:
+    """Open the panel's address in the browser without it becoming a
+    program's argument: it carries a lasting token, and every user of the
+    computer can read a program's arguments. On a Mac it goes to AppleScript
+    on stdin; on Windows to the shell's own call; elsewhere the browser is
+    given a private page, readable by this user alone, that sends it on and is
+    removed a minute later."""
+    import subprocess
+    if sys.platform == "darwin":
+        subprocess.run(["/usr/bin/osascript", "-"], input=f'open location "{url}"\n', text=True,
+                       capture_output=True, timeout=30)
+        return
+    if sys.platform == "win32":
+        os.startfile(url)        # noqa: S606 - ShellExecute, no command line of its own
+        return
+    import html
+    import tempfile
+    import webbrowser
+    where = os.environ.get("XDG_RUNTIME_DIR") or None
+    folder = tempfile.mkdtemp(prefix="divan-panel-", dir=where if where and os.path.isdir(where) else None)
+    page = Path(folder) / "open.html"
+    fd = os.open(page, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(f'<!doctype html><meta http-equiv="refresh" content="0;url={html.escape(url)}">'
+                f"<script>location.replace({json.dumps(url)})</script>")
+    webbrowser.open(page.as_uri())
+    subprocess.Popen([sys.executable, "-c", "import shutil, sys, time; time.sleep(60); shutil.rmtree(sys.argv[1], True)",
+                      folder], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+
+
 async def _serve_board(server) -> None:
     # Binding here keeps a collision on the optional board port from making
     # uvicorn exit the process that also serves chats.
@@ -57,6 +132,45 @@ async def _serve_board(server) -> None:
         return
     with listener:
         await server.serve(sockets=[listener])
+
+
+#: How often a daemon whose `auto` or `lan` address was not there at start
+#: looks for it again: every `BIND_POLL_S` in the first `BIND_POLL_FAST_S`,
+#: when Tailscale or the Wi-Fi is still coming up with the login that started
+#: it, and every `BIND_POLL_SLOW_S` after that.
+BIND_POLL_S = 15.0
+BIND_POLL_FAST_S = 300.0
+BIND_POLL_SLOW_S = 120.0
+
+
+async def _bind_later(look, bound: set[str], start, every: float = BIND_POLL_S,
+                      fast_for: float = BIND_POLL_FAST_S, slow: float = BIND_POLL_SLOW_S) -> None:
+    """Listen on each address `look()` gives that is not `bound` yet, until it
+    says no entry waits for an address and every address there is is listened
+    on. `look()` gives `(addresses, waiting)`, as `Config.binds_now`, and runs
+    in a thread: finding Tailscale's address runs a command, which on the
+    event loop would hold every socket and chat while it ran. `start(host)`
+    says whether it is listened on now; one that could not be is tried again."""
+    loop = asyncio.get_running_loop()
+    began = loop.time()
+    while True:
+        await asyncio.sleep(every if loop.time() - began < fast_for else slow)
+        hosts, waiting = await asyncio.to_thread(look)
+        for host in hosts:
+            if host not in bound and start(host):
+                bound.add(host)
+        if not waiting and set(hosts) <= bound:
+            return
+
+
+def _listen(host: str, port: int) -> socket.socket | None:
+    """A listening socket on host:port, or None (logged) where it cannot be had."""
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    try:
+        return socket.create_server((host, port), family=family)
+    except (OSError, OverflowError) as exc:
+        logging.getLogger("rac.serve").warning("cannot listen on %s:%s yet: %s", host, port, exc)
+        return None
 
 
 def _panel_built() -> bool:
@@ -80,10 +194,16 @@ def cmd_serve(args: argparse.Namespace) -> None:
         # file and config.toml with the first one and they overwrite each other.
         print(f"divan is already running (127.0.0.1:{cfg.port}).", file=sys.stderr)
         return
-    binds = cfg.resolve_bind()
+    binds, waiting = cfg.binds_now()
     if not binds:
         print("No address to bind to (is Tailscale down?). Try --bind 127.0.0.1.", file=sys.stderr)
         sys.exit(2)
+    if waiting:
+        why = {"auto": "Tailscale is not up yet", "lan": "no local network yet"}
+        said = ("no address yet for bind " + ", ".join(f"{w} ({why.get(w, w)})" for w in waiting)
+                + "; listening there as soon as there is one")
+        print(said, file=sys.stderr)
+        logging.getLogger("rac.serve").warning(said)
     if not cfg.devices:
         print("No paired device yet. Run: divan pair", file=sys.stderr)
 
@@ -106,12 +226,14 @@ def cmd_serve(args: argparse.Namespace) -> None:
                 self._captured_signals.clear()
 
         def handle_exit(self, sig, frame) -> None:
+            srv.stopping = True
             super().handle_exit(sig, frame)
             for s in (*servers, *boards):
                 s.should_exit = True
 
     servers: list = []
     boards: list = []
+    late: list[asyncio.Task] = []
 
     async def main() -> None:
         for host in binds:
@@ -148,6 +270,32 @@ def cmd_serve(args: argparse.Namespace) -> None:
                     proxy_headers=False,
                     ws_ping_interval=None, ws_ping_timeout=None, timeout_graceful_shutdown=5)))
         print(f"divan {cfg.host_name} listening on: " + ", ".join(f"ws://{h}:{cfg.port}/ws" for h in binds))
+
+        def start_on(host: str) -> bool:
+            """A server on an address that came after the start (Tailscale up
+            after the login that started this daemon), beside the others."""
+            listener = _listen(host, cfg.port)
+            if listener is None:
+                return False
+            extra = Uvicorn(uvicorn.Config(srv.app, host=host, port=cfg.port, log_level="warning",
+                                           proxy_headers=False, ws_ping_interval=None, ws_ping_timeout=None,
+                                           timeout_graceful_shutdown=10))
+            servers.append(extra)
+
+            async def run() -> None:
+                with listener:
+                    await extra.serve(sockets=[listener])
+            late.append(asyncio.create_task(run()))
+            # The board's gateway stays on the addresses of the start: which
+            # origins may frame it was settled then (`plane_gateway`).
+            here = lan_ip()
+            if here and host == here:
+                srv.lan_addrs.append(host)
+            print(f"divan {cfg.host_name} now also listening on ws://{host}:{cfg.port}/ws")
+            logging.getLogger("rac.serve").info("now also listening on %s:%s", host, cfg.port)
+            return True
+
+        binder = asyncio.create_task(_bind_later(cfg.binds_now, set(binds), start_on)) if waiting else None
         # The link door (link.py), if it was turned on: TLS on every interface,
         # handing what passes to this daemon's own port. Loopback when the
         # daemon is bound there, which it is unless `--bind` said otherwise.
@@ -234,6 +382,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
             new commit within seconds.
             """
             await srv.restart_requested.wait()
+            srv.stopping = True
             print("update staged — stopping so the supervisor can restart us")
             for s in (*servers, *boards):
                 s.should_exit = True
@@ -242,6 +391,11 @@ def cmd_serve(args: argparse.Namespace) -> None:
         try:
             await asyncio.gather(*(s.serve() for s in servers), *(_serve_board(s) for s in boards))
         finally:
+            if binder is not None:
+                binder.cancel()
+            for s in (*servers, *boards):
+                s.should_exit = True
+            await asyncio.gather(*late, return_exceptions=True)
             linked.cancel()
             reaper.cancel()
             revoked.cancel()
@@ -482,6 +636,7 @@ def cmd_handover(args: argparse.Namespace) -> None:
             "chat_id": os.environ.get("DIVAN_CHAT_ID") or None}
 
     async def run() -> dict:
+        _own_daemon(cfg.port)
         dev, token = cfg.add_device("cli")
         try:
             uri = f"ws://127.0.0.1:{cfg.port}/ws?token={token}"
@@ -603,6 +758,8 @@ def cmd_web(args: argparse.Namespace) -> None:
     # in. The device is marked as the tunnel's, which is the only door its
     # token opens; otherwise it is a device like any other — its own line in
     # `devices`, revocable on its own.
+    if not args.at:
+        _own_daemon(cfg.port)
     dev, token = cfg.add_device(args.name, tunnel=bool(args.at))
     host, port = (args.at, 443) if args.at else ("127.0.0.1", cfg.port)
     scheme = "https" if args.at else "http"
@@ -618,8 +775,7 @@ def cmd_web(args: argparse.Namespace) -> None:
               "\naddress along with every other. Add the browser's address to"
               "\n~/.divan/config.toml first — see docs/TUNNEL.md.")
     if not args.no_open and not args.at:
-        import webbrowser
-        webbrowser.open(url)
+        _open_panel(url)
 
 
 def cmd_preview(args: argparse.Namespace) -> None:
@@ -701,7 +857,10 @@ def cmd_peer(args: argparse.Namespace) -> None:
 
     `add` takes the link `divan pair` printed on that computer, proves it by
     connecting with it, and keeps it in peers.json. The token is never printed
-    back: `list` shows names and addresses only.
+    back: `list` shows names and addresses only. The link carries a lasting
+    token, so it is read from stdin (`-` or no link given), or asked for
+    without an echo at a terminal, rather than taken as an argument, which
+    every user of the computer can read with `ps`.
     """
     from . import fleet, link_peer
     cfg = Config.load()
@@ -731,10 +890,11 @@ def cmd_peer(args: argparse.Namespace) -> None:
     if owner and names and owner not in names:
         print(f"no such person: {owner}", file=sys.stderr)
         sys.exit(2)
+    text = _peer_link(args.target)
     from . import link
     identity = link.link_dir() / "identity.pem"
     try:
-        fields = asyncio.run(fleet.register(args.target, link.Identity.load().fp if identity.exists() else ""))
+        fields = asyncio.run(fleet.register(text, link.Identity.load().fp if identity.exists() else ""))
     except fleet.PeerError as exc:
         print(f"{exc.code}: {exc}", file=sys.stderr)
         sys.exit(2)
@@ -753,8 +913,42 @@ def cmd_peer(args: argparse.Namespace) -> None:
     print(f"{'re-paired' if replaced else 'registered'} {peer.name} ({peer.id}) at {peer.addr}")
 
 
+def _peer_link(target: str) -> str:
+    """The pairing link for `peer add`: from stdin or a prompt that does not
+    echo it; an argument still works, with a word about `ps`."""
+    if target and target != "-":
+        print("note: a link given as an argument is readable by every user of this computer while the "
+              "command runs; next time give it on stdin: divan peer add < link.txt", file=sys.stderr)
+        return target
+    if sys.stdin is not None and sys.stdin.isatty():
+        import getpass
+        text = getpass.getpass("The link `divan pair` printed on the other computer: ")
+    else:
+        text = sys.stdin.readline() if sys.stdin is not None else ""
+    text = text.strip()
+    if not text:
+        print("no link: give the one `divan pair` printed on stdin (divan peer add < link.txt)", file=sys.stderr)
+        sys.exit(2)
+    return text
+
+
 class _Local(Exception):
     """Why a ticket stays on this computer: one line, after `local: `."""
+
+    def __init__(self, message: str, code: str = ""):
+        super().__init__(message)
+        self.code = code
+
+
+class _Unknown(Exception):
+    """Why nobody can say whether the peer queued the ticket: the add was sent
+    and its answer did not come back. One line, after `unknown: `."""
+
+
+#: How long the peer is given to answer `ustabasi.add`: longer than its own
+#: queue CLI is given to file it (`ustabasi.CLI_TIMEOUT`), so that an answer
+#: that is only slow is still heard.
+ADD_TIMEOUT_S = 60.0
 
 
 #: How long the peer's door on the home network has to answer for the peer to
@@ -809,17 +1003,18 @@ async def _home(addrs: list[str]) -> bool:
     return False
 
 
-async def _ask(ws, rid: str, typ: str, data: dict | None = None) -> dict:
+async def _ask(ws, rid: str, typ: str, data: dict | None = None, timeout: float | None = None) -> dict:
     """One request on a peer's socket and its answer, past any events."""
     from . import fleet
     await ws.send(json.dumps({"id": rid, "type": typ, "data": data or {}}))
-    async with asyncio.timeout(fleet.ANSWER_TIMEOUT_S):
+    async with asyncio.timeout(fleet.ANSWER_TIMEOUT_S if timeout is None else timeout):
         while True:
             msg = json.loads(await ws.recv())
             if isinstance(msg, dict) and msg.get("id") == rid:
                 if msg.get("type") == "ok":
                     return msg.get("data") or {}
-                raise _Local(f"{typ} refused: {(msg.get('data') or {}).get('message') or 'no reason'}")
+                d = msg.get("data") or {}
+                raise _Local(f"{typ} refused: {d.get('message') or 'no reason'}", str(d.get("code") or ""))
 
 
 async def forward_ticket(spec: dict, executor: dict, peers) -> str:
@@ -828,7 +1023,10 @@ async def forward_ticket(spec: dict, executor: dict, peers) -> str:
     The peer takes it only when it can do the work as this computer would: it
     has the repository, this computer's commits are all on origin, it is on the
     same network, plugged in and has a free slot. Nothing is sent before every
-    one of those holds.
+    one of those holds. Once the ticket is sent, a failure is `_Unknown`, not
+    `_Local`: the peer may have filed it, and filing it here as well would be
+    the same work done twice. Only a card the peer refuses before its queue is
+    asked (`bad_card`) is still this computer's to file.
     """
     from . import fleet, link_peer
     want = str(executor.get("peer") or "").strip()
@@ -873,9 +1071,17 @@ async def forward_ticket(spec: dict, executor: dict, peers) -> str:
                 if running >= (slots if isinstance(slots, int) and slots > 0 else 1):
                     raise _Local(f"{peer.name} queue is full ({running} running)")
                 sent = {**spec, "repo": there["path"], "base_branch": f"origin/{branch}"}
-                tid = (await _ask(ws, "3", "ustabasi.add", sent)).get("id")
+                try:
+                    tid = (await _ask(ws, "3", "ustabasi.add", sent, ADD_TIMEOUT_S)).get("id")
+                except _Local as exc:
+                    if exc.code == "bad_card":
+                        raise
+                    raise _Unknown(f"{peer.name} answered: {exc}")
+                except Exception as exc:
+                    raise _Unknown(f"{peer.name} did not answer ({type(exc).__name__}: {exc})")
             finally:
-                await ws.close()
+                with contextlib.suppress(Exception):
+                    await ws.close()
     except fleet.PeerError as exc:
         raise _Local(f"{peer.name} unreachable: {exc}")
     return f"forwarded {peer.name} #{tid}"
@@ -884,8 +1090,10 @@ async def forward_ticket(spec: dict, executor: dict, peers) -> str:
 def cmd_ticket(args: argparse.Namespace) -> None:
     """`divan ticket forward --json FILE`: file a ticket on the paired computer
     config.toml's `[executor] peer` names when it is home, plugged in and free.
-    Prints `forwarded <name> #N`, or `local: <reason>` and exits 3 having sent
-    nothing, so the caller files it here instead."""
+    Prints `forwarded <name> #N`; or `local: <reason>` and exits 3 having sent
+    nothing, so the caller files it here instead; or, when the ticket was sent
+    and its answer never came, `unknown: <reason>` and exits 4: the peer may
+    have queued it, so it is filed nowhere else until its queue says not."""
     import tomllib
     from . import fleet
     try:
@@ -898,6 +1106,9 @@ def cmd_ticket(args: argparse.Namespace) -> None:
     except _Local as exc:
         print(f"local: {exc}")
         sys.exit(3)
+    except _Unknown as exc:
+        print(f"unknown: {exc}; look at its queue before filing it anywhere"[:300])
+        sys.exit(4)
     except Exception as exc:
         print(f"local: {type(exc).__name__}: {exc}"[:300])
         sys.exit(3)
@@ -976,6 +1187,7 @@ async def _protocol(cfg: Config, typ: str, data: dict) -> dict:
     is a key nobody knows is there.
     """
     import websockets
+    _own_daemon(cfg.port)
     dev, token = cfg.add_device("cli", cli=True)
     try:
         uri = f"ws://127.0.0.1:{cfg.port}/ws?token={token}"
@@ -1189,6 +1401,7 @@ class _Link:
 
 async def _demo_seed(cfg: Config, folder: Path) -> dict:
     import websockets
+    _own_daemon(cfg.port)
     dev, token = cfg.add_device("cli")
     made = {"project": 0, "cards": 0, "chat": 0}
     try:
@@ -1268,24 +1481,45 @@ def cmd_demo_seed(args: argparse.Namespace) -> None:
 PLIST_LABEL = "com.yakup.divan"
 
 
-def _plist_path():
+def service_suffix(config_dir: Path, home: Path | None = None) -> str:
+    """Short stable suffix for a daemon with its own DIVAN_HOME, or '' for the
+    default home (`~/.divan`) so a second daemon gets its own service entry."""
+    import hashlib
+    base = ((home if home is not None else Path.home()).expanduser().resolve()) / ".divan"
+    target = config_dir.expanduser().resolve()
+    if target == base:
+        return ""
+    return hashlib.sha256(str(target).encode("utf-8")).hexdigest()[:8]
+
+
+def _plist_label(config_dir: Path | None = None, home: Path | None = None) -> str:
+    suffix = service_suffix(config_dir, home) if config_dir is not None else ""
+    return f"{PLIST_LABEL}.{suffix}" if suffix else PLIST_LABEL
+
+
+def _plist_path(config_dir: Path | None = None, home: Path | None = None):
     from pathlib import Path
-    return Path.home() / "Library" / "LaunchAgents" / f"{PLIST_LABEL}.plist"
+    root = home if home is not None else Path.home()
+    return root / "Library" / "LaunchAgents" / f"{_plist_label(config_dir, root)}.plist"
 
 
-def _plist_labels(user: str) -> list[str]:
+def _plist_labels(user: str, config_dir: Path | None = None, home: Path | None = None) -> list[str]:
     """Every label this daemon has been registered under on macOS: the one
     `install` and daemon/install.sh write, and the ones from before the rename."""
+    suffix = service_suffix(config_dir, home) if config_dir is not None else ""
+    if suffix:
+        return [f"{PLIST_LABEL}.{suffix}"]
     from . import legacy
     return [PLIST_LABEL, *legacy.plist_labels(user)]
 
 
-def _uninstall_launchd(home: Path, uid: str, user: str, run) -> list[str]:
+def _uninstall_launchd(home: Path, uid: str, user: str, run,
+                       config_dir: Path | None = None) -> list[str]:
     """Boot out and delete whichever of the labels has a plist. Returns the
     labels it removed. `run` is subprocess.run, passed in so a test can see
     the launchctl calls without making them."""
     removed = []
-    for label in _plist_labels(user):
+    for label in _plist_labels(user, config_dir, home):
         path = home / "Library" / "LaunchAgents" / f"{label}.plist"
         if not path.exists():
             continue
@@ -1299,29 +1533,35 @@ WIN_RUN_KEY = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
 WIN_TASK = "divan"
 
 
-def _win_uninstall() -> None:
+def _win_uninstall(config_dir: Path | None = None) -> None:
     """Undo what daemon/install.ps1 set up: autostart (task or Run key), the
     Tailscale Serve forward, and the running daemon. No admin needed."""
+    import os
     import subprocess
     from pathlib import Path
     cfg = Config.load()
-    subprocess.run(["reg", "delete", WIN_RUN_KEY, "/v", WIN_TASK, "/f"], capture_output=True)
-    subprocess.run(["schtasks", "/Delete", "/TN", WIN_TASK, "/F"], capture_output=True)
+    home = Path(os.environ.get("USERPROFILE") or str(Path.home()))
+    target = config_dir if config_dir is not None else CONFIG_DIR
+    suffix = service_suffix(target, home)
+    task = f"{WIN_TASK}-{suffix}" if suffix else WIN_TASK
+    subprocess.run(["reg", "delete", WIN_RUN_KEY, "/v", task, "/f"], capture_output=True)
+    subprocess.run(["schtasks", "/Delete", "/TN", task, "/F"], capture_output=True)
     for ts in ("tailscale", r"C:\Program Files\Tailscale\tailscale.exe"):
         r = subprocess.run([ts, "serve", f"--tcp={cfg.port}", "off"], capture_output=True)
         if r.returncode == 0:
             break
     # The supervisor (start.ps1) restarts the daemon on exit, so stop it first.
-    # Only the daemon (python -m divan serve) and its launcher
-    # (powershell -File ...\start.ps1): match name + exact argument shape so a
-    # shell or editor that merely mentions these strings is never killed.
-    import os
-    ps = ("Get-CimInstance Win32_Process | Where-Object { "
-          "(($_.Name -match '^python' -and $_.CommandLine -match '-m divan serve') -or "
-          "($_.Name -match '^powershell' -and $_.CommandLine -match '-File .*\\\\start\\.ps1')) "
-          f"-and $_.ProcessId -ne {os.getpid()} }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}")
-    subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True)
     launcher = Path(LOG_DIR).parent / "start.ps1"
+    launcher_str = str(launcher).replace("'", "''")
+    ps = (f"$l = '{launcher_str}'; "
+          "$sups = @(Get-CimInstance Win32_Process | Where-Object { "
+          "$_.Name -match '^powershell' -and $_.CommandLine -like \"*$l*\" "
+          f"-and $_.ProcessId -ne {os.getpid()} }}); "
+          "foreach ($s in $sups) { "
+          "Get-CimInstance Win32_Process | Where-Object { $_.ParentProcessId -eq $s.ProcessId } | "
+          "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; "
+          "Stop-Process -Id $s.ProcessId -Force -ErrorAction SilentlyContinue }")
+    subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True)
     launcher.unlink(missing_ok=True)
     print("Removed: autostart, tailscale serve, and the running daemon.")
 
@@ -1337,11 +1577,19 @@ def cmd_install(args: argparse.Namespace) -> None:
         print("On Windows, use this instead: powershell -ExecutionPolicy Bypass -File .\\daemon\\install.ps1",
               file=sys.stderr)
         sys.exit(2)
-    import plistlib, subprocess
+    import os, plistlib, subprocess
     from pathlib import Path
     exe = Path(sys.argv[0]).resolve()
+    label = _plist_label(CONFIG_DIR, Path.home())
+    env_vars = {
+        "DIVAN_HOME": str(CONFIG_DIR),
+        "PATH": str(Path.home() / ".local/bin") + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+        "HOME": str(Path.home()),
+    }
+    if os.environ.get("DIVAN_PORT"):
+        env_vars["DIVAN_PORT"] = os.environ["DIVAN_PORT"]
     plist = {
-        "Label": PLIST_LABEL,
+        "Label": label,
         "ProgramArguments": [str(exe), "serve"],
         "RunAtLoad": True,
         "KeepAlive": True,
@@ -1356,19 +1604,18 @@ def cmd_install(args: argparse.Namespace) -> None:
         "WorkingDirectory": str(Path.home()),
         "StandardOutPath": str(LOG_DIR / "launchd.out.log"),
         "StandardErrorPath": str(LOG_DIR / "launchd.err.log"),
-        "EnvironmentVariables": {
-            "PATH": str(Path.home() / ".local/bin") + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
-            "HOME": str(Path.home()),
-        },
+        "EnvironmentVariables": env_vars,
     }
-    path = _plist_path()
+    path = _plist_path(CONFIG_DIR, Path.home())
+    from .config import make_home
     path.parent.mkdir(parents=True, exist_ok=True)
-    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    make_home()
+    LOG_DIR.mkdir(exist_ok=True)
     with path.open("wb") as f:
         plistlib.dump(plist, f)
     uid = subprocess.run(["id", "-u"], capture_output=True, text=True).stdout.strip()
     import time
-    subprocess.run(["launchctl", "bootout", f"gui/{uid}/{PLIST_LABEL}"], capture_output=True)
+    subprocess.run(["launchctl", "bootout", f"gui/{uid}/{label}"], capture_output=True)
     # bootout is asynchronous; a bootstrap right after it can fail with EIO. Retry briefly.
     for attempt in range(6):
         time.sleep(1)
@@ -1383,39 +1630,51 @@ def cmd_install(args: argparse.Namespace) -> None:
 SYSTEMD_UNIT = Path.home() / ".config" / "systemd" / "user" / "divan.service"
 
 
+def _systemd_unit(config_dir: Path | None = None, home: Path | None = None) -> Path:
+    root = home if home is not None else Path.home()
+    suffix = service_suffix(config_dir, root) if config_dir is not None else ""
+    name = f"divan-{suffix}.service" if suffix else "divan.service"
+    return root / ".config" / "systemd" / "user" / name
+
+
 def _install_systemd() -> None:
-    import subprocess
+    import os, subprocess
     exe = Path(sys.argv[0]).resolve()
-    SYSTEMD_UNIT.parent.mkdir(parents=True, exist_ok=True)
-    LOG_DIR.mkdir(parents=True, exist_ok=True)
-    SYSTEMD_UNIT.write_text(f"""[Unit]
+    from .config import make_home
+    unit = _systemd_unit(CONFIG_DIR, Path.home())
+    unit.parent.mkdir(parents=True, exist_ok=True)
+    make_home()
+    LOG_DIR.mkdir(exist_ok=True)
+    port_line = f"Environment=DIVAN_PORT={os.environ['DIVAN_PORT']}\n" if os.environ.get("DIVAN_PORT") else ""
+    unit.write_text(f"""[Unit]
 Description=divan daemon
 After=network-online.target
 
 [Service]
 ExecStart={exe} serve
 Environment=DIVAN_HOME={CONFIG_DIR}
-Restart=always
+{port_line}Restart=always
 RestartSec=3
 
 [Install]
 WantedBy=default.target
 """)
     subprocess.run(["systemctl", "--user", "daemon-reload"], check=False)
-    r = subprocess.run(["systemctl", "--user", "enable", "--now", "divan.service"],
+    r = subprocess.run(["systemctl", "--user", "enable", "--now", unit.name],
                        capture_output=True, text=True)
     if r.returncode != 0:
         print("systemctl failed:", r.stderr.strip(), file=sys.stderr)
         sys.exit(1)
     subprocess.run(["loginctl", "enable-linger", os.environ.get("USER", "")], capture_output=True)
-    print(f"Installed and started: {SYSTEMD_UNIT}")
+    print(f"Installed and started: {unit}")
 
 
 def _uninstall_systemd() -> None:
     import subprocess
-    subprocess.run(["systemctl", "--user", "disable", "--now", "divan.service"], capture_output=True)
-    if SYSTEMD_UNIT.exists():
-        SYSTEMD_UNIT.unlink()
+    unit = _systemd_unit(CONFIG_DIR, Path.home())
+    subprocess.run(["systemctl", "--user", "disable", "--now", unit.name], capture_output=True)
+    if unit.exists():
+        unit.unlink()
     print("Removed.")
 
 
@@ -1423,11 +1682,11 @@ def cmd_uninstall(args: argparse.Namespace) -> None:
     if sys.platform == "linux":
         return _uninstall_systemd()
     if sys.platform == "win32":
-        print("On Windows: Unregister-ScheduledTask -TaskName divan", file=sys.stderr)
-        sys.exit(2)
+        return _win_uninstall(CONFIG_DIR)
     import getpass, subprocess
     uid = subprocess.run(["id", "-u"], capture_output=True, text=True).stdout.strip()
-    removed = _uninstall_launchd(Path.home(), uid, getpass.getuser(), subprocess.run)
+    removed = _uninstall_launchd(Path.home(), uid, getpass.getuser(), subprocess.run,
+                                 config_dir=CONFIG_DIR)
     print(f"Removed: {', '.join(removed)}" if removed else "Nothing installed.")
 
 
@@ -1447,8 +1706,12 @@ def setup_logging(log_dir: Path, stderr=None) -> list[logging.Handler]:
     launchd.err.log, which used to receive every line a second time and never
     rotated."""
     from logging.handlers import RotatingFileHandler
+    from .config import make_home
     stderr = sys.stderr if stderr is None else stderr
-    log_dir.mkdir(parents=True, exist_ok=True)
+    # Usually the first thing any command makes: the data home around the
+    # logs is made private first, not by the logs folder's `parents=True`.
+    make_home(log_dir.parent)
+    log_dir.mkdir(exist_ok=True)
     handlers: list[logging.Handler] = [RotatingFileHandler(
         log_dir / "daemon.log", maxBytes=LOG_MAX_BYTES, backupCount=LOG_BACKUPS, encoding="utf-8")]
     try:
@@ -1496,7 +1759,9 @@ def main() -> None:
     s.set_defaults(fn=cmd_demo_seed)
     s = sub.add_parser("peer", help="the other computers this one shows in the panel")
     s.add_argument("what", choices=["add", "list", "remove"])
-    s.add_argument("target", nargs="?", default="", help="add: the link `divan pair` or `divan pair --link` printed; remove: the peer id")
+    s.add_argument("target", nargs="?", default="",
+                   help="remove: the peer id. add: - (or nothing) reads the link `divan pair` or "
+                        "`divan pair --link` printed from stdin, or asks for it at a terminal")
     s.add_argument("--owner", help="whose credential it is (a name in `people`); default the first")
     s.add_argument("--replace", metavar="ID", help="add: the row this is another way to reach, which keeps its id")
     s.set_defaults(fn=cmd_peer)
@@ -1595,6 +1860,7 @@ def main() -> None:
                 stream.reconfigure(encoding="utf-8")
             except Exception:
                 pass
+    private_home()
     setup_logging(LOG_DIR)
     args.fn(args)
 

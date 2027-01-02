@@ -23,6 +23,7 @@ import { useAnswered } from '../lib/first-pass';
 import { AgentFigure } from './Roster';
 import type { PresenceState, Resident } from '../lib/protocol';
 import { aboutOf, t } from '../lib/i18n';
+import { useDismiss } from '../lib/use-dismiss';
 
 /** The chat's name, which is also where it is renamed: pressed, it becomes a
  *  field in the same place. Save and Discard appear only once the text says
@@ -109,14 +110,7 @@ export interface ChatProject { name: string; key: string }
 function ProjectTitle({ name, onDashboard }: { name: string; onDashboard: () => void }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const away = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) setOpen(false); };
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
-    window.addEventListener('mousedown', away);
-    window.addEventListener('keydown', esc);
-    return () => { window.removeEventListener('mousedown', away); window.removeEventListener('keydown', esc); };
-  }, [open]);
+  useDismiss(open, () => setOpen(false), { ref: box });
   return (
     <div ref={box} className="dv-chatproject" data-chat-project={name} style={{ position: 'relative' }}>
       <button
@@ -278,14 +272,7 @@ function ChatControls({ chat, hostKey, accountLabel, accountLimits, context, now
   const catalog = useFleet((s) => s.hosts[hostKey]?.catalog ?? null);
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLSpanElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false); };
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
-    window.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey);
-    return () => { window.removeEventListener('mousedown', onDown); window.removeEventListener('keydown', onKey); };
-  }, [open]);
+  useDismiss(open, () => setOpen(false), { ref });
   const model = fieldChip('model', { chat, catalog });
   const rows: { field: Field; label: string; value: string; warn?: boolean; title?: string }[] = [
     { field: 'account_id', label: FIELD_LABEL.account_id, value: accountLabel ?? t('chatViewAccount') },
@@ -338,7 +325,7 @@ function ChatControls({ chat, hostKey, accountLabel, accountLimits, context, now
         )}
       </span>
       <span data-chat-setting="limits" style={{ display: 'inline-flex', flexShrink: 0, marginLeft: 2 }}>
-        <LimitsRing windows={accountLimits} now={now} accountLabel={accountLabel} context={context} above />
+        <LimitsRing windows={accountLimits} now={now} accountLabel={accountLabel} context={context} />
       </span>
     </>
   );
@@ -384,7 +371,7 @@ export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, 
   /** Settles once the computer has answered, where the caller waits for it. */
   onUpdate: (patch: Record<string, any>) => Promise<unknown> | void;
   onNewGroup: (name: string) => Promise<unknown>;
-  onDelete: () => void;
+  onDelete: () => Promise<unknown> | void;
   onUpload: (file: File) => Promise<any>;
 }) {
   // The rows of tickets this chat filed say their real state: a card's from the
@@ -467,7 +454,10 @@ export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, 
       <div style={{ position: 'relative', flexShrink: 0 }}>
         <Header
           chat={chat} hostKey={hostKey} agent={agent} resident={resident} groupName={groupName} project={project} onDashboard={onDashboard} count={msgCount}
-          onRename={(title) => onUpdate({ title })}
+          onRename={(title) => {
+            Promise.resolve(onUpdate({ title }))
+              .catch((e) => window.alert(e?.message ?? t('terminalThatDidNotWork')));
+          }}
           onMenu={() => { setDetails(false); setMenu(true); }}
           onDetails={() => setDetails((v) => !v)} detailsOpen={details}
           onCloseView={onCloseView}

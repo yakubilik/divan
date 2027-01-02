@@ -29,7 +29,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from . import askpass, keychain, residents
+from . import askpass, keychain, lang, residents
 from .config import language_name
 
 log = logging.getLogger("rac.preamble")
@@ -62,6 +62,49 @@ def house_style() -> str:
         return ""
 
 
+def language_style(code: str | None) -> dict:
+    """The optional `<lang>/daemon/style.json` pack for local tone examples and
+    per-turn reminders, kept out of this English-only repository."""
+    code = str(code or "").strip().lower()
+    if not code or code == "en":
+        return {}
+    return lang.load(code, "daemon/style")
+
+
+def style_block(cfg=None) -> str:
+    """The `<house-style>` block placed at the very end of every provider's
+    system prompt so recency works for style rather than burying it under
+    rules and memory. Empty when `house_style.md` cannot be read."""
+    style = house_style()
+    if not style:
+        return ""
+    extra = language_style(getattr(cfg, "language", "")).get("prompt")
+    parts = [style]
+    if isinstance(extra, str) and extra.strip():
+        parts.append(extra.strip())
+    return "\n".join(["<house-style>", "\n\n".join(parts), "</house-style>"])
+
+
+def style_reminder(language_code: str | None = "", detected_language: str | None = None) -> str:
+    """One short line reminding a model of plain-prose style right before a
+    turn (Gemini has no UserPromptSubmit hook, and long contexts dilute system
+    instructions). Uses the language pack's `reminder` when present."""
+    pack_line = language_style(language_code).get("reminder")
+    if isinstance(pack_line, str) and pack_line.strip():
+        return " ".join(pack_line.split())
+    name = language_name(str(language_code or "")) or detected_language
+    lead = f"Reply in plain spoken {name} like texting a teammate." if name else "Reply in plain spoken prose like texting a teammate."
+    return (f"{lead} Replace em-dashes and semicolons with commas or periods, "
+            "use no bold text or bold bullet labels, and skip filler or ticket-ID dumps.")
+
+
+def divan_cli(python: str | None = None) -> str:
+    """The command an agent runs this computer's `divan` with. `-P` keeps the
+    folder the command is run in off the module path: a chat's folder may hold
+    a `divan` package of its own, and that is not the one to run."""
+    return f"{python or sys.executable} -P -m divan"
+
+
 def secret_line() -> str:
     """How an agent uses a key without it becoming a program's argument, and hands
     one to the person. Another user of the computer reads every running program's
@@ -78,7 +121,7 @@ def secret_line() -> str:
         "Where this computer is set to ask, a call that sends a key waits for the person's approval: "
         "an unattended run should not depend on one. "
         "To give the person a key or password, keep it in the keychain "
-        f"(`… | {sys.executable} -m divan secret put NAME --label 'OpenAI key'`, value on stdin) "
+        f"(`… | {divan_cli()} secret put NAME --label 'OpenAI key'`, value on stdin) "
         "or use an existing `rac-secret-…` item, and write `[secret-share rac-secret-NAME label]` "
         "in your reply: the app shows a chip that copies the value on a tap, for one hour."
     )
@@ -133,7 +176,7 @@ def captcha_line() -> str:
         "a DevTools screenshot that the page shows the sign-in form, and drive the browser headless "
         "at phone size (`--headless=new --window-size=430,900`): a headed one on a sleeping screen "
         "streams nothing. Run "
-        f"`{sys.executable} -m divan handover --reason captcha|login|code` (`--port N` the DevTools "
+        f"`{divan_cli()} handover --reason captcha|login|code` (`--port N` the DevTools "
         "port, `--url-match` part of the tab's address, `--until url:/home` or `selector:CSS` once "
         "done) and wait: they tap and type into the card themselves. You get back only "
         "`outcome: done`, `cancelled` or `timeout`, never what they typed; exit 0 means done, carry "
@@ -195,7 +238,7 @@ def agent_note_line() -> str:
     """How an agent writes to another agent's chat without it reading as the person."""
     return (
         "To message another agent, run "
-        f"`{sys.executable} -m divan chat send --to CHAT_ID --from-chat $DIVAN_CHAT_ID 'text'` "
+        f"`{divan_cli()} chat send --to CHAT_ID --from-chat $DIVAN_CHAT_ID 'text'` "
         "(text '-' reads stdin). It starts a turn in that chat, marked as a note from you: "
         "the app folds it into one line and sends the person no push. Say in the text who you "
         "are and what you need; the other agent reads it as a message. Never send into another "
@@ -264,7 +307,7 @@ def language_line(cfg) -> str:
             "a code host keep that repository's own language rule.")
 
 
-def build(cfg, pc, tool: str = "claude") -> str:
+def build(cfg, pc, tool: str = "claude", *, include_style: bool = True) -> str:
     """The preamble for one session: where it is, then how to talk.
 
     `cfg` is the daemon's Config, `pc` the ProviderConfig for this chat.
@@ -281,7 +324,7 @@ def build(cfg, pc, tool: str = "claude") -> str:
         f"You are running inside Divan, a daemon on {cfg.host_name}.",
         "The person you are talking to uses the Divan app on their phone or Divan's",
         "web panel in a browser; their messages reach you over a WebSocket. A",
-        "message may open with a note saying which of the two it came from; that",
+        "message may open with a note saying where it came from; that",
         "holds until another such note says otherwise.",
         "",
         "This is not a terminal session, and not any other bridge or bot your",
@@ -358,7 +401,8 @@ def build(cfg, pc, tool: str = "claude") -> str:
         "thing at all. Read the one that applies before starting, not after.",
         "</session-context>",
     ]
-    style = house_style()
-    if style:
-        lines += ["", "<house-style>", style, "</house-style>"]
+    if include_style:
+        style = style_block(cfg)
+        if style:
+            lines += ["", style]
     return "\n".join(lines)

@@ -27,7 +27,6 @@ import {
 } from '../lib/theme';
 import { Icon, P, mono } from './kit';
 import { t as tl } from '../lib/i18n';
-import { brandLogo, brandShortName, useBrand } from '../lib/brand';
 
 /** What a part hands to the browser's own drag: a ticket is picked up, a column
  *  catches it. Handlers only — no part draws differently for having one. What a
@@ -51,8 +50,10 @@ function Tap({ onClick, title, current, drag, className, style, children }: {
   const here = current ? ('page' as const) : undefined;
   if (!onClick) return <div className={className} style={style} title={title} aria-current={here} {...drag}>{children}</div>;
   return (
-    <button type="button" className={className} onClick={onClick} title={title} aria-current={here} {...drag}
-      style={{ ...style, border: style.border ?? 'none', textAlign: 'left', cursor: 'pointer', font: 'inherit' }}>
+    <button type="button" className={className}
+      onClick={(e) => { e.stopPropagation(); onClick(); }}
+      title={title} aria-current={here} {...drag}
+      style={{ font: 'inherit', border: 'none', textAlign: 'left', cursor: 'pointer', ...style }}>
       {children}
     </button>
   );
@@ -332,117 +333,6 @@ export function Button({ label, face = 'ink', icon, small, wide, disabled, onCli
   );
 }
 
-// ── 4 · tab ─────────────────────────────────────────────────────────────────
-
-export interface TabItem {
-  key: string;
-  label: string;
-  /** The number the frames put after the word: `Chats 6`. */
-  count?: number | string | null;
-}
-
-/** Overview · Board · Chats, over a project. Web14 W6 and Web12 W2: a track of
- *  `s1` at `border-radius:12px; padding:3px`, each tab `padding:8px 18px` at
- *  `500 13.5px`, and the selected one a card sitting in that well — `s2` at
- *  `border-radius:9px`, the others in `ink2`. */
-export function Tabs({ tabs, value, onChange, style }: {
-  tabs: TabItem[];
-  value: string;
-  onChange?: (key: string) => void;
-  style?: React.CSSProperties;
-}) {
-  return (
-    <div role="tablist" style={{
-      flex: 'none', display: 'flex', background: T.s1, borderRadius: RADIUS.tab, padding: 3,
-      fontSize: 13.5, fontWeight: 500, ...style,
-    }}>
-      {tabs.map((tab) => {
-        const on = tab.key === value;
-        return (
-          <button
-            key={tab.key} type="button" role="tab" aria-selected={on}
-            onClick={onChange && (() => onChange(tab.key))}
-            style={{
-              padding: '8px 18px', border: 'none', borderRadius: on ? RADIUS.well : 0,
-              background: on ? T.s2 : 'transparent', color: on ? T.ink : T.ink2,
-              font: 'inherit', cursor: onChange ? 'pointer' : 'default', whiteSpace: 'nowrap',
-            }}
-          >
-            {tab.label}
-            {tab.count != null && <span style={{ ...mono, marginLeft: 7, color: T.ink3 }}>{tab.count}</span>}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
-// ── 5 · column tab ──────────────────────────────────────────────────────────
-
-/** One column of the board. On a phone the four columns are four tabs and the
- *  tabs are the drop targets; on the desktop there is room for the columns
- *  themselves, so the tab and the column are the same thing and this is it.
- *
- *  Web12 W2 and Web14 W9: `border-radius:16px; padding:12px; gap:10px`, the
- *  head `padding:2px 4px 6px` with the name at `600 14px`, a mono count 8 pt
- *  after it and a mono aside — `someday`, `agents working` — at the far end.
- *  The column that has work in it carries a faint green wash (the frames write
- *  it a third of the weight of `--runBg`, which is the one green wash the table
- *  has), and while a card is in the air every column that would take it shows a
- *  `1.5px dashed var(--line2)` outline and the one under the cursor turns green. */
-export function ColumnTab({
-  label, count, sub, live, dragging, dropping, onClick, drag, style, children,
-}: {
-  label: string;
-  count?: number | string | null;
-  /** The mono aside at the far end. */
-  sub?: string | null;
-  /** Work is happening in this column. */
-  live?: boolean;
-  /** A card is in the air: every column says whether it would take it. */
-  dragging?: boolean;
-  /** This is the one under the cursor. */
-  dropping?: boolean;
-  onClick?: () => void;
-  /** The column is the drop target, so the handlers go on the whole of it and
-   *  not on the head that names it. */
-  drag?: DragProps;
-  style?: React.CSSProperties;
-  children?: React.ReactNode;
-}) {
-  const edge = dropping ? T.run : dragging ? T.line2 : null;
-  return (
-    <div {...drag} style={{
-      display: 'flex', flexDirection: 'column', gap: 10, minHeight: 0, minWidth: 0,
-      borderRadius: RADIUS.card, padding: 12, boxSizing: 'border-box',
-      background: dropping || live ? T.runBg : 'transparent',
-      border: edge ? `1.5px ${dropping ? 'solid' : 'dashed'} ${edge}` : '1.5px solid transparent',
-      ...style,
-    }}>
-      <button
-        type="button" role="tab" aria-selected={!!dropping} onClick={onClick}
-        style={{
-          display: 'flex', alignItems: 'baseline', gap: 8, padding: '2px 4px 6px',
-          background: 'transparent', border: 'none', font: 'inherit',
-          cursor: onClick ? 'pointer' : 'default', color: dropping ? T.run : T.ink,
-        }}
-      >
-        <span style={{ fontSize: 14, fontWeight: 600, whiteSpace: 'nowrap' }}>{label}</span>
-        {count != null && (
-          <span style={{ ...mono, fontSize: 12, color: dropping ? T.run : T.ink3 }}>{count}</span>
-        )}
-        {!!sub && (
-          <span style={{
-            ...mono, fontSize: 11, color: T.ink3, marginLeft: 'auto',
-            whiteSpace: 'nowrap', flex: 'none',
-          }}>{sub}</span>
-        )}
-      </button>
-      {children}
-    </div>
-  );
-}
-
 // ── 6 · status dot ──────────────────────────────────────────────────────────
 
 /** The smallest thing on a screen that carries a state: `width:7px;height:7px;
@@ -527,67 +417,20 @@ export function ExecutorBadge({ executor, size = SIZE.executor, style }: {
 /** A project's letter: `.dv-mono` — the letter in ink on the second surface,
  *  inside the 1px edge every surface wears. No colour: projects are told apart
  *  by name. */
-export function Monogram({ name, index, size = SIZE.monogram, style }: {
+export function Monogram({ name, size = SIZE.monogram, style }: {
   name: string;
-  /** The project's place in the list being drawn. Kept for the callers; the
-   *  monogram no longer changes with it. */
-  index?: number | null;
   size?: number;
   style?: React.CSSProperties;
 }) {
   return (
     <span style={{
       flex: 'none', width: size, height: size, borderRadius: Math.min(RADIUS.sm, Math.round(size * 0.3)),
-      background: monogram(name, index), color: T.ink, border: `1px solid ${T.line}`,
+      background: monogram(name), color: T.ink, border: `1px solid ${T.line}`,
       boxSizing: 'border-box',
       display: 'flex', alignItems: 'center', justifyContent: 'center',
       fontSize: Math.round(size * 0.45), fontWeight: 600,
       ...style,
     }}>{(name.trim()[0] ?? '?').toUpperCase()}</span>
-  );
-}
-
-// ── 8 · counter ─────────────────────────────────────────────────────────────
-
-/** One of the four numbers across the top of the Dashboard.
- *
- *  Web12 W1: `border-radius:14px; padding:14px 16px`, the number in mono at
- *  `500 32px/1` and its name 10 pt under it at `500 13px`. A counter that is at
- *  zero drops its tint and its colour and goes grey on `s1` — Web13 W3 is the
- *  same four tiles on a calm morning, and the difference between the two is
- *  this component's whole behaviour.
- *
- *  `ring` outlines the tile in its tone instead of washing it, which is how
- *  "2 agents nobody has heard from" is told apart from "2 things need you": the
- *  same colour, and not the same kind of fact. */
-export function Counter({ value, label, tone, ring, onClick, style }: {
-  value: number | string;
-  label: React.ReactNode;
-  /** What it is a count of. Ignored while the count is 0. */
-  tone?: Tone;
-  ring?: boolean;
-  onClick?: () => void;
-  style?: React.CSSProperties;
-}) {
-  const zero = value === 0 || value === '0';
-  const t = tone && !zero ? toneColours(tone) : null;
-  return (
-    <Tap onClick={onClick} style={{
-      flex: 1, minWidth: 0, boxSizing: 'border-box',
-      borderRadius: RADIUS.tile, padding: '14px 16px',
-      background: t && !ring ? t.bg : ring ? 'transparent' : T.s1,
-      boxShadow: t && ring ? `0 0 0 1.5px ${t.fg}` : undefined,
-      ...style,
-    }}>
-      <div style={{
-        ...mono, fontSize: 32, lineHeight: 1, fontWeight: 500,
-        color: t ? t.fg : zero ? T.ink3 : T.ink,
-      }}>{value}</div>
-      <div style={{
-        fontSize: 13, fontWeight: 500, marginTop: 10, color: t ? t.fg : T.ink2,
-        whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-      }}>{label}</div>
-    </Tap>
   );
 }
 
@@ -748,7 +591,7 @@ export function SidePanel({ title, note, items, value, onChange, style }: {
               display: 'flex', alignItems: 'center', gap: 10, width: '100%', boxSizing: 'border-box',
               height: SIZE.sideRow, padding: '0 12px', borderRadius: RADIUS.nav, border: 'none',
               background: on ? T.s2 : 'transparent', color: on ? T.ink : T.ink2,
-              fontSize: 14, fontWeight: 500, font: 'inherit',
+              font: 'inherit', fontSize: 14, fontWeight: 500,
               cursor: onChange ? 'pointer' : 'default', textAlign: 'left',
             }}
           >
@@ -762,164 +605,6 @@ export function SidePanel({ title, note, items, value, onChange, style }: {
         );
       })}
     </nav>
-  );
-}
-
-// ── 12 · the top bar ────────────────────────────────────────────────────────
-
-/** The bar every desktop screen hangs under, and the three parts that stand in
- *  it.
- *
- *  Web14 W6 and all eight frames of Web15 draw the same bar: `height:58px;
- *  border-bottom:1px solid var(--line); padding:0 20px; gap:14px`, opening on
- *  the wordmark in mono at `600 13px` with `margin-right:6px`. Web12 W1 and
- *  Web13 W3 — the first desktop pair — draw it one step earlier, at 56 pt and
- *  with the third place set as a word at the far end rather than as an item
- *  beside the other two; the thirteen later frames are the same bar with that
- *  third place promoted, and they are the ones `SIZE.topBar`, `SIZE.navItem`
- *  and `RADIUS.nav` were measured off. So this is the thirteen's bar, holding
- *  everything W1 and W3 hold.
- *
- *  The wordmark is drawn here rather than passed in, because there is no frame
- *  in which the bar does not open on it. */
-export function TopBar({ children, style }: {
-  children?: React.ReactNode;
-  style?: React.CSSProperties;
-}) {
-  return (
-    <header style={{
-      flex: 'none', boxSizing: 'border-box', height: SIZE.topBar, minWidth: 0,
-      display: 'flex', alignItems: 'center', gap: 14, padding: '0 20px',
-      borderBottom: `1px solid ${T.line}`, background: T.bg, color: T.ink,
-      ...style,
-    }}>
-      <Wordmark />
-      {children}
-    </header>
-  );
-}
-
-/** The mark: the turquoise Divan seal, the same file the top line, the tab
- *  and the home-screen icon show (`public/divan-seal.png`, cut out of the
- *  supplied artwork with its paper made transparent). It is artwork, not
- *  geometry, so it keeps its own ink in both themes; the turquoise reads on the
- *  light and the dark canvas alike. */
-export function DivanMark({ size = SIZE.mark, style }: {
-  size?: number;
-  style?: React.CSSProperties;
-}) {
-  useBrand();
-  // A brand pack's logo stands in for the seal (lib/brand.ts).
-  return (
-    <img src={brandLogo() ?? '/divan-seal.png'} width={size} height={size} alt="" aria-hidden="true"
-      style={{ flex: 'none', display: 'block', ...style }} />
-  );
-}
-
-/** …and the mark with the name beside it, which is what the bar opens on.
- *
- *  It used to be the word `divan` in 13 pt mono, which is the size of a caption:
- *  the product's own name was the smallest text on its own screen. So it is set
- *  the way a name is — 19 pt, the page-title weight, the page-title tracking —
- *  and the mark is sized to the cap height beside it rather than to the bar, so
- *  the two read as one object. Under 900 pt the word goes and the mark stays;
- *  the bar needs that room for the three places and the machine chip. */
-export function Wordmark({ style }: { style?: React.CSSProperties }) {
-  return (
-    <span style={{
-      flex: 'none', display: 'flex', alignItems: 'center', gap: 8, marginRight: 8,
-      color: T.ink, ...style,
-    }}>
-      <DivanMark size={SIZE.logo} />
-      <span className="dv-wordmark" style={{
-        fontSize: 19, fontWeight: 600, letterSpacing: '-.02em', lineHeight: 1,
-      }}>{brandShortName()}</span>
-    </span>
-  );
-}
-
-/** One of the three places, in the bar: `height:34px; border-radius:10px;
- *  padding:0 12px; gap:7px` at `500 14px` with a 17 pt glyph, the one you are
- *  in filled with `s2` in the primary ink and the other two in `ink3`. Web14 W6
- *  is Dashboard, Web15 W12 is Machine, and between them all three faces are
- *  drawn. */
-export function NavItem({ label, icon, on, dot, onClick, title, style }: {
-  label: React.ReactNode;
-  /** A path out of `P`. */
-  icon?: string;
-  on?: boolean;
-  /** Something in that place wants a person. The desktop frames draw no mark on
-   *  a nav item — every one of them is a screen with the trouble in plain sight
-   *  — so this is the phone's, Mobile1 V1, whose tab bar carries the same dot
-   *  for the same reason: a panel is not always looking at the place the thing
-   *  happened in. */
-  dot?: State | null;
-  onClick?: () => void;
-  title?: string;
-  style?: React.CSSProperties;
-}) {
-  const colour = on ? T.ink : T.ink3;
-  return (
-    <Tap onClick={onClick} title={title} current={on} style={{
-      flex: 'none', boxSizing: 'border-box', height: SIZE.navItem, padding: '0 12px',
-      borderRadius: RADIUS.nav, display: 'inline-flex', alignItems: 'center', gap: 7,
-      fontSize: 14, fontWeight: 500, whiteSpace: 'nowrap',
-      background: on ? T.s2 : 'transparent', color: colour,
-      ...style,
-    }}>
-      {!!icon && <Icon path={icon} size={SIZE.rowIcon} color={colour} />}
-      {label}
-      {!!dot && <StatusDot state={dot} />}
-    </Tap>
-  );
-}
-
-/** The rule between the places and the project chips: `width:1px; height:22px`
- *  in `line2`, in every frame that draws both. */
-export function BarDivider({ style }: { style?: React.CSSProperties }) {
-  return <div style={{ flex: 'none', width: 1, height: 22, background: T.line2, ...style }} />;
-}
-
-/** What the far end of the bar says, as opposed to where it goes: Web15's
- *  `mini unreachable · 2h 14m · quota 64%`, drawn `height:30px;
- *  border-radius:9px; padding:0 12px; gap:8px` at `500 11.5px` mono — on `s1`
- *  in `ink2` when it is a fact, and washed in a tone when it is a state. */
-export function BarChip({ label, tone, icon, onClick, title, style }: {
-  label: React.ReactNode;
-  tone?: Tone;
-  /** A path out of `P`, drawn in front at the mono line's own size. */
-  icon?: string;
-  onClick?: () => void;
-  title?: string;
-  style?: React.CSSProperties;
-}) {
-  const t = tone ? toneColours(tone) : null;
-  const colour = t ? t.fg : T.ink2;
-  return (
-    <Tap onClick={onClick} title={title} style={{
-      ...mono, flex: 'none', boxSizing: 'border-box', height: SIZE.barChip, padding: '0 12px',
-      borderRadius: RADIUS.well, display: 'inline-flex', alignItems: 'center', gap: 8,
-      fontSize: 11.5, fontWeight: 500, whiteSpace: 'nowrap',
-      background: t ? t.bg : T.s1, color: colour,
-      ...style,
-    }}>
-      {!!icon && <Icon path={icon} size={14} color={colour} />}
-      {label}
-    </Tap>
-  );
-}
-
-/** The clock at that end, which is the one thing in the bar that is neither a
- *  place nor a chip: Web12 W1's `Mon 28 Sep · 23:14` at `400 12px` mono in
- *  `ink3`, with nothing behind it. */
-export function BarStamp({ children, style }: {
-  children?: React.ReactNode;
-  style?: React.CSSProperties;
-}) {
-  return (
-    <span style={{
-      ...mono, flex: 'none', fontSize: 12, fontWeight: 400, color: T.ink3, whiteSpace: 'nowrap', ...style,
-    }}>{children}</span>
   );
 }
 
@@ -1070,13 +755,7 @@ export function PanelHead({ lead, title, badge, tone = 'amber', note, grab, extr
 
 /** The two characters at the end of a panel's head, at the frame's own
  *  `500 15px` mono in the meta grey. */
-export function HeadGlyph({ label, title, onClick }: {
-  label: string; title: string; onClick: () => void;
-}) {
-  return <HeadButton label={label} title={title} onClick={onClick} />;
-}
-
-function HeadButton({ label, title, onClick }: { label: string; title: string; onClick: () => void }) {
+export function HeadButton({ label, title, onClick }: { label: string; title: string; onClick: () => void }) {
   return (
     <button type="button" onClick={onClick} title={title} aria-label={title} style={{
       ...mono, background: 'transparent', border: 'none', padding: 0, cursor: 'pointer',
@@ -1218,86 +897,6 @@ export function DockMore({ n, onClick, title }: { n: number; onClick?: () => voi
   );
 }
 
-// ── 16 · the command bar ────────────────────────────────────────────────────
-
-/** The bar across the bottom of every desktop frame: `width:420px;
- *  height:52px; border-radius:26px` on the second surface, a line around it and
- *  a long fall, the placeholder at `400 15px` in the meta grey, the key that
- *  opens it in mono at the far end, and a 36 pt round button after that.
- *
- *  It is a **field**, which is what the frame draws: a placeholder, a send
- *  button and a key that says the bar can be reached from the keyboard. What is
- *  typed into it is said — it is the one composer on the page that is not
- *  already in a conversation — so the return key and the arrow do the same
- *  thing, and the arrow is a button only while there is something to send — an
- *  empty composer's send is not faded, it is simply not a button, which is the
- *  same thing said without a colour nobody can read. It says it in colour too,
- *  and in the panel's own way: a send that would send is the accent disc the
- *  chat's composer has always used — the same 36 pt circle, the same fill, a
- *  white glyph on it — and at rest it is the hairline fill the frame draws. One
- *  send button in the product, in two places.
- *
- *  One deviation from the frame, and it is the palette's own rule: the artboard
- *  draws the glyph in the *page* colour on that hairline fill — an empty
- *  composer whose send is not available yet — which composites to 2.2:1 in the
- *  dark and 1.6:1 in the light. Nothing in this panel is drawn at a weight that
- *  cannot be read, so the arrow takes the primary ink on the same fill. */
-export function CommandBar({ placeholder, shortcut = '⌘K', value, onChange, onSend, field, style, after }: {
-  placeholder: string;
-  shortcut?: string;
-  value?: string;
-  /** Given, the bar is the field it looks like; left out — the gallery, a
-   *  frame — it is the same box with its placeholder drawn in it. */
-  onChange?: (text: string) => void;
-  onSend?: () => void;
-  field?: React.Ref<HTMLInputElement>;
-  style?: React.CSSProperties;
-  /** Drawn just before the send disc: the microphone (`components/Mic.tsx`). */
-  after?: React.ReactNode;
-}) {
-  const text = value ?? '';
-  const ready = !!text.trim() && !!onSend;
-  return (
-    <div style={{
-      width: SIZE.bar, height: SIZE.barTall, boxSizing: 'border-box',
-      borderRadius: RADIUS.bar, background: T.s2,
-      boxShadow: `0 0 0 1px ${T.line2}, 0 14px 36px ${T.sh}`,
-      display: 'flex', alignItems: 'center', gap: 10, padding: '0 8px 0 20px', ...style,
-    }}>
-      {onChange ? (
-        <input
-          ref={field} type="text" value={text} placeholder={placeholder} aria-label={placeholder}
-          onChange={(e) => onChange(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key !== 'Enter' || !ready) return;
-            e.preventDefault();
-            onSend!();
-          }}
-          style={{
-            flex: 1, minWidth: 0, background: 'transparent', border: 'none', outline: 'none',
-            fontFamily: 'inherit', fontSize: 15, color: T.ink,
-          }}
-        />
-      ) : (
-        <span style={{
-          flex: 1, minWidth: 0, fontSize: 15, color: T.ink3,
-          whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-        }}>{placeholder}</span>
-      )}
-      <span style={{ ...mono, fontSize: 11, color: T.ink3, flex: 'none' }}>{shortcut}</span>
-      {after}
-      <Tap
-        onClick={ready ? onSend : undefined} title={ready ? tl('divanSend') : undefined}
-        style={{
-          flex: 'none', width: SIZE.send, height: SIZE.send, borderRadius: SIZE.send / 2,
-          background: ready ? T.ink : T.line2, color: ready ? T.onInk : T.ink,
-          display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 15, fontWeight: 600,
-        }}
-      >↑</Tap>
-    </div>
-  );
-}
-
 // ── 17 · the word in a card's corner ────────────────────────────────────────
 
 /** The worst true thing about a product, in the corner of its card: `500 11px`
@@ -1318,172 +917,6 @@ export function Tag({ mark, label, tone = 'ink3', style }: {
       ...mono, flex: 'none', fontSize: 11, fontWeight: 500, whiteSpace: 'nowrap',
       color: t.fg, background: t.bg, padding: '4px 8px', borderRadius: RADIUS.chip, ...style,
     }}>{mark ? `${mark} ` : ''}{label}</span>
-  );
-}
-
-// ── 18 · a line of the agent roster ─────────────────────────────────────────
-
-/** Who is on what, where — one line of Web12 W1's right-hand column:
- *  `grid-template-columns:14px 52px 18px minmax(0,1fr); gap:8px; padding:7px 0`
- *  over a hairline, the state's character at `700 12px` mono in its own colour,
- *  the kind of worker at `500 11.5px` mono, the product's monogram at 18 pt and
- *  what it is doing in `ink2`.
- *
- *  Four columns rather than a sentence, so that the eye reads down them: five
- *  agents on four products is a table, and a table read sideways is five
- *  sentences. */
-export function RosterRow({ mark, tone = 'run', who, lead, text, first, onClick, title }: {
-  mark: string;
-  tone?: Tone;
-  /** `Coder`, `Branch`, `Research`. */
-  who: React.ReactNode;
-  /** The product's monogram. */
-  lead?: React.ReactNode;
-  text: React.ReactNode;
-  /** The first row of the roster has no line above it. */
-  first?: boolean;
-  onClick?: () => void;
-  title?: string;
-}) {
-  return (
-    <Tap onClick={onClick} title={title} style={{
-      display: 'grid', gridTemplateColumns: '14px 52px 18px minmax(0,1fr)', gap: 8,
-      alignItems: 'center', padding: '7px 0', width: '100%', boxSizing: 'border-box',
-      borderTop: first ? undefined : `1px solid ${T.line}`, color: T.ink,
-    }}>
-      <span style={{ ...mono, fontSize: 12, fontWeight: 700, color: toneColours(tone).fg }}>{mark}</span>
-      <span style={{ ...mono, fontSize: 11.5, fontWeight: 500, whiteSpace: 'nowrap' }}>{who}</span>
-      {lead ?? <span />}
-      <span style={{
-        fontSize: 12.5, color: T.ink2, minWidth: 0,
-        whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-      }}>{text}</span>
-    </Tap>
-  );
-}
-
-// ── 19 · the numbers under a name ───────────────────────────────────────────
-
-/** Two or three figures in three fixed slots: a branch card's own numbers
- *  (Web14 W6) and the same block again across the top of that branch's page
- *  (Web14 W7), where it sits against the title.
- *
- *  `grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px`, each figure a
- *  `500 17px` mono number tightened by `-.01em` over a `400 10.5px` mono label
- *  in `ink3`. The slots stay fixed at three: a branch with two numbers leaves
- *  the third empty, which is the frames' own arrangement and the reason a card
- *  with fewer figures still reads as complete rather than broken. A figure can
- *  carry a state — Web14 W7's `212/214 tests` is red — and takes the ordinary
- *  ink where it carries none. */
-export function Figures({ figures, slots = 3, style }: {
-  figures: { value: React.ReactNode; label: string; tone?: Tone }[];
-  slots?: number;
-  style?: React.CSSProperties;
-}) {
-  return (
-    <div style={{
-      display: 'grid', gridTemplateColumns: `repeat(${slots}, minmax(0, 1fr))`, gap: 8, ...style,
-    }}>
-      {Array.from({ length: Math.max(slots, figures.length) }, (_, i) => figures[i]).map((f, i) => (
-        <div key={i} style={{ minWidth: 0 }}>
-          {!!f && (
-            <>
-              <div style={{
-                ...mono, fontSize: 17, fontWeight: 500, letterSpacing: '-.01em',
-                whiteSpace: 'nowrap', color: f.tone ? toneColours(f.tone).fg : T.ink,
-              }}>{f.value}</div>
-              <div style={{
-                ...mono, fontSize: 10.5, color: T.ink3, marginTop: 2, whiteSpace: 'nowrap',
-              }}>{f.label}</div>
-            </>
-          )}
-        </div>
-      ))}
-    </div>
-  );
-}
-
-// ── 20 · a line with a clock in front of it ─────────────────────────────────
-
-/** What happened, and when. Web14 W6 draws two lists of them down its right-hand
- *  side — the conversations filed under a product, and what its agents did — as
- *  `grid-template-columns:62px 1fr; gap:8px` with the moment in mono at
- *  `400 11px/19px` in `ink3` and the line beside it at `400 13.5px/1.4` in
- *  `ink2`. Web14 W8's live log is the same row one step tighter (`44px`, mono
- *  throughout at `12px/1.6`), which is `code`.
- *
- *  A line can carry a state — that log's red timeout, the amber of a sentence a
- *  person said — and takes the reading grey where it carries none. */
-export function StampRow({ at, text, tone, code, style }: {
-  at: React.ReactNode;
-  text: React.ReactNode;
-  tone?: Tone | null;
-  /** The tighter, all-mono row of a live log. */
-  code?: boolean;
-  style?: React.CSSProperties;
-}) {
-  return (
-    <div style={{
-      display: 'grid', gridTemplateColumns: `${code ? 44 : 62}px minmax(0, 1fr)`, gap: 8,
-      ...style,
-    }}>
-      <span style={{
-        ...mono, fontSize: code ? 12 : 11, lineHeight: code ? 1.6 : '19px', color: T.ink3,
-        whiteSpace: 'nowrap',
-      }}>{at}</span>
-      <span style={{
-        ...(code ? mono : null), fontSize: code ? 12 : 13.5, lineHeight: code ? 1.6 : 1.4,
-        color: tone ? toneColours(tone).fg : T.ink2, minWidth: 0, overflowWrap: 'anywhere',
-      }}>{text}</span>
-    </div>
-  );
-}
-
-// ── 21 · a field of a details panel ────────────────────────────────────────
-
-/** One row of the panel down the right of Web14 W8: what it is at `400 12.5px`
- *  in `ink3` against what it says at `500 13.5px`, on
- *  `grid-template-columns:110px minmax(0,1fr); gap:10px; padding:10px 0` over a
- *  hairline. `lead` is what the frame puts in front of a value that has a face —
- *  the executor's square, the creator's circle — and `note` the quieter half of
- *  a value: `Divan` *from your chat*, `4 min ago` *by Coder*. */
-export function FieldRow({ label, value, lead, note, first, onClick, title, style }: {
-  label: React.ReactNode;
-  value: React.ReactNode;
-  lead?: React.ReactNode;
-  note?: React.ReactNode;
-  /** The first row of the panel has no line above it. */
-  first?: boolean;
-  /** A row that is also how that field is changed. The frames draw no
-   *  difference for it — a row is a row — so what says it is pressable is the
-   *  cursor and the fact that it answers to a keyboard. */
-  onClick?: () => void;
-  title?: string;
-  style?: React.CSSProperties;
-}) {
-  const Row: any = onClick ? 'button' : 'div';
-  return (
-    <Row
-      {...(onClick ? { type: 'button', onClick, title } : {})}
-      style={{
-      display: 'grid', gridTemplateColumns: '110px minmax(0, 1fr)', gap: 10, alignItems: 'center',
-      padding: '10px 0', borderTop: first ? undefined : `1px solid ${T.line}`, minWidth: 0,
-      ...(onClick ? {
-        width: '100%', background: 'transparent', border: 'none', font: 'inherit',
-        textAlign: 'left' as const, cursor: 'pointer',
-      } : {}),
-      ...style,
-    }}>
-      <span style={{ fontSize: 12.5, color: T.ink3 }}>{label}</span>
-      <span style={{
-        display: 'flex', alignItems: 'center', gap: 8, minWidth: 0,
-        fontSize: 13.5, fontWeight: 500, whiteSpace: 'nowrap', overflow: 'hidden',
-      }}>
-        {lead}
-        <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>{value}</span>
-        {!!note && <span style={{ fontSize: 12, fontWeight: 400, color: T.ink3 }}>{note}</span>}
-      </span>
-    </Row>
   );
 }
 
@@ -1592,19 +1025,35 @@ export function Table({ columns, rows, empty, style }: {
         {columns.map((c, i) => <span key={i} style={{ minWidth: 0 }}>{c.label ?? ''}</span>)}
       </div>
       {rows.map((row) => (
-        <Tap key={row.key} onClick={row.onClick} title={row.title}
+        <div key={row.key}
+          role={row.onClick ? 'button' : undefined}
+          tabIndex={row.onClick ? 0 : undefined}
+          title={row.title}
+          onClick={row.onClick && ((e) => {
+            const hit = (e.target as { closest?: (s: string) => unknown } | null)?.closest?.(
+              'button, a, input, select, textarea, [role="button"]',
+            );
+            if (hit && hit !== e.currentTarget) return;
+            e.stopPropagation();
+            row.onClick!();
+          })}
+          onKeyDown={row.onClick && ((e) => {
+            if (e.target !== e.currentTarget) return;
+            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); row.onClick!(); }
+          })}
           className={row.wash && row.tone ? 'dv-tinted' : undefined} style={{
           ...grid, alignItems: 'center', padding: '13px 18px', width: '100%',
           boxSizing: 'border-box', color: T.ink,
           borderTop: `1px solid ${T.line}`,
           background: row.wash && row.tone ? toneColours(row.tone).bg : 'transparent',
+          cursor: row.onClick ? 'pointer' : undefined,
         }}>
           {row.cells.map((cell, i) => (
             <span key={i} style={{ minWidth: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
               {cell}
             </span>
           ))}
-        </Tap>
+        </div>
       ))}
       {!rows.length && !!empty && (
         <div style={{
@@ -1775,7 +1224,7 @@ export function Choice<T extends string>({ value, options, onChange, label, styl
             style={{
               height: 30, padding: '0 14px', borderRadius: RADIUS.mark, border: 'none',
               display: 'flex', alignItems: 'center', whiteSpace: 'nowrap',
-              fontSize: 13, fontWeight: 500, font: 'inherit',
+              font: 'inherit', fontSize: 13, fontWeight: 500,
               background: on ? T.s1 : 'transparent', color: on ? T.ink : T.ink2,
               boxShadow: on ? SHADOW.lift : undefined,
               cursor: onChange ? 'pointer' : 'default',

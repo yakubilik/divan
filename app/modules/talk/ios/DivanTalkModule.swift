@@ -18,6 +18,13 @@ public class DivanTalkModule: Module {
   private var lines = 0
   private var startAllowed = false
   private var startGeneration = 0
+  private var muted = false
+  private var speaker = true
+
+  /// Whether a call or a dictation has the microphone (the voice-note module
+  /// keeps its hands off it then).
+  public static var lineUp: Bool { latest.map { !$0.ended } ?? false }
+  private static weak var latest: TalkLine?
 
   private func current() -> TalkLine? { q.sync { line } }
 
@@ -58,14 +65,21 @@ public class DivanTalkModule: Module {
         promise.reject("bad_options", "a url is needed")
         return
       }
+      let mode = (options["mode"] as? String) == "dictate" ? "dictate" : "call"
       let opt = TalkLine.Options(
         url: url, kind: (options["kind"] as? String) ?? "general", chatId: options["chatId"] as? String,
         lang: (options["lang"] as? String) ?? "en", audioFile: options["audioFile"] as? String,
-        mode: (options["mode"] as? String) == "dictate" ? "dictate" : "call")
+        mode: mode)
       // Dictation is started by a tap on the chat screen, not by the call
       // screen being ready: the call screen's gate is not its gate.
       let gated = opt.mode != "dictate"
-      let generation = self.q.sync { self.startGeneration }
+      let generation = self.q.sync { () -> Int in
+        if gated {
+          if let m = options["muted"] as? Bool { self.muted = m }
+          if let s = options["speaker"] as? Bool { self.speaker = s }
+        }
+        return self.startGeneration
+      }
       let begin = { [weak self] in
         guard let self else { return }
         self.q.async {
@@ -73,14 +87,20 @@ public class DivanTalkModule: Module {
             promise.reject("cancelled", "the call screen is no longer ready")
             return
           }
+          var lineOpt = opt
+          if gated {
+            lineOpt.muted = self.muted
+            lineOpt.speaker = self.speaker
+          }
           let (old, gone, new): (TalkLine?, TalkLine?, TalkLine) = {
             self.lines += 1
-            let fresh = TalkLine(id: self.lines, options: opt) { [weak self] event in
+            let fresh = TalkLine(id: self.lines, options: lineOpt) { [weak self] event in
               self?.sendEvent("talk", event)
             }
             let before = self.line
             let stopping = self.leaving
             self.line = fresh
+            Self.latest = fresh
             self.leaving = nil
             return (before, stopping, fresh)
           }()
@@ -137,8 +157,18 @@ public class DivanTalkModule: Module {
     /// The start and stop sounds, decoded ahead of the first tap.
     Function("setCues") { (start: String, stop: String) in Cues.load(start: start, stop: stop) }
 
-    Function("setMuted") { (on: Bool) in self.current()?.setMuted(on) }
-    Function("setSpeaker") { (on: Bool) in self.current()?.setSpeaker(on) }
+    Function("setMuted") { (on: Bool) in
+      self.q.sync {
+        self.muted = on
+        self.line?.setMuted(on)
+      }
+    }
+    Function("setSpeaker") { (on: Bool) in
+      self.q.sync {
+        self.speaker = on
+        self.line?.setSpeaker(on)
+      }
+    }
     Function("setUrl") { (url: String) in self.current()?.setUrl(url) }
     Function("confirm") { (yes: Bool, id: String) in self.current()?.confirm(yes, id) }
 

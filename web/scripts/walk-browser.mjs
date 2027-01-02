@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 export const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 /** The harness built into `build` and served; resolves to its server. */
-async function serve(build, harness, boot) {
+async function serve(build, harness, { boot = false, bare = false, style = '', routes = {} } = {}) {
   execFileSync(join(web, 'node_modules', '.bin', 'esbuild'), [
     harness, '--bundle', '--format=iife', '--jsx=automatic', '--target=es2022',
     `--outfile=${join(build, 'harness.js')}`, '--define:process.env.NODE_ENV="production"',
@@ -28,19 +28,24 @@ async function serve(build, harness, boot) {
   const shell = readFileSync(join(web, 'index.html'), 'utf8');
   const head = shell.match(/<head>([\s\S]*?)<\/head>/)[1];
   const root = boot ? shell.match(/<div id="root"[\s\S]*?(?=\s*<script)/)[0]
+    : bare ? '<div id="root"></div>'
     : '<div id="root" class="dv-root dv-ambient" data-theme="dark"></div>';
+  const css = existsSync(join(build, 'harness.css')) ? '<link rel="stylesheet" href="/harness.css">' : '';
+  const extra = style ? `<style>${style}</style>` : '';
   writeFileSync(join(build, 'index.html'),
-    `<!doctype html><html lang="en"><head>${head}<link rel="stylesheet" href="/harness.css"></head>`
+    `<!doctype html><html lang="en"><head>${head}${css}${extra}</head>`
     + `<body>${root}<script src="/harness.js"></script></body></html>`);
 
   const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml',
-                  '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.png': 'image/png' };
+                  '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.png': 'image/png', '.jpg': 'image/jpeg' };
   const server = createServer((req, res) => {
     const pathname = decodeURIComponent(new URL(req.url, 'http://x').pathname);
     if (pathname === '/__blank.html') { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<!doctype html>'); return; }
+    const mapped = routes[pathname];
     const local = join(build, pathname);
     const pub = join(web, 'public', pathname);
-    const file = extname(pathname) && existsSync(local) ? local
+    const file = mapped && existsSync(mapped) ? mapped
+      : extname(pathname) && existsSync(local) ? local
       : extname(pathname) && existsSync(pub) ? pub : join(build, 'index.html');
     res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream' });
     res.end(readFileSync(file));
@@ -49,24 +54,35 @@ async function serve(build, harness, boot) {
   return server;
 }
 
-export async function launch(name, { harness = 'scripts/walk-harness.tsx', boot = false, gl = false, at = '' } = {}) {
-  const build = join(web, '.test-build', name);
-  rmSync(build, { recursive: true, force: true });
-  mkdirSync(build, { recursive: true });
-  const chrome = [
+export function findChrome() {
+  return [
     process.env.CHROME,
+    '/opt/browsers/chrome-bin',
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     '/Applications/Chromium.app/Contents/MacOS/Chromium',
     '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
-    '/usr/bin/google-chrome', '/usr/bin/chromium',
-  ].filter(Boolean).find((p) => existsSync(p));
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+  ].filter(Boolean).find((p) => existsSync(p)) ?? null;
+}
+
+export async function launch(
+  name,
+  { harness = 'scripts/walk-harness.tsx', boot = false, bare = false, style = '', routes = {}, gl = false, at = '', flags = [] } = {},
+) {
+  const build = join(web, '.test-build', name);
+  rmSync(build, { recursive: true, force: true });
+  mkdirSync(build, { recursive: true });
+  const chrome = findChrome();
   if (!chrome) { console.error('no browser found — set CHROME to one'); process.exit(2); }
 
-  const server = at ? null : await serve(build, harness, boot);
+  const server = at ? null : await serve(build, harness, { boot, bare, style, routes });
   const origin = at ? new URL(at).origin : `http://127.0.0.1:${server.address().port}`;
 
   const browser = spawn(chrome, ['--headless=new', '--use-mock-keychain',
-    ...(gl ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : ['--disable-gpu']), '--no-first-run', '--no-default-browser-check',
+    ...(gl ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : ['--disable-gpu']),
+    ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
+    '--no-first-run', '--no-default-browser-check', ...flags,
     '--remote-debugging-port=0', `--user-data-dir=${join(build, 'profile')}`, '--window-size=1440,900', 'about:blank'],
   { stdio: ['ignore', 'ignore', 'pipe'] });
   process.once('exit', () => browser.kill());   // also when nothing below gets as far as close()
@@ -78,6 +94,7 @@ export async function launch(name, { harness = 'scripts/walk-harness.tsx', boot 
       const m = buf.match(/ws:\/\/[^\s]+/);
       if (m) { clearTimeout(timer); done(m[0]); }
     });
+    browser.once('exit', (code) => { clearTimeout(timer); fail(new Error(`the browser stopped (${code})`)); });
   });
   const ws = new WebSocket(endpoint);
   await new Promise((done, fail) => { ws.onopen = done; ws.onerror = fail; });
@@ -178,11 +195,28 @@ export async function launch(name, { harness = 'scripts/walk-harness.tsx', boot 
     const stop = () => { clearTimeout(timer); listeners.splice(listeners.indexOf(heard), 1); };
     listeners.push(heard);
   });
-  const close = () => {
-    ws.close(); browser.kill(); server?.close();
-    if (at) browser.once('exit', () => rmSync(build, { recursive: true, force: true }));   // nothing to look at in it
+  const listen = (fn) => {
+    listeners.push(fn);
+    return () => { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); };
   };
-  return { page, evaluate, settle, size, cold, reload, shot, drain, next, close, origin, build };
+  let closed = false;
+  const close = () => {
+    if (closed) return Promise.resolve();
+    closed = true;
+    try { ws.close(); } catch { /* already closed */ }
+    server?.close();
+    const gone = browser.exitCode !== null || browser.signalCode !== null
+      ? Promise.resolve()
+      : new Promise((done) => {
+          const killTimer = setTimeout(() => { try { browser.kill('SIGKILL'); } catch {} done(); }, 5000);
+          killTimer.unref();
+          browser.once('exit', () => { clearTimeout(killTimer); done(); });
+        });
+    try { browser.kill(); } catch { /* already gone */ }
+    if (at) gone.then(() => rmSync(build, { recursive: true, force: true }));
+    return gone;
+  };
+  return { cdp, sessionId, targetId, listen, page, evaluate, settle, size, cold, reload, shot, drain, next, close, origin, build };
 }
 
 export function checker() {

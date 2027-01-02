@@ -186,7 +186,7 @@ class Stt:
         for temp in (0.0, 0.2, 0.4):
             opt = self._dec.DecodingOptions(language=lang, task="transcribe", temperature=temp,
                                             without_timestamps=True, prompt=(hints or {}).get(lang) or None, fp16=True,
-                                            sample_len=120)
+                                            sample_len=220)
             res = self._dec.decode(self.model, feats, opt)[0]
             # Words left in the language's own letters, or nothing was said.
             readable = bool(own_script(res.text, lang).strip()) or not res.text.strip()

@@ -3,7 +3,8 @@
  *  stays tall and a landscape one stays wide. Only a shape more extreme than
  *  the frame allows is clamped, and only then is anything cropped.
  *
- *  Pure, so `scripts/test-media.cjs` checks it without a phone. */
+ *  Kept byte for byte identical in `app/src/media-size.ts` and
+ *  `web/src/lib/media-size.ts` so both clients draw the same bubble. */
 
 export interface Bounds { maxW: number; maxH: number; minW: number; minH: number }
 
@@ -34,7 +35,7 @@ export function bubbleSize(w: number | null | undefined, h: number | null | unde
   return { width, height, cropped: fw < b.minW || fh < b.minH };
 }
 
-const IMAGE_EXT = /\.(png|jpe?g|gif|webp|heic|heif)$/i;
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp|heic|heif|avif)$/i;
 const VIDEO_EXT = /\.(mp4|mov|m4v|webm)$/i;
 
 /** What the full-screen viewer pages through: photos and videos, in order. */
@@ -54,7 +55,7 @@ export function viewerSources(a: { localUri?: string; path?: string; view?: stri
   const out: string[] = [];
   const add = (u: string | null | undefined) => { if (u && !out.includes(u)) out.push(u); };
   add(a.localUri);
-  if (a.path) add(url(a.path));
-  if (a.view) add(url(a.view));
+  if (a.path) add(/^https?:\/\//i.test(a.path) ? a.path : url(a.path));
+  if (a.view) add(/^https?:\/\//i.test(a.view) ? a.view : url(a.view));
   return out;
 }

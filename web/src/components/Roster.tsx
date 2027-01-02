@@ -389,14 +389,14 @@ function RunsOn({ cat, model, effort, onPick }: {
   const efforts = modelEfforts(cat, model ?? models[0]?.id ?? null);
   return (
     <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 6 }}>
-      <select aria-label="Model" value={model ?? ''} onChange={(e) => onPick({ model: e.target.value })} style={field}>
-        <option value="">Default</option>
+      <select aria-label={tl('fieldsModel')} value={model ?? ''} onChange={(e) => onPick({ model: e.target.value })} style={field}>
+        <option value="">{tl('rosterDefault')}</option>
         {models.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
-        {model && !models.some((m) => m.id === model) && <option value={model}>{model} (no longer offered)</option>}
+        {model && !models.some((m) => m.id === model) && <option value={model}>{tl('rosterNoLongerOffered', { model })}</option>}
       </select>
-      <select aria-label="Effort" value={effort ?? ''} onChange={(e) => onPick({ effort: e.target.value })}
+      <select aria-label={tl('fieldsEffort')} value={effort ?? ''} onChange={(e) => onPick({ effort: e.target.value })}
         disabled={!efforts.length && !effort} style={field}>
-        <option value="">Default effort</option>
+        <option value="">{tl('rosterDefaultEffort')}</option>
         {efforts.map((x) => <option key={x} value={x}>{x}</option>)}
         {effort && !efforts.includes(effort) && <option value={effort}>{effort}</option>}
       </select>
@@ -571,7 +571,7 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat, onOpenRun }: {
         <Label>{tl('rosterSpeaksUp')}</Label>
         <SpeaksUp value={r.proactivity} onPick={(v) => void set({ proactivity: v })} />
 
-        <Label>RUNS ON</Label>
+        <Label>{tl('rosterRunsOn')}</Label>
         <RunsOn cat={catalog?.[(r.provider || 'claude') as Provider]} model={r.model ?? null} effort={r.effort ?? null}
           onPick={(data) => void set(data)} />
 

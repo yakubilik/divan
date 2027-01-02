@@ -5,25 +5,17 @@
  *  and the question one of them stopped to ask open beside it. The two frames
  *  are the same board in the two themes and differ in nothing else.
  *
- *  Three rules it is written under, and they are the Dashboard's own:
+ *  Two rules it is written under, and they are the Dashboard's own:
  *
  *   · **the open board is what a merged view carries.** The daemon leaves
  *     `done` out of `snapshot.cards` — that column grows for ever — and sends
- *     the number instead. So every column says how much of itself it is not
- *     carrying, the way the frame's own columns do (`+ 45 more`): on Done that
- *     is all of it, and on the other three it is normally nothing.
- *   · **nothing on a ticket is composed here.** The words under a name are the
- *     design's (`EXECUTORS`), the mark is the state the mirror wrote, and a
- *     card with nothing to say carries no mark rather than an invented one.
- *     There is no progress figure anywhere in the protocol, so the frame's
- *     `Running 3/5` is drawn as `Running` and a fraction nobody measured is not
- *     drawn at all.
- *   · **a card that has been moved stays moved.** A drop is answered by the
- *     machine that holds the board, and the board is re-read on a slow timer;
- *     between the two the card is where the cursor put it, which is what
- *     `moved` is. The daemon's own rule, in its words: a card that springs back
- *     under a thumb is worse than one carrying a line saying why nothing
- *     started.
+ *     the number instead. On Done the count is this month's cards, and on the
+ *     other three it is the machines' own counts.
+ *   · **nothing on a ticket is composed here.** The status word is what the
+ *     mirror wrote, and a card with nothing to say carries none rather than an
+ *     invented one. There is no progress figure anywhere in the protocol, so
+ *     the frame's `Running 3/5` is drawn as `Running` and a fraction nobody
+ *     measured is not drawn at all.
  *
  *  Held without a browser by `scripts/test-board.mjs`.
  */
@@ -31,83 +23,20 @@ import type {
   BoardEvent, BoardItem, BoardItemDetail, BoardKind, BoardPriority, BoardProject, BoardSnapshot, BoardYou, DivanColumn,
 } from './protocol';
 import type { MergedCard, MergedProject } from './divan';
-import { stuck, waiting } from './divan';
 import { clock, executorWord, type Ago } from './overview';
-import { executorFace, idOf } from './sessions';
-import { EXECUTORS, STATE_MARK, STATE_TONE, type State, type Tone } from './theme';
+import { STATE_MARK, type Tone } from './theme';
 import { short } from './compose';
 import { day } from './project';
 import { question } from './ticket';
 import { locale, t as tl, type Key } from './i18n';
 
-/** Where a card has been put but the machine has not said so yet, by card id. */
-export type Moves = Record<string, DivanColumn>;
-
-// ── the mark in a ticket's corner ───────────────────────────────────────────
-
-/** What a ticket says about itself at the top right: `? Asking you`, `■ Stuck
- *  1h 12m`, `● Running`. */
-export interface CardMark { state: State; label: string; tone: Tone }
-
-/** Which tone that mark takes. A state's own (`STATE_TONE`), with the one
- *  exception Web12 W2 is explicit about: a card waiting on *you* is quiet on
- *  the board — `○ Waiting on you` in `ink2`, no wash — where in a summary line
- *  it is amber. A column of amber cards would say four things are asking when
- *  one is. */
-const QUIET_ON_A_CARD: Partial<Record<State, Tone>> = { yours: 'ink2' };
-
-const faced = (state: State, label: string): CardMark => (
-  { state, label, tone: QUIET_ON_A_CARD[state] ?? STATE_TONE[state] });
-
-export function cardMark(card: MergedCard, now: number, ago: Ago): CardMark | null {
-  const at = card.agent_status_at;
-  const since = at == null ? '' : ` ${ago(Math.max(0, now - at))}`;
-  if (card.column === 'done') return faced('done', tl('loginDone'));
-  if (stuck(card)) {
-    return faced('stuck', `${card.agent_status === 'failed' ? tl('noticeFailed') : tl('overviewStuck')}${since}`);
-  }
-  if (card.agent_status === 'asking') return faced('asking', tl('boardAskingYou'));
-  if (card.agent_status === 'running') return faced('running', `${tl('overviewRunning')}${since}`);
-  if (card.agent_status === 'verified') return faced('done', tl('boardPassedReview'));
-  if (card.agent_status === 'cancelled') return faced('quiet', tl('boardCancelled'));
-  // Dragged into In Progress, and the queue has been told to take it next —
-  // but there are only so many slots, so it is still waiting. Without this the
-  // card says nothing at all, which is what made dragging one read as a drag
-  // that did nothing.
-  if (card.column === 'in_progress' && card.ustabasi_id != null
-      && (card.agent_status ?? 'queued') === 'queued') {
-    return faced('quiet', tl('boardNextUp'));
-  }
-  // A person's own card, which is the fourth state the board's summary line
-  // counts. Queued is the fifth and carries no mark: the frame's Queued column
-  // is four plain cards.
-  if (waiting(card)) return faced('yours', tl('boardWaitingOnYou'));
-  return null;
-}
-
 // ── one ticket ──────────────────────────────────────────────────────────────
 
-/** A card as the board draws it. */
+/** A card as the product page draws it. */
 export interface Ticket {
   card: MergedCard;
-  /** The square, and the two lines beside it. */
-  face: string;
-  who: string;
-  kind: string;
-  mark: CardMark | null;
-  /** It needs a person before anything else happens to it — the daemon's own
-   *  rule — so pressing it opens that conversation. */
-  waiting: boolean;
-  /** Nothing runs on it: Web12 W2 draws it as an outline rather than a
-   *  surface. */
-  hollow: boolean;
-  /** The window this card is, where the reader asks for it. */
-  session: string;
   /** The `dv-status` word: what is actually happening to it. */
   status: Status | null;
-  /** The one sentence under the title, where there is one worth a line: what
-   *  the agent asked, or why it stopped. Empty otherwise. */
-  line: string;
   /** The mono corner: machine · how long, or the day it was finished. */
   meta: string;
 }
@@ -141,27 +70,11 @@ export function status(card: MergedCard): Status | null {
   return null;
 }
 
-export function ticket(card: MergedCard, now: number, ago: Ago): Ticket {
-  const face = executorFace(card);
-  const known = EXECUTORS[face];
-  const branch = (card.branch || '').trim();
-  const st = status(card);
+export function ticket(card: MergedCard, now: number, _ago?: Ago): Ticket {
   const stamp = card.agent_status_at ?? card.moved_at ?? null;
   return {
     card,
-    face,
-    // A branch agent is named by its branch — that is what it is — and falls
-    // back to the word for the kind where the card carries no branch.
-    who: card.executor === 'branch_agent' && branch ? branch : executorWord(card.executor),
-    kind: card.executor === 'branch_agent' && !known && branch
-      ? tl('machineBranchAgent', { branch })
-      : (known ?? EXECUTORS.unassigned).kind,
-    mark: cardMark(card, now, ago),
-    waiting: waiting(card),
-    hollow: card.executor === 'human',
-    session: idOf(card),
-    status: st,
-    line: st && (st.kind === 'ask' || st.kind === 'stuck') ? (card.agent_detail || '').trim() : '',
+    status: status(card),
     meta: card.column === 'done'
       ? day(card.moved_at ?? card.updated_at)
       : card.column === 'ice_box' || card.column === 'queued'
@@ -187,9 +100,6 @@ export const BOARD: { key: DivanColumn; label: string; sub: string }[] = [
 /** The column a card is drawn in: review folds into In Progress. */
 export const shown = (column: DivanColumn): DivanColumn => (column === 'review' ? 'in_progress' : column);
 
-/** How many finished cards Done draws before `Show N more`. */
-export const DONE_SHOWN = 3;
-
 export interface BoardColumn {
   key: DivanColumn;
   label: string;
@@ -201,16 +111,11 @@ export interface BoardColumn {
    *  are the machines' own counts, which a machine sends whole. */
   count: number;
   sub: string;
-  /** Work is happening in it. */
-  live: boolean;
-  /** Cards a machine counted and did not send: `+ 3 more`. Empty normally. */
-  more: string;
 }
 
-export function columns(p: MergedProject, now: number, ago: Ago, moved: Moves = {}): BoardColumn[] {
-  const at = (c: MergedCard) => shown(moved[c.id] ?? c.column);
+export function columns(p: MergedProject, now: number, _ago?: Ago): BoardColumn[] {
   return BOARD.map(({ key, label, sub }) => {
-    const cards = p.cards.filter((c) => at(c) === key)
+    const cards = p.cards.filter((c) => shown(c.column) === key)
       .sort((a, b) => key === 'done'
         ? ((b.moved_at ?? 0) - (a.moved_at ?? 0)) || a.title.localeCompare(b.title)
         // Review after the cards still being written, each in its own order.
@@ -218,22 +123,20 @@ export function columns(p: MergedProject, now: number, ago: Ago, moved: Moves = 
           || a.position - b.position || a.title.localeCompare(b.title));
     const said = key === 'done' ? 0
       : (p.counts[key] ?? 0) + (key === 'in_progress' ? p.counts.review ?? 0 : 0);
-    const hidden = Math.max(0, said - p.cards.filter((c) => shown(c.column) === key).length);
+    const hidden = Math.max(0, said - cards.length);
     return {
       key,
       label,
-      tickets: cards.map((c) => ticket(c, now, ago)),
+      tickets: cards.map((c) => ticket(c, now)),
       count: cards.length + hidden,
       sub,
-      live: cards.some((c) => c.agent_status === 'running'),
-      more: hidden ? tl('plusNMore', { n: hidden }) : '',
     };
   });
 }
 
 /** The four numbers of the project page's board summary, off the same columns
  *  the board draws — one reading of the board, not two. */
-export function counts(p: MergedProject, now: number, ago: Ago): { key: DivanColumn; label: string; n: number; sub: string }[] {
+export function counts(p: MergedProject, now: number, ago?: Ago): { key: DivanColumn; label: string; n: number; sub: string }[] {
   const subs: Partial<Record<DivanColumn, string>> = { queued: tl('boardNextUp2'), in_progress: tl('boardAgentsWorking') };
   return columns(p, now, ago).map((c) => ({ key: c.key, label: c.label, n: c.count, sub: subs[c.key] ?? c.sub }));
 }
@@ -242,32 +145,13 @@ export function counts(p: MergedProject, now: number, ago: Ago): { key: DivanCol
  *  worst first, at most five. */
 export const NOW_MAX = 5;
 
-export function inProgress(p: MergedProject, now: number, ago: Ago): Ticket[] {
+export function inProgress(p: MergedProject, now: number, ago?: Ago): Ticket[] {
   const rank = (t: Ticket) => ({ stuck: 0, ask: 1, review: 2, run: 3 } as Record<string, number>)[t.status?.kind ?? ''] ?? 4;
   return columns(p, now, ago)[2].tickets
     .map((t, i) => ({ t, i }))
     .sort((a, b) => rank(a.t) - rank(b.t) || a.i - b.i)
     .slice(0, NOW_MAX)
     .map((x) => x.t);
-}
-
-/** Whether this column would take the card in the air. Its own will not: the
- *  daemon reads a move into the column a card is already in as no move at all,
- *  so an outline offering one would be an affordance that cannot land. */
-export function takes(column: DivanColumn, from: DivanColumn | null): boolean {
-  return from != null && from !== column;
-}
-
-/** The moves still waiting on a machine, with the ones it has agreed to — or
- *  has lost the card of — dropped. Kept as a function so that the screen holds
- *  one rule about when an overlay stops being true rather than two. */
-export function settled(moved: Moves, cards: MergedCard[]): Moves {
-  const out: Moves = {};
-  for (const [id, column] of Object.entries(moved)) {
-    const card = cards.find((c) => c.id === id);
-    if (card && card.column !== column) out[id] = column;
-  }
-  return out;
 }
 
 // ── the company board ───────────────────────────────────────────────────────

@@ -102,3 +102,24 @@ def test_lang_get_serves_the_client_areas_only(packs):
     for code in ("", "../nl", "nl/app"):
         with pytest.raises(ValueError):
             asyncio.run(Server.h_lang_get(None, None, {"lang": code}))
+
+
+def test_updated_or_newly_installed_pack_is_served_without_reset(packs):
+    assert lang.load("nl", "app/words") == {"yes": "ja"}
+    assert lang.load("nl", "app/missing") == {}
+    assert lang.load("nl", "app/broken") == {}
+
+    (packs / "nl" / "app" / "words.json").write_text(json.dumps({"yes": "zeker", "no": "nee"}))
+    (packs / "nl" / "app" / "missing.json").write_text(json.dumps({"hello": "hoi"}))
+    (packs / "nl" / "app" / "broken.json").write_text(json.dumps({"fixed": "klaar"}))
+
+    assert lang.load("nl", "app/words") == {"yes": "zeker", "no": "nee"}
+    assert lang.load("nl", "app/missing") == {"hello": "hoi"}
+    assert lang.load("nl", "app/broken") == {"fixed": "klaar"}
+    got = asyncio.run(Server.h_lang_get(None, None, {"lang": "nl"}))
+    assert got["packs"]["app/words"] == {"yes": "zeker", "no": "nee"}
+    assert got["packs"]["app/missing"] == {"hello": "hoi"}
+    assert got["packs"]["app/broken"] == {"fixed": "klaar"}
+
+    (packs / "nl" / "app" / "missing.json").unlink()
+    assert lang.load("nl", "app/missing") == {}

@@ -1,9 +1,9 @@
 """Provider interface: one instance per chat, drives one CLI session."""
 from __future__ import annotations
 
-import inspect
-
 import asyncio
+import inspect
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
@@ -58,6 +58,9 @@ class ProviderConfig:
     # where this session is and how it is expected to sound. Built per session
     # by preamble.build, because the daemon is the only party that knows.
     preamble: str | None = None
+    # `<house-style>` block (plus any local language style pack), placed last
+    # in every provider's system prompt so it is not buried under long rules.
+    style: str | None = None
     # The chat this session belongs to, handed to the CLI as DIVAN_CHAT_ID so
     # what it runs — `ustabasi add` — can say which chat asked for it.
     chat_id: str | None = None
@@ -116,6 +119,31 @@ AUTH_FAILED_MARKERS = ("failed to authenticate", "oauth session expired",
 # chats on it and leaves it until then, and a reading with real figures, where
 # the tool gives one, goes over it.
 QUOTA_HOLD_S = 3600
+
+
+# The languages a person's message can be told apart in, each by the letters
+# only it uses and by common words of it typed without those letters. Two
+# words, or one letter, decide; anything else is English or unknown, and both
+# are left alone (Claude's language hooks and Gemini's turn reminder).
+# audit: language-data — the letters and common words the language detector looks for
+_LANGUAGES = {
+    "Turkish": (re.compile(r"[ğĞşŞıİ]"),
+                frozenset("ve bir bu ne mi mu var yok ama icin degil nasil neden simdi kanka abi tamam "
+                          "evet olur bak yap misin musun lazim bence sonra daha gibi naber hadi bunu "
+                          "sunu onu hepsi".split())),
+}
+# audit: end-language-data
+
+
+def person_language(text: str | None) -> str | None:
+    """The language `text` is written in, when it is one of `_LANGUAGES`."""
+    if not text:
+        return None
+    words = set(re.findall(r"\w+", text.lower()))
+    for name, (letters, common) in _LANGUAGES.items():
+        if letters.search(text) or len(words & common) >= 2:
+            return name
+    return None
 
 
 def is_auth_failure(text: str | None) -> bool:

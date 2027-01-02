@@ -21,8 +21,10 @@
  "settle_merge": {},
  "deliveries": [
   {"name": "Divan app", "repo": "/path/to/divan", "branch": "main",
-   "paths": ["app/"], "cmd": ["/bin/sh", "/path/to/divan/ustabasi/bin/deliver-divan.sh"],
-   "install_cmd": ["/bin/sh", "/path/to/divan/ustabasi/bin/deliver-divan.sh", "--install-only"],
+   "paths": ["app/"],
+   "cmd": ["/usr/bin/env", "DIVAN_DEVICE=<phone-devicectl-id>", "/bin/sh", "/path/to/divan/ustabasi/bin/deliver-divan.sh"],
+   "install_cmd": ["/usr/bin/env", "DIVAN_DEVICE=<phone-devicectl-id>", "/bin/sh",
+                   "/path/to/divan/ustabasi/bin/deliver-divan.sh", "--install-only"],
    "install_retry_minutes": 10,
    "build_dir": "~/projects/.ustabasi/builds/divan",
    "build_cache": ["dd"]},

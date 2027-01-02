@@ -41,13 +41,12 @@
 // many there are. So what arrives here is normally nothing, and what this file
 // guarantees is the other half — a finished card that *does* arrive is drawn
 // only while it is recent, and the column says how many it is not holding.
-import { COLUMNS, column, stuck, waiting, type DivanView, type MergedCard,
+import { COLUMNS, column, stuck, type MergedCard,
          type MergedProject } from './divan';
-import { executorKey, type Ago, type Said } from './dashboard';
-import { executorFace } from './waiting';
+import type { Said } from './dashboard';
 import { BOARD_ROUTE } from './shell';
 import type { Key } from './i18n';
-import type { BoardAssignee, BoardColumn, BoardEvent, BoardItem, BoardItemDetail, BoardKind, BoardPriority,
+import type { BoardAssignee, BoardEvent, BoardItem, BoardItemDetail, BoardKind, BoardPriority,
               BoardProject, BoardSame, BoardSnapshot, BoardSprint, BoardYou, DivanColumn } from './protocol';
 import { STATE_MARK, type Tone } from './tokens';
 
@@ -55,7 +54,7 @@ const DAY = 24 * 3600;
 
 /** What each column is called, left to right (Mobile2 V5, Mobile8 S7). */
 export const COLUMN_LABEL: Record<DivanColumn, Key> = {
-  ice_box: 'bdIceBox', queued: 'bdQueued', in_progress: 'bdInProgress', done: 'bdDone',
+  ice_box: 'bdIceBox', queued: 'bdQueued', in_progress: 'bdInProgress', review: 'bdInProgress', done: 'bdDone',
 };
 
 /** Which column a board opens on. In Progress in both frames, and it is the
@@ -89,10 +88,7 @@ export function tabs(p: MergedProject, now: number): { key: DivanColumn; label: 
   }));
 }
 
-/** How many finished cards Done draws before `Show N more`. */
-export const DONE_SHOWN = 3;
-
-/** …and the most `In progress now` lists on a product's page. */
+/** The most `In progress now` lists on a product's page. */
 export const NOW_MAX = 5;
 
 // ── the status word ─────────────────────────────────────────────────────────
@@ -107,7 +103,7 @@ export interface Status { kind: StatusKind; word: Key }
  *  knows: no fraction follows `testing`, because nothing on the wire counts a
  *  verifier's checks. A card in Ice Box carries none. */
 export function status(card: MergedCard): Status | null {
-  const col = card.column as string;
+  const col = card.column;
   if (col === 'done') {
     return card.agent_status === 'cancelled' ? { kind: 'idle', word: 'stCancelled' } : { kind: 'done', word: 'stDone' };
   }
@@ -123,18 +119,6 @@ export function status(card: MergedCard): Status | null {
   if (col === 'in_progress' && card.ustabasi_id != null) return { kind: 'idle', word: 'stNextUp' };
   if (col === 'queued') return { kind: 'idle', word: 'stWaiting' };
   return null;
-}
-
-/** The one sentence under a card's title: what the agent asked, or why it
- *  stopped. Empty on every other card. */
-export function line(card: MergedCard): string {
-  const st = status(card);
-  return st && (st.kind === 'ask' || st.kind === 'stuck') ? (card.agent_detail || '').trim() : '';
-}
-
-/** The four numbers of a product's board summary, off the tabs. */
-export function counts(p: MergedProject, now: number): { key: DivanColumn; label: Key; count: number }[] {
-  return tabs(p, now);
 }
 
 /** `In progress now`: the In Progress column with its real status, worst first,
@@ -173,171 +157,11 @@ export function cards(p: MergedProject, col: DivanColumn, now: number): MergedCa
 /** Is this a column a person arranges by hand?
  *
  *  Three of the four are: their cards are drawn in the order somebody put them
- *  in, so a place in one is a place worth dragging a card to and `position` means
- *  something. Done is not, and `cards` above is where that is decided — it is
- *  drawn newest-finished-first, whatever any card's position says. Dropping into
- *  it is therefore a move with no place in it to ask for, and the drag must not
- *  offer one: a slot drawn between two finished cards would be a promise that
- *  column cannot keep (`src/drag.ts place`). */
+ *  in, so a place in one means something. Done is not, and `cards` above is
+ *  where that is decided — it is drawn newest-finished-first, whatever any
+ *  card's position says. */
 export function arranged(col: DivanColumn): boolean {
   return col !== 'done';
-}
-
-/** The grey line under a column that has something to say about itself: an
- *  empty column, and what Done is not holding.
- *
- *  Null for the ordinary case, which is a column with cards in it. The three
- *  sentences it can be are the three states a column can be in that a list of
- *  cards does not show by itself, and none of them claims anything about the
- *  cards that are not here: "finished longer ago than a month" is a thing this
- *  phone cannot know, and what it says instead is which month it holds. */
-export function foot(p: MergedProject, col: DivanColumn, now: number): Said | null {
-  const drawn = cards(p, col, now).length;
-  if (col !== 'done') return drawn === 0 ? { key: 'bdNothing' } : null;
-  const all = Math.max(p.counts.done || 0, drawn);
-  if (all === 0) return { key: 'bdNothing' };
-  if (drawn === 0) return { key: 'bdDoneNone', params: { n: all } };
-  return all > drawn ? { key: 'bdDoneNote', params: { n: all } } : null;
-}
-
-// ── what the mark on a card says ────────────────────────────────────────────
-
-/** The one character in the board's vocabulary that the design system's five
- *  states do not carry: a run that was turned down rather than one that stopped
- *  and is waiting (Mobile8 S7 draws `■` and `×` side by side, both red, and they
- *  are not the same news). */
-export const MARK_FAILED = '×';
-
-/** The mono chip in the corner of a card: what the agent on it is actually
- *  doing. The character carries the state as well as the colour, the way every
- *  mark in this design does. */
-export interface Mark {
-  mark: string;
-  key: Key;
-  params?: Record<string, string | number>;
-  tone: Tone;
-}
-
-/** …and which one a card gets (Mobile2 V5, Mobile8 S7).
- *
- *  Five of these are the frames' own set: running, asking, stuck, failed and
- *  passed review. Two more are states the queue has and the frames never drew —
- *  a card that was cancelled, and a card that is a person's own — and they take
- *  the quietest thing in the vocabulary rather than a colour of their own.
- *
- *  Null where there is nothing to say: a card nobody has picked up yet, and a
- *  ticket waiting its turn in a queue *in the Queued column*, where the column
- *  already says it and a chip repeating it is furniture.
- *
- *  In Progress is the exception and it is Mobile3 D4's own chip. A card dragged
- *  there with the coding executor on it is filed with the queue as it lands, and
- *  a filed ticket that no worker has started yet is `queued` — so between the drop
- *  and the first line of work the card would otherwise carry nothing at all, which
- *  is the one moment a person is actually watching it. The ticket number is what
- *  makes the difference sayable: the queue has this one.
- *
- *  S7 draws a sixth, `◐ Under review` — a second agent checking the work — and
- *  it is deliberately not here. Reviewing is a stage of a run and a card carries
- *  a status; nothing on the wire says a verifier is reading, and a grey chip
- *  guessed off `running` would be the one mark on the board that is not a fact. */
-export function mark(card: MergedCard, now: number, ago: Ago): Mark | null {
-  // A card a person owns, waiting for the person: nothing runs on it, and the
-  // rule for "waiting" is the merge's own rather than a second spelling of it.
-  if (card.executor === 'human') {
-    return waiting(card) ? { mark: STATE_MARK.yours, key: 'bdYours', tone: 'ink2' } : null;
-  }
-  const d = card.agent_status_at == null ? null : ago(Math.max(0, now - card.agent_status_at));
-  const since = (key: Key, bare: Key, tone: Tone, glyph: string): Mark =>
-    (d ? { mark: glyph, key, params: { d }, tone } : { mark: glyph, key: bare, tone });
-  switch (card.agent_status) {
-    case 'queued': return card.column === 'in_progress' && card.ustabasi_id != null
-      ? { mark: STATE_MARK.running, key: 'bdPickedUp', tone: 'run' } : null;
-    case 'asking': return { mark: STATE_MARK.asking, key: 'bdAsking', tone: 'amber' };
-    case 'blocked': return since('bdStuck', 'bdStuckBare', 'red', STATE_MARK.stuck);
-    case 'failed': return since('bdFailed', 'bdFailedBare', 'red', MARK_FAILED);
-    case 'running': return since('bdRunning', 'bdRunningBare', 'run', STATE_MARK.running);
-    case 'verified': return { mark: STATE_MARK.done, key: 'bdReviewed', tone: 'run' };
-    case 'cancelled': return { mark: STATE_MARK.quiet, key: 'bdCancelled', tone: 'ink3' };
-    default: return null;
-  }
-}
-
-/** The marks of a column, counted — the mono line above the cards (V5's
- *  `? 1 asking · ■ 1 stuck · ● 2 running`, S7's tighter `? 1 · ■ 1 · × 1`).
- *
- *  Worst first, and only the states that are actually in the column: a legend
- *  listing every state a card could be in would be a legend rather than a
- *  reading of this column. */
-export function tally(list: MergedCard[], now: number, ago: Ago): { mark: string; n: number; tone: Tone }[] {
-  const order = [STATE_MARK.asking, STATE_MARK.stuck, MARK_FAILED, STATE_MARK.running,
-                 STATE_MARK.done, STATE_MARK.yours, STATE_MARK.quiet];
-  const seen = new Map<string, { mark: string; n: number; tone: Tone }>();
-  for (const card of list) {
-    const m = mark(card, now, ago);
-    if (!m) continue;
-    const had = seen.get(m.mark);
-    if (had) had.n += 1;
-    else seen.set(m.mark, { mark: m.mark, n: 1, tone: m.tone });
-  }
-  return [...seen.values()].sort((a, b) => order.indexOf(a.mark) - order.indexOf(b.mark));
-}
-
-/** …and which machines the column's work is spread over, at the far end of the
- *  same line (S7's `studio 3 · cloud 2 · mini 1`). Empty on a product that lives
- *  on one computer, where naming it on every line would be saying nothing. */
-export function spread(p: MergedProject, list: MergedCard[]): { name: string; n: number }[] {
-  if (p.machines.length < 2) return [];
-  const seen = new Map<string, number>();
-  for (const c of list) if (c.machine) seen.set(c.machine, (seen.get(c.machine) || 0) + 1);
-  return [...seen.entries()].map(([name, n]) => ({ name, n }))
-    .sort((a, b) => b.n - a.n || a.name.localeCompare(b.name));
-}
-
-// ── a card ──────────────────────────────────────────────────────────────────
-
-/** One card on the board, as everything the screen draws about it.
- *
- *  There is no ticket number on it. Every card opens its own page (`app/card`),
- *  which reads the machine the card is on by name — so a card on the laptop with
- *  the lid shut is as much a way in as one on the computer this phone holds a
- *  socket to, and what it can show about a quiet machine is that page's
- *  business. */
-export interface Item {
-  card: MergedCard;
-  /** Which face the executor wears (`components/divan` `ExecutorBadge`), and its
-   *  name — the same two the Waiting screen reads off a card, so a Coder is a
-   *  Coder on every screen in the app. */
-  face: string;
-  who: Key;
-  /** What the agent on it is doing, where anything is. */
-  mark: Mark | null;
-  /** The computer it runs on, where the product is on more than one. `seen` is
-   *  when that computer last answered, and is only there when it has gone quiet:
-   *  the mark above is then the last thing it said. */
-  machine: { name: string; seen: number | null } | null;
-  /** Nothing runs on this one — it is a person's. Drawn as the frames draw it,
-   *  with no surface and a dashed outline, and it never carries a machine. */
-  mine: boolean;
-  /** The card's own two or three sentences, as somebody wrote them. Empty where
-   *  nobody did, and the card is then its title alone. */
-  summary: string;
-}
-
-/** The cards of one column, ready to draw. */
-export function items(view: DivanView, p: MergedProject, col: DivanColumn, ago: Ago): Item[] {
-  const seenAt = new Map(view.hosts.map((h) => [h.id, h.at]));
-  const several = p.machines.length > 1;
-  return cards(p, col, view.now).map((card) => ({
-    card,
-    face: executorFace(card),
-    who: executorKey(card.executor),
-    mark: mark(card, view.now, ago),
-    machine: several && card.executor !== 'human'
-      ? { name: card.machine, seen: card.stale ? seenAt.get(card.host) ?? null : null }
-      : null,
-    mine: card.executor === 'human',
-    summary: (card.summary || '').trim(),
-  }));
 }
 
 // ── the switch between the two faces of a product's page ────────────────────
@@ -354,21 +178,6 @@ export const FACE_LABEL: Record<Face, Key> = { overview: 'overview', board: 'bdB
  *  always comes with a word, and the word is on the page under them. */
 export function faces(_p: MergedProject): { key: Face; label: Key }[] {
   return FACES.map((face) => ({ key: face, label: FACE_LABEL[face] }));
-}
-
-/** The mark on the Board tab: the worst thing on the board, in one character
- *  (Mobile2 V4 draws a red `■` there over a product with something stuck).
- *
- *  Null where nothing on the board needs saying, which is most products most of
- *  the time — a tab wearing a grey dot on every ordinary morning is a tab with a
- *  dot on it rather than a warning. */
-export function boardMark(p: MergedProject): { mark: string; tone: Tone } | null {
-  const of = (test: (c: MergedCard) => boolean) => p.cards.some(test);
-  if (of(stuck)) return { mark: STATE_MARK.stuck, tone: 'red' };
-  if (of((c) => c.agent_status === 'asking')) return { mark: STATE_MARK.asking, tone: 'amber' };
-  if (of(waiting)) return { mark: STATE_MARK.yours, tone: 'amber' };
-  if (of((c) => c.agent_status === 'running')) return { mark: STATE_MARK.running, tone: 'run' };
-  return null;
 }
 
 // ── the company board ───────────────────────────────────────────────────────
@@ -464,10 +273,10 @@ export function productOn(snap: BoardSnapshot, wanted?: string | null): BoardPro
 
 // ── columns and cards ───────────────────────────────────────────────────────
 
-export const BOARD_COLUMNS: readonly DivanColumn[] = ['ice_box', 'queued', 'in_progress', 'done'];
+export const BOARD_COLUMNS: readonly DivanColumn[] = COLUMNS;
 
 export const BOARD_LABEL: Record<DivanColumn, Key> = {
-  ice_box: 'boBacklog', queued: 'bdQueued', in_progress: 'boInProgress', done: 'bdDone',
+  ice_box: 'boBacklog', queued: 'bdQueued', in_progress: 'boInProgress', review: 'boInProgress', done: 'bdDone',
 };
 
 /** The column an item is drawn in: one the queue is checking is in progress to
@@ -482,7 +291,7 @@ export function shownIn(item: BoardItem): DivanColumn {
 export type StateIcon = 'backlog' | 'queued' | 'progress' | 'review' | 'asking' | 'stuck' | 'done' | 'cancelled';
 
 export const COLUMN_ICON: Record<DivanColumn, StateIcon> = {
-  ice_box: 'backlog', queued: 'queued', in_progress: 'progress', done: 'done',
+  ice_box: 'backlog', queued: 'queued', in_progress: 'progress', review: 'review', done: 'done',
 };
 
 export function stateIcon(item: BoardItem): StateIcon {
@@ -490,7 +299,7 @@ export function stateIcon(item: BoardItem): StateIcon {
   if (item.column === 'done') return 'done';
   if (item.asking) return 'asking';
   if (shownIn(item) === 'in_progress' && (item.status === 'failed' || item.status === 'blocked')) return 'stuck';
-  return item.column === 'review' ? 'review' : COLUMN_ICON[shownIn(item)];
+  return COLUMN_ICON[item.column];
 }
 
 /** A ticket somebody in the queue still has in hand. */
@@ -772,21 +581,25 @@ const REQUEST_PHRASE: Record<string, [Key, Tone, string]> = {
 /** What a finished step of a ticket's run is called, and whose it is. The daemon
  *  sends `{stage, outcome}` and no sentence. Null is a step nobody reads about:
  *  one still going (it would move when it ends), and the queue's own sorting. */
-function stepPhrase(d: Record<string, any>): { who: Key; key: Key; tone: Tone; mark: string } | null {
+function stepPhrase(d: Record<string, any>): { who: Key; key: Key; tone: Tone; mark: string; note: string } | null {
   if (!d.outcome || d.ended_at == null) return null;
   // Whoever of them stopped to ask, the question is put by the agent on it.
-  if (d.outcome === 'blocked') return { who: 'exCoder', key: 'boAsked', tone: 'amber', mark: STATE_MARK.asking };
+  if (d.outcome === 'blocked') return { who: 'exCoder', key: 'boAsked', tone: 'amber', mark: STATE_MARK.asking, note: '' };
   if (d.stage !== 'worker' && d.stage !== 'check' && d.stage !== 'verifier') return null;
   const who: Key = d.stage === 'worker' ? 'exCoder' : 'voiceVerifier';
   if (d.outcome === 'ok') {
-    return d.stage === 'worker' ? { who, key: 'boBuilt', tone: 'ink3', mark: '·' }
-      : { who, key: d.stage === 'check' ? 'boTestsPassed' : 'boChecked', tone: 'run', mark: STATE_MARK.done };
+    return d.stage === 'worker' ? { who, key: 'boBuilt', tone: 'ink3', mark: '·', note: '' }
+      : { who, key: d.stage === 'check' ? 'boTestsPassed' : 'boChecked', tone: 'run', mark: STATE_MARK.done, note: '' };
   }
-  if (d.outcome === 'rejected') return { who, key: 'boSentBack', tone: 'red', mark: STATE_MARK.stuck };
+  if (d.outcome === 'rejected') return { who, key: 'boSentBack', tone: 'red', mark: STATE_MARK.stuck, note: '' };
   if (d.outcome === 'failed' && d.stage !== 'verifier') {
-    return { who, key: d.stage === 'check' ? 'boTestsFailed' : 'boBuildFailed', tone: 'red', mark: STATE_MARK.stuck };
+    return { who, key: d.stage === 'check' ? 'boTestsFailed' : 'boBuildFailed', tone: 'red', mark: STATE_MARK.stuck, note: '' };
   }
-  return { who, key: 'stopped', tone: 'ink3', mark: STATE_MARK.quiet };
+  const note = String(d.note ?? '').trim();
+  if (d.outcome === 'limited' || (d.outcome === 'stopped' && /\blimit\b/i.test(note))) {
+    return { who, key: 'boardHitLimit', tone: 'amber', mark: STATE_MARK.asking, note };
+  }
+  return { who, key: 'stopped', tone: 'ink3', mark: STATE_MARK.quiet, note };
 }
 
 type Names = Pick<BoardSnapshot, 'you' | 'admin' | 'people'>;
@@ -800,10 +613,16 @@ export function nameOf(snap: Names, key: string): string {
  *  is said once it has ended, at the time it ended, so nothing already read
  *  changes place. `say` writes a key in the reader's language, for the words
  *  that go inside a phrase. */
-export function activity(snap: Names, detail: Pick<BoardItemDetail, 'activity' | 'request'>,
+export function activity(snap: Names & Partial<Pick<BoardSnapshot, 'items' | 'sprints'>>,
+                         detail: Pick<BoardItemDetail, 'activity' | 'request'>,
                          say: (key: Key) => string): ActivityRow[] {
   const assignee = (a: any): string => (!a ? '' : a.kind === 'agent' ? say('exCoder') : a.key ? nameOf(snap, a.key) : '');
-  const columnName = (c: BoardColumn): string => say(BOARD_LABEL[c === 'review' ? 'in_progress' : c] ?? 'boBacklog');
+  const columnName = (c: DivanColumn): string => say(BOARD_LABEL[c] ?? 'boBacklog');
+  const sprintOf = (id: string): string => (id ? snap.sprints?.find((s) => s.id === id)?.name ?? '' : '');
+  const cardOf = (id: string): string => {
+    const c = id ? snap.items?.find((i) => i.id === id) : undefined;
+    return c ? `${c.ref} ${c.title}` : '';
+  };
   const rows: ActivityRow[] = [];
   detail.activity.forEach((e: BoardEvent, n: number) => {
     const d = e.data ?? {};
@@ -837,6 +656,25 @@ export function activity(snap: Names, detail: Pick<BoardItemDetail, 'activity' |
       case 'labels':
         put(d.to?.length ? { key: 'boLabelsSet', params: { labels: d.to.join(', ') } } : { key: 'boLabelsNone' });
         return;
+      case 'kind':
+        put({ key: 'planDidKind', params: { kind: say(KIND_LABEL[d.to as BoardKind] ?? 'plTask') } });
+        return;
+      case 'sprint': {
+        const name = sprintOf(String(d.to ?? ''));
+        put(d.to ? (name ? { key: 'planDidSprint', params: { name } } : { key: 'planDidSprintAny' }) : { key: 'planDidBacklog' });
+        return;
+      }
+      case 'epic': {
+        const name = cardOf(String(d.to ?? ''));
+        put(d.to ? (name ? { key: 'planDidEpic', params: { name } } : { key: 'planDidEpicAny' }) : { key: 'planDidUnepic' });
+        return;
+      }
+      case 'parent': {
+        if (!d.to) return;
+        const name = cardOf(String(d.to));
+        put(name ? { key: 'planDidParent', params: { name } } : { key: 'planDidParentAny' });
+        return;
+      }
       case 'request': {
         const [key, tone, mark] = REQUEST_PHRASE[d.state] ?? [];
         if (!key) return;
@@ -848,7 +686,7 @@ export function activity(snap: Names, detail: Pick<BoardItemDetail, 'activity' |
       }
       case 'step': {
         const p = stepPhrase(d);
-        if (p) put({ key: p.key }, p.tone, p.mark, { key: p.who });
+        if (p) put({ key: p.key }, p.tone, p.mark, { key: p.who }, p.note);
         return;
       }
       // A kind this build has never heard of: what it means is not guessable.
@@ -910,9 +748,10 @@ export function planOrder(a: BoardItem, b: BoardItem): number {
 export function backlogSections(snap: BoardSnapshot, project: string): { sprint: BoardSprint | null; items: BoardItem[] }[] {
   const open = sprintsOf(snap, project).filter((s) => s.state !== 'closed')
     .sort((a, b) => (a.state === 'active' ? -1 : b.state === 'active' ? 1 : a.seq - b.seq));
+  const openIds = new Set(open.map((s) => s.id));
   const cards = snap.items.filter((i) => i.project_id === project && kindOf(i) !== 'epic' && !i.cancelled);
   return [
     ...open.map((sprint) => ({ sprint, items: cards.filter((i) => i.sprint_id === sprint.id).sort(planOrder) })),
-    { sprint: null, items: cards.filter((i) => !i.sprint_id && shownIn(i) !== 'done').sort(planOrder) },
+    { sprint: null, items: cards.filter((i) => (!i.sprint_id || !openIds.has(i.sprint_id)) && shownIn(i) !== 'done').sort(planOrder) },
   ];
 }

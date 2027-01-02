@@ -26,6 +26,10 @@ import { useHandover } from '../src/use-handover';
  *  page the keyboard comes and goes with the page's field, as in a phone's
  *  own browser; a captcha has Keyboard for it.
  *
+ *  The bar names the site the page is on now, as each frame says it, so what
+ *  is typed here is typed knowing where it goes; never the page's title,
+ *  which the page writes.
+ *
  *  The screen closes itself when the daemon says it is over; Done and Give up
  *  are for when the page does not say so on its own. */
 
@@ -82,15 +86,22 @@ export default function CaptchaScreen() {
           style={{ width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' }}>
           <Icon name="chevron_left" size={24} color="#fff" />
         </Pressable>
-        <Text style={{ flex: 1, color: '#fff', fontSize: 16, fontWeight: '600', marginLeft: 6 }}>{t(title)}</Text>
+        <View style={{ flex: 1, marginLeft: 6 }}>
+          <Text numberOfLines={1} style={{ color: '#fff', fontSize: 16, fontWeight: '600' }}>{t(title)}</Text>
+          {frame?.host !== undefined && (
+            <Text mono numberOfLines={1} ellipsizeMode="head" style={{ color: '#bbb', fontSize: 12 }}>{frame.host || t('cUnknown')}</Text>
+          )}
+        </View>
         {!ended && (
-          <Pressable onPress={() => v.finish(true)} hitSlop={10} style={{ paddingHorizontal: 10 }}>
+          <Pressable disabled={v.finishing} onPress={() => v.finish(true)} hitSlop={10}
+            style={[{ paddingHorizontal: 10 }, v.finishing && { opacity: 0.5 }]}>
             <Text style={{ color: '#bbb', fontSize: 14 }}>{t('capGiveUp')}</Text>
           </Pressable>
         )}
         {!ended && (
-          <Pressable onPress={() => v.finish(false)} hitSlop={10}
-            style={{ paddingHorizontal: 14, height: 32, borderRadius: 16, justifyContent: 'center', backgroundColor: c.accent }}>
+          <Pressable disabled={v.finishing} onPress={() => v.finish(false)} hitSlop={10}
+            style={[{ paddingHorizontal: 14, height: 32, borderRadius: 16, justifyContent: 'center', backgroundColor: c.accent },
+                    v.finishing && { opacity: 0.5 }]}>
             <Text style={{ color: '#fff', fontSize: 14, fontWeight: '600' }}>{t('capDone')}</Text>
           </Pressable>
         )}

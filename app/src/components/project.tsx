@@ -21,10 +21,8 @@ import { em, RADIUS, toneColours, useTokens, type Tone } from '../theme';
 /** ProjectPhone's head: a 44 pt monogram, the name at 28 with the meta line
  *  under it — the stage as a word, `live since 4 Jan 2026` — and the one
  *  sentence of what it is for below. No stage rail: the stage is that word. */
-export function ProjectHead({ name, index, meta, description, right, style }: {
+export function ProjectHead({ name, meta, description, right, style }: {
   name: string;
-  /** Its place in the project list. */
-  index: number | null;
   meta?: string;
   description?: string;
   right?: React.ReactNode;
@@ -34,7 +32,7 @@ export function ProjectHead({ name, index, meta, description, right, style }: {
   return (
     <View style={[{ gap: 10 }, style]}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-        <Monogram name={name} index={index} size={44} />
+        <Monogram name={name} size={44} />
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text numberOfLines={1} style={{ fontSize: 28, lineHeight: 32, fontWeight: '600', letterSpacing: em(28, -0.03) }}>
             {name}

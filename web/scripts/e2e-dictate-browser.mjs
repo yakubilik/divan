@@ -43,10 +43,11 @@
  *  `DICTATE_BEFORE_RUN`, if set, is a shell command run before each tap, the
  *  page ready and waiting: one that returns when the computer is quiet enough
  *  to be measured, for instance. */
-import { execSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execSync } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { findChrome, launch } from './walk-browser.mjs';
 
 const [panel, wavArg, runsArg, shotArg] = process.argv.slice(2);
 if (!panel || !wavArg) {
@@ -55,14 +56,7 @@ if (!panel || !wavArg) {
 }
 const runs = Number(runsArg ?? 3);
 const shots = shotArg ? resolve(shotArg) : null;
-const chrome = [
-  process.env.CHROME,
-  '/opt/browsers/chrome-bin',
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  '/usr/bin/google-chrome', '/usr/bin/chromium',
-].filter(Boolean).find((p) => existsSync(p));
-if (!chrome) { console.error('no browser found — set CHROME to one'); process.exit(2); }
+if (!findChrome()) { console.error('no browser found — set CHROME to one'); process.exit(2); }
 
 /** The recording's samples, off its RIFF chunks. */
 function readWav(path) {
@@ -173,30 +167,17 @@ const WATCH = `(() => {
   addEventListener('click', (e) => { if (e.target.closest?.('button[aria-pressed]')) rec.taps.push(now()); }, true);
 })()`;
 
-const profile = mkdtempSync(join(tmpdir(), 'dictate-browser-'));
-const browser = spawn(chrome, [
-  '--headless=new', '--no-first-run', '--no-default-browser-check', '--remote-debugging-port=0',
-  `--user-data-dir=${profile}`, '--window-size=1280,860', '--mute-audio',
-  '--autoplay-policy=no-user-gesture-required',
-  '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
-  '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
-  'about:blank',
-], { stdio: ['ignore', 'ignore', 'pipe'] });
-const endpoint = await new Promise((done) => {
-  let buf = '';
-  browser.stderr.on('data', (d) => { buf += d; const m = buf.match(/ws:\/\/[^\s]+/); if (m) done(m[0]); });
+const browser = await launch('e2e-dictate', {
+  at: panel,
+  flags: [
+    '--mute-audio',
+    '--autoplay-policy=no-user-gesture-required',
+    '--disable-background-timer-throttling',
+    '--disable-renderer-backgrounding',
+    '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+  ],
 });
-const ws = new WebSocket(endpoint);
-await new Promise((done) => { ws.onopen = done; });
-let id = 0;
-const waiting = new Map();
-ws.onmessage = (e) => { const m = JSON.parse(e.data); const w = waiting.get(m.id); if (w) { waiting.delete(m.id); w(m.result ?? m.error); } };
-const cdp = (method, params = {}, sessionId) => new Promise((done) => {
-  const n = ++id; waiting.set(n, done); ws.send(JSON.stringify({ id: n, method, params, sessionId }));
-});
-const { targetId } = await cdp('Target.createTarget', { url: 'about:blank' });
-const { sessionId } = await cdp('Target.attachToTarget', { targetId, flatten: true });
-const page = (m, p) => cdp(m, p, sessionId);
+const { page } = browser;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const js = async (expr) => (await page('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true }))?.result?.value;
 async function until(expr, ms = 20000) {
@@ -345,8 +326,6 @@ try {
     console.error(`the page: ${join(tmpdir(), 'dictate-browser-failure.png')}`);
   }
 } finally {
-  browser.kill();
-  await new Promise((r) => { browser.once('exit', r); setTimeout(r, 3000); });
-  rmSync(profile, { recursive: true, force: true });
+  await browser.close();
 }
 process.exit(failed ? 1 : 0);

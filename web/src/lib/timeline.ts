@@ -38,7 +38,12 @@ export type Item =
       kind: 'turn'; id: string; ts: number; costUsd: number | null; usage: any;
       durationMs: number | null; numTurns: number | null; stopReason: string | null;
     }
-  | { kind: 'error'; id: string; ts: number; message: string };
+  | { kind: 'error'; id: string; ts: number; message: string }
+  | {
+      kind: 'switch'; id: string; ts: number; to: string | null; from?: string | null;
+      provider?: string | null; reason?: string | null; window?: string | null; until?: number | null;
+    }
+  | { kind: 'learned'; id: string; ts: number; actions: string[] };
 
 export interface ChatLog {
   items: Item[];
@@ -100,7 +105,7 @@ export function apply(items: Item[], ev: RacEvent): Item[] {
       ? { ...item, queued: false, held: false, legacy: 'done' } : item);
   }
   const active = items.some((item) => item.kind === 'user' && item.legacy === 'active');
-  const terminal = ev.event === 'turn.done' || ev.event === 'turn.error';
+  const terminal = ev.event === 'turn.done' || ev.event === 'turn.error' || ev.event === 'pool.exhausted';
   const pendingAt = items.findIndex((item) => item.kind === 'user' && item.legacy === 'pending');
   const starts = ev.event === 'turn.started' ||
     ((ev.event === 'message.assistant' || ev.event === 'text.delta') && !d.origin && pendingAt >= 0 &&
@@ -122,6 +127,10 @@ export function apply(items: Item[], ev: RacEvent): Item[] {
     });
   }
   switch (ev.event) {
+    case 'message.transcribed':
+      // Only a subsequent delivery event can put this note in the agent's queue.
+      return items.map((item) => item.kind === 'user' && item.id === `s${d.seq}`
+        ? { ...item, text: d.text, attachments: d.attachments, queued: false } : item);
     case 'message.user': {
       const queued = d.delivery_state == null ? !!d.queued : d.queued !== false && (d.delivery_state === 'pending' || d.delivery_state === 'held');
       const held = d.delivery_state == null ? Boolean(d.held && queued) : queued && d.delivery_state === 'held';
@@ -170,10 +179,12 @@ export function apply(items: Item[], ev: RacEvent): Item[] {
     }
 
     case 'thinking.delta': {
-      const last = items[items.length - 1];
+      let j = items.length - 1;
+      while (j >= 0 && items[j].kind === 'user') j--;
+      const last = items[j];
       if (last?.kind === 'thinking') {
         const next = items.slice();
-        next[next.length - 1] = { ...last, text: last.text + (d.text ?? '') };
+        next[j] = { ...last, text: last.text + (d.text ?? '') };
         return next;
       }
       return [...items, { kind: 'thinking', id, ts, text: d.text ?? '' }];
@@ -236,21 +247,45 @@ export function apply(items: Item[], ev: RacEvent): Item[] {
     case 'turn.error':
       return [...closeSegments(items), { kind: 'error', id, ts, message: String(d.message ?? t('timelineUnknownError')) }];
 
+    case 'account.switched':
+      return [...closeSegments(items), {
+        kind: 'switch', id, ts, to: d.to ? String(d.to) : null,
+        from: d.from ? String(d.from) : null, provider: d.provider ? String(d.provider) : null,
+        reason: d.reason ? String(d.reason) : null, window: d.window ? String(d.window) : null,
+        until: num(d.until),
+      }];
+
+    case 'pool.exhausted':
+      return [...closeTurn(items), {
+        kind: 'switch', id, ts, to: null,
+        from: d.account_id ? String(d.account_id) : null, window: d.window ? String(d.window) : null,
+        until: num(d.until),
+      }];
+
+    case 'hermes.review': {
+      const actions = Array.isArray(d.actions)
+        ? d.actions.filter((a: any): a is string => typeof a === 'string' && a.trim() !== '')
+        : [];
+      return actions.length ? [...items, { kind: 'learned', id, ts, actions }] : items;
+    }
+
     default:
       return items;
   }
 }
 
 function num(v: any): number | null {
+  if (v == null || v === '') return null;
   const n = Number(v);
   return Number.isFinite(n) ? n : null;
 }
 
-/** Index of the still-growing bubble for a segment, or -1. Only the tail is
- *  searched: a segment that something else was appended after is finished. */
+/** Index of the still-growing bubble for a segment, or -1. Trailing user
+ *  messages sent while the turn streams do not end the open reply. */
 function lastOpenSegment(items: Item[], segment: number): number {
   for (let i = items.length - 1; i >= 0; i--) {
     const it = items[i];
+    if (it.kind === 'user') continue;
     if (it.kind !== 'assistant') return -1;
     if (it.segment === segment && !it.done) return i;
   }
@@ -258,12 +293,23 @@ function lastOpenSegment(items: Item[], segment: number): number {
 }
 
 function closeSegments(items: Item[]): Item[] {
-  const i = items.length - 1;
-  const last = items[i];
-  if (last?.kind !== 'assistant' || last.done) return items;
-  const next = items.slice();
-  next[i] = { ...last, done: true };
-  return next;
+  let next: Item[] | null = null;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i];
+    if (it.kind === 'user') continue;
+    if (it.kind !== 'assistant') break;
+    if (!it.done) {
+      next ??= items.slice();
+      next[i] = { ...it, done: true };
+    }
+  }
+  return next ?? items;
+}
+
+function closeTurn(items: Item[]): Item[] {
+  const base = closeSegments(items);
+  if (!base.some((it) => it.kind === 'tool' && it.running)) return base;
+  return base.map((it) => (it.kind === 'tool' && it.running ? { ...it, running: false } : it));
 }
 
 interface LogState {
@@ -374,7 +420,7 @@ async function load(hostKey: string, chatId: string, older = false): Promise<voi
       for (const ev of buffered.slice(covered + 1)) {
         if (ev.seq != null && ev.seq <= seq) continue;
         if (ev.event === 'turn.started') busy = true;
-        else if (ev.event === 'turn.done' || ev.event === 'turn.error') busy = false;
+        else if (ev.event === 'turn.done' || ev.event === 'turn.error' || ev.event === 'pool.exhausted') busy = false;
         events.push(ev);
         items = apply(items, ev);
         if (ev.seq != null) seq = ev.seq;
@@ -439,7 +485,7 @@ export const useLogs = create<LogState>((set, get) => ({
     const items = apply(cur.items, ev);
     const seq = ev.seq ?? cur.seq;
     const busy = ev.event === 'turn.started' ? true
-      : ev.event === 'turn.done' || ev.event === 'turn.error' ? false : cur.busy;
+      : ev.event === 'turn.done' || ev.event === 'turn.error' || ev.event === 'pool.exhausted' ? false : cur.busy;
     if (items === cur.items && seq === cur.seq && busy === cur.busy) return;
     r.events.push(ev);
     set((s) => ({ logs: { ...s.logs, [k]: { ...cur, items, seq, busy, firstSeq: cur.firstSeq || ev.seq || 0 } } }));

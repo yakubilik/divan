@@ -116,7 +116,40 @@ export type Door = 'lan' | 'tailnet';
  *  dial that never reached the computer); `error`: refused or no route;
  *  `proof`: something answered on the LAN address but it was not this
  *  computer, or could not say so. Prefixed `lan-` for the LAN door. */
-export type DialFail = 'timeout' | 'error' | 'lan-timeout' | 'lan-error' | 'lan-proof';
+export type DialFail = 'timeout' | 'error' | 'proof' | 'lan-timeout' | 'lan-error' | 'lan-proof';
+
+const knownDevices = new Map<string, string>();
+
+/** Record which device id a pairing token belongs to on its computer, so
+ *  paired and one-shot dials can verify `/lan/proof` before sending the token. */
+export function rememberDevice(token: string, deviceId?: string | null): void {
+  if (!token) return;
+  if (deviceId) knownDevices.set(token, deviceId);
+  else knownDevices.delete(token);
+}
+
+function cleanHost(host: string): string {
+  return host.trim().replace(/^\[|\]$/g, '').toLowerCase();
+}
+
+export function isLoopbackHost(host: string): boolean {
+  const h = cleanHost(host);
+  return h === 'localhost' || h === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
+}
+
+/** Private or link-local LAN addresses outside loopback and Tailscale's ranges. */
+export function isPrivateLanHost(host: string): boolean {
+  const h = cleanHost(host);
+  if (!h || isLoopbackHost(h)) return false;
+  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
+  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
+  if (/^172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
+  if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
+  if (/\.local\.?$/.test(h)) return true;
+  if (/^fe[89ab][0-9a-f]:/.test(h)) return true;
+  if (/^f[cd][0-9a-f]{2}:/.test(h) && !h.startsWith('fd7a:115c:a1e0:')) return true;
+  return false;
+}
 
 /** How often to prove the socket is still there, and how long to wait for the
  *  proof. Short enough that a dead connection is noticed within a turn, long
@@ -221,7 +254,7 @@ export class RacClient {
   private statusListeners = new Set<(s: ConnStatus) => void>();
   private linkListeners = new Set<(s: ConnStatus) => void>();
   private url = '';
-  private target: { host: string; port: number; token: string } | null = null;
+  private target: { host: string; port: number; token: string; deviceId: string | null } | null = null;
   /** The LAN door, when the computer has one and told us (`host.status`). */
   private lan: { host: string; port: number; token: string; deviceId: string } | null = null;
   /** The LAN door failed during this outage: the next dial goes to the tailnet
@@ -256,13 +289,15 @@ export class RacClient {
     const url = wsUrl(host, port, token);
     const door = lan && lan.host && lan.deviceId && lan.host !== host
       ? { host: lan.host, port, token, deviceId: lan.deviceId } : null;
+    const deviceId = (isPrivateLanHost(host) ? lan?.deviceId : undefined) || knownDevices.get(token) || null;
     // Same target and a live socket → nothing to do (init() can run twice under Fast Refresh).
     if (this.wanted && this.url === url && this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       this.lan = door;
+      if (this.target) this.target.deviceId = deviceId;
       return;
     }
     this.url = url;
-    this.target = { host, port, token };
+    this.target = { host, port, token, deviceId };
     this.lan = door;
     this.skipLan = false;
     this.dials = 0;
@@ -307,6 +342,7 @@ export class RacClient {
 
   disconnect() {
     this.wanted = false;
+    this.dialGen++;
     if (this.timer) clearTimeout(this.timer);
     this.closeSocket();
     this.dropPending();
@@ -336,7 +372,43 @@ export class RacClient {
     if (!this.wanted) return;
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) return;
     if (this.lan && !this.skipLan) { void this.openLan(this.lan); return; }
+    const t = this.target;
+    const deviceId = t ? (t.deviceId || knownDevices.get(t.token) || null) : null;
+    if (t && (isPrivateLanHost(t.host) || (!isLoopbackHost(t.host) && !overTunnel(t.host) && deviceId != null))) {
+      void this.openVerifiedTarget(t);
+      return;
+    }
     this.dial(this.url, 'tailnet', CONNECT_TIMEOUT_MS);
+  }
+
+  /** Verify who answers at the paired address before sending the device token. */
+  private async openVerifiedTarget(t: { host: string; port: number; token: string; deviceId: string | null }) {
+    const gen = ++this.dialGen;
+    const lanOnly = isPrivateLanHost(t.host);
+    const door: Door = lanOnly ? 'lan' : 'tailnet';
+    const deviceId = t.deviceId || knownDevices.get(t.token) || null;
+    this.setStatus('connecting');
+    this.dials++;
+    if (!deviceId) {
+      this.recordFailure(lanOnly ? 'lan-proof' : 'proof');
+      this.skipLan = false;
+      this.setStatus('offline');
+      this.scheduleRetry();
+      return;
+    }
+    const proof = await lanProof(t.host, t.port, t.token, deviceId, lanOnly ? LAN_PROOF_MS : CONNECT_TIMEOUT_MS);
+    if (gen !== this.dialGen || !this.wanted || this.ws) return;
+    if (proof !== 'ok') {
+      const fail: DialFail = lanOnly ? proof
+        : proof === 'lan-timeout' ? 'timeout' : proof === 'lan-error' ? 'error' : 'proof';
+      this.recordFailure(fail);
+      this.skipLan = false;
+      this.setStatus('offline');
+      this.scheduleRetry();
+      return;
+    }
+    this.dials--;   // the dial below counts itself
+    this.dial(this.url, door, CONNECT_TIMEOUT_MS);
   }
 
   /** The LAN door: ask the address to prove it is ours, then dial it. Any
@@ -354,23 +426,23 @@ export class RacClient {
       return;
     }
     this.dials--;   // the dial below counts itself
-    this.dial(wsUrl(lan.host, lan.port, lan.token), 'lan', LAN_CONNECT_MS);
+    this.dial(wsUrl(lan.host, lan.port, lan.token), 'lan', LAN_CONNECT_MS, true);
   }
 
-  private dial(url: string, door: Door, limitMs: number) {
+  private dial(url: string, door: Door, limitMs: number, fallback = false) {
     const gen = ++this.dialGen;
     this.dials++;
     this.setStatus('connecting');
     const failed = (kind: 'timeout' | 'error') => {
-      if (door === 'lan') {
+      if (door === 'lan' && fallback) {
         this.recordFailure(kind === 'timeout' ? 'lan-timeout' : 'lan-error');
         this.skipLan = true;
         this.setStatus('offline');
         this.open();
         return;
       }
-      this.recordFailure(kind);
-      // The tailnet failed too: give the LAN door another go on the next dial.
+      this.recordFailure(door === 'lan' ? (kind === 'timeout' ? 'lan-timeout' : 'lan-error') : kind);
+      // The primary target failed too: give the LAN door another go on the next dial.
       this.skipLan = false;
       this.setStatus('offline');
       this.scheduleRetry();
@@ -721,22 +793,15 @@ export const client = new RacClient();
  *  connection. The socket is closed as soon as the reply lands. */
 export function callOnce<T = any>(host: string, port: number, token: string,
                                   type: string, data: Record<string, any> = {},
-                                  timeoutMs: number = DEFAULT_TIMEOUT_MS): Promise<T> {
+                                  timeoutMs: number = DEFAULT_TIMEOUT_MS,
+                                  deviceId?: string | null): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    let ws: WebSocket;
-    try {
-      // `once` is for the daemon's log only: this socket is not the phone's
-      // connection coming and going, and is not written down as one.
-      ws = new WebSocket(`${wsUrl(host, port, token)}&once=1`);
-    } catch {
-      reject(connError('wsNotConnected'));
-      return;
-    }
+    let ws: WebSocket | null = null;
     let settled = false;
     const finish = (fn: () => void) => {
       if (settled) return;
       settled = true;
-      try { ws.onclose = null; ws.onmessage = null; ws.close(); } catch {}
+      if (ws) { try { ws.onclose = null; ws.onmessage = null; ws.close(); } catch {} }
       clearTimeout(timer);
       fn();
     };
@@ -744,22 +809,44 @@ export function callOnce<T = any>(host: string, port: number, token: string,
     // never finishes the handshake, so a timeout on the reply alone would wait
     // for ever on the one case this exists to survive.
     const timer = setTimeout(() => finish(() => reject(connError('wsTimeout'))), timeoutMs);
-    ws.onopen = () => { try { ws.send(JSON.stringify({ id: 1, type, data })); } catch {} };
-    ws.onerror = () => {};
-    ws.onclose = (e: any) => finish(() => reject(
-      e?.code === 4401 ? Object.assign(new Error(t('copyUnauthorized')), { code: 'unauthorized' }) : connError('wsNotConnected')));
-    const parts = new PartJoiner();
-    ws.onmessage = (m) => {
-      let msg: any;
-      try { msg = JSON.parse(String(m.data)); } catch { return; }
-      if (msg?.type === 'part') {
-        const whole = parts.take(msg);
-        if (whole === null) return;
-        try { msg = JSON.parse(whole); } catch { return; }
+    const open = () => {
+      if (settled) return;
+      let sock: WebSocket;
+      try {
+        // `once` is for the daemon's log only: this socket is not the phone's
+        // connection coming and going, and is not written down as one.
+        sock = new WebSocket(`${wsUrl(host, port, token)}&once=1`);
+      } catch {
+        finish(() => reject(connError('wsNotConnected')));
+        return;
       }
-      if (msg.id !== 1) return;                         // host.status arrives first
-      if (msg.type === 'ok') finish(() => resolve(msg.data as T));
-      else if (msg.type === 'error') finish(() => reject(rpcError(msg.data)));
+      ws = sock;
+      sock.onopen = () => { try { sock.send(JSON.stringify({ id: 1, type, data })); } catch {} };
+      sock.onerror = () => {};
+      sock.onclose = (e: any) => finish(() => reject(
+        e?.code === 4401 ? Object.assign(new Error(t('copyUnauthorized')), { code: 'unauthorized' }) : connError('wsNotConnected')));
+      const parts = new PartJoiner();
+      sock.onmessage = (m) => {
+        let msg: any;
+        try { msg = JSON.parse(String(m.data)); } catch { return; }
+        if (msg?.type === 'part') {
+          const whole = parts.take(msg);
+          if (whole === null) return;
+          try { msg = JSON.parse(whole); } catch { return; }
+        }
+        if (msg.id !== 1) return;                         // host.status arrives first
+        if (msg.type === 'ok') finish(() => resolve(msg.data as T));
+        else if (msg.type === 'error') finish(() => reject(rpcError(msg.data)));
+      };
     };
+    const dev = deviceId ?? knownDevices.get(token) ?? null;
+    const needsProof = isPrivateLanHost(host) || (!isLoopbackHost(host) && !overTunnel(host) && dev != null);
+    if (!needsProof) { open(); return; }
+    if (!dev) { finish(() => reject(connError('wsNotConnected'))); return; }
+    void lanProof(host, port, token, dev, Math.min(timeoutMs, isPrivateLanHost(host) ? LAN_PROOF_MS : CONNECT_TIMEOUT_MS))
+      .then((proof) => {
+        if (proof === 'ok') open();
+        else finish(() => reject(connError('wsNotConnected')));
+      });
   });
 }

@@ -159,20 +159,63 @@ def test_archived_chats_have_no_desk_even_when_recent():
 
 
 @pytest.mark.parametrize("kind", ["chat.deleted", "chat.updated"])
-def test_removing_a_chat_updates_poll_and_snapshot_and_clears_aliases(kind):
+def test_removing_a_chat_updates_poll_and_snapshot_and_handles_aliases(kind):
     from divan.office import DivanOffice
     chat = {"id": "abcdef123456", "project": "Fixture", "provider_session_id": "current",
             "session_ids": json.dumps({"claude:a": "previous"})}
-    feed = DivanOffice(OfficeTap(Path("unused.sock")), lambda: [chat])
+    archived_boot = {"id": "arch00000000", "project": "Fixture", "archived": True,
+                     "provider_session_id": "arch-sid",
+                     "session_ids": json.dumps({"claude:b": "arch-old"})}
+    feed = DivanOffice(OfficeTap(Path("unused.sock")), lambda: [chat, archived_boot])
     first = feed.poll(0)
-    assert feed.sessions == {"current": chat["id"], "previous": chat["id"]}
-    for sid in ("current", "previous", chat["id"]):
+    assert feed.sessions == {
+        "current": chat["id"], "previous": chat["id"],
+        "arch-sid": archived_boot["id"], "arch-old": archived_boot["id"],
+    }
+    for sid in ("current", "previous", chat["id"], "arch-sid", "arch-old", archived_boot["id"]):
         feed.tap._land(json.dumps({"session_id": sid, "hook_event_name": "SessionStart"}))
     feed.observe({"event": kind, "chat_id": chat["id"], "data": {**chat, "archived": True}})
     update = feed.poll(first["seq"])
     assert json.loads(update["items"][0][2])["hook_event_name"] == "SessionEnd"
     assert update["items"][1] == ["rooms", feed.rooms()]
-    assert not feed.sessions and feed.rooms()["count"] == 0
+    assert feed.rooms()["count"] == 0
+    if kind == "chat.deleted":
+        assert chat["id"] not in feed.sessions.values()
+    else:
+        assert feed.sessions["current"] == chat["id"] and feed.sessions["previous"] == chat["id"]
+        # Later hooks from a still-running archived chat stay out of Terminal.
+        after_archive = feed.seq
+        feed.tap._land(json.dumps({"session_id": "current", "hook_event_name": "PreToolUse"}))
+        assert feed.poll(after_archive)["items"] == []
     assert feed.poll(0)["backlog"] == []
     feed.observe({"event": kind, "chat_id": chat["id"], "data": {**chat, "archived": True}})
     assert feed.poll(update["seq"])["items"] == []
+
+
+def test_new_or_switched_chat_session_is_cleared_from_terminal_once_learned():
+    from divan.office import TERMINAL_ROOM, DivanOffice
+    existing = {"id": "held00000000", "title": "Held", "project": "App", "status": "running",
+                "archived": 0, "provider_session_id": "held-sid", "created_at": 1.0, "updated_at": 2.0}
+    feed = DivanOffice(OfficeTap(Path("unused.sock")), lambda: [existing])
+    # Hook arriving before the first observe/poll loads known chats first.
+    feed.tap._land(json.dumps({"_pixtuoid_source": "claude-code", "session_id": "held-sid",
+                               "hook_event_name": "PreToolUse"}))
+    snap = feed.poll(0)
+    assert all(r != TERMINAL_ROOM for _, _, r in snap["backlog"])
+
+    # First turn of a new or account-switched chat: its CLI session arrives before chat.updated.
+    feed.tap._land(json.dumps({"_pixtuoid_source": "codex", "session_id": "fresh-sid",
+                               "hook_event_name": "SessionStart", "cwd": "/tmp/work"}))
+    initial = feed.poll(snap["seq"])
+    assert len(initial["items"]) == 1 and initial["items"][0][3] == TERMINAL_ROOM
+
+    feed.observe({"event": "chat.updated", "chat_id": "newchat00000", "data": {
+        "id": "newchat00000", "title": "New", "project": "App", "status": "idle",
+        "archived": 0, "provider_session_id": "fresh-sid", "created_at": 3.0, "updated_at": 4.0,
+    }})
+    cleaned = feed.poll(initial["seq"])
+    ended = [json.loads(i[2]) for i in cleaned["items"] if i[0] == "line" and i[3] == TERMINAL_ROOM]
+    assert len(ended) == 1
+    assert ended[0]["hook_event_name"] == "SessionEnd"
+    assert ended[0]["session_id"] == "fresh-sid" and ended[0]["_pixtuoid_source"] == "codex"
+    assert all(r != TERMINAL_ROOM for _, _, r in feed.backlog())

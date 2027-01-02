@@ -219,18 +219,40 @@ export function Ustabasi({ header, open: asked = null, onOpen }: {
    *  and `open` is the one shown. */
   onOpen?: (id: number | null) => void;
 }) {
-  const { hosts, focus, call } = useFleet();
+  const focus = useFleet((s) => s.focus);
+  const prevFocus = useRef(focus);
+  const switched = prevFocus.current !== focus;
+  useEffect(() => {
+    if (prevFocus.current !== focus) {
+      prevFocus.current = focus;
+      if (asked != null) onOpen?.(null);
+    }
+  }, [focus, asked, onOpen]);
+  return <UstabasiWall key={focus ?? ''} hostKey={focus} header={header} open={switched ? null : asked} onOpen={onOpen} />;
+}
+
+function UstabasiWall({ hostKey: focus, header, open: asked = null, onOpen }: {
+  hostKey: string | null;
+  header?: React.ReactNode;
+  open?: number | null;
+  onOpen?: (id: number | null) => void;
+}) {
+  const { hosts, call } = useFleet();
   const slot = focus ? hosts[focus] : null;
   const online = slot?.status === 'online';
 
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<Status | 'all'>('all');
-  const [own, setOwn] = useState<number | null>(asked);
-  const openId = onOpen ? asked : own;
-  const setOpenId = onOpen ?? setOwn;
+  const openId = asked;
+  const setOpenId = (id: number | null) => onOpen?.(id);
   const [now, setNow] = useState(Date.now() / 1000);
   const loading = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now() / 1000), 1000);
@@ -241,9 +263,12 @@ export function Ustabasi({ header, open: asked = null, onOpen }: {
     if (!focus || !online || loading.current) return;
     loading.current = true;
     try {
-      setSnap(await call(focus, 'ustabasi.list', {}) as Snapshot);
+      const next = await call(focus, 'ustabasi.list', {}) as Snapshot;
+      if (!mounted.current) return;
+      setSnap(next);
       setError(null);
     } catch (e: any) {
+      if (!mounted.current) return;
       // An older daemon has no such handler; say so once and stop guessing.
       setError(e?.message || tl('poolThatComputerDidNot'));
     } finally {

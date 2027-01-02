@@ -9,7 +9,7 @@ import * as VideoThumbnails from 'expo-video-thumbnails';
 import { StatusBar } from 'expo-status-bar';
 import { useColors } from '../theme';
 import { fileUrl, useStore, useT, type Attachment } from '../store';
-import { Icon, Text } from './ui';
+import { Icon, Spinner, Text } from './ui';
 import { claim, fmt, nextSpeed, phase, playedBars, release, rememberSpeed, rememberedSpeed, seekFor, speedLabel, timeLabel, waveform } from '../voicenote';
 import { bubbleSize, isVideo, viewerSources } from '../media-size';
 import { openFile } from '../open-file';
@@ -37,12 +37,16 @@ export function rememberSize(uri: string, w: number, h: number) { sizes.set(uri,
  *  them rather than only the ones in the bubble that was tapped. */
 const GalleryCtx = createContext<{ open: (a: Attachment, fallback: Attachment[]) => void } | null>(null);
 
+function sameAttachment(a: Attachment, b: Attachment): boolean {
+  return a.path ? a.path === b.path : !!a.localUri && a.localUri === b.localUri;
+}
+
 export function GalleryProvider({ items, children }: { items: Attachment[]; children: React.ReactNode }) {
   const [state, setState] = useState<{ list: Attachment[]; index: number } | null>(null);
   const ctx = useMemo(() => ({
     open: (a: Attachment, fallback: Attachment[]) => {
-      const list = items.some((x) => x.path === a.path) ? items : fallback;
-      setState({ list, index: Math.max(0, list.findIndex((x) => x.path === a.path)) });
+      const list = items.some((x) => sameAttachment(x, a)) ? items : fallback;
+      setState({ list, index: Math.max(0, list.findIndex((x) => sameAttachment(x, a))) });
     },
   }), [items]);
   return (
@@ -70,6 +74,7 @@ function useViewer(group: Attachment[]) {
  *  its own scrubber, full screen and picture-in-picture. */
 export function Gallery({ items, start, onClose }: { items: Attachment[]; start: number; onClose: () => void }) {
   const T = useT();
+  const locked = useStore((s) => s.locked);
   const insets = useSafeAreaInsets();
   const win = useWindowDimensions();
   const [index, setIndex] = useState(start);
@@ -97,11 +102,13 @@ export function Gallery({ items, start, onClose }: { items: Attachment[]; start:
   const chrome = dist.interpolate({ inputRange: [0, 0.2], outputRange: [1, 0], extrapolate: 'clamp' });
 
   async function share() {
-    if (!current) return;
+    if (!current || useStore.getState().locked) return;
     try {
       await openFile(current, useStore.getState().host, true);
     } catch (e: any) { alert(T('fileOpenFailed'), e?.message ?? ''); }
   }
+
+  if (locked) return null;
 
   return (
     <Modal visible transparent animationType="fade" onRequestClose={onClose} statusBarTranslucent supportedOrientations={['portrait']}>
@@ -122,7 +129,7 @@ export function Gallery({ items, start, onClose }: { items: Attachment[]; start:
               horizontal pagingEnabled scrollEnabled={!zoomed}
               initialScrollIndex={start}
               getItemLayout={(_d, i) => ({ length: win.width, offset: win.width * i, index: i })}
-              keyExtractor={(a, i) => `${i}:${a.path}`}
+              keyExtractor={(a, i) => `${i}:${a.path || a.localUri || a.name}`}
               showsHorizontalScrollIndicator={false}
               // Only the page on screen and its neighbours are drawn: every page
               // drawn is an original photo or a video being fetched from the
@@ -258,10 +265,14 @@ function Thumb({ a, style, onPress, onSize, children }: {
 }) {
   const c = useColors();
   const T = useT();
+  const conn = useStore((s) => s.conn);
+  const linkGen = useStore((s) => s.linkGen);
   const uri = srcOf(a);
   // A picture that will not load says so. Left blank it reads as a rendering
   // bug; named, it reads as a file name where a picture should be.
   const [gone, setGone] = useState(false);
+  useEffect(() => { setGone(false); }, [uri]);
+  useEffect(() => { if (conn === 'online') setGone(false); }, [conn, linkGen]);
   return (
     <Pressable accessibilityLabel={T('mdPhotoNamed', { name: a.name })} onPress={onPress} style={[{ overflow: 'hidden', backgroundColor: c.fill }, style]}>
       {uri && !gone ? (
@@ -350,13 +361,21 @@ export function ImageGroup({ items, align = 'right', group }: { items: Attachmen
  *  Tap opens it in the viewer, in the system player. */
 export function VideoBubble({ item, stacked, group }: { item: Attachment; stacked?: boolean; group?: Attachment[] }) {
   const T = useT();
+  const conn = useStore((s) => s.conn);
+  const linkGen = useStore((s) => s.linkGen);
   const uri = srcOf(item);
   const [thumb, setThumb] = useState<string | null>(() => (uri ? posters.get(uri)?.uri ?? null : null));
   const [size, measured] = useMeasured(uri);
   const { open, viewer } = useViewer(group ?? [item]);
+  const prevOnline = useRef({ online: conn === 'online', linkGen });
   useEffect(() => {
     let alive = true;
     const generation = posters.generation;
+    const reconnected = conn === 'online' && (!prevOnline.current.online || prevOnline.current.linkGen !== linkGen);
+    prevOnline.current = { online: conn === 'online', linkGen };
+    if (uri && reconnected && posters.get(uri)?.uri === null) posters.delete(uri);
+    const cached = uri ? posters.get(uri)?.uri ?? null : null;
+    if (cached && cached !== thumb) setThumb(cached);
     if (uri && !posters.has(uri) && Platform.OS !== 'web') {
       VideoThumbnails.getThumbnailAsync(uri, { time: 500 }).then((r) => {
         const dispose = () => { try { const f = new File(r.uri); if (f.exists) f.delete(); } catch {} };
@@ -370,7 +389,7 @@ export function VideoBubble({ item, stacked, group }: { item: Attachment; stacke
       });
     }
     return () => { alive = false; };
-  }, [uri]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [uri, conn, linkGen]); // eslint-disable-line react-hooks/exhaustive-deps
   const box = bubbleSize(size?.w, size?.h);
   return (
     <>
@@ -397,7 +416,7 @@ export function VideoBubble({ item, stacked, group }: { item: Attachment; stacke
  *  than one the person spoke: it sits on the left under its file name, and
  *  nobody looked for speech in it. What a touch seeks to, which bubble keeps
  *  playing and what the time says are decided in `voicenote.ts`. */
-export function VoiceBubble({ item, sent }: { item: Attachment; sent?: boolean }) {
+export function VoiceBubble({ item, sent, hideProgress }: { item: Attachment; sent?: boolean; hideProgress?: boolean }) {
   const T = useT();
   const c = useColors();
   const { width: screen } = useWindowDimensions();
@@ -512,7 +531,12 @@ export function VoiceBubble({ item, sent }: { item: Attachment; sent?: boolean }
           </View>
         </View>
       </View>
-      {sent ? null : spoke ? (
+      {sent ? null : item.transcribing ? !hideProgress && (
+        <View testID="voice-transcribing" style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingRight: 4 }}>
+          <Spinner size={10} color={c.muted} />
+          <Text accessibilityLiveRegion="polite" style={{ fontSize: 12, color: c.muted }}>{T('voiceTranscribing')}</Text>
+        </View>
+      ) : spoke ? (
         <Text style={{ fontSize: 13, color: c.muted, fontStyle: 'italic', textAlign: 'right' }}>“{item.transcript}”</Text>
       ) : (
         <Text style={{ fontSize: 12, color: c.faint, fontStyle: 'italic' }}>{transcriptionOn ? T('noSpeech') : T('noTranscript')}</Text>

@@ -11,7 +11,7 @@
 const fs = require('fs');
 const path = require('path');
 const { R } = require('./render-chat.cjs');
-const machine = require('./test-handover-machine.cjs');
+const machine = require('./machine-stand.cjs');
 
 const root = path.join(__dirname, '..');
 const h = R.React.createElement;
@@ -57,7 +57,6 @@ function sources(dir) {
 
 const checks = [];
 const ready = (async () => {
-  await machine.ready;
   R.words.real();
   const realUseRouter = router.useRouter;
   try {

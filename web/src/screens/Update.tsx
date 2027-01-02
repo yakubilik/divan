@@ -12,14 +12,14 @@
  *  it is, a word for where it stands and one button — one level under Admin,
  *  which is the row that opens it.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { T } from '../lib/theme';
 import { Icon, P, Spinner, mono } from '../ui/kit';
 import { Button, Card, EmptyState, Note, Row, SectionHeader, StatusDot } from '../ui/divan';
 import type { Tone } from '../lib/theme';
 import { ago, uptime } from '../lib/format';
 import { daemonStatus } from '../lib/actions';
-import { onAnyEvent, useFleet, type HostSlot } from '../lib/fleet';
+import { hostName, onAnyEvent, useFleet, type HostSlot } from '../lib/fleet';
 import { locale as uiLocale, t } from '../lib/i18n';
 import type {
   DaemonStatus, LastUpdate, PanelBuild, Release, Restarting, RestartResult, UpdateResult,
@@ -79,6 +79,13 @@ function panelVerdict(web: PanelBuild | null | undefined): Verdict {
   return { tone: 'run', text: t('updateBuiltFromThisCommit') };
 }
 
+/** Covers the daemon's npm install, panel build and Python install limits so
+ *  a slow rebuild does not time out on the client while the daemon is still working. */
+const APPLY_TIMEOUT_MS = 45 * 60 * 1000;
+
+const isRetryableHold = (blocker: string): boolean =>
+  /^the update to .+ failed; waiting for a newer commit$/.test(blocker);
+
 /** The mono line under a row's title: the facts behind the verdict, in the
  *  order they are worth reading, with nothing standing in for what is missing. */
 const detail = (...parts: (string | number | null | undefined | false)[]): string =>
@@ -101,9 +108,11 @@ function HostCard({ hostKey, slot }: { hostKey: string; slot: HostSlot }) {
    *  decide not to. */
   const [cost, setCost] = useState<DaemonStatus | null>(null);
   const [asking, setAsking] = useState(false);
+  const reconnected = useRef(false);
+  const restartSeq = useRef(0);
 
   const online = slot.status === 'online';
-  const name = slot.info?.name || slot.cfg.name;
+  const name = hostName(slot);
 
   const check = useCallback(async (refresh: boolean) => {
     if (!online) return;
@@ -142,33 +151,70 @@ function HostCard({ hostKey, slot }: { hostKey: string; slot: HostSlot }) {
   }), [hostKey, check]);
 
   // A restart is a gap, not a fault: the socket closes on purpose and comes
-  // back a second or two later. Asking early rather than waiting out the
-  // reconnect backoff is what makes it read as a blink.
+  // back a second or two later. Re-read update.status on reconnect; whether a
+  // drain is still waiting is read from daemon.status below.
   useEffect(() => {
-    if (slot.status === 'online' && restart && restart.state !== 'cancelled') {
-      setRestart(null);
+    if (slot.status !== 'online') {
+      reconnected.current = true;
+      return;
+    }
+    if (restart && restart.state !== 'cancelled') {
       void check(false);
     }
   }, [slot.status]);
 
+  const cancelled = restart?.state === 'cancelled';
   useEffect(() => {
     if (!online) { setCost(null); return; }
     let mine = true;
+    const seq = restartSeq.current;
+    const afterReconnect = reconnected.current;
+    reconnected.current = false;
     daemonStatus(hostKey)
-      .then((r) => { if (mine) setCost(r?.supervisor ? r : null); })
+      .then((r) => {
+        if (!mine) return;
+        setCost(r?.supervisor ? r : null);
+        if (seq !== restartSeq.current) return;
+        const d = r?.draining as (DaemonStatus['draining'] & { force?: boolean; pending?: DaemonStatus['pending'] }) | null | undefined;
+        if (d) {
+          const forced = Boolean(d.forced ?? d.force);
+          const pending = r.pending ?? d.pending ?? [];
+          const nextState = forced || !pending.length ? 'stopping' : 'draining';
+          setRestart((cur) => {
+            if (cur?.state === nextState && cur.pending.length === pending.length && cur.deadline === d.deadline) {
+              return cur;
+            }
+            return { state: nextState, reason: d.reason, pending, deadline: d.deadline, forced };
+          });
+        } else {
+          setRestart((cur) => (cur && cur.state !== 'cancelled' ? null : cur));
+        }
+      })
       // An older daemon has no answer for this, which is not a restart that
       // costs nothing — it is a question that was not answered, and the button
       // says as much as it ever did.
-      .catch(() => { if (mine) setCost(null); });
+      .catch(() => {
+        if (!mine) return;
+        setCost(null);
+        if (afterReconnect && seq === restartSeq.current) {
+          setRestart((cur) => (cur && cur.state !== 'cancelled' ? null : cur));
+        }
+      });
     return () => { mine = false; };
-  }, [hostKey, online, slot.info?.started_at, restart?.state]);
+  }, [hostKey, online, slot.info?.started_at, cancelled]);
+
+  useEffect(() => {
+    if (!online || applying || !st?.busy) return;
+    const timer = setInterval(() => { void check(false); }, 3000);
+    return () => clearInterval(timer);
+  }, [online, applying, st?.busy, check]);
 
   const apply = async () => {
     setApplying(true);
     setResult(null);
     setFailed(null);
     try {
-      const r = await call<UpdateResult>(hostKey, 'update.apply', {});
+      const r = await call<UpdateResult>(hostKey, 'update.apply', {}, APPLY_TIMEOUT_MS);
       setResult(r);
       // A pull ends with the daemon exiting, so there is nothing to re-read:
       // the socket is about to drop and the reconnect brings the new commit
@@ -176,20 +222,34 @@ function HostCard({ hostKey, slot }: { hostKey: string; slot: HostSlot }) {
       // that one does need asking again.
       if (!r.restarting) await check(false);
     } catch (e: any) {
-      setFailed(String(e?.message ?? e));
+      let stillBusy = false;
+      try {
+        const cur = await call<UpdateStatus>(hostKey, 'update.status', { refresh: false });
+        setSt(cur);
+        stillBusy = !!cur?.busy;
+      } catch { /* connection unavailable */ }
+      if (!stillBusy) setFailed(String(e?.message ?? e));
     } finally {
       setApplying(false);
     }
   };
 
   const ask = async (force: boolean) => {
+    const seq = ++restartSeq.current;
     setAsking(true);
     setFailed(null);
     try {
       const r = await call<RestartResult>(hostKey, 'daemon.restart', { force });
-      // Nothing to wait for means it is already going; the event that says so
-      // may well lose the race with the socket closing.
-      if (!r.draining) setRestart({ state: 'stopping', pending: [], forced: force });
+      if (seq !== restartSeq.current) return;
+      const forced = Boolean((r as { force?: boolean; forced?: boolean }).forced ?? (r as { force?: boolean }).force ?? force);
+      const pending = r.pending ?? [];
+      // Nothing to wait for means it is already going; an already-draining
+      // daemon answers with `already: true` and its pending list.
+      if (r.draining || (r.already && !forced && pending.length > 0)) {
+        setRestart({ state: 'draining', pending, deadline: r.deadline, reason: r.reason, forced: false });
+      } else if (!r.draining) {
+        setRestart({ state: 'stopping', pending: [], forced });
+      }
     } catch (e: any) {
       setFailed(String(e?.message ?? e));
     } finally { setAsking(false); }
@@ -217,7 +277,7 @@ function HostCard({ hostKey, slot }: { hostKey: string; slot: HostSlot }) {
   const blockers = (st?.blockers ?? []).filter(
     (b) => b !== 'already up to date' && b !== 'uncommitted changes' && b !== 'unpushed commits',
   );
-  const held = (st?.blockers ?? []).some((b) => b !== 'already up to date');
+  const held = (st?.blockers ?? []).some((b) => b !== 'already up to date' && !isRetryableHold(b));
   const current = !!st && st.repo && st.behind <= 0 && web?.stale === false;
   const busy = applying || !!st?.busy;
   const version = versionLabel(st?.release ?? slot.info?.release, slot.info?.daemon_version);

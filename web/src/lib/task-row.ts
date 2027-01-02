@@ -24,7 +24,7 @@ const FROM_AGENT: Record<string, RowState> = {
   failed: 'failed', verified: 'done', cancelled: 'cancelled',
 };
 const FROM_COLUMN: Record<string, RowState> = {
-  ice_box: 'queued', queued: 'queued', in_progress: 'running', done: 'done',
+  ice_box: 'queued', queued: 'queued', in_progress: 'running', review: 'running', done: 'done',
 };
 const FROM_TICKET: Record<string, RowState> = {
   queued: 'queued', running: 'running', done: 'done', blocked: 'blocked', failed: 'failed', cancelled: 'cancelled',
@@ -48,8 +48,7 @@ export const NOTICE_ROW: Record<NoticeState, RowState> = {
   done: 'done', blocked: 'blocked', failed: 'failed', ci: 'failed', note: 'unknown',
 };
 
-/** The notice's own word for each way a ticket ends, as the row says it: the
- *  keys `NOTICE_WORD` (lib/notice.ts) reads. */
+/** The notice's own word for each way a ticket ends, as the row says it. */
 export const NOTICE_KEY: Record<NoticeState, Key> = {
   done: 'loginDone', blocked: 'noticeNeedsAnAnswer', failed: 'noticeFailed', ci: 'noticeCiRed', note: 'noticeFromQueue',
 };
@@ -68,9 +67,6 @@ export const STATUS_KEY: Record<string, Key> = {
   queued: 'toneQueued', running: 'toneWorking', done: 'toneDone', blocked: 'terminalWaitingOnYou', failed: 'terminalWaitingOnYou',
   cancelled: 'toneCancelled',
 };
-
-/** The dropdown's length, which the closing waits for: `--dv-task-drop`. */
-export const DROP_MS = 300;
 
 /** Whether this browser asks for less motion. One with no way to say counts as
  *  asking: a page that cannot be told is not made to wait for an animation. */

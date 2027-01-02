@@ -3,7 +3,7 @@
  *  list, an audit — read back by the daemon (`ustabasi.report`, key-masked)
  *  and drawn as the Markdown it is. Before this the documents sat in a folder
  *  on the Mac that nothing pointed at. */
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Pressable, View } from 'react-native';
 import { useStore, useT } from '../store';
 import { useColors } from '../theme';
@@ -15,19 +15,28 @@ export function Report({ id, status }: { id: number; status: string }) {
   const T = useT();
   const c = useColors();
   const ticketReport = useStore((s) => s.ticketReport);
-  const [rep, setRep] = useState<TicketReport | null>(null);
-  const [err, setErr] = useState<string | null>(null);
+  const conn = useStore((s) => s.conn);
+  const linkGen = useStore((s) => s.linkGen);
+  const [repState, setRepState] = useState<{ id: number; rep: TicketReport } | null>(null);
+  const [errState, setErrState] = useState<{ id: number; err: string } | null>(null);
   const [shut, setShut] = useState<Record<string, boolean>>({});
+  const rep = repState?.id === id ? repState.rep : null;
+  const err = errState?.id === id ? errState.err : null;
+  const asked = useRef('');
 
   useEffect(() => {
+    const key = `${id}:${status}`;
+    const fresh = asked.current !== key;
+    if (!fresh && (conn !== 'online' || (rep != null && err == null))) return;
+    asked.current = key;
     let mine = true;
     ticketReport(id)
-      .then((r) => { if (mine) { setRep(r); setErr(null); } })
-      .catch((e) => { if (mine) setErr(e?.message ?? String(e)); });
+      .then((r) => { if (mine) { setRepState({ id, rep: r }); setErrState(null); } })
+      .catch((e) => { if (mine) setErrState({ id, err: e?.message ?? String(e) }); });
     return () => { mine = false; };
-  }, [id, status, ticketReport]);
+  }, [id, status, conn, linkGen, ticketReport]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (err) return <Text mono style={{ fontSize: 11.5, color: c.faint }}>{T('reportFailed', { e: err })}</Text>;
+  if (!rep && err) return <Text mono style={{ fontSize: 11.5, color: c.faint }}>{T('reportFailed', { e: err })}</Text>;
   if (!rep || (!rep.summary && !rep.verdict_summary && !rep.files.length)) return null;
   const box = { backgroundColor: c.card, borderWidth: 1, borderColor: c.line, borderRadius: 14 } as const;
   return (

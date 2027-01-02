@@ -136,6 +136,7 @@ def test_agy_runs_in_a_private_empty_folder(tmp_path, monkeypatch, command):
     home = tmp_path / "divan-home"
     other_tmp = tmp_path / "other-tmp"
     other_tmp.mkdir()
+    monkeypatch.setenv("DIVAN_HOME", str(home))
     monkeypatch.setattr(acct, "CONFIG_DIR", home)
     monkeypatch.setenv("TMPDIR", str(other_tmp))
     monkeypatch.setattr(tempfile, "tempdir", str(other_tmp))
@@ -172,8 +173,11 @@ def test_agy_runs_in_a_private_empty_folder(tmp_path, monkeypatch, command):
     home_real = home.resolve()
     shared = Path(tempfile.gettempdir()).resolve()
     assert seen and seen["cwd"].is_relative_to(home_real)
-    assert seen["parent"] == (home_real / "agy-workdir")
     assert not seen["cwd"].is_relative_to(shared)
     assert seen["mode"] == 0o700 and seen["parent_mode"] == 0o700
     assert seen["owner"] == os.getuid() and seen["parent_owner"] == os.getuid() and seen["empty"]
-    assert not seen["cwd"].exists()
+    if command == "usage":
+        assert seen["parent"] == (home_real / "agy-workdir")
+        assert not seen["cwd"].exists()
+    else:
+        assert seen["cwd"] == (home_real / "probe")

@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -34,6 +35,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import isolate  # noqa: E402,F401  (before ustabasi: fake xcrun and osascript, throwaway state)
+import fakechrome  # noqa: E402
 from test_autoclean import ENDED, AutoCleanCase  # noqa: E402
 from ustabasi import config, db, prompts, reap, simlock, supervisor  # noqa: E402
 
@@ -166,9 +168,7 @@ class WrapperRecordsBrowsersTest(unittest.TestCase):
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="ustabasi-wrapchrome-"))
-        self.bin = self.tmp / "bin"
-        self.bin.mkdir()
-        os.symlink("/bin/sleep", self.bin / "chrome")
+        self.chrome = fakechrome.chrome(self.tmp / "bin")
         self.pids: list[int] = []
 
     def tearDown(self):
@@ -181,7 +181,7 @@ class WrapperRecordsBrowsersTest(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_a_browser_started_under_the_run_is_recorded_and_stopped(self):
-        theirs = subprocess.Popen([str(self.bin / "chrome"), "301"], start_new_session=True)
+        theirs = subprocess.Popen([*self.chrome, "301"], start_new_session=True)
         self.pids.append(theirs.pid)
         self.addCleanup(theirs.wait)
         time.sleep(1.1)
@@ -193,7 +193,7 @@ class WrapperRecordsBrowsersTest(unittest.TestCase):
         # (the check of 19 Oct 2026 failed 3 of 3 that way). At most 60 s, then the run ends
         # anyway and the assertions below say what was missing.
         record = run_dir / reap.BROWSERS_FILE
-        script = (f'"{self.bin}/chrome" 300 & c=$!; echo $c > "{pidfile}"; i=0; '
+        script = (f'{shlex.join(self.chrome)} 300 & c=$!; echo $c > "{pidfile}"; i=0; '
                   f'until grep -q "\\"pid\\": $c," "{record}" 2>/dev/null || [ $i -ge 600 ]; '
                   'do sleep 0.1; i=$((i+1)); done')
         (run_dir / "cmd.json").write_text(json.dumps({

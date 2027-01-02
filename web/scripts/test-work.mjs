@@ -23,13 +23,9 @@
  *  The clock is set to noon today, so that "today", "yesterday" and the time
  *  a ticket finished are the same words whenever this runs.
  */
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-
-const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const out = join(web, '.test-build', 'work');
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { build, page as mountPage, web } from './mount-panel.mjs';
 
 let failures = 0;
 function ok(name, cond, detail) {
@@ -39,58 +35,8 @@ function ok(name, cond, detail) {
 }
 function group(name) { console.log(`── ${name}`); }
 
-// ── build ───────────────────────────────────────────────────────────────────
-
-if (!process.env.WORK_REUSE) {
-  rmSync(out, { recursive: true, force: true });
-  mkdirSync(out, { recursive: true });
-  execFileSync(join(web, 'node_modules', '.bin', 'tsc'), [
-    'src/App.tsx', 'src/vite-env.d.ts',
-    '--outDir', '.test-build/work', '--rootDir', '.',
-    '--target', 'ES2022', '--module', 'ESNext', '--moduleResolution', 'bundler',
-    '--jsx', 'react-jsx', '--strict', '--skipLibCheck',
-  ], { cwd: web, stdio: 'inherit' });
-  for (const f of readdirSync(out, { recursive: true, withFileTypes: true })) {
-    if (!f.name.endsWith('.js')) continue;
-    const path = join(f.parentPath ?? f.path, f.name);
-    writeFileSync(path, readFileSync(path, 'utf8')
-      .replace(/(from\s+['"])(\.[^'"]*?)(['"])/g, (m, a, spec, z) => (
-        spec.endsWith('.js') ? m : `${a}${spec}.js${z}`
-      )));
-  }
-  mkdirSync(join(out, 'src', 'assets'), { recursive: true });
-  for (const f of readdirSync(join(web, 'src', 'assets'))) {
-    if (f.endsWith('.png')) writeFileSync(join(out, 'src', 'assets', `${f}.js`), `export default ${JSON.stringify(`/assets/${f}`)};\n`);
-  }
-}
-
-// ── a document ──────────────────────────────────────────────────────────────
-
-const { JSDOM } = await import('jsdom');
-const dom = new JSDOM('<!doctype html><html><head></head><body><div id="root"></div></body></html>', {
-  url: 'http://127.0.0.1:5177/', pretendToBeVisual: true,
-});
-const w = dom.window;
-for (const name of Object.getOwnPropertyNames(w)) {
-  if (name in globalThis) continue;
-  try { globalThis[name] = w[name]; } catch { /* not ours */ }
-}
-for (const name of ['window', 'document', 'location', 'history', 'localStorage',
-                    'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame',
-                    'Node', 'Element', 'HTMLElement', 'Event', 'KeyboardEvent', 'MouseEvent']) {
-  try { globalThis[name] = w[name]; } catch { /* as above */ }
-}
-try {
-  Object.defineProperty(globalThis, 'navigator', { value: w.navigator, configurable: true });
-} catch { /* node's own is good enough */ }
-globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-for (const name of ['ResizeObserver', 'IntersectionObserver']) {
-  if (!globalThis[name]) {
-    globalThis[name] = class { observe() {} unobserve() {} disconnect() {} };
-    w[name] = globalThis[name];
-  }
-}
-if (!w.Element.prototype.scrollIntoView) w.Element.prototype.scrollIntoView = function scrollIntoView() {};
+const { out, load } = build('work', undefined, { reuse: Boolean(process.env.WORK_REUSE) });
+const { dom, w } = await mountPage();
 w.open = () => null;
 process.on('unhandledRejection', () => {});
 
@@ -100,7 +46,6 @@ const noon = new Date(); noon.setHours(12, 0, 0, 0);
 const started = realNow();
 Date.now = () => noon.getTime() + (realNow() - started);
 
-const load = (p) => import(pathToFileURL(join(out, p)).href);
 const W = await load('src/lib/work.js');
 const { workPoll, workHold } = await load('src/screens/Work.js');
 const fixture = await import(pathToFileURL(join(web, 'scripts', 'divan-fixture.js')).href);
@@ -366,6 +311,13 @@ group('started: first in line, or exactly what holds it');
   ok('…or until the pause the queue is in ends', block(44, queue(), { paused_until: NOW + 3600 })
     === `usage limit until ${new Date((NOW + 3600) * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`);
   ok('a worker that asked to wait', block(204) === 'the worker asked to wait until 18:00', block(204));
+  // a limit that reopens soon holds its one ticket by wake_at, and it is still a limit
+  const soon = queue().map((x) => (x.id === 201 ? { ...x, wake_at: NOW + 1800 } : x));
+  const at = new Date((NOW + 1800) * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  ok('a limit waited out by its one ticket reads as the limit, on the board and its card',
+    block(201, soon) === `usage limit until ${at}`
+    && W.flights('studio', { available: true, tickets: soon }, NOW).find((f) => f.ticket.id === 201).word === 'usage limit',
+    block(201, soon));
   // the queue words its lines in the owner's language (ustabasi/words.py): the clock is read without the word before it
   const said = (msg) => queue().map((x) => (x.id === 201 ? { ...x, last_event: { ts: NOW - 20, kind: 'limit', msg } } : x));
   ok('the time of a limit is read from a line in another language, with its date when it has one',

@@ -39,6 +39,7 @@ from collections import deque
 
 import numpy as np
 
+from .. import transcribe
 from . import codec as codecs
 from . import models, wire
 
@@ -51,8 +52,10 @@ PAUSE_WINDOWS = 12         # ~384 ms of silence closes it
 INTERIM_MS = 480           # new speech between two previews
 PREROLL_WINDOWS = 10
 MAX_PHRASE_S = 24          # a phrase without a pause is closed here, under Whisper's 30 s
+CUT_BACK_WINDOWS = 125     # an unpaused phrase is cut at its quietest place in the last 4 s
 ON, OFF = 0.5, 0.35
 MIN_SPEECH_MS = 160
+MIN_SPEECH_WINDOWS = MIN_SPEECH_MS // WIN_MS
 PROMPT_CHARS = 240         # the tail of what was already said, as Whisper's prompt
 # The words of the work itself, which the recogniser mishears inside a sentence
 # in another language: "AWS" was written "AVS", "ticket" "tiktik" and
@@ -73,13 +76,14 @@ def _words(h: models.Heard) -> str:
     return models.own_script(h.text, h.lang).strip()
 
 
-def screen(h: models.Heard, speech_ms: int, noise: set[str]) -> str | None:
+def screen(h: models.Heard, speech_ms: int) -> str | None:
     """Why a recognised phrase is not words the person said, or None.
 
     Looser than a call's screen: nothing is done with dictated words but
     reading them, and a word that is dropped is a word the person has to say
     again. What is dropped is what Whisper is known to write over silence."""
-    text = _norm(_words(h))
+    words = _words(h)
+    text = _norm(words)
     if not text:
         return "empty"
     if speech_ms < MIN_SPEECH_MS:
@@ -88,7 +92,7 @@ def screen(h: models.Heard, speech_ms: int, noise: set[str]) -> str | None:
         return "no_speech"
     if h.compression > 2.4:
         return "garbled"
-    if text in noise:
+    if not transcribe.said(words):
         return "noise_phrase"
     return None
 
@@ -106,19 +110,22 @@ class Dictation:
         # takes it; the daemon cuts the computer's own at 300 (`DictationCall`).
         # Whisper keeps the end of a long prompt, nearest the audio.
         self.hint = str(cfg.get("hint") or "")[:600]
-        self.noise = {_norm(x) for x in cfg.get("noise") or []}
         self.dec = codecs.decoder(cfg.get("codec") or "opus", wire.UP_RATE)
         self.vad = models.Vad()
         self.rest = np.zeros(0, np.float32)
         self.preroll: deque = deque(maxlen=PREROLL_WINDOWS)
+        self.preroll_loud: deque = deque(maxlen=PREROLL_WINDOWS)
         self.phrase: list[np.ndarray] = []
+        self.loud: list[float] = []
         self.speaking = False
         self.run = self.sil = self.speech_windows = 0
         self.since_preview = 0               # speech windows since the last preview was asked for
         self.previewing = False
         self.pid = 0                         # the phrase being spoken; bumped when it closes
+        self.gid = 0                         # sequence of pause guesses; drops stale ones off the GPU queue
         self.n = 0                           # phrases closed
         self.guess: asyncio.Future | None = None   # recognition started at the pause
+        self.guess_claimed: list[bool] | None = None
         self.guess_ok = False                # no speech since it started: it is the phrase's final
         self.shown = 0                       # audio windows behind the newest preview sent
         self.chain: asyncio.Future | None = None
@@ -169,15 +176,18 @@ class Dictation:
     def _window(self, w: np.ndarray, p: float) -> None:
         if not self.speaking:
             self.preroll.append(w)
+            self.preroll_loud.append(p)
             self.run = self.run + 1 if p >= ON else 0
             if self.run >= START_WINDOWS:
-                self.speaking, self.phrase = True, list(self.preroll)
+                self.speaking, self.phrase, self.loud = True, list(self.preroll), list(self.preroll_loud)
                 self.speech_windows, self.sil, self.run, self.since_preview = START_WINDOWS, 0, 0, START_WINDOWS
-                self.guess, self.guess_ok, self.shown = None, False, 0
+                self.guess, self.guess_claimed, self.guess_ok, self.shown = None, None, False, 0
                 self.preroll.clear()
+                self.preroll_loud.clear()
                 self.emit("speech", on=True)
             return
         self.phrase.append(w)
+        self.loud.append(p)
         if p >= OFF:
             self.sil = 0
             self.speech_windows += 1
@@ -185,8 +195,12 @@ class Dictation:
             self.guess_ok = False
         else:
             self.sil += 1
-        if self.sil >= PAUSE_WINDOWS or len(self.phrase) * WIN_MS >= MAX_PHRASE_S * 1000:
+        if self.sil >= PAUSE_WINDOWS:
             self._close()
+        elif len(self.phrase) * WIN_MS >= MAX_PHRASE_S * 1000 and (
+                all(lp >= OFF for lp in self.loud[-MIN_SPEECH_WINDOWS:])
+                or len(self.phrase) * WIN_MS >= (MAX_PHRASE_S + 2) * 1000):
+            self._close(carry=True)
         elif self.sil == KICK_WINDOWS:
             self._guess()
         elif self.sil == 0 and self.since_preview * WIN_MS >= INTERIM_MS and not self.previewing:
@@ -208,8 +222,9 @@ class Dictation:
         h = hear(self.hint, context)
         return hear(self.hint) if models.echoed(h.text, context) else h
 
-    def _hear(self, audio: np.ndarray, prio: int, alive) -> asyncio.Future:
-        langs = self.langs if self.speech_windows * WIN_MS >= 1500 else (self.lang,)
+    def _hear(self, audio: np.ndarray, prio: int, alive, speech_ms: int | None = None) -> asyncio.Future:
+        ms = self.speech_windows * WIN_MS if speech_ms is None else speech_ms
+        langs = self.langs if ms >= 1500 else (self.lang,)
         # Each thing said once, where it was said last: a prompt that repeats
         # itself is copied, not continued.
         context = " ".join(reversed(dict.fromkeys(reversed(self.said))))[-PROMPT_CHARS:]
@@ -220,7 +235,7 @@ class Dictation:
         nothing newer was shown."""
         if h is None or pid != self.pid or upto <= self.shown or self.closed:
             return
-        if screen(h, self.speech_windows * WIN_MS, self.noise):
+        if screen(h, self.speech_windows * WIN_MS):
             return
         self.shown = upto
         self.emit("interim", n=self.n + 1, text=_words(h))
@@ -243,28 +258,53 @@ class Dictation:
     def _guess(self) -> None:
         """The person paused: recognise the phrase so far. A pause that lasts
         makes it the final; one that does not, a preview."""
-        pid, upto, audio = self.pid, len(self.phrase), np.concatenate(self.phrase)
-        fut = self._hear(audio, FINAL, alive=lambda: not self.closed)
-        self.guess, self.guess_ok = fut, True
+        self.gid += 1
+        pid, gid, upto, audio = self.pid, self.gid, len(self.phrase), np.concatenate(self.phrase)
+        claimed = [False]
+        fut = self._hear(
+            audio, FINAL,
+            alive=lambda: not self.closed and (claimed[0] or (pid == self.pid and gid == self.gid and upto > self.shown)),
+        )
+        self.guess, self.guess_claimed, self.guess_ok = fut, claimed, True
 
         def shown(f: asyncio.Future, pid=pid, upto=upto) -> None:
             if not f.cancelled() and f.exception() is None:
                 self._show(pid, upto, f.result())
         fut.add_done_callback(shown)
 
-    def _close(self) -> None:
+    def _close(self, carry: bool = False) -> None:
         """The phrase is over: its words become final, after every phrase before it."""
+        if carry and len(self.phrase) > CUT_BACK_WINDOWS + MIN_SPEECH_WINDOWS:
+            end = len(self.phrase)
+            at = min(range(end - CUT_BACK_WINDOWS, end - MIN_SPEECH_WINDOWS),
+                     key=lambda i: (sum(self.loud[i - 1:i + 2]), -i)) + 1
+            head, tail_p = self.phrase[:at], self.phrase[at:]
+            head_l, tail_l = self.loud[:at], self.loud[at:]
+            speech_ms = sum(1 for lp in head_l if lp >= OFF) * WIN_MS
+            eos_t = self._now_t() - len(tail_p) * WIN_MS
+            eos_wall = time.monotonic() - len(tail_p) * WIN_MS / 1000
+            fut = self._hear(np.concatenate(head), FINAL, alive=lambda: not self.closed, speech_ms=speech_ms)
+            self.n += 1
+            self.pid += 1
+            self.phrase, self.loud = tail_p, tail_l
+            self.speech_windows = sum(1 for lp in tail_l if lp >= OFF)
+            self.since_preview = self.speech_windows
+            self.guess, self.guess_claimed, self.guess_ok, self.shown = None, None, False, 0
+            self.chain = self._spawn(self._final(self.n, fut, self.chain, speech_ms, eos_t, eos_wall))
+            return
         speech_ms = self.speech_windows * WIN_MS
         eos_t = self._now_t() - self.sil * WIN_MS
         eos_wall = time.monotonic() - self.sil * WIN_MS / 1000
         if self.guess is not None and self.guess_ok:
+            if self.guess_claimed is not None:
+                self.guess_claimed[0] = True
             fut = self.guess
         else:
-            fut = self._hear(np.concatenate(self.phrase), FINAL, alive=lambda: not self.closed)
+            fut = self._hear(np.concatenate(self.phrase), FINAL, alive=lambda: not self.closed, speech_ms=speech_ms)
         self.n += 1
         self.pid += 1
-        self.speaking, self.phrase, self.run, self.sil = False, [], 0, 0
-        self.guess, self.guess_ok = None, False
+        self.speaking, self.phrase, self.loud, self.run, self.sil = False, [], [], 0, 0
+        self.guess, self.guess_claimed, self.guess_ok = None, None, False
         self.emit("speech", on=False)
         self.chain = self._spawn(self._final(self.n, fut, self.chain, speech_ms, eos_t, eos_wall))
 
@@ -279,7 +319,7 @@ class Dictation:
                 await before
             except Exception:
                 pass
-        drop = "lost" if h is None else screen(h, speech_ms, self.noise)
+        drop = "lost" if h is None else screen(h, speech_ms)
         text = "" if drop else _words(h)
         if text:
             self.said.append(text)
@@ -332,12 +372,10 @@ class DictationCall:
         import uuid
 
         from . import codec as codec_mod
-        from .phrases import Phrases
         self.svc, self.server, self.dev = service, service.server, dev
         self.id = uuid.uuid4().hex[:12]
         lang = str(hello.get("lang") or "en")[:2].lower()
         self.langs = tuple(dict.fromkeys([lang, "en"]))
-        self.phrases = Phrases(self.langs)
         self.lang = lang
         self.codec = codec_mod.pick(hello.get("codecs"))
         self.chat_id = hello.get("chat_id") if isinstance(hello.get("chat_id"), str) else None
@@ -401,7 +439,7 @@ class DictationCall:
 
     async def start(self) -> None:
         cfg = {"call": self.id, "mode": "dictate", "lang": self.lang, "langs": list(self.langs),
-               "codec": self.codec, "hint": self._hint(), "noise": self.phrases.noise()}
+               "codec": self.codec, "hint": self._hint()}
         self.engine = await self.svc.link.open(cfg, need=wire.DICTATION)
         self.pump = asyncio.ensure_future(self._from_engine())
 

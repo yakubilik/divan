@@ -16,25 +16,16 @@
  *  opens it at its own size. A picture of each is written next to the build, to
  *  be looked at. */
 import * as esbuild from 'esbuild';
-import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { panelFonts } from './panel-fonts.mjs';
+import { findChrome, launch, web } from './walk-browser.mjs';
 
-const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const build = join(web, '.test-build', 'prose-ui');
 rmSync(build, { recursive: true, force: true });
 mkdirSync(build, { recursive: true });
-const chrome = [
-  process.env.CHROME,
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
-  '/usr/bin/google-chrome', '/usr/bin/chromium',
-].filter(Boolean).find((p) => existsSync(p));
-if (!chrome) { console.error('no browser found — set CHROME to one'); process.exit(2); }
+if (!findChrome()) { console.error('no browser found — set CHROME to one'); process.exit(2); }
 
 let failures = 0;
 function ok(name, cond, detail) {
@@ -82,25 +73,14 @@ const server = createServer((req, res) => {
 await new Promise((done) => server.listen(0, '127.0.0.1', done));
 const port = server.address().port;
 
-const browser = spawn(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--remote-debugging-port=0',
-  `--user-data-dir=${join(build, 'profile')}`, '--window-size=900,1400', 'about:blank'],
-{ stdio: ['ignore', 'ignore', 'pipe'] });
+const b = await launch('prose-browser', { at: `http://127.0.0.1:${port}` });
 try {
-  const endpoint = await new Promise((done, fail) => {
-    let buf = '';
-    const t = setTimeout(() => fail(new Error('browser did not start')), 20000);
-    browser.stderr.on('data', (d) => { buf += d; const m = buf.match(/ws:\/\/[^\s]+/); if (m) { clearTimeout(t); done(m[0]); } });
-  });
-  const ws = new WebSocket(endpoint);
-  await new Promise((done) => { ws.onopen = done; });
-  let id = 0;
-  const waiting = new Map();
+  const { cdp, page, listen } = b;
   const logs = [];
   // Every page's script context, by the frame it runs in. A sandboxed frame may
   // be a process of its own, which is then a session of its own.
   const contexts = new Map();
-  ws.onmessage = (e) => {
-    const m = JSON.parse(e.data);
+  listen((m) => {
     if (m.method === 'Target.attachedToTarget' && m.params.targetInfo.type === 'iframe') void cdp('Runtime.enable', {}, m.params.sessionId);
     if (m.method === 'Runtime.executionContextCreated' && m.params.context.auxData?.isDefault) {
       contexts.set(m.params.context.auxData.frameId, { sessionId: m.sessionId, contextId: m.params.context.id });
@@ -108,20 +88,10 @@ try {
     if (m.method === 'Runtime.exceptionThrown') logs.push(m.params.exceptionDetails?.exception?.description ?? m.params.exceptionDetails?.text);
     if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') logs.push(m.params.args.map((a) => a.value ?? a.description).join(' '));
     if (m.method === 'Log.entryAdded') logs.push(m.params.entry.text);
-    const w = waiting.get(m.id); if (w) { waiting.delete(m.id); w(m); }
-  };
-  const cdp = (method, params = {}, sessionId) => new Promise((done) => {
-    const n = ++id; waiting.set(n, done); ws.send(JSON.stringify({ id: n, method, params, sessionId }));
   });
-  const { result: { targetId } } = await cdp('Target.createTarget', { url: 'about:blank' });
-  const { result: { sessionId } } = await cdp('Target.attachToTarget', { targetId, flatten: true });
-  const page = async (m, p) => (await cdp(m, p, sessionId)).result;
-  await page('Runtime.enable');
   await cdp('Browser.grantPermissions', { origin: `http://127.0.0.1:${port}`, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] });
-  await page('Page.enable');
   // Every message a frame sends the page, so a failure says what the frame said.
   await page('Page.addScriptToEvaluateOnNewDocument', { source: "if (window.top === window) { window.__said = []; addEventListener('message', function (e) { window.__said.push(JSON.stringify(e.data).slice(0, 120)); }, true); }" });
-  await page('Log.enable');
   await page('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
   const evaluate = async (expr) => (await page('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true })).result.value;
   /** The same, inside the frame `selector` finds: the page around it cannot look in. */
@@ -131,7 +101,7 @@ try {
     const at = contexts.get(node.frameId);
     if (!at) return null;
     const r = await cdp('Runtime.evaluate', { expression: expr, returnByValue: true, contextId: at.contextId }, at.sessionId);
-    return r.result?.result?.value ?? null;
+    return r?.result?.value ?? null;
   };
   const until = async (expr, ms = 15000) => {
     for (const t0 = Date.now(); Date.now() - t0 < ms;) {
@@ -311,9 +281,8 @@ try {
   ok('a click on the backdrop closes it', !(await evaluate(FULL)));
   ok('nothing on the page failed meanwhile', logs.filter((l) => !/favicon/.test(l)).length === 0, logs.join('\n    '));
   ok('mermaid was fetched from the panel\'s own files', mermaidHits > 0, String(mermaidHits));
-  ws.close();
 } finally {
-  browser.kill();
+  await b.close();
   server.close();
 }
 if (failures) { console.error(`\n${failures} failed`); process.exit(1); }

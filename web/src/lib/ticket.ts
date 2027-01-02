@@ -17,11 +17,11 @@
  *  and the marks, and `divan.card.get` is the one answer that has both. What
  *  arrives from it is a `DivanCardFull`; everything below takes one.
  */
-import type { AgentStatus, DivanAgentFace, DivanCardFull } from './protocol';
-import { stuck, type MergedCard, type MergedProject } from './divan';
+import type { DivanAgentFace, DivanCardFull } from './protocol';
+import { stuck, type MergedCard } from './divan';
 import { clock, executorWord, type Ago } from './overview';
-import { conversation, statusWord, type Msg, type Ticket } from './ustabasi';
-import { STATE_TONE, type State, type Tone } from './theme';
+import { conversation, type Msg, type Ticket } from './ustabasi';
+import type { Tone } from './theme';
 import { answers } from './sessions';
 import type { Turn } from './transcript';
 import { locale as uiLocale, t as tl } from './i18n';
@@ -127,109 +127,6 @@ export function brief(card: DivanCardFull | null, ticket: Ticket | null): Brief 
   };
 }
 
-// ── 3 · the live half ───────────────────────────────────────────────────────
-
-/** One line of the log in the corner of Web14 W8: when, what, and in whose
- *  colour. */
-export interface LiveLine {
-  at: string;
-  text: string;
-  tone: Tone | null;
-}
-
-/** How many of them there is room for. The frame draws four and the box is a
- *  fixed height; the whole run is the wall's, and it is read there. */
-export const LIVE_LINES = 4;
-
-/** Which state a queue status is, so the log is coloured by the one table the
- *  rest of the panel is. */
-const STATUS_STATE: Record<string, State> = {
-  running: 'running', queued: 'quiet', blocked: 'asking', failed: 'stuck',
-  done: 'done', cancelled: 'quiet',
-};
-
-/** The last few things said about this ticket, oldest of them first.
- *
- *  It is `conversation()`'s reading and not a second one: the ticket is the card
- *  that opened it, the notes that came back and where it has got to, and that is
- *  already the panel's answer to "what is happening on this ticket". What this
- *  adds is the two things a log in a corner needs — a clock on each line, and a
- *  colour: what a person said is amber (the frame's `you: "batch the commit"`),
- *  where the ticket stands now takes its status's own colour, and the rest is
- *  the reading grey. */
-export function live(ticket: Ticket | null): LiveLine[] {
-  if (!ticket) return [];
-  const msgs = conversation(ticket);
-  return msgs.slice(Math.max(0, msgs.length - LIVE_LINES)).map((m: Msg) => ({
-    at: clock(m.ts),
-    text: m.text,
-    tone: m.from === 'you' ? ('amber' as Tone)
-      : m.tail ? (STATE_TONE[STATUS_STATE[ticket.status] ?? 'quiet'] ?? null)
-      : ('ink2' as Tone),
-  }));
-}
-
-/** The head of that box: `Live`, and how long the thing in it has been going.
- *  A ticket nobody is holding says where it stands instead of a duration that
- *  would go on growing. */
-export function liveHead(ticket: Ticket | null, now: number, ago: Ago):
-  { state: State; note: string } {
-  if (!ticket) return { state: 'quiet', note: tl('ticketNoTicket') };
-  const state = STATUS_STATE[ticket.status] ?? 'quiet';
-  const since = ticket.round_started_at ?? ticket.started_at;
-  return {
-    state,
-    note: ticket.status === 'running' && since != null
-      ? tl('ticketRunningFor', { ago: ago(Math.max(0, now - since)) })
-      : statusWord(ticket.status),
-  };
-}
-
-/** What the one-line box at the bottom is addressed to, and null where there is
- *  nothing to send to: a card with no ticket behind it has no worker listening,
- *  and a box that pretended otherwise would swallow an answer. */
-export function sayTo(card: MergedCard): string | null {
-  if (card.ustabasi_id == null) return null;
-  return tl('ticketSayOneSentenceTo', { executorWord: executorWord(card.executor) });
-}
-
-// ── 4 · the details beside it ───────────────────────────────────────────────
-
-/** One row of the panel down the right of Web14 W8: what it is, and what it
- *  says. `mark` is a value set in mono — a machine's name, a clock. */
-export interface Detail {
-  label: string;
-  value: string;
-  note?: string;
-}
-
-/** Executor and machine, who created it, when, which branch, which repository.
- *  Every one of them is read off the card; a field the card has nothing for is
- *  left out rather than drawn as a dash — which is why this is a list and not a
- *  fixed six rows. */
-export function details(card: MergedCard, project: MergedProject | null,
-                        now: number, ago: Ago): Detail[] {
-  const out: Detail[] = [];
-  out.push({
-    label: tl('ticketExecutor'),
-    value: executorWord(card.executor),
-    note: card.machine || undefined,
-  });
-  if (card.ustabasi_id != null) out.push({ label: tl('ticketTicket'), value: `#${card.ustabasi_id}` });
-  // A moment nobody recorded is no row: a label against an empty value reads as
-  // a field that failed rather than as a fact nobody has.
-  const made = stamp(card.created_at, now, ago);
-  if (made) out.push({ label: tl('ticketCreated'), value: made });
-  const moved = stamp(card.updated_at, now, ago);
-  if (moved) out.push({ label: tl('ticketUpdated'), value: moved });
-  out.push({ label: tl('overviewBranch'), value: card.branch || 'engineering' });
-  if (card.repo) {
-    out.push({ label: tl('ticketRepository'), value: card.repo.split(/[/\\]/).filter(Boolean).pop() || '' });
-  }
-  if (project) out.push({ label: tl('ticketProduct'), value: project.name });
-  return out;
-}
-
 /** A moment, as a person reads one: the clock for something today, the age for
  *  anything older. Empty for a moment nobody recorded. */
 function stamp(at: number | null, now: number, ago: Ago): string {
@@ -238,18 +135,7 @@ function stamp(at: number | null, now: number, ago: Ago): string {
   return since < 12 * 3600 ? clock(at) : tl('agoWords', { ago: ago(since) });
 }
 
-/** The mark in the corner of the page head: what the mirror says is happening to
- *  this card, in the words the board uses for it. Null where nothing is. */
-export function nowMark(status: AgentStatus | null): { state: State; label: string } | null {
-  if (!status) return null;
-  const state = STATUS_STATE[status] ?? null;
-  if (status === 'asking') return { state: 'asking', label: tl('boardAskingYou') };
-  if (status === 'verified') return { state: 'done', label: tl('boardPassedReview') };
-  if (!state) return null;
-  return { state, label: status[0].toUpperCase() + status.slice(1) };
-}
-
-// ── 5 · the page after the handover (HANDOVER §4.4) ─────────────────────────
+// ── 3 · the page after the handover (HANDOVER §4.4) ─────────────────────────
 
 /** One line of Live: a time in mono, and a sentence. `at` is null for a line
  *  that was already in the run's file when the page opened — the file has no
@@ -337,7 +223,7 @@ function line(turn: Turn, now: boolean): Step {
 export function question(card: Pick<MergedCard, 'agent_status' | 'agent_detail' | 'title' | 'ustabasi_id'>, ticket: Ticket | null):
   { text: string; answers: string[]; stuck: boolean; held?: boolean } | null {
   const ask = ((ticket?.ask || '').trim() || (ticket?.escalation || '').trim());
-  if (ticket?.held && ask && card.agent_status !== 'asking') {
+  if (ticket?.status === 'running' && ticket.held && ask && card.agent_status !== 'asking') {
     return { text: ask, answers: card.ustabasi_id == null ? [] : answers(ask), stuck: false, held: true };
   }
   const down = stuck(card) || ticket?.status === 'failed';

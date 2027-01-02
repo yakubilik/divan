@@ -24,6 +24,8 @@ for (const k of ['error']) {
 const root = path.join(__dirname, '..');
 RN.Settings = { get: () => undefined };
 RN.AppState = { currentState: 'active', addEventListener: () => ({ remove() {} }) };
+RN.Animated.ValueXY = class ValueXY { constructor() { this.x = new RN.Animated.Value(0); this.y = new RN.Animated.Value(0); } };
+RN.Animated.event = () => () => {};
 
 // What the layout reaches for beyond the screens: fonts, the status bar, the
 // notification centre, push, and the App Store lookup. None of it is asked
@@ -36,12 +38,14 @@ const STANDS = {
                           addNotificationReceivedListener: () => ({ remove() {} }),
                           setNotificationHandler: () => {}, getPresentedNotificationsAsync: () => Promise.resolve([]) },
 };
+let openFileCalls = 0;
 const beneath = Module._load;
 Module._load = function (request, parent, main) {
   if (STANDS[request]) return STANDS[request];
   if (request.startsWith('.') && parent) {
     const to = path.resolve(path.dirname(parent.filename), request);
     if (to === path.join(root, 'src/app-update')) return { checkStore: async () => ({ kind: 'unknown' }), openStore() {} };
+    if (to === path.join(root, 'src/open-file')) return { openFile: async () => { openFileCalls++; }, clearExternalFiles() {} };
     if (to === path.join(root, 'src/push')) {
       return { getOpenChat: () => null, jumpInChat() {}, protectChat() {}, isProtectedChat: () => false,
                registerForPush: async () => null };
@@ -52,6 +56,9 @@ Module._load = function (request, parent, main) {
 
 R.words.real();
 const overlay = require(path.join(root, 'src/components/overlay.tsx'));
+const { Gallery } = require(path.join(root, 'src/components/media.tsx'));
+const { Diagram } = require(path.join(root, 'src/components/diagram.tsx'));
+const { LimitsRing } = require(path.join(root, 'src/components/limits.tsx'));
 const RootLayout = require('../app/_layout.tsx').default;
 
 const checks = [];
@@ -62,34 +69,85 @@ let app;
 /** Each window layer in the order it is drawn, by the words on it. */
 const layers = () => app.root.findAll((n) => n.type?.displayName === 'FullWindowOverlay')
   .map((n) => JSON.stringify(n.findAll((x) => typeof x.props.children === 'string').map((x) => x.props.children)));
+const modals = () => app.root.findAll((n) => n.type?.displayName === 'Modal');
+
+function OpenSurfaces() {
+  return h(React.Fragment, null,
+    h(RootLayout),
+    h(LimitsRing, { provider: 'claude', label: 'Max', dot: '#22c55e' }),
+    h(Gallery, { items: [{ kind: 'image', path: '/p/a.jpg', name: 'a.jpg' }], start: 0, onClose() {} }),
+    h(Diagram, { code: 'graph LR\n  A-->B' }),
+  );
+}
 
 async function main() {
+  const future = Math.floor(Date.now() / 1000) + 3600;
   R.store.reset();
   R.store.set({ ready: true, locked: false, init: async () => {}, unlock: async () => false, lock() {},
-    setPushToken() {}, foreground() {}, conn: 'idle', hostInfo: null, host: null, hosts: [] });
-  await act(async () => { app = TR.create(h(RootLayout)); });
+    setPushToken() {}, foreground() {}, conn: 'idle', hostInfo: null,
+    defaults: { provider: 'claude', model: 'opus', effort: 'high' }, host: { host: '100.64.0.1', port: 8790, token: 't' }, hosts: [],
+    accounts: [], busy: {},
+    limits: { 'default-claude': [{ window: 'five_hour', utilization: 0.4, resets_at: future, at: future - 3600 }] } });
+  await act(async () => { app = TR.create(h(OpenSurfaces)); });
   await flush();
 
-  // Something open, then the app locks: a menu out, and a dialog up.
+  // Open every surface that sits above a screen: a menu, a usage card, the
+  // media viewer, and a full-screen diagram.
   await act(async () => {
     overlay.openMenu({ anchor: { x: 0, y: 0, width: 10, height: 10 }, items: [{ label: 'Rename chat', onPress() {} }] });
   });
+  const ringTap = app.root.findAll((n) => n.type?.displayName === 'Pressable'
+    && n.findAll((x) => x.props.children === 'Max').length > 0)[0];
+  await act(async () => { ringTap.props.onPress(); });
+  await flush();
+
+  const diagramBox = app.root.findAll((n) => n.props.testID === 'diagram' && typeof n.props.onLayout === 'function')[0];
+  await act(async () => { diagramBox.props.onLayout({ nativeEvent: { layout: { width: 202 } } }); });
+  const webview = app.root.findAll((n) => typeof n.props.onMessage === 'function')[0];
+  await act(async () => { webview.props.onMessage({ nativeEvent: { data: JSON.stringify({ t: 'size', w: 600, h: 300 }) } }); });
+  const expandDiagram = app.root.findAll((n) => n.props.testID === 'diagram-open' && typeof n.props.onPress === 'function')[0];
+  await act(async () => { expandDiagram.props.onPress(); });
+  await flush();
+
+  const sharePress = app.root.findAll((n) => n.type?.displayName === 'Pressable'
+    && n.findAll((x) => x.props.name === 'ios_share').length > 0)[0].props.onPress;
+  await act(async () => { await sharePress(); });
+  const sharedWhileUnlocked = openFileCalls;
+
   const menuUp = layers().some((l) => l.includes('Rename chat'));
+  const limitsUp = layers().some((l) => l.includes('Usage'));
+  const modalsBefore = modals().length;
+
+  // Now lock the app: every sheet and screen inside <Stack> sits beneath the
+  // window-layer lock, and every floating layer or modal puts itself away.
   R.store.set({ locked: true });
-  await act(async () => { app.update(h(RootLayout)); });
+  await act(async () => { app.update(h(OpenSurfaces)); });
   await flush();
   await act(async () => { overlay.alert('Delete chat?', 'This cannot be undone.'); });
+  await act(async () => { await sharePress(); });
   await flush();
   const locked = layers();
-  check('the lock is drawn on the window layer, the last one, and nothing else is drawn there while it is up',
-    menuUp && locked.length === 1 && locked[0].includes('Locked') && locked[0].includes('Unlock'), { menuUp, locked });
+  const modalsWhileLocked = modals().length;
+  const topKids = app.toJSON();
+  const rootTree = Array.isArray(topKids) ? topKids[0] : topKids;
+  const childKinds = (rootTree?.children ?? []).map((c) => c.props?.['data-rn']);
+  const stackBeforeLock = childKinds.indexOf('Stack') >= 0
+    && childKinds.indexOf('Stack') < childKinds.lastIndexOf('FullWindowOverlay');
+
+  check('the lock is drawn on the window layer after the navigation stack, and no menu, usage card or modal stays above it',
+    menuUp && limitsUp && modalsBefore === 2 && modalsWhileLocked === 0 && stackBeforeLock
+    && locked.length === 1 && locked[0].includes('Locked') && locked[0].includes('Unlock'),
+    { menuUp, limitsUp, modalsBefore, modalsWhileLocked, stackBeforeLock, locked });
+  check('sharing from the media viewer does nothing once the app is locked',
+    sharedWhileUnlocked === 1 && openFileCalls === 1, { sharedWhileUnlocked, openFileCalls });
 
   R.store.set({ locked: false });
-  await act(async () => { app.update(h(RootLayout)); });
+  await act(async () => { app.update(h(OpenSurfaces)); });
   await flush();
   const open = layers();
-  check('…the menu that was out is put away, and the dialog comes back once the app is unlocked',
-    open.length === 1 && open[0].includes('Delete chat?') && !open.some((l) => l.includes('Rename chat') || l.includes('Locked')), { open });
+  check('…the menu and usage card stay put away, and the dialog comes back once the app is unlocked',
+    open.length === 1 && open[0].includes('Delete chat?')
+    && !open.some((l) => l.includes('Rename chat') || l.includes('Usage') || l.includes('Locked')), { open });
   await act(async () => app.unmount());
 }
 

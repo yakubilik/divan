@@ -15,6 +15,7 @@ of a SHA-256: enough to tell two keys apart, nothing to recover one from.
 """
 from __future__ import annotations
 
+import bisect
 import hashlib
 import logging
 import re
@@ -29,7 +30,6 @@ log = logging.getLogger("rac.secrets")
 # The Turkish words a password is said with (tr/daemon/secrets.json), as
 # regular expressions; without the pack only the English ones are known.
 _TR = lang.load("tr", "daemon/secrets")
-_TR_APP_WORDS = "".join(p + "|" for p in _TR.get("app_password_words") or ())
 _TR_SAID_ONLY = str(_TR.get("password_said") or "")
 _TR_SAID = (_TR_SAID_ONLY + "|") if _TR_SAID_ONLY else ""
 # Lowercase stems of those words, for a cheap "could there be one here" test.
@@ -64,20 +64,69 @@ def _typed_value(value: str) -> bool:
     return len(v) >= 4 and v[0] not in "/~$-<{[(%`\\" and "://" not in v
 
 
-def _password_like(value: str) -> bool:
-    """A value someone typed as a password, not a word, a path or a shell expansion.
+# A value written as code rather than typed: a call or an index on a dotted or
+# underscored name (`bcrypt.hashpw(pw`, `os.environ["PW"]`, `get_password(user)`)
+# or a word called with nothing (`input()`).
+_CODE = re.compile(r"(?:[A-Za-z_]\w*\.)+[A-Za-z_]\w*[(\[]|[A-Za-z]\w*_\w*[(\[]|[a-z]+\(\)$")
 
-    It has a digit or a symbol in it (a full stop or an underscore does not
-    count: `process.env.DB_PASSWORD` is a name), and it passes `_typed_value`.
+
+def _password_like(value: str) -> bool:
+    """A value someone typed as a password, not a word, a path, a shell expansion
+    or a line of code.
+
+    It has a digit or a symbol in it (a full stop, an underscore or an
+    apostrophe does not count: `process.env.DB_PASSWORD` is a name, `John's`
+    a word), and it passes `_typed_value`.
     """
-    return _typed_value(value) and any(not (c.isalpha() or c in "._") for c in value.rstrip(".,;:)"))
+    return (_typed_value(value) and any(not (c.isalpha() or c in "._'") for c in value.rstrip(".,;:)"))
+            and not _CODE.match(value))
+
+
+# How a password's value is written after the word that names it: in quotes,
+# up to the same quote again, with any sign in it but a space, the quote then
+# closing it where a word ends; or bare, up to the next space, with any sign in
+# it (what `_bare` gives back at its end is the sentence's). Either way at most
+# 256 characters: a run of text holding the word many times is then read in
+# the same time from each of them, instead of once to its end from each.
+_PW_VALUE = (
+    r"(?P<q>['\"])?"
+    r"(?P<v>(?(q)(?>(?:(?!(?P=q))\S){1,256})|(?>\S{1,256})))"
+    r"(?(q)(?:(?P=q)(?=[\s,;:.)\]}'\"]|$)|(?=\s|$))|(?=\s|$))")
+
+
+def _bare(value: str) -> str:
+    """A bare value without what closes the sentence or the text around it: a
+    full stop, comma, semicolon or colon at its end, a `)` no `(` in it opened,
+    a quote no quote of its kind in it opened. `Pa55(word)` and `Tr0ub4dor'3`
+    stay whole; `(password: Hunter22!).` gives `Hunter22!`."""
+    while value:
+        c = value[-1]
+        if c in ".,;:":
+            value = value[:-1]
+        elif c == ")" and value.count(")") > value.count("("):
+            value = value[:-1]
+        elif c in "'\"" and value.count(c) % 2:
+            value = value[:-1]
+        else:
+            break
+    return value
+
+
+# A name that holds a key: up to 64 name characters either side of the word,
+# starting where a name starts (never after `_` or `-` inside one).
+_NAME_START = r"(?<![A-Za-z0-9_\-])"
+_SIDE = r"[A-Za-z0-9_\-]{0,64}"
+
+_APP_WORDS = "|".join([r"app(?:lication)?[ \-]?(?:specific )?passw(?:or)?d",
+                       *(_TR.get("app_password_words") or ())])
 
 
 # Earlier wins where two would claim the same characters: sk-ant- before sk-,
 # a Sentry token before the JWT inside it, any named key before key=value.
 FAMILIES: list[Family] = [
     Family("pem", re.compile(
-        r"-----BEGIN (?P<label>[A-Z0-9 ]*)PRIVATE KEY-----[\s\S]+?-----END (?P=label)PRIVATE KEY-----")),
+        r"-----BEGIN (?P<label>[A-Z0-9 ]*)PRIVATE KEY-----(?>[^-]*(?:-(?!----)[^-]*)*)"
+        r"-----END (?P=label)PRIVATE KEY-----")),
     Family("anthropic", re.compile(_L + r"sk-ant-[A-Za-z0-9_\-]{20,}" + _R)),
     Family("openai", re.compile(_L + r"sk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_\-]{20,}" + _R), mixed=True),
     Family("stripe", re.compile(_L + r"(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}" + _R)),
@@ -90,18 +139,24 @@ FAMILIES: list[Family] = [
     Family("slack", re.compile(_L + r"xox[abposr]-[A-Za-z0-9\-]{10,}" + _R), mixed=True),
     Family("telegram", re.compile(_L + r"\d{8,10}:[A-Za-z0-9_\-]{35}" + _R), mixed=True),
     Family("jwt", re.compile(_L + r"eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}" + _R)),
-    # `OPENAI_API_KEY=...`, `password: "..."`, `"client_secret": "..."`. Only
-    # the value is taken; the name stays, so the reader still sees what it was.
+    # A name with a password in it and its value: `DB_PASSWORD=…`, `password: …`,
+    # `"password": "…"`, `--db-password=…`. The value is the whole of it, signs
+    # and all; only the value is taken, so the reader still sees what it was.
+    Family("password", re.compile(
+        r"(?i)" + _NAME_START + r"(?P<n>(?:--?" + _SIDE + r"|[A-Za-z0-9_]{0,64})(?:passw(?:or)?d|pwd)"
+        r"[A-Za-z0-9_]{0,64})['\"]?\s*[=:]\s*" + _PW_VALUE), check=_password_like),
+    # `OPENAI_API_KEY=...`, `"client_secret": "..."`, and a password the family
+    # above would not take. Only the value is taken; the name stays.
     Family("secret", re.compile(
-        r"(?i)(?<![A-Za-z0-9])(?P<n>[A-Za-z0-9_\-]*(?:api[_\-]?key|secret|token|passw(?:or)?d|pwd|access[_\-]?key)"
-        r"[A-Za-z0-9_\-]*)['\"]?\s*[=:]\s*['\"]?(?P<v>[A-Za-z0-9_\-/+=.]{12,})"), mixed=True),
-    # An app password (Google, Apple) is four groups of four letters. The shape
-    # alone is four short words, so it counts only with the words that come
-    # with it close by: "app password", "gmail", and the Turkish words for an
-    # app password and a password (from the pack).
+        r"(?i)" + _NAME_START + r"(?P<n>" + _SIDE + r"(?:api[_\-]?key|secret|token|passw(?:or)?d|pwd"
+        r"|access[_\-]?key)" + _SIDE + r")['\"]?\s*[=:]\s*['\"]?(?P<v>[A-Za-z0-9_\-/+=.]{12,})"), mixed=True),
+    # An app password (Google, Apple) is four groups of four small letters. The
+    # shape alone is four short words, so it counts only with the words that
+    # come with it: "app password" and the Turkish words for one (from the
+    # pack) close by, or "gmail" or "password" followed by `:` or `=`.
     Family("apppassword", re.compile(
-        r"(?i)(?:app(?:lication)?[ \-]?(?:specific )?passw(?:or)?d|" + _TR_APP_WORDS + r"gmail|"
-        r"passw(?:or)?d)[^\n]{0,40}?(?<![a-z])(?P<v>[a-z]{4} [a-z]{4} [a-z]{4} [a-z]{4}|[a-z]{16})(?![a-z])")),
+        r"(?:(?i:\b(?:" + _APP_WORDS + r"))[^\n]{0,40}?|(?i:\b(?:gmail|passw(?:or)?d))[^\n:=]{0,40}[:=]\s*['\"]?)"
+        r"(?<![A-Za-z])(?P<v>[a-z]{4} [a-z]{4} [a-z]{4} [a-z]{4}|[a-z]{16})(?![A-Za-z])")),
     # A password piped into `sudo -S`: `echo pw | sudo -S …`, `printf '%s\n' 'pw' | sudo -S …`.
     Family("password", re.compile(
         r"(?:\becho(?:\s+-n)?|\bprintf\s+(?:'[^']*'|\"[^\"]*\"))\s+(['\"]?)(?P<v>[^\s'\"|]+)\1"
@@ -115,21 +170,19 @@ FAMILIES: list[Family] = [
     # space is enough — and never by a hyphen: `password-change-keeps-…` is a
     # branch, `find-generic-password` a command, `1Password` a product. On
     # 5 Nov 2026 the scrub had turned some ten thousand of those into
-    # placeholders. The value itself must pass `_password_like`; a full stop or
-    # comma after it is the sentence's.
+    # placeholders. The value itself must pass `_password_like`.
     Family("password", re.compile(
         r"(?i)(?<![A-Za-z0-9" + _TR_LETTERS + r"\-])"
         r"(?:" + _TR_SAID +
         r"passw(?:or)?d(?:\s*[:=]\s*|\s+is\s+)"
-        r"|(?:pwd|pw|pass)\s*[:=]\s*)"
-        r"['\"]?(?P<v>[^\s'\"]{4,}?)['\"]?(?=[.,;:)]*(?:\s|$))"), check=_password_like),
+        r"|(?:pwd|pw|pass)\s*[:=]\s*)" + _PW_VALUE), check=_password_like),
     # The pack's words followed by `=` or `:`: the person wrote outright that a
     # password comes next, so a value of letters alone counts as well. The
     # English words are left out, `password: string` being code. The lookbehind
     # keeps only the pack's `:`/`=` separator, not its space-separated forms.
     *([Family("password", re.compile(
-        r"(?i)(?<![A-Za-z0-9" + _TR_LETTERS + r"\-])(?:" + _TR_SAID_ONLY + r")(?<=[:=])\s*"
-        r"['\"]?(?P<v>[^\s'\"]{4,}?)['\"]?(?=[.,;:)]*(?:\s|$))"), check=_typed_value)]
+        r"(?i)(?<![A-Za-z0-9" + _TR_LETTERS + r"\-])(?:" + _TR_SAID_ONLY + r")(?<=[:=])\s*" + _PW_VALUE),
+        check=_typed_value)]
       if _TR_SAID_ONLY else []),
 ]
 
@@ -138,7 +191,7 @@ FAMILIES: list[Family] = [
 _DATA_URL = re.compile(r"data:[\w.+\-]+/[\w.+\-]+;base64,[A-Za-z0-9+/=]+")
 # `API_KEY_PATH=/Users/me/AuthKey.p8` names where a key lives, not the key.
 _WHERE = re.compile(r"(?i)(?:path|file|dir)$")
-_PLACEHOLDER = re.compile(r"\[secret [a-z]+ " + re.escape(SERVICE_PREFIX) + r"[^\]]*\]")
+_PLACEHOLDER = re.compile(r"\[secret [a-z]+ " + re.escape(SERVICE_PREFIX) + r"[^\]]{0,1024}+\]")
 
 
 @dataclass(frozen=True)
@@ -153,17 +206,34 @@ class Hit:
         return service_for(self.kind, self.value)
 
 
+def _bytes(value: str) -> bytes:
+    """The value as UTF-8, a half surrogate pair (an emoji cut in two) included."""
+    return value.encode("utf-8", "surrogatepass")
+
+
 def fingerprint(value: str) -> str:
-    return hashlib.sha256(value.encode()).hexdigest()[:8]
+    return hashlib.sha256(_bytes(value)).hexdigest()[:8]
 
 
 def service_for(kind: str, value: str) -> str:
     return f"{SERVICE_PREFIX}{kind}-{fingerprint(value)}"
 
 
-def placeholder(kind: str, service: str, stored: bool = True) -> str:
+def comes_back_as_hex(value: str) -> bool:
+    """Whether `security find-generic-password -w` prints `value` as hex digits: it
+    does for any value that is not printable ASCII, a PEM block's newlines or a
+    letter such as `\u015f` included."""
+    return not all(" " <= c <= "~" for c in value)
+
+
+def placeholder(kind: str, service: str, stored: bool = True, value: str = "") -> str:
+    """The pointer that stands where the key was. Given the value, the command
+    in it decodes what `security` prints as hex, so that it hands on the key
+    itself."""
     if stored:
-        return f"[secret {kind} {service} — read with: security find-generic-password -s {service} -w{keychain.hint()}]"
+        decode = " | xxd -r -p" if comes_back_as_hex(value) else ""
+        return (f"[secret {kind} {service} — read with: security find-generic-password -s {service} "
+                f"-w{keychain.hint()}{decode}]")
     return f"[secret {kind} {service} — not saved: the keychain refused it]"
 
 
@@ -189,27 +259,54 @@ def _mixed(value: str) -> bool:
     return any(c.isdigit() for c in value) and any(c.isalpha() for c in value)
 
 
+class _Spans:
+    """Spans of a text already claimed, sorted and apart, so that asking whether
+    one more overlaps them costs the same however many there are."""
+
+    def __init__(self) -> None:
+        self.starts: list[int] = []
+        self.ends: list[int] = []
+
+    def overlaps(self, start: int, end: int) -> bool:
+        i = bisect.bisect_right(self.starts, start)
+        return (i > 0 and self.ends[i - 1] > start) or (i < len(self.starts) and self.starts[i] < end)
+
+    def add(self, start: int, end: int) -> None:
+        i = bisect.bisect_right(self.starts, start)
+        self.starts.insert(i, start)
+        self.ends.insert(i, end)
+
+
 def find(text: str) -> list[Hit]:
     """Every key in `text`, in order, none overlapping another."""
     if not text:
         return []
-    taken = [m.span() for m in _DATA_URL.finditer(text)]
-    taken += [m.span() for m in _PLACEHOLDER.finditer(text)]
+    taken = _Spans()
+    for rx in (_DATA_URL, _PLACEHOLDER):
+        for m in rx.finditer(text):
+            if not taken.overlaps(*m.span()):
+                taken.add(*m.span())
     hits: list[Hit] = []
     for fam in FAMILIES:
         group = "v" if "v" in fam.pattern.groupindex else 0
         for m in fam.pattern.finditer(text):
             start, end = m.span(group)
             value = m.group(group)
+            # A bare value, or a quoted one whose quote never closed.
+            if "q" in fam.pattern.groupindex and (not m.group("q") or text[end:end + 1] != m.group("q")):
+                value = _bare(value)
+                end = start + len(value)
+                if not value:
+                    continue
             if fam.mixed and not _mixed(value):
                 continue
             if fam.check is not None and not fam.check(value):
                 continue
             if "n" in fam.pattern.groupindex and _WHERE.search(m.group("n")):
                 continue
-            if any(start < e and s < end for s, e in taken):
+            if taken.overlaps(start, end):
                 continue
-            taken.append((start, end))
+            taken.add(start, end)
             hits.append(Hit(fam.kind, start, end, value))
     return sorted(hits, key=lambda h: h.start)
 
@@ -229,7 +326,7 @@ def mask(text: str) -> str:
     hits = find(text)
     if not hits:
         return text
-    return _replace(text, hits, lambda h: placeholder(h.kind, h.service))
+    return _replace(text, hits, lambda h: placeholder(h.kind, h.service, value=h.value))
 
 
 class KeychainError(Exception):
@@ -267,10 +364,10 @@ class Keychain:
         # `-i` line it is quoted the way `security`'s own reader unquotes it.
         named = keychain.args()
         line = (f"add-generic-password -U -a {self.account} -s {service} -l {service} "
-                f"-X {value.encode().hex()}{_interactive_word(named)}\n")
+                f"-X {_bytes(value).hex()}{_interactive_word(named)}\n")
         if len(line) > self.LINE_MAX:
             self._run(["/usr/bin/security", "add-generic-password", "-U", "-a", self.account,
-                       "-s", service, "-l", service, "-X", value.encode().hex(), *named], None)
+                       "-s", service, "-l", service, "-X", _bytes(value).hex(), *named], None)
             self.stored.add(service)
             return
         self._run(["/usr/bin/security", "-i"], line)
@@ -333,5 +430,5 @@ def capture(text: str, keychain=None) -> Captured:
             failed.append(service)
             log.warning("could not keep %s in the keychain: %s", service,
                         exc if isinstance(exc, KeychainError) else type(exc).__name__)
-    masked = _replace(text, hits, lambda h: placeholder(h.kind, h.service, h.service not in failed))
+    masked = _replace(text, hits, lambda h: placeholder(h.kind, h.service, h.service not in failed, h.value))
     return Captured(masked, hits, failed)

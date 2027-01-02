@@ -34,11 +34,10 @@ import { em, RADIUS, useTokens, type State } from '../theme';
  *  The chevron opens the list below (`ProjectRow`). It is drawn only where
  *  there is a second product to choose: a chevron that opens nothing is worse
  *  than no chevron. */
-export function ComposeBar({ cancel, project, index, open, onCancel, onProject }: {
+export function ComposeBar({ cancel, project, open, onCancel, onProject }: {
   cancel: string;
   /** The product the card is being written for. Absent while there is none. */
   project?: string | null;
-  index?: number | null;
   /** The list under it is open. */
   open?: boolean;
   onCancel: () => void;
@@ -57,7 +56,7 @@ export function ComposeBar({ cancel, project, index, open, onCancel, onProject }
           style={{ marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 6,
                    height: 32, borderRadius: 16, paddingLeft: 6, paddingRight: 10,
                    backgroundColor: t.s1, borderWidth: 1, borderColor: t.line }}>
-          <Monogram name={project} index={index ?? null} size={20} />
+          <Monogram name={project} size={20} />
           <Text numberOfLines={1} style={{ fontSize: 13, fontWeight: '500' }}>{project}</Text>
           {!!onProject && <Icon name={open ? 'expand_less' : 'expand_more'} size={14} color={t.ink} />}
         </Tap>
@@ -188,7 +187,7 @@ export function Composer({ to, scope, onClearScope, clearLabel, addLabel, scopeO
   /** The scope is the page's product and cannot be taken off: the chip is
    *  drawn with no × and is not a press. */
   locked?: boolean;
-  scope: { name: string; index: number | null } | null;
+  scope: { name: string } | null;
   onClearScope: () => void;
   clearLabel: string;
   addLabel: string;
@@ -221,7 +220,7 @@ export function Composer({ to, scope, onClearScope, clearLabel, addLabel, scopeO
           <View accessibilityLabel={scope.name}
             style={{ flexDirection: 'row', alignItems: 'center', gap: 6, height: 28, borderRadius: RADIUS.pill,
                      paddingLeft: 6, paddingRight: 11, backgroundColor: t.ink }}>
-            <Monogram name={scope.name} index={scope.index} size={18} />
+            <Monogram name={scope.name} size={18} />
             <Text style={{ fontSize: 12.5, fontWeight: '500', color: t.onInk }}>{scope.name}</Text>
           </View>
         ) : scope ? (
@@ -230,7 +229,7 @@ export function Composer({ to, scope, onClearScope, clearLabel, addLabel, scopeO
             <View accessibilityLabel={clearLabel}
               style={{ flexDirection: 'row', alignItems: 'center', gap: 6, height: 28, borderRadius: RADIUS.pill,
                        paddingLeft: 6, paddingRight: 11, backgroundColor: t.ink }}>
-              <Monogram name={scope.name} index={scope.index} size={18} />
+              <Monogram name={scope.name} size={18} />
               <Text style={{ fontSize: 12.5, fontWeight: '500', color: t.onInk }}>{scope.name}</Text>
               <Text style={{ fontSize: 12.5, color: t.onInk, opacity: 0.6 }}>×</Text>
             </View>

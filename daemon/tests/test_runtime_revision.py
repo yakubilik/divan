@@ -30,7 +30,7 @@ def multipart(data):
             b'Content-Type: text/plain\r\n\r\n' + data + b'\r\n--dummy--\r\n')
 
 
-async def upload(srv, chunks, length=None, pause=None):
+async def upload(srv, chunks, length=None, pause=None, query=b"", path="/upload"):
     messages = []
     consumed = []
     headers = [(b"content-type", b"multipart/form-data; boundary=dummy")]
@@ -49,13 +49,68 @@ async def upload(srv, chunks, length=None, pause=None):
         consumed.append(chunk)
         return {"type": "http.request", "body": chunk, "more_body": True}
     await srv.app({"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
-                   "method": "POST", "path": "/upload", "raw_path": b"/upload",
-                   "query_string": b"", "scheme": "http", "headers": headers,
+                   "method": "POST", "path": path, "raw_path": path.encode(),
+                   "query_string": query, "scheme": "http", "headers": headers,
                    "client": ("127.0.0.1", 1234), "server": ("dummy", 80)},
                   receive, AsyncMock(side_effect=messages.append))
     status = next(m["status"] for m in messages if m["type"] == "http.response.start")
     body = b"".join(m.get("body", b"") for m in messages if m["type"] == "http.response.body")
     return status, body, consumed
+
+
+def test_recording_receipt_needs_only_the_saved_file(upload_server, monkeypatch):
+    hear = AsyncMock(return_value={"text": "spoken words"})
+    shape = Mock(return_value=[12, 45])
+    monkeypatch.setattr(server, "transcribe", hear)
+    monkeypatch.setattr(server, "peaks", shape)
+    part = multipart(b"recording").replace(b"note.txt", b"voice.m4a")
+    status, body, _ = asyncio.run(upload(upload_server, [part], query=b"voice=1"))
+    receipt = json.loads(body)
+    assert status == 200 and receipt["kind"] == "audio" and receipt["transcribing"]
+    assert server.Path(receipt["path"]).read_bytes() == b"recording"
+    hear.assert_not_awaited()
+    shape.assert_not_called()
+    _, body, _ = asyncio.run(upload(upload_server, [part]))
+    assert json.loads(body)["transcript"] == "spoken words"
+    assert json.loads(body)["peaks"] == [12, 45]
+
+
+def test_a_voice_note_from_outside_the_app_opens_one_chat(upload_server, monkeypatch):
+    srv = upload_server
+    srv._device.return_value = SimpleNamespace(id="d1", name="Dummy phone", push_token="dummy", app=True)
+    srv._start_voice = Mock()
+    asked = []
+
+    async def create(dev, d, ws=None):
+        asked.append(d)
+        if "model" in d:
+            raise server.Err("unknown_model", "no such model")
+        return srv.db.create_chat(cwd="/tmp", title="New chat", agent_id=d.get("agent_id"))
+    monkeypatch.setattr(srv, "h_chat_create", create)
+    part = multipart(b"recording").replace(b"note.txt", b"voice.m4a")
+    def post(query, part=part):
+        status, body, _ = asyncio.run(upload(srv, [part], query=query, path="/voice-note"))
+        return status, json.loads(body)
+
+    status, first = post(b"voice=1&id=dummy-note-1&model=gone")
+    chat = srv.db.get_chat(first["chat_id"])
+    assert status == 200 and chat["agent_id"] == srv.NOTICE_AGENT
+    assert [("model" in d) for d in asked] == [True, False]
+    sent = srv.db.delivery(chat["id"], "dummy-note-1")
+    assert sent["via"] == "shortcut" and sent["phone"] and sent["attachments"][0]["use_transcript"]
+    kept = server.Path(sent["attachments"][0]["path"])
+    assert kept.parent.name == chat["id"] and kept.read_bytes() == b"recording"
+    srv._start_voice.assert_called_once()
+    # The answer was lost and the phone sends the recording again.
+    assert post(b"voice=1&id=dummy-note-1") == (200, first)
+    assert len(srv.db.list_chats(True)) == 1
+
+    # Refused: nothing is left behind, and the phone still has it.
+    monkeypatch.setattr(srv, "h_chat_send", AsyncMock(side_effect=server.Err("busy", "busy")))
+    assert post(b"voice=1&id=dummy-note-2")[0] == 409
+    assert post(b"voice=1&id=dummy-note-3", multipart(b"words"))[0] == 422
+    assert len(srv.db.list_chats(True)) == 1
+    assert [p for p in server.UPLOAD_DIR.rglob("*") if p.is_file()] == [kept]
 
 
 @pytest.mark.parametrize("length", [None, 1, 1000])

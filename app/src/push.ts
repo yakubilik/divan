@@ -72,20 +72,26 @@ Notifications.setNotificationHandler({
   },
 });
 
+let registering: Promise<string | null> | null = null;
+
 /** Returns an Expo push token, or null when this build cannot receive push
  *  (simulator, Expo Go without an EAS project id, permission denied). */
 export async function registerForPush(): Promise<string | null> {
-  try {
-    if (!Device.isDevice) return null;
-    const { status: existing } = await Notifications.getPermissionsAsync();
-    let status = existing;
-    if (status !== 'granted') status = (await Notifications.requestPermissionsAsync()).status;
-    if (status !== 'granted') return null;
-    const projectId = (Constants.expoConfig?.extra as any)?.eas?.projectId ?? (Constants as any).easConfig?.projectId;
-    const token = await Notifications.getExpoPushTokenAsync(projectId ? { projectId } : undefined);
-    return token.data;
-  } catch (e) {
-    console.warn('push registration failed', e);
-    return null;
-  }
+  if (registering) return registering;
+  registering = (async () => {
+    try {
+      if (!Device.isDevice) return null;
+      const { status: existing } = await Notifications.getPermissionsAsync();
+      let status = existing;
+      if (status !== 'granted') status = (await Notifications.requestPermissionsAsync()).status;
+      if (status !== 'granted') return null;
+      const projectId = (Constants.expoConfig?.extra as any)?.eas?.projectId ?? (Constants as any).easConfig?.projectId;
+      const token = await Notifications.getExpoPushTokenAsync(projectId ? { projectId } : undefined);
+      return token.data;
+    } catch (e) {
+      console.warn('push registration failed', e);
+      return null;
+    }
+  })().finally(() => { registering = null; });
+  return registering;
 }

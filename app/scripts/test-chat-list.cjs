@@ -19,7 +19,7 @@
 const fs = require('fs');
 const path = require('path');
 const { R } = require('./render-chat.cjs');
-const machine = require('./test-handover-machine.cjs');
+const machine = require('./machine-stand.cjs');
 
 const root = path.join(__dirname, '..');
 const h = R.React.createElement;
@@ -99,11 +99,26 @@ const show = (list) => list.map((s) => `${s.title} ${s.count}[${s.chats.join(','
 
 const checks = [];
 const ready = (async () => {
-  // Its own checks run on requiring it, over the same harness: let them finish.
-  await machine.ready;
   // ── one source of truth ─────────────────────────────────────────────────
   const same = fs.readFileSync(WEB_FILE, 'utf8') === fs.readFileSync(APP_FILE, 'utf8');
   checks.push([`the sectioning is one file, kept byte for byte the same in web/src/lib and app/src (${path.basename(APP_FILE)})`, same]);
+  const TWINS = [
+    'approval-input.ts',
+    'browser-complete.ts',
+    'captcha.ts',
+    'chat-list.ts',
+    'dictation.ts',
+    'light.ts',
+    'media-size.ts',
+    'model-settings.ts',
+    'widgets.ts',
+    'wire.ts',
+  ];
+  const drifted = TWINS.filter((name) =>
+    fs.readFileSync(path.join(root, 'src', name), 'utf8')
+      !== fs.readFileSync(path.join(root, '..', 'web', 'src', 'lib', name), 'utf8'));
+  checks.push([`every shared pure twin file is byte for byte equal across app/src and web/src/lib (${TWINS.join(', ')})`,
+    drifted.length === 0]);
   const sidebar = fs.readFileSync(path.join(root, '..', 'web/src/components/Sidebar.tsx'), 'utf8');
   const screen = fs.readFileSync(path.join(root, 'app/chat/index.tsx'), 'utf8');
   checks.push(['the web sidebar and the phone both read their sections from that file, and neither keeps its own copy of the rules',
@@ -178,6 +193,11 @@ const ready = (async () => {
     folderWeb === 'Divan 2[f2,f3] | Daily 2[f1,f4]' && folderPhone.includes('Daily 2[f1,f4]') && folderPhone.includes('Divan 2[f2,f3]')]);
   checks.push(['filedProject: no product for a folder-filed chat, its product otherwise',
     web.filedProject(guessed.chats[0]) === null && web.filedProject(guessed.chats[1]) === 'Divan' && web.filedProject(guessed.chats[2]) === 'Divan']);
+  const macSections = web.fleetSections({
+    h1: { cfg: { name: 'fallback' }, info: { name: 'studio-mac.local' }, chats: [chat('m1', 'Deploy', { updated_at: NOW - 10 })] },
+  }, ['h1'], '');
+  checks.push(['fleetSections strips .local from a computer hostname',
+    macSections.length === 1 && macSections[0].title === 'studio-mac']);
 
   // ── parity: the same answers, every way the list can be asked ───────────
   const cases = [];

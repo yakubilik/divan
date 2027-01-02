@@ -3,8 +3,8 @@ import { SHADOW, T } from '../lib/theme';
 import { Icon, P, mono } from '../ui/kit';
 import { AgentOrb } from '../ui/orb';
 import { Card, Row, SectionHeader, StatusDot, Tag, Write } from '../ui/divan';
-import { tilde } from '../lib/format';
-import { useFleet } from '../lib/fleet';
+import { foldSearch, tilde } from '../lib/format';
+import { hostName, useFleet } from '../lib/fleet';
 import { ProviderMark } from './Sidebar';
 import { t } from '../lib/i18n';
 import type { Provider } from '../lib/protocol';
@@ -42,8 +42,8 @@ export function Palette({ commands, onOpenChat, onNewChatIn, onClose }: {
   const listRef = useRef<HTMLDivElement>(null);
 
   const rows = useMemo<Row[]>(() => {
-    const q = query.trim().toLocaleLowerCase('tr');
-    const hit = (s: string) => !q || s.toLocaleLowerCase('tr').includes(q);
+    const q = foldSearch(query.trim());
+    const hit = (s: string) => !q || foldSearch(s).includes(q);
     const out: Row[] = [];
 
     for (const key of order) {
@@ -57,7 +57,7 @@ export function Palette({ commands, onOpenChat, onNewChatIn, onClose }: {
           key: `chat:${key}:${c.id}`,
           group: t('chats'),
           label: c.title || t('newChat'),
-          hint: [many ? (slot.info?.name ?? slot.cfg.name) : null, c.cwd.split(/[/\\]/).pop()].filter(Boolean).join(' · '),
+          hint: [many ? hostName(slot) : null, c.cwd.split(/[/\\]/).pop()].filter(Boolean).join(' · '),
           mark: `chat-${c.provider}`,
           running: c.status !== 'idle',
           run: () => { onOpenChat(key, c.id); onClose(); },
@@ -198,7 +198,7 @@ export function Palette({ commands, onOpenChat, onNewChatIn, onClose }: {
               hollow={focused?.status !== 'online'} size={6}
             />
             {focused
-              ? `${focused.info?.name ?? focused.cfg.name} ${focused.status === 'online' ? t('wordOnline') : t('offline')}`
+              ? `${hostName(focused)} ${focused.status === 'online' ? t('wordOnline') : t('offline')}`
               : t('paletteNoComputerPaired')}
           </span>
         </div>

@@ -129,7 +129,7 @@ A browser cannot put a device token on the requests a page makes on its own
 
 1. `divan preview` or `preview.open` mints a **ticket**: bound to one device
    and one port, good **once**, for **ten minutes**. The link is
-   `/preview/<port>/?t=<ticket>`.
+   `/preview/<port>/?divan_ticket=<ticket>`.
 2. Opening it sets an **HttpOnly** cookie, `SameSite=Lax`, `Secure` when the
    request came over HTTPS (the tunnel), `Path=/preview/<port>/`, for **twelve
    hours**, and redirects to the same address without the ticket.

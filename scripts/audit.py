@@ -5,6 +5,8 @@
     python scripts/audit.py --history        # tracked files and every blob in git
     python scripts/audit.py --json
     python scripts/audit.py --rev HEAD       # the files of one commit (scripts/hooks/pre-push)
+    python scripts/audit.py --rev HEAD --introduced A B
+                                             # ...and every file commits A and B wrote
     python scripts/audit.py --exemptions     # what is excused as data, and why
 
 Exits non-zero when it finds something, so it can be a CI step or a pre-release
@@ -358,6 +360,60 @@ def scan_tracked(rev: str | None = None) -> list[dict]:
     return findings
 
 
+def scan_introduced(commits: list[str], tip: str | None = None) -> list[dict]:
+    """Every file each of `commits` wrote (added or changed), as that commit wrote it: a
+    push publishes the commits between the remote and its tip, not the tip alone, and a
+    line taken out again before the tip is still in the commit that put it there. A blob
+    the tip holds at the same path is left to the tip's own scan."""
+    seen: set[tuple[str, str]] = set()
+    wanted: list[tuple[str, str, str]] = []           # commit, path, blob
+    for commit in commits:
+        # a merge against its first parent: what it brought into the branch it is on
+        out = git("diff-tree", "-r", "--root", "-m", "--first-parent", "--no-commit-id",
+                  "--no-renames", "-z", "--diff-filter=AMT", commit)
+        fields = out.split("\0")
+        for meta, path in zip(fields[0::2], fields[1::2]):
+            parts = meta.split()
+            blob = parts[3] if len(parts) > 3 and parts[1] != "160000" else ""   # not a submodule
+            if not path or not blob or (blob, path) in seen:
+                continue
+            seen.add((blob, path))
+            wanted.append((commit, path, blob))
+    tip_blobs: set[tuple[str, str]] = set()
+    if tip is not None:
+        for entry in git("ls-tree", "-r", "-z", tip).split("\0"):
+            meta, _, path = entry.partition("\t")
+            if path and len(meta.split()) == 3:
+                tip_blobs.add((path, meta.split()[2]))
+    findings: list[dict] = []
+    readable = []
+    for commit, path, blob in wanted:
+        if (path, blob) in tip_blobs:
+            continue
+        where = f"commit {commit[:12]}"
+        if FORBIDDEN_NAMES.search(path):
+            findings.append({"kind": "tracked-file", "rule": "forbidden-name",
+                             "where": where, "path": path, "line": 0, "match": path})
+        if not skip(path):
+            readable.append((where, path, blob))
+    if not readable:
+        return findings
+    out = subprocess.run(["git", "cat-file", "--batch"], capture_output=True, check=True,
+                         input="".join(f"{blob}\n" for _, _, blob in readable).encode()).stdout
+    at = 0
+    for where, path, _ in readable:
+        header_end = out.index(b"\n", at)
+        size = int(out[at:header_end].split()[2])
+        data = out[header_end + 1:header_end + 1 + size]
+        at = header_end + 1 + size + 1
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        findings += scan_text(path, text, where)
+    return findings
+
+
 def scan_history() -> list[dict]:
     """Every blob any commit ever pointed at, named by a path it appeared under."""
     paths: dict[str, str] = {}
@@ -402,6 +458,9 @@ def main() -> int:
     ap.add_argument("--json", action="store_true", help="machine-readable output")
     ap.add_argument("--rev", metavar="COMMIT",
                     help="scan the files of this commit instead of the working tree (the pre-push hook)")
+    ap.add_argument("--introduced", metavar="COMMIT", nargs="+", default=[],
+                    help="with --rev: also every file these commits wrote, as they wrote it "
+                         "(the commits a push publishes)")
     ap.add_argument("--exemptions", action="store_true",
                     help="list every path and marked block excused from the language rules, with its reason")
     a = ap.parse_args()
@@ -431,7 +490,11 @@ def main() -> int:
                   f"{sum(1 for r in rows if r['lines'])} marked block(s)")
         return 0
 
+    if a.introduced and not a.rev:
+        ap.error("--introduced needs --rev: the tip those commits lead to")
     findings = scan_tracked(a.rev)
+    if a.introduced:
+        findings += scan_introduced(a.introduced, a.rev)
     pending = sum(1 for f in findings if f.get("pending"))
     worktree = len(findings) - pending
     tracked = len(findings)

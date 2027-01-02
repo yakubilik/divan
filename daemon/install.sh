@@ -9,6 +9,7 @@ set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 NAME="divan"
+HAS_PORT="${DIVAN_PORT:+1}"
 PORT="${DIVAN_PORT:-8790}"
 export DIVAN_HOME="${DIVAN_HOME:-$HOME/.divan}"
 
@@ -16,9 +17,17 @@ say() { printf "\033[1m→\033[0m %s\n" "$*"; }
 die() { printf "\033[31m✗\033[0m %s\n" "$*" >&2; exit 1; }
 
 # ── prerequisites ─────────────────────────────────────────────────────────────
-command -v python3 >/dev/null || die "python3 not found"
-PYV=$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')
-case "$PYV" in 3.1[1-3]) ;; *) say "warning: python $PYV — 3.11-3.13 is what this is tested on";; esac
+HAVE_UV=0
+command -v uv >/dev/null && HAVE_UV=1
+if [ "$HAVE_UV" -eq 0 ]; then
+  command -v python3 >/dev/null || die "python3 not found (install Python 3.11-3.13 or uv)"
+  PYV=$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')
+  python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' \
+    || die "Python 3.11 or newer is required (found $PYV); install Python 3.11-3.13 or uv and re-run"
+  case "$PYV" in 3.1[1-3]) ;; *) say "warning: python $PYV — 3.11-3.13 is what this is tested on";; esac
+elif command -v python3 >/dev/null; then
+  PYV=$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || true)
+fi
 ask() {                      # ask() "question" -> 0 yes, 1 no. DIVAN_YES=1 answers yes.
   [ "${DIVAN_YES:-}" = "1" ] && return 0
   [ -t 0 ] || return 1       # non-interactive: never assume yes
@@ -60,25 +69,43 @@ command -v tailscale >/dev/null || [ -x /Applications/Tailscale.app/Contents/Mac
 
 # ── venv + package ────────────────────────────────────────────────────────────
 VENV="$DIR/.venv"
+if [ -x "$VENV/bin/python" ] && ! "$VENV/bin/python" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' >/dev/null 2>&1; then
+  say "recreating venv at $VENV (requires Python 3.11 or newer)"
+  rm -rf "$VENV"
+elif [ -e "$VENV" ] && [ ! -x "$VENV/bin/python" ]; then
+  rm -rf "$VENV"
+fi
 if [ ! -x "$VENV/bin/python" ]; then
   say "creating venv at $VENV"
-  if command -v uv >/dev/null; then uv --no-config venv -p 3.12 "$VENV" >/dev/null
+  if [ "$HAVE_UV" -eq 1 ]; then uv --no-config venv -p 3.12 "$VENV" >/dev/null
   else python3 -m venv "$VENV"; fi
 fi
 say "installing the daemon"
-if command -v uv >/dev/null; then
+if [ "$HAVE_UV" -eq 1 ]; then
   VIRTUAL_ENV="$VENV" uv --no-config pip install -q -e "$DIR"
 else
   "$VENV/bin/pip" install -q -e "$DIR"
 fi
 
 # ── service ───────────────────────────────────────────────────────────────────
+(umask 077 && mkdir -p "$DIVAN_HOME/logs") && chmod 700 "$DIVAN_HOME"
+SUFFIX=$("$VENV/bin/python" -c 'import hashlib, os, pathlib; b = (pathlib.Path.home().expanduser().resolve() / ".divan"); t = pathlib.Path(os.environ["DIVAN_HOME"]).expanduser().resolve(); print("" if t == b else hashlib.sha256(str(t).encode("utf-8")).hexdigest()[:8])')
 BIN="$VENV/bin/divan"
+# The data home holds the chats' database and the logs: private from the start.
+# (`mkdir -p -m` would give the mode to the last folder only, so it is made alone.)
+if [ ! -d "$DIVAN_HOME" ]; then
+  mkdir -p "$(dirname "$DIVAN_HOME")" && mkdir -m 700 "$DIVAN_HOME"
+fi
 case "$(uname -s)" in
   Darwin)
-    LABEL="com.yakup.divan"
+    LABEL="com.yakup.divan${SUFFIX:+.$SUFFIX}"
     PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
-    mkdir -p "$HOME/Library/LaunchAgents" "$DIVAN_HOME/logs"
+    mkdir -p "$HOME/Library/LaunchAgents"
+    PORT_PLIST=""
+    if [ -n "$HAS_PORT" ]; then
+      PORT_PLIST="
+    <key>DIVAN_PORT</key><string>$PORT</string>"
+    fi
     cat > "$PLIST" <<PLIST_EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -86,7 +113,7 @@ case "$(uname -s)" in
   <key>Label</key><string>$LABEL</string>
   <key>ProgramArguments</key><array><string>$BIN</string><string>serve</string></array>
   <key>EnvironmentVariables</key><dict>
-    <key>DIVAN_HOME</key><string>$DIVAN_HOME</string>
+    <key>DIVAN_HOME</key><string>$DIVAN_HOME</string>$PORT_PLIST
     <key>PATH</key><string>$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
   </dict>
   <key>RunAtLoad</key><true/>
@@ -106,8 +133,14 @@ PLIST_EOF
       say "no systemd here — start it yourself with: $BIN serve   (or add it to your init system)"
       SKIP_SERVICE=1
     fi
-    UNIT="$HOME/.config/systemd/user/$NAME.service"
-    mkdir -p "$(dirname "$UNIT")" "$DIVAN_HOME/logs"
+    UNIT_NAME="$NAME${SUFFIX:+-$SUFFIX}"
+    UNIT="$HOME/.config/systemd/user/$UNIT_NAME.service"
+    mkdir -p "$(dirname "$UNIT")"
+    PORT_UNIT=""
+    if [ -n "$HAS_PORT" ]; then
+      PORT_UNIT="
+Environment=DIVAN_PORT=$PORT"
+    fi
     cat > "$UNIT" <<UNIT_EOF
 [Unit]
 Description=divan daemon
@@ -115,7 +148,7 @@ After=network-online.target
 
 [Service]
 ExecStart=$BIN serve
-Environment=DIVAN_HOME=$DIVAN_HOME
+Environment=DIVAN_HOME=$DIVAN_HOME$PORT_UNIT
 Restart=always
 RestartSec=3
 
@@ -126,10 +159,10 @@ UNIT_EOF
       "$BIN" serve >"$DIVAN_HOME/logs/daemon.log" 2>&1 &
       say "started in the background (pid $!)"
     else
-    systemctl --user daemon-reload
-    systemctl --user enable --now "$NAME.service"
-    loginctl enable-linger "$(id -un)" 2>/dev/null || say "note: run 'sudo loginctl enable-linger $(id -un)' to keep it running after logout"
-    say "service registered: $NAME.service"
+      systemctl --user daemon-reload
+      systemctl --user enable --now "$UNIT_NAME.service"
+      loginctl enable-linger "$(id -un)" 2>/dev/null || say "note: run 'sudo loginctl enable-linger $(id -un)' to keep it running after logout"
+      say "service registered: $UNIT_NAME.service"
     fi
     ;;
   *) die "unsupported OS: $(uname -s)";;

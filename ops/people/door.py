@@ -33,12 +33,14 @@ with the admin's daemon Python, from the admin's checkout.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
 import secrets
 import sys
 from pathlib import Path
+from typing import Callable
 
 import httpx
 import uvicorn
@@ -51,12 +53,67 @@ from divan.security import AccessRefused, Told, TunnelAccess
 HERE = Path(__file__).resolve().parent
 HOP = {b"connection", b"keep-alive", b"proxy-authenticate", b"proxy-authorization", b"te", b"trailer",
        b"transfer-encoding", b"upgrade", b"proxy-connection"}
+CACHE = {b"cache-control", b"expires", b"pragma", b"cdn-cache-control",
+         b"cloudflare-cdn-cache-control", b"surrogate-control"}
 WS_OWN = {b"sec-websocket-key", b"sec-websocket-version", b"sec-websocket-extensions", b"sec-websocket-protocol"}
 
 #: The header the door shows its own ports to other computers (`Far`).
 WORD = b"divan-door"
+FAR_READ_TIMEOUT_S = 60.0
+FAR_POOL_TIMEOUT_S = 5.0
 
 log = logging.getLogger("door")
+
+
+def _git_head(checkout: Path) -> str:
+    """The checkout's current commit SHA without spawning git, or ''."""
+    dot = checkout / ".git"
+    try:
+        if dot.is_file():
+            line = dot.read_text(encoding="utf-8").strip()
+            git_dir = (checkout / line.removeprefix("gitdir:").strip()).resolve()
+        elif dot.is_dir():
+            git_dir = dot
+        else:
+            return ""
+        common = git_dir
+        if (git_dir / "commondir").is_file():
+            common = (git_dir / (git_dir / "commondir").read_text(encoding="utf-8").strip()).resolve()
+        head = (git_dir / "HEAD").read_text(encoding="utf-8").strip()
+        if not head.startswith("ref:"):
+            return head
+        ref = head.removeprefix("ref:").strip()
+        for base in (git_dir, common):
+            if (base / ref).is_file():
+                return (base / ref).read_text(encoding="utf-8").strip()
+        packed = common / "packed-refs"
+        if packed.is_file():
+            for ln in packed.read_text(encoding="utf-8").splitlines():
+                parts = ln.split()
+                if len(parts) == 2 and parts[1] == ref:
+                    return parts[0]
+        return head
+    except OSError:
+        return ""
+
+
+def code_revision(checkout: Path | None = None) -> tuple:
+    """Revision stamp of the checkout and loaded modules so the door exits for
+    a clean KeepAlive restart when the checkout updates."""
+    root = checkout if checkout is not None else HERE.parent.parent
+    files = [Path(__file__)]
+    for mod_name in ("divan.link_peer", "divan.security"):
+        mod = sys.modules.get(mod_name)
+        mod_file = getattr(mod, "__file__", None)
+        if mod_file:
+            files.append(Path(mod_file))
+    stamps = []
+    for p in files:
+        try:
+            stamps.append(p.stat().st_mtime_ns)
+        except OSError:
+            stamps.append(0)
+    return (_git_head(root), *stamps)
 
 
 class Far(link_peer.Local):
@@ -65,16 +122,37 @@ class Far(link_peer.Local):
     Any program on this computer can dial it, and only a connection's first
     request is looked at. One without CF-Connecting-IP passes over there for one
     from that computer itself, past the Access check: the door never sends one,
-    and nobody else knows the word it says (`Door.word`)."""
+    and nobody else knows the word it says (`Door.word`). Each far computer gets
+    its own connection pool and timeouts."""
+
+    def __init__(self, route: link_peer.Route, pem: Path, token: str, *,
+                 max_connections: int = link_peer.OPEN_MAX // 2,
+                 read_timeout: float = FAR_READ_TIMEOUT_S,
+                 pool_timeout: float = FAR_POOL_TIMEOUT_S) -> None:
+        super().__init__(route, pem, token)
+        self.http = httpx.AsyncClient(
+            timeout=httpx.Timeout(read_timeout, connect=5.0, write=30.0, pool=pool_timeout),
+            follow_redirects=False, trust_env=False,
+            limits=httpx.Limits(max_connections=max_connections, keepalive_expiry=3))
 
     def _admitted(self, head: bytes) -> bool:
         said = [ln.partition(b":")[2].strip() for ln in head.split(b"\r\n")[1:]
                 if ln.partition(b":")[0].strip().lower() == WORD]
         return any(secrets.compare_digest(v, self.token.encode()) for v in said)
 
+    async def close(self) -> None:
+        await self.http.aclose()
+        await super().close()
+
 
 class Door:
-    def __init__(self, conf: Path, access: TunnelAccess | None = None) -> None:
+    def __init__(self, conf: Path, access: TunnelAccess | None = None, *,
+                 far_max_connections: int = link_peer.OPEN_MAX // 2,
+                 far_read_timeout: float = FAR_READ_TIMEOUT_S,
+                 far_pool_timeout: float = FAR_POOL_TIMEOUT_S,
+                 checkout: Path | None = None,
+                 on_code_change: Callable[[], None] | None = None,
+                 code_check_interval: float = 5.0) -> None:
         self.conf = conf
         self.access = access or TunnelAccess()
         self.told = Told()
@@ -83,15 +161,24 @@ class Door:
             timeout=httpx.Timeout(None, connect=5), follow_redirects=False, trust_env=False,
             # A connection of its own for every request: two people's never share one.
             limits=httpx.Limits(max_keepalive_connections=0))
-        # Every connection to another computer is a dial of its own, and a page is
-        # dozens of requests: these are used again, for less than the five seconds
-        # a daemon keeps an idle one. Its port is one person's, so nobody shares.
-        self.far_http = httpx.AsyncClient(
-            timeout=httpx.Timeout(None, connect=5), follow_redirects=False, trust_env=False,
-            limits=httpx.Limits(max_connections=link_peer.OPEN_MAX // 2, keepalive_expiry=3))
+        self._far_max_connections = far_max_connections
+        self._far_read_timeout = far_read_timeout
+        self._far_pool_timeout = far_pool_timeout
         self.far: dict[str, Far] = {}
         self.word = secrets.token_urlsafe(32)
         self._opening = asyncio.Lock()
+        self._checkout = checkout if checkout is not None else HERE.parent.parent
+        self._revision = code_revision(self._checkout)
+        self._on_code_change = on_code_change
+        self._code_check_interval = code_check_interval
+
+    async def _watch_code(self) -> None:
+        while True:
+            await asyncio.sleep(self._code_check_interval)
+            if code_revision(self._checkout) != self._revision:
+                if self._on_code_change is not None:
+                    self._on_code_change()
+                return
 
     def settings(self) -> dict:
         at = self.conf.stat().st_mtime
@@ -128,19 +215,28 @@ class Door:
             if far is None or far.route != at:
                 if far is not None:
                     await self.far.pop(at.fp).close()
-                far = Far(at, link_peer.pem_path(at.fp), self.word)
+                far = Far(at, link_peer.pem_path(at.fp), self.word,
+                          max_connections=self._far_max_connections,
+                          read_timeout=self._far_read_timeout,
+                          pool_timeout=self._far_pool_timeout)
                 await far.start()
                 self.far[at.fp] = far
         return far.port, at.fp
 
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] == "lifespan":
+            watcher: asyncio.Task | None = None
             while True:
                 m = await receive()
+                if m["type"] == "lifespan.startup" and self._on_code_change is not None:
+                    watcher = asyncio.create_task(self._watch_code())
                 await send({"type": m["type"] + ".complete"})
                 if m["type"] == "lifespan.shutdown":
+                    if watcher is not None:
+                        watcher.cancel()
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await watcher
                     await self.http.aclose()
-                    await self.far_http.aclose()
                     for far in self.far.values():
                         await far.close()
                     return
@@ -194,40 +290,83 @@ class Door:
                 (b"set-cookie", mark + b"; Path=/; Max-Age=31536000; Secure; HttpOnly; SameSite=Lax")]
 
     async def request(self, scope, receive, send, port: int, fp: str = "") -> None:
-        async def body():
+        headers = self.headers(scope, set()) + ([(WORD, self.word.encode())] if fp else [])
+        has_body = any(n.lower() in (b"content-length", b"transfer-encoding") for n, _ in scope["headers"])
+        body_q: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=4)
+        disconnected = False
+        started = False
+        work: asyncio.Task | None = None
+
+        async def watch_client() -> None:
+            nonlocal disconnected
+            reading = has_body
             while True:
                 m = await receive()
                 if m["type"] == "http.disconnect":
-                    raise ConnectionError("the browser went away")
-                if m.get("body"):
-                    yield m["body"]
-                if not m.get("more_body"):
+                    disconnected = True
+                    if reading:
+                        with contextlib.suppress(asyncio.QueueFull):
+                            body_q.put_nowait(None)
+                    if work is not None:
+                        work.cancel()
                     return
+                if reading:
+                    chunk = m.get("body") or b""
+                    if chunk:
+                        await body_q.put(chunk)
+                    if not m.get("more_body"):
+                        await body_q.put(None)
+                        reading = False
 
-        headers = self.headers(scope, set()) + ([(WORD, self.word.encode())] if fp else [])
-        has_body = any(n.lower() in (b"content-length", b"transfer-encoding") for n, _ in scope["headers"])
-        started = False
-        try:
-            http = self.far_http if fp else self.http
+        async def body():
+            while True:
+                chunk = await body_q.get()
+                if chunk is None:
+                    if disconnected:
+                        raise ConnectionError("the browser went away")
+                    return
+                yield chunk
+
+        async def forward() -> None:
+            nonlocal started
+            far = self.far.get(fp) if fp else None
+            http = far.http if far is not None else self.http
             req = http.build_request(scope["method"], f"http://127.0.0.1:{port}{self.target(scope)}",
                                      headers=headers, content=body() if has_body else None)
             res = await http.send(req, stream=True)
             try:
                 started = True
-                await send({"type": "http.response.start", "status": res.status_code,
-                            "headers": [(n.lower(), v) for n, v in res.headers.raw if n.lower() not in HOP]
-                            + self.moved_in(scope, fp)})
+                # One shared hostname serves different origins by signed-in identity:
+                # responses are marked private and never cached across people.
+                out_headers = ([(n.lower(), v) for n, v in res.headers.raw if n.lower() not in HOP | CACHE]
+                               + [(b"cache-control", b"private, no-store")]
+                               + self.moved_in(scope, fp))
+                await send({"type": "http.response.start", "status": res.status_code, "headers": out_headers})
                 if scope["method"] != "HEAD":
                     async for chunk in res.aiter_raw():
                         await send({"type": "http.response.body", "body": chunk, "more_body": True})
                 await send({"type": "http.response.body", "body": b""})
             finally:
                 await res.aclose()
-        except (httpx.HTTPError, httpx.InvalidURL, ConnectionError) as exc:
-            if started:
+
+        work = asyncio.create_task(forward())
+        watcher = asyncio.create_task(watch_client())
+        try:
+            await work
+        except asyncio.CancelledError:
+            if not disconnected:
                 raise
-            self.told(f"down:{port}", "port %s: %r", port, exc)
-            await self.say(send, 502, b"this computer's Divan is not answering\n")
+        except (httpx.HTTPError, httpx.InvalidURL, ConnectionError) as exc:
+            if started or disconnected:
+                if not disconnected:
+                    raise
+            else:
+                self.told(f"down:{port}", "port %s: %r", port, exc)
+                await self.say(send, 502, b"this computer's Divan is not answering\n")
+        finally:
+            watcher.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await watcher
 
     async def ws(self, scope, receive, send, port: int, fp: str = "") -> None:
         await receive()                                          # websocket.connect
@@ -294,10 +433,27 @@ def main() -> None:
     import sitepack
     conf = sitepack.read_conf()
     site = Path(os.environ.get("DIVAN_SITE_DIR", "").strip() or conf["SITE_DIR"])
+    checkout = Path(conf.get("CHECKOUT") or HERE.parent.parent)
+    state_dir = os.environ.get("DIVAN_PEOPLE_STATE", "").strip() or conf.get("STATE") or ""
+    if state_dir:
+        with contextlib.suppress(OSError):
+            st = Path(state_dir)
+            st.mkdir(parents=True, exist_ok=True)
+            (st / "door.commit").write_text(_git_head(checkout) + "\n", encoding="utf-8")
     logging.basicConfig(stream=sys.stderr, level=logging.WARNING, format="%(asctime)s %(name)s %(message)s")
-    uvicorn.run(Door(site / "doors.json"), host="127.0.0.1", port=int(conf["DOOR_PORT"]), log_level="warning", proxy_headers=False,
-                server_header=False, date_header=False, ws_max_size=64 << 20, ws_ping_interval=None,
-                ws_ping_timeout=None, timeout_graceful_shutdown=5, access_log=False)
+    server: uvicorn.Server | None = None
+
+    def reload_on_update() -> None:
+        if server is not None:
+            log.warning("checkout updated; exiting for launchd KeepAlive restart")
+            server.should_exit = True
+
+    app = Door(site / "doors.json", checkout=checkout, on_code_change=reload_on_update)
+    server = uvicorn.Server(uvicorn.Config(
+        app, host="127.0.0.1", port=int(conf["DOOR_PORT"]), log_level="warning", proxy_headers=False,
+        server_header=False, date_header=False, ws_max_size=64 << 20, ws_ping_interval=None,
+        ws_ping_timeout=None, timeout_graceful_shutdown=5, access_log=False))
+    server.run()
 
 
 if __name__ == "__main__":

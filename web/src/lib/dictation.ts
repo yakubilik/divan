@@ -1,20 +1,18 @@
-/** Dictated words on their way into a box, as much of it as is not audio.
+/** Dictated words on their way into a text box, as much of it as is not audio.
  *
- *  The panel's half of the phone's `app/src/dictation.ts`, by the same rules.
- *  A computer that dictates over `/talk` (docs/PROTOCOL.md, "Dictation") sends
- *  words a phrase at a time, numbered in the order spoken:
+ *  Kept byte for byte identical in `app/src/dictation.ts` and
+ *  `web/src/lib/dictation.ts`. A computer that dictates over `/talk`
+ *  (docs/TALK.md, "Dictation") sends words a phrase at a time, numbered in the
+ *  order spoken:
  *
  *  · `interim`: a preview of the phrase still being spoken, replaced by the next;
  *  · `final`: the phrase's text, which never changes again.
  *
- *  They are revealed a word at a time, and a word that is final, once shown,
- *  is never taken back: only the trailing preview moves. What differs from the
- *  phone is who holds the text. There the dictation owns the whole box; here a
- *  box owns its draft and draws what the dictation has not handed over yet
- *  after it (`interim` in `lib/dictate.ts`). So `Reveal` hands a final over
- *  once all of it has been shown, and holds the rest.
+ *  Final phrases are joined in order after whatever was typed; previews of
+ *  phrases that are not final yet follow them. Words are revealed a word at a
+ *  time, and a word that is final, once shown, is never taken back.
  *
- *  No React and no sockets here. */
+ *  No React and no native or browser APIs here. */
 
 export interface DictationWords {
   /** The phrase this is about: 1 for the first one spoken. */
@@ -32,15 +30,9 @@ export interface Dictated {
 
 export const NOTHING_DICTATED: Dictated = { finals: [], interim: {} };
 
-/** What the mic adds to what is already typed.
- *
- *  Dictation arrives a phrase at a time and has to land in a sentence. The
- *  engines punctuate and capitalise their own output, so this does the one
- *  thing they cannot: decide whether a space belongs in front. A chunk that
- *  opens with punctuation is the tail of the phrase before it and takes none;
- *  anything else takes one, unless the box already ends in whitespace — a
- *  newline the person typed on purpose is left as a newline.
- */
+/** What a box adds a spoken chunk to. A chunk that opens with punctuation is
+ *  the tail of the one before and takes no space; anything else takes one,
+ *  unless the box already ends in whitespace (a newline typed on purpose stays). */
 export function appendSpeech(prev: string, chunk: string): string {
   const next = chunk.trim();
   if (!next) return prev;
@@ -68,22 +60,30 @@ export function withWords(d: Dictated, w: DictationWords): Dictated {
   return { finals, interim };
 }
 
-/** The finals in order, then the previews after them. A preview of a phrase
- *  older than the newest final is stale and not shown. */
-export function dictatedText(d: Dictated): string {
+/** The finals joined (`stable`), and the previews after them (`live`). A
+ *  preview of a phrase older than the newest final is stale and not shown. */
+export function dictatedParts(d: Dictated): { stable: string; live: string } {
   const stable = d.finals.reduce((s, f) => appendSpeech(s, f.text), '');
   const last = d.finals.length ? d.finals[d.finals.length - 1].n : 0;
-  return Object.keys(d.interim).map(Number).filter((n) => n > last).sort((a, b) => a - b)
-    .reduce((s, n) => appendSpeech(s, d.interim[n]), stable);
+  const live = Object.keys(d.interim).map(Number).filter((n) => n > last).sort((a, b) => a - b)
+    .reduce((s, n) => appendSpeech(s, d.interim[n]), '');
+  return { stable, live };
+}
+
+/** What the box should end up holding: what was typed before the mic was
+ *  tapped, then the finals, then the previews. `stable` is the part of it
+ *  that will never change. */
+export function dictatedText(before: string, d: Dictated): { text: string; stable: string } {
+  const { stable, live } = dictatedParts(d);
+  const fixed = appendSpeech(before, stable);
+  return { text: appendSpeech(fixed, live), stable: fixed };
 }
 
 /** One step of the word-by-word reveal, from what is shown towards `target`:
  *  as many words of the target as are shown now, and `words` more. A word the
  *  next preview or the final worded differently changes where it stands, and
- *  nothing after it is taken back. Going back to where the two parted typed a
- *  whole sentence out again each time Whisper wrote its first letter as a
- *  capital and then not, seven or eight times a sentence (7 Dec 2026). Since
- *  every target starts with everything final, only a preview ever changes. */
+ *  nothing after it is taken back. Since every target starts with everything
+ *  final, only a preview ever changes. */
 export function revealStep(shown: string, target: string, words = 1): string {
   if (shown === target) return shown;
   let k = 0;
@@ -107,7 +107,9 @@ export function revealPace(shown: string, target: string): number {
 /** Milliseconds between two reveal steps. */
 export const REVEAL_MS = 45;
 
-/** One dictation's words, between the computer that heard them and the box. */
+/** One dictation's words, between the computer that heard them and a box that
+ *  holds its own draft (`web/src/lib/dictate.ts`): hands a final over once all
+ *  of it has been shown, and holds the rest. */
 export class Reveal {
   /** What was heard and not handed over yet. */
   private words = NOTHING_DICTATED;
@@ -123,7 +125,7 @@ export class Reveal {
    *  and the box's to hold, `rest` what is drawn after the box's own text.
    *  Null when nothing moved. */
   step(): { keep: string; rest: string } | null {
-    const target = dictatedText(this.words);
+    const target = dictatedText('', this.words).text;
     if (this.shown === target && !this.words.finals.length) return null;
     this.shown = revealStep(this.shown, target, revealPace(this.shown, target));
     let keep = '';
@@ -144,7 +146,7 @@ export class Reveal {
   /** Everything heard and not handed over, previews included: the line is
    *  over, and what was heard is in the box whole. */
   all(): string {
-    const text = dictatedText(this.words);
+    const text = dictatedText('', this.words).text;
     this.words = NOTHING_DICTATED;
     this.shown = '';
     return text;

@@ -22,6 +22,9 @@ export interface TalkStart {
   /** `dictate`: words back into the text box, nothing said (docs/PROTOCOL.md,
    *  "Dictation"). A call when left out. */
   mode?: 'call' | 'dictate';
+  /** Initial mute and loudspeaker choices for a call. */
+  muted?: boolean;
+  speaker?: boolean;
 }
 
 /** What the phone measured over one call. Times are milliseconds from the

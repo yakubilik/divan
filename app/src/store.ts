@@ -4,7 +4,8 @@ import * as LocalAuthentication from 'expo-local-authentication';
 import { Directory, File, Paths } from 'expo-file-system';
 import { useCallback, useSyncExternalStore } from 'react';
 import { callOnce, client, httpBase, type ConnStatus } from './ws';
-import { addressOf, reach, ready as reachable, sameComputer, unreach, callHost } from './reach';
+import { addressOf, onSuspendLinks, reach, ready as reachable, sameComputer, suspendLinks, unreach, callHost } from './reach';
+import { IMPORT_TIMEOUT_MS } from './signin-cleanup';
 import { activeLang, errText, langVersionNow, onLang, setComputerLang, setLangPref, t as tt, type Key, type LangPref } from './i18n';
 import { dismissChatNotifications } from './push';
 import type { AccountSharing, Agent, AgentLooks, BoardItem, BoardItemDetail, BoardSame, BoardSnapshot, Catalog, Chat, CliAccount, DivanCard, DivanCardDetail, DivanColumn, DivanExecutor, DivanSnapshot, LimitWindow, LimitsEvent, PoolAccount, PoolSettings, UpdateStatus, Provider, Defaults, Group, HostConfig, HostInfo, LoginDone, LoginPrompt, Project, RacEvent, QueueNotice, Resident, RunPage, TicketReport, ToolStatus, UstabasiSnapshot } from './protocol';
@@ -19,7 +20,8 @@ import { clearExternalFiles } from './open-file';
 import { clearRenderCaches } from './render-cache';
 import { launchHostId } from './launch';
 import { widgetOf } from './widgets';
-import { keepPacksIn, setPacks, type Pack } from './lang';
+import { forgetPacks, keepPacksIn, setPackHost, setPacks, type Pack } from './lang';
+import { rememberDevice } from './ws';
 import { brandVersion, keepBrandIn, setBrand, type BrandAnswer } from './brand';
 import { BACK_PAGE, CATCH_UP_PAGES, FIRST_PAGE, History, KEEP, MEMORY_CHATS, WINDOW, LEGACY_TAIL, prepend, snapshot, type HistoryStorage } from './history';
 
@@ -86,7 +88,10 @@ export const HISTORY_STORAGE: HistoryStorage = {
  *  flight below: nothing a screen draws, and `forgetChat` needs it too. */
 export const history = new History({ storage: HISTORY_STORAGE });
 /** Write what is waiting, now: the app is leaving the foreground. */
-export function saveHistoryNow(): Promise<void> { return history.flush(); }
+export function saveHistoryNow(): Promise<void> {
+  suspendLinks();
+  return history.flush();
+}
 
 /** How a chat row draws the agent it runs as. */
 /** `image` (a data URI) is the agent's own picture, drawn in place of its glyph. */
@@ -138,6 +143,8 @@ export interface DeviceInfo { id: string; name: string; push_approval: boolean; 
  *  is matched against. `view` is the copy the computer kept for the bubble to
  *  draw, which outlives the original being deleted (see attachments.py). */
 export interface Attachment { path: string; view?: string; name: string; size?: number; kind?: 'image' | 'video' | 'audio' | 'file'; url?: string; transcript?: string; duration?: number; localUri?: string;
+  /** The computer has the recording and will fill in its words after receipt. */
+  transcribing?: boolean; use_transcript?: boolean;
   /** How loud the sound is across its length, 0-100, measured by the daemon (absent on older messages). */
   peaks?: number[] }
 
@@ -176,12 +183,8 @@ interface State {
   loginDone: LoginDone | null;
   // a sign-in is running somewhere: the CLI drives one browser session at a
   // time, so a second one started in parallel puts its code in the wrong pty
-  // a list that has not answered yet must not be drawn as an empty list
-  agents: Agent[];
-  agentsLoaded: boolean;
-  loadAgents: (accountId?: string | null, cwd?: string | null, provider?: Provider) => Promise<void>;
-  /** The same list, handed back rather than stored: the new-chat sheet asks for
-   *  the account and folder it is about without moving the Agents tab's list. */
+  /** Handed back rather than stored: the new-chat sheet asks for the account
+   *  and folder it is about without keeping a separate copy in state. */
   listAgents: (accountId?: string | null, cwd?: string | null, provider?: Provider) => Promise<Agent[]>;
   // account id -> the windows that account's plan reports
   limits: Record<string, LimitWindow[]>;
@@ -441,7 +444,7 @@ interface State {
   /** Somebody is looking at the chat: its light goes out on every screen. */
   markSeen: (id: string) => Promise<void>;
   respond: (id: string, requestId: string, decision: 'allow' | 'allow_session' | 'deny', response?: Record<string, unknown>) => Promise<void>;
-  uploadAttachment: (chatId: string, uri: string, name: string) => Promise<Attachment>;
+  uploadAttachment: (chatId: string, uri: string, name: string, voice?: boolean) => Promise<Attachment>;
   /** The computer's sign-ins. A call while one is in the air shares it; a
    *  picker asking as it opens passes `recent`, and an answer from the last
    *  few seconds (`ACCOUNTS_RECENT_MS`) stands rather than asking again. */
@@ -693,10 +696,19 @@ export const useStore = create<State>((set, get) => {
       const id = get().host!.id;
       const hosts = get().hosts.map((h) => h.id === id ? { ...h, historyDenied: true } : h);
       const divan = { ...get().divan }; delete divan[id];
+      forgetPacks(id);
       set({ hosts, host: hosts.find((h) => h.id === id)!, ...perHost(), switching: false, divan, ...withoutBoard(id) });
       void SecureStore.setItemAsync(HOSTS_KEY, storedHosts(hosts)).catch(() => {});
       void history.forgetHost(id);
     }
+  }));
+
+  // Leaving the foreground drops cached loopback ports (`reach.ts`); stop a
+  // linked computer's socket retries too so nothing dials the old port before
+  // `foreground` opens and proves a new listener.
+  unsubs.push(onSuspendLinks(() => {
+    if (redial) { clearTimeout(redial); redial = null; }
+    if (get().host?.link) client.disconnect();
   }));
 
   async function afterConnect(attempt = 0): Promise<void> {
@@ -707,13 +719,15 @@ export const useStore = create<State>((set, get) => {
       const hello = await client.call('hello', { device_name: 'iPhone', push_token: get().pushToken ?? undefined, reconnect, lang: activeLang() });
       if (get().activeHostId !== host || get().host?.historyDenied) return;
       set({ hostInfo: hello.host, catalog: hello.catalog, device: hello.device ?? null });
+      const active = get().host;
+      if (active && !active.link && hello.device?.id) rememberDevice?.(active.token, hello.device.id);
       if (host) learnDoor(host, hello.host);
       // A sign-in that began on an earlier socket is read off its account.
       if (signingIn && signingIn.link !== get().linkGen && (get().loginBusy || get().loginSubmitting)) watchLogin();
       // Turkish is the one other language the phone speaks; its words are the
       // computer's (lang.ts). A daemon from before lang.get just says no.
       client.call<{ packs: Record<string, Pack> }>('lang.get', { lang: 'tr' })
-        .then((r) => setPacks('tr', r?.packs))
+        .then((r) => { if (host && get().hosts.some((h) => h.id === host)) setPacks('tr', r?.packs, host); })
         .catch(() => {});
       // The computer's brand pack, if it has one (brand.ts). `have` spares
       // the fonts a second trip; an empty answer keeps the brand the phone has.
@@ -1103,8 +1117,16 @@ export const useStore = create<State>((set, get) => {
     return true;
   }
 
-  /** Everything that belongs to one computer and must not outlive it. */
-  const perHost = () => {
+  /** Per-computer fields forgotten whenever the phone changes computer. */
+  const NO_COMPUTER = {
+    hostInfo: null, catalog: null, device: null, projects: [], accounts: [], accountSharing: null,
+    chatsLoaded: false, accountsLoaded: false, projectsLoaded: false,
+    loginPrompt: null, loginDone: null, loginBusy: false, loginSubmitting: false,
+    limits: {}, pool: null, poolAccounts: [], agentActivity: {}, updateStatus: null, restarting: null,
+    ustabasi: null, ustabasiError: null, ustabasiOld: false, residents: [], looks: null,
+  } satisfies Partial<State>;
+
+  function wipe() {
     // What was waiting to be written is the outgoing computer's: written now,
     // while its chats are still in hand.
     void history.flush();
@@ -1114,24 +1136,22 @@ export const useStore = create<State>((set, get) => {
     recentChats.clear();
     readBack.clear();
     historyLives.clear();
+  }
+
+  /** Everything that belongs to one computer and must not outlive it. */
+  const perHost = () => {
+    wipe();
     return {
-      chats: {}, groups: [], people: NOBODY, agentMarks: {}, projectMarks: {}, events: {}, live: {}, busy: {}, loadedChats: {}, truncated: {}, earlier: {}, hostInfo: null, catalog: null, device: null, projects: [],
-      chatsLoaded: false, accountsLoaded: false, projectsLoaded: false, accounts: [], accountSharing: null,
-      progress: {}, thinking: {}, loginPrompt: null, loginDone: null, loginBusy: false, loginSubmitting: false,
-      agents: [], agentsLoaded: false, limits: {}, pool: null, poolAccounts: [], agentActivity: {}, updateStatus: null, restarting: null,
-      ustabasi: null, ustabasiError: null, ustabasiOld: false, residents: [], looks: null,
+      ...NO_COMPUTER,
+      chats: {}, groups: [], people: NOBODY, agentMarks: {}, projectMarks: {},
+      events: {}, live: {}, busy: {}, loadedChats: {}, truncated: {}, earlier: {},
+      progress: {}, thinking: {},
     };
   };
 
   /** Wipe what the outgoing computer left behind and clear the switching flag. */
   function settleSwitch(extra: Partial<State> = {}) {
-    void history.flush();
-    pendingDeltas.clear();
-    resumeFrom.clear();
-    fromCopy.clear();
-    recentChats.clear();
-    readBack.clear();
-    historyLives.clear();
+    wipe();
     set({ events: {}, live: {}, busy: {}, loadedChats: {}, truncated: {}, earlier: {}, switching: false, ...extra } as any);
   }
 
@@ -1208,7 +1228,11 @@ export const useStore = create<State>((set, get) => {
   function dial(h: StoredHost) {
     if (redial) clearTimeout(redial);
     redial = null;
-    if (!h.link) { client.connect(h.host, h.port, h.token, lanOf(h)); return; }
+    if (!h.link) {
+      rememberDevice?.(h.token, h.device_id);
+      client.connect(h.host, h.port, h.token, lanOf(h));
+      return;
+    }
     const mine = () => get().host?.id === h.id;
     void reach(h).then((at) => {
       if (mine()) client.connect(at.host, at.port, h.token, null);
@@ -1276,14 +1300,10 @@ export const useStore = create<State>((set, get) => {
     inFlightOpen.clear();
     client.disconnect();
     endLoginWatch();
-    set({ loginPrompt: null, loginDone: null, loginBusy: false, loginSubmitting: false });
     if (keepList) {
       // Hold on to `chats`/`groups` — they are what is on screen — and drop
       // everything else now, since no screen draws it without a live computer.
-      set({ hostInfo: null, catalog: null, device: null, projects: [], accounts: [], accountSharing: null,
-            agents: [], agentsLoaded: false, limits: {}, pool: null, poolAccounts: [], agentActivity: {}, updateStatus: null, restarting: null,
-            ustabasi: null, ustabasiError: null, ustabasiOld: false, residents: [], looks: null,
-            chatsLoaded: false, accountsLoaded: false, projectsLoaded: false, switching: true });
+      set({ ...NO_COMPUTER, switching: true });
     } else {
       set({ ...perHost(), switching: false });
     }
@@ -1307,6 +1327,7 @@ export const useStore = create<State>((set, get) => {
     const work = (async () => {
       try {
         try { clearExternalFiles(id); } catch (e) { console.warn('external files: cleanup failed', e); }
+        forgetPacks(id);
         await outbox.forgetHost(id);
         await history.forgetHost(id, true);
         await SecureStore.setItemAsync(HOSTS_KEY, storedHosts(get().hosts, id));
@@ -1384,16 +1405,14 @@ export const useStore = create<State>((set, get) => {
   }
 
   return {
-    ready: false, hosts: [], activeHostId: null, host: null, conn: 'idle', linkGen: 0, switching: false, hostInfo: null, catalog: null, device: null,
-    projects: [], accounts: [], accountSharing: null, tools: [], npmAvailable: true, brewAvailable: true, loginPrompt: null, loginDone: null,
-    loginBusy: false, loginSubmitting: false, installLog: '',
+    ...NO_COMPUTER,
+    ready: false, hosts: [], activeHostId: null, host: null, conn: 'idle', linkGen: 0, switching: false,
+    tools: [], npmAvailable: true, brewAvailable: true, installLog: '',
     defaults: DEFAULTS, defaultsByHost: {}, prefs: PREFS, locked: false, authAvailable: false, pushToken: null,
     compose: NO_DRAFT, drafts: {},
     chats: {}, groups: [], people: NOBODY, agentMarks: {}, projectMarks: {}, showArchived: false, archiveMore: false, archiveLoading: false, events: {}, live: {}, progress: {}, thinking: {}, busy: {}, loadedChats: {}, truncated: {}, earlier: {},
-    agents: [], agentsLoaded: false, limits: {}, pool: null, poolAccounts: [], agentActivity: {}, updateStatus: null, restarting: null,
-    ustabasi: null, ustabasiError: null, ustabasiOld: false, residents: [], looks: null, divan: {}, openCard: null,
+    divan: {}, openCard: null,
     boardDoors: {}, boards: {}, boardAt: { host: null, project: null }, boardItem: null,
-    chatsLoaded: false, accountsLoaded: false, projectsLoaded: false,
 
     init: async () => {
       try { clearExternalFiles(); } catch (e) { console.warn('external files: cleanup failed', e); }
@@ -1555,6 +1574,8 @@ export const useStore = create<State>((set, get) => {
         await persistHosts(hosts, active);
       } catch (e) { pendingRemovals.delete(id); outbox.allowHost(id); throw e; }
       set({ divan, ...withoutBoard(id) });
+      forgetPacks(id);
+      rememberDevice?.(gone.token, null);
       clearRenderCaches();
       unreach(gone, hosts);
       if (wasActive) connectTo(hosts.find((h) => h.id === active) ?? null);
@@ -1936,14 +1957,14 @@ export const useStore = create<State>((set, get) => {
       await client.call('approval.respond', { chat_id: id, request_id: requestId, decision, ...(decision === 'allow' && response ? { response } : {}) });
     },
 
-    uploadAttachment: async (chatId, uri, name) => {
+    uploadAttachment: async (chatId, uri, name, voice = false) => {
       const h = get().host;
       if (!h) throw new Error(tt('wsNotConnected'));
       const form = new FormData();
       form.append('chat_id', chatId);
       form.append('file', { uri, name, type: guessMime(name) } as any);
       const at = await reach(h);
-      const res = await fetch(`${httpBase(at.host, at.port)}/upload`, {
+      const res = await fetch(`${httpBase(at.host, at.port)}/upload${voice ? '?voice=1' : ''}`, {
         method: 'POST', headers: { Authorization: `Bearer ${h.token}` }, body: form,
       });
       if (!res.ok) throw new Error((await res.json().catch(() => ({})))?.detail || `${tt('uploadFailed')} (${res.status})`);
@@ -1955,12 +1976,6 @@ export const useStore = create<State>((set, get) => {
       const r = await client.call<{ agents: Agent[] }>('agent.list',
         { account_id: accountId ?? null, cwd: cwd ?? null, ...(provider ? { provider } : {}) });
       return r.agents ?? [];
-    },
-
-    loadAgents: async (accountId, cwd, provider) => {
-      const r = await client.call<{ agents: Agent[] }>('agent.list',
-        { account_id: accountId ?? null, cwd: cwd ?? null, ...(provider ? { provider } : {}) });
-      set({ agents: r.agents, agentsLoaded: true });
     },
 
     loadPool: async () => {
@@ -2074,15 +2089,7 @@ export const useStore = create<State>((set, get) => {
           set((st) => ({ divan: { ...st.divan, [h.id]: d } }));
         };
         try {
-          const active = isActive(h);
-          // The live socket for the computer the phone is on, and a socket of
-          // its own for each of the others — the same way a sign-in is read off
-          // a second machine (`callOnce`). A second socket to the computer that
-          // already has one would be a second session for no reason.
-          if (active && get().conn !== 'online') throw new Error(tt('wsNotConnected'));
-          const snap = active
-            ? await client.call<DivanSnapshot>('divan.snapshot', {}, DIVAN_TIMEOUT_MS)
-            : await reach(h).then((at) => callOnce<DivanSnapshot>(at.host, at.port, h.token, 'divan.snapshot', {}, DIVAN_TIMEOUT_MS));
+          const snap = await onHost<DivanSnapshot>(h.id, 'divan.snapshot', {}, DIVAN_TIMEOUT_MS);
           put(answered(snap, Date.now() / 1000));
         } catch (e: any) {
           // The last answer stays, and `silent` is where that rule lives — the
@@ -2312,9 +2319,11 @@ export const useStore = create<State>((set, get) => {
 
     importSignIn: async (accountId, credentials) => {
       // The blob is a bearer credential: it is passed straight through and
-      // never kept in the store or on disk.
+      // never kept in the store or on disk. The computer answers once it has
+      // proved the sign-in with a turn of the tool, which it gives 90 seconds:
+      // the phone waits longer than that.
       const r = await client.call<CliAccount & { verified: boolean; verify_error: string | null }>(
-        'account.import', { account_id: accountId, credentials });
+        'account.import', { account_id: accountId, credentials }, IMPORT_TIMEOUT_MS);
       // The import result owns transfer progress; a list refresh cannot undo it.
       void get().loadAccounts().catch(() => {});
       return r;
@@ -2435,6 +2444,11 @@ export const useStore = create<State>((set, get) => {
 // follows the computer: another computer, or none, and it goes with it.
 // The push text follows what the phone then shows.
 useStore.subscribe((s, prev) => {
+  if (s.activeHostId !== prev.activeHostId) setPackHost(s.activeHostId);
+  if (s.hosts !== prev.hosts) {
+    for (const old of prev.hosts) if (!s.hosts.some((h) => h.token === old.token)) rememberDevice?.(old.token, null);
+    for (const h of s.hosts) if (!h.link) rememberDevice?.(h.token, h.device_id);
+  }
   if (s.hostInfo === prev.hostInfo) return;
   const shown = activeLang();
   setComputerLang(s.hostInfo?.default_lang);
@@ -2521,6 +2535,15 @@ export function buildTimeline(events: RacEvent[]): TimelineItem[] {
     }
     legacyBoundary(ev.event, ev.data);
     switch (ev.event) {
+      case 'message.transcribed': {
+        const index = userIdx.get(ev.data.seq);
+        if (index != null) {
+          const item = items[index];
+          // Only a subsequent delivery event can put this note in the agent's queue.
+          items[index] = { ...item, data: { ...item.data, text: ev.data.text, attachments: ev.data.attachments, queued: false } };
+        }
+        break;
+      }
       case 'message.user': {
         if (ev.seq != null) userIdx.set(ev.seq, items.length);
         const queued = ev.data?.delivery_state == null ? !!ev.data?.queued :

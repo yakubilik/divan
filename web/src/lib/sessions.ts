@@ -376,7 +376,10 @@ export const useDock = create<DockStore>((set) => ({
   raised: [],
   minimise: (id) => set((s) => (
     s.minimised.includes(id) ? s : { minimised: [...s.minimised, id] })),
-  restore: (id) => set((s) => ({ minimised: s.minimised.filter((x) => x !== id) })),
+  restore: (id) => set((s) => ({
+    raised: [id, ...s.raised.filter((x) => x !== id)],
+    minimised: s.minimised.filter((x) => x !== id),
+  })),
   raise: (id) => set((s) => ({
     raised: [id, ...s.raised.filter((x) => x !== id)],
     minimised: s.minimised.filter((x) => x !== id),

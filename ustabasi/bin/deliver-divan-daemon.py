@@ -14,7 +14,19 @@ decides: a chat is mid-turn when its `status` is not 'idle' (running, awaiting_a
 the daemon resets every status to idle when it starts), or when its newest turn boundary
 in `events` (message.user / turn.done / turn.error) is a non-blank `message.user` written
 since this daemon started (meta `started_at`), i.e. a message the turn has not picked up
-yet. Older unanswered messages died with an earlier process and hold nothing.
+yet. Older unanswered messages died with an earlier process and hold nothing. Where the
+daemon keeps its delivery ledger (`deliveries`), such a message holds the restart only while
+its delivery is still `pending` or `running`: one the daemon cancelled (a pool that ran out,
+a wait the owner stopped) or finished without a turn event is answered as far as it goes.
+
+The daemon runs its code from this checkout (an editable install), so before the restart the
+new code is imported with the daemon's own interpreter, the way its updater checks an update
+(divan/updater.py `_smoke`). When daemon/pyproject.toml changed since the last commit this
+delivered, daemon/ is installed into that environment first (`pip install -e`, or `uv pip`),
+as the updater does; a code that still does not import is a failed delivery and the daemon
+is not restarted onto it. The interpreter is the one the launchd job runs (the `python`
+beside its program), else daemon/.venv312 or daemon/.venv of this checkout; DIVAN_PYTHON
+names another. The commit is kept in the environment (`.divan-delivered`).
 
 Outcomes, read by the supervisor:
   exit 0                            restarted, up, serving HEAD
@@ -33,13 +45,14 @@ has not changed since.
 
 Knobs (tests use them; the defaults are the daemon of the Divan checkout this file is in,
 with the launchd label that checkout's `divan install` writes):
-  DIVAN_REPO, DIVAN_DB, DIVAN_URL, DIVAN_LABEL, DIVAN_LAUNCHCTL, DIVAN_NPM,
+  DIVAN_REPO, DIVAN_DB, DIVAN_URL, DIVAN_LABEL, DIVAN_LAUNCHCTL, DIVAN_NPM, DIVAN_PYTHON,
   DIVAN_UP_TIMEOUT (seconds), USTABASI_DELIVERY_FORCE=1 (restart even mid-turn)
 """
 from __future__ import annotations
 
 import json
 import os
+import plistlib
 import re
 import shutil
 import sqlite3
@@ -139,13 +152,17 @@ def busy_chats() -> list[str]:
         for r in conn.execute("SELECT id, title, status FROM chats WHERE status != 'idle'"):
             out[r["id"]] = f"'{r['title']}' ({r['status']})"
         if since is not None:
+            ledger = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='deliveries'").fetchone()
+            # a message whose delivery was cancelled, failed or done waits for no turn
+            waiting = (" AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.seq = e.seq"
+                       "                 AND d.state NOT IN ('pending', 'running'))") if ledger else ""
             rows = conn.execute(
                 "SELECT e.chat_id, e.payload, e.ts, c.title FROM events e"
                 " JOIN (SELECT chat_id, MAX(seq) seq FROM events"
                 "       WHERE type IN ('message.user','turn.done','turn.error') GROUP BY chat_id) l"
                 "   ON e.seq = l.seq"
                 " LEFT JOIN chats c ON c.id = e.chat_id"
-                " WHERE e.type = 'message.user' AND e.ts >= ?", (since,))
+                " WHERE e.type = 'message.user' AND e.ts >= ?" + waiting, (since,))
             for r in rows:
                 try:
                     text = (json.loads(r["payload"]).get("text") or "").strip()
@@ -235,6 +252,97 @@ def build_panel(head: str) -> None:
     print(f"panel built at {head[:7]}", flush=True)
 
 
+# ---------------------------------------------------------------- the daemon's environment
+
+STAMP = ".divan-delivered"
+
+
+def daemon_python() -> Path | None:
+    """The interpreter the daemon runs under: DIVAN_PYTHON, else the `python` beside the program
+    its launchd job starts (a venv's `divan` script), else this checkout's daemon venv."""
+    if os.environ.get("DIVAN_PYTHON"):
+        return Path(os.environ["DIVAN_PYTHON"])
+    try:
+        with open(HOME / "Library" / "LaunchAgents" / f"{LABEL}.plist", "rb") as f:
+            program = Path(plistlib.load(f)["ProgramArguments"][0])
+        if (program.parent / "python").exists():
+            return program.parent / "python"
+    except (OSError, KeyError, IndexError, TypeError, ValueError, plistlib.InvalidFileException):
+        pass
+    for name in (".venv312", ".venv"):
+        python = REPO / "daemon" / name / "bin" / "python"
+        if python.exists():
+            return python
+    return None
+
+
+def _child(*cmd: str, timeout: float, **kw) -> tuple[int, str]:
+    try:
+        r = subprocess.run(list(cmd), capture_output=True, text=True, timeout=timeout, **kw)
+        return r.returncode, (r.stdout + r.stderr).strip()
+    except subprocess.TimeoutExpired:
+        return 1, f"did not finish in {timeout:.0f}s"
+    except OSError as e:
+        return 1, str(e)
+
+
+def install_daemon(python: Path) -> None:
+    """daemon/ into the daemon's environment, with what its pyproject.toml asks for."""
+    daemon = str(REPO / "daemon")
+    if _child(str(python), "-m", "pip", "--version", timeout=60)[0] == 0:
+        cmd = [str(python), "-m", "pip", "install", "--quiet", "-e", daemon]
+    elif shutil.which("uv"):
+        cmd = [shutil.which("uv"), "pip", "install", "--quiet", "--python", str(python), "-e", daemon]
+    else:
+        fail(f"daemon/pyproject.toml changed, and neither pip nor uv can install it into {python}")
+    print(f"$ {' '.join(cmd)}", flush=True)
+    code, out = _child(*cmd, timeout=900)
+    if code != 0:
+        fail(f"installing daemon/ into {python} exited {code}: {out[-300:]}")
+
+
+def imports(python: Path) -> tuple[bool, str]:
+    """Does the code on disk start under that interpreter (divan/updater.py `_smoke`)?"""
+    code, out = _child(str(python), "-c", "import divan, divan.server", cwd=str(REPO / "daemon"),
+                       env={**os.environ, "PYTHONPATH": str(REPO / "daemon")}, timeout=120)
+    return code == 0, out[-300:]
+
+
+def prepare_environment(head: str) -> None:
+    """The daemon's environment made ready for `head` before anything restarts onto it."""
+    python = daemon_python()
+    if python is None or not python.exists():
+        fail(f"cannot find the daemon's Python{f' ({python})' if python else ''}: "
+             "set DIVAN_PYTHON to the interpreter the daemon runs under")
+    stamp = python.parent.parent / STAMP
+    try:
+        last = stamp.read_text().strip()
+    except OSError:
+        last = ""
+    installed = False
+    if last and last != head:
+        r = subprocess.run(["git", "-C", str(REPO), "diff", "--name-only", last, head, "--",
+                            "daemon/pyproject.toml"], capture_output=True, text=True)
+        if r.returncode != 0 or r.stdout.strip():
+            why = "changed" if r.returncode == 0 else "cannot be compared"
+            print(f"daemon/pyproject.toml {why} since {last[:7]}: installing daemon/", flush=True)
+            install_daemon(python)
+            installed = True
+    ok, out = imports(python)
+    if not ok and not installed:
+        print(f"the code at {head[:7]} does not import with what {python} has: installing daemon/",
+              flush=True)
+        install_daemon(python)
+        ok, out = imports(python)
+    if not ok:
+        fail(f"the daemon at {head[:7]} does not import under {python}, not restarted: {out}")
+    try:
+        stamp.write_text(head + "\n")
+    except OSError as e:
+        print(f"could not note {head[:7]} in {stamp}: {e}", flush=True)
+    print(f"the daemon's code imports under {python}", flush=True)
+
+
 # ---------------------------------------------------------------- restart and check
 
 def get_json(path: str) -> dict | None:
@@ -286,6 +394,7 @@ def main() -> None:
         build_panel(head)
     else:
         print("the panel is current", flush=True)
+    prepare_environment(head)
     wait_until_idle("before the restart")
     restart_and_check(head)
 

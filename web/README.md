@@ -55,23 +55,23 @@ Machine list, and the old list is read out of git rather than typed out again.
 
 | File | Job |
 |---|---|
-| `lib/protocol.ts`, `lib/ws.ts`, `lib/i18n.ts` | **Copied verbatim** from the iOS app. Do not edit here; if the originals under `app/src/` change, copy them again. |
+| `lib/wire.ts`, `lib/protocol.ts`, `lib/ws.ts`, `lib/i18n.ts` | `lib/wire.ts` (re-exported by `lib/protocol.ts`) is kept byte for byte identical with `app/src/wire.ts` and held equal by a check; `lib/ws.ts` and `lib/i18n.ts` are the panel's socket client and English source table. |
 | `lib/fleet.ts` | The computers. `useFleet()` → `{hosts, order, focus, activity}`. Each `hosts[key]`: `{cfg, status, info, catalog, chats, groups, projects, accounts, limits}`. `onAnyEvent(cb)` gives you every event from every computer. `selectRunning(state)` dumps everything that is running. |
 | `lib/timeline.ts` | A chat's timeline. `useLogs().open(hostKey, chatId)` loads it and events stream in on their own. `logs[logKey(h,c)]` → `{items, busy, pending}`. |
 | `lib/actions.ts` | `send`, `interrupt`, `respond`, `ticketNote`, `moveCard`, `createChat`, `updateChat`, `deleteChat`, `listAgents`, `agentStore`, `installAgent`, `removeAgent`, `toolStatus`, `upload`, `fileUrl`, `parsePairing`. |
 | `lib/format.ts` | `tilde`, `tildeAll`, `shortPath`, `cost`, `tokens`, `duration`, `uptime`, `ago`, `until`, `clock`, `windowName`, `toolSummary`. |
 | `lib/ustabasi.ts` | A ticket, twice: as a card on the wall (`groupByProject`, `sortTickets`, `projectName`, and the card's own lines `cardLine`, `totalAge`, `roundAge`, `stageLine`, `commitCount`) and as a conversation when it is opened (`conversation`, `question`, `stateLine`, `bullets`). No progress percentage on a card, and there will not be one: nothing in the queue knows how far along a ticket is. `npm test` checks all of it. |
 | `lib/divan.ts` | The board of every paired computer, merged: `useDivanView()` → `{hosts, projects, cards, agents, totals, quota, now}`. One product however many machines it is checked out on, a silent machine's snapshot kept and marked old rather than dropped, what git said folded per product, and counters counted off the cards and the agents — including the two that only a fleet in trouble has, agents nobody has heard from and agents a spent quota stopped. The phone's `app/src/divan.ts` by the same rules, the same names and the same numbers; `scripts/test-overview.mjs` compiles both and compares them. |
-| `lib/shell.ts` | The three places, the Machine list, the project chips and where the chosen product is kept. No React, no store, no palette. |
-| `lib/overview.ts` | What the Dashboard says: how old the page is, which four counters are across the top, what a project card says about itself (its corner, the line under its name, how fresh it is, what git says, the board's marks, the worst card's line), who is at work, and whether this is a morning where nothing needs anybody. Every sentence is the phone's string table's entry for the same key. |
-| `lib/board.ts` | What one product's board says: the four columns and what is in each, what a ticket says about itself (whose square, what the mirror last wrote, whether it needs a person), which columns would take the card in the air, and where a card that was dropped is until the machine that holds the board agrees. Every column says how much of itself it is not carrying — on Done that is all of it, because the daemon sends the open board and the number. Also every judgement of the company board below: what is in which column and in what order, filters, the icon a card wears, who may pick it up and where a drop lands. |
+| `lib/shell.ts` | The three places, the Machine list and tabs, and the two status lights. No React, no store, no palette. |
+| `lib/overview.ts` | Shared Dashboard and Project judgements: how old the page is (`staleness`, `staleWords`), how fresh a product card is (`freshness`, `staleFor`), what git says (`figure`, `age`, `dormant`), executor labels (`executorWord`), and a product's fallback summary (`summaryOf`). |
+| `lib/board.ts` | What one product's board summary says (the four column counts, what is in progress now, and each ticket's status word), plus every judgement of the company board below: what is in which column and in what order, filters, the icon a card wears, who may pick it up and where a drop lands. |
 | `screens/Board.tsx`, `lib/board-live.ts` | Board on the top line: the company board of the computer picked in the panel, as Kanban or List, from the daemon's `board.*` requests, in the daemon's five columns (In review between In progress and Done; the Dashboard's four still fold it into In progress). `board-live.ts` asks every four seconds while the tab is in front, takes nothing while a card is in the air, and draws a move over the snapshot so a refused one is simply not drawn any more. The page is laid out as Jira's is, with no column on its left: a breadcrumb holding the computer and the product (`components/BoardCrumbs.tsx`, each a menu), the product's title with the page's one button, its tabs, a toolbar where the tab has one, and then the page itself, the whole width of the window. The marks, the liquid menus and quick create are `components/BoardMarks.tsx`, `BoardMenus.tsx` and `BoardCreate.tsx`. A card or a row opens its item over the board (`components/BoardPeek.tsx`, at `/board/<id>`), read by the same clock: the words, the agent's question or a person's request, the activity under them, all in one scroll, and the comment box pinned under that. `scripts/test-board.mjs` checks the rules, `scripts/test-board-ui.mjs` and `test-board-peek-ui.mjs` drive the page and the open item in a browser, all over the made-up computer in `scripts/board-fixture.js`. A product's own Board tab is Plane (`screens/Plane.tsx`). |
 | `lib/usage.ts` | What a ticket's runs took and used, as the rows its page draws under the side column: the current or last run's duration, the time the ticket's runs add up to, and the whole ticket's tokens and cost. It counts nothing — the daemon sends `usage` on `divan.card.get` — and decides what each figure is called: a duration is a run's and never the ticket's age, a figure nobody reported is `unavailable` and not zero, and a cost with no API key behind it is an estimate nobody was charged. A ticket's page has no Composer; the line in Live talks to the ticket. `scripts/test-usage.mjs` checks the reading, `scripts/test-usage-ui.mjs` drives a running and a finished ticket in a browser. |
 | `lib/asking.ts`, `components/Asking.tsx` | What agents are asking, as a floating chat on the Dashboard: a ticket's question (answered with `ustabasi.note`) or a chat holding an approval or structured question (the chat itself, `approval.respond`). An answer keeps the window open for the follow-up; it closes by itself only when the ticket is verified, otherwise only by hand, and a closed question stays as a one-line row under Needs you. `scripts/test-asking.mjs` drives it in jsdom, `scripts/test-asking-ui.mjs` measures it at phone and desktop widths. |
 | `lib/sessions.ts` | What needs a person, as the conversations the desktop opens by itself: which cards are sessions and of which kind, who is asking, the answers quoted out of the question itself, and how many windows open before the rest are tabs — including the one asked for by name, which is how a card pressed on the board takes a window over two that opened themselves. The phone's `app/src/waiting.ts` rules, drawn as windows instead of a list. |
 | `lib/theme.ts` | Divan's palette in **both themes**, the `--dv-*` rules, the switch, the marks, the radii and the shadows — and `C`, the older vocabulary the screens speak, pointed at the same table. No colour exists outside this file. `T.ink3` is a reference (`var(--dv-ink3)`), not a value, so one render is correct in either theme. |
-| `ui/divan.tsx` | The parts the new desktop screens are made of: `Card`, `Row`, `Pill`, `Button`, `Tabs`, `ColumnTab`, `StatusDot`, `StateMark`, `ExecutorBadge`, `Monogram`, `Counter`, `SectionHeader`, `EmptyState`, `SidePanel`, `Note`, `Tag`, `RosterRow`, the window a question opens in — `Panel`, `PanelHead`, `Quoted`, `Composer` — the dock (`DockTab`, `DockMore`), the `CommandBar`, and the top bar: `TopBar`, `NavItem`, `BarDivider`, `BarChip`, `BarStamp`. Each names the frame it was measured off. |
-| `ui/kit.tsx` | The older set the existing screens are built from: `Chip`, `Btn`, `Dot`, `Pulse`, `Spinner`, `Segment`, `Label`, `Empty`, `Icon`+`P` (icon paths). |
+| `ui/divan.tsx` | The parts the desktop screens are made of: `Card`, `Row`, `Pill`, `Button`, `StatusDot`, `StateMark`, `ExecutorBadge`, `Monogram`, `SectionHeader`, `EmptyState`, `SidePanel`, `Note`, `Tag`, `Table`, `Select`, `Choice`, `Slider`, `Write`, the window a question opens in — `Panel`, `PanelHead`, `HeadButton`, `Quoted`, `Composer` — and the dock (`DockTab`, `DockMore`). Each names the frame it was measured off. |
+| `ui/kit.tsx` | The older set the existing screens are built from: `Chip`, `Btn`, `Dot`, `Pulse`, `Spinner`, `Radio`, `Label`, `Empty`, `Icon`+`P` (icon paths). |
 
 ## The two themes
 
@@ -113,12 +113,10 @@ answered. `scripts/divan-fixture.js` is the board it is all drawn from.
 `scripts/test-overview.mjs` is the fourth, and it is the one that holds the two
 clients to each other. It compiles the panel's Dashboard **and the phone's**
 (`app/src/divan.ts`, `app/src/dashboard.ts`) into one tree and hands them the same
-boards, then compares every figure and every sentence on the counters, the project
-cards and the agent roster: two clients that disagreed about how many things need
-you would be two products. Beside that it measures the page against Web12 W1 and
-Web13 W3 — the head, the four counters, the two-abreast products, the 380 pt
-roster, the bar across the bottom, the window in the corner — proves the two
-themes are one markup, drives the sessions' own rules (which cards are questions,
+boards, then compares the merged totals, quota, freshness, git activity and
+project state lines across both clients. Beside that it measures the page against
+Web12 W1 and Web13 W3, proves the two themes are one markup, drives the sessions'
+own rules (which cards are questions,
 which answers a question offers in its own words, two windows and then tabs with a
 count), and draws all eight boards of `scripts/overview-fixture.js` in both
 themes: nothing paired, nothing answered, a daemon too old, an empty board, a
@@ -162,10 +160,10 @@ was decided; the artboards it quotes are private and not in this repository.
 
 ## Language
 
-The panel's own copy is English only. `lib/i18n.ts` is still here and still
-mirrors the phone's table, but it does one job now: turning the daemon's error
-codes into sentences. `main.tsx` pins the language rather than following the
-browser.
+`lib/i18n.ts` holds the panel's English source copy and error messages alongside
+the phone's table. `main.tsx` loads any installed language packs (`lib/lang.ts`)
+and follows the chosen language preference (or the connected computer's default
+language when set to System).
 
 ## The rule
 

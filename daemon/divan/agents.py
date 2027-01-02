@@ -188,11 +188,34 @@ def listing(account_home: str | None = None, cwd: str | None = None) -> list[dic
     # Hermes as the computer's own account installed it, for a sign-in added
     # later that has none of its own. Its skills and memory are Hermes's
     # (hermes.py), not the sign-in's, so it needs nothing of that account; a
-    # chat that changed sign-in otherwise lost Hermes for plain Claude.
-    if account_home and "hermes" not in seen and (DEFAULT_AGENTS / "hermes.md").is_file():
-        a = _one(DEFAULT_AGENTS / "hermes.md", "user")
-        if a:
-            out.append(a)
+    # chat that changed sign-in otherwise lost Hermes for plain Claude. A stale
+    # store-bundle copy left in ~/.claude/agents/hermes.md (direct or symlinked
+    # from an added account, or hit first when cwd is $HOME) must not shadow it;
+    # a person's own custom hermes.md there still wins.
+    if (DEFAULT_AGENTS / "hermes.md").is_file():
+        default_hermes = _one(DEFAULT_AGENTS / "hermes.md", "user")
+        if default_hermes:
+            if "hermes" not in seen:
+                if account_home:
+                    out.append(default_hermes)
+            else:
+                try:
+                    machine_agents = (machine_home("claude") / "agents").resolve()
+                except OSError:
+                    machine_agents = None
+                if machine_agents is not None:
+                    for i, existing in enumerate(out):
+                        p = Path(existing["path"])
+                        if p.stem != "hermes":
+                            continue
+                        try:
+                            target = p.resolve()
+                            in_machine = target.parent == machine_agents
+                        except OSError:
+                            in_machine = False
+                        if in_machine and _matches_store_template(target):
+                            out[i] = default_hermes
+                        break
     out.sort(key=lambda a: a["label"].lower())
     _mark_families(out)
     # The one agent that is always there: it is the way to get the others.
@@ -461,6 +484,21 @@ SKILL_HINTS: dict[str, str] = {
 }
 
 
+def _matches_store_template(path: Path) -> bool:
+    stem = path.stem
+    src = _BY_ID.get(stem)
+    if not src or src.get("kind") != "bundle":
+        return False
+    text = body(str(path))
+    for template in (PROMPTS.get(stem), BUNDLE_AGENT):
+        if template:
+            opening = template.split("Skills available to you:", 1)[0].replace("{NAME}", src["label"])
+            # the hints paragraph, when there is one, is put right after this
+            if text.startswith(opening.rstrip()):
+                return True
+    return False
+
+
 def is_store_bundle(agent: dict | None) -> bool:
     """Whether an agent is a skill pack's definition as this app wrote it.
 
@@ -472,18 +510,7 @@ def is_store_bundle(agent: dict | None) -> bool:
     """
     if not agent or not agent.get("installed"):
         return False
-    stem = Path(agent["path"]).stem
-    src = _BY_ID.get(stem)
-    if not src or src.get("kind") != "bundle":
-        return False
-    text = body(agent["path"])
-    for template in (PROMPTS.get(stem), BUNDLE_AGENT):
-        if template:
-            opening = template.split("Skills available to you:", 1)[0].replace("{NAME}", src["label"])
-            # the hints paragraph, when there is one, is put right after this
-            if text.startswith(opening.rstrip()):
-                return True
-    return False
+    return _matches_store_template(Path(agent["path"]))
 
 
 def bundle_file(src: dict, names: list[str],
