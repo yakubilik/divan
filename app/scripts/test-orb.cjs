@@ -59,6 +59,7 @@ ok('writing is `composing`, queued `breathing`, reconnecting `connecting`',
 // ── the rows ────────────────────────────────────────────────────────────────
 const chat = require('../src/components/chat.tsx');
 const { AssistantText } = require('../src/components/markdown.tsx');
+const { ToolCard } = require('../src/components/tool-card.tsx');
 const orbs = (markup) => [...markup.matchAll(/data-orb="([^"]+)"/g)].map((m) => m[1]);
 const spinners = (markup) => (markup.match(/border-top-color|borderTopColor/g) || []).length;
 
@@ -85,7 +86,7 @@ for (const [orb, want] of [[undefined, 'working-20'], ['searching', 'searching-2
   ok('a message waiting its turn is `breathing`', orbs(m).join() === 'breathing-20', orbs(m).join());
 }
 {
-  const m = R.render('light', h(chat.ToolCard, { tool: 'Bash', input: { command: 'ls' } }));
+  const m = R.render('light', h(ToolCard, { tool: 'Bash', input: { command: 'ls' } }));
   ok('a tool call\'s pending mark keeps its Spinner', orbs(m).length === 0 && /data-rn="View"/.test(m));
 }
 
@@ -218,7 +219,7 @@ const KEPT = [
   ['app/ticket/[id].tsx', 'a run starting', "T('wsStarting')"],
   ['app/ticket-about/[id].tsx', 'the page loading', "state === 'loading' ?"],
   ['src/components/chat.tsx', 'a message being sent', "T('outSending')"],
-  ['src/components/chat.tsx', 'a tool that has not answered', 'pending ?'],
+  ['src/components/tool-card.tsx', 'a tool that has not answered', 'pending ?'],
 ];
 /** Whether some place of `marker` in `text` has a Spinner within NEAR characters of it. */
 function spinnerNear(text, marker) {

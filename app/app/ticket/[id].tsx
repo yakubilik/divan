@@ -10,8 +10,9 @@ import { locale as appLocale, type Key } from '../../src/i18n';
 import { em, useColors } from '../../src/theme';
 import { BackBar, Dot, EmptyState, Icon, SelectableText, Spinner, Text, TextInput } from '../../src/components/ui';
 import { AgentOrb } from '../../src/components/orb';
-import { ToolCard, UserBubble } from '../../src/components/chat';
+import { UserBubble } from '../../src/components/chat';
 import { AssistantText } from '../../src/components/markdown';
+import { ToolCard } from '../../src/components/tool-card';
 import { TicketPage, fromOf, tone } from '../../src/components/ticket';
 import { cardForTicket } from '../../src/card';
 import { answerable, around, conversation, hasDetails, marks, noteHint, record, runStartedAt,
