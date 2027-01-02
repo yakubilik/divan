@@ -64,7 +64,7 @@ class FakeSocket {
     const { id, type, data } = JSON.parse(raw);
     wire.push({ host: this.host, type, data });
     const reply = (d) => setTimeout(() => this.push({ type: 'ok', id, data: d }), 0);
-    const refuse = (code) => setTimeout(() => this.push({ type: 'error', id, data: { code, message: code } }), 0);
+    const refuse = (code, message = code) => setTimeout(() => this.push({ type: 'error', id, data: { code, message } }), 0);
     switch (type) {
       case 'ping': return reply({});
       case 'hello': return reply({ host: { name: this.host === '10.0.0.1' ? 'studio' : 'mini' } });
@@ -78,6 +78,7 @@ class FakeSocket {
       }
       case 'term.write': {
         if (!(data.term_id in this.lines)) return refuse('no_term');
+        if (this.busyOnce) { this.busyOnce = false; return refuse('term_busy', 'the terminal is not reading its input'); }
         let echo = '';
         for (const ch of data.data) {
           if (ch === '\r') {
@@ -210,6 +211,16 @@ await settle();
 const writes = sent(STUDIO, 'term.write', (d) => d.term_id === 't1').map((m) => m.data.data).join('');
 ok('what was typed went out as term.write, Enter included', writes === 'echo hi\r', JSON.stringify(writes));
 ok('…and hi came back into the terminal', v1.text.includes('echo hi\r\nhi\r\n'), JSON.stringify(v1.text));
+sockets.find((s) => s.host === STUDIO).busyOnce = true;
+await act(async () => { v1.type('x'); });
+await settle();
+ok('a write refused with term_busy shows the busy notice without closing the live shell',
+  /not reading its input/i.test(doc.querySelector('[data-shell-error]')?.textContent ?? '')
+  && term.useShells.getState().shells[0]?.state === 'live',
+  doc.querySelector('[data-shell-error]')?.textContent);
+await act(async () => { v1.type('\r'); });
+await settle();
+ok('…and the next accepted write clears the notice', !doc.querySelector('[data-shell-error]'));
 
 // ── 3 · resizing the window ─────────────────────────────────────────────────
 

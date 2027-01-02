@@ -354,6 +354,9 @@ class Outbox:
     def qsize(self) -> int:
         return len(self._normal) + len(self._urgent)
 
+    def count(self, label: str) -> int:
+        return sum(1 for _, lbl in self._normal if lbl == label)
+
     def put_nowait(self, msg: str, urgent: bool = False, label: str = "?") -> None:
         (self._urgent if urgent else self._normal).append((msg, label))
         self._ready.set()
@@ -755,7 +758,10 @@ class Server:
         self._creating = asyncio.Lock()
         # Shells on a pty (term.py), whose output goes only to the sockets
         # attached to each one rather than to every client.
-        self.terms = termmod.Terms(self.send_to)
+        self.terms = termmod.Terms(
+            self.send_to,
+            lambda ws: q.count("event term.output") if (q := self.outbox.get(ws)) else 0,
+        )
         # Captchas an agent handed to the phone (captcha.py).
         self.captchas = captchamod.Desk(self._captcha_told)
 

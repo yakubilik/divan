@@ -48,6 +48,7 @@ function fakeClient(opts = {}) {
         return { term_id: id, pid: 1, cwd: '/home/me', shell: '/bin/zsh', cols: data.cols ?? 80, rows: data.rows ?? 24 };
       }
       if (type === 'term.write' && c.gone) throw Object.assign(new Error('gone'), { code: 'no_term' });
+      if (type === 'term.write' && c.busy) throw Object.assign(new Error('the terminal is not reading its input'), { code: 'term_busy' });
       return {};
     },
     on: (l) => { listeners.add(l); return () => listeners.delete(l); },
@@ -161,6 +162,15 @@ const ready = (async () => {
     checks.push(['term: keys out — typing, Tab \\t, Esc, arrows (ESC [ A, then ESC O A in application mode), | and ~',
       JSON.stringify(writes.slice(0, 9)) === JSON.stringify(['l', 's', '\r', '\t', '\x1b', '\x1b[A', '\x1bOA', '|', '~'])
       && c.of('term.write').every((x) => x.data.term_id === 't1')]);
+    c.busy = true;
+    b.fromPage({ t: 'data', data: 'z' });
+    await flush();
+    const sawBusy = b.state === 'live' && /not reading its input/i.test(b.error || '');
+    c.busy = false;
+    b.fromPage({ t: 'data', data: 'z' });
+    await flush();
+    checks.push(['term: a term_busy write failure surfaces the error on the live shell and clears once input flows',
+      sawBusy && b.state === 'live' && b.error === null]);
     checks.push(['term: Ctrl latches for one key — Ctrl then c is \\x03, Ctrl then D is \\x04, and the next key is plain',
       latched && JSON.stringify(writes.slice(9)) === JSON.stringify(['\x03', '\x04', 'x']) && !b.ctrl]);
     checks.push(['term: withCtrl maps the symbols that have a control code and leaves the rest',

@@ -46,6 +46,9 @@ REAP_EVERY_S = 30.0
 FLUSH_S = 0.01                # output is coalesced this long before it is sent
 CHUNK_MAX = 64 * 1024         # one term.output carries at most this much
 BUFFER_MAX = 256 * 1024       # reading pauses while this much is unsent
+OUTBOX_HIGH = 4               # queued term.output frames per client before reading waits
+WRITE_WAIT_S = 2.0            # how long a stalled input write waits without progress
+WATCH_EXIT_S = 0.2            # how often open shells are checked for leader exit
 KILL_GRACE_S = 1.0            # SIGHUP, then this long, then SIGKILL
 KILL_WAIT_S = 3.0             # SIGKILL loop and final reap wait at most this long
 MIN_DIM, MAX_DIM = 1, 1000
@@ -102,6 +105,8 @@ class Term:
         self.buf = bytearray()
         self.decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self.flushing: asyncio.TimerHandle | None = None
+        self.flush_task: asyncio.Task | None = None
+        self.write_lock = asyncio.Lock()
         self.reading = False
         self.ended = False
         self.master, slave = os.openpty()
@@ -136,10 +141,12 @@ class Term:
 class Terms:
     """Every open shell on this daemon."""
 
-    def __init__(self, send: Send):
+    def __init__(self, send: Send, queued: Callable[[object], int] | None = None):
         self.send = send
+        self.queued = queued
         self.terms: dict[str, Term] = {}
         self._reaper: asyncio.Task | None = None
+        self._watcher: asyncio.Task | None = None
         self.loop: asyncio.AbstractEventLoop | None = None
 
     # ── requests ───────────────────────────────────────────────────────────
@@ -158,6 +165,8 @@ class Terms:
         self._start_reading(t)
         if self._reaper is None or self._reaper.done():
             self._reaper = asyncio.get_running_loop().create_task(self._reap())
+        if self._watcher is None or self._watcher.done():
+            self._watcher = asyncio.get_running_loop().create_task(self._watch_exits())
         log.info("term %s opened: pid %s, %s in %s, %dx%d, device %s",
                  tid, t.pid, t.shell, cwd, cols, rows, device_id)
         return t
@@ -173,23 +182,30 @@ class Terms:
         if not isinstance(data, str):
             raise Err("bad_data", "data must be a string")
         raw = data.encode("utf-8")
-        t.active = time.monotonic()
-        # The master is non-blocking; a shell that is not reading its input
-        # fills the pty's buffer and the rest is waited for a moment, not lost.
-        view = memoryview(raw)
-        deadline = time.monotonic() + 2.0
-        while view:
-            if t.ended:
-                raise Err("no_term", "that terminal has ended")
-            try:
-                n = os.write(t.master, view)
-                view = view[n:]
-            except BlockingIOError:
-                if time.monotonic() > deadline:
-                    raise Err("term_busy", "the terminal is not reading its input")
-                await asyncio.sleep(0.005)
-            except OSError:
-                raise Err("no_term", "that terminal has ended")
+        async with t.write_lock:
+            t.active = time.monotonic()
+            # The master is non-blocking; a shell that is not reading its input
+            # fills the pty's buffer and the rest is waited for a moment, not lost.
+            view = memoryview(raw)
+            deadline = t.active + WRITE_WAIT_S
+            while view:
+                if t.ended:
+                    raise Err("no_term", "that terminal has ended")
+                try:
+                    n = os.write(t.master, view)
+                    if n > 0:
+                        view = view[n:]
+                        t.active = time.monotonic()
+                        deadline = t.active + WRITE_WAIT_S
+                except BlockingIOError:
+                    if time.monotonic() > deadline:
+                        written = len(raw) - len(view)
+                        detail = (f"the terminal is not reading its input ({written} of {len(raw)} bytes delivered)"
+                                  if written else "the terminal is not reading its input")
+                        raise Err("term_busy", detail)
+                    await asyncio.sleep(0.005)
+                except OSError:
+                    raise Err("no_term", "that terminal has ended")
         return len(raw)
 
     def resize(self, t: Term, d: dict) -> None:
@@ -232,8 +248,9 @@ class Terms:
     async def close_all(self) -> None:
         await asyncio.gather(*(self.kill(t, "daemon_stopped") for t in list(self.terms.values())),
                              return_exceptions=True)
-        if self._reaper is not None:
-            self._reaper.cancel()
+        for task in (self._reaper, self._watcher):
+            if task is not None:
+                task.cancel()
 
     # ── output ─────────────────────────────────────────────────────────────
     def _start_reading(self, t: Term) -> None:
@@ -263,26 +280,48 @@ class Terms:
             # A client cannot keep up with `yes`; let the pty fill instead of
             # this process's memory, and read again once this is sent.
             self._stop_reading(t)
-        if t.flushing is None:
+        if t.flushing is None and (t.flush_task is None or t.flush_task.done()):
             t.flushing = asyncio.get_running_loop().call_later(FLUSH_S, self._flush_soon, t)
 
     def _flush_soon(self, t: Term) -> None:
         t.flushing = None
-        asyncio.get_running_loop().create_task(self._flush(t))
+        if t.flush_task is None or t.flush_task.done():
+            t.flush_task = asyncio.get_running_loop().create_task(self._flush(t))
+
+    def _clients_backed_up(self, t: Term) -> bool:
+        return (self.queued is not None
+                and any(self.queued(ws) >= OUTBOX_HIGH for ws in list(t.clients)))
 
     async def _flush(self, t: Term, final: bool = False) -> None:
-        while t.buf:
-            raw = bytes(t.buf[:CHUNK_MAX])
-            del t.buf[:CHUNK_MAX]
-            text = t.decoder.decode(raw, final=final and not t.buf)
-            if text:
-                await self._emit(t, "term.output", {"term_id": t.id, "data": text})
-        if final:
-            tail = t.decoder.decode(b"", final=True)
-            if tail:
-                await self._emit(t, "term.output", {"term_id": t.id, "data": tail})
-        elif not t.ended:
+        while True:
+            while t.buf:
+                if not final and self._clients_backed_up(t):
+                    self._stop_reading(t)
+                    while not t.ended and self._clients_backed_up(t):
+                        await asyncio.sleep(FLUSH_S)
+                    if t.ended:
+                        return
+                raw = bytes(t.buf[:CHUNK_MAX])
+                del t.buf[:CHUNK_MAX]
+                text = t.decoder.decode(raw, final=final and not t.buf)
+                if text:
+                    await self._emit(t, "term.output", {"term_id": t.id, "data": text})
+            if final:
+                tail = t.decoder.decode(b"", final=True)
+                if tail:
+                    await self._emit(t, "term.output", {"term_id": t.id, "data": tail})
+                return
+            if t.ended:
+                return
+            if self._clients_backed_up(t):
+                self._stop_reading(t)
+                while not t.ended and self._clients_backed_up(t):
+                    await asyncio.sleep(FLUSH_S)
+                if t.ended:
+                    return
             self._start_reading(t)
+            if not t.buf or t.flushing is not None:
+                return
 
     async def _emit(self, t: Term, event: str, data: dict) -> None:
         payload = {"type": "event", "event": event, "chat_id": None, "seq": None,
@@ -324,8 +363,15 @@ class Terms:
             if t.flushing is not None:
                 t.flushing.cancel()
                 t.flushing = None
+            if t.flush_task is not None and not t.flush_task.done() and t.flush_task is not asyncio.current_task():
+                t.flush_task.cancel()
+                await asyncio.gather(t.flush_task, return_exceptions=True)
+                t.flush_task = None
             # Anything still in the pty, then whatever the decoder held back.
-            while True:
+            # Bounded so a noisy background child still holding the slave side
+            # open after the shell exited cannot spin this drain forever.
+            drained = 0
+            while drained < BUFFER_MAX:
                 try:
                     more = os.read(t.master, 65536)
                 except OSError:
@@ -333,6 +379,7 @@ class Terms:
                 if not more:
                     break
                 t.buf += more
+                drained += len(more)
             await self._flush(t, final=True)
             # Close the master before waiting: on macOS, an exiting shell can
             # sit in `ptsclose` (`?Es`, P_WEXIT) waiting for the master fd to
@@ -403,6 +450,22 @@ class Terms:
         _signal_group(t.pid, signal.SIGCONT)
         await self._ended(t)
 
+    async def _watch_exits(self) -> None:
+        """Notice a shell that exited while a background job still holds the
+        slave side of the pty open (Linux does not hang up the pty when its
+        session leader exits if a descendant keeps the slave open)."""
+        while self.terms:
+            await asyncio.sleep(WATCH_EXIT_S)
+            for t in list(self.terms.values()):
+                if t.ended:
+                    continue
+                try:
+                    gone = await asyncio.to_thread(_exited, t.pid)
+                except Exception:
+                    continue
+                if gone and not t.ended:
+                    await self._ended(t)
+
     async def _reap(self) -> None:
         while True:
             await asyncio.sleep(REAP_EVERY_S)
@@ -416,7 +479,13 @@ class Terms:
         for t in list(self.terms.values()):
             if t.ended:
                 continue
-            if not t.clients and t.detached_at is not None and now - t.detached_at >= DETACHED_S:
+            try:
+                gone = await asyncio.to_thread(_exited, t.pid)
+            except Exception:
+                gone = False
+            if gone:
+                await self._ended(t)
+            elif not t.clients and t.detached_at is not None and now - t.detached_at >= DETACHED_S:
                 await self.kill(t, "detached")
             elif now - t.active >= IDLE_S:
                 await self.kill(t, "idle")

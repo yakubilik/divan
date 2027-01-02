@@ -144,6 +144,12 @@ export function ShellPane({ name, visible, via = client }: {
             )}
           </View>
         )}
+        {st === 'live' && !!bridge?.error && (
+          <View style={{ position: 'absolute', left: 12, right: 12, bottom: 12, padding: 10, borderRadius: 12,
+                         backgroundColor: t.s1 }}>
+            <Text accessibilityRole="alert" style={{ fontSize: 13, color: t.ink }}>{bridge.error}</Text>
+          </View>
+        )}
       </View>
       <ScrollView horizontal keyboardShouldPersistTaps="always" showsHorizontalScrollIndicator={false}
         style={{ flexGrow: 0 }}

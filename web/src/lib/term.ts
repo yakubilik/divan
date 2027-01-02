@@ -192,8 +192,18 @@ export const useShells = create<ShellsState>((set, get) => {
     write: (id, data) => {
       const sh = find(id);
       if (!sh?.termId || sh.state !== 'live' || !data) return;
-      call(sh.hostKey, 'term.write', { term_id: sh.termId, data }).catch((e: any) => {
-        if (e?.code === 'no_term') ended(sh.hostKey, sh.termId!, null);
+      const tid = sh.termId;
+      call(sh.hostKey, 'term.write', { term_id: tid, data }).then(() => {
+        const cur = find(id);
+        if (cur?.termId === tid && cur.state === 'live' && cur.error) patch(id, { error: null });
+      }, (e: any) => {
+        if (e?.code === 'no_term') ended(sh.hostKey, tid, null);
+        else {
+          const cur = find(id);
+          if (cur?.termId === tid && cur.state === 'live') {
+            patch(id, { error: errText(e?.code, e?.message) });
+          }
+        }
       });
     },
 

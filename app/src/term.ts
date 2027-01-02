@@ -14,7 +14,7 @@
  *  a fake client (`scripts/test-term.cjs`).
  */
 import type { RacEvent } from './protocol';
-import { t } from './i18n';
+import { errText, t } from './i18n';
 
 /** What the bridge needs of the socket: `client` in `ws.ts` is one. */
 export interface TermClient {
@@ -227,8 +227,13 @@ export class TermBridge {
   write(data: string): void {
     const id = this.termId;
     if (!id || this.state !== 'live' || !data) return;
-    this.client.call('term.write', { term_id: id, data }).catch((e: any) => {
+    this.client.call('term.write', { term_id: id, data }).then(() => {
+      if (this.termId === id && this.state === 'live' && this.error) this.set({ error: null });
+    }, (e: any) => {
       if (e?.code === 'no_term') this.ended(id, null);
+      else if (this.termId === id && this.state === 'live') {
+        this.set({ error: errText(e?.code, e?.message) });
+      }
     });
   }
 

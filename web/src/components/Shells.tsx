@@ -95,6 +95,13 @@ export function Shells({ header }: { header: React.ReactNode }) {
                 </span>
               </div>
             )}
+            {shown?.state === 'live' && shown.error && (
+              <div style={{ position: 'absolute', left: 12, right: 12, bottom: 12, display: 'flex', justifyContent: 'center', pointerEvents: 'none' }}>
+                <span role="alert" data-shell-error={shown.id} style={{ padding: '6px 12px', borderRadius: RADIUS.mark, background: T.s1, color: T.ink, fontSize: 13 }}>
+                  {shown.error}
+                </span>
+              </div>
+            )}
             {!mine.length && (
               <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                 <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12, color: MEDIA.inkDim, fontSize: 13.5, maxWidth: 420, textAlign: 'center' }}>
