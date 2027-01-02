@@ -403,7 +403,7 @@ try {
   assert.equal(fleet().hosts[host].archiveCursor, 70);
 
   patchHost({ archiveMore: true, archiveCursor: 70 });
-  useFleet.setState({ focus: host, allHosts: false });
+  useFleet.setState({ ready: true, focus: host, allHosts: false });
   client.call = async () => ({ chats: [row('oldest', { archived: 1, updated_at: 50 })], more: false });
   await act(async () => root.render(React.createElement(Sidebar, { onSelect() {}, onNewChat() {} })));
   const archiveButton = [...document.querySelectorAll('button')].find((b) => b.textContent.includes('Archive'));
