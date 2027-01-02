@@ -1308,6 +1308,16 @@ group('every carried screen asks its computer for exactly what it did');
     'src/App.tsx': ['approval.request', 'approval.resolved'],
     'src/lib/actions.ts': ['agent.install', 'agent.remove', 'agent.store', 'divan.card.create'],
   };
+  const SPLIT = {
+    'src/screens/Preferences.tsx': [
+      'src/screens/PrefsParts.tsx',
+      'src/screens/LoginSheet.tsx',
+      'src/screens/PrefsGeneral.tsx',
+      'src/screens/PrefsComputers.tsx',
+      'src/screens/PrefsAccounts.tsx',
+    ],
+  };
+  const wholeSrc = (f) => [f, ...(SPLIT[f] ?? []).filter((p) => existsSync(join(web, p)))].map(src).join('\n');
   const allow = (f, before) => {
     const [reqs, drives] = JSON.parse(before);
     const dropped = ON_PURPOSE[f] ?? [];
@@ -1321,7 +1331,7 @@ group('every carried screen asks its computer for exactly what it did');
     if (CARRIED.added.length) console.log(`  · new on this branch, so nothing to compare: ${CARRIED.added.join(', ')}`);
     if (!CARRIED.files.length) console.log('  · no file under src that main has is changed here');
     const changed = CARRIED.files
-      .map(([f, was]) => [f, allow(f, surface(was)), surface(src(f))])
+      .map(([f, was]) => [f, allow(f, surface(was)), surface(wholeSrc(f))])
       .filter(([, before, after]) => before !== after);
     ok('none of them gained a request, lost one, or dropped an event it drove with',
       changed.length === 0,
