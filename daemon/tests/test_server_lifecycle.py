@@ -423,6 +423,60 @@ def test_demo_mode_refuses_screen_control_terminal_and_signin_export(tmp_path):
     asyncio.run(run())
 
 
+def test_demo_mode_with_board_home_refuses_queue_and_request_relays(tmp_path, monkeypatch):
+    async def run():
+        srv, workspace = _make_server(tmp_path, demo=True)
+        dev, _ = srv.cfg.add_device("borrower", tunnel=False)
+        replies: list[dict] = []
+
+        async def capture(ws, payload, **kw):
+            replies.append(payload)
+
+        srv.send_to = capture
+        forward = AsyncMock(return_value={"items": []})
+        monkeypatch.setattr(servermod.boarddoor, "forward", forward)
+
+        _write_cfg(board_home=str(tmp_path / "admin.sock"))
+        for idx, (typ, data) in enumerate(
+            [
+                ("board.answer", {"item_id": "c1", "answer": "ship it"}),
+                ("board.request.decide", {"request_id": "r1", "decision": "approve"}),
+                ("board.item.move", {"item_id": "c1", "column": "in_progress"}),
+            ],
+            start=1,
+        ):
+            replies.clear()
+            await srv._dispatch(object(), dev, {"id": idx, "type": typ, "data": data})
+            assert replies[0]["type"] == "error", typ
+            assert replies[0]["data"]["code"] == "forbidden", (typ, replies[0])
+        forward.assert_not_awaited()
+
+        # Read-only board queries still relay while board_home is configured.
+        replies.clear()
+        await srv._dispatch(object(), dev, {"id": 9, "type": "board.snapshot", "data": {}})
+        assert replies[0]["type"] == "ok"
+        forward.assert_awaited_once()
+
+        # Without board_home, moving a local demo card succeeds without touching the ticket queue.
+        _write_cfg(board_home="")
+        queue_add = Mock()
+        monkeypatch.setattr(ustabasimod, "add", queue_add)
+        project = srv.db.divan.create_project("Demo App", repos=[str(workspace)])
+        card = srv.db.divan.create_card(project["id"], "Try local move", assignee="agent")
+        replies.clear()
+        await srv._dispatch(
+            object(),
+            dev,
+            {"id": 10, "type": "board.item.move", "data": {"item_id": card["id"], "column": "in_progress"}},
+        )
+        assert replies[0]["type"] == "ok"
+        assert replies[0]["data"]["item"]["column"] == "in_progress"
+        queue_add.assert_not_called()
+        srv.db._c.close()
+
+    asyncio.run(run())
+
+
 def test_peer_registration_cleans_unpaired_surrogates_and_control_chars(tmp_path, monkeypatch):
     async def run():
         srv, _ = _make_server(tmp_path)
@@ -572,6 +626,81 @@ def test_peer_http_stream_stops_when_device_is_revoked(tmp_path, monkeypatch):
         assert closed == 1
         with pytest.raises(StopAsyncIteration):
             await asyncio.wait_for(it.__anext__(), timeout=2.0)
+        assert upstream_closed is True
+
+        # Tunnel streams also close when the caller leaves tunnel_access_emails or tunnel_allow_ips.
+        _write_cfg(
+            tunnel_allow_ips=[],
+            tunnel_access_team="divan-team",
+            tunnel_access_aud="aud-main",
+            tunnel_access_emails=["alice@example.com"],
+        )
+        srv.cfg.refresh_tunnel()
+        _, ttok = srv.cfg.add_device("tunnel-office", tunnel=True)
+
+        upstream_closed = False
+        peer_tok = SOCKET_PEER.set("127.0.0.1")
+        email_tok = ACCESS_EMAIL.set("alice@example.com")
+        try:
+            t_resp = await srv.peer_http(
+                Request({
+                    "type": "http",
+                    "method": "GET",
+                    "scheme": "http",
+                    "path": f"/peer/{peer.id}/office/stream",
+                    "query_string": f"token={ttok}".encode(),
+                    "headers": [(b"cf-connecting-ip", b"198.51.100.9")],
+                    "client": ("127.0.0.1", 52002),
+                }),
+                peer.id,
+                "office/stream",
+            )
+        finally:
+            ACCESS_EMAIL.reset(email_tok)
+            SOCKET_PEER.reset(peer_tok)
+        t_it = t_resp.body_iterator.__aiter__()
+        assert b"first" in await asyncio.wait_for(t_it.__anext__(), timeout=2.0)
+
+        _write_cfg(tunnel_access_emails=["bob@example.com"])
+        assert await srv.close_revoked() == 1
+        with pytest.raises(StopAsyncIteration):
+            await asyncio.wait_for(t_it.__anext__(), timeout=2.0)
+        assert upstream_closed is True
+
+        _write_cfg(
+            tunnel_access_team="",
+            tunnel_access_aud="",
+            tunnel_access_emails=[],
+            tunnel_allow_ips=["203.0.113.4"],
+        )
+        srv.cfg.refresh_tunnel()
+        upstream_closed = False
+        peer_tok = SOCKET_PEER.set("127.0.0.1")
+        email_tok = ACCESS_EMAIL.set(None)
+        try:
+            ip_resp = await srv.peer_http(
+                Request({
+                    "type": "http",
+                    "method": "GET",
+                    "scheme": "http",
+                    "path": f"/peer/{peer.id}/office/stream",
+                    "query_string": f"token={ttok}".encode(),
+                    "headers": [(b"cf-connecting-ip", b"203.0.113.4")],
+                    "client": ("127.0.0.1", 52003),
+                }),
+                peer.id,
+                "office/stream",
+            )
+        finally:
+            ACCESS_EMAIL.reset(email_tok)
+            SOCKET_PEER.reset(peer_tok)
+        ip_it = ip_resp.body_iterator.__aiter__()
+        assert b"first" in await asyncio.wait_for(ip_it.__anext__(), timeout=2.0)
+
+        _write_cfg(tunnel_allow_ips=[])
+        assert await srv.close_revoked() == 1
+        with pytest.raises(StopAsyncIteration):
+            await asyncio.wait_for(ip_it.__anext__(), timeout=2.0)
         assert upstream_closed is True
         srv.db._c.close()
 

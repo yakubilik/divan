@@ -1187,9 +1187,6 @@ class Server:
                            "login_methods": acct.methods_for(p)} for p in PROVIDERS],
                 "npm": tools.npm_available(), "brew": tools.brew_available()}
 
-    def _own_task(self, coro) -> asyncio.Task:
-        return _own_task(self, coro)
-
     async def h_tool_install(self, dev: Device, d: dict, ws: WebSocket) -> dict:
         if _is_demo(self):
             raise Err("forbidden", "tools cannot be installed in demo mode")
@@ -1613,14 +1610,6 @@ class Server:
     CODEX_PERM = _CODEX_PERM
     # A Codex permission mode, back to the Claude/Gemini name.
     CLAUDE_PERM = _CLAUDE_PERM
-    PERM_RANK = _PERM_RANK
-
-    def _mapped_perm_mode(self, provider: str, mode: str | None,
-                          perm_modes: list[str] | None = None) -> str:
-        return _mapped_perm_mode(self, provider, mode, perm_modes)
-
-    def _stricter_perm_mode(self, provider: str, *modes: str | None) -> str | None:
-        return _stricter_perm_mode(self, provider, *modes)
     # Anything in the log that says the model already answered or acted here.
     SPOKEN = ("turn.done", "message.assistant", "tool.use")
     # Other tools a spent or signed-out chat can move to, in order.
@@ -2694,14 +2683,8 @@ class Server:
     def _latch_started_sha(self) -> str | None:
         return _latch_started_sha(self)
 
-    def _running_commit(self) -> str | None:
-        return _running_commit(self)
-
     def _update_restart_owed(self) -> bool:
         return _update_restart_owed(self)
-
-    def _arm_owed_restart(self) -> None:
-        _arm_owed_restart(self)
 
     def begin_restart(self, reason: str, force: bool = False,
                       timeout: float | None = None) -> dict:
@@ -2975,9 +2958,6 @@ class Server:
         """Whether this device is still in the registry, as the file says now."""
         self.cfg.reload_devices()
         return device_id in self.cfg.devices
-
-    def _tunnel_admitted(self, via: str, email: str | None) -> bool:
-        return _tunnel_admitted(self, via, email)
 
     def _door_admitted(self, dev: Device, via: str | None, email: str | None = None) -> bool:
         return _door_admitted(self, dev, via, email)
@@ -5464,12 +5444,6 @@ class Server:
             else:
                 log.info("device disconnected: %s (%s) %s", dev.name, dev.id, conn.describe(code, reason))
 
-    def _is_demo(self) -> bool:
-        return _is_demo(self)
-
-    def _demo_refusal(self, norm: str, data: dict) -> tuple[str, str] | None:
-        return _demo_refusal(norm, data)
-
     async def _dispatch(self, ws: WebSocket, dev: Device, req: dict) -> None:
         rid = req.get("id")
         typ = req.get("type", "")
@@ -5477,12 +5451,14 @@ class Server:
         norm = typ.replace(".", "_")
         handler = getattr(self, "h_" + norm, None)
         try:
+            if _is_demo(self) and (refused := _demo_refusal(norm, data)):
+                raise Err(*refused)
             # The company board of a shared Mac lives on the admin's daemon.
             board_home = self._board_home() if typ.startswith("board.") else ""
             if board_home:
+                if _is_demo(self) and norm == "board_item_move":
+                    raise Err("forbidden", "the ticket queue is not available in demo mode")
                 result = await boarddoor.forward(board_home, typ, data)
-            elif _is_demo(self) and (refused := _demo_refusal(norm, data)):
-                raise Err(*refused)
             elif handler is None:
                 raise ValueError(f"unknown type: {typ}")
             elif "ws" in inspect.signature(handler).parameters:
@@ -8274,9 +8250,6 @@ class Server:
             writing.discard(account.id)
             for live in affected:
                 live.recheck_pool()
-
-    async def _pace_outbox(self) -> None:
-        await _pace_outbox(self)
 
     async def _refresh_account_chats(self, account_id: str) -> None:
         """Keep bindings and replay each chat's own history under a fresh identity."""
