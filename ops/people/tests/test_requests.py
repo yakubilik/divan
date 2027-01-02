@@ -177,10 +177,16 @@ check(r.returncode == 0 and RID in r.stdout and " new " in r.stdout, "status lis
 # --- 3. the admin ---------------------------------------------------------------------------
 print("divan-people requests")
 (BIN / "ustabasi").write_text(f"""#!/bin/sh
+if [ "$1" = "cancel" ]; then
+  echo "$2" >> {TMP}/ustabasi.cancelled
+  [ -f {TMP}/ustabasi.cancel_fail ] && {{ echo "#$2 is already done" >&2; exit 1; }}
+  echo "#$2 cancelled"
+  exit 0
+fi
 printf '%s\\n' "$@" > {TMP}/ustabasi.args
 echo "$USTABASI_CONFIG" > {TMP}/ustabasi.config
 [ -f {TMP}/ustabasi.fail ] && {{ echo "title must be in English" >&2; exit 1; }}
-echo "#42 queued: $6  (worker opus, verifier opus)"
+echo "#42 queued: $8  (worker opus, verifier opus)"
 """)
 (BIN / "ustabasi").chmod(0o755)
 # `sudo -n divan-person tell NAME` and the admin's daemon: each call and its stdin, one file per call.
@@ -201,7 +207,9 @@ def calls(out):
 r = admin("list", "--new")
 check(r.returncode == 0 and f"{ME}/{RID}" in r.stdout and "Dark theme" in r.stdout, "list --new shows it, with their words", r.stdout)
 r = admin("show", RID)
-check(r.returncode == 0 and WHY in r.stdout and "verifies" in r.stdout, "show prints it and checks the bundle", r.stdout + r.stderr)
+check(r.returncode == 0 and WHY in r.stdout and "verifies" in r.stdout
+      and f"tip:     {tip}" in r.stdout and "commits:\n" in r.stdout and "diffstat:\n" in r.stdout,
+      "show prints the tip commit, commit list, diffstat and checks the bundle", r.stdout + r.stderr)
 head_before, status_before = git("rev-parse", "HEAD", cwd=ADMIN_CLONE), git("status", "--porcelain", cwd=ADMIN_CLONE)
 (TMP / "ustabasi.fail").touch()
 r = admin("approve", RID)
@@ -210,7 +218,15 @@ check(r.returncode == 1 and "ustabasi add failed" in r.stderr, "a ticket that ca
 check(run("git", "rev-parse", "--verify", "-q", f"refs/heads/{BR}", cwd=ADMIN_CLONE, ok=False).returncode != 0
       and not (SP / RID / "status.json").exists(), "and leaves no branch and no answer behind")
 (TMP / "ustabasi.fail").unlink()
-# The admin reads the request, and the person changes it before the approval.
+# A closed/read-only request folder fails before any ticket is filed.
+(TMP / "ustabasi.args").unlink(missing_ok=True)
+(SP / RID).chmod(0o500)
+r = admin("approve", RID)
+(SP / RID).chmod(0o700)
+check(r.returncode == 1 and "cannot write status.json" in r.stderr and not (TMP / "ustabasi.args").exists()
+      and run("git", "rev-parse", "--verify", "-q", f"refs/heads/{BR}", cwd=ADMIN_CLONE, ok=False).returncode != 0,
+      "a folder where status.json cannot be written refuses before filing a ticket", r.stderr)
+# The admin reads the request, and the person changes either request.json or the bundle commit before approval.
 seen = next(x for x in json.loads(admin("list", "--json").stdout)["requests"] if x["id"] == RID)["digest"]
 check(len(seen) == 64, "list --json names each request as it was read (digest)", seen)
 req_file = SP / RID / "request.json"
@@ -223,20 +239,53 @@ r = admin("approve", RID, "--digest", seen)
 check(r.returncode == 1 and "changed after it was read" in r.stderr
       and run("git", "rev-parse", "--verify", "-q", f"refs/heads/{BR}", cwd=ADMIN_CLONE, ok=False).returncode != 0
       and not (SP / RID / "status.json").exists(), "an approval of the request as it was read is refused once it has changed", r.stderr)
+r_bare = admin("approve", RID)
+check(r_bare.returncode == 1 and "changed after it was read" in r_bare.stderr,
+      "a bare CLI approval also refuses when the request changed after it was seen", r_bare.stderr)
 req_file.chmod(0o644); req_file.write_bytes(as_read); req_file.chmod(req_mode)
-r = admin("approve", f"{ME}/{RID}", "--digest", seen)
-check(r.returncode == 0 and "#42" in r.stdout, "approve succeeds", r.stdout + r.stderr)
+# Swapping change.bundle to a different commit on the same branch name is refused too.
+bundle_file = SP / RID / "change.bundle"
+orig_bundle = bundle_file.read_bytes()
+git("switch", "-q", "dark", cwd=clone)
+(clone / "app.txt").write_text("v3 dark extra\n"); git("commit", "-qam", "unreviewed commit", cwd=clone)
+other_tip = git("rev-parse", "HEAD", cwd=clone)
+bundle_mode = stat.S_IMODE(bundle_file.stat().st_mode)
+bundle_file.chmod(0o644)
+run("git", "bundle", "create", "-q", bundle_file, "refs/heads/dark", f"^{main3}", cwd=clone)
+bundle_file.chmod(bundle_mode)
+for extra_args in (["--digest", seen], ["--commit", tip[:12]], []):
+    r_swap = admin("approve", RID, *extra_args)
+    check(r_swap.returncode == 1 and ("changed after it was read" in r_swap.stderr or "is at commit" in r_swap.stderr)
+          and run("git", "rev-parse", "--verify", "-q", f"refs/heads/{BR}", cwd=ADMIN_CLONE, ok=False).returncode != 0,
+          f"swapping the bundle to commit {other_tip[:8]} is refused ({extra_args or ['seen']})", r_swap.stderr)
+bundle_file.chmod(0o644); bundle_file.write_bytes(orig_bundle); bundle_file.chmod(bundle_mode)
+git("reset", "-q", "--hard", tip, cwd=clone)
+req_file = SP / RID / "request.json"
+req_mode = stat.S_IMODE(req_file.stat().st_mode)
+orig_req = req_file.read_text()
+req_file.chmod(0o644)
+req_file.write_text(orig_req.replace(WHY, WHY + " updated"))
+req_file.chmod(req_mode)
+r_req_edit = admin("approve", RID, "--commit", tip[:12])
+check(r_req_edit.returncode == 1 and "changed after it was read" in r_req_edit.stderr,
+      "changing request.json at the same commit requires reading it again before approval", r_req_edit.stderr)
+req_file.chmod(0o644); req_file.write_text(orig_req); req_file.chmod(req_mode)
+
+r = admin("approve", f"{ME}/{RID}", "--digest", seen, "--commit", tip[:12])
+check(r.returncode == 0 and "#42" in r.stdout, "approve succeeds when commit and digest match", r.stdout + r.stderr)
 check(git("rev-parse", BR, cwd=ADMIN_CLONE) == tip, f"the bundle is imported as {BR}")
 check(git("rev-parse", "HEAD", cwd=ADMIN_CLONE) == head_before and git("symbolic-ref", "--short", "HEAD", cwd=ADMIN_CLONE) == "main"
       and git("status", "--porcelain", cwd=ADMIN_CLONE) == status_before, "the admin's checkout is not touched")
 args = (TMP / "ustabasi.args").read_text().split("\n")
 goal = args[args.index("--goal") + 1:args.index("--summary")]
-check(args[0] == "add" and args[args.index("--base") + 1] == BR and args[args.index("--repo") + 1] == str(ADMIN_CLONE),
-      "ustabasi add is called on the admin's clone with --base " + BR, args)
-check(WHY in "\n".join(goal), "with the person's own words as the goal", goal)
+check(args[0] == "add" and "--base" not in args and args[args.index("--from") + 1] == BR
+      and args[args.index("--from-commit") + 1] == tip and args[args.index("--repo") + 1] == str(ADMIN_CLONE),
+      f"ustabasi add starts from {BR} @ {tip[:12]} and leaves --base at the default landing branch", args)
+check(WHY in "\n".join(goal) and "UNTRUSTED_REQUEST_" in "\n".join(goal), "with the person's words fenced as the goal", goal)
 check((TMP / "ustabasi.config").read_text().strip() == str(TMP / "ustabasi.json"), "on this Mac's queue (USTABASI_CONFIG)")
 st = json.loads((SP / RID / "status.json").read_text())
-check(st["state"] == "queued" and st["ticket"] == 42 and st["updated"], "status.json says queued, ticket 42", st)
+check(st["state"] == "queued" and st["ticket"] == 42 and st["commit"] == tip and st["updated"],
+      "status.json binds state, ticket 42 and the approved commit", st)
 check(stat.S_IMODE((SP / RID / "status.json").stat().st_mode) == 0o644, "status.json is readable by the person")
 r = admin("approve", RID)
 check(r.returncode == 1 and "queued already" in r.stderr, "approving twice is refused", r.stderr)
@@ -324,6 +373,66 @@ r = admin("done", RID, "--note", "live again")
 check(r.returncode == 0 and "was not told" in r.stderr and json.loads((SP / RID / "status.json").read_text())["note"] == "live again",
       "an answer whose telling fails is still written, and the admin is told so", r.stderr)
 (TMP / "sudo.fail").unlink()
+r_rej_done = admin("reject", RID, "--note", "Too late.")
+check(r_rej_done.returncode == 1 and "done already" in r_rej_done.stderr
+      and json.loads((SP / RID / "status.json").read_text())["state"] == "done",
+      "a done request cannot be rejected", r_rej_done.stderr)
+
+# Rejecting a queued request cancels its ticket and keeps the ticket id on status.json.
+git("switch", "-qc", "compact-list", "main", cwd=clone)
+(clone / "app.txt").write_text("v3 compact\n"); git("commit", "-qam", "compact list", cwd=clone)
+send_tool("send", "--repo", "shop", "--branch", "compact-list", "--title", "Compact list", "--why", "fit more rows", cwd=clone)
+RID3 = [n for n in os.listdir(SP) if n not in (RID, RID2)][0]
+r_unread = admin("approve", RID3)
+check(r_unread.returncode == 1 and "requests show" in r_unread.stderr,
+      "approving a request that has never been read is refused without --digest", r_unread.stderr)
+admin("show", RID3)
+r_app3 = admin("approve", RID3)
+check(r_app3.returncode == 0, "after show, approve succeeds", r_app3.stdout + r_app3.stderr)
+calls("told")
+(TMP / "ustabasi.cancel_fail").touch()
+r_cfail = admin("reject", RID3, "--note", "Changed plan.")
+(TMP / "ustabasi.cancel_fail").unlink()
+check(r_cfail.returncode == 1 and "could not cancel ticket #42" in r_cfail.stderr
+      and json.loads((SP / RID3 / "status.json").read_text())["state"] == "queued",
+      "rejecting a queued request whose ticket cannot be cancelled leaves it queued", r_cfail.stderr)
+(TMP / "ustabasi.cancelled").unlink(missing_ok=True)
+r_crej = admin("reject", RID3, "--note", "Changed plan.")
+st3 = json.loads((SP / RID3 / "status.json").read_text())
+check(r_crej.returncode == 0 and (TMP / "ustabasi.cancelled").read_text().strip() == "42"
+      and st3["state"] == "rejected" and st3["ticket"] == 42,
+      "rejecting a queued request cancels its ticket and preserves the ticket number", st3)
+calls("told")
+
+# Rollback when the second status.json write fails after file_ticket cancels the filed ticket.
+git("switch", "-qc", "quick-search", "main", cwd=clone)
+(clone / "app.txt").write_text("v3 search\n"); git("commit", "-qam", "quick search", cwd=clone)
+send_tool("send", "--repo", "shop", "--branch", "quick-search", "--title", "Quick search", "--why", "find items", cwd=clone)
+RID4 = [n for n in os.listdir(SP) if n not in (RID, RID2, RID3)][0]
+admin("show", RID4)
+(TMP / "ustabasi.cancelled").unlink(missing_ok=True)
+orig_write_status = requests_admin.write_status
+ws_calls = [0]
+def fail_second_status(*a, **kw):
+    ws_calls[0] += 1
+    if ws_calls[0] == 2:
+        raise requests_admin.Refused("simulated second status write failure")
+    return orig_write_status(*a, **kw)
+requests_admin.write_status = fail_second_status
+try:
+    out_buf, err_buf = io.StringIO(), io.StringIO()
+    with redirect_stdout(out_buf), redirect_stderr(err_buf):
+        rc4 = requests_admin.main(["approve", RID4])
+finally:
+    requests_admin.write_status = orig_write_status
+check(rc4 == 1 and (TMP / "ustabasi.cancelled").exists()
+      and (TMP / "ustabasi.cancelled").read_text().strip() == "42"
+      and not (SP / RID4 / "status.json").exists()
+      and run("git", "rev-parse", "--verify", "-q", f"refs/heads/request/{ME}-{RID4}", cwd=ADMIN_CLONE, ok=False).returncode != 0,
+      "an approval that fails after filing cancels the queued ticket, removes status.json and deletes the branch",
+      err_buf.getvalue())
+shutil.rmtree(SP / RID4)
+shutil.rmtree(SP / RID3)
 
 print("divan-people requests refuses")
 src = SP / RID2
@@ -377,15 +486,30 @@ for ref, words in [("../../etc/passwd", "not a request id"), ("a/b/c", "path sep
     for cmd in ("approve", "show", "reject"):
         r = admin(cmd, ref, *(["--note", "n"] if cmd == "reject" else []))
         check(r.returncode == 1 and words in r.stderr, f"{cmd} refuses the id {ref!r}", r.stderr)
-deep, locked = SP / "20261206-000000-dddde1", SP / "20261206-000000-dddde2"
+deep, locked, surr, surr_st = (SP / "20261206-000000-dddde1", SP / "20261206-000000-dddde2",
+                               SP / "20261206-000000-dddde3", SP / "20261206-000000-dddde4")
 deep.mkdir(); (deep / "request.json").write_text("[" * 100000 + "]" * 100000)
 locked.mkdir(); (locked / "request.json").write_text("{}"); locked.chmod(0)
+shutil.copytree(src, surr); (surr / "status.json").unlink()
+raw_surr = json.loads((surr / "request.json").read_text()); raw_surr["id"] = surr.name
+(surr / "request.json").write_text(json.dumps(raw_surr).replace('"Big font"', '"Big \\ud800 font"'))
+shutil.copytree(src, surr_st)
+raw_st = json.loads((surr_st / "request.json").read_text()); raw_st["id"] = surr_st.name
+(surr_st / "request.json").write_text(json.dumps(raw_st))
+(surr_st / "status.json").write_text('{"state": "new", "note": "half \\udc00 pair"}')
 r = admin("list")
+r_json = admin("list", "--json")
+r_notify = admin("notify")
 locked.chmod(0o700)
 check("BROKEN" in r.stdout and "is a link" in r.stdout, "list shows broken requests as broken", r.stdout)
-check(r.returncode == 0 and "dddde1" in r.stdout and "dddde2" in r.stdout,
-      "  deeply nested JSON and a closed folder too, without stopping the list", r.stdout + r.stderr)
-shutil.rmtree(deep); shutil.rmtree(locked)
+check(r.returncode == 0 and "dddde1" in r.stdout and "dddde2" in r.stdout
+      and "dddde3" in r.stdout and "dddde4" in r.stdout
+      and r_json.returncode == 0 and all(x["id"] not in ("20261206-000000-dddde3", "20261206-000000-dddde4")
+                                         for x in json.loads(r_json.stdout)["requests"])
+      and r_notify.returncode == 0,
+      "  deeply nested JSON, lone surrogates and a closed folder do not break list, list --json or notify",
+      r.stdout + r.stderr + r_json.stderr + r_notify.stderr)
+shutil.rmtree(deep); shutil.rmtree(locked); shutil.rmtree(surr); shutil.rmtree(surr_st)
 r = admin("list", "--new").stdout
 check("aaaaa1" not in r and "bbbbb1" not in r and "aaaaa8" in r, "and list --new leaves out those it cannot read", r)
 

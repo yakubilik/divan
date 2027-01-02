@@ -250,6 +250,15 @@ def test_the_page_lock_is_in_every_plane_page_before_plane_runs():
     assert "label_ids" in gw.LOCK_JS and gw.BOT in gw.LOCK_JS and gw.HUMAN in gw.LOCK_JS
 
 
+def test_lock_js_folds_dotted_and_dotless_i_label_names():
+    # audit: language-data — dotted and dotless I label folding in lock_js
+    js = gw.lock_js("USTABA\u015eI", "\u0130nsan")
+    assert '"insan"' in js and '"ustaba\\u015f\\u0131"' in js
+    # audit: end-language-data
+    assert 'dispatchEvent(new Event("error"))' in js
+    assert 'dispatchEvent(new Event("loadend"))' in js
+
+
 def test_a_plane_page_is_never_kept_by_the_browser():
     import httpx
     gate = g()
@@ -440,3 +449,199 @@ def test_the_pass_is_a_cookie_of_the_gateways_own_host_and_the_session_stays_her
                 path="/api/x")
     cookies = [v for k, v in sent[0]["headers"] if k == b"set-cookie"]
     assert cookies == [b"csrftoken=c; Path=/", b"session-id=; Max-Age=0; Path=/"]
+
+
+def test_upstream_requests_stay_on_the_configured_plane_host():
+    import httpx
+    seen = []
+
+    async def plane(req):
+        seen.append((req.url.scheme, req.url.host, req.url.port, req.url.userinfo, req.url.raw_path))
+        return httpx.Response(200, stream=httpx.ByteStream(b"ok"))
+
+    gate = g()
+    gate.client = httpx.AsyncClient(transport=httpx.MockTransport(plane))
+    pass_ = gw.mint(KEY, "Reader")
+    for raw in (b"%2F@other.invalid/x", b"//other.invalid/x", b"/\\other.invalid/x"):
+        sent = []
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(m):
+            sent.append(m)
+
+        scope = {"type": "http", "method": "GET", "path": "/x", "raw_path": raw, "query_string": b"",
+                 "headers": [(b"cookie", f"{gw.PASS_COOKIE}={pass_}".encode())],
+                 "client": ("127.0.0.1", 50000)}
+        asyncio.run(gate(scope, receive, send))
+        assert sent[0]["status"] == 200
+        assert seen[-1][:4] == ("http", "thinkpad", 8090, b"")
+
+
+def test_board_passes_and_sockets_follow_live_tunnel_lists_lock_people_and_doors(tmp_path, monkeypatch):
+    import time as _time
+    import tomllib
+    import httpx
+    import tomli_w
+    from starlette.requests import Request
+    from divan import config, server as servermod
+    from divan.config import Config
+    from divan.security import ACCESS_EMAIL, SOCKET_PEER
+    from divan.server import Server
+
+    home = tmp_path / "home"
+    home.mkdir()
+    for mod in (config, servermod):
+        monkeypatch.setattr(mod, "CONFIG_DIR", home, raising=False)
+    monkeypatch.setattr(config, "CONFIG_PATH", home / "config.toml")
+    monkeypatch.setattr(config, "LOG_DIR", home / "logs")
+
+    cfg = Config.load()
+    local_dev, _ = cfg.add_device("desk-browser")
+    tunnel_dev, tunnel_tok = cfg.add_device("remote-browser", tunnel=True)
+
+    def write_cfg(**patch):
+        raw = tomllib.loads(config.CONFIG_PATH.read_text())
+        before = config.CONFIG_PATH.stat().st_mtime_ns
+        config.CONFIG_PATH.write_text(tomli_w.dumps({**raw, **patch}))
+        if config.CONFIG_PATH.stat().st_mtime_ns <= before:
+            import os as _os
+            _os.utime(config.CONFIG_PATH, ns=(before + 1, before + 1))
+
+    write_cfg(
+        plane={"url": "http://thinkpad:8090", "public": "https://plane.example.dev"},
+        tunnel_allow_ips=["203.0.113.4"],
+        tunnel_access_team="divan-test",
+        tunnel_access_aud="aud-1",
+        tunnel_access_emails=["alice@example.com"],
+        people={"Owner": [local_dev.id], "Member": [tunnel_dev.id]},
+    )
+    srv = Server(Config.load())
+    gate = gw.PlaneGateway("http://thinkpad:8090", srv.plane_key, ["https://*.example.dev"],
+                           holder_of=srv.plane_holder, door_of=srv.board_door)
+    gate.RECHECK_S = 0.02
+
+    async def plane(req):
+        return httpx.Response(200, stream=httpx.ByteStream(b"ok"))
+
+    gate.client = httpx.AsyncClient(transport=httpx.MockTransport(plane))
+
+    # Mint a tunnel ticket while signed in as alice@example.com.
+    req_scope = {"type": "http", "scheme": "https", "server": ("divan.example.dev", 443),
+                 "client": ("127.0.0.1", 50000), "path": "/plane/pass",
+                 "headers": [(b"host", b"divan.example.dev"), (b"cf-connecting-ip", b"198.51.100.9")]}
+    tok_var = ACCESS_EMAIL.set("alice@example.com")
+    peer_var = SOCKET_PEER.set("127.0.0.1")
+    try:
+        issued = asyncio.run(srv.plane_pass(Request(req_scope), f"Bearer {tunnel_tok}", "198.51.100.9"))
+    finally:
+        SOCKET_PEER.reset(peer_var)
+        ACCESS_EMAIL.reset(tok_var)
+
+    def ask_board(headers, query=b""):
+        sent = []
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(m):
+            sent.append(m)
+
+        scope = {"type": "http", "method": "GET", "path": "/skola/", "query_string": query,
+                 "headers": headers, "client": ("127.0.0.1", 50000)}
+        asyncio.run(gate(scope, receive, send))
+        return sent[0]
+
+    host_h = (b"host", b"plane.example.dev")
+    via_h = (b"cf-connecting-ip", b"198.51.100.9")
+    # Tunnel ticket refused off the tunnel.
+    assert ask_board([host_h], query=f"{gw.TICKET_PARAM}={issued['ticket']}".encode())["status"] == 401
+    # Traded through the tunnel, it yields a pass bound to the tunnel door and Access mail.
+    traded = ask_board([host_h, via_h], query=f"{gw.TICKET_PARAM}={issued['ticket']}".encode())
+    assert traded["status"] == 303
+    pass_val = dict(traded["headers"])[b"set-cookie"].decode().split(";", 1)[0].split("=", 1)[1]
+    cookie_h = (b"cookie", f"{gw.PASS_COOKIE}={pass_val}".encode())
+    assert ask_board([host_h, via_h, cookie_h])["status"] == 200
+    # Tunnel pass refused off the tunnel, and local pass refused through the tunnel.
+    assert ask_board([host_h, cookie_h])["status"] == 401
+    local_pass = gw.mint(srv.plane_key, "Owner", device=local_dev.id)
+    assert ask_board([host_h, via_h, (b"cookie", f"{gw.PASS_COOKIE}={local_pass}".encode())])["status"] == 401
+
+    # A locked tunnel address refuses the pass at once.
+    lock_key = srv.cfg.tunnel_key("198.51.100.9")
+    srv.tunnel_lock.until[lock_key] = _time.time() + 600
+    assert ask_board([host_h, via_h, cookie_h])["status"] == 401
+    srv.tunnel_lock.unlock(lock_key)
+    assert ask_board([host_h, via_h, cookie_h])["status"] == 200
+
+    # Removing the mail from tunnel_access_emails refuses HTTP and closes an open WebSocket at once.
+    class FakeUpstreamWS:
+        subprotocol = None
+        closed = False
+
+        async def close(self):
+            self.closed = True
+
+        async def send(self, value):
+            pass
+
+        async def __aiter__(self):
+            if False:
+                yield ""
+            await asyncio.Event().wait()
+
+    upstream_sockets = []
+
+    async def fake_ws_connect(url, **kw):
+        s = FakeUpstreamWS()
+        upstream_sockets.append(s)
+        return s
+
+    monkeypatch.setattr(gw.websockets, "connect", fake_ws_connect)
+
+    async def check_ws_revocation_on_mail_removal():
+        sent = []
+        connected = False
+
+        async def receive():
+            nonlocal connected
+            if not connected:
+                connected = True
+                return {"type": "websocket.connect"}
+            await asyncio.Event().wait()
+
+        async def send(m):
+            sent.append(m)
+
+        ws_task = asyncio.create_task(gate({
+            "type": "websocket", "path": "/live/", "query_string": b"", "scheme": "wss",
+            "headers": [host_h, via_h, cookie_h], "client": ("127.0.0.1", 50000),
+        }, receive, send))
+        for _ in range(50):
+            if sent:
+                break
+            await asyncio.sleep(0.01)
+        assert sent[0]["type"] == "websocket.accept"
+        write_cfg(tunnel_access_emails=["other@example.com"])
+        await asyncio.wait_for(ws_task, timeout=2.0)
+        assert upstream_sockets[-1].closed
+
+    asyncio.run(check_ws_revocation_on_mail_removal())
+    assert ask_board([host_h, via_h, cookie_h])["status"] == 401
+
+    # Restoring the mail list admits again; removing the person from people refuses rather than switching user.
+    write_cfg(tunnel_access_emails=["alice@example.com"])
+    assert ask_board([host_h, via_h, cookie_h])["status"] == 200
+    write_cfg(people={"Owner": [local_dev.id]})
+    assert ask_board([host_h, via_h, cookie_h])["status"] == 401
+
+    # Without Access configured, tunnel_allow_ips controls the board pass live.
+    write_cfg(tunnel_access_team="", tunnel_access_aud="", tunnel_access_emails=[],
+              tunnel_allow_ips=["203.0.113.4"], people={"Owner": [local_dev.id, tunnel_dev.id]})
+    ip_pass = gw.mint(srv.plane_key, "Owner", device=tunnel_dev.id)
+    ip_cookie = (b"cookie", f"{gw.PASS_COOKIE}={ip_pass}".encode())
+    listed_via = (b"cf-connecting-ip", b"203.0.113.4")
+    assert ask_board([host_h, listed_via, ip_cookie])["status"] == 200
+    write_cfg(tunnel_allow_ips=[])
+    assert ask_board([host_h, listed_via, ip_cookie])["status"] == 401
