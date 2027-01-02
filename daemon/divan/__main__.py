@@ -1270,24 +1270,45 @@ def cmd_demo_seed(args: argparse.Namespace) -> None:
 PLIST_LABEL = "com.yakup.divan"
 
 
-def _plist_path():
+def service_suffix(config_dir: Path, home: Path | None = None) -> str:
+    """Short stable suffix for a daemon with its own DIVAN_HOME, or '' for the
+    default home (`~/.divan`) so a second daemon gets its own service entry."""
+    import hashlib
+    base = ((home if home is not None else Path.home()).expanduser().resolve()) / ".divan"
+    target = config_dir.expanduser().resolve()
+    if target == base:
+        return ""
+    return hashlib.sha256(str(target).encode("utf-8")).hexdigest()[:8]
+
+
+def _plist_label(config_dir: Path | None = None, home: Path | None = None) -> str:
+    suffix = service_suffix(config_dir, home) if config_dir is not None else ""
+    return f"{PLIST_LABEL}.{suffix}" if suffix else PLIST_LABEL
+
+
+def _plist_path(config_dir: Path | None = None, home: Path | None = None):
     from pathlib import Path
-    return Path.home() / "Library" / "LaunchAgents" / f"{PLIST_LABEL}.plist"
+    root = home if home is not None else Path.home()
+    return root / "Library" / "LaunchAgents" / f"{_plist_label(config_dir, root)}.plist"
 
 
-def _plist_labels(user: str) -> list[str]:
+def _plist_labels(user: str, config_dir: Path | None = None, home: Path | None = None) -> list[str]:
     """Every label this daemon has been registered under on macOS: the one
     `install` and daemon/install.sh write, and the ones from before the rename."""
+    suffix = service_suffix(config_dir, home) if config_dir is not None else ""
+    if suffix:
+        return [f"{PLIST_LABEL}.{suffix}"]
     from . import legacy
     return [PLIST_LABEL, *legacy.plist_labels(user)]
 
 
-def _uninstall_launchd(home: Path, uid: str, user: str, run) -> list[str]:
+def _uninstall_launchd(home: Path, uid: str, user: str, run,
+                       config_dir: Path | None = None) -> list[str]:
     """Boot out and delete whichever of the labels has a plist. Returns the
     labels it removed. `run` is subprocess.run, passed in so a test can see
     the launchctl calls without making them."""
     removed = []
-    for label in _plist_labels(user):
+    for label in _plist_labels(user, config_dir, home):
         path = home / "Library" / "LaunchAgents" / f"{label}.plist"
         if not path.exists():
             continue
@@ -1301,29 +1322,35 @@ WIN_RUN_KEY = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
 WIN_TASK = "divan"
 
 
-def _win_uninstall() -> None:
+def _win_uninstall(config_dir: Path | None = None) -> None:
     """Undo what daemon/install.ps1 set up: autostart (task or Run key), the
     Tailscale Serve forward, and the running daemon. No admin needed."""
+    import os
     import subprocess
     from pathlib import Path
     cfg = Config.load()
-    subprocess.run(["reg", "delete", WIN_RUN_KEY, "/v", WIN_TASK, "/f"], capture_output=True)
-    subprocess.run(["schtasks", "/Delete", "/TN", WIN_TASK, "/F"], capture_output=True)
+    home = Path(os.environ.get("USERPROFILE") or str(Path.home()))
+    target = config_dir if config_dir is not None else CONFIG_DIR
+    suffix = service_suffix(target, home)
+    task = f"{WIN_TASK}-{suffix}" if suffix else WIN_TASK
+    subprocess.run(["reg", "delete", WIN_RUN_KEY, "/v", task, "/f"], capture_output=True)
+    subprocess.run(["schtasks", "/Delete", "/TN", task, "/F"], capture_output=True)
     for ts in ("tailscale", r"C:\Program Files\Tailscale\tailscale.exe"):
         r = subprocess.run([ts, "serve", f"--tcp={cfg.port}", "off"], capture_output=True)
         if r.returncode == 0:
             break
     # The supervisor (start.ps1) restarts the daemon on exit, so stop it first.
-    # Only the daemon (python -m divan serve) and its launcher
-    # (powershell -File ...\start.ps1): match name + exact argument shape so a
-    # shell or editor that merely mentions these strings is never killed.
-    import os
-    ps = ("Get-CimInstance Win32_Process | Where-Object { "
-          "(($_.Name -match '^python' -and $_.CommandLine -match '-m divan serve') -or "
-          "($_.Name -match '^powershell' -and $_.CommandLine -match '-File .*\\\\start\\.ps1')) "
-          f"-and $_.ProcessId -ne {os.getpid()} }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}")
-    subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True)
     launcher = Path(LOG_DIR).parent / "start.ps1"
+    launcher_str = str(launcher).replace("'", "''")
+    ps = (f"$l = '{launcher_str}'; "
+          "$sups = @(Get-CimInstance Win32_Process | Where-Object { "
+          "$_.Name -match '^powershell' -and $_.CommandLine -like \"*$l*\" "
+          f"-and $_.ProcessId -ne {os.getpid()} }}); "
+          "foreach ($s in $sups) { "
+          "Get-CimInstance Win32_Process | Where-Object { $_.ParentProcessId -eq $s.ProcessId } | "
+          "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; "
+          "Stop-Process -Id $s.ProcessId -Force -ErrorAction SilentlyContinue }")
+    subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True)
     launcher.unlink(missing_ok=True)
     print("Removed: autostart, tailscale serve, and the running daemon.")
 
@@ -1339,11 +1366,19 @@ def cmd_install(args: argparse.Namespace) -> None:
         print("On Windows, use this instead: powershell -ExecutionPolicy Bypass -File .\\daemon\\install.ps1",
               file=sys.stderr)
         sys.exit(2)
-    import plistlib, subprocess
+    import os, plistlib, subprocess
     from pathlib import Path
     exe = Path(sys.argv[0]).resolve()
+    label = _plist_label(CONFIG_DIR, Path.home())
+    env_vars = {
+        "DIVAN_HOME": str(CONFIG_DIR),
+        "PATH": str(Path.home() / ".local/bin") + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+        "HOME": str(Path.home()),
+    }
+    if os.environ.get("DIVAN_PORT"):
+        env_vars["DIVAN_PORT"] = os.environ["DIVAN_PORT"]
     plist = {
-        "Label": PLIST_LABEL,
+        "Label": label,
         "ProgramArguments": [str(exe), "serve"],
         "RunAtLoad": True,
         "KeepAlive": True,
@@ -1358,19 +1393,16 @@ def cmd_install(args: argparse.Namespace) -> None:
         "WorkingDirectory": str(Path.home()),
         "StandardOutPath": str(LOG_DIR / "launchd.out.log"),
         "StandardErrorPath": str(LOG_DIR / "launchd.err.log"),
-        "EnvironmentVariables": {
-            "PATH": str(Path.home() / ".local/bin") + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
-            "HOME": str(Path.home()),
-        },
+        "EnvironmentVariables": env_vars,
     }
-    path = _plist_path()
+    path = _plist_path(CONFIG_DIR, Path.home())
     path.parent.mkdir(parents=True, exist_ok=True)
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     with path.open("wb") as f:
         plistlib.dump(plist, f)
     uid = subprocess.run(["id", "-u"], capture_output=True, text=True).stdout.strip()
     import time
-    subprocess.run(["launchctl", "bootout", f"gui/{uid}/{PLIST_LABEL}"], capture_output=True)
+    subprocess.run(["launchctl", "bootout", f"gui/{uid}/{label}"], capture_output=True)
     # bootout is asynchronous; a bootstrap right after it can fail with EIO. Retry briefly.
     for attempt in range(6):
         time.sleep(1)
@@ -1385,39 +1417,49 @@ def cmd_install(args: argparse.Namespace) -> None:
 SYSTEMD_UNIT = Path.home() / ".config" / "systemd" / "user" / "divan.service"
 
 
+def _systemd_unit(config_dir: Path | None = None, home: Path | None = None) -> Path:
+    root = home if home is not None else Path.home()
+    suffix = service_suffix(config_dir, root) if config_dir is not None else ""
+    name = f"divan-{suffix}.service" if suffix else "divan.service"
+    return root / ".config" / "systemd" / "user" / name
+
+
 def _install_systemd() -> None:
-    import subprocess
+    import os, subprocess
     exe = Path(sys.argv[0]).resolve()
-    SYSTEMD_UNIT.parent.mkdir(parents=True, exist_ok=True)
+    unit = _systemd_unit(CONFIG_DIR, Path.home())
+    unit.parent.mkdir(parents=True, exist_ok=True)
     LOG_DIR.mkdir(parents=True, exist_ok=True)
-    SYSTEMD_UNIT.write_text(f"""[Unit]
+    port_line = f"Environment=DIVAN_PORT={os.environ['DIVAN_PORT']}\n" if os.environ.get("DIVAN_PORT") else ""
+    unit.write_text(f"""[Unit]
 Description=divan daemon
 After=network-online.target
 
 [Service]
 ExecStart={exe} serve
 Environment=DIVAN_HOME={CONFIG_DIR}
-Restart=always
+{port_line}Restart=always
 RestartSec=3
 
 [Install]
 WantedBy=default.target
 """)
     subprocess.run(["systemctl", "--user", "daemon-reload"], check=False)
-    r = subprocess.run(["systemctl", "--user", "enable", "--now", "divan.service"],
+    r = subprocess.run(["systemctl", "--user", "enable", "--now", unit.name],
                        capture_output=True, text=True)
     if r.returncode != 0:
         print("systemctl failed:", r.stderr.strip(), file=sys.stderr)
         sys.exit(1)
     subprocess.run(["loginctl", "enable-linger", os.environ.get("USER", "")], capture_output=True)
-    print(f"Installed and started: {SYSTEMD_UNIT}")
+    print(f"Installed and started: {unit}")
 
 
 def _uninstall_systemd() -> None:
     import subprocess
-    subprocess.run(["systemctl", "--user", "disable", "--now", "divan.service"], capture_output=True)
-    if SYSTEMD_UNIT.exists():
-        SYSTEMD_UNIT.unlink()
+    unit = _systemd_unit(CONFIG_DIR, Path.home())
+    subprocess.run(["systemctl", "--user", "disable", "--now", unit.name], capture_output=True)
+    if unit.exists():
+        unit.unlink()
     print("Removed.")
 
 
@@ -1425,11 +1467,11 @@ def cmd_uninstall(args: argparse.Namespace) -> None:
     if sys.platform == "linux":
         return _uninstall_systemd()
     if sys.platform == "win32":
-        print("On Windows: Unregister-ScheduledTask -TaskName divan", file=sys.stderr)
-        sys.exit(2)
+        return _win_uninstall(CONFIG_DIR)
     import getpass, subprocess
     uid = subprocess.run(["id", "-u"], capture_output=True, text=True).stdout.strip()
-    removed = _uninstall_launchd(Path.home(), uid, getpass.getuser(), subprocess.run)
+    removed = _uninstall_launchd(Path.home(), uid, getpass.getuser(), subprocess.run,
+                                 config_dir=CONFIG_DIR)
     print(f"Removed: {', '.join(removed)}" if removed else "Nothing installed.")
 
 

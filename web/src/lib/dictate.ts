@@ -347,7 +347,7 @@ export function langName(tag: string): string {
  *  picker nobody can find their language in is worse than a field. */
 export function langChoices(current = dictateLang()): string[] {
   const out: string[] = [];
-  for (const raw of [current, ...(nav()?.languages ?? []), nav()?.language, 'en-US']) {
+  for (const raw of [current, defaultLang(), ...(nav()?.languages ?? []), nav()?.language, 'en-US']) {
     if (!raw) continue;
     const tag = raw.includes('-') ? raw : `${raw}-${raw.toUpperCase()}`;
     if (!out.includes(tag)) out.push(tag);
@@ -543,7 +543,9 @@ export interface Mic { close: () => void }
  *  voice close to it. Echo cancelling and noise suppression are tuned for the
  *  near voice and take the far ones down with the noise, and a call played on
  *  this computer's speakers is half of the meeting, not an echo of it. */
-export async function openMic(onBlock: (block: Float32Array) => void, room = false): Promise<Mic> {
+export async function openMic(
+  onBlock: (block: Float32Array) => void, room = false, onLost?: () => void,
+): Promise<Mic> {
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: {
       channelCount: 1,
@@ -565,7 +567,7 @@ export async function openMic(onBlock: (block: Float32Array) => void, room = fal
     source = ctx.createMediaStreamSource(stream);
   }
   const close = () => {
-    stream.getTracks().forEach((t) => t.stop());
+    stream.getTracks().forEach((tr) => tr.stop());
     void ctx.close();
   };
   const url = URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' }));
@@ -577,7 +579,31 @@ export async function openMic(onBlock: (block: Float32Array) => void, room = fal
   } finally {
     URL.revokeObjectURL(url);
   }
-  void ctx.resume();
+  const tracks = stream.getAudioTracks?.() ?? stream.getTracks();
+  let closed = false;
+  let lost = false;
+  const gone = () => {
+    if (closed || lost) return;
+    lost = true;
+    hear(0);
+    onLost?.();
+  };
+  let running = ctx.state === 'running';
+  const onState = () => {
+    if (ctx.state === 'running') running = true;
+    else if (running) gone();
+  };
+  for (const tr of tracks) {
+    if (tr.addEventListener) tr.addEventListener('ended', gone);
+    else (tr as any).onended = gone;
+    if (tr.readyState === 'ended') queueMicrotask(gone);
+  }
+  if (ctx.addEventListener) ctx.addEventListener('statechange', onState);
+  else (ctx as any).onstatechange = onState;
+  void Promise.resolve(ctx.resume()).then(() => {
+    if (ctx.state === 'running') running = true;
+    else if (typeof ctx.state === 'string') gone();
+  }, () => gone());
   const node = new AudioWorkletNode(ctx, 'rac-tap');
   const down = resampler(ctx.sampleRate);
   node.port.onmessage = (e) => { hear(loudness(e.data)); onBlock(down(e.data)); };
@@ -588,6 +614,13 @@ export async function openMic(onBlock: (block: Float32Array) => void, room = fal
 
   return {
     close: () => {
+      closed = true;
+      for (const tr of tracks) {
+        if (tr.removeEventListener) tr.removeEventListener('ended', gone);
+        else if ((tr as any).onended === gone) (tr as any).onended = null;
+      }
+      if (ctx.removeEventListener) ctx.removeEventListener('statechange', onState);
+      else if ((ctx as any).onstatechange === onState) (ctx as any).onstatechange = null;
       node.port.onmessage = null;
       node.disconnect();
       close();
@@ -617,9 +650,21 @@ function cutter(onPhrase: (pcm: Int16Array) => void) {
   };
 }
 
-async function capture(onPhrase: (pcm: Int16Array) => void): Promise<Capture> {
+async function capture(onPhrase: (pcm: Int16Array) => void, onLost?: () => void): Promise<Capture> {
   const cut = cutter(onPhrase);
-  return cut.from(await openMic(cut.push));
+  return cut.from(await openMic(cut.push, false, onLost));
+}
+
+function retryablePhraseError(e: any): boolean {
+  const status = e?.status;
+  if (typeof status === 'number') return status === 0 || status >= 500;
+  const msg = String(e?.message ?? '');
+  if (!msg) return true;
+  if (msg === t('dictationBusy') || msg === t('errAudioTooLong')) return false;
+  const m = /\((\d{3})\)/.exec(msg);
+  if (m) return Number(m[1]) >= 500;
+  if (/revoked|pair again|access denied/i.test(msg)) return false;
+  return true;
 }
 
 /* ── the hook the composer uses ───────────────────────────────────────────── */
@@ -768,28 +813,50 @@ export function useDictation({ onCommit, names = [], keep = [], whisper, scopeKe
     queue.current = queue.current
       // Queued, so by the time a phrase is sent every phrase before it has
       // answered and `heard` holds them all.
-      .then(() => (mine === run.current
-        ? w.send(pcm, promptFor(target.phrases), lang, heard.current.slice(-300))
-        : ''))
-      .then((text) => {
+      .then(async () => {
+        if (mine !== run.current) return;
+        let lastErr: any = null;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          if (mine !== run.current) return;
+          try {
+            const text = await w.send(pcm, promptFor(target.phrases), lang, heard.current.slice(-300));
+            if (mine !== run.current) return;
+            // The preview of this phrase goes as its own words arrive, in the same
+            // render, so the box never shows both or neither.
+            setInterim('');
+            if (text) {
+              heard.current = appendSpeech(heard.current, text);
+              target.onCommit(text);
+            }
+            lastErr = null;
+            break;
+          } catch (e: any) {
+            lastErr = e;
+            if (!retryablePhraseError(e) || attempt === 2 || mine !== run.current) break;
+            await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+          }
+        }
         if (mine !== run.current) return;
         waiting.current -= 1;
         if (!waiting.current) setWriting(false);
-        // The preview of this phrase goes as its own words arrive, in the same
-        // render, so the box never shows both or neither.
-        setInterim('');
-        if (text) {
-          heard.current = appendSpeech(heard.current, text);
-          target.onCommit(text);
+        if (lastErr) {
+          setInterim('');
+          setError(lastErr?.message ?? t('dictateTheComputerCouldNot'));
         }
-      })
-      .catch((e: any) => {
-        if (mine !== run.current) return;
-        setError(e?.message ?? t('dictateTheComputerCouldNot'));
-        cap.current?.cancel();
-        finish();
       });
-  }, [lang, finish]);
+  }, [lang]);
+
+  /** The microphone is closing with phrases still to be written down: the one
+   *  they stopped in the middle of goes up like the others, and it is not
+   *  `idle` until every one of them has answered. */
+  const drain = useCallback((c: Capture) => {
+    const rest = c.stop();
+    if (rest) sendPhrase(rest);
+    if (!waiting.current) { finish(); return; }
+    setState('thinking');
+    const mine = run.current;
+    void queue.current.then(() => { if (mine === run.current) finish(); });
+  }, [finish, sendPhrase]);
 
   /** The computer's engine: a phrase goes up each time the speaker pauses and
    *  its words come back while they are saying the next one. */
@@ -800,8 +867,17 @@ export function useDictation({ onCommit, names = [], keep = [], whisper, scopeKe
     if (!w) { setError(t('dictateNoWayToTurn')); finish(); return; }
     setEngine('whisper');
     w.warm();
+    const onMicLost = () => {
+      if (mine !== run.current || !wanted.current) return;
+      wanted.current = false;
+      setError(errorText('audio-capture'));
+      const c = cap.current;
+      cap.current = null;
+      if (c) drain(c);
+      else finish();
+    };
     try {
-      const opened = await capture((pcm) => { if (mine === run.current) sendPhrase(pcm); });
+      const opened = await capture((pcm) => { if (mine === run.current) sendPhrase(pcm); }, onMicLost);
       if (mine !== run.current || !wanted.current) { opened.cancel(); return; }
       cap.current = { ...opened, stop: () => { playCue('stop'); return opened.stop(); } };
     } catch (e: any) {
@@ -815,19 +891,7 @@ export function useDictation({ onCommit, names = [], keep = [], whisper, scopeKe
     if (!wanted.current) { cap.current.cancel(); finish(); return; }
     playCue('start');
     setState('listening');
-  }, [finish, sendPhrase]);
-
-  /** The microphone is closing with phrases still to be written down: the one
-   *  they stopped in the middle of goes up like the others, and it is not
-   *  `idle` until every one of them has answered. */
-  const drain = useCallback((c: Capture) => {
-    const rest = c.stop();
-    if (rest) sendPhrase(rest);
-    if (!waiting.current) { finish(); return; }
-    setState('thinking');
-    const mine = run.current;
-    void queue.current.then(() => { if (mine === run.current) finish(); });
-  }, [finish, sendPhrase]);
+  }, [finish, drain, sendPhrase]);
 
   /** The computer's engine, over `/talk` where it has one: the line is dialled
    *  and the microphone opened side by side, the start sound plays the moment
@@ -908,8 +972,33 @@ export function useDictation({ onCommit, names = [], keep = [], whisper, scopeKe
       },
     };
 
+    const onMicLost = () => {
+      if (mine !== run.current || !wanted.current) return;
+      wanted.current = false;
+      setError(errorText('audio-capture'));
+      if (live.current) {
+        const l = live.current;
+        live.current = null;
+        if (mic) {
+          stopped = true;
+          playCue('stop');
+          closeMic();
+          setState('thinking');
+          line.end();
+        } else {
+          l.cancel();
+          finish();
+        }
+        return;
+      }
+      const c = cap.current;
+      cap.current = null;
+      if (c) drain(c);
+      else { closeMic(); finish(); }
+    };
+
     try {
-      const opened = await openMic((block) => (cut ? cut.push(block) : line.feed(block)));
+      const opened = await openMic((block) => (cut ? cut.push(block) : line.feed(block)), false, onMicLost);
       if (mine !== run.current) { opened.close(); return; }
       mic = opened;
     } catch (e: any) {

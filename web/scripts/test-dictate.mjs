@@ -184,5 +184,16 @@ group('which computer listens');
   ok('nobody, when nothing can listen', D.listener({ win: host('Windows', false) }, 'win') === null);
 }
 
+group('which languages are offered');
+{
+  Object.defineProperty(globalThis, 'navigator', {
+    value: { language: 'nl-NL', languages: ['nl-NL', 'en-US'] }, configurable: true,
+  });
+  const tags = D.langChoices('en-US');
+  ok('Turkish stays in the menu on a non-Turkish browser when English is picked',
+    tags[0] === 'en-US' && tags.includes('tr-TR') && tags.includes('nl-NL'),
+    tags.join(', '));
+}
+
 console.log(failures ? `\n${failures} failed` : '\nall good');
 process.exit(failures ? 1 : 0);
