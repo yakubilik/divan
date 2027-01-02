@@ -16,7 +16,9 @@ chmod 755 "$H/.ssh"
 git -C "$H/projects/repo" init -q
 echo 'K=1' > "$H/projects/repo/.env"
 fake="AKIA$(printf 'ABCDEFGHIJKLMNOP')"
-echo "aws=$fake" > "$H/projects/repo/notes.txt"
+fake_cf="cfpat-$(printf '0123456789abcdefghij')"
+fake_tg="123456789:AA$(printf '0123456789abcdefghijklmnopqrstuvw')"
+printf 'aws=%s\ncf=%s\ntg=%s\n' "$fake" "$fake_cf" "$fake_tg" > "$H/projects/repo/notes.txt"
 git -C "$H/projects/repo" add -A
 git -C "$H/projects/repo" -c user.email=a@b -c user.name=t commit -qm init
 
@@ -31,10 +33,14 @@ cmp -s "$T/before" "$T/after" || fail "read-only run changed modes"
 echo "$out" | grep -q 'wrong mode' || fail "read-only run did not report wrong modes"
 echo "$out" | grep -q 'TRACKED in git' || fail "tracked .env not reported"
 echo "$out" | grep -q 'aws' || fail "aws-like string not reported"
+echo "$out" | grep -q 'cfpat' || fail "cfpat-like string not reported"
+echo "$out" | grep -q 'telegram' || fail "telegram-like string not reported"
 
 # 4. no secret values in output or report
 for blob in "$out" "$(cat "$T/report.md")"; do
   echo "$blob" | grep -q "$fake" && fail "secret value leaked"
+  echo "$blob" | grep -q "$fake_cf" && fail "cfpat value leaked"
+  echo "$blob" | grep -q "$fake_tg" && fail "telegram value leaked"
   echo "$blob" | grep -q 'K=1' && fail ".env content leaked"
 done
 

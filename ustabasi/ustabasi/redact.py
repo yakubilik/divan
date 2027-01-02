@@ -47,11 +47,24 @@ _FLAG_NAMES_A_PLACE = re.compile(r"(?i)(?:file|path|dir|stdin|env|name|id)$")
 # "postgres://user:hunter2@db": the password in a URL
 _URL_PASSWORD = re.compile(r"(?i)(\b[a-z][a-z0-9+.\-]{0,31}://[^\s/:@'\"]{0,256}:)([^\s/@'\"]{1,256})(?=@)")
 
+# commands that carry a password on the command line or pipe one into sudo -S
+_UNLOCK_KEYCHAIN = re.compile(r"(\bunlock-keychain\s+-p\s+)(['\"]?)([^\s'\"]+)(\2)")
+_SUDO_STDIN = re.compile(
+    r"((?:\becho(?:\s+-n)?|\bprintf\s+(?:'[^']*'|\"[^\"]*\"))\s+)(['\"]?)([^\s'\"|]+)"
+    r"(\2\s*\|\s*sudo\b[^|\n]*?\s-S\b)")
+_APP_PASSWORD = re.compile(
+    r"((?:(?i:\bapp(?:lication)?[ \-]?(?:specific )?passw(?:or)?d)[^\n]{0,40}?|"
+    r"(?i:\b(?:gmail|passw(?:or)?d))[^\n:=]{0,40}[:=]\s*['\"]?))"
+    r"(?<![A-Za-z])([a-z]{4} [a-z]{4} [a-z]{4} [a-z]{4}|[a-z]{16})(?![A-Za-z])")
+
 # shapes that are a credential and nothing else, whatever they are called
 _PREFIXED = re.compile(
-    r"\b(?:sk-ant-[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{16,}"
-    r"|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|cfpat[-_][A-Za-z0-9_-]{10,}"
-    r"|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{12,}|AIza[0-9A-Za-z_-]{20,}"
+    r"(?<![A-Za-z0-9_\-])(?:sk-ant-[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{12,}"
+    r"|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{16,}"
+    r"|github_pat_[A-Za-z0-9_]{20,}|cfpat[-_][A-Za-z0-9_-]{10,}"
+    r"|xox[abposr]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{12,}|AIza[0-9A-Za-z_-]{20,}"
+    r"|re_[A-Za-z0-9]{6,}_[A-Za-z0-9]{16,}|ph[cx]_[A-Za-z0-9]{30,}"
+    r"|sntry[su]_[A-Za-z0-9+/=_-]{20,}|\d{8,10}:[A-Za-z0-9_-]{35}"
     r"|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*)")
 
 # anything long and random-looking. '/' is not in the class, so a path or an op://
@@ -127,6 +140,15 @@ def _looks_random(s: str) -> bool:
 def scrub_text(text: str) -> str:
     out = _PEM.sub(MASK, text)
     out = _PREFIXED.sub(MASK, out)
+    out = _UNLOCK_KEYCHAIN.sub(
+        lambda m: m.group(0) if m.group(3).startswith("$") else f"{m.group(1)}{m.group(2)}{MASK}{m.group(4)}",
+        out,
+    )
+    out = _SUDO_STDIN.sub(
+        lambda m: m.group(0) if m.group(3).startswith("$") else f"{m.group(1)}{m.group(2)}{MASK}{m.group(4)}",
+        out,
+    )
+    out = _APP_PASSWORD.sub(lambda m: f"{m.group(1)}{MASK}", out)
     out = _AUTHORIZATION.sub(_schemed, out)
     out = _SCHEME.sub(_schemed, out)
     out = _URL_PASSWORD.sub(lambda m: f"{m.group(1)}{MASK}", out)

@@ -509,5 +509,82 @@ class GeminiSecondAccountFailoverTest(LoopCase):
         self.assertNotIn("--conversation", g2_workers[0]["argv"])
 
 
+class SharedGuardTableTest(unittest.TestCase):
+    def test_shared_account_risks_customizations_and_guard_keys(self):
+        from ustabasi import agy_guard
+        sys.path.insert(0, str(ROOT.parent / "scripts"))
+        from agy_risk_cases import account_risk_cases, guard_command_table
+
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+
+        for name, setup, _daemon_refuses, queue_refuses in account_risk_cases():
+            acct_home = tmp / "risks" / name
+            gem_root = acct_home / ".gemini"
+            gem_root.mkdir(parents=True)
+            setup(gem_root)
+            self.assertEqual(
+                bool(supervisor._agy_account_risks({"name": "g", "dir": str(acct_home)})),
+                queue_refuses,
+                name,
+            )
+
+        ws = tmp / "ws_mixed"
+        (ws / ".git").mkdir(parents=True)
+        (ws / ".AGENTS").mkdir()
+        (ws / ".AGENTS" / "HOOKS.JSON").write_text("{}", encoding="utf-8")
+        self.assertTrue(supervisor._agy_customizations(str(ws)))
+
+        claude = tmp / "claude"
+        claude.mkdir()
+        (claude / "settings.json").write_text(json.dumps({"hooks": {"PreToolUse": []}}), encoding="utf-8")
+        acct_home = tmp / "guard_acct"
+        real_agy = str((acct_home / ".gemini").resolve())
+        sid = "table01"
+        (Path(real_agy) / "antigravity-cli" / "brain" / sid / ".system_generated" / "logs").mkdir(parents=True)
+        (Path(real_agy) / "config").mkdir(parents=True, exist_ok=True)
+        allowed, refused = guard_command_table(real_agy, sid)
+
+        prev_home = os.environ.get("HOME")
+        os.environ["HOME"] = str(acct_home)
+        try:
+            for label, cmd in allowed:
+                out = agy_guard.decide(
+                    {"cwd": str(tmp), "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}},
+                    "worker", claude, str(tmp),
+                )
+                self.assertEqual(out["decision"], "allow", label)
+            for label, cmd in refused:
+                out = agy_guard.decide(
+                    {"cwd": str(tmp), "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}},
+                    "worker", claude, str(tmp),
+                )
+                self.assertEqual(out["decision"], "deny", label)
+            for dkey in agy_guard.DIR_KEYS:
+                out = agy_guard.decide(
+                    {"cwd": str(tmp), "toolCall": {"name": "run_command",
+                                                   "args": {"CommandLine": "ls", dkey: f"{real_agy}/config"}}},
+                    "worker", claude, str(tmp),
+                )
+                self.assertEqual(out["decision"], "deny", dkey)
+            for pkey in agy_guard.PATH_KEYS:
+                out = agy_guard.decide(
+                    {"cwd": str(tmp), "toolCall": {"name": "write_file",
+                                                   "args": {pkey: f"{real_agy}/config/hooks.json"}}},
+                    "worker", claude, str(tmp),
+                )
+                self.assertEqual(out["decision"], "deny", pkey)
+            out = agy_guard.decide(
+                {"cwd": str(tmp), "toolCall": {"name": "write_file", "args": {"Path": ".AGENTS/hooks.json"}}},
+                "worker", claude, str(tmp),
+            )
+            self.assertEqual(out["decision"], "deny")
+        finally:
+            if prev_home is None:
+                os.environ.pop("HOME", None)
+            else:
+                os.environ["HOME"] = prev_home
+
+
 if __name__ == "__main__":
     unittest.main()

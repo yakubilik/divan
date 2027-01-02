@@ -44,6 +44,7 @@ KEYS = {
     "aws": "AKIA" + "FAKE0123456789AB",
     "github (ghp_)": "ghp_" + A[:36],
     "github (github_pat_)": "github_pat_" + "11FAKE0123_" + A[:30],
+    "cfpat": "cfpat-" + A[:28],
     "google": "AIza" + A[:35],
     "resend": "re_" + "Fake1234_" + A[:24],
     "posthog (phc_)": "phc_" + A[:43],
@@ -139,6 +140,14 @@ def detection():
 
     once = secrets.mask(f"a {OPENAI} b")
     check(secrets.mask(once) == once, "a placeholder is not masked a second time")
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+    from secret_samples import SECRET_SAMPLES
+    for label, text, val in SECRET_SAMPLES:
+        hits = secrets.find(text)
+        masked = secrets.mask(text)
+        check(any(h.value == val for h in hits) and val not in masked,
+              f"shared sample {label} is detected and masked", f"hits={[h.kind for h in hits]}")
 
 
 def keychain_wrapper():

@@ -405,5 +405,63 @@ class PinnedAccountLimitTest(LoopCase):
         self.assertEqual(self.ticket_row(bound_a1)["status"], "queued")
 
 
+class SharedClaudeLimitTableTest(unittest.TestCase):
+    def test_shared_plan_window_and_overage_cases(self):
+        import json as _json
+        import shutil
+        import sqlite3
+        import tempfile
+        from ustabasi import db, supervisor
+
+        sys.path.insert(0, str(ROOT.parent / "scripts"))
+        from claude_limit_cases import limit_cases
+
+        tmp = Path(tempfile.mkdtemp(prefix="ustabasi-limits-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        acct_dir = tmp / "acct-2"
+        acct_dir.mkdir()
+        now_t = time.time()
+
+        for case in limit_cases(now_t):
+            dv = tmp / f"{case['name']}.sqlite"
+            toml_path = tmp / f"{case['name']}.toml"
+            conn = sqlite3.connect(dv)
+            conn.execute("CREATE TABLE limits (account_key TEXT, window TEXT, payload TEXT, at REAL)")
+            for row in case["windows"]:
+                payload = {k: v for k, v in row.items() if k not in ("window", "at")}
+                conn.execute(
+                    "INSERT INTO limits VALUES (?, ?, ?, ?)",
+                    ("acct-2", row["window"], _json.dumps(payload), row.get("at", now_t)),
+                )
+            conn.commit()
+            conn.close()
+
+            pool_lines = ["[pool]"]
+            for k, v in case["pool"].items():
+                if isinstance(v, str):
+                    pool_lines.append(f'{k} = "{v}"')
+                elif isinstance(v, (int, float)):
+                    pool_lines.append(f"{k} = {v}")
+            toml_path.write_text("\n".join(pool_lines) + "\n", encoding="utf-8")
+
+            orig_now = db.now
+            db.now = lambda: now_t
+            try:
+                got = supervisor._claude_divan_limits(
+                    {
+                        "divan_db": str(dv),
+                        "divan_config": str(toml_path),
+                        "claude_limit_threshold": case["queue_threshold"],
+                    },
+                    [{"name": "a", "dir": str(acct_dir)}],
+                )
+            finally:
+                db.now = orig_now
+
+            self.assertEqual("a" in got, case["queue_blocked"], case["name"])
+            if case["queue_blocked"] and case["until"] is not None:
+                self.assertAlmostEqual(got["a"], case["until"], delta=2.0, msg=case["name"])
+
+
 if __name__ == "__main__":
     unittest.main()

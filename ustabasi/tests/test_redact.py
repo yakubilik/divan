@@ -62,6 +62,18 @@ class RedactTest(unittest.TestCase):
         self.assertEqual(out, f"CF_API_TOKEN={redact.MASK}")
         self.assertEqual(redact.scrub_text("password: correcthorsebattery"), f"password: {redact.MASK}")
 
+    def test_every_shared_secret_sample_is_masked(self):
+        sys.path.insert(0, str(ROOT.parent / "scripts"))
+        from secret_samples import SECRET_SAMPLES
+
+        for label, text, value in SECRET_SAMPLES:
+            out = redact.scrub_text(text)
+            self.assertNotIn(value, out, f"{label}: {value!r} survived in {text!r}")
+            self.assertIn(redact.MASK, out, label)
+        self.assertEqual(redact.scrub_text("security unlock-keychain -p $PW login.keychain"),
+                         "security unlock-keychain -p $PW login.keychain")
+        self.assertEqual(redact.scrub_text("echo $PW | sudo -S ls"), "echo $PW | sudo -S ls")
+
     def test_pointers_and_prose_survive_untouched(self):
         for line in KEEP:
             self.assertEqual(redact.scrub_text(line), line)

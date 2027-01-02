@@ -23,7 +23,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from . import buildlock, config, db, net, notify, prompts, reap, red, redact, simlock, words, wrap
+from . import agy_guard, buildlock, config, db, net, notify, prompts, reap, red, redact, simlock, words, wrap
 
 LIMIT_RE = re.compile(
     r"(rate.?limit|usage.?limit|spend.?limit|session.?limit|limit (has been )?reached|out of (extra )?usage"
@@ -47,8 +47,8 @@ GEMINI_SIGNED_OUT_RE = re.compile(r"sign in|log in|authentication required|not a
 #: A workspace's own agy customizations that run code (hooks, plugins, MCP servers), in these
 #: folders of a run's folder and each one above it up to the repository's root. A hook there
 #: may answer a tool call itself, so Gemini is not used where one is (`_agy_customizations`).
-AGY_CUSTOM_DIRS = (".agents", ".agent", "_agents", "_agent")
-AGY_CODE_FILES = ("hooks.json", "plugins.json", "plugins", "mcp_config.json", "mcp.json")
+AGY_CUSTOM_DIRS = agy_guard.AGY_CUSTOM_DIRS
+AGY_CODE_FILES = agy_guard.AGY_CODE_FILES
 #: The verifier's agy settings: ask before every edit and command, never in Auto mode, and
 #: reading allowed anywhere under the person's home, where the worktree, the scratch folder and
 #: the files a card names live. A print-mode run that nobody answers is refused whatever asks,
@@ -1667,20 +1667,7 @@ def _agy_customizations(*folders: str) -> list[str]:
     """The files in and above `folders` through which agy would run a workspace's own code in
     a run (hooks, plugins, MCP servers): each folder and those above it up to its repository's
     root, or the folder alone outside a repository, as agy reads them."""
-    found: list[str] = []
-    for folder in folders:
-        if not folder:
-            continue
-        here = Path(folder).expanduser().resolve()
-        chain = [here, *here.parents]
-        root = next((i for i, d in enumerate(chain) if (d / ".git").exists()), 0)
-        for d in chain[:root + 1]:
-            for sub in AGY_CUSTOM_DIRS:
-                for name in AGY_CODE_FILES:
-                    f = d / sub / name
-                    if (f.exists() or f.is_symlink()) and str(f) not in found:
-                        found.append(str(f))
-    return found
+    return agy_guard.agy_customizations(*folders)
 
 
 def _agy_account_risks(account: dict) -> list[str]:
@@ -1793,9 +1780,90 @@ def _claude_account_key(account: dict) -> str | None:
     return "default-claude" if name == ".claude" else name
 
 
+def _norm_util(v) -> float | None:
+    if not isinstance(v, (int, float)) or isinstance(v, bool):
+        return None
+    f = float(v)
+    return f / 100.0 if f > 1.5 else f
+
+
+def _norm_ts(v) -> float | None:
+    if not isinstance(v, (int, float)) or isinstance(v, bool):
+        return None
+    f = float(v)
+    return f / 1000.0 if f > 1e11 else f
+
+
+def _claude_account_blocked_until(
+    rows: list[dict],
+    now: float,
+    *,
+    threshold: float,
+    pool_cfg: dict | None = None,
+    account_key: str = "",
+) -> float | None:
+    """When an account's active Claude limit or strict-overage state frees up, or None."""
+    pool_cfg = pool_cfg or {}
+    by_acct = pool_cfg.get("overage_by_account")
+    acct_policy = by_acct.get(account_key) if isinstance(by_acct, dict) else None
+    policy = acct_policy if acct_policy in ("account", "never") else (
+        pool_cfg.get("use_overage") if pool_cfg.get("use_overage") in ("account", "never") else "account"
+    )
+    strict = policy == "never"
+    pool_default = (
+        min(1.0, max(0.5, float(pool_cfg["threshold"])))
+        if isinstance(pool_cfg.get("threshold"), (int, float))
+        else 0.99
+    )
+    raw_thresholds = pool_cfg.get("thresholds")
+    pool_thresholds = (
+        {str(k): min(1.0, max(0.5, float(v))) for k, v in raw_thresholds.items() if isinstance(v, (int, float))}
+        if isinstance(raw_thresholds, dict)
+        else {"five_hour": 0.95}
+    )
+    reserve = (
+        min(0.5, max(0.0, float(pool_cfg["reserve"])))
+        if isinstance(pool_cfg.get("reserve"), (int, float))
+        else 0.10
+    )
+
+    until: float | None = None
+    if strict and any(r.get("is_using_overage") for r in rows):
+        ov_status = next((r.get("overage_status") for r in rows if r.get("overage_status") is not None), None)
+        ends = [t for t in (_norm_ts(r.get("using_overage_until")) for r in rows if r.get("is_using_overage"))
+                if t is not None]
+        spending_until = max(ends) if ends else None
+        if ov_status in ("allowed", "allowed_warning") and spending_until is not None and spending_until > now:
+            until = max(until or 0.0, spending_until)
+
+    for r in rows:
+        window = str(r.get("window") or "")
+        resets_at = _norm_ts(r.get("resets_at"))
+        at = r.get("at")
+        if resets_at is not None and resets_at <= now:
+            continue
+        if resets_at is None and (not isinstance(at, (int, float)) or now - float(at) > 3600):
+            continue
+        status = str(r.get("status") or "").lower()
+        util = _norm_util(r.get("utilization"))
+        if window == "overage":
+            continue
+        pool_line = pool_thresholds.get(window, pool_default)
+        if strict:
+            step = _norm_util(r.get("step"))
+            margin = max(min(step, 0.15) if step is not None else 0.0, reserve)
+            pool_line = max(0.5, pool_line - margin)
+        line = min(threshold, pool_line)
+        if status == "rejected" or (util is not None and util >= line):
+            end = resets_at if resets_at is not None else now + 300
+            until = max(until or 0.0, end)
+    return until
+
+
 def _claude_divan_limits(cfg: dict, claude_accts: list[dict]) -> dict[str, float]:
     """Pre-flight Claude limits read from Divan's `limits` table: account name -> epoch
-    until which that account is rejected or at/above `claude_limit_threshold`.
+    until which that account is rejected, spending extra usage under a `never` policy,
+    or at/above the effective threshold across any plan window.
 
     Only fresh windows that have not yet reset are considered; missing/unreadable DBs
     return an empty dict so the queue never blocks on a read error."""
@@ -1819,9 +1887,9 @@ def _claude_divan_limits(cfg: dict, claude_accts: list[dict]) -> dict[str, float
         dv = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
         try:
             placeholders = ",".join("?" for _ in key_to_names)
-            rows = dv.execute(
+            db_rows = dv.execute(
                 f"SELECT account_key, window, payload, at FROM limits "
-                f"WHERE account_key IN ({placeholders}) AND window IN ('five_hour', 'seven_day')",
+                f"WHERE account_key IN ({placeholders})",
                 tuple(key_to_names),
             ).fetchall()
         finally:
@@ -1829,25 +1897,21 @@ def _claude_divan_limits(cfg: dict, claude_accts: list[dict]) -> dict[str, float
     except sqlite3.Error as e:
         log(f"could not read Divan's Claude limits: {e!r}")
         return {}
-    blocked: dict[str, float] = {}
-    for account_key, _window, raw_payload, at in rows:
+    pool_cfg = config.divan_pool(cfg.get("divan_config"))
+    by_key: dict[str, list[dict]] = {}
+    for account_key, window, raw_payload, at in db_rows:
         try:
             payload = json.loads(raw_payload or "{}")
         except ValueError:
             continue
-        if not isinstance(payload, dict):
-            continue
-        resets_raw = payload.get("resets_at")
-        resets_at = float(resets_raw) if isinstance(resets_raw, (int, float)) else None
-        if resets_at is not None and resets_at <= now:
-            continue
-        if resets_at is None and (not isinstance(at, (int, float)) or now - float(at) > 3600):
-            continue
-        status = str(payload.get("status") or "").lower()
-        util_raw = payload.get("utilization")
-        util = float(util_raw) if isinstance(util_raw, (int, float)) else None
-        if status == "rejected" or (util is not None and util >= threshold):
-            until = resets_at if resets_at is not None else now + 300
+        if isinstance(payload, dict):
+            by_key.setdefault(account_key, []).append({**payload, "window": window, "at": at})
+    blocked: dict[str, float] = {}
+    for account_key, rows in by_key.items():
+        until = _claude_account_blocked_until(
+            rows, now, threshold=threshold, pool_cfg=pool_cfg, account_key=account_key
+        )
+        if until is not None:
             for name in key_to_names.get(account_key, ()):
                 blocked[name] = max(blocked.get(name, 0.0), until)
     return blocked

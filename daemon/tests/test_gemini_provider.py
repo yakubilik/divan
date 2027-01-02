@@ -2139,3 +2139,87 @@ def test_gemini_argv_contains_no_message_profile_or_memory_text(fake_gemini, tmp
         await p.close()
 
     asyncio.run(go())
+
+
+def test_shared_agy_guard_and_account_risk_tables(fake_gemini, tmp_path, monkeypatch):
+    import sys
+    from divan import accounts as acct
+    from divan.providers import gemini as gemini_mod
+
+    repo_root = Path(__file__).resolve().parents[2]
+    monkeypatch.setenv("USTABASI_STATE_DIR", str(tmp_path / "ustabasi_state"))
+    monkeypatch.setenv("USTABASI_CONFIG", str(tmp_path / "ustabasi_state" / "config.json"))
+    monkeypatch.setattr(sys, "path", [str(repo_root / "scripts"), str(repo_root / "ustabasi"), *sys.path])
+    from agy_risk_cases import account_risk_cases, guard_command_table
+    from ustabasi import agy_guard, supervisor
+
+    # 1. Account-folder risk table against both daemon and queue scanners.
+    for name, setup, daemon_refuses, queue_refuses in account_risk_cases():
+        acct_home = tmp_path / "risks" / name
+        gem_root = acct_home / ".gemini"
+        gem_root.mkdir(parents=True)
+        setup(gem_root)
+        acc = acct.Account(id="g", provider="gemini", label="g", home=str(acct_home))
+        assert bool(acct.agy_account_risks(acc)) is daemon_refuses, name
+        assert bool(supervisor._agy_account_risks({"name": "g", "dir": str(acct_home)})) is queue_refuses, name
+
+    # Mixed-case workspace customization folder is caught by both scanners.
+    ws = tmp_path / "ws_mixed"
+    (ws / ".git").mkdir(parents=True)
+    (ws / ".AGENTS").mkdir()
+    (ws / ".AGENTS" / "HOOKS.JSON").write_text("{}", encoding="utf-8")
+    assert gemini_mod.agy_customizations(str(ws))
+    assert supervisor._agy_customizations(str(ws))
+
+    # 2. Command, directory-key, and path-key table against both gemini._decide and agy_guard.decide.
+    async def go():
+        events, asked = [], []
+        p = provider(events, asked, perm="bypass")
+        real_agy = str((Path(p.cfg.account_home) / ".gemini").resolve())
+        p._agy_dir = real_agy
+        sid = "table01"
+        (Path(real_agy) / "antigravity-cli" / "brain" / sid / ".system_generated" / "logs").mkdir(parents=True)
+        (Path(real_agy) / "config").mkdir(parents=True, exist_ok=True)
+        claude_dir = Path(os.environ["DIVAN_CLAUDE_HOME"])
+        claude_dir.mkdir(parents=True, exist_ok=True)
+        (claude_dir / "settings.json").write_text(json.dumps({"hooks": {"PreToolUse": []}}), encoding="utf-8")
+
+        allowed, refused = guard_command_table(real_agy, sid)
+        prev_home = os.environ.get("HOME")
+        os.environ["HOME"] = str(p.cfg.account_home)
+        try:
+            for label, cmd in allowed:
+                call = {"name": "run_command", "kind": "execute", "title": cmd, "args": {"CommandLine": cmd}}
+                dec_d, _ = await p._decide(call)
+                dec_q = agy_guard.decide({"cwd": p.cfg.cwd, "toolCall": call}, "worker", claude_dir, str(tmp_path))["decision"]
+                assert dec_d == "allow" and dec_q == "allow", (label, dec_d, dec_q)
+
+            for label, cmd in refused:
+                call = {"name": "run_command", "kind": "execute", "title": cmd, "args": {"CommandLine": cmd}}
+                dec_d, _ = await p._decide(call)
+                dec_q = agy_guard.decide({"cwd": p.cfg.cwd, "toolCall": call}, "worker", claude_dir, str(tmp_path))["decision"]
+                assert dec_d == "deny" and dec_q == "deny", (label, dec_d, dec_q)
+
+            for dkey in gemini_mod.DIR_KEYS:
+                dcall = {"name": "custom_exec", "kind": "execute", "title": "ls",
+                         "args": {"command": "ls -la", dkey: f"{real_agy}/config"}}
+                qcall = {"name": "run_command", "args": {"CommandLine": "ls -la", dkey: f"{real_agy}/config"}}
+                dec_d, _ = await p._decide(dcall)
+                dec_q = agy_guard.decide({"cwd": p.cfg.cwd, "toolCall": qcall}, "worker", claude_dir, str(tmp_path))["decision"]
+                assert dec_d == "deny" and dec_q == "deny", (dkey, dec_d, dec_q)
+
+            for pkey in gemini_mod.PATH_KEYS:
+                fcall_d = {"name": "custom_edit", "kind": "edit", "title": "edit",
+                           "args": {pkey: f"{real_agy}/config/hooks.json"}}
+                fcall_q = {"name": "write_file", "args": {pkey: f"{real_agy}/config/hooks.json"}}
+                dec_d, _ = await p._decide(fcall_d)
+                dec_q = agy_guard.decide({"cwd": p.cfg.cwd, "toolCall": fcall_q}, "worker", claude_dir, str(tmp_path))["decision"]
+                assert dec_d == "deny" and dec_q == "deny", (pkey, dec_d, dec_q)
+        finally:
+            if prev_home is None:
+                os.environ.pop("HOME", None)
+            else:
+                os.environ["HOME"] = prev_home
+            await p.close()
+
+    asyncio.run(go())

@@ -112,11 +112,13 @@ KINDS=(
   'stripe|(sk|rk)_(live|test)_[A-Za-z0-9]{16,}'
   'aws|(AKIA|ASIA)[0-9A-Z]{16}'
   'github|(gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{22,})'
+  'cfpat|cfpat[-_][A-Za-z0-9_-]{10,}'
   'google|AIza[0-9A-Za-z_-]{35}'
   'resend|re_[A-Za-z0-9]{6,}_[A-Za-z0-9]{16,}'
   'posthog|ph[cx]_[A-Za-z0-9]{30,}'
   'sentry|sntry[su]_[A-Za-z0-9+/=_-]{20,}'
   'slack|xox[abposr]-[A-Za-z0-9-]{10,}'
+  'telegram|[0-9]{8,10}:[A-Za-z0-9_-]{35}'
   'jwt|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}'
 )
 # left boundary like the (?<![A-Za-z0-9_-]) guard in secrets.py

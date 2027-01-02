@@ -426,3 +426,14 @@ def test_a_topic_becomes_a_plain_file_name():
     assert hermes_host.topic_slug("Payment retries: why?") == "payment-retries-why"
     assert hermes_host.topic_slug("Café menu") == "cafe-menu"
     assert len(hermes_host.topic_slug("long " * 30)) <= hermes_host.TOPIC_SLUG_MAX
+
+
+def test_every_shared_secret_sample_is_refused_in_a_note(host):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+    from secret_samples import SECRET_SAMPLES
+
+    for label, text, _value in SECRET_SAMPLES:
+        assert hermes_host.KEY_SHAPES.search(text), label
+        got = _note("Keys", text)
+        assert got["success"] is False, label
+    assert list(host.rglob("*")) == []

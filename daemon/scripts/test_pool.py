@@ -119,6 +119,14 @@ def scenario_reading() -> None:
                         thresholds={"five_hour": 0.99}).state("acct-2", "claude").blocked,
           "and the lines are the user's to move")
 
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+    from claude_limit_cases import limit_cases
+    now_t = time.time()
+    for case in limit_cases(now_t):
+        st_case = make_pool({"acct-2": case["windows"]}, **case["pool"]).state("acct-2", "claude", now_t)
+        check(st_case.blocked is case["pool_blocked"], f"shared case {case['name']} in pool",
+              f"blocked={st_case.blocked} want={case['pool_blocked']}")
+
     # Two windows spent: free when the last of them rolls over, not the first.
     now = time.time()
     two = make_pool({"acct-2": [window("five_hour", 1.0, status="rejected", resets_in=600),

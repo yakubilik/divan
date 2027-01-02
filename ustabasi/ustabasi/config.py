@@ -517,6 +517,18 @@ def divan_language(path) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+def divan_pool(path) -> dict:
+    """Divan's `[pool]` table from config.toml, or {} when absent or unreadable."""
+    if not path:
+        return {}
+    try:
+        import tomllib
+        pool = tomllib.loads(Path(path).expanduser().read_text()).get("pool")
+    except (ImportError, OSError, TypeError, ValueError):
+        return {}
+    return pool if isinstance(pool, dict) else {}
+
+
 #: language codes the prompts can name; anything else is passed through as written
 LANGUAGES = {"en": "English", "tr": "Turkish", "de": "German", "fr": "French", "es": "Spanish",
              "it": "Italian", "nl": "Dutch", "pt": "Portuguese", "ru": "Russian", "ar": "Arabic",

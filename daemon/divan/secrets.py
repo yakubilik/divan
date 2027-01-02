@@ -132,6 +132,7 @@ FAMILIES: list[Family] = [
     Family("stripe", re.compile(_L + r"(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}" + _R)),
     Family("aws", re.compile(_L + r"(?:AKIA|ASIA)[0-9A-Z]{16}" + _R)),
     Family("github", re.compile(_L + r"(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{22,})" + _R)),
+    Family("cfpat", re.compile(_L + r"cfpat[-_][A-Za-z0-9_\-]{10,}" + _R), mixed=True),
     Family("google", re.compile(_L + r"AIza[0-9A-Za-z_\-]{35}" + _R)),
     Family("resend", re.compile(_L + r"re_[A-Za-z0-9]{6,}_[A-Za-z0-9]{16,}" + _R), mixed=True),
     Family("posthog", re.compile(_L + r"ph[cx]_[A-Za-z0-9]{30,}" + _R), mixed=True),
@@ -241,8 +242,8 @@ def placeholder(kind: str, service: str, stored: bool = True, value: str = "") -
 #: line of text: a chat's title and the preview under it in the list.
 NAMES = {
     "openai": "OpenAI key", "anthropic": "Anthropic key", "github": "GitHub token",
-    "aws": "AWS key", "google": "Google key", "stripe": "Stripe key", "resend": "Resend key",
-    "posthog": "PostHog key", "sentry": "Sentry token", "slack": "Slack token",
+    "cfpat": "Cloudflare token", "aws": "AWS key", "google": "Google key", "stripe": "Stripe key",
+    "resend": "Resend key", "posthog": "PostHog key", "sentry": "Sentry token", "slack": "Slack token",
     "telegram": "Telegram bot token", "jwt": "token", "pem": "private key", "secret": "secret",
     "password": "password", "apppassword": "app password",
 }

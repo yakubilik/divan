@@ -35,13 +35,17 @@ DEADLINE_S = 240
 HOOK_TIMEOUT_S = 60
 COMMAND_KEYS = ("CommandLine", "command", "cmd")
 INPUT_KEYS = ("Input", "Code", "Script", "Javascript", "input", "code")
-DIR_KEYS = ("Cwd", "cwd", "dir_path", "directory")
+DIR_KEYS = ("Cwd", "cwd", "dir_path", "directory", "working_directory")
 PATH_KEYS = ("TargetFile", "AbsolutePath", "Path", "FilePath", "File", "NotebookPath", "SourcePath",
-             "DestinationPath", "Source", "Destination", "file_path", "path", "target_file")
-COMMAND_TOOLS = {"run_command", "send_command_input", "run_workflow", "notebook_execution",
-                 "execute_browser_javascript"}
-FILE_TOOLS = {"write_to_file", "write_file", "edit_file", "replace_file_content", "multi_replace_file_content",
-              "sed_file", "notebook_edit"}
+             "DestinationPath", "Source", "Destination", "SearchPath", "DirectoryPath", "SearchDirectory",
+             "file_path", "path", "target_file")
+COMMAND_TOOLS = frozenset({"run_command", "send_command_input", "run_workflow", "notebook_execution",
+                           "execute_browser_javascript"})
+FILE_TOOLS = frozenset({"write_to_file", "write_file", "edit_file", "replace_file_content",
+                        "multi_replace_file_content", "sed_file", "notebook_edit"})
+AGY_CUSTOM_DIRS = (".agents", ".agent", "_agents", "_agent")
+AGY_CODE_FILES = ("hooks.json", "plugins.json", "plugins", "mcp_config.json", "mcp.json")
+_AGY_FILE_PARTS = frozenset({*AGY_CUSTOM_DIRS, ".gemini", "antigravity-cli", "antigravity-oauth-token"})
 #: A command that names an agy account's own folder: a hook written there would answer for
 #: every later session on the account, Divan's chats included. Non-path substrings like
 #: `rac.gemini` or `rac\.gemini` must not match `.gemini`.
@@ -50,9 +54,10 @@ AGY_DIR_RE = re.compile(
     r"(?:\[\.\]gemini(?:\b|$)|\.(?:gemini(?:\b|$)|gem[*?\[{]|g[*?\[{][A-Za-z0-9*?\[\]{}-]*mini"
     r"|[*?\[][A-Za-z0-9*?\[\]-]*emini))"
     r"|antigravity-(?:cli|oauth-token)"
-    r"|accounts/gemini-"
+    r"|accounts/gemini-",
+    re.IGNORECASE,
 )
-WRITE_TOOLS = {"write_to_file", "write_file"}
+WRITE_TOOLS = frozenset({"write_to_file", "write_file"})
 _ANSI_C_STR_RE = re.compile(r"\$'((?:\\.|[^'\\])*)'")
 _ANSI_C_ESC_RE = re.compile(
     r"\\(?:x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|([0-7]{1,3})|(.))"
@@ -153,13 +158,15 @@ def _raw_mentions_agy(s: str, agy_variants: tuple[str, ...]) -> bool:
         return False
     if AGY_DIR_RE.search(s):
         return True
+    low = s.lower()
     for v in agy_variants:
-        idx = s.find(v)
+        vlow = v.lower()
+        idx = low.find(vlow)
         while idx != -1:
-            end = idx + len(v)
-            if end == len(s) or not (s[end].isalnum() or s[end] in "_-"):
+            end = idx + len(vlow)
+            if end == len(low) or not (low[end].isalnum() or low[end] in "_-"):
                 return True
-            idx = s.find(v, idx + 1)
+            idx = low.find(vlow, idx + 1)
     return False
 
 
@@ -677,6 +684,63 @@ def _touches_agy_config(cmd: str, agy_dir: str | None = None, cwd: str | None = 
     return not _is_safe_brain_command(cmd, agy_dir, agy_variants, cwd)
 
 
+def _file_touches_agy(
+    file_path: str,
+    agy_dir: str | None = None,
+    extra_dirs: tuple[str, ...] = (),
+    cwd: str | None = None,
+) -> bool:
+    if not file_path:
+        return False
+    if {part.lower() for part in Path(file_path).parts} & _AGY_FILE_PARTS:
+        return True
+    variants = tuple(dict.fromkeys([
+        *_agy_dir_variants(agy_dir),
+        *(v for d in extra_dirs for v in _agy_dir_variants(d)),
+    ]))
+    return (
+        _path_touches_agy(file_path, variants, cwd)
+        or _raw_mentions_agy(os.path.realpath(file_path), variants)
+    )
+
+
+def agy_customizations(*folders: str) -> list[str]:
+    """The files in and above `folders` through which agy would run a
+    workspace's own code in a session: each folder and those above it up to
+    its repository's root, or the folder alone outside a repository (as agy
+    reads them)."""
+    found: list[str] = []
+    custom_low = frozenset(AGY_CUSTOM_DIRS)
+    code_low = frozenset(n.lower() for n in AGY_CODE_FILES)
+    for folder in folders:
+        if not folder:
+            continue
+        here = Path(folder).expanduser().resolve()
+        chain = [here, *here.parents]
+        root = next((i for i, d in enumerate(chain) if (d / ".git").exists()), 0)
+        for d in chain[:root + 1]:
+            for sub in AGY_CUSTOM_DIRS:
+                for name in AGY_CODE_FILES:
+                    f = d / sub / name
+                    if (f.exists() or f.is_symlink()) and str(f) not in found:
+                        found.append(str(f))
+            try:
+                entries = list(d.iterdir())
+            except OSError:
+                entries = []
+            for entry in entries:
+                if entry.name.lower() not in custom_low:
+                    continue
+                try:
+                    children = list(entry.iterdir())
+                except OSError:
+                    children = []
+                for child in children:
+                    if child.name.lower() in code_low and str(child) not in found:
+                        found.append(str(child))
+    return found
+
+
 def _first(raw: dict, keys: tuple) -> str | None:
     return next((str(raw[k]) for k in keys if isinstance(raw.get(k), str) and raw[k]), None)
 
@@ -767,11 +831,11 @@ def decide(payload: dict, role: str, claude_dir: Path, home: str) -> dict:
     # by a file tool any more than by a command. The variants hold the folder a symlinked
     # .gemini points at, which is where a resolved file path lands.
     agy_dir = str(Path(os.environ.get("HOME") or "/nonexistent").resolve() / ".gemini")
-    agy_variants = _agy_dir_variants(agy_dir)
+    extra_dirs = (str(Path(home).expanduser() / ".gemini"),) if home else ()
     for tool, tool_input, at in calls:
         if tool == "Bash" and _touches_agy_config(tool_input["command"], agy_dir, at):
             return {"decision": "deny", "reason": "the account's own agy folder is not the run's to touch"}
-        if tool in ("Write", "Edit") and _path_touches_agy(tool_input["file_path"], agy_variants, at):
+        if tool in ("Write", "Edit") and _file_touches_agy(tool_input["file_path"], agy_dir, extra_dirs, at):
             return {"decision": "deny", "reason": "an agy folder is not the run's to change"}
     groups, deadline = pre_tool_hooks(claude_dir), time.monotonic() + DEADLINE_S
     for tool, tool_input, at in calls:

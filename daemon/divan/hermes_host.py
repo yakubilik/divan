@@ -152,10 +152,25 @@ PRODUCT_SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 SAME_DAY_MAX = 20
 #: A note never carries a key: the shapes of the common ones, refused whole.
 KEY_SHAPES = re.compile(
-    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|(?<![A-Za-z0-9])(?:"
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
+    r"|(?<![A-Za-z0-9_\-])(?:"
     r"sk-[A-Za-z0-9_-]{20,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}"
-    r"|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{22,}|AIza[0-9A-Za-z_-]{35}"
-    r"|xox[abposr]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})")
+    r"|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{22,}|cfpat[-_][A-Za-z0-9_-]{10,}"
+    r"|AIza[0-9A-Za-z_-]{35}|re_[A-Za-z0-9]{6,}_[A-Za-z0-9]{16,}|ph[cx]_[A-Za-z0-9]{30,}"
+    r"|sntry[su]_[A-Za-z0-9+/=_-]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}"
+    r"|\d{8,10}:[A-Za-z0-9_-]{35}"
+    r"|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})"
+    r"|\bunlock-keychain\s+-p\s+['\"]?(?!\$)\S+"
+    r"|(?:\becho(?:\s+-n)?|\bprintf\s+(?:'[^']*'|\"[^\"]*\"))\s+['\"]?(?!\$)[^\s'\"|]+['\"]?"
+    r"\s*\|\s*sudo\b[^|\n]*?\s-S\b"
+    r"|(?:(?i:\bapp(?:lication)?[ \-]?(?:specific )?passw(?:or)?d)[^\n]{0,40}?|"
+    r"(?i:\b(?:gmail|passw(?:or)?d))[^\n:=]{0,40}[:=]\s*['\"]?)"
+    r"(?<![A-Za-z])(?:[a-z]{4} [a-z]{4} [a-z]{4} [a-z]{4}|[a-z]{16})(?![A-Za-z])"
+    r"|(?i:(?<![A-Za-z0-9_\-])[A-Za-z0-9_\-]{0,64}"
+    r"(?:api[_\-]?key|secret|access[_\-]?token|auth[_\-]?token)[A-Za-z0-9_\-]{0,64}"
+    r"['\"]?\s*[:=]\s*['\"]?[A-Za-z0-9_\-/+=.]{12,})"
+    r"|(?i:(?<![A-Za-z0-9_\-])[A-Za-z0-9_\-]{0,64}(?:passw(?:or)?d|passwd|pwd)[A-Za-z0-9_\-]{0,64}"
+    r"['\"]?\s*[:=]\s*['\"]?(?=\S*[0-9!@#$%^&*+=?])(?!\$)\S{6,})")
 
 NOTE_DESCRIPTION = (
     "Leave one short note for everybody who works on {name}. Every night the notes are worked into "

@@ -351,7 +351,8 @@ def agy_account_risks(acc: Account) -> list[str]:
         data = parsed(mcp)
         if not isinstance(data, dict) or data.get("mcpServers"):
             out.append(f"{mcp} (MCP servers)")
-    for f in [root / "config" / "config.json", *sorted((root / "config" / "projects").glob("*.json"))]:
+    for f in [root / "antigravity-cli" / "settings.json", root / "config" / "config.json",
+              *sorted((root / "config" / "projects").glob("*.json"))]:
         if f.is_file():
             data = parsed(f)
             if data is None:

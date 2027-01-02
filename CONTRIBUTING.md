@@ -268,9 +268,11 @@ comment that restates the code is worse than no comment.
 turn`, not `fix: client.py`. Say what is now true that was not true before.
 
 **No secrets, ever.** Tokens are stored as sha256. Paths under
-`~/.divan/` are machine state and are gitignored. `security.py` has a
-redaction list for anything key-shaped that reaches a log or a bubble; if you
-add a credential format, add the pattern.
+`~/.divan/` are machine state and are gitignored. `daemon/divan/secrets.py` is
+the reference list of credential shapes (`security.py` redacts logs and bubbles
+from it, while `ustabasi/ustabasi/redact.py`, `daemon/divan/hermes_host.py` and
+`scripts/mac-security-audit.sh` carry standalone copies); if you add a
+credential format, add the pattern there and in `scripts/secret_samples.py`.
 
 **Security changes get their own PR.** The permission policy, the dangerous
 command list, `allowed_roots` / `denied_paths`, and anything touching pairing
