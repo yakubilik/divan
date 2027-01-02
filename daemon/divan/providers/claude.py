@@ -511,7 +511,7 @@ class ClaudeProvider(Provider):
         # its place; the relay finds — or starts — the holder for this chat.
         if c.chat_id and held.enabled():
             kw["cli_path"] = held.relay_script()
-            env.update(held.relay_env(c.chat_id, "claude", _real_cli(), fresh))
+            env.update(held.relay_env(c.chat_id, "claude", _real_cli(), fresh, perm_mode=c.perm_mode))
         if c.perm_mode == "bypass":
             kw["extra_args"] = {"dangerously-skip-permissions": None}
         else:

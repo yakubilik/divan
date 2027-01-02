@@ -21,7 +21,7 @@ export type Item =
     }
   | {
       kind: 'approval'; id: string; ts: number; requestId: string; tool: string; input: any;
-      preview: string; danger: boolean; reason: string | null;
+      structured?: boolean; preview: string; danger: boolean; reason: string | null;
       decision: 'allow' | 'allow_session' | 'deny' | 'expired' | null;
       /** Why an `expired` one expired: 'timeout', or 'restart' when the daemon dropped it. */
       why?: string | null;
@@ -211,7 +211,7 @@ export function apply(items: Item[], ev: RacEvent): Item[] {
     case 'approval.request':
       return [...closeSegments(items), {
         kind: 'approval', id: `a${d.request_id}`, ts, requestId: d.request_id,
-        tool: d.tool ?? '?', input: d.input ?? {}, preview: d.preview ?? '',
+        tool: d.tool ?? '?', input: d.input ?? {}, structured: !!d.structured, preview: d.preview ?? '',
         danger: !!d.danger, reason: d.reason ?? null, decision: null,
       }];
 

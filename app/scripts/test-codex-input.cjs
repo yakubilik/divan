@@ -14,7 +14,11 @@ function load(file) {
   return module.exports;
 }
 const { permissionFor } = load('src/permissions.ts');
-const { approvalFields, approvalResponse, approvalUrl } = load('src/approval-input.ts');
+const { approvalFields, approvalResponse, approvalUrl, structuredInput } = load('src/approval-input.ts');
+assert.equal(structuredInput({ kind: 'user_input', questions: [] }, true), true);
+assert.equal(structuredInput({ kind: 'mcp_elicitation' }, true), true);
+assert.equal(structuredInput({ command: 'ls', kind: 'user_input', questions: [] }, false), false);
+assert.equal(structuredInput({ kind: 'mcp_elicitation' }), false);
 const { setLangPref } = load('src/i18n.ts');
 const { setPacks } = load('src/lang.ts');
 // The computer's declared default wins over any remembered word: one `ask`

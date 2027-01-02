@@ -21,6 +21,7 @@ export interface Pending {
   requestId: string;
   tool: string;
   input: any;
+  structured?: boolean;
   preview: string;
   danger: boolean;
   reason: string | null;
@@ -50,7 +51,7 @@ export function useApprovalQueue() {
         q.some((p) => p.requestId === d.request_id) ? q : [...q, {
           hostKey: key, hostName: slot ? hostName(slot) : key,
           chatId: ev.chat_id!, requestId: d.request_id, tool: d.tool ?? '?',
-          input: d.input ?? {}, preview: d.preview ?? '', danger: !!d.danger,
+          input: d.input ?? {}, structured: !!d.structured, preview: d.preview ?? '', danger: !!d.danger,
           reason: d.reason ?? null, ts: ev.ts,
         }]
       ));
@@ -90,7 +91,7 @@ export function useApprovalQueue() {
           .filter((it: any) => !q.some((p) => p.requestId === it.requestId))
           .map((it: any) => ({
             hostKey, hostName: slot ? hostName(slot) : hostKey, chatId,
-            requestId: it.requestId, tool: it.tool, input: it.input, preview: it.preview,
+            requestId: it.requestId, tool: it.tool, input: it.input, structured: !!it.structured, preview: it.preview,
             danger: it.danger, reason: it.reason, ts: it.ts,
           }));
         return add.length ? [...q, ...add] : q;
@@ -307,7 +308,7 @@ function Dialog({ pending, chat, queued, onRespond, onOpenChat, onClose }: Param
           <fieldset disabled={locked} aria-busy={busy || undefined} style={{
             display: 'flex', gap: 8, border: 0, margin: 0, padding: 0, minWidth: 0,
           }}>
-            {structuredInput(pending.input)
+            {structuredInput(pending.input, pending.structured)
               // The form says its own errors, so what went wrong is handed back to it.
               ? <ApprovalForm input={pending.input} onDecide={(d, response) => once(() => onRespond(d, response))} />
               : <>

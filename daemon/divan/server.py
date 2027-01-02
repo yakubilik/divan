@@ -5655,6 +5655,8 @@ class Server:
                 fields["provider_session_id"] = None
                 if not switching_provider and prev.get("provider_session_id"):
                     handoff = self._handoff_note(prev)
+        if (switching_provider and "gemini" in (provider, prev["provider"])) or (moved and provider == "gemini"):
+            fields["handoff_note"] = handoff
         if "project_id" in fields:
             # A person filing the chat by hand; the computer never refiles it after.
             try:
@@ -5665,7 +5667,7 @@ class Server:
         if (switching_provider and "gemini" in (provider, prev["provider"])) or (moved and provider == "gemini"):
             # Also with no note: one still waiting from the move before is
             # about another tool (Claude to Gemini, and back before it ran).
-            live = self.sessions.get(cid) if handoff else self.sessions.peek(cid)
+            live = self.sessions.peek(cid)
             if live:
                 live.hand_off(handoff)
         s = self.sessions.peek(cid)

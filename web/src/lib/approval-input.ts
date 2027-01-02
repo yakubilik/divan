@@ -1,8 +1,8 @@
 import { t } from './i18n';
 export type ApprovalResponse = { content: Record<string, unknown> | null } | { answers: Record<string, { answers: string[] }> };
 export type Field = { id: string; label: string; description?: string; type: string; required: boolean; secret?: boolean; allowOther?: boolean; choices?: { value: any; label: string }[] };
-export function structuredInput(input: any): boolean {
-  return input?.kind === 'mcp_elicitation' || input?.kind === 'user_input';
+export function structuredInput(input: any, structured?: boolean): boolean {
+  return structured === true && (input?.kind === 'mcp_elicitation' || input?.kind === 'user_input');
 }
 export function approvalUrl(value: unknown): string | null {
   if (typeof value !== 'string') return null;

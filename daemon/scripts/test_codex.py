@@ -111,6 +111,7 @@ for line in sys.stdin:
         future = asyncio.get_running_loop().create_future()
         s.pending = {'request':future}
         s._approval_inputs = {'request':request}
+        s._approval_structured = {'request':True}
         with self.assertRaises(Err):
             s.respond('request','allow',{'content':{'confirmed':'wrong type'}})
         self.assertFalse(future.done())
@@ -280,6 +281,72 @@ for line in sys.stdin:
             self.assertEqual(approval.await_count, 0, f'malformed case {idx} should not ask approval')
             self.assertEqual(len(errors), 1, f'malformed case {idx} should emit turn.error')
             self.assertEqual(sent, [{'id': idx, 'result': {'action': 'cancel', 'content': None}}])
+
+    async def test_permissions_and_file_change_approvals_describe_targets_and_refuse_empty(self):
+        with tempfile.TemporaryDirectory() as d:
+            db = DB(Path(d) / 'db.sqlite')
+            try:
+                cfg = Config()
+                cfg.approval_timeout_s = 1.0
+                requested = []
+
+                async def broadcast(msg):
+                    if msg.get('event') == 'approval.request':
+                        requested.append(msg['data'])
+
+                async def noop(*_args):
+                    pass
+
+                chat = db.create_chat(provider='codex', model='test', effort=None,
+                                      perm_mode='suggest', cwd=d)
+                session = ChatSession(chat, db, cfg, broadcast, noop)
+                p = CodexProvider(ProviderConfig(model='test', effort=None, perm_mode='suggest',
+                                                 cwd=d, session_id='existing'),
+                                  session.emit, session._approval)
+                sent = []
+                p._send = AsyncMock(side_effect=lambda msg: sent.append(msg))
+
+                # Empty permissions object is declined without asking.
+                await p._server_request(60, 'item/permissions/requestApproval', {'permissions': {}})
+                self.assertEqual(sent[-1], {'id': 60, 'result': {'permissions': {}, 'scope': 'turn'}})
+                self.assertEqual(requested, [])
+
+                # File change without item paths or grantRoot is declined without asking.
+                await p._server_request(61, 'item/fileChange/requestApproval', {'itemId': 'missing'})
+                self.assertEqual(sent[-1], {'id': 61, 'result': {'decision': 'decline'}})
+                self.assertEqual(requested, [])
+
+                # Concrete permissions + reason appear in preview and description.
+                perms = {'network': {'hosts': ['api.example.com']}, 'fileSystem': {'write': ['/tmp/build']}}
+                task = asyncio.create_task(p._server_request(
+                    62, 'item/permissions/requestApproval',
+                    {'permissions': perms, 'reason': 'publish build artifact'}))
+                await asyncio.sleep(0.02)
+                self.assertEqual(len(requested), 1)
+                self.assertIn('api.example.com', requested[-1]['preview'])
+                self.assertIn('/tmp/build', requested[-1]['preview'])
+                self.assertIn('publish build artifact', requested[-1]['preview'])
+                self.assertTrue(session.respond(requested[-1]['request_id'], 'allow_session'))
+                await task
+                self.assertEqual(sent[-1], {'id': 62, 'result': {'permissions': perms, 'scope': 'session'}})
+
+                # Started fileChange item supplies paths and diff to its approval card.
+                await p._item({'id': 'fc-1', 'type': 'fileChange',
+                               'changes': [{'path': 'src/main.py', 'diff': '+x = 1'}]}, started=True)
+                task = asyncio.create_task(p._server_request(
+                    63, 'item/fileChange/requestApproval',
+                    {'itemId': 'fc-1', 'reason': 'write outside sandbox'}))
+                await asyncio.sleep(0.02)
+                self.assertEqual(len(requested), 2)
+                self.assertEqual(requested[-1]['input']['file_path'], 'src/main.py')
+                self.assertEqual(requested[-1]['input']['diff'], '+x = 1')
+                self.assertIn('src/main.py', requested[-1]['preview'])
+                self.assertIn('write outside sandbox', requested[-1]['preview'])
+                self.assertTrue(session.respond(requested[-1]['request_id'], 'allow'))
+                await task
+                self.assertEqual(sent[-1], {'id': 63, 'result': {'decision': 'accept'}})
+            finally:
+                db._c.close()
 
 
 if __name__ == '__main__': unittest.main()

@@ -91,10 +91,31 @@ ENV_DIR = "DIVAN_HELD_DIR"
 #: …and whether the daemon wants a CLI that is still running, not the tail of one
 #: that exited: it is starting a turn, not taking back what a restart left.
 ENV_FRESH = "DIVAN_HELD_FRESH"
+ENV_PERM = "DIVAN_HELD_PERM"
 ENV_ORIG_PP = "DIVAN_HELD_ORIG_PYTHONPATH"
 _PP_UNSET = "__DIVAN_UNSET__"
 _DAEMON_DIR = str(Path(__file__).resolve().parents[1])
-_OURS = (ENV_KEY, ENV_DIALECT, ENV_CLI, ENV_DIR, ENV_FRESH, ENV_ORIG_PP)
+_OURS = (ENV_KEY, ENV_DIALECT, ENV_CLI, ENV_DIR, ENV_FRESH, ENV_PERM, ENV_ORIG_PP)
+_PERM_RANK = {
+    "plan": 0,
+    "suggest": 1,
+    "ask": 1,
+    "accept-edits": 2,
+    "auto-edit": 2,
+    "full-auto": 3,
+    "bypass": 4,
+}
+
+
+def perm_stricter(want: str | None, have: str | None) -> bool:
+    """Whether `want` grants fewer automatic actions than `have`."""
+    if not want or not have or want == have:
+        return False
+    w = _PERM_RANK.get(want)
+    h = _PERM_RANK.get(have)
+    if w is None or h is None:
+        return True
+    return w < h
 
 
 def _safe_pythonpath(existing: str | None) -> str:
@@ -291,10 +312,12 @@ def relay_script() -> str:
     return str(p)
 
 
-def relay_env(key: str, dialect: str, cli: str, fresh: bool = False) -> dict[str, str]:
+def relay_env(key: str, dialect: str, cli: str, fresh: bool = False,
+              perm_mode: str = "") -> dict[str, str]:
     orig = os.environ.get("PYTHONPATH")
     return {ENV_KEY: key, ENV_DIALECT: dialect, ENV_CLI: cli, ENV_DIR: str(held_dir()),
             ENV_FRESH: "1" if fresh else "",
+            ENV_PERM: perm_mode or "",
             ENV_ORIG_PP: _PP_UNSET if orig is None else orig,
             "PYTHONPATH": _safe_pythonpath(orig)}
 
@@ -361,6 +384,7 @@ def _obj(line: str) -> dict | None:
 class Holder:
     def __init__(self, key: str, dialect: str, fp: str, argv: list[str]):
         self.key, self.dialect, self.fp, self.argv = key, dialect, fp, argv
+        self.perm_mode: str | None = os.environ.get(ENV_PERM) or None
         self.lines: list[str | None] = []    # the CLI's output; None is a line dropped
         self.base = 0                        # offset of lines[0]
         self.delivered = 0                   # next offset to hand a relay
@@ -415,7 +439,8 @@ class Holder:
 
     def _save(self) -> None:
         st = {"pid": os.getpid(), "cli_pid": self.proc.pid if self.proc else None,
-              "dialect": self.dialect, "fp": self.fp, "in_turn": self.in_turn,
+              "dialect": self.dialect, "fp": self.fp, "perm_mode": self.perm_mode,
+              "in_turn": self.in_turn,
               "turn_id": self.turn_id, "attaches": self.attaches,
               "delivery_ids": self.delivery_ids, "completed_delivery_ids": self.completed_delivery_ids,
               "cost_usd": self.delivered_cost_usd, "cost_baseline_usd": self.attached_cost_usd,
@@ -712,7 +737,17 @@ class Holder:
             await w.drain()
             w.close()
             return
-        if hello.get("fp") != self.fp:
+        hello_perm = hello.get("perm_mode")
+        if hello.get("fp") != self.fp or (
+            self.perm_mode
+            and hello_perm
+            and hello_perm != self.perm_mode
+            and (
+                hello.get("fresh")
+                or not self.in_turn
+                or perm_stricter(hello_perm, self.perm_mode)
+            )
+        ):
             w.write(b'{"mismatch":1}\n')
             await w.drain()
             w.close()
@@ -934,9 +969,9 @@ def _detaching(parent: int) -> bool:
     return is_detaching(parent)
 
 
-async def _connect(key: str, fp: str, fresh: bool = False):
+async def _connect(key: str, fp: str, fresh: bool = False, perm_mode: str = ""):
     r, w = await asyncio.open_unix_connection(str(sock_path(key)), limit=LIMIT)
-    w.write((json.dumps({"hello": 1, "fp": fp, "fresh": fresh}) + "\n").encode())
+    w.write((json.dumps({"hello": 1, "fp": fp, "fresh": fresh, "perm_mode": perm_mode}) + "\n").encode())
     await w.drain()
     first = _obj((await asyncio.wait_for(r.readline(), 10)).decode(errors="replace")) or {}
     return r, w, first
@@ -973,9 +1008,10 @@ async def _attach(key: str, dialect: str, fp: str, argv: list[str], fresh: bool 
         # back is not in any new CLI, so it is left to the daemon to resume.
         if not fresh:
             raise RuntimeError(f"the held CLI of {key} is gone")
+    perm_mode = os.environ.get(ENV_PERM) or ""
     for attempt in range(2):
         try:
-            r, w, first = await _connect(key, fp, fresh)
+            r, w, first = await _connect(key, fp, fresh, perm_mode)
         except (FileNotFoundError, ConnectionRefusedError, OSError, asyncio.TimeoutError):
             first, r, w = None, None, None
         if first and first.get("ok"):
@@ -995,7 +1031,7 @@ async def _attach(key: str, dialect: str, fp: str, argv: list[str], fresh: bool 
         while time.time() < end:
             await asyncio.sleep(0.05)
             try:
-                r, w, first = await _connect(key, fp)
+                r, w, first = await _connect(key, fp, perm_mode=perm_mode)
             except (FileNotFoundError, ConnectionRefusedError, OSError, asyncio.TimeoutError):
                 continue
             if first.get("ok"):

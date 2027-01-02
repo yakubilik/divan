@@ -260,7 +260,7 @@ group('a chat holding a structured question and an approval answers through its 
   const evs = [
     { seq: 1, event: 'message.user', chat_id: 'q1', ts: NOW - 200, data: { text: 'Price the plans', attachments: [] } },
     { seq: 2, event: 'approval.request', chat_id: 'q1', ts: NOW - 150, data: {
-      request_id: 'rq', tool: 'AskUserQuestion', preview: 'Which model?',
+      request_id: 'rq', tool: 'AskUserQuestion', structured: true, preview: 'Which model?',
       input: { kind: 'user_input', questions: [{ id: 'model', question: 'Which pricing model?',
                                                   options: [{ label: 'Seats' }, { label: 'Usage' }] }] } } },
     { seq: 3, event: 'approval.request', chat_id: 'q1', ts: NOW - 140, data: {

@@ -442,7 +442,7 @@ function Tile({ chat, hostKey, hostName, log, tail: t, now, onPeek, onDelete, on
         }}>{metaLine(chat, t, now)}</span>
         {/* Answering from the tile opens the chat where the whole request is
             shown; denying from here stops propagation so it stays on the wall. */}
-        {t.approval && (structuredInput(t.approval.input) ? <Button small face="amber" label={tl('terminalAnswerRequest')} onClick={onPeek} /> : (
+        {t.approval && (structuredInput(t.approval.input, t.approval.structured) ? <Button small face="amber" label={tl('terminalAnswerRequest')} onClick={onPeek} /> : (
           <span onClick={(e) => e.stopPropagation()} style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
             <Button small face="outline" label={tl('deny')} onClick={deny} />
             <Button small face="amber" label={tl('terminalAnswerRequest')} onClick={onPeek} />

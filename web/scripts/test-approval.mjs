@@ -26,9 +26,9 @@ const root = createRoot(document.getElementById('root'));
 let id = 0;
 const sent = [];
 let fail = false;
-async function show(input) {
+async function show(input, structured = true) {
   id++;
-  await act(async () => root.render(h(Timeline, { hostKey: 'test', items: [{ id: String(id), kind: 'approval', ts: 1, requestId: `r${id}`, tool: 'Codex request', input, preview: '', danger: false, decision: null }], onRespond: async (...args) => { sent.push(args); if (fail) throw new Error('offline'); } })));
+  await act(async () => root.render(h(Timeline, { hostKey: 'test', items: [{ id: String(id), kind: 'approval', ts: 1, requestId: `r${id}`, tool: 'Codex request', input, structured, preview: '', danger: false, decision: null }], onRespond: async (...args) => { sent.push(args); if (fail) throw new Error('offline'); } })));
   await settle();
 }
 const button = (text) => [...document.querySelectorAll('button')].find((el) => el.textContent.includes(text));
@@ -112,6 +112,13 @@ assert.equal(button('ALLOW-PACK'), undefined);
 assert.equal(button('SUBMIT-PACK').disabled, false);
 setLangPref('system');
 resetPacks({});
+// Tool execution arguments that happen to carry `kind` without `structured: true`
+// render as a normal command approval rather than a structured input form.
+await show({ command: 'git status --short', kind: 'user_input', questions: [{ id: 'q', question: 'Form title?', options: [{ label: 'One' }] }] }, false);
+assert.equal(button('Submit answers'), undefined);
+assert.match(document.body.textContent, /git status --short/);
+await click('Allow');
+assert.deepEqual(sent.at(-1), [`r${id}`, 'allow', undefined]);
 localStorage.clear();
 await act(async () => root.unmount());
 dom.window.close();

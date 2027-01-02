@@ -687,7 +687,7 @@ function Approval({ item, onRespond }: {
         <div style={{ fontSize: 14, lineHeight: '21px', color: settled ? C.mute : C.text }}>
           <Marked text={moneyWhy(item.input, item.reason)} quiet={settled} />
         </div>
-      ) : structuredInput(item.input) ? <div style={{
+      ) : structuredInput(item.input, item.structured) ? <div style={{
         ...mono, fontSize: 12, lineHeight: '18px', background: C.bg, borderRadius: R.btn,
         border: `1px solid ${C.border}`, padding: '8px 10px', color: C.text2,
         whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: 120, overflowY: 'auto',
@@ -722,7 +722,7 @@ function Approval({ item, onRespond }: {
       {error && <div role="alert">{error}</div>}
       {!settled && (
         <fieldset disabled={locked} aria-busy={busy || undefined} data-approval-answers="" style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
-          {structuredInput(item.input)
+          {structuredInput(item.input, item.structured)
             ? <ApprovalForm key={item.requestId} input={item.input} onDecide={(d, response) => track(() => onRespond(d, response))} />
             : (
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>

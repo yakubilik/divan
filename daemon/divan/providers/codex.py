@@ -7,8 +7,10 @@ requests (approvals) carry an "id" we answer with {"id","result"}.
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 import json
 import logging
+import math
 import os
 import re
 import shlex
@@ -19,11 +21,12 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+from ..accounts import USAGE_LIMIT_RE
 from ..errors import Err
 from ..security import asked, destructive_reason, prints_secret, redact
 from .. import held, hermes, legacy, tools, structured_approval, widgets
 from .. import attachments as attachmod
-from .base import Provider, ProviderConfig, TurnResult
+from .base import QUOTA_HOLD_S, Provider, ProviderConfig, TurnResult
 from .settings import model_effort
 from .strength import version
 
@@ -47,10 +50,72 @@ def _auth_failed(error) -> bool:
         isinstance(v, dict) and v.get("httpStatusCode") == 401 for v in info.values())
 
 
+def _extract_reset_at(obj: object, *, now: float | None = None) -> float | None:
+    if not isinstance(obj, dict):
+        return None
+    ts_now = time.time() if now is None else now
+    for key in ("resetsAt", "resets_at", "resetAt", "reset_at"):
+        val = obj.get(key)
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val) and val > 0:
+            ts = float(val) / 1000.0 if val > 10_000_000_000 else float(val)
+            if ts > ts_now:
+                return ts
+        elif isinstance(val, str) and val.strip():
+            raw = val.strip()
+            try:
+                num = float(raw)
+                if math.isfinite(num) and num > 0:
+                    ts = num / 1000.0 if num > 10_000_000_000 else num
+                    if ts > ts_now:
+                        return ts
+            except ValueError:
+                pass
+            try:
+                ts = datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
+                if ts > ts_now:
+                    return ts
+            except ValueError:
+                pass
+    for key in ("resetsInSeconds", "resets_in_seconds", "retryAfterSeconds", "retry_after_seconds", "retry_after"):
+        val = obj.get(key)
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val) and val > 0:
+            return ts_now + float(val)
+    return None
+
+
+def _quota_exceeded(error, *, now: float | None = None) -> tuple[bool, float | None]:
+    """Whether `error` is a Codex plan/usage limit refusal, and any reset timestamp it carries."""
+    if isinstance(error, BaseException):
+        if getattr(error, "quota", False):
+            return True, getattr(error, "resets_at", None)
+        if error.__cause__ is not None:
+            return _quota_exceeded(error.__cause__, now=now)
+        return bool(USAGE_LIMIT_RE.search(str(error))), None
+    if not isinstance(error, dict):
+        return False, None
+    info = error.get("codexErrorInfo")
+    resets = _extract_reset_at(error, now=now)
+    hit = False
+    if info == "usageLimitExceeded":
+        hit = True
+    elif isinstance(info, dict) and "usageLimitExceeded" in info:
+        hit = True
+        resets = resets or _extract_reset_at(info.get("usageLimitExceeded"), now=now) or _extract_reset_at(info, now=now)
+    data = error.get("data")
+    if isinstance(data, dict):
+        sub_hit, sub_reset = _quota_exceeded(data, now=now)
+        hit = hit or sub_hit
+        resets = resets or sub_reset
+    if not hit and USAGE_LIMIT_RE.search(str(error.get("message") or "")):
+        hit = True
+    return hit, resets if hit else None
+
+
 class CodexError(RuntimeError):
     def __init__(self, error: dict):
         super().__init__(error.get("message") or "Codex request failed")
         self.auth_failed = _auth_failed(error)
+        self.quota, self.resets_at = _quota_exceeded(error)
 
 EFFORTS = ["low", "medium", "high", "xhigh"]
 # perm_mode -> (approvalPolicy, sandbox)
@@ -205,6 +270,8 @@ class CodexProvider(Provider):
         self._turn_result: dict | None = None
         self._turn_error: str | None = None
         self._turn_auth_failed = False
+        self._turn_quota = False
+        self._turn_resets_at: float | None = None
         self._usage: dict | None = None
         self._session_allow_cmds = False
         # per-turn streaming state
@@ -212,6 +279,7 @@ class CodexProvider(Provider):
         self._seg_text: list[str] = []
         self._streamed = 0
         self._started_items: set[str] = set()
+        self._file_changes: dict[str, dict] = {}
         self._attached_turn = False
         self._attached_at = 0.0
         # A turn carried over a restart: a tool that finishes in it without
@@ -359,7 +427,7 @@ class CodexProvider(Provider):
         # `codex app-server`, and the app-server outlives a daemon restart.
         if self.cfg.chat_id and held.enabled():
             key = self.cfg.chat_id
-            env.update(held.relay_env(self.cfg.chat_id, "codex", cli))
+            env.update(held.relay_env(self.cfg.chat_id, "codex", cli, perm_mode=self.cfg.perm_mode))
             argv = [sys.executable, "-P", "-m", "divan.held", "relay", "app-server", *extra]
         self._proc = await asyncio.create_subprocess_exec(
             *argv,
@@ -493,16 +561,48 @@ class CodexProvider(Provider):
                     self._session_allow_cmds = True
                 result = {"decision": {"allow": "accept", "allow_session": "acceptForSession"}.get(decision, "decline")}
             elif method == "item/fileChange/requestApproval":
-                if self.cfg.perm_mode == "bypass":
+                tracked = self._file_changes.get(str(params.get("itemId") or "")) or {}
+                raw_changes = params.get("changes") if isinstance(params.get("changes"), list) else []
+                paths = [
+                    str(c.get("path") or "").strip()
+                    for c in raw_changes
+                    if isinstance(c, dict) and str(c.get("path") or "").strip()
+                ] or list(tracked.get("paths") or [])
+                grant_root = str(params.get("grantRoot") or "").strip()
+                file_path = ", ".join(paths)[:300] if paths else grant_root
+                if not file_path:
+                    log.warning("codex: fileChange approval without target path refused")
+                    decision = "deny"
+                elif self.cfg.perm_mode == "bypass":
                     decision = "allow"
                 else:
-                    decision = await self.approval("Edit", {"file_path": params.get("grantRoot") or "(file change)",
-                                                            "reason": params.get("reason")}, None)
+                    edit_input: dict[str, Any] = {"file_path": file_path}
+                    diff = "\n".join(
+                        str(c.get("diff") or "") for c in raw_changes if isinstance(c, dict) and c.get("diff")
+                    )[:3000] or str(tracked.get("diff") or "")
+                    if diff:
+                        edit_input["diff"] = diff
+                    if grant_root and paths:
+                        edit_input["grant_root"] = grant_root
+                    if params.get("reason"):
+                        edit_input["reason"] = params.get("reason")
+                    decision = await self.approve("Edit", edit_input, None)
                 result = {"decision": {"allow": "accept", "allow_session": "acceptForSession"}.get(decision, "decline")}
             elif method == "item/permissions/requestApproval":
-                decision = "allow" if self.cfg.perm_mode == "bypass" else await self.approval(
-                    "Permissions", {"permissions": params.get("permissions"), "reason": params.get("reason")}, None)
-                granted = params.get("permissions") if decision in ("allow", "allow_session") else {}
+                perms = params.get("permissions")
+                summary = structured_approval.describe_permissions(perms)
+                reason_text = str(params.get("reason") or "").strip()
+                if not summary:
+                    log.warning("codex: permissions approval with empty or unknown permissions refused")
+                    decision = "deny"
+                elif self.cfg.perm_mode == "bypass":
+                    decision = "allow"
+                else:
+                    perm_input: dict[str, Any] = {"permissions": perms, "description": summary}
+                    if reason_text:
+                        perm_input["reason"] = reason_text
+                    decision = await self.approve("Permissions", perm_input, None)
+                granted = perms if decision in ("allow", "allow_session") else {}
                 result = {"permissions": granted or {}, "scope": "session" if decision == "allow_session" else "turn"}
             elif method in ("mcpServer/elicitation/request", "item/tool/requestUserInput"):
                 await self._structured_request(rid, method, params)
@@ -529,7 +629,7 @@ class CodexProvider(Provider):
             if self.cfg.perm_mode == "bypass" and _computer_use_app_permission(request):
                 answered: dict | str = {"decision": "allow", "response": {"content": {}}}
             else:
-                answered = await self.approval("MCP" if mcp else "Questions", request, None)
+                answered = await self.approve("MCP" if mcp else "Questions", request, None, structured=True)
             decision = answered.get("decision", "deny") if isinstance(answered, dict) else answered
             payload = answered.get("response") if isinstance(answered, dict) else None
             validated = structured_approval.validate_response(request, decision, payload)
@@ -581,14 +681,24 @@ class CodexProvider(Provider):
         elif method == "thread/tokenUsage/updated":
             self._usage = p.get("tokenUsage") or p
         elif method == "error":
-            err = (p.get("error") or {}).get("message")
-            if err and not p.get("willRetry"):
-                self._turn_error = err
-                self._turn_auth_failed = _auth_failed(p.get("error"))
+            raw_err = p.get("error") or {}
+            err = raw_err.get("message")
+            if not p.get("willRetry"):
+                q_hit, q_reset = _quota_exceeded(raw_err)
+                if q_hit:
+                    self._turn_quota = True
+                    self._turn_resets_at = q_reset or self._turn_resets_at
+                if err or q_hit:
+                    self._turn_error = err or "Codex usage limit reached"
+                    self._turn_auth_failed = _auth_failed(raw_err)
         elif method == "turn/completed":
             turn = p.get("turn") or {}
             self._turn_result = turn
             if turn.get("status") == "failed" and turn.get("error"):
+                q_hit, q_reset = _quota_exceeded(turn["error"])
+                if q_hit:
+                    self._turn_quota = True
+                    self._turn_resets_at = q_reset or self._turn_resets_at
                 self._turn_error = turn["error"].get("message") or self._turn_error
                 self._turn_auth_failed = self._turn_auth_failed or _auth_failed(turn["error"])
             if self._turn_done:
@@ -621,18 +731,26 @@ class CodexProvider(Provider):
             return
         if t == "fileChange":
             changes = item.get("changes") or []
+            paths = [
+                str(c.get("path") or "").strip()
+                for c in changes
+                if isinstance(c, dict) and str(c.get("path") or "").strip()
+            ]
+            diff = "\n".join((c.get("diff") or "") for c in changes if isinstance(c, dict))[:3000]
+            if iid:
+                self._file_changes[iid] = {"paths": paths, "diff": diff}
             if started:
                 await self._flush()
                 self._started_items.add(iid)
                 await self.emit("tool.use", {"id": iid, "tool": "Edit", "input": {
-                    "file_path": ", ".join(c.get("path", "") for c in changes)[:300],
-                    "diff": "\n".join((c.get("diff") or "") for c in changes)[:3000]}}, True)
+                    "file_path": ", ".join(paths)[:300],
+                    "diff": diff}}, True)
             else:
                 if iid not in self._started_items and not self._carried:
                     await self._flush()
                     await self.emit("tool.use", {"id": iid, "tool": "Edit", "input": {
-                        "file_path": ", ".join(c.get("path", "") for c in changes)[:300],
-                        "diff": "\n".join((c.get("diff") or "") for c in changes)[:3000]}}, True)
+                        "file_path": ", ".join(paths)[:300],
+                        "diff": diff}}, True)
                 await self.emit("tool.result", {"id": iid, "output": f"{len(changes)} file(s) · {item.get('status')}",
                                                 "is_error": item.get("status") in ("failed", "declined")}, True)
             return
@@ -655,20 +773,38 @@ class CodexProvider(Provider):
             return
         # userMessage, reasoning, plan, contextCompaction … ignored
 
+    async def _note_quota(self, quota: bool, resets_at: float | None, message: str) -> str:
+        if not quota:
+            return message
+        now = time.time()
+        until = resets_at if resets_at and resets_at > now else now + QUOTA_HOLD_S
+        await self.emit("limits", {
+            "window": "five_hour", "status": "rejected", "utilization": 1.0,
+            "resets_at": until,
+        }, False)
+        if not USAGE_LIMIT_RE.search(message):
+            message = f"Codex usage limit reached: {message}"
+        return message
+
     # ── Provider API ───────────────────────────────────────────────────────
     async def run(self, prompt: str, attachments: list[dict] | None = None) -> TurnResult:
         started = time.monotonic()
         self._usage = None
         self._turn_auth_failed = False
+        self._turn_quota = False
+        self._turn_resets_at = None
         try:
             await self._ensure()
         except Exception as exc:
             await self.close()
+            q_hit, q_reset = _quota_exceeded(exc)
+            msg = await self._note_quota(q_hit, q_reset, f"codex could not start: {exc}")
             return TurnResult(self._thread_id, None, None, None, None, True,
-                              self._error_detail(f"codex could not start: {exc}"), auth_failed=_auth_failed(exc))
+                              self._error_detail(msg), auth_failed=_auth_failed(exc))
 
         self._segment, self._seg_text, self._streamed = 0, [], 0
         self._started_items = set()
+        self._file_changes = {}
         self._turn_done = asyncio.Event()
         self._turn_result, self._turn_error = None, None
 
@@ -700,8 +836,10 @@ class CodexProvider(Provider):
             self._turn_id = (r or {}).get("turn", {}).get("id")
         except Exception as exc:
             await self.close()
+            q_hit, q_reset = _quota_exceeded(exc)
+            msg = await self._note_quota(q_hit, q_reset, f"turn/start failed: {exc}")
             return TurnResult(self._thread_id, None, None, None, None, True,
-                              self._error_detail(f"turn/start failed: {exc}"), auth_failed=_auth_failed(exc))
+                              self._error_detail(msg), auth_failed=_auth_failed(exc))
 
         return await self._finish_turn(started)
 
@@ -716,8 +854,11 @@ class CodexProvider(Provider):
         if in_turn:
             self._segment, self._seg_text, self._streamed = 0, [], 0
             self._started_items = set()
+            self._file_changes = {}
             self._turn_done = asyncio.Event()
             self._turn_result, self._turn_error = None, None
+            self._turn_quota = False
+            self._turn_resets_at = None
             self._turn_id = turn_id
             self._attached_turn = True
             self._attached_at = time.monotonic()
@@ -749,8 +890,13 @@ class CodexProvider(Provider):
             last = self._usage.get("last") or {}
             usage = {"input_tokens": last.get("inputTokens"), "output_tokens": last.get("outputTokens"),
                      "total_tokens": last.get("totalTokens")}
+        err_text = None
+        if is_err:
+            raw_msg = self._turn_error or "Codex turn failed"
+            q_hit = self._turn_quota or bool(USAGE_LIMIT_RE.search(raw_msg))
+            err_text = self._error_detail(await self._note_quota(q_hit, self._turn_resets_at, raw_msg))
         return TurnResult(session_id=self._thread_id, cost_usd=None, usage=usage, duration_ms=dur,
-                          num_turns=None, is_error=is_err, error=self._error_detail(self._turn_error or "Codex turn failed") if is_err else None,
+                          num_turns=None, is_error=is_err, error=err_text,
                           stop_reason=status, auth_failed=is_err and self._turn_auth_failed)
 
     async def interrupt(self) -> None:

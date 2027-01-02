@@ -290,6 +290,7 @@ class ChatSession:
         self._asked_at: float | None = asked if asked and asked > (chat.get("done_at") or 0) else None
         self.pending: dict[str, asyncio.Future] = {}
         self._approval_inputs: dict[str, dict] = {}
+        self._approval_structured: dict[str, bool] = {}
         self.last_active = time.monotonic()
         # What the provider says is running in the background (`_on_tasks`).
         self.bg: list[dict] = []
@@ -306,7 +307,7 @@ class ChatSession:
         self._recap: str | None = None
         # `handoff_note` for a chat that just came from another tool, given
         # with the next prompt in place of the recap.
-        self._handoff: str | None = None
+        self._handoff: str | None = chat.get("handoff_note") or None
         # The environment of the chat's own account for auxiliary calls, set by the
         # manager; and the asking itself, while one is in the air.
         self.naming_env = None
@@ -474,20 +475,25 @@ class ChatSession:
 
     # ── approvals ──────────────────────────────────────────────────────────
     async def _approval(self, tool: str, tool_input: dict, reason: str | None,
-                        hazard: str | None | bool = False) -> str | dict:
+                        hazard: str | None | bool = False, *,
+                        structured: bool = False) -> str | dict:
         """`hazard` is what the command guard found before `ask_for` was
         applied (None: it looked and found nothing; False: nobody looked). The
         reason shown to a person follows the machine's settings; a call does
         not allow by voice what the guard calls destructive, whatever they are."""
         req_id = new_id()
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
+        is_structured = bool(structured)
         self.pending[req_id] = fut
         self._approval_inputs[req_id] = tool_input
+        self._approval_structured[req_id] = is_structured
         try:
             # The chat row, the list and the banner carry it: no known value in it.
             preview = secret_values.scrub(_preview(tool, tool_input))
-            request = {"request_id": req_id, "tool": tool, "input": tool_input,
-                       "preview": preview, "danger": reason is not None, "reason": reason}
+            request: dict = {"request_id": req_id, "tool": tool, "input": tool_input,
+                             "preview": preview, "danger": reason is not None, "reason": reason}
+            if is_structured:
+                request["structured"] = True
             if hazard is not False:
                 request["hazard"] = hazard
             await self.emit("approval.request", request, True)
@@ -497,8 +503,7 @@ class ChatSession:
             try:
                 decision = await asyncio.wait_for(fut, timeout=self.cfg.approval_timeout_s)
             except asyncio.TimeoutError:
-                structured = tool_input.get("kind") in ("mcp_elicitation", "user_input")
-                decision = "deny" if structured else EXPIRED
+                decision = "deny" if is_structured else EXPIRED
                 await self.emit("approval.resolved", {"request_id": req_id, "decision": EXPIRED,
                                                       "why": "timeout", "note": EXPIRED_NOTE}, True)
             else:
@@ -514,6 +519,7 @@ class ChatSession:
         finally:
             self.pending.pop(req_id, None)
             self._approval_inputs.pop(req_id, None)
+            self._approval_structured.pop(req_id, None)
             if not fut.done():
                 fut.cancel()
             chat = self.db.get_chat(self.chat_id) or {}
@@ -530,7 +536,7 @@ class ChatSession:
         if fut is None or fut.done():
             return False
         request = self._approval_inputs.get(request_id, {})
-        if request.get("kind") in ("mcp_elicitation", "user_input"):
+        if getattr(self, "_approval_structured", {}).get(request_id):
             # Validate before completion so a corrected answer can retry.
             value = structured_approval.validate_response(request, decision, response)
         else:
@@ -915,6 +921,7 @@ class ChatSession:
         fields = dict(account_id) if isinstance(account_id, dict) else {"account_id": account_id}
         if isinstance(account_id, dict):
             self._handoff = fields.pop("handoff", None)
+            fields["handoff_note"] = self._handoff
         updated = self.db.update_chat(self.chat_id, provider_session_id=None, **fields) or chat
         await self.emit("account.switched", {
             "from": was, "to": fields["account_id"], "reason": reason,
@@ -1009,10 +1016,14 @@ class ChatSession:
         recap = self._build_recap(HANDOVER_NOTE, handover=True)
         return f"{recap}{HANDOVER_NOTE}" if recap else HANDOVER_NOTE
 
+    def _save_handoff(self, note: str | None) -> None:
+        self._handoff = note
+        self.db.set_sessions(self.chat_id, handoff_note=note)
+
     def hand_off(self, note: str | None) -> None:
         """The person moved this chat to another tool: its next prompt says
         where the old one's transcript is (`handoff_note`)."""
-        self._handoff = note
+        self._save_handoff(note)
 
     def archived_by_hand(self) -> None:
         """Somebody archived this chat. With a turn still running, the events
@@ -1118,7 +1129,7 @@ class ChatSession:
         return False
 
     async def _steer(self, text: str, attachments: list[dict]) -> bool | str:
-        if not self.is_busy() or self._stopped.is_set() or self.provider is None:
+        if not self.is_busy() or self._stopped.is_set() or self.provider is None or self.dirty:
             return False
         try:
             steered = await self.provider.steer(text, attachments)
@@ -1528,6 +1539,9 @@ class ChatSession:
         async with self.lock:
             if self.is_busy():
                 return          # the turn in flight reads it; see _run below
+            if self.dirty:
+                await self._rebuild()
+                return
             if self.db.get_chat(self.chat_id) is None or self.provider is None:
                 return          # no provider: a settings change just closed the CLI
             if self._stopped.is_set():
@@ -1550,6 +1564,10 @@ class ChatSession:
             self._owned_deliveries.clear()
             self._send_now.clear()
             self.queued.clear()
+            if self.dirty:
+                async with self.lock:
+                    if self.dirty and not self.queued and not self._send_now:
+                        await self._rebuild()
 
     async def _run_all(self, text: str | None, attachments: list[dict] | None,
                        continuation: bool = False) -> None:
@@ -1625,6 +1643,9 @@ class ChatSession:
                         await self._finish(last_preview="Stopped")
                         return
                     if not self._send_now and not self.queued:
+                        if self.dirty:
+                            await self._rebuild()
+                            return
                         # Nothing was asked, but the model may have carried on by
                         # itself while this turn ran — a background agent that
                         # finished halfway through it. That belongs to this chat
@@ -1696,17 +1717,20 @@ class ChatSession:
             return
         assert self.provider is not None
         owner = self._provider_owner
+        had_session = bool((self.db.get_chat(self.chat_id) or {}).get("provider_session_id"))
         self._turn_has_output = self._delivered = False
         self.turn_started = time.time()
         await self.emit("turn.started", {}, False)
         if self._stopped.is_set():
+            if not continuation and not had_session:
+                self._recap_pending = True
             return
-        prompt = note = None
+        prompt = note = handoff = None
         if not continuation:
             # What the agent's routines delivered here since its last turn, so
             # the person's answer to a report reaches an agent that has read it.
             lead = residents.notes_block(residents.pop_notes(self.db, self.chat_id))
-            handoff, self._handoff = self._handoff, None
+            handoff = self._handoff
             self._surface_pending, surface = self._surface_note(text)
             prompt, self._recap = f"{handoff or self._recap or ''}{lead}{surface}{text}", None
             note = getattr(self.provider, "skills_note", None)
@@ -1718,6 +1742,8 @@ class ChatSession:
             res = (await self.provider.run_continuation() if continuation
                    else await self._run_provider(prompt, attachments))
         except Exception as exc:
+            if not continuation and not self._delivered and not self._turn_has_output and not had_session:
+                self._recap_pending = True
             if self._handover is not None:
                 # The interrupt the pool asked for, arriving as a crash. _run
                 # is about to reopen this turn on the next sign-in.
@@ -1727,6 +1753,13 @@ class ChatSession:
             await self.emit("turn.error", {"message": str(exc)}, True)
             await self._finish(last_preview=f"Error: {exc}"[:200])
             return
+        completed_clean = (
+            not res.is_error
+            and res.stop_reason != "interrupted"
+            and not self._stopped.is_set()
+        )
+        if handoff and (self._took_last or completed_clean) and self._handoff == handoff:
+            self._save_handoff(None)
         # The CLI was killed under the turn — a stray pkill, not anything the
         # turn did. Its session is on disk, so the turn is picked up again in a
         # new process instead of ending as an error the person has to answer.
@@ -1766,9 +1799,25 @@ class ChatSession:
                 await self._finish(last_preview=f"Error: {exc}"[:200])
                 return
         res, owner = await self._past_auth_failure(res, owner, text, prompt, attachments)
-        res, owner = await self._past_limit_blip(res, owner, prompt, attachments)
+        res, owner = await self._past_limit_blip(res, owner, prompt, attachments, text=text)
         res, owner = await self._past_network_loss(res, owner, text, prompt, attachments)
         self.last_active = time.monotonic()
+        completed_clean = (
+            not res.is_error
+            and res.stop_reason != "interrupted"
+            and not self._stopped.is_set()
+        )
+        accepted = (
+            self._delivered
+            or self._turn_has_output
+            or completed_clean
+            or had_session
+            or continuation
+        )
+        if not accepted:
+            self._recap_pending = True
+            if res.session_id:
+                self.dirty = True
         chat = self.db.get_chat(self.chat_id) or {}
         if (not self._stopped.is_set() and self._handover is None and res.is_error and LIMIT_BLIP_RE.search(res.error or "")
                 and self.pool_next and not chat.get("pool_pinned")
@@ -1777,7 +1826,7 @@ class ChatSession:
             self._limit_moves += 1
             log.warning("chat %s: account=%s refused the turn for its plan limit; handing it to the pool (%d/%d)",
                         self.chat_id, chat.get("account_id"), self._limit_moves, LIMIT_MOVES_MAX)
-            if res.session_id and owner:
+            if res.session_id and owner and accepted:
                 self._remember_session(owner, res.session_id)
             self._handover = (None, "limit")
             # A refusal before any work needs the original words and files;
@@ -1788,13 +1837,15 @@ class ChatSession:
             # reported as done, and no notification is sent for work that is
             # about to carry on somewhere else. What it spent before it was
             # stopped still counts.
+            if res.session_id and owner and accepted:
+                self._remember_session(owner, res.session_id)
             self.turn_started = None
             if res.cost_usd:
                 self.db.update_chat(self.chat_id, total_cost_usd=
                                     float(chat.get("total_cost_usd") or 0) + res.cost_usd)
             return
         fields: dict = {}
-        if res.session_id and owner:
+        if res.session_id and owner and accepted:
             # The user may have changed account while this turn was running.
             # Save under the provider's original owner before yielding again.
             self._remember_session(owner, res.session_id)
@@ -1846,17 +1897,32 @@ class ChatSession:
             chat = self.db.get_chat(self.chat_id)
             if chat is None:
                 break
+            if self._turn_has_output and res.session_id and owner:
+                self._remember_session(owner, res.session_id)
+            replay = prompt is not None and not self._turn_has_output
+            handoff: str | None = None
             if tries < AUTH_RETRY_MAX:
                 tries += 1
                 log.warning("chat %s: account=%s failed to authenticate; trying again on a new process (%d/%d)",
                             self.chat_id, chat.get("account_id"), tries, AUTH_RETRY_MAX)
                 if not await self._retry_delay(AUTH_RETRY_DELAY_S * tries):
                     break
-                again = prompt if prompt is not None else REVIVE_PROMPT
                 chat = self.db.get_chat(self.chat_id) or chat
-                if owner != self._provider_owner and not chat.get("provider_session_id"):
-                    recap = self._build_recap(text or "", handover=text is None)
-                    again = f"{recap or ''}{self._said_afresh(text) if text is not None else REVIVE_PROMPT}"
+                switched = owner != self._provider_owner or owner != self._session_owner(chat)
+                handoff = self._handoff
+                if not switched and chat.get("provider_session_id") and not replay:
+                    again, files = REVIVE_PROMPT, None
+                elif switched and chat.get("provider_session_id"):
+                    body = self._said_afresh(text) if replay else REVIVE_PROMPT
+                    again = f"{handoff or ''}{body}"
+                    files = attachments if replay else None
+                elif switched or not replay:
+                    recap = handoff or self._build_recap((text or "") if replay else "", handover=not replay)
+                    body = self._said_afresh(text) if replay else REVIVE_PROMPT
+                    again = f"{recap or ''}{body}"
+                    files = attachments if replay else None
+                else:
+                    again, files = prompt, attachments
             else:
                 nxt = None
                 if self.live_account:
@@ -1874,11 +1940,13 @@ class ChatSession:
                 chat = await self._rebind(chat, nxt, "auth")
                 # A move to another tool brings the old one's transcript note,
                 # which this path sends itself (only `_turn` reads `_handoff`).
-                handoff, self._handoff = self._handoff, None
-                recap = handoff or self._build_recap(text or "", handover=text is None)
-                body = self._said_afresh(text) if text is not None else REVIVE_PROMPT
+                handoff = self._handoff
+                recap = handoff or self._build_recap((text or "") if replay else "", handover=not replay)
+                body = self._said_afresh(text) if replay else REVIVE_PROMPT
                 again = f"{recap}{body}" if recap else body
+                files = attachments if replay else None
             if await self._retry_needs_handover(chat):
+                self._retry_handover = replay
                 break
             await self._swap_provider(chat)
             if self._stopped.is_set():
@@ -1886,7 +1954,7 @@ class ChatSession:
             owner = self._provider_owner
             self._recap = None
             try:
-                res = await self._run_provider(again, attachments)
+                res = await self._run_provider(again, files)
             except Exception as exc:
                 log.exception("turn crashed while retrying after an authentication failure")
                 from .providers.base import TurnResult
@@ -1895,6 +1963,12 @@ class ChatSession:
                 # exit 1 on the fresh process): keep counting it as one, so the
                 # loop still reaches the next sign-in instead of ending the turn.
                 res = TurnResult(None, None, None, None, None, True, str(exc), auth_failed=True)
+            if (
+                handoff
+                and (self._took_last or (not res.is_error and res.stop_reason != "interrupted" and not self._stopped.is_set()))
+                and self._handoff == handoff
+            ):
+                self._save_handoff(None)
         return res, owner
 
     async def _retry_delay(self, seconds: float) -> bool:
@@ -1912,7 +1986,7 @@ class ChatSession:
         return all(r.get("status") not in ("rejected",) and float(r.get("utilization") or 0) < 1.0
                    for r in rows)
 
-    async def _past_limit_blip(self, res, owner, prompt, attachments):
+    async def _past_limit_blip(self, res, owner, prompt, attachments, text=None):
         """One quiet retry for a limit refusal the account's windows do not back (A91)."""
         if (self._stopped.is_set() or not (res.is_error and LIMIT_BLIP_RE.search(res.error or ""))
                 or self._handover is not None):
@@ -1928,9 +2002,17 @@ class ChatSession:
             return res, owner
         # Read again: a settings change made during the wait must not be lost.
         chat = self.db.get_chat(self.chat_id) or chat
-        if owner != self._provider_owner and not chat.get("provider_session_id"):
-            recap = self._build_recap(prompt or "", handover=prompt is None)
-            prompt = f"{recap or ''}{prompt if prompt is not None else REVIVE_PROMPT}"
+        switched = owner != self._provider_owner or owner != self._session_owner(chat)
+        handoff = self._handoff
+        raw_text = prompt if text is None else text
+        again = prompt if prompt is not None else REVIVE_PROMPT
+        if switched and not chat.get("provider_session_id"):
+            recap = handoff or self._build_recap(raw_text or "", handover=raw_text is None)
+            body = self._said_afresh(raw_text) if raw_text is not None else REVIVE_PROMPT
+            again = f"{recap or ''}{body}"
+        elif switched and handoff:
+            body = self._said_afresh(raw_text) if raw_text is not None else REVIVE_PROMPT
+            again = f"{handoff}{body}"
         if await self._retry_needs_handover(chat):
             return res, owner
         await self._swap_provider(chat)
@@ -1939,11 +2021,17 @@ class ChatSession:
         owner = self._provider_owner
         self._recap = None
         try:
-            res = await self._run_provider(prompt if prompt is not None else REVIVE_PROMPT, attachments)
+            res = await self._run_provider(again, attachments)
         except Exception as exc:
             log.exception("turn crashed while retrying after a limit refusal")
             from .providers.base import TurnResult
             res = TurnResult(None, None, None, None, None, True, str(exc))
+        if (
+            handoff
+            and (self._took_last or (not res.is_error and res.stop_reason != "interrupted" and not self._stopped.is_set()))
+            and self._handoff == handoff
+        ):
+            self._save_handoff(None)
         return res, owner
 
     async def _past_network_loss(self, res, owner, text, prompt, attachments):
@@ -2014,8 +2102,12 @@ class ChatSession:
                 log.exception("turn crashed while picking up after a network loss")
                 res = TurnResult(None, None, None, None, None, True, str(exc))
                 break
-            if handoff and self._took_last:
-                self._handoff = None
+            if (
+                handoff
+                and (self._took_last or (not res.is_error and res.stop_reason != "interrupted" and not self._stopped.is_set()))
+                and self._handoff == handoff
+            ):
+                self._save_handoff(None)
         if self._stopped.is_set() and res.is_error and tries:
             # Stopped while it waited: a stop, not a failure.
             res = TurnResult(res.session_id, None, None, None, None, stop_reason="interrupted")
@@ -2159,6 +2251,26 @@ class ChatSession:
             chat = self.db.get_chat(self.chat_id)
             if chat is None:
                 return False
+            held_perm = (state or {}).get("perm_mode")
+            chat_perm = chat.get("perm_mode")
+            if isinstance(held_perm, str) and held_perm and held_perm != chat_perm:
+                if held.perm_stricter(chat_perm, held_perm):
+                    completed = set((state or {}).get("completed_delivery_ids") or [])
+                    for m in self.db.deliveries(self.chat_id, ("running",)):
+                        if m["turn_id"] in completed:
+                            await self._broadcast_delivery(self.db.delivery_state(m["seq"], "done"))
+                    await held.stop(self.chat_id)
+                    self.provider = self._provider_quota_owner = None
+                    await self._on_tasks([])
+                    if in_turn:
+                        raise RuntimeError("the held CLI ran with broader permissions than this chat allows")
+                    return False
+                if not in_turn:
+                    await held.stop(self.chat_id)
+                    self.provider = self._provider_quota_owner = None
+                    await self._on_tasks([])
+                    return False
+                self.dirty = True
             if self.provider is None:
                 self.provider = self._build_provider(chat)
             # Its background work was kept with it: without this the chat reads
@@ -2373,9 +2485,21 @@ def plain(text: str) -> str:
 def _preview(tool: str, inp: dict) -> str:
     if tool == "Bash":
         return (inp.get("command") or "")[:200]
+    if inp.get("permissions") is not None:
+        desc = structured_approval.describe_permissions(inp.get("permissions"))
+        reason = str(inp.get("reason") or "").strip()
+        parts = [p for p in (desc, reason) if p]
+        if parts:
+            return f"{tool} {' — '.join(parts)[:160]}"
+    reason = str(inp.get("reason") or "").strip()
     for key in ("file_path", "path", "pattern", "url", "query", "prompt", "description"):
         if inp.get(key):
-            return f"{tool} {str(inp[key])[:160]}"
+            val = str(inp[key]).strip()
+            if val:
+                text = f"{val} ({reason})" if reason and reason not in val else val
+                return f"{tool} {text[:160]}"
+    if reason:
+        return f"{tool} {reason[:160]}"
     return tool
 
 

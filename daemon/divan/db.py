@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS chats (
   total_cost_usd REAL DEFAULT 0,
   pinned INTEGER DEFAULT 0,
   archived INTEGER DEFAULT 0,
+  handoff_note TEXT,
   created_at REAL, updated_at REAL
 );
 CREATE TABLE IF NOT EXISTS events (
@@ -702,7 +703,8 @@ class DB:
                               # what filed the chat (`file_chat`): 'work' or 'folder'
                               ("project_by", "TEXT"),
                               # a job's own chat, kept out of sight (`BACKGROUND_OPENERS`)
-                              ("background", "INTEGER DEFAULT 0")):
+                              ("background", "INTEGER DEFAULT 0"),
+                              ("handoff_note", "TEXT")):
                 if col not in have:
                     self._c.execute(f"ALTER TABLE chats ADD COLUMN {col} {decl}")
             if "project_by" not in have:
@@ -878,7 +880,8 @@ class DB:
             "agent_id": None, "pool_pinned": 0, "project_set": 0, "owner": None,
             "status": "idle", "last_preview": "", "max_turns": None,
             "max_budget_usd": None, "total_cost_usd": 0.0, "pinned": 0,
-            "archived": 0, "background": 0, "created_at": now, "updated_at": now, "session_ids": "{}",
+            "archived": 0, "background": 0, "handoff_note": None,
+            "created_at": now, "updated_at": now, "session_ids": "{}",
         }
         chat.update({k: v for k, v in kw.items() if k in chat})
         chat.update(_scrubbed(chat, ROW_TEXT))
@@ -896,7 +899,7 @@ class DB:
                    "provider_session_id", "status", "last_preview", "max_turns",
                    "max_budget_usd", "total_cost_usd", "pinned", "archived", "session_ids",
                    "account_id", "agent_id", "pool_pinned", "owner", "title_by", "named_at",
-                   "background"}
+                   "background", "handoff_note"}
         fields = {k: v for k, v in fields.items() if k in allowed}
         fields.update(_scrubbed(fields, ROW_TEXT))
         if "archived" in fields and not fields["archived"]:
@@ -938,7 +941,7 @@ class DB:
         account signing in again clears these on every chat bound to it, and
         that bookkeeping is not news for the lists.
         """
-        allowed = {"session_ids", "provider_session_id"}
+        allowed = {"session_ids", "provider_session_id", "handoff_note"}
         fields = {k: v for k, v in fields.items() if k in allowed}
         if not fields:
             return self.get_chat(cid)

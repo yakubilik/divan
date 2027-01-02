@@ -742,8 +742,8 @@ function Marked({ text, stars }: { text: string; stars?: boolean }) {
     : <Text key={i}>{p.text}</Text>)}</>;
 }
 
-export function ApprovalCard({ tool, input, preview, danger, decision, why, onDecide, cwd, reason }: {
-  tool: string; input?: any; preview: string; danger: boolean; decision: string | null; why?: string | null; cwd?: string; reason?: string | null;
+export function ApprovalCard({ tool, input, structured, preview, danger, decision, why, onDecide, cwd, reason }: {
+  tool: string; input?: any; structured?: boolean; preview: string; danger: boolean; decision: string | null; why?: string | null; cwd?: string; reason?: string | null;
   onDecide: (d: 'allow' | 'allow_session' | 'deny', response?: ApprovalResponse) => void | Promise<void>;
 }) {
   const T = useT();
@@ -797,7 +797,7 @@ export function ApprovalCard({ tool, input, preview, danger, decision, why, onDe
     );
   }
 
-  if (structuredInput(input)) return <View style={{ backgroundColor: c.card, borderWidth: 1, borderColor: c.lineStrong, borderRadius: 14, padding: 12, gap: 10 }}>
+  if (structuredInput(input, structured)) return <View style={{ backgroundColor: c.card, borderWidth: 1, borderColor: c.lineStrong, borderRadius: 14, padding: 12, gap: 10 }}>
     <Text>{tool}</Text><ApprovalForm input={input} onDecide={onDecide} />
   </View>;
 

@@ -30,6 +30,7 @@ import { widgetOf } from '../../src/widgets';
 import { chatOptionAnswers } from '../../src/option-answers';
 import { orbOfTool, orbOfTurn } from '../../src/orb';
 import { ApprovalCard, AssistantText, CardLink, ConnectionBanner, LearnedNote, SwitchNote, ThinkingRow, ToolCard, ToolGroup, TaskStack, TranscriptSkeleton, TurnFooter, UserBubble, WorkingRow } from '../../src/components/chat';
+import { structuredInput } from '../../src/approval-input';
 import { useDivanView, useQueueWhile } from '../../src/queue';
 import { client } from '../../src/ws';
 import { PressWatch } from '../../src/press';
@@ -805,11 +806,11 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
         </View>
       );
       case 'approval': return (
-        <ApprovalCard tool={item.data.tool} input={item.data.input} preview={item.data.preview} danger={item.data.danger} decision={item.decision ?? null} why={item.why ?? null} cwd={chat?.cwd} reason={item.data.reason}
+        <ApprovalCard tool={item.data.tool} input={item.data.input} structured={item.data.structured} preview={item.data.preview} danger={item.data.danger} decision={item.decision ?? null} why={item.why ?? null} cwd={chat?.cwd} reason={item.data.reason}
           onDecide={(d, response) => respond(id!, item.data.request_id, d, response).catch((e) => {
             // A form says it in its own line; the plain card has a dialog. Both
             // are told it failed, so their buttons can be pressed again.
-            if (item.data.input?.kind !== 'mcp_elicitation' && item.data.input?.kind !== 'user_input') alert(T('error'), errText(e?.code, e?.message));
+            if (!structuredInput(item.data.input, item.data.structured)) alert(T('error'), errText(e?.code, e?.message));
             throw e;
           })} />
       );

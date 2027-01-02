@@ -23,6 +23,9 @@ DROPPED_NOTE = "The daemon restarted while this was waiting, so the request was 
 EXPIRED_TO_AGENT = ("Nobody answered the permission request on the phone in time, so it was NOT "
                     "approved and did not run. Do not run it, or anything that does the same, "
                     "another way; tell the user it is waiting for their approval.")
+# How long an explicit plan/quota refusal holds the sign-in's five-hour window
+# until a live usage poll replaces it with the service's own figures.
+QUOTA_HOLD_S = 3600
 
 
 @dataclass
@@ -255,20 +258,25 @@ class Provider(ABC):
         has no review."""
         return None
 
-    async def approve(self, tool: str, tool_input: dict, reason: str | None, hazard: str | None | bool = False):
+    async def approve(self, tool: str, tool_input: dict, reason: str | None,
+                      hazard: str | None | bool = False, *, structured: bool = False):
         """Ask for an approval, handing on what the command guard found
-        (`hazard`: a reason, None for nothing, False when nobody looked) to an
-        approval function that takes it. One written for three arguments is
-        called with three."""
-        if hazard is not False:
-            try:
-                takes = len(inspect.signature(self.approval).parameters) >= 4 or any(
-                    p.kind is p.VAR_POSITIONAL for p in inspect.signature(self.approval).parameters.values())
-            except (TypeError, ValueError):
-                takes = False
-            if takes:
-                return await self.approval(tool, tool_input, reason, hazard)
-        return await self.approval(tool, tool_input, reason)
+        (`hazard`: a reason, None for nothing, False when nobody looked) and
+        whether the request is a provider-initiated structured form to an
+        approval function that takes them."""
+        takes_hazard = False
+        takes_structured = False
+        try:
+            params = inspect.signature(self.approval).parameters.values()
+            pos = [p for p in params if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
+            takes_hazard = len(pos) >= 4 or any(p.kind is p.VAR_POSITIONAL for p in params)
+            takes_structured = any(p.name == "structured" for p in params)
+        except (TypeError, ValueError):
+            pass
+        kw = {"structured": True} if (structured and takes_structured) else {}
+        if hazard is not False and takes_hazard:
+            return await self.approval(tool, tool_input, reason, hazard, **kw)
+        return await self.approval(tool, tool_input, reason, **kw)
 
     def scratch_dir(self) -> str | None:
         """The chat's own temp folder, its CLI's TMPDIR; None without a chat.

@@ -14,6 +14,45 @@ def invalid(message: str) -> Err:
     return Err("invalid_approval_response", message)
 
 
+def describe_permissions(perms: object) -> str:
+    """Render a tool permission object as readable text; '' when empty."""
+    parts: list[str] = []
+
+    def walk(prefix: str, val: object) -> None:
+        if val is None or val is False:
+            return
+        if val is True:
+            if prefix:
+                parts.append(prefix)
+            return
+        if isinstance(val, str):
+            s = val.strip()
+            if s:
+                parts.append(f"{prefix}: {s}" if prefix else s)
+            return
+        if isinstance(val, (int, float)):
+            parts.append(f"{prefix}: {val}" if prefix else str(val))
+            return
+        if isinstance(val, (list, tuple)):
+            items = [
+                str(x).strip()
+                for x in val
+                if x is not None and x is not False and str(x).strip()
+            ]
+            if items:
+                joined = ", ".join(items)
+                parts.append(f"{prefix}: {joined}" if prefix else joined)
+            return
+        if isinstance(val, dict):
+            for k, v in val.items():
+                key = str(k).strip()
+                if key:
+                    walk(f"{prefix}.{key}" if prefix else key, v)
+
+    walk("", perms)
+    return "; ".join(parts)
+
+
 def check_request(request: dict) -> None:
     """Only advertise fields the Divan form can actually render safely."""
     kind = request.get("kind")

@@ -80,7 +80,7 @@ def test_a_timed_out_request_is_told_as_such(tmp_path):
 def test_a_structured_request_still_cancels_on_timeout(tmp_path):
     db = DB(tmp_path / "db.sqlite")
     s = _session(db, 0.05)
-    decision = asyncio.run(s._approval("Questions", {"kind": "user_input", "questions": []}, None))
+    decision = asyncio.run(s._approval("Questions", {"kind": "user_input", "questions": []}, None, structured=True))
     assert decision == "deny"
 
 
