@@ -38,7 +38,7 @@ import re
 import stat
 import subprocess
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Optional, Tuple
 
 SITE_DIR = Path("/Users/Shared/divan/site")
 CONF_DIR = Path("/etc/divan-people")
@@ -157,9 +157,6 @@ MESSAGES_DEFAULT: dict = {
             "4. If there is nothing to ask, ask nothing: say in one line how much space you freed "
             "and the folder's new size, and stop.\n\n"
             "Do not touch project code, memory files, or the .divan and .claude folders."),
-        "demo_prompt": (
-            "This is an example, not a real clean-up. Run no command. Only write: \"{question}\" "
-            "and below it one line: \"~/example-file.zip, 3 GB, an old download\"."),
     },
     # A new production request, said to the admin by their Hermes in its home
     # chat (requests_admin.py notify): one `notice` per request, blank lines
@@ -424,10 +421,16 @@ def messages(pack: Path) -> dict:
 
 
 def fill(text: str, **values) -> str:
-    """{name} fields replaced by values; nothing else in the text is read."""
-    for k, v in values.items():
-        text = text.replace("{" + k + "}", str(v))
-    return text
+    """{name} fields replaced in one pass: braces inside a value stay as they are."""
+    return re.sub(r"\{([a-z_]+)\}", lambda m: str(values.get(m.group(1), m.group(0))), text)
+
+
+def main_checkout(here: Optional[Path] = None) -> Path:
+    """The main checkout of the repository `here` is in, even from a worktree."""
+    base = here or Path(__file__).resolve().parent
+    r = subprocess.run(["git", "-C", str(base), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                       capture_output=True, text=True)
+    return Path(r.stdout.strip()).parent if r.returncode == 0 and r.stdout.strip() else base.parent.parent
 
 
 # --- the root-owned copy --------------------------------------------------------------------
@@ -512,13 +515,3 @@ def read_messages(path: Optional[Path] = None) -> dict:
         return _merge(MESSAGES_DEFAULT, raw, "messages.")
     except SiteError:
         return copy.deepcopy(MESSAGES_DEFAULT)
-
-
-def limits(text: str) -> List[Tuple[str, int]]:
-    """'NAME GB' pairs of limits.conf, in order; anything else is skipped."""
-    out = []
-    for ln in text.splitlines():
-        parts = ln.split()
-        if len(parts) == 2 and (NAME_RE.match(parts[0]) or parts[0] == "default") and parts[1].isdigit():
-            out.append((parts[0], int(parts[1])))
-    return out

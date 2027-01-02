@@ -29,8 +29,6 @@ Three kinds of finding, because three different things went wrong before:
               rather than prose — a language detector needs the language in it —
               and a marked block (`audit: language-data`, below) excuses the
               lines of a file that are data while the rest of it is still read.
-              PENDING is the list of client files still to be sorted into one
-              or the other; a finding there is printed and does not fail the scan.
 
 History is scanned but never rewritten: `--history` reports the commit a blob
 belongs to and stops there. Rewriting published history is a decision for a
@@ -202,9 +200,6 @@ DATA_END = re.compile(r"\baudit:\s*end-language-data\b")
 # language finding in it is printed and counted but does not fail the scan. A
 # file that is not listed fails as before, and so does a secret or a personal
 # finding in one that is. The list only shrinks, and it is empty now: every
-# client file has been sorted. Keep it empty.
-PENDING: tuple[str, ...] = ()
-
 # The scan cannot scan itself. These three hold the patterns, the samples the
 # patterns are tested against, and the report of what was found — every one of
 # which has to contain the shape of the thing it is about. They are exempt from
@@ -297,7 +292,7 @@ def scan_text(path: str, text: str, where: str) -> list[dict]:
     allowed = ALLOW.get(path)
     blocks, faults = data_blocks(text)
     for f in faults:
-        out.append({"kind": "marker", "where": where, "path": path, "pending": False, **f})
+        out.append({"kind": "marker", "where": where, "path": path, **f})
     inside = {n for b in blocks for n in range(b["start"] + 1, b["end"])}
     for i, line in enumerate(text.splitlines(), 1):
         for name, (rx, kind) in COMPILED.items():
@@ -307,15 +302,14 @@ def scan_text(path: str, text: str, where: str) -> list[dict]:
             if kind == "language" and (allowed or i in inside):
                 continue
             out.append({"kind": kind, "rule": name, "where": where, "path": path,
-                        "line": i, "match": m.group(0)[:80],
-                        "pending": kind == "language" and path in PENDING})
+                        "line": i, "match": m.group(0)[:80]})
         if allowed or i in inside or not ESCAPE.search(line):
             continue
         plain = decode_escapes(line)
         m = TURKISH_IN_WORD.search(plain) or COMPILED["turkish-word"][0].search(plain)
         if m and not COMPILED["turkish-word"][0].search(line):
             out.append({"kind": "language", "rule": "turkish-escaped", "where": where, "path": path,
-                        "line": i, "match": m.group(0)[:80], "pending": path in PENDING})
+                        "line": i, "match": m.group(0)[:80]})
     return out
 
 
@@ -495,9 +489,7 @@ def main() -> int:
     findings = scan_tracked(a.rev)
     if a.introduced:
         findings += scan_introduced(a.introduced, a.rev)
-    pending = sum(1 for f in findings if f.get("pending"))
-    worktree = len(findings) - pending
-    tracked = len(findings)
+    worktree = tracked = len(findings)
     if a.history:
         findings += scan_history()
 
@@ -512,10 +504,8 @@ def main() -> int:
             print(f"\n── {kind}: {len(hits)}")
             for f in hits:
                 blob = f" blob {f['blob'][:12]}" if f.get("blob") else ""
-                later = "  (pending)" if f.get("pending") and f["where"] == "worktree" else ""
-                print(f"   [{f['where']}]{blob} {f['path']}:{f['line']}  {f['rule']}  {f['match']!r}{later}")
+                print(f"   [{f['where']}]{blob} {f['path']}:{f['line']}  {f['rule']}  {f['match']!r}")
         print(f"\n{worktree} finding(s) in tracked files"
-              + (f", {pending} more pending in files listed in PENDING" if pending else "")
               + (f", {len(findings) - tracked} in history" if a.history else ""))
         if a.history and len(findings) > tracked:
             print("History is not rewritten by this script. See docs/audit/ for the remedy.")

@@ -1,8 +1,6 @@
 """The admin's side of people's production requests (divan-request).
 
-    divan-people requests list [--new] [--once]
-                                        every request (--new: only unanswered;
-                                        --once: each one only the first time)
+    divan-people requests list [--new]  every request (--new: only unanswered)
     divan-people requests list --json   every request that can be read, as
                                         JSON for the admin's daemon (below)
     divan-people requests show ID       one request: what, why, the commits
@@ -15,9 +13,9 @@
                                         say no, and why
     divan-people requests done ID [--note TEXT]
                                         it is in production
-    divan-people requests notify        the requests `list --new --once` would
-                                        print, said by the admin's Hermes in its
-                                        home chat as its own message (if any)
+    divan-people requests notify        unannounced new requests, said by the
+                                        admin's Hermes in its home chat as its
+                                        own message (if any)
     divan-people requests watch         install the launchd jobs that run
                                         `notify` when a person's folder changes
 
@@ -442,7 +440,7 @@ def all_requests():
 
 def read_told() -> dict:
     """The requests the admin was told of, by `person/id` (shared by `notify`
-    and `list --once`)."""
+    `notify`)."""
     try:
         told = json.loads(TOLD.read_text())
     except (OSError, ValueError):
@@ -505,10 +503,7 @@ def their_words(text: str, limit: int) -> str:
     return one[:limit] + ("\u2026" if len(one) > limit else "")
 
 
-def fill(template: str, **values) -> str:
-    """{name} fields filled in one pass: braces in a value (a person's words)
-    are left as they are, never filled in turn."""
-    return re.sub(r"\{([a-z_]+)\}", lambda m: str(values.get(m.group(1), m.group(0))), template)
+fill = sitepack.fill
 
 
 def notice_item(words: dict, person: str, rid: str, req: dict, dgst: str = "", tip: str = "") -> str:
@@ -551,11 +546,10 @@ def listing() -> dict:
 
 def cmd_list(a) -> None:
     if a.json:
-        if a.new or a.once:
-            raise Refused("--json lists every request; it takes no --new or --once")
+        if a.new:
+            raise Refused("--json lists every request; it takes no --new")
         print(json.dumps(listing(), ensure_ascii=False))
         return
-    told = read_told() if a.once else {}
     shown, out = 0, []
     for person, rid, req, st, bad in all_requests():
         if bad:
@@ -564,14 +558,11 @@ def cmd_list(a) -> None:
             continue
         if a.new and st["state"] != "new":
             continue
-        if a.once and told.get(f"{person}/{rid}"):
-            continue
         try:
             dgst, tip = listed_info(folder(person, rid), req)
             record_seen(f"{person}/{rid}", dgst, tip, replace=False)
         except (Refused, OSError):
             tip = ""
-        told[f"{person}/{rid}"] = 1
         shown += 1
         out.append(f"{person}/{rid}  {st['state']}  {req['repo']}: {req['title']}"
                    + (f"  [{tip[:12]}]" if tip else "")
@@ -581,8 +572,6 @@ def cmd_list(a) -> None:
             out.append(f"    {person} asks: {why[:300]}{'…' if len(why) > 300 else ''}")
     if out:
         print("\n".join(out))
-    if a.once:
-        write_told(told)
     if not shown and not a.new:
         print("no requests")
 
@@ -976,7 +965,7 @@ def watch_jobs(main: Path) -> list:
         "StandardOutPath": log, "StandardErrorPath": log})) for label, cmd, paths in jobs]
 
 
-def load_agent(label: str, plist: Path, body: bytes) -> bool:
+def load_agent(label: str, plist: Path, body: bytes, *, bootstrap: bool = True) -> bool:
     """Write a LaunchAgent and (re)load it when it changed or is not loaded.
     True when something was done."""
     domain = f"gui/{os.getuid()}"
@@ -984,12 +973,15 @@ def load_agent(label: str, plist: Path, body: bytes) -> bool:
         same = plist.read_bytes() == body
     except OSError:
         same = False
-    if same and subprocess.run(["launchctl", "print", f"{domain}/{label}"], capture_output=True).returncode == 0:
+    if same and (not bootstrap
+                 or subprocess.run(["launchctl", "print", f"{domain}/{label}"], capture_output=True).returncode == 0):
         return False
     plist.parent.mkdir(parents=True, exist_ok=True)
     tmp = plist.with_name(plist.name + ".tmp")
     tmp.write_bytes(body)
     os.replace(tmp, plist)
+    if not bootstrap:
+        return True
     subprocess.run(["launchctl", "bootout", f"{domain}/{label}"], capture_output=True)
     for _ in range(6):       # bootout finishes after it returns
         r = subprocess.run(["launchctl", "bootstrap", domain, str(plist)], capture_output=True, text=True)
@@ -997,6 +989,9 @@ def load_agent(label: str, plist: Path, body: bytes) -> bool:
             return True
         time.sleep(1)
     raise Refused(f"launchctl would not load {label}: {(r.stderr or r.stdout).strip()[:300]}")
+
+
+main_checkout = sitepack.main_checkout
 
 
 def cmd_watch(a) -> None:
@@ -1013,20 +1008,13 @@ def cmd_watch(a) -> None:
             print(f"{label}: watching {', '.join(paths) or 'nothing yet'}")
 
 
-def main_checkout() -> Path:
-    """The main checkout of the repository this file is in, also when it runs
-    from a worktree that goes away."""
-    r = git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=HERE, check=False)
-    return Path(r.stdout.strip()).parent if r.returncode == 0 else HERE.parent.parent
-
-
 CLI = str(HERE / "divan-people")
 
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="divan-people requests", description=__doc__.split("\n")[0], allow_abbrev=False)
     sub = p.add_subparsers(dest="cmd", required=True)
-    s = sub.add_parser("list"); s.add_argument("--new", action="store_true"); s.add_argument("--once", action="store_true")
+    s = sub.add_parser("list"); s.add_argument("--new", action="store_true")
     s.add_argument("--json", action="store_true", help="every readable request, as JSON (the admin's daemon reads it)")
     s.set_defaults(fn=cmd_list)
     s = sub.add_parser("show"); s.add_argument("id"); s.set_defaults(fn=cmd_show)

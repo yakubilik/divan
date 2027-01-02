@@ -50,6 +50,7 @@ with the launchd label that checkout's `divan install` writes):
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import plistlib
@@ -212,43 +213,16 @@ def panel_stale(head: str) -> str | None:
 
 
 def build_panel(head: str) -> None:
-    npm = os.environ.get("DIVAN_NPM") or shutil.which("npm")
-    if not npm:
-        fail("npm not found")
-    web = REPO / "web"
-    if not (web / "package.json").exists():
-        fail(f"{web} has no package.json to build")
-
-    def run(*args: str) -> None:
-        print(f"$ npm {' '.join(args)}", flush=True)
-        r = subprocess.run([npm, *args], cwd=str(web), stdout=sys.stdout, stderr=subprocess.STDOUT,
-                           timeout=900)
-        if r.returncode != 0:
-            fail(f"npm {args[0]} exited {r.returncode}")
-
-    run("ci" if (web / "package-lock.json").exists() else "install", "--no-audit", "--no-fund")
-    tmp = PANEL.parent / f"webui.build-{int(time.time())}"
-    shutil.rmtree(tmp, ignore_errors=True)
-    try:
-        run("run", "build", "--", "--outDir", str(tmp), "--emptyOutDir")
-        if not (tmp / "index.html").exists():
-            fail("the panel build produced no index.html")
-        (tmp / "build.json").write_text(json.dumps({"sha": head, "built_at": time.time()}, indent=1))
-    except BaseException:
-        shutil.rmtree(tmp, ignore_errors=True)
-        raise
-    # two renames, old one first: the served path is never half-written
-    old = PANEL.parent / f"webui.bak-{int(time.time())}"
-    try:
-        if PANEL.exists():
-            PANEL.rename(old)
-        tmp.rename(PANEL)
-    except OSError as e:
-        if old.exists() and not PANEL.exists():
-            old.rename(PANEL)
-        shutil.rmtree(tmp, ignore_errors=True)
-        fail(f"could not swap the panel in: {e}")
-    shutil.rmtree(old, ignore_errors=True)
+    daemon_src = Path(__file__).resolve().parents[2] / "daemon"
+    if not (daemon_src / "divan" / "updater.py").exists():
+        daemon_src = REPO / "daemon"
+    if str(daemon_src) not in sys.path:
+        sys.path.insert(0, str(daemon_src))
+    from divan import updater
+    updater.PANEL_DIR = PANEL
+    ok, detail = asyncio.run(updater.build_panel(REPO))
+    if not ok:
+        fail(detail)
     print(f"panel built at {head[:7]}", flush=True)
 
 

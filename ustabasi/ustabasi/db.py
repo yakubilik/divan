@@ -19,8 +19,6 @@ CREATE TABLE IF NOT EXISTS tickets (
   repo        TEXT NOT NULL,
   base_branch TEXT NOT NULL DEFAULT 'main',
   priority    INTEGER NOT NULL DEFAULT 5,
-  lane        TEXT,                           -- at most one ticket of a lane is ever in flight
-  depends_on  INTEGER,                        -- never started before that ticket is done
   status      TEXT NOT NULL DEFAULT 'queued',  -- queued running done blocked failed cancelled held
   stage       TEXT NOT NULL DEFAULT 'worker',  -- worker triage check verifier
   round       INTEGER NOT NULL DEFAULT 1,
@@ -37,48 +35,8 @@ CREATE TABLE IF NOT EXISTS tickets (
   notes       TEXT NOT NULL DEFAULT '[]',      -- JSON list of {ts, from, text}
   report      TEXT,                            -- JSON: last worker report
   verdict     TEXT,                            -- JSON: last verifier verdict
-  triage      TEXT,                            -- JSON: last triage result {resolved, remaining}
-  triage_round INTEGER NOT NULL DEFAULT 0,     -- round triage last ran in (0 = never)
-  triage_runs INTEGER NOT NULL DEFAULT 0,      -- times it ran in THAT round; the unit is the
-                                               -- block, not the round (TRIAGE_RUNS_PER_ROUND)
-  triage_kind TEXT,                            -- what the triage stage is looking at: 'blocked'
-                                               -- (a worker's questions) or 'ceiling' (out of rounds)
-  merge_round INTEGER NOT NULL DEFAULT 0,      -- round that is the automatic merge-only one
-                                               -- (0 = never); that round skips the verifier
-  merge_rounds INTEGER NOT NULL DEFAULT 0,     -- how many were ever started for this ticket;
-                                               -- the stop that keeps a conflict from looping
-                                               -- (MERGE_ROUNDS_PER_TICKET)
-  base_check_round INTEGER NOT NULL DEFAULT 0, -- round whose check runs on the branch with the
-                                               -- base just merged in, before the merge into it
-                                               -- (0 = none pending)
-  ceiling_round INTEGER NOT NULL DEFAULT 0,    -- round the runtime-ceiling hits below belong to
-  ceiling_hits INTEGER NOT NULL DEFAULT 0,     -- times the worker ran out of clock IN that round;
-                                               -- past max_ceiling_hits the card is too big
-  check_retry_round INTEGER NOT NULL DEFAULT 0, -- round whose check ran out of clock with no
-                                               -- failing test and got its one uncounted retry
-  merge_repair_round INTEGER NOT NULL DEFAULT 0, -- round a merge-only round's red check with a
-                                               -- named failing test sent to the worker (0 = never;
-                                               -- once per ticket)
-  needs_device INTEGER NOT NULL DEFAULT 0,     -- 1 while the open question needs a device in
-                                               -- the owner's hand: one evening reminder, not hourly
-  block_criterion INTEGER,                     -- the one card criterion the last block was about,
-                                               -- from the worker's blocked report (NULL = none or several)
-  criteria_bounces INTEGER NOT NULL DEFAULT 0, -- times a `done` report was handed straight back
-                                               -- because its own criteria list said untested
-                                               -- (CRITERIA_BOUNCES_PER_TICKET)
-  coverage_round INTEGER NOT NULL DEFAULT 0,   -- round whose verifier was re-run because its pass
-                                               -- left done criteria without a finding (0 = never)
-  coverage_gap TEXT,                           -- JSON list: the criteria that first verdict skipped
   escalation  TEXT,                            -- why it is blocked / failed
-  restart_requested INTEGER NOT NULL DEFAULT 0,
-  session_id  TEXT,                            -- Claude session the worker runs in; reused across
-                                               -- restarts so an interrupted run continues instead
-                                               -- of re-deriving everything from scratch
-  session_account TEXT,                        -- account whose config dir holds that session
-  grace_at    REAL,                            -- when the runtime ceiling asked it to wrap up
-  wake_at     REAL                             -- a worker that reported `waiting` asked not to be
-                                               -- looked at before this; a hold, not a block, so
-                                               -- nobody is told and nothing goes red
+  restart_requested INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS events (
   id        INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -87,6 +45,7 @@ CREATE TABLE IF NOT EXISTS events (
   kind      TEXT NOT NULL,
   msg       TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS events_ticket ON events (ticket_id, id);
 CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
   value TEXT
@@ -111,23 +70,33 @@ CREATE INDEX IF NOT EXISTS notifications_ticket ON notifications (ticket_id, ts)
 # leaves an existing table alone, so they have to be added by hand.
 MIGRATIONS = [
     ("tickets", "idempotency_key", "TEXT"),
+    # JSON: last triage result {resolved, remaining}, and the round triage last ran in (0 = never)
     ("tickets", "triage", "TEXT"),
     ("tickets", "triage_round", "INTEGER NOT NULL DEFAULT 0"),
+    # Claude session the worker runs in (reused across restarts) and the account holding it
     ("tickets", "session_id", "TEXT"),
     ("tickets", "session_account", "TEXT"),
     # JSON [session_id, account]: the ticket's session on the other tool (Claude or Gemini),
     # kept while it runs on this one and resumed when it moves back (supervisor._session_args)
     ("tickets", "other_session", "TEXT"),
+    # when the runtime ceiling asked it to wrap up
     ("tickets", "grace_at", "REAL"),
+    # at most one ticket of a lane is ever in flight; depends_on never starts before that ticket is done
     ("tickets", "lane", "TEXT"),
     ("tickets", "depends_on", "INTEGER"),
+    # a worker that reported `waiting` asked not to be looked at before this (hold, not block)
     ("tickets", "wake_at", "REAL"),
+    # times triage ran in THAT round (TRIAGE_RUNS_PER_ROUND)
     ("tickets", "triage_runs", "INTEGER NOT NULL DEFAULT 0"),
+    # automatic merge-only round (0 = never, skips verifier) and total merge rounds started
     ("tickets", "merge_round", "INTEGER NOT NULL DEFAULT 0"),
     ("tickets", "merge_rounds", "INTEGER NOT NULL DEFAULT 0"),
+    # times a `done` report was handed straight back for untested criteria (CRITERIA_BOUNCES_PER_TICKET)
     ("tickets", "criteria_bounces", "INTEGER NOT NULL DEFAULT 0"),
+    # round the runtime-ceiling hits belong to, and how many times the worker hit clock in it
     ("tickets", "ceiling_round", "INTEGER NOT NULL DEFAULT 0"),
     ("tickets", "ceiling_hits", "INTEGER NOT NULL DEFAULT 0"),
+    # what the triage stage is looking at ('blocked', 'ceiling', or 'red')
     ("tickets", "triage_kind", "TEXT"),
     ("tickets", "merge_wait_since", "REAL"),
     # The question as the owner reads it, when it is not the escalation itself.
@@ -197,10 +166,15 @@ MIGRATIONS = [
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
+    have_by_table: dict[str, set[str]] = {}
     for table, column, decl in MIGRATIONS:
-        have = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+        have = have_by_table.get(table)
+        if have is None:
+            have = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+            have_by_table[table] = have
         if column not in have:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+            have.add(column)
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_ticket_request ON tickets(idempotency_key) "
                  "WHERE idempotency_key IS NOT NULL")
 

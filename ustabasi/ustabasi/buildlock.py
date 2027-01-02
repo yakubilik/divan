@@ -32,12 +32,11 @@ def lock_path() -> Path:
     return config.paths()["build_lock"]
 
 
-def holder() -> dict | None:
-    """Who holds the lock right now, as written down by the holder; None when it is free."""
-    p = lock_path()
-    if not p.exists():
+def holder_of(path: Path) -> dict | None:
+    """Who holds `path` right now, as written down by the holder; None when it is free."""
+    if not path.exists():
         return None
-    with open(p, "a+") as f:
+    with open(path, "a+") as f:
         try:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -50,11 +49,67 @@ def holder() -> dict | None:
     return None
 
 
+def holder() -> dict | None:
+    """Who holds the lock right now, as written down by the holder; None when it is free."""
+    return holder_of(lock_path())
+
+
 #: what `run(..., wait=False)` returns when another build holds the lock
 BUSY_EXIT = 75
 
 #: how often a build holding the lock looks again for a running check
 CHECK_POLL_SECONDS = 15
+
+
+def acquire_lock(path: Path, *, label: str, busy_line: str, got_noun: str, err, wait: bool = True):
+    """Open and lock `path`, printing wait diagnostics on `err`; returns None on `--no-wait` busy."""
+    config.ensure_dirs()
+    f = open(path, "a+")             # never truncated before it is ours: the holder's line is in it
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        f.seek(0)
+        who = f.read().strip() or "unknown"
+        msg = busy_line.format(who=who)
+        if not wait:
+            err.write(f"{label}: {msg}; not waiting\n")
+            f.close()
+            return None
+        err.write(f"{label}: {msg}; waiting\n")
+        err.flush()
+        start = time.time()
+        fcntl.flock(f, fcntl.LOCK_EX)
+        err.write(f"{label}: got the {got_noun} after {int(time.time() - start)}s\n")
+        err.flush()
+    return f
+
+
+def write_holder(f, record: dict) -> None:
+    f.seek(0)
+    f.truncate()
+    f.write(json.dumps(record))
+    f.flush()
+
+
+def run_locked_child(argv: list[str], *, label: str, err) -> int:
+    proc = None
+
+    def relay(signum, _frame):
+        if proc is not None and proc.poll() is None:
+            proc.send_signal(signum)
+
+    for s in STOP_SIGNALS:
+        signal.signal(s, relay)
+    try:
+        proc = subprocess.Popen(argv)
+    except OSError as e:
+        err.write(f"{label}: cannot start {argv[0]}: {e}\n")
+        return 127
+    while True:
+        try:
+            return proc.wait()
+        except InterruptedError:
+            continue
 
 
 def running_checks() -> list[int]:
@@ -105,43 +160,12 @@ def run(argv: list[str], err=None, wait: bool = True) -> int:
     if not argv:
         err.write("build-lock: no command given (usage: ustabasi build-lock -- <cmd> ...)\n")
         return 2
-    config.ensure_dirs()
-    f = open(lock_path(), "a+")      # never truncated before it is ours: the holder's line is in it
-    try:
-        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        f.seek(0)
-        if not wait:
-            err.write(f"build-lock: another build holds the lock ({f.read().strip() or 'unknown'}); not waiting\n")
-            f.close()
-            return BUSY_EXIT
-        err.write(f"build-lock: another build holds the lock ({f.read().strip() or 'unknown'}); waiting\n")
-        err.flush()
-        start = time.time()
-        fcntl.flock(f, fcntl.LOCK_EX)
-        err.write(f"build-lock: got the lock after {int(time.time() - start)}s\n")
-        err.flush()
-    f.seek(0)
-    f.truncate()
-    f.write(json.dumps({"pid": os.getpid(), "since": time.time(), "cwd": os.getcwd(),
-                        "cmd": " ".join(argv)[:300]}))
-    f.flush()
+    f = acquire_lock(lock_path(), label="build-lock",
+                     busy_line="another build holds the lock ({who})",
+                     got_noun="lock", err=err, wait=wait)
+    if f is None:
+        return BUSY_EXIT
+    write_holder(f, {"pid": os.getpid(), "since": time.time(), "cwd": os.getcwd(),
+                     "cmd": " ".join(argv)[:300]})
     wait_for_checks(err)
-    proc = None
-
-    def relay(signum, _frame):
-        if proc is not None and proc.poll() is None:
-            proc.send_signal(signum)
-
-    for s in STOP_SIGNALS:
-        signal.signal(s, relay)
-    try:
-        proc = subprocess.Popen(argv)
-    except OSError as e:
-        err.write(f"build-lock: cannot start {argv[0]}: {e}\n")
-        return 127
-    while True:
-        try:
-            return proc.wait()
-        except InterruptedError:
-            continue
+    return run_locked_child(argv, label="build-lock", err=err)

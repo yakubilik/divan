@@ -431,10 +431,9 @@ def main() -> int:
     # private language pack. Any block that comes back must still be whole.
     check("the tree's marked blocks, if any, are all whole", True, str(blocks))
 
-    print("\nno client file is left pending")
-    check("the pending list is empty", audit.PENDING == (), repr(audit.PENDING))
-    check("so a Turkish word in a client file fails the scan",
-          [h["pending"] for h in audit.scan_text("web/src/lib/inbox.ts", "onay", "test")] == [False])
+    print("\na Turkish word in a client file fails the scan")
+    check("web/src/lib/inbox.ts is not excused",
+          bool(audit.scan_text("web/src/lib/inbox.ts", "onay", "test")))
 
     print("\nthe author's own names are given at scan time, not written down here")
     # This section is about what the scanner carries when no list is given, so a

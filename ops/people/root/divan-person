@@ -685,6 +685,39 @@ cmd_secrets() {
   as_person "$1" /bin/sh -c '/usr/bin/security dump-keychain 2>/dev/null | sed -n "s/.*\"svce\"<blob>=\"\(rac-secret-[^\"]*\)\".*/\1/p" | sort -u'
 }
 
+# Rewrite keys in a person's config.toml directly (not Config.save(), which
+# preserves existing file values for live-reloaded keys), atomically at 0600.
+edit_config() {
+  local name=$1 body=$2
+  shift 2
+  as_person "$name" "$CODE/daemon/.venv/bin/python" -c '
+import os, sys, tempfile, tomllib, tomli_w
+from divan.config import CONFIG_PATH
+raw = tomllib.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+lines = []
+args = sys.argv[2:]
+exec(sys.argv[1], {"raw": raw, "args": args, "lines": lines, "sys": sys})
+fd, tmp = tempfile.mkstemp(prefix=CONFIG_PATH.name + ".", suffix=".tmp", dir=str(CONFIG_PATH.parent))
+try:
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(tomli_w.dumps(raw).encode())
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, CONFIG_PATH)
+except BaseException:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    raise
+for ln in lines:
+    print(ln)
+' "$body" "$@" || die "could not change it for $name"
+}
+
+board_group() {
+  [ "$GROUP" = divanpeople ] || printf '%s' "$GROUP"
+}
+
 # Which kinds of risky command a person's daemon puts to their phone first.
 # The file is theirs and they may change it; this is the admin setting it for
 # them. The daemon reads the file again when it changes, no restart.
@@ -695,19 +728,10 @@ cmd_asks() {
   for item in ${list//,/ }; do
     case "$item" in money|exposure|destruction) ;; *) die "asks: money, exposure, destruction, or none" ;; esac
   done
-  as_person "$name" "$CODE/daemon/.venv/bin/python" -c '
-import os, sys, tomllib, tomli_w
-from divan.config import CONFIG_PATH
-# The file itself, not Config.save(): a save keeps what the file says for this
-# key, which is how an edit made by hand survives a running daemon.
-raw = tomllib.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-raw["ask_for"] = [x for x in sys.argv[1].split(",") if x]
-tmp = CONFIG_PATH.with_name(CONFIG_PATH.name + ".tmp")
-tmp.write_bytes(tomli_w.dumps(raw).encode())
-os.chmod(tmp, 0o600)
-os.replace(tmp, CONFIG_PATH)
-print("asks before:", ", ".join(raw["ask_for"]) or "nothing")
-' "$list" || die "could not change it for $name"
+  edit_config "$name" '
+raw["ask_for"] = [x for x in args[0].split(",") if x]
+lines.append("asks before: " + (", ".join(raw["ask_for"]) or "nothing"))
+' "$list"
 }
 
 # Where a person's daemon finds the company board: their own socket on the
@@ -727,29 +751,21 @@ cmd_board() {
     "") [ -n "$BOARD_DOOR" ] || die "this site has no board door (paths.board_door)"
         home="$BOARD_DOOR/$name.sock"
         inbox=${INBOX:-}
-        [ -z "$inbox" ] || [ "$GROUP" = divanpeople ] || group="$GROUP" ;;
+        [ -z "$inbox" ] || group=$(board_group) ;;
     *) die "board NAME, or board NAME off" ;;
   esac
-  as_person "$name" "$CODE/daemon/.venv/bin/python" -c '
-import os, sys, tomllib, tomli_w
-from divan.config import CONFIG_PATH
-# The file itself, as for asks: a save keeps what it says for this key.
-raw = tomllib.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+  edit_config "$name" '
 raw.pop("board_home", None)
 raw.pop("memory_inbox", None)
-if sys.argv[1]:
-    raw["board_home"] = sys.argv[1]
-    if sys.argv[2]:
-        raw["memory_inbox"] = sys.argv[2]
-    if sys.argv[3]:
-        raw["board_group"] = sys.argv[3]
-tmp = CONFIG_PATH.with_name(CONFIG_PATH.name + ".tmp")
-tmp.write_bytes(tomli_w.dumps(raw).encode())
-os.chmod(tmp, 0o600)
-os.replace(tmp, CONFIG_PATH)
-print("company board:", sys.argv[1] or "off")
-print("memory inbox:", raw.get("memory_inbox") or "off")
-' "$home" "$inbox" "$group" || die "could not change it for $name"
+if args[0]:
+    raw["board_home"] = args[0]
+    if args[1]:
+        raw["memory_inbox"] = args[1]
+    if args[2]:
+        raw["board_group"] = args[2]
+lines.append("company board: " + (args[0] or "off"))
+lines.append("memory inbox: " + (raw.get("memory_inbox") or "off"))
+' "$home" "$inbox" "$group"
 }
 
 # Where a person's daemon leaves notes for the shared project memory: the
@@ -772,27 +788,19 @@ cmd_inbox() {
     "") [ -n "$INBOX" ] || die "this site has no memory inbox (paths.memory_inbox)"
         [ -n "$BOARD_DOOR" ] || die "this site has no board door (paths.board_door): a person's notes go only with the company board"
         inbox="$INBOX"
-        [ "$GROUP" = divanpeople ] || group="$GROUP" ;;
+        group=$(board_group) ;;
     *) die "inbox NAME, or inbox NAME off" ;;
   esac
-  as_person "$name" "$CODE/daemon/.venv/bin/python" -c '
-import os, sys, tomllib, tomli_w
-from divan.config import CONFIG_PATH
-# The file itself, as for board: a save keeps what it says for this key.
-raw = tomllib.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-if sys.argv[1] and not raw.get("board_home"):
+  edit_config "$name" '
+if args[0] and not raw.get("board_home"):
     sys.exit("no company board in this config: divan-person board NAME gives the board and the inbox")
 raw.pop("memory_inbox", None)
-if sys.argv[1]:
-    raw["memory_inbox"] = sys.argv[1]
-    if sys.argv[2]:
-        raw["board_group"] = sys.argv[2]
-tmp = CONFIG_PATH.with_name(CONFIG_PATH.name + ".tmp")
-tmp.write_bytes(tomli_w.dumps(raw).encode())
-os.chmod(tmp, 0o600)
-os.replace(tmp, CONFIG_PATH)
-print("memory inbox:", sys.argv[1] or "off")
-' "$inbox" "$group" || die "could not change it for $name"
+if args[0]:
+    raw["memory_inbox"] = args[0]
+    if args[1]:
+        raw["board_group"] = args[1]
+lines.append("memory inbox: " + (args[0] or "off"))
+' "$inbox" "$group"
 }
 
 cmd_door() {
@@ -811,22 +819,14 @@ cmd_door() {
     [[ "$aud" =~ ^[0-9a-f]{64}$ ]] || die "the AUD tag is 64 hex digits"
     [[ "$mail" =~ ^[A-Za-z0-9._+-]{1,64}@[A-Za-z0-9.-]{3,100}$ ]] || die "not a mail address"
   fi
-  as_person "$name" "$CODE/daemon/.venv/bin/python" -c '
-import os, sys, tomllib, tomli_w
-from divan.config import CONFIG_PATH
-# The file itself: the daemon re-reads these, and a save keeps what it says.
-raw = tomllib.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-team, aud, mail = sys.argv[1:4]
+  edit_config "$name" '
+team, aud, mail = args[:3]
 raw["tunnel_access_team"], raw["tunnel_access_aud"] = team, aud
-raw["tunnel_access_doors"] = sys.argv[4:]
+raw["tunnel_access_doors"] = args[3:]
 raw["tunnel_access_emails"] = [mail.lower()] if mail else []
 raw["tunnel_allow_ips"] = []
-tmp = CONFIG_PATH.with_name(CONFIG_PATH.name + ".tmp")
-tmp.write_bytes(tomli_w.dumps(raw).encode())
-os.chmod(tmp, 0o600)
-os.replace(tmp, CONFIG_PATH)
-print("from outside:", mail or "nobody")
-' "$team" "$aud" "$mail" "$@" || die "could not change it for $name"
+lines.append("from outside: " + (mail or "nobody"))
+' "$team" "$aud" "$mail" "$@"
 }
 
 cmd_web() {
@@ -1306,13 +1306,14 @@ cmd_clean() {
 # fixed there: this command carries two numbers to a person's agent and
 # nothing else, and detaches a watcher in its own session for the turn.
 cmd_clean_ask() {
-  local name=${1:-} gb=${2:-} limit=${3:-}
+  local name=${1:-} gb=${2:-} limit=${3:-} stop_gb
   need_person "$name"
   [[ "$gb" =~ ^[0-9]{1,5}$ && "$limit" =~ ^[0-9]{1,5}$ ]] || die "clean-ask NAME GB LIMIT, in whole numbers"
   [ -f "$CLEAN_CHAT" ] || die "$CLEAN_CHAT is not installed; run divan-people install"
+  stop_gb=$(( limit * ${DISK_STOP_PCT:-120} / 100 ))
   # The words come from the root-owned copy of the site pack's messages, on
   # stdin: the person's process reads nothing of the admin's.
-  as_person "$name" "$CODE/daemon/.venv/bin/python" "$CLEAN_CHAT" --detach "$gb" "$limit" < "$MESSAGES" \
+  as_person "$name" "$CODE/daemon/.venv/bin/python" "$CLEAN_CHAT" --detach "$gb" "$limit" "$stop_gb" < "$MESSAGES" \
     || die "could not open the clean-up chat for $name"
 }
 

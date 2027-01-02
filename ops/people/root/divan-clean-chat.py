@@ -16,6 +16,8 @@ root-owned copy of the site pack's messages (/etc/divan-people/messages.json,
 section "clean") on stdin: the words sent to a person's agent are those and no
 others, in the site's language. English when a word is missing.
 """
+from __future__ import annotations
+
 import asyncio
 import json
 import os
@@ -30,7 +32,6 @@ from divan.push import send_push
 
 WAIT_S = 6 * 3600
 POLL_S = 5
-DEMO = os.environ.get("DIVAN_CLEAN_DEMO") == "1"
 
 WORDS = {
     "title": "Disk clean-up",
@@ -41,8 +42,6 @@ WORDS = {
                "At {stop_gb} GB this Divan will be stopped. Find what takes the most space, delete what "
                "is plainly rubbish, and for anything else begin your message with exactly: \"{question}\" "
                "and list each with its path, size and what it is. Delete nothing else before the answer."),
-    "demo_prompt": ("This is an example, not a real clean-up. Run no command. Only write: \"{question}\" "
-                    "and below it one line: \"~/example-file.zip, 3 GB, an old download\"."),
 }
 
 
@@ -64,10 +63,9 @@ def fill(text: str, **values) -> str:
     return text
 
 
-def prompt(w: dict, gb: str, limit: str) -> str:
-    if DEMO:
-        return fill(w["demo_prompt"], question=w["question"])
-    return fill(w["prompt"], gb=gb, limit=limit, stop_gb=int(limit) * 12 // 10, question=w["question"])
+def prompt(w: dict, gb: str, limit: str, stop_gb: str | None = None) -> str:
+    stop = stop_gb if stop_gb is not None else str(int(limit) * 12 // 10)
+    return fill(w["prompt"], gb=gb, limit=limit, stop_gb=stop, question=w["question"])
 
 
 def state(chat_id: str) -> tuple:
@@ -92,14 +90,12 @@ def state(chat_id: str) -> tuple:
     return ("ended" if done else (row[0] if row else "gone")), text
 
 
-async def open_chat(w: dict, gb: str, limit: str) -> str:
+async def open_chat(w: dict, gb: str, limit: str, stop_gb: str | None = None) -> str:
     cfg = Config.load()
     spec = {"cwd": cfg.allowed_roots[0], "title": w["title"], "background": True}
-    if DEMO:
-        spec["model"] = "haiku"
     chat = await _protocol(cfg, "chat.create", spec)
     cid = chat["id"]
-    await _protocol(cfg, "chat.send", {"chat_id": cid, "text": prompt(w, gb, limit)})
+    await _protocol(cfg, "chat.send", {"chat_id": cid, "text": prompt(w, gb, limit, stop_gb)})
     await _protocol(cfg, "chat.update", {"chat_id": cid, "archived": 1})
     return cid
 
@@ -160,8 +156,9 @@ async def main(argv=None) -> None:
     if args[:1] == ["--detach"]:
         args = args[1:]
     gb, limit = args[0], args[1]
+    stop_gb = args[2] if len(args) > 2 else None
     w = words()
-    cid = await open_chat(w, gb, limit)
+    cid = await open_chat(w, gb, limit, stop_gb)
     await watch(cid, w)
 
 
@@ -172,8 +169,9 @@ def cli(argv=None) -> None:
         detach = True
         args = args[1:]
     gb, limit = args[0], args[1]
+    stop_gb = args[2] if len(args) > 2 else None
     w = words()
-    cid = asyncio.run(open_chat(w, gb, limit))
+    cid = asyncio.run(open_chat(w, gb, limit, stop_gb))
     if detach and not _detach():
         return
     asyncio.run(watch(cid, w))

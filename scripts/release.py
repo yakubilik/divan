@@ -127,12 +127,11 @@ def main() -> None:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("version", help="major | minor | patch, or an explicit 1.2.3")
     ap.add_argument("--dry-run", action="store_true", help="say what would happen, change nothing")
-    ap.add_argument("--allow-branch", default="main", help="branch releases may be cut from")
     a = ap.parse_args()
 
     branch = git("rev-parse", "--abbrev-ref", "HEAD")
-    if branch != a.allow_branch:
-        sys.exit(f"on {branch}, not {a.allow_branch} — a release is cut from the branch "
+    if branch != "main":
+        sys.exit(f"on {branch}, not main — a release is cut from the branch "
                  f"every computer follows, or it is a release nobody gets")
     if git("status", "--porcelain"):
         sys.exit("uncommitted changes — a release has to be a commit anyone can check out")

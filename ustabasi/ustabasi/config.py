@@ -533,6 +533,15 @@ def read_user() -> dict:
     return json.loads(CONFIG_FILE.read_text()) if CONFIG_FILE.exists() else {}
 
 
+def for_repo(cfg: dict, key: str, repo: str):
+    """Look up `repo` (resolved main checkout path) in `cfg[key]`, or None."""
+    want = Path(repo).expanduser().resolve()
+    for raw_repo, val in (cfg.get(key) or {}).items():
+        if raw_repo and Path(raw_repo).expanduser().resolve() == want:
+            return val
+    return None
+
+
 def setup_artifact_language(inp=None, out=None) -> str:
     """Ask once which language artifacts are written in, when config.json does not say.
 

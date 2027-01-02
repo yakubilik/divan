@@ -64,20 +64,12 @@ SUMMARY_MAX = 220
 
 def default_verify_cmd(cfg: dict, repo: str) -> str | None:
     """The check a repo gets when its ticket was filed without one (config `default_verify_cmd`)."""
-    want = Path(repo).expanduser().resolve()
-    for path, cmd in (cfg.get("default_verify_cmd") or {}).items():
-        if cmd and Path(path).expanduser().resolve() == want:
-            return cmd
-    return None
+    return config.for_repo(cfg, "default_verify_cmd", repo) or None
 
 
 def default_lane(cfg: dict, repo: str) -> str | None:
     """The lane a repo's ticket gets when it was filed without one (config `default_lane`)."""
-    want = Path(repo).expanduser().resolve()
-    for path, lane in (cfg.get("default_lane") or {}).items():
-        if lane and Path(path).expanduser().resolve() == want:
-            return lane
-    return None
+    return config.for_repo(cfg, "default_lane", repo) or None
 
 
 def no_lane(value) -> bool:
@@ -932,11 +924,9 @@ def cmd_delete(a) -> None:
             supervisor.reap_run(conn, t, "ticket deleted")
         kept = None
         if t["worktree"]:
-            ahead = supervisor._git(t["repo"], "rev-list", "--count",
-                                    f"{t['base_branch']}..{t['branch']}", check=False)
-            unmerged = (ahead or "").strip().isdigit() and int(ahead.strip()) > 0
-            if unmerged and not a.force:
-                kept = f"{t['branch']} ({ahead.strip()} commits not on {t['base_branch']})"
+            ahead = supervisor.unmerged_commits(t["repo"], t["branch"], t["base_branch"])
+            if ahead > 0 and not a.force:
+                kept = f"{t['branch']} ({ahead} commits not on {t['base_branch']})"
             else:
                 supervisor.remove_worktree(t["repo"], t["worktree"])
         for dep in waiting:
@@ -1154,18 +1144,19 @@ def cmd_tick(a) -> None:
     supervisor.tick()
 
 
-def cmd_build_lock(a) -> None:
+def _run_lock_cmd(a, runner) -> None:
     argv = list(a.command)
     if argv and argv[0] == "--":
         argv = argv[1:]
-    sys.exit(buildlock.run(argv, wait=not a.no_wait))
+    sys.exit(runner(argv, wait=not a.no_wait))
+
+
+def cmd_build_lock(a) -> None:
+    _run_lock_cmd(a, buildlock.run)
 
 
 def cmd_sim(a) -> None:
-    argv = list(a.command)
-    if argv and argv[0] == "--":
-        argv = argv[1:]
-    sys.exit(simlock.run(argv, wait=not a.no_wait))
+    _run_lock_cmd(a, simlock.run)
 
 
 def cmd_deliver(a) -> None:

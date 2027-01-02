@@ -215,22 +215,7 @@ async def splice(a_reader: asyncio.StreamReader, a_writer: asyncio.StreamWriter,
     async def pump(src: asyncio.StreamReader, dst: asyncio.StreamWriter) -> None:
         nonlocal last
         while True:
-            clock = None
-            try:
-                if idle:
-                    async with asyncio.timeout(idle) as clock:
-                        data = await src.read(65536)
-                else:
-                    data = await src.read(65536)
-            except TimeoutError:
-                # Two things raise this. Our own clock running out, which is
-                # idleness only if the other direction has been silent as
-                # long. And the kernel giving up on a dead peer (ETIMEDOUT is
-                # the same exception), which is the end of this pump: read
-                # again and it raises again, at once, for ever.
-                if clock is not None and clock.expired() and loop.time() - last < idle:
-                    continue
-                return
+            data = await src.read(65536)
             if not data:
                 return
             last = loop.time()

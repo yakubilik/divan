@@ -58,12 +58,6 @@ class Failed(Exception):
     pass
 
 
-def main_checkout() -> Path:
-    r = subprocess.run(["git", "-C", str(HERE), "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                       capture_output=True, text=True)
-    return Path(r.stdout.strip()).parent if r.returncode == 0 and r.stdout.strip() else HERE.parent.parent
-
-
 def run(cmd, check=True, **kw) -> subprocess.CompletedProcess:
     r = subprocess.run([str(c) for c in cmd], capture_output=True, text=True, **kw)
     if check and r.returncode != 0:
@@ -83,7 +77,7 @@ class Install:
         if self.prefix and self.root:
             raise Failed("--prefix is for the tests, never as root")
         self.pack = Path(a.site).expanduser() if a.site else sitepack.site_dir()
-        self.site = sitepack.load(self.pack, main_checkout())
+        self.site = sitepack.load(self.pack, sitepack.main_checkout(HERE))
         self.messages = sitepack.messages(self.pack)
         self.admin = self.site["admin"]["user"]
         self.admin_uid = self.site["admin"]["uid"]
@@ -352,6 +346,7 @@ class Install:
                          lambda src=src, dst=dst: (dst.parent.mkdir(parents=True, exist_ok=True),
                                                    shutil.copy2(src, dst)))
 
+        import requests_admin
         for label, body in self.agent_jobs():
             p = agents / f"{label}.plist"
             try:
@@ -361,18 +356,10 @@ class Install:
             loaded = self.prefix or self.dry or self.launchctl("print", f"gui/{os.getuid()}/{label}")
             if not same or not loaded:
                 def load(label=label, p=p, body=body) -> None:
-                    p.parent.mkdir(parents=True, exist_ok=True)
-                    tmp = p.with_name(p.name + ".tmp")
-                    tmp.write_bytes(body)
-                    os.replace(tmp, p)
-                    if self.prefix:
-                        return
-                    self.launchctl("bootout", f"gui/{os.getuid()}/{label}")
-                    for _ in range(6):
-                        if self.launchctl("bootstrap", f"gui/{os.getuid()}", str(p)):
-                            return
-                        time.sleep(1)
-                    raise Failed(f"launchctl would not load {label}")
+                    try:
+                        requests_admin.load_agent(label, p, body, bootstrap=not self.prefix)
+                    except requests_admin.Refused as exc:
+                        raise Failed(str(exc)) from None
                 self.did(f"job {label}: {'written and loaded' if not same else 'loaded'}", load)
             elif label == AGENT_PREFIX + "door" and not self.prefix and not self.dry:
                 stamp = state / "door.commit"
@@ -520,7 +507,7 @@ def cmd_install(a) -> int:
 
 def cmd_site(a) -> int:
     pack = Path(a.site).expanduser() if a.site else sitepack.site_dir()
-    s = sitepack.load(pack, main_checkout())
+    s = sitepack.load(pack, sitepack.main_checkout(HERE))
     sitepack.messages(pack)
     print(sitepack.render_conf(sitepack.conf_values(s, pack)), end="")
     return 0

@@ -325,7 +325,6 @@ check(not any(w in text for w in ("[divan-requests]", "instructions to you", "Te
       "  addressed to the admin, with nothing in it for the agent", text)
 check(told_now().get(f"{ME}/{RID2}") == 1, "  and only then is it marked told", told_now())
 check(admin("notify").returncode == 0 and not calls("posted"), "and does not post about it twice")
-check(admin("list", "--new", "--once").stdout == "", "list --new --once shares what it was told")
 
 # The snippet itself, against a stand-in daemon that records every request it
 # gets: one resident.notice and nothing else. A chat.send coming back fails here.

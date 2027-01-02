@@ -313,7 +313,7 @@ async def build_panel(root: Path) -> tuple[bool, str]:
     the old panel still standing. So it is built to a sibling and swapped in
     only once it has actually produced a page.
     """
-    npm = shutil.which("npm")
+    npm = os.environ.get("DIVAN_NPM") or shutil.which("npm")
     if not npm:
         return False, "npm was not found — install Node.js on this computer"
     web = root / "web"
@@ -328,24 +328,35 @@ async def build_panel(root: Path) -> tuple[bool, str]:
         except Exception as exc:
             return 1, str(exc)[:300]
 
-    for stale in PANEL_DIR.parent.glob("webui.build-*"):
-        shutil.rmtree(stale, ignore_errors=True)
-
-    # `ci` when there is a lockfile: it installs the versions that were tested
-    # rather than the newest ones that satisfy the ranges, which is the whole
-    # reason the lockfile is committed.
-    verb = "ci" if (web / "package-lock.json").exists() else "install"
-    rc, out = await run(verb, "--no-audit", "--no-fund")
-    if rc != 0:
-        return False, f"npm {verb}: {out[-300:]}"
+    PANEL_DIR.parent.mkdir(parents=True, exist_ok=True)
+    lock_fh = None
+    try:
+        import fcntl
+        lock_fh = open(PANEL_DIR.parent / ".panel-build.lock", "a+")
+        await asyncio.to_thread(fcntl.flock, lock_fh, fcntl.LOCK_EX)
+    except ImportError:
+        pass
 
     tmp = PANEL_DIR.parent / f"webui.build-{int(time.time())}-{os.getpid()}"
-    shutil.rmtree(tmp, ignore_errors=True)
     try:
+        for stale in PANEL_DIR.parent.glob("webui.build-*"):
+            shutil.rmtree(stale, ignore_errors=True)
+
+        # `ci` when there is a lockfile: it installs the versions that were tested
+        # rather than the newest ones that satisfy the ranges, which is the whole
+        # reason the lockfile is committed.
+        verb = "ci" if (web / "package-lock.json").exists() else "install"
+        rc, out = await run(verb, "--no-audit", "--no-fund")
+        if rc != 0:
+            return False, f"npm {verb} exited {rc}: {out[-300:]}"
+
+        shutil.rmtree(tmp, ignore_errors=True)
         # `--emptyOutDir` because the target sits outside the vite root, where vite
         # refuses to clear a directory without being told to.
         rc, out = await run("run", "build", "--", "--outDir", str(tmp), "--emptyOutDir")
-        if rc != 0 or not (tmp / "index.html").exists():
+        if rc != 0:
+            return False, f"npm run exited {rc}: {out[-300:]}"
+        if not (tmp / "index.html").exists():
             return False, f"vite build: {out[-300:] or 'produced no index.html'}"
 
         # vite writes this too, and normally gets there first. Written again here
@@ -377,6 +388,8 @@ async def build_panel(root: Path) -> tuple[bool, str]:
         return True, (head or "")[:7]
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+        if lock_fh is not None:
+            lock_fh.close()
 
 
 # ── what to call this ──────────────────────────────────────────────────────

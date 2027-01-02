@@ -2,7 +2,6 @@
 """Every relative link in the documentation points at a file that exists.
 
     python3 scripts/check-links.py            # the documented set
-    python3 scripts/check-links.py --all      # every tracked .md as well
     python3 scripts/check-links.py README.md  # just these
 
 A README is read by people who have not cloned the repository, and a dead
@@ -68,15 +67,10 @@ def targets(text: str):
 
 
 def files(args: list[str]) -> list[Path]:
-    if args and args != ["--all"]:
+    if args:
         return [Path(a) for a in args]
     docs = sorted(p.relative_to(ROOT) for p in (ROOT / "docs").rglob("*.md"))
     named = [Path(f) for f in DEFAULT if (ROOT / f).exists()]
-    if args == ["--all"]:
-        rest = sorted(p.relative_to(ROOT) for p in ROOT.rglob("*.md")
-                      if "node_modules" not in p.parts and ".venv312" not in p.parts
-                      and "webui" not in p.parts and ".git" not in p.parts)
-        return sorted(set(named) | set(docs) | set(rest))
     return named + docs
 
 

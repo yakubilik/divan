@@ -428,12 +428,8 @@ def _ensure_worktree(conn, t) -> tuple[str, str]:
 
 def worktree_links(repo: str, cfg: dict | None = None) -> list[str]:
     """The relative paths config links into this repo's worktrees; [] for any other repo."""
-    cfg = cfg or config.load()
-    want = Path(repo).expanduser().resolve()
-    for key, rels in (cfg.get("worktree_links") or {}).items():
-        if Path(key).expanduser().resolve() == want:
-            return [r.strip("/") for r in rels if r and r.strip("/")]
-    return []
+    rels = config.for_repo(cfg or config.load(), "worktree_links", repo) or []
+    return [r.strip("/") for r in rels if r and r.strip("/")]
 
 
 def _ignored(checkout: str, rel: str) -> bool:
@@ -565,13 +561,6 @@ def unmerged_commits(repo: str, branch: str, base: str) -> int:
 AUTO_CLEAN = ("done", "cancelled")
 
 
-def branch_merged(repo: str, branch: str, base: str) -> bool:
-    """Is every commit of `branch` in `base`? False when either name is gone: a branch that
-    cannot be looked at is not one this is sure about."""
-    return subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", branch, base],
-                          capture_output=True).returncode == 0
-
-
 def auto_clean_reason(t) -> str | None:
     """Why this ticket's worktree must stay, or None when it may go."""
     if not t["worktree"]:
@@ -581,7 +570,7 @@ def auto_clean_reason(t) -> str | None:
     if _pid_alive(t["pid"]):
         return "a run is still alive"
     if t["status"] == "done":
-        if not (t["branch"] and branch_merged(t["repo"], t["branch"], t["base_branch"])):
+        if not (t["branch"] and _is_ancestor(t["repo"], t["branch"], t["base_branch"])):
             return f"{t['branch']} is not merged into {t['base_branch']}"
         if Path(t["worktree"]).is_dir() and uncommitted_files(t["worktree"]):
             # a branch with nothing of its own is "merged" too, and its work may be all in here
@@ -1385,20 +1374,28 @@ def new_run_dir(parent: Path, round_: int, stage: str) -> Path:
             n += 1
 
 
+def _launch(run_dir: Path, spec: dict, cfg: dict) -> subprocess.Popen:
+    """Write `cmd.json` (adding `nudge` when enabled) and start `ustabasi.wrap`."""
+    if cfg.get("nudge", True):
+        spec["nudge"] = [sys.executable, "-m", "ustabasi.cli", "tick"]
+    _write_private(run_dir / "cmd.json", json.dumps(spec, ensure_ascii=False))
+    return subprocess.Popen(
+        [sys.executable, "-m", "ustabasi.wrap", str(run_dir)],
+        cwd=str(config.REPO_DIR),
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True,
+        env=wrap.run_env({"env": {"PYTHONPATH": str(config.REPO_DIR)}}),
+    )
+
+
 def _spawn(conn, t, stage: str, argv: list[str], cwd: str, env: dict | None = None,
            prompt: str | None = None) -> None:
     """Start one stage run under the wrapper. A prompt means a Claude run, and a Claude run
     is fed through a FIFO that stays open, so `ustabasi say` and the wrap-up request have a
     way into a session that is already working (see wrap.py)."""
     p = config.paths()
+    cfg = config.load()
     run_dir = new_run_dir(p["runs"] / f"{t['id']}-{t['slug']}", t["round"], stage)
-    # `nudge` is what this run knocks on when it is over. The supervisor exits after every
-    # pass, so until now a finished stage sat in its run directory until the next launchd
-    # tick noticed the exit code — five minutes of nothing, paid in full by a check that
-    # ran for twenty seconds. The wrapper is the one process that knows the moment the work
-    # ended, so it wakes a pass itself. Decided here rather than worked out inside wrap.py
-    # because how this program is invoked is the supervisor's business; a run directory
-    # written by an older version simply has no key, and keeps the old behaviour.
     # Where a run leaves anything a person is meant to look at. A ticket that
     # changes a screen is finished when the screen is right, and "it is right"
     # is a picture — so the worker is given a folder for them and the panel
@@ -1411,8 +1408,6 @@ def _spawn(conn, t, stage: str, argv: list[str], cwd: str, env: dict | None = No
             "env": {**(env or {}), "USTABASI_SHOTS": str(shots), "USTABASI_RUN_DIR": str(run_dir),
                     **make_scratch(t)},
             "watch_browsers": True}
-    if config.load().get("nudge", True):
-        spec["nudge"] = [sys.executable, "-m", "ustabasi.cli", "tick"]
     if prompt is not None:
         # kept next to the other runs as well as inside this one: it is the artifact that
         # says what this stage was actually asked, and it is read back by the tests
@@ -1441,14 +1436,7 @@ def _spawn(conn, t, stage: str, argv: list[str], cwd: str, env: dict | None = No
         else:
             spec["stdin_fifo"] = str(run_dir / "stdin.fifo")
             spec["stdin_messages"] = [prompt]
-    _write_private(run_dir / "cmd.json", json.dumps(spec, ensure_ascii=False))
-    proc = subprocess.Popen(
-        [sys.executable, "-m", "ustabasi.wrap", str(run_dir)],
-        cwd=str(config.REPO_DIR),
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        start_new_session=True,
-        env=wrap.run_env({"env": {"PYTHONPATH": str(config.REPO_DIR)}}),
-    )
+    proc = _launch(run_dir, spec, cfg)
     # wake_at cleared here rather than where the hold is read: a clock that has run out
     # must not survive into the round it released, or the next `waiting` is measured
     # against a stale one.
@@ -2592,9 +2580,7 @@ def _spawn_fresh(conn, t, argv: list[str], wt: str, env: dict, prompt: str, acco
 def fresh_round_enabled(cfg: dict, repo: str) -> bool:
     """Does this repo's round after a failed verifier or check start in a fresh session
     (config `fresh_round_after_failure`, keyed by the main checkout)?"""
-    want = Path(repo).expanduser().resolve()
-    return any(on and Path(path).expanduser().resolve() == want
-               for path, on in (cfg.get("fresh_round_after_failure") or {}).items())
+    return bool(config.for_repo(cfg, "fresh_round_after_failure", repo))
 
 
 def in_fresh_round(t) -> bool:
@@ -2622,20 +2608,27 @@ def _mark_fresh_round(conn, t, cfg: dict) -> None:
     db.update(conn, t["id"], fresh_round=t["round"] + 1, fresh_session=None)
 
 
-def _fresh_round_block(t, notes: list[dict], cfg: dict) -> str:
-    """The failure note, the branch diff and the last report, for prompts.fresh_round_block."""
+#: What each follow-up kind is called in events and in the fresh session's brief.
+FOLLOWUPS = {"bounce": "criteria bounce", "answer": "answer to a block", "park": "park wake-up"}
+
+
+def _fresh_block(t, notes: list[dict], cfg: dict, followup: str | None = None) -> str:
+    """The failure note or recent follow-up notes, the branch diff and the last report."""
     wt, base = t["worktree"], t["base_branch"]
     fork = _git(wt, "merge-base", base, "HEAD", check=False).strip()
     diff = _trim_diff(_git(wt, "diff", fork, "HEAD", check=False) if fork else "",
                       int(cfg.get("merge_round_diff_chars", 40000)))
-    # the note `_bounce` or `_finish_base_check` left when it sent the ticket back
-    failure = next((n["text"] for n in reversed(notes) if n.get("from") in ("verifier", "supervisor")), "")
     report = json.loads(t["report"]) if t["report"] else None
-    return prompts.fresh_round_block(t, failure, diff, report)
-
-
-#: What each follow-up kind is called in events and in the fresh session's brief.
-FOLLOWUPS = {"bounce": "criteria bounce", "answer": "answer to a block", "park": "park wake-up"}
+    if followup is None:
+        # the note `_bounce` or `_finish_base_check` left when it sent the ticket back
+        failure = next((n["text"] for n in reversed(notes) if n.get("from") in ("verifier", "supervisor")), "")
+        return prompts.fresh_round_block(t, failure, diff, report)
+    since = float(t["followup_since"] or 0)
+    recent = "\n".join(f"- [{n.get('from', '?')}] {n.get('text', '')}" for n in notes
+                       if float(n.get("ts") or 0) >= since)
+    if not recent and followup == "park":
+        recent = "(no new notes: the wait your last report asked for is over; pick up where it left off)"
+    return prompts.fresh_round_block(t, recent, diff, report, followup=FOLLOWUPS[followup])
 
 
 def _mark_followup(conn, t, kind: str) -> None:
@@ -2662,21 +2655,6 @@ def _fresh_followup(t, cfg: dict) -> str | None:
     if t["followup_off"] == t["round"] or (t["fresh_round"] == t["round"] and t["fresh_session"]):
         return None
     return kind
-
-
-def _fresh_followup_block(t, notes: list[dict], cfg: dict, kind: str) -> str:
-    """The notes since the follow-up was set, the branch diff and the last report."""
-    wt, base = t["worktree"], t["base_branch"]
-    fork = _git(wt, "merge-base", base, "HEAD", check=False).strip()
-    diff = _trim_diff(_git(wt, "diff", fork, "HEAD", check=False) if fork else "",
-                      int(cfg.get("merge_round_diff_chars", 40000)))
-    since = float(t["followup_since"] or 0)
-    recent = "\n".join(f"- [{n.get('from', '?')}] {n.get('text', '')}" for n in notes
-                       if float(n.get("ts") or 0) >= since)
-    if not recent and kind == "park":
-        recent = "(no new notes: the wait your last report asked for is over; pick up where it left off)"
-    report = json.loads(t["report"]) if t["report"] else None
-    return prompts.fresh_round_block(t, recent, diff, report, followup=FOLLOWUPS[kind])
 
 
 def _run_session(run_dir: Path) -> str | None:
@@ -2973,22 +2951,20 @@ def start_stage(conn, t, cfg: dict) -> None:
         followup = None if fresh or in_merge_round(t) else _fresh_followup(t, cfg)
         # whatever this run is, the follow-up it was marked for is being taken care of now
         db.update(conn, t["id"], followup=None)
-        prompt = prompts.worker_prompt(t, card, notes, verdict, artifact_language=cfg["artifact_language"],
-                                       owner_language=cfg["owner_language"],
-                                       delivery=delivery_for(cfg, t["repo"], t["base_branch"]),
-                                       fresh=_fresh_round_block(t, notes, cfg) if fresh else "")
         argv, env = _claude_argv(cfg, "worker", prompts.WORKER_SCHEMA, card, account)
         if in_merge_round(t) and cfg.get("merge_round_fresh_session", True):
             _spawn_fresh(conn, t, argv, wt, env, _merge_round_prompt(t, card, notes, cfg), account, "merge-only round")
             return
+        fresh_text = (_fresh_block(t, notes, cfg) if fresh
+                      else _fresh_block(t, notes, cfg, followup=followup) if followup else "")
+        prompt = prompts.worker_prompt(t, card, notes, verdict, artifact_language=cfg["artifact_language"],
+                                       owner_language=cfg["owner_language"],
+                                       delivery=delivery_for(cfg, t["repo"], t["base_branch"]),
+                                       fresh=fresh_text)
         if fresh:
             _spawn_fresh(conn, t, argv, wt, env, prompt, account, "round after a failure")
             return
         if followup:
-            prompt = prompts.worker_prompt(t, card, notes, verdict, artifact_language=cfg["artifact_language"],
-                                           owner_language=cfg["owner_language"],
-                                           delivery=delivery_for(cfg, t["repo"], t["base_branch"]),
-                                           fresh=_fresh_followup_block(t, notes, cfg, followup))
             limit = int(cfg.get("fresh_followup_cache_tokens") or 0)
             _spawn_fresh(conn, t, argv, wt, env, prompt, account,
                          f"{FOLLOWUPS[followup]} (the ticket session's last run read "
@@ -3217,11 +3193,15 @@ def _gap_entries(out: dict, settled: set[int] | frozenset[int] = frozenset(),
 def verify_cmd_commands(verify_cmd: str | None) -> list[str]:
     """The card's verify_cmd and each command chained in it (`&&`, `||`, `;`, `|`), whitespace
     folded: `./check.sh && bash X` -> [`./check.sh && bash X`, `./check.sh`, `bash X`]."""
+    def usable(cmd: str) -> bool:
+        return len(cmd) >= CHECK_SEGMENT_MIN and not cmd.lower().startswith("cd ")
+
     whole = " ".join(str(verify_cmd or "").split())
     if not whole:
         return []
     parts = [p.strip() for p in re.split(r"&&|\|\||;|\|", whole)]
-    return [whole] + [p for p in parts if len(p) >= 3 and p != whole]
+    head = [whole] if usable(whole) else []
+    return head + [p for p in parts if usable(p) and p != whole]
 
 
 def check_covers(criterion: str, verify_cmd: str | None) -> bool:
@@ -4199,10 +4179,9 @@ def _rules_both_changed(wt: str, base: str) -> list[str]:
 
 def settle_merge_cmd(cfg: dict, repo: str, base: str) -> str | None:
     """The repo's `settle_merge` command for a merge of `base`, or None."""
-    want = Path(repo).expanduser().resolve()
-    for raw_repo, cmd in (cfg.get("settle_merge") or {}).items():
-        if raw_repo and isinstance(cmd, str) and cmd.strip() and Path(raw_repo).expanduser().resolve() == want:
-            return cmd.strip().replace("{base}", shlex.quote(base))
+    cmd = config.for_repo(cfg, "settle_merge", repo)
+    if isinstance(cmd, str) and cmd.strip():
+        return cmd.strip().replace("{base}", shlex.quote(base))
     return None
 
 
@@ -4405,8 +4384,7 @@ def _land_on_remote(conn, t, cfg: dict, remote: str, rbranch: str) -> str:
         if err:
             return (f"merge failed ({base} untouched): {remote} refused the push ({refused}) "
                     f"and {base} could not be fetched again: {err}")
-        if subprocess.run(["git", "-C", wt, "merge-base", "--is-ancestor", base, "HEAD"],
-                          capture_output=True).returncode == 0:
+        if _is_ancestor(wt, base, "HEAD"):
             # the remote has not moved past the branch: it refused for a reason of its own
             return f"merge failed ({base} untouched): {remote} refused the push: {refused}"
         db.event(conn, t["id"], "merge", f"push to {base} refused, {base} moved on meanwhile ({refused}); "
@@ -4985,8 +4963,7 @@ def _local_ci_quiet_hold(conn, cfg: dict, repo: str, st: dict, load: float) -> s
 def _ensure_commit_present(repo: str, sha: str) -> None:
     """Make sure `sha` is in `repo`'s object store before detaching a throwaway worktree at it.
     Only fetches into the shared object store/remote refs, never touches `repo`'s HEAD or files."""
-    if subprocess.run(["git", "-C", repo, "cat-file", "-e", f"{sha}^{{commit}}"],
-                      capture_output=True).returncode == 0:
+    if _has_commit(repo, sha):
         return
     subprocess.run(["git", "-C", repo, "fetch", "--quiet", "--no-tags", "origin"],
                    capture_output=True, timeout=REMOTE_GIT_TIMEOUT)
@@ -5058,16 +5035,7 @@ def _start_local_ci(conn, cfg: dict, lci: dict, st: dict) -> bool:
             "TMPDIR": str(scratch / "tmp") + "/",
         })
         spec: dict = {"argv": argv, "cwd": str(wt), "env": env, "watch_browsers": True}
-        if cfg.get("nudge", True):
-            spec["nudge"] = [sys.executable, "-m", "ustabasi.cli", "tick"]
-        _write_private(run_dir / "cmd.json", json.dumps(spec, ensure_ascii=False))
-        proc = subprocess.Popen(
-            [sys.executable, "-m", "ustabasi.wrap", str(run_dir)],
-            cwd=str(config.REPO_DIR),
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            start_new_session=True,
-            env=wrap.run_env({"env": {"PYTHONPATH": str(config.REPO_DIR)}}),
-        )
+        proc = _launch(run_dir, spec, cfg)
     except Exception as e:  # noqa: BLE001
         _cleanup_local_ci_run(repo, {"worktree": str(wt), "scratch": str(scratch), "run_dir": str(run_dir)})
         err_log = run_dir / "stdout.log"
@@ -5828,7 +5796,7 @@ def _hold_for_checkout(conn, t, outcome: str, commits: int) -> None:
     state = _held_state(conn, t["repo"])
     state["outcome"] = outcome
     db.meta_set(conn, _held_key(t["repo"]), json.dumps(state))
-    db.event(conn, t["id"], "blocked", f"checkout still busy after {_fmt_wait(now - (t['merge_wait_since'] or now))}; "
+    db.event(conn, t["id"], "blocked", f"checkout still busy after {reap.fmt_age(now - (t['merge_wait_since'] or now))}; "
                                        f"held, merge retried every tick: {outcome}")
     log(f"#{t['id']} checkout still busy; held, retried every tick: {outcome[:160]}")
 
@@ -5950,7 +5918,7 @@ def _close_hand_merged(conn) -> None:
             _tx_commit(conn)
             continue
         try:
-            if not branch_merged(t["repo"], t["branch"], t["base_branch"]):
+            if not _is_ancestor(t["repo"], t["branch"], t["base_branch"]):
                 _tx_commit(conn)
                 continue
             # a branch with nothing of its own is "merged" too; if the work is still sitting
@@ -6462,7 +6430,7 @@ def _finish_done(conn, t, cfg: dict, verdict: dict) -> None:
                                             else "notify.merge_checkout_was_busy") + "\n"
         if held:
             db.event(conn, t["id"], "merge", f"checkout free again: merged by itself after being held "
-                                             f"{_fmt_wait(db.now() - t['checkout_held'])}")
+                                             f"{reap.fmt_age(db.now() - t['checkout_held'])}")
         if auto:
             merge_line += "🤝 " + words.say("notify.merge_settled", base=t["base_branch"], round=t["round"]) + "\n"
     else:
@@ -7466,11 +7434,6 @@ def _check_running(conn, t, cfg: dict) -> None:
 
 # ---------------------------------------------------------------- reminders
 
-def _fmt_wait(seconds: float) -> str:
-    m = int(seconds // 60)
-    return f"{m}dk" if m < 90 else f"{m // 60}s{m % 60:02d}"
-
-
 def in_quiet_hours(cfg: dict, ts: float) -> bool:
     """Local [start, end) in which nothing is ever sent. A window that wraps midnight works."""
     qh = list(cfg.get("quiet_hours") or [])
@@ -7607,7 +7570,7 @@ def _check_reminders(conn, cfg: dict) -> None:
             continue
         anchor = reminder_anchor(conn, t) or now
         total = reminders_for(t, cfg)
-        waiting = _fmt_wait(now - anchor)
+        waiting = reap.fmt_age(now - anchor)
         msg = notify.escalation_message(
             t["id"], t["title"], t["status"],
             t["ask"] or t["escalation"] or words.say("notify.no_detail_recorded"),
@@ -7895,30 +7858,21 @@ def delivery_holders(conn, d: dict) -> list:
     return out
 
 
-def _delivery_argv(d: dict) -> list[str]:
-    cmd = d["cmd"]
+def _lock_argv(cmd, *, wait: bool = True) -> list[str]:
     inner = [os.path.expanduser(c) for c in cmd] if isinstance(cmd, list) else [*login_shell(), cmd]
-    return [sys.executable, "-m", "ustabasi.cli", "build-lock", "--", *inner]
+    flags = ([] if wait else ["--no-wait"]) + ["--"]
+    return [sys.executable, "-m", "ustabasi.cli", "build-lock", *flags, *inner]
 
 
 def _start_delivery(conn, cfg: dict, d: dict, st: dict) -> None:
     covered = st["carried"] + [i for i in st["pending"] if i not in st["carried"]]
     run_dir = new_run_dir(config.paths()["runs"] / f"delivery-{db.slugify(d['name'])}", st["runs"] + 1, "delivery")
-    spec = {"argv": _delivery_argv(d), "cwd": d["repo"],
+    spec = {"argv": _lock_argv(d["cmd"]), "cwd": d["repo"],
             "env": {"USTABASI_DELIVERY": d["name"], "USTABASI_DELIVERY_OUT": str(run_dir),
                     "USTABASI_DELIVERY_TICKETS": ",".join(str(i) for i in covered),
                     "USTABASI_DELIVERY_FORCE": "1" if st["force"] else "",
                     "PYTHONPATH": str(config.REPO_DIR)}}
-    if cfg.get("nudge", True):
-        spec["nudge"] = [sys.executable, "-m", "ustabasi.cli", "tick"]
-    _write_private(run_dir / "cmd.json", json.dumps(spec, ensure_ascii=False))
-    proc = subprocess.Popen(
-        [sys.executable, "-m", "ustabasi.wrap", str(run_dir)],
-        cwd=str(config.REPO_DIR),
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        start_new_session=True,
-        env=wrap.run_env({"env": {"PYTHONPATH": str(config.REPO_DIR)}}),
-    )
+    proc = _launch(run_dir, spec, cfg)
     st.update(pending=[], pending_since={}, carried=[], manual=False, force=False, runs=st["runs"] + 1,
               running={"pid": proc.pid, "run_dir": str(run_dir), "tickets": covered, "started": db.now()})
     _save_delivery_state(conn, d, st)
@@ -8066,25 +8020,14 @@ def _start_install_retry(conn, cfg: dict, d: dict, st: dict) -> None:
     """Install the kept build again: `install_cmd` alone, holding the build lock without
     waiting for it. Nothing is built here."""
     ip = st["install_pending"]
-    cmd = d["install_cmd"]
-    inner = [os.path.expanduser(c) for c in cmd] if isinstance(cmd, list) else [*login_shell(), cmd]
     run_dir = new_run_dir(config.paths()["runs"] / f"delivery-{db.slugify(d['name'])}", ip["tries"] + 1, "install")
-    spec = {"argv": [sys.executable, "-m", "ustabasi.cli", "build-lock", "--no-wait", "--", *inner],
+    spec = {"argv": _lock_argv(d["install_cmd"], wait=False),
             "cwd": d["repo"],
             "env": {"USTABASI_DELIVERY": d["name"], "USTABASI_DELIVERY_OUT": str(run_dir),
                     "USTABASI_DELIVERY_TICKETS": ",".join(str(i) for i in ip["tickets"]),
                     "USTABASI_DELIVERY_FORCE": "",
                     "PYTHONPATH": str(config.REPO_DIR)}}
-    if cfg.get("nudge", True):
-        spec["nudge"] = [sys.executable, "-m", "ustabasi.cli", "tick"]
-    _write_private(run_dir / "cmd.json", json.dumps(spec, ensure_ascii=False))
-    proc = subprocess.Popen(
-        [sys.executable, "-m", "ustabasi.wrap", str(run_dir)],
-        cwd=str(config.REPO_DIR),
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        start_new_session=True,
-        env=wrap.run_env({"env": {"PYTHONPATH": str(config.REPO_DIR)}}),
-    )
+    proc = _launch(run_dir, spec, cfg)
     ip["running"] = {"pid": proc.pid, "run_dir": str(run_dir), "started": db.now()}
     _save_delivery_state(conn, d, st)
     log(f"{d['name']} install retry {ip['tries'] + 1} started for "

@@ -13,24 +13,22 @@ supervisor tick enforces the rule from the outside too (supervisor._one_simulato
 """
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import shutil
-import signal
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-from . import config
+from . import buildlock, config
 
-STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+STOP_SIGNALS = buildlock.STOP_SIGNALS
 #: what a release writes into the run directory ($USTABASI_RUN_DIR), one JSON line each
 RECORD_FILE = "sim.jsonl"
 SIMULATOR_APP = 'application id "com.apple.iphonesimulator"'
 #: what `run(..., wait=False)` returns when another ticket holds the simulator
-BUSY_EXIT = 75
+BUSY_EXIT = buildlock.BUSY_EXIT
 
 
 def lock_path() -> Path:
@@ -39,20 +37,7 @@ def lock_path() -> Path:
 
 def holder() -> dict | None:
     """Who holds the simulator right now, as written down by the holder; None when free."""
-    p = lock_path()
-    if not p.exists():
-        return None
-    with open(p, "a+") as f:
-        try:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            f.seek(0)
-            try:
-                return json.loads(f.read() or "{}")
-            except ValueError:
-                return {}
-        fcntl.flock(f, fcntl.LOCK_UN)
-    return None
+    return buildlock.holder_of(lock_path())
 
 
 def _xcrun(cfg: dict) -> str | None:
@@ -168,52 +153,20 @@ def run(argv: list[str], err=None, wait: bool = True) -> int:
     if not argv:
         err.write("sim: no command given (usage: ustabasi sim -- <cmd> ...)\n")
         return 2
-    config.ensure_dirs()
     cfg = config.load()
-    f = open(lock_path(), "a+")      # never truncated before it is ours: the holder's line is in it
-    try:
-        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        f.seek(0)
-        who = f.read().strip() or "unknown"
-        if not wait:
-            err.write(f"sim: another ticket holds the simulator ({who}); not waiting\n")
-            f.close()
-            return BUSY_EXIT
-        err.write(f"sim: another ticket holds the simulator ({who}); waiting\n")
-        err.flush()
-        start = time.time()
-        fcntl.flock(f, fcntl.LOCK_EX)
-        err.write(f"sim: got the simulator after {int(time.time() - start)}s\n")
-        err.flush()
+    f = buildlock.acquire_lock(lock_path(), label="sim",
+                               busy_line="another ticket holds the simulator ({who})",
+                               got_noun="simulator", err=err, wait=wait)
+    if f is None:
+        return BUSY_EXIT
     cwd = os.getcwd()
     tags = holder_tags(cwd)
     before = {d["udid"] for d in booted(cfg) or []}
     app_was_running = app_running(cfg)
-    f.seek(0)
-    f.truncate()
-    f.write(json.dumps({"pid": os.getpid(), "since": time.time(), "cwd": cwd, "tags": tags,
-                        "before": sorted(before), "cmd": " ".join(argv)[:300]}))
-    f.flush()
-    proc = None
-
-    def relay(signum, _frame):
-        if proc is not None and proc.poll() is None:
-            proc.send_signal(signum)
-
-    for s in STOP_SIGNALS:
-        signal.signal(s, relay)
+    buildlock.write_holder(f, {"pid": os.getpid(), "since": time.time(), "cwd": cwd, "tags": tags,
+                               "before": sorted(before), "cmd": " ".join(argv)[:300]})
     try:
-        try:
-            proc = subprocess.Popen(argv)
-        except OSError as e:
-            err.write(f"sim: cannot start {argv[0]}: {e}\n")
-            return 127
-        while True:
-            try:
-                return proc.wait()
-            except InterruptedError:
-                continue
+        return buildlock.run_locked_child(argv, label="sim", err=err)
     finally:
         # before the lock goes: the next holder must never see this one's simulator booted
         _shut_down_mine(cfg, tags, before, err)

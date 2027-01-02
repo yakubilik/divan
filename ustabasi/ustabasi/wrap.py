@@ -186,6 +186,18 @@ def _has_followup_turn(stdout_path: Path, offset: int) -> bool:
     return any(ln.strip() and not is_own_result(ln) for ln in extra.splitlines())
 
 
+def _stop_child(proc: subprocess.Popen) -> None:
+    for stop in (proc.terminate, proc.kill):
+        try:
+            stop()
+        except OSError:
+            pass
+        for _ in range(5):
+            if proc.poll() is not None:
+                return
+            time.sleep(1.0)
+
+
 def _end_on_result(stdout_path: Path, wfd: int | None, proc: subprocess.Popen, state: dict,
                    fifo_path: Path | None = None) -> None:
     """End the run once it has reported: close the input, then make sure it really stops.
@@ -247,15 +259,7 @@ def _end_on_result(stdout_path: Path, wfd: int | None, proc: subprocess.Popen, s
                 time.sleep(1.0)
             if restarted:
                 continue
-            for stop in (proc.terminate, proc.kill):
-                try:
-                    stop()
-                except OSError:
-                    pass
-                for _ in range(5):
-                    if proc.poll() is not None:
-                        return
-                    time.sleep(1.0)
+            _stop_child(proc)
             return
         time.sleep(2.0)
 
@@ -281,15 +285,7 @@ def _stop_on(run_dir: Path, needles: list[str], proc: subprocess.Popen) -> None:
                 if hit:
                     with _open_private(run_dir / "stderr.log", "ab") as err:
                         err.write(b"wrap: stopped, the run waits for a sign-in: " + line[:300] + b"\n")
-                    for stop in (proc.terminate, proc.kill):
-                        try:
-                            stop()
-                        except OSError:
-                            pass
-                        for _ in range(5):
-                            if proc.poll() is not None:
-                                return
-                            time.sleep(1.0)
+                    _stop_child(proc)
                     return
         time.sleep(2.0)
 
