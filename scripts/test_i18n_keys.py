@@ -47,6 +47,8 @@ TERNARY = re.compile(r"(?<![A-Za-z0-9_$])[tT]\(\s*[^()'\"]+\?\s*"
 # a key by a daemon-supplied id go through one of these rather than through a
 # literal at the call site.
 KEY_TABLE = re.compile(r"Record<\s*string\s*,\s*Key\s*>\s*=\s*\{(.*?)\n\}", re.S)
+# Every such declaration, whether or not KEY_TABLE can read its body.
+DECLARED_TABLE = re.compile(r"Record<\s*string\s*,\s*Key\s*>\s*=")
 # A call whose key this script cannot resolve at all: `T(k)`, `T(NAME[x])`.
 NON_LITERAL = re.compile(r"(?<![A-Za-z0-9_$])[tT]\(\s*(?![)'\"])")
 # `T(NAME[x])` — resolved above from the table's own declaration, so the call
@@ -98,9 +100,11 @@ def main() -> int:
     seen: set[str] = set()
     unresolved: list[str] = []
     tables = 0
+    declared = 0
     for path in sources:
         rel = path.relative_to(ROOT)
         body = path.read_text(encoding="utf-8")
+        declared += len(DECLARED_TABLE.findall(body))
         for m in KEY_TABLE.finditer(body):
             tables += 1
             n = body[:m.start()].count("\n") + 1
@@ -118,12 +122,13 @@ def main() -> int:
             if NON_LITERAL.search(line) and not found and not KEY_LOOKUP.search(line):
                 unresolved.append(f"{rel}:{n}  {line.strip()[:70]}")
 
-    # settings.tsx (the language labels), terminal.tsx (the key bar's names),
-    # login-method.tsx twice, limits.tsx, chat/[id].tsx (the usage windows'
-    # names), roster.ts (the descriptions the app wrote itself) and one more.
-    # ERR_KEYS lives in i18n.ts, which is read separately below.
-    check(tables == 9, f"{tables} lookup tables of keys, read as well",
-          "`grep -rn 'Record<string, Key>' app` should list ten, one of them in i18n.ts")
+    # Lookup tables such as settings.tsx's language labels or terminal.tsx's
+    # key bar names: every one declared is read, however many there are. The
+    # tables in i18n.ts (ERR_KEYS) are read separately below.
+    check(declared > 0 and tables == declared,
+          f"{tables} lookup tables of keys, read as well",
+          f"{declared} are declared as `Record<string, Key> =`; the ones not read"
+          " do not end with a line that is `}`")
     check(len(seen) > 300, f"{len(seen)} distinct keys are asked for by name")
     check(not missing, "every one of them is in the table", "\n        " + "\n        ".join(missing))
 

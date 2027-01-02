@@ -35,9 +35,11 @@ import { fileUrl } from '../lib/actions';
 import { appendSpeech, dictateLang, langName } from '../lib/dictate';
 import { MicButton, useMic } from './Mic';
 import { PlusMenu } from './PlusMenu';
+import { SecretModal } from './SecretModal';
 import { SendButton } from './SendButton';
 import { VoiceGlow, WAVE_BAND, Waveform, waveMode } from './Voice';
 import { FilePreview, useFileDrop } from '../lib/use-file-drop';
+import { formatSecretMessage, matchSecretPrefix, parseSecretCommand, secretCommandLabel, secretCommands } from '../lib/secret-input';
 import type { Chat } from '../lib/protocol';
 
 /** A file attached to a box whose chat does not exist yet: the file itself, kept
@@ -159,6 +161,7 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
   const error = choiceError ?? (failure?.key === key ? failure.message : null);
   const setError = (message: string | null) => setFailure(message ? { key, message } : null);
   const [starting, setStarting] = useState(false);
+  const [secretBox, setSecretBox] = useState<{ label: string; fromSlash: boolean } | null>(null);
   const submitting = useRef(false);
   const latestIntent = useRef(intent);
   latestIntent.current = intent;
@@ -251,16 +254,19 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
     Promise.resolve(onInterrupt()).catch((e: any) => setError(sendError(e)));
   };
 
-  const submit = async () => {
-    if (submitting.current || sending || uploading || choiceError) return;
-    if (dictating) { mic.stop(); return; }
-    const words = text.trim();
-    if (!words && !pending.length) return;
+  const secretCmds = secretCommands(t('secretSlashAliases'));
+  const showSecretSlash = !dictating && matchSecretPrefix(text, secretCmds);
+  const openSecret = (label = '', fromSlash = false) => {
+    if (fromSlash) setText('');
+    setSecretBox({ label, fromSlash });
+  };
+
+  const deliver = async (body: string, clearText: string) => {
     submitting.current = true;
     setStarting(true); setError(null);
     let clientId: string | undefined;
     try {
-      clientId = beginDelivery(key, text, pending, intent === undefined ? undefined : { picks: intent, target: { host: hostKey } });
+      clientId = beginDelivery(key, body, pending, intent === undefined ? undefined : { picks: intent, target: { host: hostKey } });
       const attached = chat ? [...(delivery(clientId)?.uploaded ?? [])] : [];
       for (const a of pending.slice(attached.length)) {
         if (chat && (a.file || a.missingFile)) {
@@ -270,22 +276,40 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
         } else attached.push(a);
         if (chat) saveDelivery(clientId, { uploaded: [...attached] });
       }
-      const caption = !chat ? words : words
+      const caption = !chat ? body : body
         || attached.map((a) => a.transcript).filter(Boolean).join('\n')
         || t('lookAtFile');
       await onSend(caption, attached, clientId);
       if (latestIntent.current === intent) {
-        useDrafts.getState().acknowledge(key, text, pending);
+        useDrafts.getState().acknowledge(key, clearText, pending);
         if (!chat && draftChoices(useDrafts.getState(), key) === intent) {
           useDrafts.getState().setChoices(key, {});
         }
       }
       finishDelivery(clientId);
-    } catch (e: any) { setError(e?.message || sendError(e)); }
-    finally {
+    } finally {
       if (clientId) releaseDelivery(clientId);
       submitting.current = false; setStarting(false);
     }
+  };
+
+  const submit = async () => {
+    if (submitting.current || sending || uploading || choiceError) return;
+    if (dictating) { mic.stop(); return; }
+    const words = text.trim();
+    if (!words && !pending.length) return;
+    const slash = parseSecretCommand(words, secretCmds);
+    if (slash) { openSecret(slash.label, true); return; }
+    try {
+      await deliver(words, text);
+    } catch (e: any) { setError(e?.message || sendError(e)); }
+  };
+
+  const sendSecret = async (placeholder: string, label: string) => {
+    if (submitting.current || sending || uploading || choiceError) throw new Error(t('secretModalFailed'));
+    const draft = secretBox?.fromSlash ? '' : text;
+    const body = formatSecretMessage(placeholder, label, draft);
+    await deliver(body, draft);
   };
 
   const folder = chat?.cwd.split(/[/\\]/).pop();
@@ -316,6 +340,24 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
       {(error || mic.error) && (
         <div style={{ fontSize: 12, color: C.danger, marginBottom: 6 }}>{error || mic.error}</div>
       )}
+      {showSecretSlash && (
+        <div style={{ marginBottom: 6 }}>
+          <button
+            type="button"
+            data-secret-slash=""
+            onClick={() => openSecret(secretCommandLabel(text, secretCmds), true)}
+            style={{
+              display: 'inline-flex', alignItems: 'center', gap: 8, padding: '6px 12px',
+              borderRadius: R.btn, background: C.surface2, border: `1px solid ${C.border}`,
+              color: C.text, fontSize: 13, cursor: 'pointer',
+            }}
+          >
+            <Icon path={P.key} size={14} color={C.mute} />
+            <span style={{ ...mono, fontWeight: 600 }}>{t('secretSlash')}</span>
+            <span style={{ color: C.text2 }}>{t('secretSlashHint')}</span>
+          </button>
+        </div>
+      )}
       {mic.state === 'installing' && (
         <div style={{ fontSize: 12, color: C.text2, marginBottom: 6, display: 'flex', alignItems: 'center', gap: 6 }}>
           <Spinner size={12} />
@@ -343,6 +385,7 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
         <PlusMenu
           press={press} glyph={compact ? 15 : 18}
           onAttach={() => file.current?.click()} onPhoto={() => photo.current?.click()}
+          onSecret={() => openSecret('', false)}
         />
         <textarea
           ref={setRef} name="composer" aria-label={t('message')} value={shown} rows={1} autoFocus={autoFocus}
@@ -428,6 +471,14 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
             }}>{controls}</div>
           )}
         </div>
+      )}
+      {secretBox && (
+        <SecretModal
+          hostKey={hostKey}
+          initialLabel={secretBox.label}
+          onClose={() => setSecretBox(null)}
+          onSend={sendSecret}
+        />
       )}
     </div>
   );

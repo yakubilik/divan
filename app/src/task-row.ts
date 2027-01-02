@@ -44,11 +44,12 @@ const FROM_TICKET: Record<TicketStatus, RowState> = {
  *  the queue's snapshot, which is the only place that counts them. */
 export function filedStatus(
   id: number,
-  cards: { ustabasi_id: number | null; column: DivanColumn; agent_status?: AgentStatus | null }[],
+  cards: { ustabasi_id: number | null; column: DivanColumn; agent_status?: AgentStatus | null; host?: string }[],
   snapshot: { tickets: { id: number; status: TicketStatus; round?: number }[] } | null | undefined,
+  host?: string | null,
 ): RowStatus {
   const ticket = snapshot?.tickets?.find((t) => t.id === id);
-  const card = cards.find((c) => c.ustabasi_id === id);
+  const card = cards.find((c) => c.ustabasi_id === id && (host == null || c.host === host));
   const state = (card && ((card.agent_status && FROM_AGENT[card.agent_status]) || FROM_COLUMN[card.column]))
     || (ticket && FROM_TICKET[ticket.status]) || 'unknown';
   const round = state === 'running' && ticket && typeof ticket.round === 'number' && ticket.round > 0 ? ticket.round : null;

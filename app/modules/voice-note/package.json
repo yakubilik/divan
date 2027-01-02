@@ -1,0 +1,7 @@
+{
+  "name": "voice-note",
+  "version": "1.0.0",
+  "description": "A voice note recorded without opening the app, by the Action button (iOS 18).",
+  "main": "index.ts",
+  "private": true
+}

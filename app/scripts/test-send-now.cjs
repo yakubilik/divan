@@ -160,10 +160,12 @@ with tempfile.TemporaryDirectory(prefix='divan-send-now-') as d:
     assert.equal(R.presses().filter((p) => p.text === 'Send now' || p.label === 'Send now').length, 1, 'released pending bubble restores Send now');
 
     // Verify live delivery events and cold reload from the real Python daemon clear queued & Send now.
-    const py = require('./ws-live-kit.cjs').python();
+    const kit = require('./ws-live-kit.cjs');
+    const py = kit.python();
     assert(py, 'Set PY to the daemon Python');
     const wire = spawnSync(py, ['-c', WIRE_PY], {
-      encoding: 'utf8', timeout: 20000,
+      // It imports the daemon, which on a loaded Mac takes up to a minute by itself.
+      encoding: 'utf8', timeout: kit.DAEMON_START_MS,
       env: { ...process.env, PYTHONPATH: path.resolve(__dirname, '../../daemon') },
     });
     assert.equal(wire.status, 0, wire.stderr || String(wire.error));

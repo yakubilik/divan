@@ -80,7 +80,7 @@ function daemon() {
 
 (async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'term-live-'));
-  const browser = spawn(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--remote-debugging-port=0',
+  const browser = spawn(chrome, ['--headless=new', '--use-mock-keychain', '--disable-gpu', '--no-first-run', '--remote-debugging-port=0',
     `--user-data-dir=${path.join(dir, 'p')}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
   try {
     const endpoint = await new Promise((done) => {

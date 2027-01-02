@@ -76,6 +76,7 @@ export interface HandoverView {
   onLayout: (e: LayoutChangeEvent) => void;
   send: (actions: any[]) => void;
   finish: (cancel: boolean) => void;
+  finishing: boolean;
   /** Spread on a hidden TextInput inside the view: what the keyboard types. */
   keys: TextInputProps & { ref: RefObject<TextInput | null> };
   /** The hidden TextInput's key: a new field each time the page's field
@@ -127,29 +128,39 @@ export function useHandover(o: {
     if (!live || !id || endedRef.current) return;
     let gone = false;
     const px = Math.min(1100, PixelRatio.getPixelSizeForLayoutSize(Math.max(200, width)));
-    const viewer = viewerKey();
+    let viewer = viewerKey();
     const loop = async () => {
       while (!gone && !endedRef.current) {
         try {
           const r = await client.call<any>(`${rpc}.frame`, { id, width: px, viewer });
           if (gone) return;
           if (r?.state && r.state !== 'open') { end(r.state); return; }
+          setError(null);
           if (r?.jpeg) {
+            const prevHost = frameRef.current?.host;
+            const moved = prevHost !== undefined && typeof r.host === 'string' && r.host !== prevHost;
             const f: HandoverFrame = { uri: `data:image/jpeg;base64,${r.jpeg}`, w: r.w, h: r.h, frame: r.frame,
                                        focus: r.focus ?? null, ...(r.reason ? { reason: String(r.reason) } : {}),
                                        ...(typeof r.host === 'string' ? { host: r.host } : {}) };
             frameRef.current = f;
             setFrame(f);
-            setError(null);
-            // The keyboard follows the page after a tap or an Enter.
-            const next = asked.current && keyboardAfter(asked.current, f, Date.now());
-            if (next) asked.current = null;
-            if (next === 'open' && !keysRef.current?.isFocused()) openRef.current();
-            if (next === 'close') keysRef.current?.blur();
+            if (moved) {
+              asked.current = null;
+              typed.current = '';
+              keysRef.current?.clear();
+              keysRef.current?.blur();
+            } else {
+              // The keyboard follows the page after a tap or an Enter.
+              const next = asked.current && keyboardAfter(asked.current, f, Date.now());
+              if (next) asked.current = null;
+              if (next === 'open' && !keysRef.current?.isFocused()) openRef.current();
+              if (next === 'close') keysRef.current?.blur();
+            }
           }
         } catch (e: any) {
           if (gone) return;
           if (e?.code === 'no_captcha') { end('gone'); return; }
+          viewer = viewerKey();
           setError(errorText.current(e));
           await new Promise((res) => setTimeout(res, 1000));
         }
@@ -167,13 +178,46 @@ export function useHandover(o: {
   }), [id, end]);
 
   const queue = useMemo(() => inputQueue(
-    (actions, frame) => client.call(`${rpc}.input`, { id, actions, frame }),
+    async (batch, frame) => {
+      let i = 0;
+      while (i < batch.length) {
+        const host = batch[i]._host;
+        let j = i + 1;
+        while (j < batch.length && batch[j]._host === host) j++;
+        const actions = batch.slice(i, j).map(({ _host, ...a }) => a);
+        await client.call(`${rpc}.input`, { id, actions, frame, ...(host !== undefined ? { host } : {}) });
+        i = j;
+      }
+    },
     (e: any) => setError(errorText.current(e))), [id, rpc]);
-  const send = useCallback((actions: any[]) => queue(actions, frameRef.current?.frame), [queue]);
+  const send = useCallback((actions: any[]) => {
+    const shown = frameRef.current;
+    if (!shown) return;
+    queue(actions.map((a) => ({ ...a, _host: shown.host })), shown.frame);
+  }, [queue]);
 
+  // Over once the computer has it: a call that failed is said on the view and
+  // leaves Done and Give up ready to press again.
+  const [finishing, setFinishing] = useState(false);
+  const finishRef = useRef(false);
   const finish = useCallback((cancel: boolean) => {
-    client.call(`${rpc}.finish`, { id, cancel }).catch(() => {});
-    end(cancel ? 'cancelled' : 'solved');
+    if (finishRef.current || endedRef.current) return;
+    finishRef.current = true;
+    setFinishing(true);
+    setError(null);
+    void (async () => {
+      try {
+        await client.call(`${rpc}.finish`, { id, cancel });
+      } catch (e: any) {
+        if (e?.code !== 'no_captcha') {
+          setError(errorText.current(e));
+          finishRef.current = false;
+          setFinishing(false);
+          return;
+        }
+      }
+      end(cancel ? 'cancelled' : 'solved');
+    })();
   }, [id, rpc, end]);
 
   // How big the picture is drawn, to turn a finger into 0..1 across it. The
@@ -294,5 +338,5 @@ export function useHandover(o: {
     });
   }
 
-  return { frame, ended, error, panHandlers: pan.current.panHandlers, onLayout, send, finish, keys, field, type, paste };
+  return { frame, ended, error, panHandlers: pan.current.panHandlers, onLayout, send, finish, finishing, keys, field, type, paste };
 }

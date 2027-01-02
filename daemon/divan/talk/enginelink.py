@@ -23,6 +23,13 @@ from . import wire
 
 log = logging.getLogger("divan.talk.link")
 KEEP_S = 900
+WARM_BACKOFF_MIN_S = 120.0
+WARM_BACKOFF_MAX_S = 900.0
+OPEN_RETRY_GAP_S = 10.0
+
+
+class _LoadFailed(RuntimeError):
+    pass
 
 
 class EngineCall:
@@ -68,6 +75,9 @@ class EngineLink:
         self._lock = asyncio.Lock()
         self._retired = False
         self.resident = False
+        self._warm_backoff = WARM_BACKOFF_MIN_S
+        self._warm_retry_at = 0.0
+        self._open_retried_at = 0.0
 
     @property
     def path(self) -> str:
@@ -94,11 +104,15 @@ class EngineLink:
         # The engine a daemon starts never downloads: models come from
         # `divan talk-engine --fetch`, which somebody ran on purpose. Without
         # them it says so and the caller is told.
-        env = {**os.environ, "HF_HUB_OFFLINE": "1"}
+        daemon_dir = str(Path(__file__).resolve().parents[2])
+        kept_pp = [p for p in (os.environ.get("PYTHONPATH") or "").split(os.pathsep) if p and os.path.isabs(p)]
+        env = {**os.environ, "HF_HUB_OFFLINE": "1",
+               "PYTHONPATH": os.pathsep.join(dict.fromkeys([daemon_dir, *kept_pp]))}
         with open(Path(self.own).parent / "engine.log", "ab") as logf:
             self.proc = await asyncio.create_subprocess_exec(
-                sys.executable, "-m", "divan.talk.engine", "--socket", self.own, "--idle-exit", str(keep),
-                stdout=logf, stderr=logf, stdin=asyncio.subprocess.DEVNULL, start_new_session=True, env=env)
+                sys.executable, "-P", "-m", "divan.talk.engine", "--socket", self.own, "--idle-exit", str(keep),
+                stdout=logf, stderr=logf, stdin=asyncio.subprocess.DEVNULL, start_new_session=True,
+                cwd=str(Path(self.own).parent), env=env)
         self._pidfile().write_text(str(self.proc.pid))
         log.info("started a talk engine, pid %s", self.proc.pid)
 
@@ -116,6 +130,19 @@ class EngineLink:
         except (OSError, ValueError):
             return False
 
+    async def _retire_and_wait(self) -> bool:
+        killed = self._retire_own()
+        if self.proc is not None:
+            await self.stop()
+            killed = True
+        if not killed:
+            return False
+        for _ in range(50):
+            if not os.path.exists(self.own):
+                break
+            await asyncio.sleep(0.2)
+        return True
+
     async def warm(self) -> str:
         """Have this daemon's own engine up, models loaded, before anybody
         needs it: dictation is opened by a tap and its first words must not
@@ -129,14 +156,27 @@ class EngineLink:
         async with self._lock:
             stats = await self._stats()
             if stats is not None:
-                if stats.get("build") in (None, wire.build()) or stats.get("calls") or self.calls:
+                busy = bool(stats.get("calls") or self.calls)
+                same_build = stats.get("build") in (None, wire.build())
+                if stats.get("ready") and not stats.get("error"):
+                    self._warm_backoff = WARM_BACKOFF_MIN_S
+                    self._warm_retry_at = 0.0
+                if busy:
                     return "up"
-                if not self._retire_own():
+                if stats.get("error"):
+                    now = time.monotonic()
+                    if self._warm_retry_at == 0.0:
+                        self._warm_retry_at = now + self._warm_backoff
+                        self._warm_backoff = min(WARM_BACKOFF_MAX_S, self._warm_backoff * 2)
+                        return "backoff"
+                    if now < self._warm_retry_at:
+                        return "backoff"
+                    self._warm_retry_at = now + self._warm_backoff
+                    self._warm_backoff = min(WARM_BACKOFF_MAX_S, self._warm_backoff * 2)
+                elif same_build:
                     return "up"
-                for _ in range(50):
-                    if not os.path.exists(self.own):
-                        break
-                    await asyncio.sleep(0.2)
+                if not await self._retire_and_wait():
+                    return "up"
             if self.proc is not None and self.proc.returncode is None:
                 return "starting"
             await self._start()
@@ -170,24 +210,35 @@ class EngineLink:
         timeline for a call, dictation for a dictation."""
         try:
             return await self._open(cfg, wait_s, need=need)
+        except _LoadFailed as exc:
+            if not self.shared and self.calls == 0 and time.monotonic() - self._open_retried_at >= OPEN_RETRY_GAP_S:
+                self._open_retried_at = time.monotonic()
+                async with self._lock:
+                    retired = self.calls == 0 and await self._retire_and_wait()
+                if retired:
+                    try:
+                        return await self._open(cfg, wait_s, need=need)
+                    except _LoadFailed as exc2:
+                        raise RuntimeError(str(exc2)) from None
+            raise RuntimeError(str(exc)) from None
         except RuntimeError as exc:
             if str(exc) not in ("build", "version"):
                 raise
             mismatch = str(exc)
-        if not self.shared and self.calls == 0 and not self._retired and self._retire_own():
-            # An engine of our own from another version of the code, and
-            # nobody on it: it is stopped and one of this version started.
-            self._retired = True
-            for _ in range(50):
-                if not os.path.exists(self.own):
-                    break
-                await asyncio.sleep(0.2)
-            try:
-                return await self._open(cfg, wait_s, need=need)
-            except RuntimeError as exc:
-                if str(exc) not in ("build", "version"):
-                    raise
-                mismatch = str(exc)
+        if not self.shared and self.calls == 0 and not self._retired:
+            async with self._lock:
+                retired = self.calls == 0 and not self._retired and await self._retire_and_wait()
+                if retired:
+                    self._retired = True
+            if retired:
+                try:
+                    return await self._open(cfg, wait_s, need=need)
+                except _LoadFailed as exc:
+                    raise RuntimeError(str(exc)) from None
+                except RuntimeError as exc:
+                    if str(exc) not in ("build", "version"):
+                        raise
+                    mismatch = str(exc)
         if mismatch == "version":
             # Another protocol: a call on it would hear and never answer.
             raise RuntimeError("the talk engine on this computer is of another version and has to be restarted "
@@ -237,7 +288,10 @@ class EngineLink:
                 raise RuntimeError("build" if ev.get("v") == wire.ENGINE else "version")
             if ev.get("v") not in (None, wire.ENGINE):
                 raise RuntimeError("version")
-            raise RuntimeError(str(ev.get("message") or "the talk engine refused the call"))
+            msg = str(ev.get("message") or "the talk engine refused the call")
+            if ev.get("load_failed"):
+                raise _LoadFailed(msg)
+            raise RuntimeError(msg)
         capabilities = ev.get("capabilities")
         if not isinstance(capabilities, list) or need not in capabilities:
             call.close()

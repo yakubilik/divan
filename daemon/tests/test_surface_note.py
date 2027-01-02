@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock
 
 from divan import preamble
 from divan.config import Device
+from divan.providers.base import TurnResult
 from divan.server import Conn
 from divan.session import SURFACES, ChatSession
 
@@ -81,6 +82,28 @@ def test_a_note_the_provider_never_took_is_given_again(host):
             await host.h_chat_send(WEB, {"chat_id": cid, "text": text})
             await host.sessions.get(cid).running
         assert host.providers[cid].calls == [f"{BROWSER}one", f"{BROWSER}two"]
+    asyncio.run(go())
+
+
+def test_a_turn_moved_to_another_sign_in_keeps_its_note(host, monkeypatch):
+    """1 Jan 2027: a refused sign-in cost the first message its note."""
+    monkeypatch.setattr("divan.session.AUTH_RETRY_DELAY_S", 0)
+
+    class Refusing(Delivered):
+        async def run(self, prompt, attachments=None):
+            done = await super().run(prompt, attachments)
+            return done if len(self.calls) > 3 else TurnResult(None, None, None, None, None, True, "no", auth_failed=True)
+    monkeypatch.setattr(ChatSession, "_build_provider",
+                        lambda self, chat: host.providers.setdefault(chat["id"], Refusing()))
+
+    async def go():
+        cid = host.db.create_chat(cwd="/tmp", title="Mine")["id"]
+        session = host.sessions.get(cid)
+        session.live_account = AsyncMock(return_value="other")
+        session._rebind = AsyncMock(side_effect=lambda chat, *_: chat)
+        await host.h_chat_send(APP, {"chat_id": cid, "text": "one"})
+        await session.running
+        assert host.providers[cid].calls == [f"{PHONE}one"] * 4
     asyncio.run(go())
 
 

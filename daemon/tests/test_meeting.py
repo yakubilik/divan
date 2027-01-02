@@ -127,3 +127,111 @@ def test_a_meeting_ended_for_want_of_news_opens_again_when_the_rest_comes(world)
         assert w.delivered[-1] == "**Offline**\n\nSecond." and full["chat_id"] == "chat-1"
 
     asyncio.run(run())
+
+
+def test_an_unexpected_worker_fault_marks_the_meeting_failed_even_when_saving_fails(world, monkeypatch):
+    w = world
+    mid = "meeting-0003"
+
+    async def run():
+        w.m.start(mid, "Outage")
+        await w.m.piece(mid, 0, b"\x00\x00" * 160)
+        await settle(w, mid)
+        real_transcript = w.m._transcript
+        real_save = w.m.store.save
+
+        def full_disk_transcript(_m):
+            raise OSError("No space left on device")
+
+        def full_disk_save(_m):
+            raise OSError("No space left on device")
+
+        monkeypatch.setattr(w.m, "_transcript", full_disk_transcript)
+        w.m.end(mid, 1)
+        # While the worker fails, even saving `failed=True` to disk hits the same fault.
+        monkeypatch.setattr(w.m.store, "save", full_disk_save)
+        full = await settle(w, mid)
+        assert full["status"] == "writing" and full["failed"] is True
+        # Once space is back, `end` clears the failure and finishes the summary.
+        monkeypatch.setattr(w.m, "_transcript", real_transcript)
+        monkeypatch.setattr(w.m.store, "save", real_save)
+        w.answers.append("Recovered summary.")
+        w.m.end(mid)
+        full = await settle(w, mid)
+        assert full["status"] == "done" and full["failed"] is False
+        assert w.delivered[-1] == "**Outage**\n\nRecovered summary."
+
+    asyncio.run(run())
+
+
+def test_an_untranscribed_piece_is_named_in_the_minutes_and_can_be_retried(tmp_path, monkeypatch):
+    broken = {1}
+
+    async def exclusive(fn, mid, seq, data, offset, prompt, last):
+        if seq in broken:
+            raise RuntimeError("recogniser unavailable")
+        return {"lines": [{"speaker": 0, "start": offset, "end": offset + 1, "text": f"part {seq}"}],
+                "language": "en"}
+
+    monkeypatch.setattr(meeting.transcribe, "exclusive", exclusive)
+    monkeypatch.setattr(meeting, "_fetch_diarizer", lambda: None)
+    monkeypatch.setattr(meeting, "RETRY_S", 0.0)
+    briefs: list[str] = []
+    delivered: list[str] = []
+
+    async def ask(text, system):
+        if "summary" in system:
+            briefs.append(text)
+            return "S1 agreed on the release date."
+        if "decisions" in system:
+            return "1. Ship on Friday."
+        return "- Release on Friday"
+
+    async def deliver(m, text, transcript):
+        delivered.append(text)
+        return "chat-1"
+
+    m = meeting.Meetings(tmp_path, ask=ask, deliver=deliver)
+
+    async def wait_settled(mid: str) -> dict:
+        for _ in range(200):
+            await asyncio.sleep(0.01)
+            if not any(not t.done() for t in m._tasks.values()):
+                return m.full(mid)
+        raise AssertionError("the work did not settle")
+
+    async def run():
+        ten_seconds = b"\x00\x00" * (meeting.RATE * 10)
+        mid = "meeting-0004"
+        m.start(mid, "Roadmap")
+        await m.piece(mid, 0, ten_seconds)
+        await m.piece(mid, 1, ten_seconds)
+        await m.piece(mid, 2, ten_seconds)
+        m.end(mid, 3)
+        full = await wait_settled(mid)
+        assert full["status"] == "done"
+        assert "00:00:10" in briefs[-1] and "00:00:20" in briefs[-1]
+        assert "00:00:10-00:00:20" in full["summary"]
+        assert "00:00:10-00:00:20" in m.minutes(mid)["summary"]
+        assert "00:00:10-00:00:20" in delivered[-1]
+        transcript_text = (m.store.dir(mid) / "transcript.md").read_text()
+        assert "[00:00:10 - 00:00:20]" in transcript_text
+        # When the recogniser works again, retrying hears the missing stretch and updates the minutes.
+        broken.clear()
+        m.end(mid)
+        full = await wait_settled(mid)
+        assert full["status"] == "done"
+        assert [line["text"] for line in full["lines"]] == ["part 0", "part 1", "part 2"]
+        assert "could not be transcribed" not in full["summary"]
+
+        # A one-piece meeting whose only piece fails says it could not be transcribed, not that it was silent.
+        broken.add(0)
+        single = "meeting-0005"
+        m.start(single, "Quick sync")
+        await m.piece(single, 0, ten_seconds)
+        m.end(single, 1)
+        one = await wait_settled(single)
+        assert one["status"] == "done"
+        assert "00:00:00-00:00:10" in one["summary"] and "could not be transcribed" in one["summary"]
+
+    asyncio.run(run())

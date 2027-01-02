@@ -120,7 +120,8 @@ conflicted on that one line.
 
 The daemon's `scripts/ci.sh` discovers `scripts/test_*.py` and then runs
 `pytest -q tests`. `sh scripts/ci.sh --list` prints the selection without running
-it. Named exclusions are `test_live.py`, which needs a real Claude sign-in
+it; `--scripts` and `--pytest` run one half each, and `scripts/check.sh` runs the
+two halves side by side. Named exclusions are `test_live.py`, which needs a real Claude sign-in
 and spends model turns, and `test_screen.py`, which reads and writes the actual
 OS clipboard and needs a desktop. `test_ask_for_live.py` is an offline config
 fixture and is included. `scripts/smoke.py` and `scripts/e2e.py` remain manual live checks.
@@ -136,10 +137,13 @@ If you moved or renamed anything under `docs/`, that last one is the check that
 notices. `scripts/test_check_links.py` is the checker's own test, and it is the
 one to run if you touch the checker.
 
-`cd web && npm run test:ui` drives a real browser over the DevTools protocol —
-typing a note, folding the paperwork open, and the wall itself in portrait and on
-a desk. It needs a Chrome on the machine (`CHROME=/path/to/chrome`), so it is not
-in CI. Run it if you touch the ustabasi screen.
+`cd web && npm run test:ui` drives a real browser over the DevTools protocol:
+every `web/scripts/test-*-ui.mjs`, which between them cover the board, the
+composer, the panes, the chat head, the media, the themes, the usage figures,
+the language check and the ustabasi wall, with the layout jsdom cannot see. It
+needs a Chrome on the machine (`CHROME=/path/to/chrome`), so it is neither in CI
+nor a part of `scripts/check.sh`. Run it, or the one file of the screen, when
+you change how a screen of the panel looks or what it does.
 
 `app/scripts/ustabasi.flow.yaml` is the same idea for the phone, driven by
 [Maestro](https://maestro.mobile.dev) on a real build: open the wall, find the
@@ -186,13 +190,16 @@ touched the session or the provider adapters.
 All of it at once, the way CI runs it, on your own computer:
 
 ```bash
-sh scripts/check.sh                # audit, docs, daemon, app, web and people, side by side
+sh scripts/check.sh                # audit, docs, daemon, ustabasi, app, web and people, side by side
 sh scripts/check.sh daemon web     # only those parts
 ```
 
 It ends `all parts passed` or names the part that failed and shows the end of
 its log. It runs on the one Python you have, so the two ends of the range are
-still CI's to check.
+still CI's to check. With no parts named, the ticket queue's suite runs only
+when the change can reach it (`scripts/ustabasi-affected.sh` holds the list)
+and its line says `skipped` otherwise; CI runs it on every push, and
+`sh scripts/check.sh ustabasi` runs it always.
 
 Everything above except `smoke.py` and `e2e.py` also runs on CI
 (`.github/workflows/ci.yml`) against the two ends of the supported Python range,

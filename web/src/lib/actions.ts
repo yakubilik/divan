@@ -334,7 +334,7 @@ export async function planePass(key: string): Promise<{ base: string; upstream: 
   const { cfg } = slot(key);
   stillWelcome(cfg);
   const r = await fetch(`${base(cfg)}/plane/pass`, {
-    headers: { Authorization: `Bearer ${cfg.token}` }, credentials: 'include',
+    headers: { Authorization: `Bearer ${cfg.token}` },
   });
   if (!r.ok) throw new Error(cfg.via && r.status === 404
     ? t('planeGatewayUnavailable') : t('actionsTheBoardDidNot', { status: r.status }));

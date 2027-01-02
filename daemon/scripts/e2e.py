@@ -4,12 +4,18 @@
 import argparse, asyncio, json, sys, time, os
 import websockets
 
-ap = argparse.ArgumentParser(); ap.add_argument("--token", required=True); ap.add_argument("--host", default="127.0.0.1"); ap.add_argument("--port", type=int, default=8790)
-ap.add_argument("--image", default=None)
-ap.add_argument("--cwd", default=os.path.expanduser("~/projects/divan"), help="an allowed project folder on the daemon's machine")
-a = ap.parse_args()
-CWD = a.cwd
 results = []
+
+
+def approvable(m, chat_id):
+    """An approval this script answers by itself: one its own chat raised, and not a dangerous
+    one (the deny check below answers that one). Every client hears every chat's events, and
+    a request of somebody else's chat is theirs to answer."""
+    return (m.get("event") == "approval.request" and chat_id is not None
+            and m.get("chat_id") == chat_id and not m["data"]["danger"])
+
+
+
 def ok(name, cond, info=""):
     results.append((name, bool(cond), info)); print(("✅" if cond else "❌"), name, info)
 
@@ -33,17 +39,15 @@ async def main():
             try: return await asyncio.wait_for(fut, timeout)
             finally: waiters.remove((pred, fut))
         asyncio.create_task(reader())
-        async def auto_approver():
-            # allow every non-dangerous approval (the deny test targets a dangerous one)
+        async def auto_approver(chat_id):
             seen = set()
             while True:
                 for m in list(events):
-                    if m["event"] == "approval.request" and not m["data"]["danger"] and m["data"]["request_id"] not in seen:
+                    if approvable(m, chat_id) and m["data"]["request_id"] not in seen:
                         seen.add(m["data"]["request_id"])
-                        try: await call("approval.respond", {"chat_id": m["chat_id"], "request_id": m["data"]["request_id"], "decision": "allow"})
+                        try: await call("approval.respond", {"chat_id": chat_id, "request_id": m["data"]["request_id"], "decision": "allow"})
                         except Exception: pass
                 await asyncio.sleep(0.3)
-        asyncio.create_task(auto_approver())
         hello = await call("hello", {"device_name": "e2e", "lang": "en"})
         ok("hello returns catalog+device", "catalog" in hello and "device" in hello)
 
@@ -59,6 +63,7 @@ async def main():
         # ── chat create + update fields
         chat = await call("chat.create", {"provider": "claude", "model": "sonnet", "effort": "low", "perm_mode": "ask", "cwd": CWD, "group_id": g["id"]})
         cid = chat["id"]
+        asyncio.create_task(auto_approver(cid))
         upd = await call("chat.update", {"chat_id": cid, "title": "E2E chat", "pinned": 1, "max_turns": 6})
         ok("chat.update title/pinned/max_turns", upd["title"] == "E2E chat" and upd["pinned"] == 1 and upd["max_turns"] == 6)
         bad = None
@@ -101,8 +106,10 @@ async def main():
         await call("chat.send", {"chat_id": cid, "text": "Count from 1 to 400 slowly, one number per line, no tools."})
         await wait_for(lambda m: m["chat_id"] == cid and m["event"] == "text.delta", 120)
         res = await call("chat.send", {"chat_id": cid, "text": "hi"})
-        ok("send while busy is queued, not rejected", res.get("queued") is True, str(res))
-        # Interrupt drops the queue, so the queued "hi" must not start a turn of
+        # Claude takes a message sent mid-turn into the running turn (queued: False);
+        # a provider that cannot, or a second message, waits in the queue instead.
+        ok("send while busy is taken, into the turn or the queue", res.get("accepted") is True, str(res))
+        # Interrupt drops the queue, so a queued "hi" must not start a turn of
         # its own after the stop — the next turn.done belongs to the count.
         await call("chat.interrupt", {"chat_id": cid})
         done = await wait_for(lambda m: m["chat_id"] == cid and m["event"] in ("turn.done", "turn.error"), 60)
@@ -138,4 +145,10 @@ async def main():
     print("\n%d/%d passed" % (sum(1 for r in results if r[1]), len(results)))
     sys.exit(0 if all(r[1] for r in results) else 1)
 
-asyncio.run(main())
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(); ap.add_argument("--token", required=True); ap.add_argument("--host", default="127.0.0.1"); ap.add_argument("--port", type=int, default=8790)
+    ap.add_argument("--image", default=None)
+    ap.add_argument("--cwd", default=os.path.expanduser("~/projects/divan"), help="an allowed project folder on the daemon's machine")
+    a = ap.parse_args()
+    CWD = a.cwd
+    asyncio.run(main())

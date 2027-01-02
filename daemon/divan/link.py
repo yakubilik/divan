@@ -236,7 +236,7 @@ def _pending_dir() -> Path:
     return link_dir() / "pending"
 
 
-def mint_code(name: str, ttl: float = PAIR_TTL_S) -> str:
+def mint_code(name: str, ttl: float = PAIR_TTL_S, *, by: str | None = None) -> str:
     """A pairing code for a device to be called `name`: good once, for `ttl`."""
     code = secrets.token_urlsafe(24)
     folder = _pending_dir()
@@ -253,12 +253,39 @@ def mint_code(name: str, ttl: float = PAIR_TTL_S) -> str:
     # Whole or not there: another `pair --link` sweeping at this moment must
     # not find the file empty and take it for rubbish.
     tmp = folder / f"{path.stem}.{os.getpid()}.tmp"
-    _write_private(tmp, json.dumps({"name": name, "exp": now + ttl}).encode())
+    payload = {"name": name, "exp": now + ttl, **({"by": by} if by else {})}
+    _write_private(tmp, json.dumps(payload).encode())
     tmp.replace(path)
     return code
 
 
-def take_code(code: str) -> str | None:
+def drop_codes(*, by: str | None = None) -> int:
+    """Remove unused pairing codes: all of them, or those minted by `by`."""
+    folder = _pending_dir()
+    if not folder.is_dir():
+        return 0
+    now = time.time()
+    gone = 0
+    for old in folder.glob("*.json"):
+        drop = by is None
+        if not drop:
+            try:
+                entry = json.loads(old.read_text())
+                drop = not isinstance(entry, dict) or entry.get("exp", 0) <= now or entry.get("by") == by
+            except (OSError, ValueError):
+                drop = True
+        if drop:
+            try:
+                old.unlink()
+                gone += 1
+            except FileNotFoundError:
+                pass
+            except OSError:
+                pass
+    return gone
+
+
+def take_code(code: str, *, active_devices=None) -> str | None:
     """Spend a code. The device's name if it was good, and it is gone either
     way: a second phone with the same photograph gets None."""
     path = _pending_dir() / f"{hashlib.sha256(code.encode()).hexdigest()}.json"
@@ -273,6 +300,9 @@ def take_code(code: str) -> str | None:
         return None
     if not isinstance(entry, dict) or not isinstance(entry.get("exp"), (int, float)) \
             or entry["exp"] <= time.time():
+        return None
+    by = entry.get("by")
+    if by and active_devices is not None and str(by) not in active_devices:
         return None
     return str(entry.get("name") or "iPhone")
 
@@ -312,14 +342,15 @@ def pairing_route(cfg: Config, tunnel_up: bool = True) -> tuple[list[str], str, 
     return addrs, relay, tunnel
 
 
-def phone_pairing(cfg: Config, name: str, tunnel_up: bool = True) -> tuple[str, list[str]]:
+def phone_pairing(cfg: Config, name: str, tunnel_up: bool = True,
+                  *, by: str | None = None) -> tuple[str, list[str]]:
     """A new pairing link for a device to be called `name`, and the addresses
     in it: what `divan pair --link` prints and the panel's QR code holds
     (`pair.phone`). Every call mints a code of its own, good once for
     PAIR_TTL_S; `mint_code` sweeps the expired ones, so a panel asking again
     every few minutes keeps a handful of files, not a pile."""
     addrs, relay, tunnel = pairing_route(cfg, tunnel_up)
-    return pair_link(Identity.load().fp, mint_code(name), addrs, cfg.host_name, relay, tunnel), addrs
+    return pair_link(Identity.load().fp, mint_code(name, by=by), addrs, cfg.host_name, relay, tunnel), addrs
 
 
 def qr_svg(text: str) -> str:
@@ -431,6 +462,8 @@ class Door:
         #: all arrive from there. A test turns this off to meet the narrow one.
         self.trust_loopback = True
         self._open: dict[str, int] = {}
+        self._pipes: dict[str, dict[int, list]] = {}
+        self._watch_task: asyncio.Task | None = None
         self._told = Told()
         #: Callers a relay client is bringing in: the local port its connection
         #: will arrive from -> the source the relay saw. They all come from
@@ -451,15 +484,47 @@ class Door:
         # timeout, and a few hundred silent sockets were enough to leave the
         # whole daemon without a file descriptor to open its database with.
         self._servers.append(await asyncio.start_server(self._serve, host, port))
+        if self._watch_task is None:
+            self._watch_task = asyncio.create_task(self._revocation_watch())
 
     @property
     def ports(self) -> list[int]:
         return sorted({s.getsockname()[1] for srv in self._servers for s in srv.sockets})
 
     async def close(self) -> None:
+        if self._watch_task is not None:
+            self._watch_task.cancel()
+            self._watch_task = None
         for srv in self._servers:
             srv.close()
         self._servers = []
+
+    def close_revoked(self) -> int:
+        """Cut open pipes belonging to devices that are no longer paired."""
+        if not self._pipes:
+            return 0
+        self.cfg.reload_devices()
+        gone = 0
+        for did in list(self._pipes):
+            if did in self.cfg.devices:
+                continue
+            for pipe in list(self._pipes.pop(did, {}).values()):
+                writer, raw, up_writer, _ = pipe
+                pipe[3] = True
+                if up_writer is not None:
+                    up_writer.close()
+                writer.close()
+                raw.abort()
+                gone += 1
+        return gone
+
+    async def _revocation_watch(self) -> None:
+        while True:
+            await asyncio.sleep(1.0)
+            try:
+                self.close_revoked()
+            except Exception:
+                pass
 
     def _device_for(self, der: bytes) -> Device | None:
         fp = fingerprint(der)
@@ -610,7 +675,8 @@ class Door:
             # Said its line and left. Nobody is there to take a token, so the
             # code is not spent on them.
             return
-        name = take_code(code) if CODE_SHAPE.fullmatch(code) else None
+        self.cfg.reload_devices()
+        name = take_code(code, active_devices=self.cfg.devices) if CODE_SHAPE.fullmatch(code) else None
         if name is None:
             self._told(f"code:{key}", "link: %s tried a pairing code that is unknown, spent or expired", addr)
             await self._say(writer, {"ok": False, "error": "bad_code"})
@@ -672,8 +738,18 @@ class Door:
             return
         self._open[dev.id] = self._open.get(dev.id, 0) + 1
         up_writer = None
+        pipe = [writer, raw, None, False]
+        key = id(pipe)
+        active = self._pipes.setdefault(dev.id, {})
+        active[key] = pipe
         try:
             up_reader, up_writer = await asyncio.open_connection(*self.upstream)
+            pipe[2] = up_writer
+            self.cfg.reload_devices()
+            if dev.id not in self.cfg.devices:
+                pipe[3] = True
+                raw.abort()
+                return
             await splice(reader, writer, up_reader, up_writer)
         except asyncio.CancelledError:
             # The daemon is stopping. A phone that is slow to take the rest
@@ -682,13 +758,18 @@ class Door:
             raw.abort()
             raise
         finally:
+            held = self._pipes.get(dev.id)
+            if held is not None:
+                held.pop(key, None)
+                if not held:
+                    self._pipes.pop(dev.id, None)
             if up_writer is not None:
                 up_writer.close()
             # Ended here, while it still counts as this device's: a device
             # that never takes its bytes or never says goodbye must not be
             # able to pile such sockets up beyond its limit.
             try:
-                await finish(writer, raw, tail=PIPE_GOODBYE_S)
+                await finish(writer, raw, tail=0 if pipe[3] else PIPE_GOODBYE_S)
             finally:
                 self._open[dev.id] -= 1
                 if not self._open[dev.id]:

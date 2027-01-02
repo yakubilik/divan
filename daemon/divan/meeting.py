@@ -118,6 +118,8 @@ be empty:
 
 Call people by name where it is known, otherwise "Speaker 1", "Speaker 2" in that \
 language. Nothing before the summary and nothing after it; under 250 words. If \
+any part of the recording could not be transcribed, name its time range \
+(HH:MM:SS-HH:MM:SS) in a final sentence instead of calling it silent. If \
 nothing was said at all, write one sentence saying the recording held no speech."""
 
 DECISIONS_SYSTEM = """You write down the decisions taken in a meeting, for its record.
@@ -219,6 +221,9 @@ def _number(v, top: float) -> float | None:
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= top else None
 
 
+_NOTE_TAG = re.compile(r"<\s*+(?:/\s*+)?since-your-last-turn[^<>]*+(?:>|$)", re.I)
+
+
 def _text(v) -> str:
     """Somebody else's summary or decisions, cut to size. Where the note an
     agent reads ends is this computer's to say, never the text's."""
@@ -227,7 +232,7 @@ def _text(v) -> str:
     # Until nothing is left to take out: a tag hidden inside another comes
     # back whole once the inner one goes.
     while text != was:
-        was, text = text, re.sub(r"<\s*/?\s*since-your-last-turn\s*>", "", text, flags=re.I)
+        was, text = text, _NOTE_TAG.sub("", text)
     return text.strip()[:MAX_SHARED_TEXT]
 
 
@@ -413,6 +418,7 @@ class Meetings:
         self._language = language
         self._tasks: dict[str, asyncio.Task] = {}
         self._again: set[str] = set()
+        self._failed: set[str] = set()
         # One diarizer stream a meeting: [state, pieces fed, turns heard].
         self._streams: dict[str, list] = {}
         self._model = None
@@ -432,7 +438,7 @@ class Meetings:
             # None: written before meetings had a list of decisions.
             "decisions": m.get("decisions"), "participants": m.get("participants") or [],
             "shared_with": m.get("shared_with") or [], "shared_by": m.get("shared_by"),
-            "failed": bool(m.get("failed")), "chat_id": m.get("chat_id"),
+            "failed": bool(m.get("failed")) or mid in self._failed, "chat_id": m.get("chat_id"),
         }
 
     def list(self) -> list[dict]:
@@ -496,6 +502,7 @@ class Meetings:
                 raise ValueError("the meeting ended before that piece")
             # Ended for want of news, and here is the news: open again, and
             # write the summary again, into the same chat, once it ends.
+            self._failed.discard(mid)
             m.update(pieces=None, ended_at=None, status="recording", expired=False, summary="", decisions=None,
                      failed=False)
             self.store.save(m)
@@ -518,6 +525,10 @@ class Meetings:
             m["ended_at"] = ended_at if isinstance(ended_at, (int, float)) and \
                 (m.get("started_at") or 0) <= ended_at <= now else now
             m["status"] = "writing"
+        elif m.get("status") == "done" and any(
+                (self.store.part(mid, k) or {}).get("failed") for k in range(self.store.written(mid))):
+            m.update(status="writing", summary="", decisions=None)
+        self._failed.discard(mid)
         m["failed"] = False
         self.store.save(m)
         self._again_failed(mid)
@@ -659,6 +670,7 @@ class Meetings:
         self.expire(await asyncio.to_thread(self.abandoned))
         for m in await asyncio.to_thread(self.store.all):
             if m.get("status") != "done":
+                self._failed.discard(m["id"])
                 if m.get("failed"):
                     m["failed"] = False
                     self.store.save(m)
@@ -682,6 +694,14 @@ class Meetings:
             raise
         except Exception:
             log.exception("meeting %s: the work stopped", mid)
+            m = self.store.get(mid)
+            if m is not None and m.get("status") != "done" and m.get("pieces") is not None:
+                self._failed.add(mid)
+                m["failed"] = True
+                try:
+                    self.store.save(m)
+                except OSError:
+                    pass
 
     async def _work(self, mid: str) -> None:
         while True:
@@ -805,12 +825,26 @@ class Meetings:
                 + "\n\nThe latest part:\n"
                 + "\n".join(f"{label(line['speaker'], speakers)}: {line['text']}" for line in lines))
         for attempt in range(2):
-            answer = await self._ask(text, NOTES_SYSTEM.format(language=_language(self._language())))
+            try:
+                answer = await self._ask(text, NOTES_SYSTEM.format(language=_language(self._language())))
+            except Exception as exc:
+                log.warning("meeting %s: notes failed: %s", mid, exc)
+                answer = None
             if answer is not None:
                 return parse_notes(answer)
             if attempt == 0:
                 await asyncio.sleep(RETRY_S)
         return None, {}
+
+    @staticmethod
+    def _unheard_spans(parts: list[dict]) -> list[tuple[str, str]]:
+        out: list[tuple[str, str]] = []
+        for p in parts:
+            if p.get("failed"):
+                start = float(p.get("offset") or 0)
+                stop = start + float(p.get("seconds") or 0)
+                out.append((clock(start), clock(stop)))
+        return out
 
     def _brief(self, m: dict, parts: list[dict]) -> str:
         speakers = m.get("speakers") or {}
@@ -819,8 +853,12 @@ class Meetings:
                "Voices: " + (", ".join(label(int(k), speakers) for k in sorted(speakers, key=int)) or "none"),
                _in_room(m)]
         for p in parts:
-            out.append(f"[{clock(p.get('offset') or 0)}]")
-            if p.get("notes") is not None:
+            start = float(p.get("offset") or 0)
+            out.append(f"[{clock(start)}]")
+            if p.get("failed"):
+                stop = start + float(p.get("seconds") or 0)
+                out.append(f"(recording from {clock(start)} to {clock(stop)} could not be transcribed)")
+            elif p.get("notes") is not None:
                 out += [f"- {n}" for n in p["notes"]] or ["(nothing worth a note)"]
             else:
                 out += [f"{label(line['speaker'], speakers)}: {line['text']}" for line in p.get("lines") or []]
@@ -832,6 +870,11 @@ class Meetings:
         lines = [f"# {m.get('title') or 'Meeting'}",
                  time.strftime("%Y-%m-%d %H:%M", time.localtime(m.get("started_at") or time.time())), ""]
         for p in self.store.parts(m["id"]):
+            if p.get("failed"):
+                start = float(p.get("offset") or 0)
+                stop = start + float(p.get("seconds") or 0)
+                lines.append(f"[{clock(start)} - {clock(stop)}] (this part of the recording could not be transcribed)")
+                continue
             lines += [f"[{clock(line['start'])}] {label(line['speaker'], speakers)}: {line['text']}"
                       for line in p.get("lines") or []]
         path = self.store.dir(m["id"]) / "transcript.md"
@@ -842,7 +885,11 @@ class Meetings:
         """The summary or the decisions, tried a few times; None when every
         try came back empty."""
         for attempt in range(SUMMARY_TRIES):
-            answer = await self._ask(brief, system.format(language=_language(self._language())))
+            try:
+                answer = await self._ask(brief, system.format(language=_language(self._language())))
+            except Exception as exc:
+                log.warning("meeting write failed: %s", exc)
+                answer = None
             if answer and answer.strip():
                 return answer.strip()
             if attempt + 1 < SUMMARY_TRIES:
@@ -855,19 +902,29 @@ class Meetings:
         if not parts:
             # Opened and never recorded into (a microphone that was refused
             # after the meeting reached here): nothing to sum up or to post.
+            self._failed.discard(mid)
             m["status"] = "done"
             self.store.save(m)
             return
         transcript = self._transcript(m)
+        spans = self._unheard_spans(parts)
+        all_failed = all(p.get("failed") for p in parts)
         brief = self._brief(m, parts)
-        summary = m.get("summary") or await self._write(brief, SUMMARY_SYSTEM)
+        if all_failed:
+            joined = ", ".join(f"{a}-{b}" for a, b in spans)
+            summary = m.get("summary") or f"The recording could not be transcribed ({joined})."
+        else:
+            summary = m.get("summary") or await self._write(brief, SUMMARY_SYSTEM)
+            if summary is not None and spans and not all(a in summary for a, _ in spans):
+                joined = ", ".join(f"{a}-{b}" for a, b in spans)
+                summary = f"{summary.rstrip()}\n\nNote: {joined} of the recording could not be transcribed."
         if summary is not None:
             m = self.store.get(mid) or m
             m["summary"] = summary
             self.store.save(m)
         decisions = m.get("decisions")
         if summary is not None and decisions is None:
-            decisions = await self._write(brief, DECISIONS_SYSTEM)
+            decisions = "" if all_failed else await self._write(brief, DECISIONS_SYSTEM)
             if decisions is not None:
                 m = self.store.get(mid) or m
                 m["decisions"] = "" if decisions.strip(" .").upper() == "NONE" else decisions
@@ -890,6 +947,7 @@ class Meetings:
             m["failed"] = True
             self.store.save(m)
             return
+        self._failed.discard(mid)
         m["chat_id"], m["status"] = chat_id, "done"
         self.store.save(m)
         self._streams.pop(mid, None)

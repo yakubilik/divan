@@ -37,6 +37,20 @@ export function clearExternalFiles(hostId?: string) {
 
 type OpenFile = { localUri?: string; path: string; name: string };
 
+function remoteFileName(name: string, url: string): string {
+  let ext = '';
+  let base = '';
+  try {
+    const seg = decodeURIComponent(new URL(url).pathname.split('/').pop() || '');
+    const m = /\.[a-z0-9]{1,8}$/i.exec(seg);
+    ext = m ? m[0] : '';
+    base = seg;
+  } catch {}
+  const trimmed = (name || '').trim();
+  if (!trimmed || /^https?:\/\//i.test(trimmed)) return base || `image${ext}`;
+  return ext && !/\.[a-z0-9]{1,8}$/i.test(trimmed) ? `${trimmed}${ext}` : trimmed;
+}
+
 /** External viewers receive only a local copy, never the device credential. */
 export async function openFile(item: OpenFile, host: HostConfig | null, share = false): Promise<void> {
   const scope = host ? cacheKey((host as HostConfig & { id?: string }).id || host.device_id || `${host.host}:${host.port}`) : 'local';
@@ -48,6 +62,20 @@ export async function openFile(item: OpenFile, host: HostConfig | null, share = 
       await withCachedFile(scope, generation, item.name, async (file) => { new File(item.localUri!).copy(file); return file; });
     } else if (share || Platform.OS === 'android') await shareFile(item.localUri);
     else await Linking.openURL(item.localUri);
+    return;
+  }
+  const remoteUrl = [item.localUri, item.path].find((u) => !!u && /^https?:\/\//i.test(u.trim()))?.trim();
+  if (remoteUrl) {
+    if (Platform.OS === 'web') {
+      const response = await fetch(remoteUrl);
+      if (!response.ok) throw new Error(t('fileOpenFailed'));
+      const local = URL.createObjectURL(await response.blob());
+      try { await Linking.openURL(local); }
+      finally { setTimeout(() => URL.revokeObjectURL(local), 60_000); }
+      return;
+    }
+    await withCachedFile(scope, generation, remoteFileName(item.name, remoteUrl),
+      (file) => File.downloadFileAsync(remoteUrl, file));
     return;
   }
   if (!host) throw new Error(t('wsNotConnected'));

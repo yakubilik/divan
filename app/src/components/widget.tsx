@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Image, Linking, Pressable, ScrollView, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { useColors } from '../theme';
-import { useT } from '../store';
+import { fileUrl, useT } from '../store';
 import { locale } from '../i18n';
 import { Icon, Segmented, SelectableText, Text } from './ui';
 import { ImageGroup } from './media';
@@ -25,15 +25,15 @@ export class CardBoundary extends React.Component<{ fallback: React.ReactNode; c
 
 /** A widget tool call, drawn as its card (`src/widgets.ts` says which calls
  *  are cards). `onSend` sends a message as the person: an options card's tap. */
-export function Widget({ tool, input, shown, answer, onSend }: {
-  tool: string; input: any; shown: boolean;
+export function Widget({ id, tool, input, shown, answer, onSend }: {
+  id?: string; tool: string; input: any; shown: boolean;
   /** An options card's answer: the person's next message, undefined while there is none. */
   answer?: string | null; onSend?: (text: string) => Promise<unknown> | void;
 }) {
   switch (widgetOf(tool, input, shown)) {
     case 'chart_display_v0': return <ChartCard input={input} />;
     case 'quiz_display_v0': return <QuizCard input={input} />;
-    case 'recipe_display_v0': return <RecipeCard input={input} />;
+    case 'recipe_display_v0': return <RecipeCard input={input} cardKey={id} />;
     case 'message_compose_v1': return <ComposeCard input={input} />;
     case 'weather_display_v0': return <WeatherCard input={input} />;
     case 'link_preview_display_v0': return <LinksCard input={input} />;
@@ -141,16 +141,20 @@ function LinksCard({ input }: { input: any }) {
     <View style={{ gap: 8 }}>
       {input.links.map((l: any, i: number) => {
         const url = safeUrl(l.url);
-        const image = safeUrl(l.image);
-        const imageSrc = image ? imageSource(image, () => null, pictures.shown) : null;
+        const remoteImage = safeUrl(l.image);
+        const imageSrc = typeof l.image === 'string'
+          ? imageSource(l.image, fileUrl, !!remoteImage && pictures.isAllowed(remoteImage))
+          : null;
         return (
         <Pressable key={i} disabled={!url} onPress={() => url && open(url)} accessibilityRole={url ? 'link' : undefined}
           style={({ pressed }) => [{ flexDirection: 'row', gap: 12, padding: 12, backgroundColor: c.card,
             borderWidth: 1, borderColor: c.line, borderRadius: 14 }, pressed && { opacity: 0.7 }]}>
-          {!!image && (imageSrc
-            ? <Image source={{ uri: imageSrc }} style={{ width: 56, height: 56, borderRadius: 8, backgroundColor: c.fill }} />
-            : <HeldPicture src={image} width={56} height={56} radius={8} named={false} />
-          )}
+          {imageSrc ? (
+            <Image source={{ uri: imageSrc }} style={{ width: 56, height: 56, borderRadius: 8, backgroundColor: c.fill }} />
+          ) : remoteImage ? (
+            <HeldPicture src={remoteImage} width={56} height={56} radius={8} compact
+              onPress={() => pictures.allow(remoteImage)} />
+          ) : null}
           <View style={{ flex: 1, gap: 2 }}>
             <Text numberOfLines={2} style={{ fontSize: 14, fontWeight: '600' }}>{l.title || l.url}</Text>
             {!!l.description && <Muted lines={2}>{l.description}</Muted>}
@@ -322,17 +326,20 @@ function PlacesCard({ input }: { input: any }) {
 }
 
 function ImagesCard({ input }: { input: any }) {
-  const sources = input.images.map((x: any) => x.src);
+  const sources: string[] = input.images.map((x: any) => x.src);
   const pictures = usePictures(sources);
-  const items = asImages(input.images, pictures.shown);
-  const held = pictures.shown ? [] : sources.filter(isRemoteImage);
+  const items = asImages(input.images, pictures.allowed);
+  const held = sources.filter((src) => isRemoteImage(src) && !pictures.isAllowed(src));
   const captions = input.images.map((x: any) => x.caption).filter(Boolean);
   return (
     <View style={{ alignItems: 'flex-start', gap: 8 }}>
       {items.length > 0 && <ImageGroup items={items} align="left" />}
       {held.length > 0 && (
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-          {held.map((src: string, i: number) => <HeldPicture key={`${src}-${i}`} src={src} width={220} height={148} radius={14} />)}
+          {held.map((src: string, i: number) => (
+            <HeldPicture key={`${src}-${i}`} src={src} width={220} height={148} radius={14}
+              onPress={() => pictures.allow(src)} />
+          ))}
         </View>
       )}
       {captions.length > 0 && <Muted>{captions.join(' · ')}</Muted>}

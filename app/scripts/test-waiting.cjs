@@ -349,7 +349,7 @@ const Waiting = require(path.join(root, 'app/waiting.tsx')).default;
 const Dashboard = require(path.join(root, 'app/dashboard.tsx')).Dashboard;
 
 /** What the screen finds in the store, and what it did with it. */
-const sent = { notes: [], moves: [], open: [] };
+const sent = { notes: [], moves: [], open: [], tried: [] };
 function draw(scheme, hosts, o = {}) {
   R.store.reset();
   if (!o.keep) R.params.reset();
@@ -357,6 +357,7 @@ function draw(scheme, hosts, o = {}) {
   sent.notes = [];
   sent.moves = [];
   sent.open = [];
+  sent.tried = [];
   let drafts = o.drafts ?? {};
   R.store.set({
     drafts, setDraft: (key, patch) => { drafts = { ...drafts, [key]: { ...(drafts[key] ?? {}), ...patch } }; R.store.set({ drafts }); },
@@ -369,10 +370,12 @@ function draw(scheme, hosts, o = {}) {
     host: hosts.length ? { id: hosts[0].id } : null,
     conn: 'online', loadDivan() {},
     answerCard: async (what, text) => {
+      sent.tried.push({ ...what, text });
       if (o.fail) throw new Error('wsTimeout');
       sent.notes.push({ ...what, text });
     },
     moveCard: async (what) => {
+      sent.tried.push(what);
       if (o.fail) throw new Error('wsTimeout');
       sent.moves.push(what);
     },
@@ -548,8 +551,8 @@ for (const scheme of ['dark', 'light']) {
   draw('dark', [STUDIO, MINI], { fail: true });
   press('Keep our 3 attempts');
   checks.push(
-    ['a send that never arrived leaves the card where it was, and sends nothing',
-      eq(sent.notes, []) && eq(sent.moves, []) && eq(R.nav.pushed(), [])],
+    ['a send that never arrived was tried once, and leaves the page where it was',
+      sent.tried.length === 1 && sent.tried[0].text === 'Keep our 3 attempts' && eq(R.nav.pushed(), [])],
     ['…and is caught by the screen rather than thrown at it',
       /catch \(e: any\) \{/.test(src('app/waiting.tsx'))
       && /setBusy\(\(had\) => \(\{ \.\.\.had, \[id\]: \{ error:/.test(src('app/waiting.tsx'))],

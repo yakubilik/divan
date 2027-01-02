@@ -4,7 +4,7 @@ import { Modal, Pressable, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView, type WebViewProps } from 'react-native-webview';
 import { useColors } from '../theme';
-import { useT } from '../store';
+import { useStore, useT } from '../store';
 import { DIAGRAM_ORIGINS, DIAGRAM_TIMEOUT_MS, diagramNavGuard, fitDiagram, readDiagramMessage } from '../mermaid';
 import { mermaidPage } from '../mermaid-page';
 import { CodeBlock } from './code';
@@ -136,8 +136,10 @@ function DiagramView({ code }: { code: string }) {
 function FullSize({ code, onClose }: { code: string; onClose: () => void }) {
   const c = useColors();
   const T = useT();
+  const locked = useStore((s) => s.locked);
   const insets = useSafeAreaInsets();
   const html = useMemo(() => mermaidPage({ code, dark: c.scheme === 'dark', background: c.card, full: true }), [code, c.scheme, c.card]);
+  if (locked) return null;
   return (
     <Modal visible animationType="fade" onRequestClose={onClose} statusBarTranslucent supportedOrientations={['portrait']}>
       <View testID="diagram-full" style={{ flex: 1, backgroundColor: c.card, paddingTop: insets.top, paddingBottom: insets.bottom }}>

@@ -2647,7 +2647,7 @@ class Board:
                         continue
                     imported += 1
                     continue
-                request = request_of_base(ticket.get("base"))
+                request = request_of_base(ticket.get("from_branch") or ticket.get("base"))
                 if request and not request_person(card):
                     self._keep_private(card["id"], request)
                 if self._refile(card, ticket, project_for):
@@ -2694,7 +2694,7 @@ class Board:
                 agent={"goal": ticket.get("goal") or "",
                        "done_criteria": ticket.get("done_criteria") or []},
                 ustabasi_id=ticket["id"], position=None,
-                request_of=request_of_base(ticket.get("base")))
+                request_of=request_of_base(ticket.get("from_branch") or ticket.get("base")))
         except sqlite3.IntegrityError:
             # The index refused it: the ticket has a card already.
             return None
@@ -2993,8 +2993,9 @@ class Board:
         out of a folder this computer's board knows nothing about is a card in
         the holding place, and it travels here so that it can be seen and filed
         rather than quietly waiting in a project nobody made. It is deliberately
-        *not* in `projects`: it is in no count, no dashboard total and no
-        product's board, because a strange folder is not a product.
+        *not* in `projects`: it is in no project's count and on no product's
+        board, because a strange folder is not a product, though a question or a
+        stopped run on it still counts among what needs a person.
 
         `activity` is what git says about the repositories those products own —
         the one thing on the answer that is not the board. It is keyed by path

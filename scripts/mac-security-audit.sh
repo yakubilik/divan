@@ -25,6 +25,7 @@ trap 'rm -f "$OUT"' EXIT
 say() { printf '%s\n' "$*" >> "$OUT"; }
 mode() { stat -f '%Lp' "$1"; }
 owner() { stat -f '%Su' "$1"; }
+safe_git() { git -c safe.bareRepository=explicit -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"; }
 
 FIXED=0; ISSUES=0
 NEEDS=()
@@ -88,11 +89,11 @@ for root in "${RARR[@]}"; do
     NSEC=$((NSEC+1))
     ensure "$f" 600; check_owner "$f"
     dir="$(dirname "$f")"
-    if top="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)"; then
-      if git -C "$dir" ls-files --error-unmatch -- "$f" >/dev/null 2>&1; then
+    if top="$(safe_git -C "$dir" rev-parse --show-toplevel 2>/dev/null)"; then
+      if safe_git -C "$dir" ls-files --error-unmatch -- "$f" >/dev/null 2>&1; then
         say "- TRACKED in git: \`$f\`"; ISSUES=$((ISSUES+1))
         NEEDS+=("git -C '$top' rm --cached '$f' && echo '$(basename "$f")' >> '$top/.gitignore'  # then rotate what it held")
-      elif ! git -C "$dir" check-ignore -q -- "$f" 2>/dev/null; then
+      elif ! safe_git -C "$dir" check-ignore -q -- "$f" 2>/dev/null; then
         say "- not gitignored: \`$f\`"; ISSUES=$((ISSUES+1))
       fi
     fi
@@ -126,25 +127,39 @@ for root in "${RARR[@]}"; do
   [ -d "$root" ] || continue
   while IFS= read -r g; do
     repo="$(dirname "$g")"
-    git -C "$repo" rev-parse HEAD >/dev/null 2>&1 || continue
+    safe_git -C "$repo" rev-parse HEAD >/dev/null 2>&1 || continue
     NREPO=$((NREPO+1))
     hit=0
     for k in "${KINDS[@]}"; do
       name="${k%%|*}"; re="${k#*|}"
       while IFS= read -r f; do
         [ -n "$f" ] && { say "- tracked file: \`$repo\` / \`$f\` — $name"; hit=1; }
-      done < <(git -C "$repo" grep -I -l -E -e "$re" HEAD -- 2>/dev/null | sed 's/^HEAD://' | head -20)
+      done < <(safe_git -C "$repo" grep -I -l -E -e "$re" HEAD -- 2>/dev/null | sed 's/^HEAD://' | head -20)
     done
     if [ "${AUDIT_HISTORY:-1}" = 1 ]; then
       # one pass over added lines; perl prints only "kind file", never the match
       while IFS= read -r line; do
         say "- history: \`$repo\` — $line"; hit=1
-      done < <(git -C "$repo" log --all -p --no-color --no-ext-diff --format= 2>/dev/null | \
-        perl -e 'alarm 90; $SIG{ALRM}=sub{print "scan timed out (partial) -\n"; exit};
-          my @k=map{[split /\|/,$_,2]}@ARGV; my $f="?"; my %s;
-          while(<STDIN>){ if(/^\+\+\+ b\/(.*)/){$f=$1;next} next unless /^\+/ && length($_)<2000;
-            for my $k(@k){ if(/$k->[1]/){ $s{"$k->[0] — $f"}=1 } } }
-          print "$_\n" for (sort keys %s)[0..(scalar(keys %s)>15?14:scalar(keys %s)-1)]' "${KINDS[@]}")
+      done < <(safe_git -C "$repo" log --all -p --no-color --no-ext-diff --format= 2>/dev/null | \
+        AUDIT_HISTORY_TIMEOUT="${AUDIT_HISTORY_TIMEOUT:-90}" perl -e '
+          my %s;
+          sub emit {
+            my @m = sort keys %s;
+            splice(@m, 15) if @m > 15;
+            print "$_\n" for @m;
+          }
+          my $t = exists $ENV{AUDIT_HISTORY_TIMEOUT} ? int($ENV{AUDIT_HISTORY_TIMEOUT}) : 90;
+          $SIG{ALRM} = sub { emit(); print "scan timed out (partial) -\n"; exit };
+          alarm $t if $t > 0;
+          my @k = map { [split /\|/, $_, 2] } @ARGV;
+          my $f = "?";
+          while (<STDIN>) {
+            if (/^\+\+\+ b\/(.*)/) { $f = $1; next }
+            next unless /^\+/ && length($_) < 2000;
+            for my $k (@k) { if (/$k->[1]/) { $s{"$k->[0] — $f"} = 1 } }
+          }
+          alarm 0;
+          emit()' "${KINDS[@]}")
     fi
     [ $hit = 1 ] && ISSUES=$((ISSUES+1))
   done < <(find "$root" -maxdepth 4 \( -name node_modules -o -name .venv -o -name venv -o -name Pods -o -name .ustabasi -o -name Library \) -prune -o -name .git -print 2>/dev/null)
@@ -187,8 +202,11 @@ if [ "${AUDIT_SYSTEM:-1}" = 1 ]; then
          say "- Remote Login (SSH): ON (port 22 answers)"; NEEDS+=("sudo systemsetup -setremotelogin off   # only if you do not need SSH into this Mac")
        else say "- Remote Login (SSH): off (port 22 closed; systemsetup needs admin to confirm)"; fi;;
   esac
-  if launchctl list 2>/dev/null | grep -q com.apple.screensharing; then
+  if launchctl print-disabled system 2>/dev/null | grep -qE '"com.apple.screensharing" => (enabled|false)' \
+     || launchctl print system/com.apple.screensharing >/dev/null 2>&1; then
     say "- Screen Sharing: ON"; NEEDS+=("sudo launchctl disable system/com.apple.screensharing   # or System Settings > General > Sharing > Screen Sharing off")
+  elif nc -z -G 1 127.0.0.1 5900 2>/dev/null; then
+    say "- Screen Sharing: ON (port 5900 answers)"; NEEDS+=("sudo launchctl disable system/com.apple.screensharing   # or System Settings > General > Sharing > Screen Sharing off")
   else say "- Screen Sharing: off"; fi
   if defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser >/dev/null 2>&1; then
     say "- Auto-login: ENABLED"; NEEDS+=("sudo defaults delete /Library/Preferences/com.apple.loginwindow autoLoginUser")

@@ -124,6 +124,7 @@ class PlaneSync:
         self._status_of = status_of or _queue_status
         self.state: dict = {}
         self._states: dict[str, dict[str, str]] = {}   # project id -> state name -> id
+        self._state_ids: dict[str, set[str]] = {}      # project id -> state ids
         self._labels: dict[str, dict[str, str]] = {}   # project id -> label id -> name
         self._groups: dict[str, str] = {}               # state id -> group
 
@@ -183,11 +184,17 @@ class PlaneSync:
                                  headers={"X-API-Key": key}, timeout=20.0,
                                  transport=self._transport or (Via(via) if via else None))
 
+    async def _states_of(self, c, pid: str) -> None:
+        r = await c.get(f"projects/{pid}/states/"); r.raise_for_status()
+        rows = r.json()["results"]
+        for old_id in self._state_ids.get(pid, ()):
+            self._groups.pop(old_id, None)
+        self._state_ids[pid] = {s["id"] for s in rows}
+        self._states[pid] = {s["name"]: s["id"] for s in rows}
+        self._groups.update({s["id"]: s["group"] for s in rows})
+
     async def _meta(self, c, pid: str) -> None:
-        if pid not in self._states:
-            r = await c.get(f"projects/{pid}/states/"); r.raise_for_status()
-            self._states[pid] = {s["name"]: s["id"] for s in r.json()["results"]}
-            self._groups.update({s["id"]: s["group"] for s in r.json()["results"]})
+        await self._states_of(c, pid)
         r = await c.get(f"projects/{pid}/labels/"); r.raise_for_status()
         self._labels[pid] = {x["id"]: x["name"] for x in r.json()["results"]}
 
@@ -364,6 +371,8 @@ class PlaneSync:
             try:
                 await self._comment(c, pid, it["id"], self._said("refused", why=e))
             except httpx.HTTPError as error:
+                if isinstance(error, httpx.HTTPStatusError) and error.response.status_code in (404, 410):
+                    raise
                 log.warning("Could not report queue rejection for %s: %s", it["id"], error)
             return False
         # The queue's idempotency key covers a crash before this write. After
@@ -409,8 +418,20 @@ class PlaneSync:
             if f.get("state_sent") != target:
                 target_id = self._states[pid].get(target)
                 if not target_id:
+                    await self._states_of(c, pid)
+                    target_id = self._states[pid].get(target)
+                if not target_id:
                     raise ValueError(f"Plane project has no {target} state")
-                await self._patch(c, pid, iid, {"state": target_id})
+                try:
+                    await self._patch(c, pid, iid, {"state": target_id})
+                except httpx.HTTPStatusError as error:
+                    if error.response.status_code != 400:
+                        raise
+                    await self._states_of(c, pid)
+                    refreshed = self._states[pid].get(target)
+                    if not refreshed or refreshed == target_id:
+                        raise
+                    await self._patch(c, pid, iid, {"state": refreshed})
                 f["state_sent"] = target
                 self._save()
             await self._comment(c, pid, iid, self._said(status, n=f["ticket"]))

@@ -21,6 +21,8 @@ import { skipLaunch } from '../src/launch';
 import { LanConsent } from '../src/components/lan-consent';
 import { UpdateWall } from '../src/components/update-wall';
 import { parsePairCode } from '../src/pair';
+import { voiceNoteTarget } from '../src/voice-note';
+import { configureVoiceNote } from '../modules/voice-note';
 
 /** Presented over the page by the app's own sheet (see components/sheet). */
 const SHEET = { presentation: 'transparentModal', animation: 'none', contentStyle: { backgroundColor: 'transparent' } } as const;
@@ -28,13 +30,18 @@ const SHEET = { presentation: 'transparentModal', animation: 'none', contentStyl
 export default function RootLayout() {
   // A language pack arriving for the first time, or a change of language,
   // re-renders the app in it.
-  useSyncExternalStore(onLang, langVersionNow, langVersionNow);
+  const langVersion = useSyncExternalStore(onLang, langVersionNow, langVersionNow);
   const init = useStore((s) => s.init);
   const ready = useStore((s) => s.ready);
   const locked = useStore((s) => s.locked);
   const unlock = useStore((s) => s.unlock);
   const lock = useStore((s) => s.lock);
+  const pushToken = useStore((s) => s.pushToken);
   const setPushToken = useStore((s) => s.setPushToken);
+  const ensurePush = useCallback(() => {
+    if (useStore.getState().pushToken) return;
+    void registerForPush().then((t) => { if (t) setPushToken(t); });
+  }, [setPushToken]);
   const router = useRouter();
   const bg = useRef<number | null>(null);
   const c = useColors();
@@ -115,6 +122,15 @@ export default function RootLayout() {
     // Asked again once the grace is over, so a link still waiting is said out loud.
     setTimeout(() => void deliverShare(), CONNECT_GRACE_MS + 100);
   }), [deliverShare]);
+  // Where the Action button's recordings go, told to the native side ahead of
+  // the press: nothing of this runs when it comes (modules/voice-note).
+  const host = useStore((s) => s.host);
+  const defaults = useStore((s) => s.defaults);
+  const accounts = useStore((s) => s.accounts);
+  const catalog = useStore((s) => s.catalog);
+  useEffect(() => {
+    if (ready) configureVoiceNote(voiceNoteTarget({ host, defaults, accounts, catalog }));
+  }, [ready, host, defaults, accounts, catalog, langVersion]);
   const [fontsLoaded, fontError] = useFonts(FONTS);
   // A brand pack's typefaces, over Geist once they load (src/brand.ts).
   useEffect(() => followBrandFonts(), []);
@@ -127,11 +143,12 @@ export default function RootLayout() {
     const deviceLocale = () => { try { setDeviceLocale(getLocales()[0]?.languageTag); } catch { /* English */ } };
     deviceLocale();
     void init();
-    void registerForPush().then((t) => t && setPushToken(t));
+    ensurePush();
     const sub = AppState.addEventListener('change', (st) => {
       if (st === 'active') {
         deviceLocale();
         useStore.getState().foreground();
+        ensurePush();
         // re-lock after 60s in background
         if (bg.current && Date.now() - bg.current > 60_000) lock();
         bg.current = null;
@@ -162,7 +179,9 @@ export default function RootLayout() {
       .catch(() => {});
     const tap = Notifications.addNotificationResponseReceivedListener(queue);
     return () => { sub.remove(); tap.remove(); };
-  }, [init, setPushToken, lock, router, deliverTap]);
+  }, [init, ensurePush, lock, router, deliverTap]);
+
+  useEffect(() => { if (conn === 'online' && !pushToken) ensurePush(); }, [conn, pushToken, ensurePush]);
 
   useEffect(() => { if (ready && locked) void unlock(); }, [ready, locked, unlock]);
   // A menu open when the app locks is put away; it was about what the lock now

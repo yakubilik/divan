@@ -7,8 +7,14 @@
 import init, { Office } from './pixtuoid_web.js?v=1795558000';
 
 const token = new URLSearchParams(location.search).get('token') || '';
+const reported = new Set();
 function report(what) {
-  try { fetch('report?token=' + encodeURIComponent(token), { method: 'POST', body: String(what).slice(0, 1500) }); } catch (e) { /* nothing more */ }
+  const msg = String(what).slice(0, 1500);
+  if (!msg || reported.has(msg) || reported.size >= 32) return;
+  reported.add(msg);
+  try {
+    Promise.resolve(fetch('report?token=' + encodeURIComponent(token), { method: 'POST', body: msg })).catch(() => {});
+  } catch (e) { /* nothing more */ }
 }
 addEventListener('error', (e) => report('error: ' + (e.message || e) + ' @' + (e.filename || '') + ':' + (e.lineno || '')));
 addEventListener('unhandledrejection', (e) => report('rejection: ' + (e.reason && (e.reason.stack || e.reason.message) || e.reason)));
@@ -67,7 +73,8 @@ function makeRoom(name) {
 function dropRoom(r) { r.el.remove(); try { r.office.free(); } catch (e) { /* gone */ } rooms.delete(r.name); }
 
 function land(r, t, line, live = false) {
-  if (!r.primed) { r.office.step(t - 1, ...(r.units[0] ? r.units : roomUnits(r))); r.primed = true; }
+  if (!r.units[0]) r.units = roomUnits(r);
+  if (!r.primed) { r.office.step(t - 1, r.units[0], r.units[1]); r.primed = true; }
   try { r.office.send_hook(line, t); } catch (e) { /* a line no source names */ }
   if (live) hear(line);
 }
@@ -227,6 +234,7 @@ function paintLogo(r) {
 
 // ── drawing ─────────────────────────────────────────────────────────────
 function drawRoom(r, now) {
+  if (!r.units[0]) r.units = roomUnits(r);
   const written = r.office.step(now, r.units[0], r.units[1]);
   const scale = r.office.scale();
   const fw = r.units[0] * scale, fh = r.units[1] * scale;

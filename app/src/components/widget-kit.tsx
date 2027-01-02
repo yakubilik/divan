@@ -3,7 +3,7 @@ import { Pressable, View } from 'react-native';
 import { useColors } from '../theme';
 import { fileUrl, useT, type Attachment } from '../store';
 import { Icon, Text } from './ui';
-import { imageSource, isRemoteImage, remoteImageHost } from '../widgets';
+import { imageSource, isRemoteImage, remoteImageHost, safeUrl } from '../widgets';
 
 /** What every widget card (`widget.tsx`) is built from. */
 
@@ -44,28 +44,86 @@ export function CardButton({ title, icon, onPress, primary, disabled }: {
   );
 }
 
+function urlFileName(url: string): string {
+  try {
+    const seg = decodeURIComponent(new URL(url).pathname.split('/').pop() || '');
+    return seg || url;
+  } catch {
+    return url;
+  }
+}
+
 /** A card's pictures that are kept on other sites are fetched from there only
- *  once somebody asks: until then each is a tile naming its site, and one
- *  button under the card loads them. Pictures on the computer load at once. */
+ *  once somebody asks: until then each is a tile naming its site, and tapping
+ *  a tile or the button under the card loads them. Pictures on the computer
+ *  load at once. */
 export function usePictures(sources: unknown[]) {
-  const hosts = [...new Set(sources.filter(isRemoteImage).map(remoteImageHost))];
-  const key = hosts.join(' ');
-  const [asked, setAsked] = useState('');
-  return { shown: !hosts.length || asked === key, hosts, show: () => setAsked(key) };
+  const [allowedHosts, setAllowedHosts] = useState<ReadonlySet<string>>(() => new Set());
+  const [allowedUrls, setAllowedUrls] = useState<ReadonlySet<string>>(() => new Set());
+  const isAllowed = (src: string) => {
+    const clean = safeUrl(src);
+    if (!clean) return false;
+    return allowedUrls.has(clean) || allowedHosts.has(remoteImageHost(clean));
+  };
+  const remotes = sources.filter(isRemoteImage);
+  const pending = remotes.filter((s) => !isAllowed(s));
+  const hosts = [...new Set(pending.map(remoteImageHost))];
+  const allowed = new Set(remotes.map((s) => safeUrl(s)).filter((u): u is string => !!u && isAllowed(u)));
+  return {
+    shown: pending.length === 0,
+    hosts,
+    allowed,
+    isAllowed,
+    allow: (src: string) => {
+      const clean = safeUrl(src);
+      if (clean) setAllowedUrls((cur) => new Set(cur).add(clean));
+    },
+    show: () => setAllowedHosts((cur) => {
+      const next = new Set(cur);
+      for (const h of hosts) next.add(h);
+      return next;
+    }),
+  };
 }
 
 /** Where a held picture stands, the size it would be drawn at. */
-export function HeldPicture({ src, width = 220, height = 148, radius = 12, named = true }: {
-  src: string; width?: number; height?: number; radius?: number; named?: boolean;
+export function HeldPicture({ src, width = 220, height = 148, radius = 12, named = true, compact = false, onPress }: {
+  src: string; width?: number; height?: number; radius?: number; named?: boolean; compact?: boolean; onPress?: () => void;
 }) {
   const c = useColors();
+  const T = useT();
   const site = remoteImageHost(src);
+  const small = compact || width <= 64;
+  const body = (
+    <>
+      <Icon name="photo_library" size={small ? 16 : 18} color={c.muted} />
+      {named && (
+        <Text mono={small} numberOfLines={small ? 1 : 2}
+          style={{ fontSize: small ? 9 : 11.5, color: small ? c.faint : c.muted, maxWidth: '100%', textAlign: 'center' }}>
+          {site}
+        </Text>
+      )}
+    </>
+  );
+  const boxStyle = {
+    width, height, borderRadius: radius, padding: small ? 4 : 8, alignItems: 'center' as const,
+    justifyContent: 'center' as const, gap: small ? 2 : 4, backgroundColor: c.fill,
+    borderWidth: 1, borderColor: c.line, overflow: 'hidden' as const,
+  };
+  if (onPress) {
+    return (
+      <View testID={`picture-held-${site}`}>
+        <Pressable testID="remote-image-load" accessibilityRole="button"
+          accessibilityLabel={T('mdPhotoNamed', { name: site })} onPress={onPress}
+          style={({ pressed }) => [boxStyle, pressed && { opacity: 0.7 }]}>
+          {body}
+        </Pressable>
+      </View>
+    );
+  }
   return (
-    <View testID={`picture-held-${site}`} accessibilityRole="image" accessibilityLabel={site}
-      style={{ width, height, borderRadius: radius, padding: 8, alignItems: 'center', justifyContent: 'center',
-               gap: 4, backgroundColor: c.fill, borderWidth: 1, borderColor: c.line }}>
-      <Icon name="photo_library" size={18} color={c.muted} />
-      {named && <Text numberOfLines={2} style={{ fontSize: 11.5, color: c.muted, textAlign: 'center' }}>{site}</Text>}
+    <View testID={`picture-held-${site}`} accessibilityRole="image" accessibilityLabel={site} style={boxStyle}>
+      {body}
     </View>
   );
 }
@@ -80,10 +138,23 @@ export function ShowPictures({ hosts, onShow }: { hosts: string[]; onShow: () =>
 }
 
 /** Pictures named by a path on the computer, or by a remote url once
- *  `allowRemote` is true, through the chat's own photo bubbles. */
-export function asImages(list: { src: string; caption?: string }[], allowRemote = false): Attachment[] {
-  return list.map((x) => ({ kind: 'image', path: x.src, name: x.caption || x.src,
-                            localUri: imageSource(x.src, fileUrl, allowRemote) ?? undefined }))
-    .filter((a) => !!a.localUri) as Attachment[];
+ *  `allowRemote` allows it, through the chat's own photo bubbles. */
+export function asImages(
+  list: { src: string; caption?: string }[],
+  allowRemote: boolean | ReadonlySet<string> = false,
+): Attachment[] {
+  const out: Attachment[] = [];
+  for (const x of list) {
+    const remote = safeUrl(x.src);
+    const allow = typeof allowRemote === 'boolean' ? allowRemote : !!(remote && allowRemote.has(remote));
+    const uri = imageSource(x.src, fileUrl, allow);
+    if (!uri) continue;
+    out.push({
+      kind: 'image',
+      path: remote ? '' : x.src,
+      name: x.caption || (remote ? urlFileName(remote) : x.src),
+      localUri: uri,
+    });
+  }
+  return out;
 }
-

@@ -34,7 +34,7 @@ from .. import accounts, agents, held, legacy, widgets
 from .. import attachments as attachmod
 from . import claude_models
 from .settings import model_effort
-from .base import EXPIRED, EXPIRED_TO_AGENT, Provider, ProviderConfig, TurnResult, is_auth_failure
+from .base import EXPIRED, EXPIRED_TO_AGENT, Provider, ProviderConfig, TurnResult, is_auth_failure, person_language
 
 log = logging.getLogger("rac.claude")
 
@@ -97,31 +97,6 @@ PERM_MODES = {
     "bypass": "bypassPermissions",
 }
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]
-
-
-# The languages a person's message can be told apart in, each by the letters
-# only it uses and by common words of it typed without those letters. Two
-# words, or one letter, decide; anything else is English or unknown, and both
-# are left alone (`ClaudeProvider._post_tool_hook`).
-# audit: language-data — the letters and common words the language detector looks for
-_LANGUAGES = {
-    "Turkish": (re.compile(r"[ğĞşŞıİ]"),
-                frozenset("ve bir bu ne mi mu var yok ama icin degil nasil neden simdi kanka abi tamam "
-                          "evet olur bak yap misin musun lazim bence sonra daha gibi naber hadi bunu "
-                          "sunu onu hepsi".split())),
-}
-# audit: end-language-data
-
-
-def person_language(text: str | None) -> str | None:
-    """The language `text` is written in, when it is one of `_LANGUAGES`."""
-    if not text:
-        return None
-    words = set(re.findall(r"\w+", text.lower()))
-    for name, (letters, common) in _LANGUAGES.items():
-        if letters.search(text) or len(words & common) >= 2:
-            return name
-    return None
 
 
 _REAL_CLI: str | None = None
@@ -331,11 +306,16 @@ class ClaudeProvider(Provider):
                 return {}
         if not name:
             return {}
-        where = ("including the short notes between tool calls" if event == "PostToolUse" else
-                 "including a turn a background result or notification started")
+        if event == "UserPromptSubmit" and self.cfg.style:
+            text = (f"{said} {name}: write every line in {name} (woken turns too), "
+                    "plain prose with no em-dashes, semicolons or bold.")
+        else:
+            where = ("including the short notes between tool calls" if event == "PostToolUse" else
+                     "including a turn a background result or notification started")
+            text = f"{said} {name}: keep every line you write to them in {name}, {where}."
         return {"hookSpecificOutput": {
             "hookEventName": event,
-            "additionalContext": f"{said} {name}: keep every line you write to them in {name}, {where}.",
+            "additionalContext": text,
         }}
 
     async def _post_tool_hook(self, input_data: dict, tool_use_id: str | None, context: Any) -> dict:
@@ -501,11 +481,9 @@ class ClaudeProvider(Provider):
                                                   timeout=c.approval_timeout_s + 60)],
                        "PostToolUse": [HookMatcher(matcher=None, hooks=[self._post_tool_hook])],
                        "UserPromptSubmit": [HookMatcher(matcher=None, hooks=[self._prompt_hook])]}
-        # Where it is first, then who it is. An agent's own definition is the
-        # more specific instruction and so goes last, but it never replaces the
-        # context: an agent that does not know it is being read on a phone
-        # writes for a screen that is not there.
-        append = "\n\n".join(p for p in (c.preamble, c.agent_prompt) if p)
+        # Context first, then who it is, then house style last so recency works
+        # for tone rather than burying it under a large agent prompt.
+        append = "\n\n".join(p for p in (c.preamble, c.agent_prompt, c.style) if p)
         if append:
             kw["system_prompt"] = {"type": "preset", "preset": "claude_code",
                                    "append": append}

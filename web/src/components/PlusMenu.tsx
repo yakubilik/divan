@@ -32,12 +32,13 @@ import { Icon, P } from '../ui/kit';
  *  room to that side, and a whole message list above. */
 const FAN = [
   { key: 'file', x: 0, y: -1.75 },
-  { key: 'photo', x: 1.3, y: -1.45 },
+  { key: 'photo', x: 1.25, y: -1.65 },
+  { key: 'secret', x: 2.45, y: -1.35 },
 ] as const;
 
 /** The layer the droplets travel in, in discs: wide and tall enough for the
  *  farthest one, which is what the goo filter is cut to. */
-const REACH = { w: 2.45, h: 2.85 };
+const REACH = { w: 3.6, h: 2.85 };
 
 /** The demo's timing: out with an overshoot, so the droplets bounce off the
  *  +, and back without one, quicker. */
@@ -67,7 +68,7 @@ function StillItem({ x = 0, y = 0, className, style, children }: ItemProps) {
   );
 }
 
-export function PlusMenu({ press, glyph, onAttach, onPhoto }: {
+export function PlusMenu({ press, glyph, onAttach, onPhoto, onSecret }: {
   /** A disc's size as CSS: the same one the box's other discs are. */
   press: string;
   /** The + glyph's size; the droplets' are a little smaller. */
@@ -76,6 +77,8 @@ export function PlusMenu({ press, glyph, onAttach, onPhoto }: {
   onAttach: () => void;
   /** Opens the box's picker for pictures. */
   onPhoto: () => void;
+  /** Opens the masked secret dialog. */
+  onSecret?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [pour] = useState(pours);
@@ -113,6 +116,7 @@ export function PlusMenu({ press, glyph, onAttach, onPhoto }: {
   const items = [
     { ...FAN[0], label: t('chatCompAttachFile'), icon: P.clip, go: onAttach },
     { ...FAN[1], label: t('chatCompPhoto'), icon: P.image, go: onPhoto },
+    ...(onSecret ? [{ ...FAN[2], label: t('chatCompSecret'), icon: P.key, go: onSecret }] : []),
   ];
   const here = { position: 'absolute', left: 0, bottom: 0 } as const;
   return (

@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import isolate  # noqa: E402,F401  (before ustabasi: fake xcrun, throwaway state)
+import fakechrome  # noqa: E402
 from test_gemini import GEMINI, google_home  # noqa: E402
 from test_loop import LoopCase  # noqa: E402
 from test_reap import alive, gone_soon  # noqa: E402
@@ -95,14 +96,10 @@ class AgyCommandWatchdogTest(WatchdogCase):
         hold.write_text("hold\n")
 
         outside_browser = None
-        browser_bin = None
+        browser = None
         if with_browser:
-            bdir = self.tmp / "fake-browser-bin"
-            bdir.mkdir(exist_ok=True)
-            browser_bin = bdir / "chrome"
-            if not browser_bin.exists():
-                os.symlink("/bin/sleep", browser_bin)
-            outside_browser = subprocess.Popen([str(browser_bin), "300"], start_new_session=True)
+            browser = fakechrome.chrome(self.tmp / "fake-browser-bin")
+            outside_browser = subprocess.Popen([*browser, "300"], start_new_session=True)
             self.extra_pids.append(outside_browser.pid)
             self.addCleanup(outside_browser.wait)
             time.sleep(1.1)
@@ -126,8 +123,8 @@ class AgyCommandWatchdogTest(WatchdogCase):
             "FAKE_HUNG_AGENT_PIDFILE": str(agent_pf),
             "FAKE_HUNG_HOLD": str(hold),
         }
-        if browser_bin:
-            env["FAKE_HUNG_BROWSER_BIN"] = str(browser_bin)
+        if browser:
+            env["FAKE_HUNG_BROWSER"] = json.dumps(browser)
 
         self.cli("tick", env=env)
         agent_pid = self.wait_pids(agent_pf)[0]
@@ -394,6 +391,18 @@ class LongCommandAllowanceTest(WatchdogCase):
 class WholeRunStaleFallbackTest(WatchdogCase):
     """Done criterion 4: whole-run stale kill still works for silent, idle runs at default 15 min."""
 
+    def tick_until_stale_kill(self, tid: int, env: dict, ticks: int = 20) -> None:
+        """Tick until the whole-run stale check has killed the run, or `ticks` passes.
+
+        Silence counts as a hang only while the run's process group is idle, and on a loaded
+        Mac the CPU its processes spent starting up keeps the group's share over
+        `idle_cpu_percent` for a few passes after it went quiet; a later pass finds it idle."""
+        for _ in range(ticks):
+            self.cli("tick", env=env)
+            if self.ticket_events(tid, "stuck"):
+                return
+            time.sleep(1)
+
     def test_silent_idle_run_uses_default_15_minutes_and_kills_whole_run(self):
         self.assertEqual(config.DEFAULTS["stale_minutes"], 15)
         # Remove stale_minutes from the test config so config.DEFAULTS["stale_minutes"] (15) applies.
@@ -420,7 +429,7 @@ class WholeRunStaleFallbackTest(WatchdogCase):
         # Silent for 16 minutes (> 15 min default) and idle: whole run is killed and requeued.
         sixteen_ago = time.time() - 16 * 60
         os.utime(stdout_path, (sixteen_ago, sixteen_ago))
-        self.cli("tick", env=env)
+        self.tick_until_stale_kill(tid, env)
         self.assertTrue(gone_soon(wrap_pid, timeout=5), "silent idle run survived past 15 min")
         stuck = [msg for _, msg in self.ticket_events(tid, "stuck")]
         self.assertEqual(len(stuck), 1, stuck)
@@ -454,7 +463,7 @@ class WholeRunStaleFallbackTest(WatchdogCase):
 
         # Agent stays wedged past stale_minutes (0.03 min = 1.8 s) after the command kill -> whole run killed.
         time.sleep(2.1)
-        self.cli("tick", env=env)
+        self.tick_until_stale_kill(tid, env)
         self.assertTrue(gone_soon(wrap_pid, timeout=5))
         self.assertEqual(len(self.ticket_events(tid, "stuck")), 1)
         self.assertIn("[failed", self.status(tid))

@@ -30,7 +30,7 @@ def offline(monkeypatch, tmp_path):
     monkeypatch.setattr(acct, 'check_api_key', Mock(return_value=(False, 'Dummy rejection')))
     monkeypatch.setattr(acct, 'verify_signed_in', Mock(return_value=(False, 'Dummy rejection')))
     monkeypatch.setattr(acct, 'refresh', lambda a: a)
-    monkeypatch.setattr(sessions.preamble, 'build', lambda *args: '')
+    monkeypatch.setattr(sessions.preamble, 'build', lambda *args, **kwargs: '')
     monkeypatch.setattr(Path, 'home', lambda: tmp_path)
 
 

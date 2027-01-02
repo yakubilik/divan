@@ -41,7 +41,51 @@ function workspaceOf(url: string): string {
   return m ? `${m[1]}projects/` : safe;
 }
 
-type Gate = { base: string; upstream: string; ticket?: string; ticket_param?: string; forward?: boolean } | { error: string } | null;
+type GatePass = { base: string; upstream: string; ticket?: string; ticket_param?: string; forward?: boolean };
+type Gate = GatePass | { error: string } | null;
+
+function parsedHttpUrl(raw: string | null | undefined): URL | null {
+  const safe = httpBoardUrl(raw);
+  if (!safe) return null;
+  try { return new URL(safe); } catch { return null; }
+}
+
+function underPath(pathname: string, prefixPath: string): string | null {
+  const clean = prefixPath.replace(/\/+$/, '');
+  if (!clean) return pathname || '/';
+  if (pathname === clean) return '/';
+  if (pathname.startsWith(`${clean}/`)) return pathname.slice(clean.length);
+  return null;
+}
+
+/** Rewrite a Plane page onto its gateway origin and attach its ticket only
+ *  when the resulting address belongs to `gate.base`'s exact origin. */
+export function frameBoardUrl(page: string, gate: GatePass, opened: string): string {
+  const p = parsedHttpUrl(page);
+  const b = parsedHttpUrl(gate.base);
+  if (!p || !b) return '';
+  let target: URL | null = null;
+  const u = parsedHttpUrl(gate.upstream);
+  if (u && p.origin === u.origin) {
+    const rest = underPath(p.pathname, u.pathname);
+    if (rest !== null) {
+      const basePrefix = b.pathname.replace(/\/+$/, '');
+      target = new URL(b.origin);
+      target.pathname = `${basePrefix}${rest}`;
+      target.search = p.search;
+      target.hash = p.hash;
+    }
+  } else if (p.origin === b.origin && underPath(p.pathname, b.pathname) !== null) {
+    target = new URL(p.href);
+  }
+  if (!target || target.origin !== b.origin || target.username || target.password) return '';
+  const sep = target.search ? '&' : '?';
+  const param = gate.ticket_param === 'divan_peer_pass' ? 'divan_peer_pass' : 'divan_pass';
+  const ticketPart = gate.ticket ? `&${param}=${encodeURIComponent(gate.ticket)}` : '';
+  const built = `${target.origin}${target.pathname}${target.search}${sep}divan=${encodeURIComponent(opened)}${ticketPart}${target.hash}`;
+  const checked = parsedHttpUrl(built);
+  return checked && checked.origin === b.origin ? built : '';
+}
 
 /** Plane in a frame. `url` is a page of Plane at its own address (what the
  *  snapshot carries); without one, the workspace's project list.
@@ -58,6 +102,7 @@ export function PlaneFrame({ url, hostKey, fill }: { url?: string; hostKey?: str
     return `${o.heard ? 1 : 0}\n${o.link}`;
   });
   const name = useFleet((s) => (hostKey && s.hosts[hostKey] ? hostName(s.hosts[hostKey]) : ''));
+  const multi = useFleet((s) => s.order.length > 1);
   // Tried and not answering, which is not the same as not asked yet: a row
   // this page cannot dial itself is offline only until the directory's takes
   // its place. Kept through the redials that follow a failure, or the page
@@ -101,36 +146,36 @@ export function PlaneFrame({ url, hostKey, fill }: { url?: string; hostKey?: str
   if (!page && !heard) return <div style={{ flex: 1 }} data-plane="loading" />;
   if (!page) {
     return (
-      <EmptyState title={name ? t('planeNoBoardOn', { name }) : t('planeNoBoardYet')}
+      <EmptyState title={name && (fill || multi) ? t('planeNoBoardOn', { name }) : t('planeNoBoardYet')}
         body={t('planeThisComputerHasNo')} />
     );
   }
   if (key && !gate) return <div style={{ flex: 1 }} data-plane="loading" />;
-  // No computer to serve it through, or one that cannot here: Plane in a tab.
-  if (!key || !gate || 'error' in gate || !gate.base || gate.forward === false) {
-    // A peer's loopback address names the browser's own computer if opened in
-    // a tab. Without forwarding there is no usable address to offer here.
-    if (peer && /^https?:\/\/(?:localhost|[^/]+\.localhost|127(?:\.\d+){3}|\[::1\]|0\.0\.0\.0)(?=[:/]|$)/i.test(page)) {
-      return <EmptyState title={t('planeUnavailable')} body={t('planePeerLocalOnly')} />;
-    }
-    return (
-      <EmptyState title={t('planeTheBoardIsIn')}
-        body={gate && 'error' in gate ? gate.error : t('planeItCannotBeShown')}
-        actions={<Button label={t('planeOpenInPlane')} icon={P.external}
-          onClick={() => { window.open(page, '_blank', 'noopener'); }} />}
-        foot={page} />
-    );
-  }
-  const served = gate.upstream && page.startsWith(gate.upstream) ? gate.base + page.slice(gate.upstream.length) : page;
   // A fresh address each time the board is opened: Plane's pages say nothing
   // about caching, so a browser may keep one for days and never ask again —
   // and a page kept from before a Plane patch (ops/plane) is the old Plane.
   // The ticket lets this frame in: the gateway trades it for a pass of its
   // own and sends the frame on to the same address without it.
-  const ticket = gate.ticket && served.startsWith(gate.base) ? `&${gate.ticket_param === 'divan_peer_pass' ? 'divan_peer_pass' : 'divan_pass'}=${encodeURIComponent(gate.ticket)}` : '';
-  const src = httpBoardUrl(`${served}${served.includes('?') ? '&' : '?'}divan=${opened}${ticket}`);
+  const src = key && gate && !('error' in gate) && gate.base && gate.forward !== false
+    ? frameBoardUrl(page, gate, opened) : '';
+  // No computer to serve it through, or a page outside this gateway's origin: Plane in a tab.
   if (!src) {
-    return <EmptyState title={t('planeUnavailable')} body={t('planeItCannotBeShown')} />;
+    // A peer's loopback address names the browser's own computer if opened in
+    // a tab. Without forwarding there is no usable address to offer here.
+    if (peer && /^https?:\/\/(?:localhost|[^/]+\.localhost|127(?:\.\d+){3}|\[::1\]|0\.0\.0\.0)(?=[:/]|$)/i.test(page)) {
+      return <EmptyState title={t('planeUnavailable')} body={t('planePeerLocalOnly')} />;
+    }
+    const safePage = httpBoardUrl(page);
+    if (!safePage) {
+      return <EmptyState title={t('planeUnavailable')} body={t('planeItCannotBeShown')} />;
+    }
+    return (
+      <EmptyState title={t('planeTheBoardIsIn')}
+        body={gate && 'error' in gate ? gate.error : t('planeItCannotBeShown')}
+        actions={<Button label={t('planeOpenInPlane')} icon={P.external}
+          onClick={() => { window.open(safePage, '_blank', 'noopener'); }} />}
+        foot={safePage} />
+    );
   }
   return (
     <iframe
@@ -144,6 +189,6 @@ export function PlaneFrame({ url, hostKey, fill }: { url?: string; hostKey?: str
 }
 
 /** A product's board tab. */
-export function PlaneBoard({ url }: { url: string }) {
-  return <PlaneFrame url={url} />;
+export function PlaneBoard({ url, hostKey }: { url: string; hostKey?: string | null }) {
+  return <PlaneFrame url={url} hostKey={hostKey} />;
 }

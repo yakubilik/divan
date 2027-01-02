@@ -76,11 +76,14 @@ export function LimitsRing({ chatId, accountId, provider, label, sub, dot, onOpe
   const c = useColors();
   const all = useStore((s) => s.limits);
   const accounts = useStore((s) => s.accounts);
+  const locked = useStore((s) => s.locked);
   const busy = useStore((s) => (chatId ? !!s.busy[chatId] : false));
   const updateChat = useStore((s) => s.updateChat);
   const [open, setOpenState] = useState<Rect | null>(null);
+  const [tick, setTick] = useState(0);
   const screen = useWindowDimensions();
   const setOpen = (r: Rect | null) => { if (!r) noteClosed(); setOpenState(r); onOpenChange?.(!!r); };
+  React.useEffect(() => { if (locked && open) setOpen(null); }, [locked]); // eslint-disable-line react-hooks/exhaustive-deps
   const chip = useRef<View>(null);
   const key = accountId || `default-${provider ?? 'claude'}`;
   // The chip already names the account being spent, so this is where a reader
@@ -105,10 +108,25 @@ export function LimitsRing({ chatId, accountId, provider, label, sub, dot, onOpe
         } },
     ]);
   }
-  const windows = useMemo(
-    () => (all[key] ?? []).filter((w) => typeof w.utilization === 'number')
-      .sort((a, b) => (b.utilization ?? 0) - (a.utilization ?? 0)),
-    [all, key]);
+  const nowMs = Date.now();
+  const liveWindow = (w: LimitWindow) => typeof w.utilization === 'number' && (w.resets_at == null || w.resets_at * 1000 > nowMs);
+  const windows = (all[key] ?? []).filter(liveWindow)
+    .sort((a, b) => (b.utilization ?? 0) - (a.utilization ?? 0));
+  const nextResetMs = useMemo(() => {
+    let soonest = Infinity;
+    for (const list of Object.values(all)) {
+      for (const w of list ?? []) {
+        if (w.resets_at != null && w.resets_at * 1000 > nowMs) soonest = Math.min(soonest, w.resets_at * 1000);
+      }
+    }
+    return soonest;
+  }, [all, nowMs]);
+  React.useEffect(() => {
+    if (!Number.isFinite(nextResetMs)) return;
+    const delay = Math.min(2_147_483_647, Math.max(50, nextResetMs - Date.now() + 25));
+    const timer = setTimeout(() => setTick((n) => n + 1), delay);
+    return () => clearTimeout(timer);
+  }, [nextResetMs, tick]);
   // Every window of one report is measured at the same instant, so a window
   // lagging the newest reading is one the tool has stopped reporting. A daemon
   // new enough to know that has already dropped it; against an older one the
@@ -153,7 +171,7 @@ export function LimitsRing({ chatId, accountId, provider, label, sub, dot, onOpe
         )}
       </Pressable>
 
-      {open && (
+      {open && !locked && (
       <Layer onRequestClose={() => setOpen(null)}>
         <Pressable style={StyleSheet.absoluteFill} onPress={() => setOpen(null)} />
         {(
@@ -199,7 +217,7 @@ export function LimitsRing({ chatId, accountId, provider, label, sub, dot, onOpe
                 <View style={{ gap: 2 }}>
                   {others.map((a) => {
                     const on = (accountId ?? null) === (a.is_default ? null : a.id);
-                    const util = (all[a.id] ?? []).reduce((m, w) => Math.max(m, w.utilization ?? 0), 0);
+                    const util = (all[a.id] ?? []).filter(liveWindow).reduce((m, w) => Math.max(m, w.utilization ?? 0), 0);
                     const plan = (a.detail.split(' · ').pop() || '').trim();
                     const extra = [plan, !on && util ? `${Math.round(util * 100)}%` : ''].filter(Boolean).join(' · ');
                     return (

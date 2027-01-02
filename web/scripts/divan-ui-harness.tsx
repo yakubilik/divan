@@ -276,8 +276,9 @@ function Page() {
   );
 }
 
+// As the theme module does in the panel: the theme on <html>, and on the app
+// root too, which carries `dv-root` (the page's HTML) and is where the token
+// sheet declares its names.
 document.documentElement.dataset.theme = scheme;
-// The theme module also marks the panel's app root; this page has one theme,
-// held on <html> alone, so that one attribute is the whole switch below.
-document.getElementById('root')!.removeAttribute('data-theme');
+document.getElementById('root')!.dataset.theme = scheme;
 createRoot(document.getElementById('root')!).render(<Page />);

@@ -15,6 +15,15 @@
  *
  *  Run: node scripts/test-ustabasi.cjs
  */
+// The results are printed, and the exit code set, when the last folded-in
+// section has finished. A section waiting on something nobody ends lets the
+// loop drain, and node would leave with 0 and no results: until the end is
+// reached the file has failed, and says where it stopped.
+process.exitCode = 1;
+let finished = false;
+process.on('exit', () => {
+  if (!finished) console.error('FAIL  a folded-in section never finished: nothing after it ran, and no results were printed');
+});
 const { transform } = require('sucrase');
 const fs = require('fs');
 const os = require('os');
@@ -1258,4 +1267,5 @@ for (const [name, ok] of checks) {
   if (!ok) bad++;
 }
 console.log(bad ? `${bad} failed` : `all ${checks.length} checks passed`);
+finished = true;
 process.exit(bad ? 1 : 0);

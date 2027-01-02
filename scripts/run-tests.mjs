@@ -22,8 +22,9 @@ import { readdirSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 
 const SUITES = {
-  // Everything that runs without a browser; the -ui files are `test:ui`.
-  web: { match: /^test-.*\.mjs$/, except: /-ui\.mjs$/ },
+  // Everything that runs without a browser; the -ui files are `test:ui`. As for
+  // the app: a daemon fixture that cannot start fails the file instead of skipping.
+  web: { match: /^test-.*\.mjs$/, except: /-ui\.mjs$/, args: ['--require-daemon'] },
   'web-ui': { match: /^test-.*-ui\.mjs$/ },
   app: {
     match: /^test-.*\.cjs$/,

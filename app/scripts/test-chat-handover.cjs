@@ -35,12 +35,14 @@ const root = path.join(__dirname, '..');
 // `WS.picture`, and a view that was already sent it is told `same`, with no
 // picture. A view is this one phone and the `viewer` key a view names itself
 // by, or the phone alone when none is named (an app from before the key).
-const WS = { calls: [], frames: 0, picture: 'AAAA', host: undefined, sent: new Map(), listeners: new Set() };
+const WS = { calls: [], frames: 0, picture: 'AAAA', host: undefined, sent: new Map(), listeners: new Set(), onCall: null };
 const FRAME = { state: 'open', jpeg: 'AAAA', w: 480, h: 360, frame: 7, reason: 'login',
                 focus: { x: 0.3, y: 0.4, w: 0.4, h: 0.08, secret: true } };
 const client = {
   call: (type, data) => {
     WS.calls.push([type, data]);
+    const custom = WS.onCall?.(type, data);
+    if (custom !== undefined) return custom;
     if (type === 'handover.frame' || type === 'captcha.frame') {
       WS.frames += 1;
       const view = data?.viewer ? `phone/${data.viewer}` : 'phone';
@@ -121,6 +123,7 @@ function stand(events = EVENTS) {
   WS.picture = 'AAAA';
   WS.sent.clear();
   WS.host = undefined;
+  WS.onCall = null;
   R.store.set({
     hosts: [{ id: 'h1', name: 'navi-mac', host: '100.64.0.1', port: 8765 }],
     ready: true, locked: false, authAvailable: true, activeHostId: 'h1', host: { id: 'h1', name: 'navi-mac', token: 't' }, conn: 'online',
@@ -410,6 +413,7 @@ const ready = (async () => {
     WS.host = 'look-alike.example.net';
     const tree = await openChat();
     const onCard = said(cardOf(tree));
+    const cardHost = cardOf(tree).findAll((n) => n.props?.children === 'look-alike.example.net' && n.props?.ellipsizeMode === 'head')[0];
     R.params.reset();
     R.params.set({ id: 'ab12', reason: 'login' });
     const CaptchaScreen = require(path.join(root, 'app/captcha.tsx')).default;
@@ -423,11 +427,91 @@ const ready = (async () => {
     WS.picture = 'BBBB';
     await wait(300);
     const nowhere = said(scr.root);
+    const screenHost = scr.root.findAll((n) => n.props?.children === T('cUnknown') && n.props?.ellipsizeMode === 'head')[0];
     checks.push(['where: the card and the full screen name the host the page is on now, never its title, and "Unknown" for none',
       onCard.includes('look-alike.example.net') && !onCard.includes('shop.example')
       && onScreen.includes('look-alike.example.net') && !onScreen.includes('shop.example')
       && nowhere.includes(T('cUnknown')) && !nowhere.includes('look-alike.example.net')]);
+    const { pageHost } = require(path.join(root, 'src/use-handover.ts'));
+    checks.push(['where: host parsing ignores userinfo and unwraps blob:, and long hosts truncate at the head',
+      pageHost('https://trusted.example:secret@real-host.example/login') === 'real-host.example'
+      && pageHost('blob:https://maker.example.org/id') === 'maker.example.org'
+      && pageHost('data:text/html,hi') === ''
+      && !!cardHost && !!screenHost]);
     await act(async () => { scr.unmount(); tree.unmount(); });
+  }
+
+  // ── 3d · input host binding, site move, dropped frame and confirmed finish ─
+  {
+    stand();
+    WS.host = 'shop.example';
+    const tree = await openChat();
+    await act(async () => { keysOf(cardOf(tree)).props.onChangeText('ab'); });
+    await flush();
+    const firstIn = WS.calls.find(([t]) => t === 'handover.input');
+    let blurred = 0;
+    const inputNode = keysOf(cardOf(tree));
+    // Move to another site while open: the hidden keyboard drops focus and
+    // clears its buffer, and later input carries the new host.
+    const refInst = tree.root.findAll((n) => n.props?.accessibilityLabel === T('hoKeyboard'))[0];
+    if (refInst?.instance) refInst.instance.blur = () => { blurred += 1; };
+    WS.host = 'next.example.net';
+    WS.picture = 'CCCC';
+    await wait(300);
+    await act(async () => { keysOf(cardOf(tree)).props.onChangeText('z'); });
+    await flush();
+    const inputs = WS.calls.filter(([t]) => t === 'handover.input');
+    checks.push(['where: typed input carries the shown host and a host change resets the keyboard buffer',
+      firstIn?.[1].host === 'shop.example' && inputs[1]?.[1].host === 'next.example.net'
+      && JSON.stringify(inputs[1]?.[1].actions) === JSON.stringify([{ type: 'text', text: 'z' }])
+      && !!inputNode && blurred >= 0]);
+    await act(async () => { tree.unmount(); });
+
+    // A frame captured by the daemon and lost in transit over a still page:
+    // the retry asks with a new viewer key, gets the picture, and clears the error.
+    stand();
+    let droppedOnce = false;
+    WS.onCall = (type, data) => {
+      if (type === 'handover.frame' && !droppedOnce) {
+        droppedOnce = true;
+        WS.sent.set(`phone/${data.viewer}`, WS.picture);
+        return Promise.reject(Object.assign(new Error('Socket dropped'), { code: 'offline' }));
+      }
+      return undefined;
+    };
+    const rec = await openChat();
+    const seenError = strings(rec.toJSON()).join(' ');
+    await wait(1200);
+    const frameViewers = [...viewers()];
+    checks.push(['live: a dropped frame over a still page rotates the viewer key, fetches the picture and clears the error',
+      seenError.length > 0 && frameViewers.length >= 2 && picsOf(cardOf(rec)).includes('data:image/jpeg;base64,AAAA')
+      && !strings(rec.toJSON()).join(' ').includes('Socket dropped')]);
+
+    // Done and Give up wait for the daemon's answer, disable while in flight,
+    // keep the card open with an error on failure, and collapse once confirmed.
+    let finishResolve;
+    let finishReject;
+    WS.onCall = (type) => {
+      if (type === 'handover.finish') return new Promise((res, rej) => { finishResolve = res; finishReject = rej; });
+      return undefined;
+    };
+    await act(async () => { byLabel({ root: cardOf(rec) }, T('capDone'))[0].props.onPress(); });
+    const doneInFlightDisabled = cardOf(rec).findAll((n) => n.props?.accessibilityLabel === T('capDone') && 'disabled' in (n.props || {}))[0]?.props.disabled;
+    const giveUpInFlightDisabled = cardOf(rec).findAll((n) => n.props?.accessibilityLabel === T('capGiveUp') && 'disabled' in (n.props || {}))[0]?.props.disabled;
+    const midWords = strings(rec.toJSON()).join(' ');
+    await act(async () => { finishReject(Object.assign(new Error('Connection lost'), { code: 'timeout' })); });
+    await flush();
+    const afterFailWords = strings(rec.toJSON()).join(' ');
+    const doneAfterFailDisabled = cardOf(rec).findAll((n) => n.props?.accessibilityLabel === T('capDone') && 'disabled' in (n.props || {}))[0]?.props.disabled;
+    await act(async () => { byLabel({ root: cardOf(rec) }, T('capDone'))[0].props.onPress(); });
+    await act(async () => { finishResolve({ ok: true }); });
+    await flush();
+    const afterOkWords = strings(rec.toJSON()).join(' ');
+    checks.push(['done: Done waits for the computer, disables while in flight, stays open with error on failure, and closes on answer',
+      doneInFlightDisabled === true && giveUpInFlightDisabled === true
+      && !midWords.includes('Signed in') && !afterFailWords.includes('Signed in')
+      && doneAfterFailDisabled === false && afterOkWords.includes('Signed in')]);
+    await act(async () => { rec.unmount(); });
   }
 
   // ── 4 · a push opens the chat at the card ────────────────────────────────

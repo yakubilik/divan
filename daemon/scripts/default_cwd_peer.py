@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """An isolated daemon for the two-client default-folder test
-(app/scripts/test-default-cwd-live.cjs).
+(web/scripts/test-default-cwd.mjs).
 
     python scripts/default_cwd_peer.py
 
@@ -11,7 +11,10 @@ the web panel. No `default_cwd` set, so the computer starts on its first root.
 Chats are only created, never sent to, so no CLI is ever started. Served until
 stdin closes; the running daemon is never touched.
 
-Prints one JSON line: {port, phone, web, root, folders}.
+Prints one JSON line: {port, phone, web, root, folders}. An interpreter that lacks one of
+the daemon's dependencies prints {skip: why} instead and exits 0: there is no daemon to drive
+with it, which is not a daemon that is broken. Anything else that stops it before that line
+(an import of divan itself, the config, the server) is a traceback and a non-zero exit.
 """
 from __future__ import annotations
 
@@ -29,10 +32,19 @@ os.environ["DIVAN_HOME"] = str(TMP / "home")
 os.environ["USTABASI_STATE_DIR"] = str(TMP / "nowhere")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from divan import naming, recap, transcribe                      # noqa: E402
-from divan.config import Config                                  # noqa: E402
-from divan.providers.base import TurnResult                      # noqa: E402
-from divan.session import ChatSession                            # noqa: E402
+try:
+    import uvicorn                                               # noqa: E402
+    from divan import naming, recap, transcribe                  # noqa: E402
+    from divan.config import Config                              # noqa: E402
+    from divan.providers.base import TurnResult                  # noqa: E402
+    from divan.server import Server                              # noqa: E402
+    from divan.session import ChatSession                        # noqa: E402
+except ModuleNotFoundError as e:
+    if (e.name or "divan").partition(".")[0] == "divan":
+        raise
+    print(json.dumps({"skip": f"{sys.executable} has no {e.name}"}), flush=True)
+    shutil.rmtree(TMP, ignore_errors=True)
+    raise SystemExit(0)
 
 FOLDERS = ["DevTrace-main", "quire", "zeta"]
 
@@ -77,8 +89,6 @@ def free_port() -> int:
 
 
 async def main() -> None:
-    import uvicorn
-    from divan.server import Server
     root = (TMP / "projects").resolve()
     for name in FOLDERS:
         (root / name).mkdir(parents=True, exist_ok=True)
