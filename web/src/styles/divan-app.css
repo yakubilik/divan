@@ -1,3 +1,4 @@
 /* Entry stylesheet for the panel; loaded after divan-tokens.css and divan-components.css. */
 @import './base.css';
+@import './havuz.css';
 @import './board.css';
