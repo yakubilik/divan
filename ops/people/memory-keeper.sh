@@ -258,28 +258,84 @@ fi
 git clone -q "$BRAIN" "$TREE" >> "$LOG" 2>&1 || stop "the brain could not be copied; nothing done"
 drop_expired || { say "could not take out what is over"; put_back "$TREE" memory; }
 
-# Plain .md files only, small ones, never a link: a link in the inbox could aim
-# the reader at a file of the admin's own.
-NOTES=()
-while IFS= read -r -d '' f; do NOTES+=("$f"); done \
-  < <(find "$INBOX" -mindepth 2 -maxdepth 2 -type f -name '*.md' -size -200 -print0 2>/dev/null)
-product_of() { basename "$(dirname "$1")" | plain; }
+# Plain .md files only, small ones, opened through directory descriptors with
+# O_NOFOLLOW and copied once into $WORK so later steps never follow inbox paths.
+mkdir -p "$TREE/memory"
+NOTE_COUNT=$(/usr/bin/python3 -I -c '
+import json, os, pathlib, re, stat, sys
+inbox, notes_dir, work = sys.argv[1], sys.argv[2], sys.argv[3]
+MAX_BYTES = 200 * 512
+O_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+O_REG = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
+def plain(b): return re.sub(rb"[^A-Za-z0-9_-]", b"-", b).decode("ascii")
+items = []
+raw_root = pathlib.Path(work) / "raw"
+raw_root.mkdir(parents=True, exist_ok=True)
+try:
+    rfd = os.open(os.fsencode(inbox), O_DIR)
+except OSError:
+    (pathlib.Path(work) / "manifest.json").write_text("[]")
+    print(0)
+    sys.exit(0)
+try:
+    for prod_name in sorted(os.listdir(rfd)):
+        prod_b = os.fsencode(prod_name)
+        if prod_b in (b".", b".."):
+            continue
+        try:
+            pfd = os.open(prod_b, O_DIR, dir_fd=rfd)
+        except OSError:
+            continue
+        try:
+            pst = os.fstat(pfd)
+            if not stat.S_ISDIR(pst.st_mode):
+                continue
+            plain_prod = plain(prod_b)
+            for note_name in sorted(os.listdir(pfd)):
+                note_b = os.fsencode(note_name)
+                if not note_b.endswith(b".md"):
+                    continue
+                try:
+                    nfd = os.open(note_b, O_REG, dir_fd=pfd)
+                except OSError:
+                    continue
+                try:
+                    nst = os.fstat(nfd)
+                    if not stat.S_ISREG(nst.st_mode) or nst.st_size >= MAX_BYTES:
+                        continue
+                    data = b""
+                    while len(data) <= MAX_BYTES:
+                        chunk = os.read(nfd, min(65536, MAX_BYTES + 1 - len(data)))
+                        if not chunk:
+                            break
+                        data += chunk
+                    if len(data) >= MAX_BYTES:
+                        continue
+                finally:
+                    os.close(nfd)
+                n = len(items) + 1
+                dst_dir = pathlib.Path(notes_dir) / plain_prod
+                dst_dir.mkdir(parents=True, exist_ok=True)
+                (dst_dir / f"{n}-{plain(note_b[:-3])}.md").write_bytes(data)
+                (raw_root / str(n)).write_bytes(data)
+                items.append({"n": n, "prod_hex": prod_b.hex(), "plain_prod": plain_prod,
+                              "note_hex": note_b.hex(), "prod_dev": pst.st_dev,
+                              "prod_ino": pst.st_ino, "dev": nst.st_dev, "ino": nst.st_ino})
+        finally:
+            os.close(pfd)
+finally:
+    os.close(rfd)
+(pathlib.Path(work) / "manifest.json").write_text(json.dumps(items))
+print(len(items))
+' "$INBOX" "$IN" "$WORK")
 
-if [ "${#NOTES[@]}" -eq 0 ]; then
+if [ "$NOTE_COUNT" -eq 0 ]; then
   defuse_memory || say "could not defuse every @"
   if [ -n "$(git -C "$TREE" status --porcelain)" ]; then commit "$TREE" "Defuse the @ in the shared memory" memory; fi
   index_memory
   hand_over || stop "the brain did not take the index over"
   say "nothing in the inbox"; exit 0
 fi
-
-mkdir -p "$TREE/memory"
-n=0
-for f in "${NOTES[@]}"; do
-  n=$((n + 1))           # two names can be one once their letters are plain
-  mkdir -p "$IN/$(product_of "$f")"
-  cp "$f" "$IN/$(product_of "$f")/$n-$(basename "$f" .md | plain).md"
-done
 
 PROMPT="You keep the shared project memory of a small company.
 
@@ -340,7 +396,7 @@ done, reply with one line per project: what you rewrote, what you deleted and
 what you added."
 
 memory_sizes > "$WORK/before"
-say "working ${#NOTES[@]} note(s)"
+say "working $NOTE_COUNT note(s)"
 # The computer's own Claude sign-in first, then each one added to the admin's
 # Divan (the same accounts its pool moves between): a sign-in at its limit is
 # no reason to leave a night's notes waiting. Between them a `claude setup-token`
@@ -404,7 +460,7 @@ hold_what_shrank
 defuse_memory || say "could not defuse every @"
 if [ -n "$(git status --porcelain)" ]; then
   git add -A memory
-  commit "$TREE" "Work ${#NOTES[@]} note(s) into the shared memory" memory
+  commit "$TREE" "Work $NOTE_COUNT note(s) into the shared memory" memory
   say "committed $(git log --oneline -1)"
 else
   say "nothing worth adding"
@@ -417,12 +473,58 @@ index_memory
 hand_over || stop "the brain did not take this night over; notes left in the inbox"
 
 mkdir -p "$ARCHIVE"
-for f in "${NOTES[@]}"; do
-  proj=$(product_of "$f")
-  case "$HELD" in *$'\n'"$(echo "$proj" | lower)"$'\n'*) continue ;; esac
-  mkdir -p "$ARCHIVE/$proj"
-  cp "$f" "$ARCHIVE/$proj/" && rm -f "$f"
-done
-find "$INBOX" -mindepth 1 -type d -empty -delete 2>/dev/null || true
+/usr/bin/python3 -I -c '
+import json, os, pathlib, shutil, stat, sys
+inbox, archive, work, held_raw = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+held = {ln.strip().lower() for ln in held_raw.splitlines() if ln.strip()}
+items = json.loads((pathlib.Path(work) / "manifest.json").read_text())
+raw_root = pathlib.Path(work) / "raw"
+O_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+try:
+    rfd = os.open(os.fsencode(inbox), O_DIR)
+except OSError:
+    rfd = -1
+try:
+    for item in items:
+        proj = item["plain_prod"]
+        if proj.lower() in held:
+            continue
+        arch_dir = os.path.join(os.fsencode(archive), proj.encode("ascii"))
+        os.makedirs(arch_dir, exist_ok=True)
+        note_b = bytes.fromhex(item["note_hex"])
+        shutil.copyfile(os.fsencode(raw_root / str(item["n"])), os.path.join(arch_dir, note_b))
+        if rfd < 0:
+            continue
+        prod_b = bytes.fromhex(item["prod_hex"])
+        try:
+            pfd = os.open(prod_b, O_DIR, dir_fd=rfd)
+        except OSError:
+            continue
+        try:
+            pst = os.fstat(pfd)
+            if not stat.S_ISDIR(pst.st_mode) or (pst.st_dev, pst.st_ino) != (item["prod_dev"], item["prod_ino"]):
+                continue
+            nst = os.stat(note_b, dir_fd=pfd, follow_symlinks=False)
+            if stat.S_ISREG(nst.st_mode) and (nst.st_dev, nst.st_ino) == (item["dev"], item["ino"]):
+                os.unlink(note_b, dir_fd=pfd)
+        except OSError:
+            pass
+        finally:
+            os.close(pfd)
+    if rfd >= 0:
+        for name in os.listdir(rfd):
+            b = os.fsencode(name)
+            if b in (b".", b".."):
+                continue
+            try:
+                st = os.stat(b, dir_fd=rfd, follow_symlinks=False)
+                if stat.S_ISDIR(st.st_mode):
+                    os.rmdir(b, dir_fd=rfd)
+            except OSError:
+                pass
+finally:
+    if rfd >= 0:
+        os.close(rfd)
+' "$INBOX" "$ARCHIVE" "$WORK" "$HELD"
 say "done"
 [ "$HELD" = $'\n' ]
