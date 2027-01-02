@@ -29,6 +29,7 @@ call sites, while this script compares the daemon error-code mappings
 """
 from __future__ import annotations
 
+import ast
 import re
 import subprocess
 import sys
@@ -37,6 +38,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 I18N = ROOT / "app" / "src" / "i18n.ts"
 WEB_I18N = ROOT / "web" / "src" / "lib" / "i18n.ts"
+DAEMON_DIR = ROOT / "daemon" / "divan"
 
 # Error codes that only the desktop panel receives (phone-link pairing door on
 # the desktop, and e-mailed vault unlock codes where the phone uses device lock).
@@ -47,6 +49,30 @@ PANEL_ONLY_CODES = {
     "vault_code_wait",
     "vault_code_wrong",
 }
+
+# Daemon error codes that deliberately do not map through client `errText(...)`:
+# either an external CLI's own message is shown verbatim, a component handles
+# the code structurally with its own UI state, or the code is raised only on an
+# agent-side CLI endpoint that neither client calls.
+UNMAPPED_DAEMON_CODES: dict[str, str] = {
+    "bad_minutes": "agent/CLI board minutes endpoint only",
+    "bad_notice": "resident agent CLI notice endpoint only",
+    "bad_reason": "agent CLI captcha/handover open option validation only",
+    "bad_until": "agent CLI captcha/handover wait flag validation only",
+    "link_unreachable": "handled structurally by PhonePairDialog failed state",
+    "no_browser": "agent CLI captcha/handover browser discovery only",
+    "previews_off": "agent CLI preview endpoint only",
+    "request_refused": "external request tool supplies its own refusal sentence",
+    "same_chat": "agent CLI inter-chat note endpoint only",
+    "secret_expired": "handled structurally by secret share chip gone state",
+    "secret_gone": "handled structurally by secret share chip gone state",
+    "secret_not_shareable": "agent CLI secret share endpoint only",
+    "secret_not_shared": "handled structurally by secret share chip gone state",
+    "ustabasi_refused": "ticket queue CLI supplies its own refusal sentence",
+}
+
+CODE_FIRST_ERRORS = {"Err", "CaptchaError", "PeerError", "LinkPeerError", "ResidentError"}
+CODE_SECOND_ERRORS = {"VaultError", "ShareError"}
 
 # `T('key'` or `t('key'`, single or double quoted. The word boundary in front
 # keeps `format(` and `useT(` out.
@@ -91,6 +117,30 @@ def err_map(text: str) -> dict[str, str]:
         for code, key in re.findall(r"([a-z0-9_]+)\s*:\s*'([A-Za-z0-9_]+)'", text[start:end]):
             out[code] = key
     return out
+
+
+def daemon_error_codes() -> set[str]:
+    codes: set[str] = set()
+    for path in sorted(DAEMON_DIR.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            fn = (node.func.id if isinstance(node.func, ast.Name)
+                  else node.func.attr if isinstance(node.func, ast.Attribute)
+                  else None)
+            code_node: ast.AST | None = None
+            if fn in CODE_FIRST_ERRORS and node.args:
+                code_node = node.args[0]
+            elif fn in CODE_SECOND_ERRORS:
+                if len(node.args) >= 2:
+                    code_node = node.args[1]
+                for kw in node.keywords:
+                    if kw.arg == "code":
+                        code_node = kw.value
+            if isinstance(code_node, ast.Constant) and isinstance(code_node.value, str):
+                codes.add(code_node.value)
+    return codes
 
 
 def main() -> int:
@@ -163,6 +213,15 @@ def main() -> int:
     check(not missing_on_web and not extra_on_web and not stale_panel_only,
           "both clients map the same daemon error codes (apart from panel-only codes)",
           f"missing_on_web={missing_on_web} extra_on_web={extra_on_web} stale_panel_only={stale_panel_only}")
+
+    daemon_codes = daemon_error_codes()
+    check(len(daemon_codes) > 100, f"{len(daemon_codes)} literal error codes raised in daemon")
+    known = set(app_errs) | PANEL_ONLY_CODES | set(UNMAPPED_DAEMON_CODES)
+    unmapped = sorted(daemon_codes - known)
+    stale_exceptions = sorted((set(UNMAPPED_DAEMON_CODES) - daemon_codes) | (set(UNMAPPED_DAEMON_CODES) & set(web_errs)))
+    check(not unmapped and not stale_exceptions,
+          "every daemon error code is mapped in both clients or listed with a reason",
+          f"unmapped={unmapped} stale_exceptions={stale_exceptions}")
 
     # Not a failure: a key this script cannot resolve is a key a person has to
     # read. It is printed so that "no missing keys" is not mistaken for "every
