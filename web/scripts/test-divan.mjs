@@ -335,7 +335,7 @@ group('the switch');
   }
   env = browser({ system: 'dark' });
 
-  ok('the switch is offered on a screen', /AppearanceSection/.test(src('src/screens/Preferences.tsx'))
+  ok('the switch is offered on a screen', /AppearanceSection/.test(src('src/screens/PrefsGeneral.tsx'))
     && /\bappearance: 'general'/.test(src('src/screens/Preferences.tsx')));
   ok('…and in the command palette', /id: 'theme'/.test(src('src/App.tsx')));
   // Rendered rather than grepped: what this is about is that the one setting
@@ -792,7 +792,7 @@ group('the panels the screens open over themselves');
     // render does not reach on its own: the section this ticket adds, which is
     // behind a click on the rail, and the mark the panel dims for a tool that
     // is not installed or an account not signed in.
-    AppearanceSection: ['src/screens/Preferences.js', 'AppearanceSection', {}],
+    AppearanceSection: ['src/screens/PrefsGeneral.js', 'AppearanceSection', {}],
     // The ticket queue's wall, whose cards carry the other copy of the phase
     // table. The screen itself reads the queue over the socket and draws
     // nothing without one; its wall takes the tickets as a prop, which is what

@@ -596,7 +596,7 @@ group('the switch changes the theme and nothing else');
   ok('…and it is a page with colours in it, so that is worth something',
     paint(drawnDark).vars.size >= 6, [...paint(drawnDark).vars].join(', '));
   ok('the switch is still offered where it was explained as well',
-    /AppearanceSection/.test(src('src/screens/Preferences.tsx'))
+    /AppearanceSection/.test(src('src/screens/PrefsGeneral.tsx'))
     && /id: 'theme'/.test(src('src/App.tsx')));
 }
 
