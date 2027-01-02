@@ -453,6 +453,12 @@ def test_peer_registration_cleans_unpaired_surrogates_and_control_chars(tmp_path
         parsed = fleetmod.parse_link("http://100.64.0.9:8790/#t=tok&n=Lab\ud83d\x00Box")
         assert parsed["name"].isprintable()
         parsed["name"].encode("utf-8")
+
+        legacy_peers = tmp_path / "legacy-peers.json"
+        legacy_peers.write_text('{"peers":{"a1":{"name":"Old\\ud83d\\u0007Mac","host":"100.64.0.9","port":8790,"token":"t"}}}')
+        loaded = fleetmod.Directory(legacy_peers).get("a1")
+        assert loaded is not None and loaded.name.isprintable()
+        loaded.name.encode("utf-8")
         srv.db._c.close()
 
     asyncio.run(run())

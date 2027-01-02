@@ -594,7 +594,10 @@ class Directory:
         for pid, p in (raw.get("peers") or {}).items():
             if isinstance(p, dict):
                 try:
-                    peers[pid] = Peer(id=pid, **{k: v for k, v in p.items() if k in known and k != "id"})
+                    item = {k: v for k, v in p.items() if k in known and k != "id"}
+                    if "name" in item:
+                        item["name"] = clean_name(item["name"], str(item.get("host") or ""))
+                    peers[pid] = Peer(id=pid, **item)
                 except TypeError:
                     continue
         self.peers = peers

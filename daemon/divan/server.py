@@ -577,6 +577,213 @@ _DEMO_DENIED: dict[str, tuple[str, str]] = {
     "secret_copy": ("forbidden", "secrets are not available in demo mode"),
 }
 
+_CODEX_PERM = {"ask": "suggest", "plan": "suggest", "accept-edits": "auto-edit",
+               "bypass": "bypass"}
+_CLAUDE_PERM = {"suggest": "ask", "auto-edit": "accept-edits",
+                "full-auto": "accept-edits", "bypass": "bypass"}
+_PERM_RANK = {
+    "plan": 0,
+    "ask": 1, "suggest": 1,
+    "accept-edits": 2, "auto-edit": 2,
+    "full-auto": 3,
+    "bypass": 4,
+}
+
+
+def _is_demo(srv: object) -> bool:
+    return bool(getattr(getattr(srv, "cfg", None), "demo", False))
+
+
+def _demo_refusal(norm: str, data: dict) -> tuple[str, str] | None:
+    if norm in _DEMO_DENIED:
+        return _DEMO_DENIED[norm]
+    if norm == "screen_enable" and bool(data.get("enabled")):
+        return ("forbidden", "remote control is not available in demo mode")
+    if norm in ("routine_add", "routine_update") and bool(str(data.get("gate") or "").strip()):
+        return ("forbidden", "gate commands are not available in demo mode")
+    return None
+
+
+def _own_task(srv: object, coro) -> asyncio.Task:
+    """Start a task owned by the daemon rather than by one client socket."""
+    task = asyncio.create_task(coro)
+    state = getattr(srv, "__dict__", None)
+    if isinstance(state, dict):
+        owned = state.setdefault("_owned_tasks", set())
+        owned.add(task)
+
+        def done(t: asyncio.Task) -> None:
+            owned.discard(t)
+            if not t.cancelled():
+                t.exception()
+
+        task.add_done_callback(done)
+    return task
+
+
+def _perm_modes_for(srv: object, provider: str) -> list[str]:
+    catalog_fn = getattr(srv, "catalog", None)
+    if callable(catalog_fn) and (
+        not isinstance(srv, Server) or (hasattr(srv, "cfg") and hasattr(srv, "_models"))
+    ):
+        cat = catalog_fn().get("demo" if _is_demo(srv) else provider) or {}
+        if cat.get("perm_modes"):
+            return list(cat["perm_modes"])
+    if _is_demo(srv):
+        return list(DemoProvider.catalog().get("perm_modes") or ())
+    cls = PROVIDERS.get(provider)
+    return list((cls.catalog().get("perm_modes") if cls is not None else None) or ())
+
+
+def _mapped_perm_mode(srv: object, provider: str, mode: str | None,
+                      perm_modes: list[str] | None = None) -> str:
+    """`mode` mapped onto `provider` without granting wider permissions."""
+    if perm_modes is None:
+        perm_modes = _perm_modes_for(srv, provider) or [
+            "suggest" if provider == "codex" else "ask"
+        ]
+    if provider == "codex":
+        mapped = _CODEX_PERM.get(mode or "", mode)
+        if mapped in perm_modes:
+            return mapped
+        return "suggest" if "suggest" in perm_modes else perm_modes[0]
+    mapped = _CLAUDE_PERM.get(mode or "", mode)
+    if mapped in perm_modes:
+        return mapped
+    return "ask" if "ask" in perm_modes else perm_modes[0]
+
+
+def _stricter_perm_mode(srv: object, provider: str, *modes: str | None) -> str | None:
+    """The strictest non-empty mode among `modes`, mapped onto `provider`."""
+    perm_modes = _perm_modes_for(srv, provider)
+    candidates = [_mapped_perm_mode(srv, provider, m, perm_modes or None)
+                  for m in modes if isinstance(m, str) and m]
+    if not candidates:
+        return None
+    return min(candidates, key=lambda m: _PERM_RANK.get(m, 1))
+
+
+async def _pace_outbox(srv: object) -> None:
+    """Let connected writers drain between bulk broadcasts so a burst over
+    many chats does not trip `OUTBOX_MAX`."""
+    outbox = getattr(srv, "outbox", None)
+    if not outbox:
+        return
+    await asyncio.sleep(0)
+    for _ in range(5):
+        if not any(q.qsize() >= OUTBOX_MAX // 2 for q in outbox.values()):
+            return
+        await asyncio.sleep(0.002)
+
+
+def _latch_started_sha(srv: object) -> str | None:
+    """Remember the initial commit of `updater.root` so a later pull on disk
+    can be distinguished from the code this process started with."""
+    up = getattr(srv, "updater", None)
+    root = getattr(up, "root", None) if up is not None else None
+    if root is None:
+        return None
+    resolved = root.resolve()
+    held = getattr(srv, "_started_repo", None)
+    if held is not None and held[0] == resolved:
+        return held[1]
+    sha = (((getattr(up, "state", None) or {}).get("local") or {}).get("sha")
+           or _head_sha(resolved))
+    if sha and isinstance(getattr(srv, "__dict__", None), dict):
+        srv._started_repo = (resolved, sha)  # type: ignore[attr-defined]
+    return sha
+
+
+def _running_commit(srv: object) -> str | None:
+    sha = _latch_started_sha(srv)
+    return sha[:7] if sha else None
+
+
+def _update_restart_owed(srv: object) -> bool:
+    """Whether staged code or dependencies on disk await a daemon restart."""
+    req = getattr(srv, "restart_requested", None)
+    if req is not None and req.is_set():
+        return False
+    if getattr(srv, "_restart_owed", False):
+        return True
+    up = getattr(srv, "updater", None)
+    if up is not None and getattr(up, "_environment_lock", None) is not None:
+        return True
+    started = _latch_started_sha(srv)
+    if not started or up is None:
+        return False
+    local = (((getattr(up, "state", None) or {}).get("local") or {}).get("sha")
+             or _head_sha(getattr(up, "root", None)))
+    return bool(local and local != started)
+
+
+def _arm_owed_restart(srv: Any) -> None:
+    """Schedule an owed update restart to run once chats and audio are free."""
+    req = getattr(srv, "restart_requested", None)
+    if getattr(srv, "stopping", False) or (req is not None and req.is_set()):
+        return
+    cur = getattr(srv, "_owed_restart_task", None)
+    if cur is not None and not cur.done():
+        return
+
+    async def watch() -> None:
+        poll_s = getattr(srv, "DRAIN_POLL_S", 1.0)
+        while not getattr(srv, "stopping", False) and not (req is not None and req.is_set()):
+            await asyncio.sleep(poll_s)
+            if not _update_restart_owed(srv):
+                return
+            if getattr(srv, "draining", None):
+                continue
+            if not srv.sessions.pending() and not transcribe_busy():
+                log.info("retrying owed update restart now that the daemon is idle")
+                srv.begin_restart("update")
+                return
+
+    srv._owed_restart_task = _own_task(srv, watch())
+
+
+def _tunnel_admitted(srv: object, via: str, email: str | None) -> bool:
+    """Whether `via` and `email` (verified at the handshake when Access is on)
+    still pass the current tunnel lists and lock."""
+    cfg = getattr(srv, "cfg", None)
+    if cfg is None:
+        return True
+    lock = getattr(srv, "tunnel_lock", None)
+    if lock is not None and lock.locked_until(cfg.tunnel_key(via)) is not None:
+        return False
+    listed = cfg.tunnel_allows(via)
+    want = cfg.tunnel_access()
+    if want is None:
+        return listed
+    doors, emails = want
+    if email is None or not any(a and TunnelAccess.TEAM.fullmatch(t) for t, a in doors):
+        return False
+    signs_in = bool(emails) and all(t and a for t, a in doors)
+    if not listed and not signs_in:
+        return False
+    return not emails or email in emails
+
+
+def _door_admitted(srv: object, dev: Device, via: str | None,
+                   email: str | None = None) -> bool:
+    """Whether `dev` is still paired and still allowed through its door."""
+    cfg = getattr(srv, "cfg", None)
+    if cfg is None:
+        return True
+    still_paired = getattr(srv, "_still_paired", None)
+    if callable(still_paired):
+        if not still_paired(dev.id):
+            return False
+    else:
+        cfg.reload_devices()
+        if dev.id not in cfg.devices:
+            return False
+    tunnel = bool(getattr(dev, "tunnel", False))
+    if via is None:
+        return not tunnel
+    cfg.refresh_tunnel()
+    return bool(tunnel and _tunnel_admitted(srv, via, email))
+
 
 def account_operation(handler):
     """Serialize credential requests through thread completion and persistence."""
@@ -704,7 +911,7 @@ class Server:
             held=self._update_held,
         )
         self._started_repo: tuple[Path, str] | None = None
-        self._latch_started_sha()
+        _latch_started_sha(self)
         self._load_accounts()
         # The other computers this one speaks for, and their credentials:
         # see fleet.py. Read from disk, never sent to a client.
@@ -980,21 +1187,10 @@ class Server:
                 "npm": tools.npm_available(), "brew": tools.brew_available()}
 
     def _own_task(self, coro) -> asyncio.Task:
-        """Start a task owned by the daemon rather than by one client socket."""
-        owned = self.__dict__.setdefault("_owned_tasks", set())
-        task = asyncio.create_task(coro)
-        owned.add(task)
-
-        def done(t: asyncio.Task) -> None:
-            owned.discard(t)
-            if not t.cancelled():
-                t.exception()
-
-        task.add_done_callback(done)
-        return task
+        return _own_task(self, coro)
 
     async def h_tool_install(self, dev: Device, d: dict, ws: WebSocket) -> dict:
-        if self.cfg.demo:
+        if _is_demo(self):
             raise Err("forbidden", "tools cannot be installed in demo mode")
         provider = d.get("provider", "")
         if provider not in tools.PACKAGES and provider not in tools.CASKS:
@@ -1025,7 +1221,7 @@ class Server:
                                   "data": await self.host_info_async(), "ts": time.time()})
             return res
 
-        return await asyncio.shield(self._own_task(run()))
+        return await asyncio.shield(_own_task(self, run()))
 
     # ── accounts ───────────────────────────────────────────────────────────
     def _load_accounts(self) -> None:
@@ -1101,7 +1297,7 @@ class Server:
         return {"sources": items}
 
     async def h_agent_install(self, dev: Device, d: dict) -> dict:
-        if self._is_demo():
+        if _is_demo(self):
             raise Err("forbidden", "agents cannot be installed in demo mode")
         home = self._account(d.get("account_id"), d.get("provider", "claude")).home
         r = await asyncio.to_thread(agents.install, str(d.get("id") or ""), home)
@@ -1109,7 +1305,7 @@ class Server:
         return r
 
     async def h_agent_remove(self, dev: Device, d: dict) -> dict:
-        if self._is_demo():
+        if _is_demo(self):
             raise Err("forbidden", "agents cannot be removed in demo mode")
         # An agent on the roster goes off it whole, routines and all: a
         # definition removed under a resident left routines running for nobody.
@@ -1413,44 +1609,17 @@ class Server:
         return await self._pool_other_tool(chat, plan)
 
     # A Claude permission mode, as the nearest Codex one that allows no more.
-    CODEX_PERM = {"ask": "suggest", "plan": "suggest", "accept-edits": "auto-edit",
-                  "bypass": "bypass"}
+    CODEX_PERM = _CODEX_PERM
     # A Codex permission mode, back to the Claude/Gemini name.
-    CLAUDE_PERM = {"suggest": "ask", "auto-edit": "accept-edits",
-                   "full-auto": "accept-edits", "bypass": "bypass"}
-    PERM_RANK = {
-        "plan": 0,
-        "ask": 1, "suggest": 1,
-        "accept-edits": 2, "auto-edit": 2,
-        "full-auto": 3,
-        "bypass": 4,
-    }
+    CLAUDE_PERM = _CLAUDE_PERM
+    PERM_RANK = _PERM_RANK
 
     def _mapped_perm_mode(self, provider: str, mode: str | None,
                           perm_modes: list[str] | None = None) -> str:
-        """`mode` mapped onto `provider` without granting wider permissions."""
-        if perm_modes is None:
-            cat = self.catalog().get(provider) or {}
-            perm_modes = list(cat.get("perm_modes") or ("suggest" if provider == "codex" else "ask",))
-        if provider == "codex":
-            mapped = self.CODEX_PERM.get(mode or "", mode)
-            if mapped in perm_modes:
-                return mapped
-            return "suggest" if "suggest" in perm_modes else perm_modes[0]
-        mapped = self.CLAUDE_PERM.get(mode or "", mode)
-        if mapped in perm_modes:
-            return mapped
-        return "ask" if "ask" in perm_modes else perm_modes[0]
+        return _mapped_perm_mode(self, provider, mode, perm_modes)
 
     def _stricter_perm_mode(self, provider: str, *modes: str | None) -> str | None:
-        """The strictest non-empty mode among `modes`, mapped onto `provider`."""
-        cat = self.catalog().get(provider) or {}
-        perm_modes = list(cat.get("perm_modes") or ())
-        candidates = [self._mapped_perm_mode(provider, m, perm_modes or None)
-                      for m in modes if isinstance(m, str) and m]
-        if not candidates:
-            return None
-        return min(candidates, key=lambda m: self.PERM_RANK.get(m, 1))
+        return _stricter_perm_mode(self, provider, *modes)
     # Anything in the log that says the model already answered or acted here.
     SPOKEN = ("turn.done", "message.assistant", "tool.use")
     # Other tools a spent or signed-out chat can move to, in order.
@@ -2522,64 +2691,16 @@ class Server:
     DRAIN_POLL_S = 1.0
 
     def _latch_started_sha(self) -> str | None:
-        """Remember the initial commit of `updater.root` so a later pull on disk
-        can be distinguished from the code this process started with."""
-        up = getattr(self, "updater", None)
-        root = getattr(up, "root", None) if up is not None else None
-        if root is None:
-            return None
-        resolved = root.resolve()
-        held = getattr(self, "_started_repo", None)
-        if held is not None and held[0] == resolved:
-            return held[1]
-        sha = (((getattr(up, "state", None) or {}).get("local") or {}).get("sha")
-               or _head_sha(resolved))
-        if sha:
-            self._started_repo = (resolved, sha)
-        return sha
+        return _latch_started_sha(self)
 
     def _running_commit(self) -> str | None:
-        sha = self._latch_started_sha()
-        return sha[:7] if sha else None
+        return _running_commit(self)
 
     def _update_restart_owed(self) -> bool:
-        """Whether staged code or dependencies on disk await a daemon restart."""
-        req = getattr(self, "restart_requested", None)
-        if req is not None and req.is_set():
-            return False
-        if getattr(self, "_restart_owed", False):
-            return True
-        up = getattr(self, "updater", None)
-        if up is not None and getattr(up, "_environment_lock", None) is not None:
-            return True
-        started = self._latch_started_sha()
-        if not started or up is None:
-            return False
-        local = (((getattr(up, "state", None) or {}).get("local") or {}).get("sha")
-                 or _head_sha(getattr(up, "root", None)))
-        return bool(local and local != started)
+        return _update_restart_owed(self)
 
     def _arm_owed_restart(self) -> None:
-        """Schedule an owed update restart to run once chats and audio are free."""
-        if getattr(self, "stopping", False) or self.restart_requested.is_set():
-            return
-        cur = getattr(self, "_owed_restart_task", None)
-        if cur is not None and not cur.done():
-            return
-
-        async def watch() -> None:
-            while not getattr(self, "stopping", False) and not self.restart_requested.is_set():
-                await asyncio.sleep(self.DRAIN_POLL_S)
-                if not self._update_restart_owed():
-                    return
-                if self.draining:
-                    continue
-                if not self.sessions.pending() and not transcribe_busy():
-                    log.info("retrying owed update restart now that the daemon is idle")
-                    self.begin_restart("update")
-                    return
-
-        self._owed_restart_task = self._own_task(watch())
+        _arm_owed_restart(self)
 
     def begin_restart(self, reason: str, force: bool = False,
                       timeout: float | None = None) -> dict:
@@ -2636,8 +2757,8 @@ class Server:
                 await self._announce_drain("cancelled")
                 self.draining, self._drain = None, None
                 await self.deliver_held()
-                if self._update_restart_owed():
-                    self._arm_owed_restart()
+                if _update_restart_owed(self):
+                    _arm_owed_restart(self)
                 return
             await asyncio.sleep(self.DRAIN_POLL_S)
 
@@ -2692,8 +2813,8 @@ class Server:
                 "uptime_s": int(time.time() - self.started),
                 "pending": self.sessions.pending(),
                 "draining": self.draining,
-                "restart_owed": self._update_restart_owed(),
-                "running_commit": self._running_commit(),
+                "restart_owed": _update_restart_owed(self),
+                "running_commit": _running_commit(self),
                 "last_restart": self.db.meta_get("last_restart"),
                 "supervisor": await asyncio.to_thread(supervisor)}
 
@@ -2719,19 +2840,19 @@ class Server:
     async def h_update_status(self, dev: Device, d: dict) -> dict:
         """Where this computer stands. `refresh` asks the remote, which costs a
         network round trip, so the phone only does it when someone is looking."""
-        self._latch_started_sha()
+        _latch_started_sha(self)
         if d.get("refresh"):
             await self.updater.check()
         return {**self.updater.state, "blockers": self.updater.blockers(),
-                "restart_owed": self._update_restart_owed(),
-                "running_commit": self._running_commit()}
+                "restart_owed": _update_restart_owed(self),
+                "running_commit": _running_commit(self)}
 
     async def h_update_apply(self, dev: Device, d: dict) -> dict:
         """Move onto origin/main now. Answers before the restart lands, because
         after it there is no connection left to answer on."""
-        if self.cfg.demo:
+        if _is_demo(self):
             raise Err("forbidden", "updates cannot be applied in demo mode")
-        self._latch_started_sha()
+        _latch_started_sha(self)
         force = bool(d.get("force"))
 
         async def run() -> dict:
@@ -2739,14 +2860,14 @@ class Server:
                 await self.updater.check()
                 return await self.updater.apply(force=force)
             finally:
-                if (self._update_restart_owed() and not self.draining
+                if (_update_restart_owed(self) and not self.draining
                         and not self.restart_requested.is_set()):
                     if not self.sessions.pending() and not transcribe_busy():
                         self.begin_restart("update")
                     else:
-                        self._arm_owed_restart()
+                        _arm_owed_restart(self)
 
-        return await asyncio.shield(self._own_task(run()))
+        return await asyncio.shield(_own_task(self, run()))
 
     async def broadcast(self, event: dict) -> None:
         if event.get("event") == "limits":
@@ -2855,34 +2976,10 @@ class Server:
         return device_id in self.cfg.devices
 
     def _tunnel_admitted(self, via: str, email: str | None) -> bool:
-        """Whether `via` and `email` (verified at the handshake when Access is on)
-        still pass the current tunnel lists and lock."""
-        lock = getattr(self, "tunnel_lock", None)
-        if lock is not None and lock.locked_until(self.cfg.tunnel_key(via)) is not None:
-            return False
-        listed = self.cfg.tunnel_allows(via)
-        want = self.cfg.tunnel_access()
-        if want is None:
-            return listed
-        doors, emails = want
-        if email is None or not any(a and TunnelAccess.TEAM.fullmatch(t) for t, a in doors):
-            return False
-        signs_in = bool(emails) and all(t and a for t, a in doors)
-        if not listed and not signs_in:
-            return False
-        return not emails or email in emails
+        return _tunnel_admitted(self, via, email)
 
     def _door_admitted(self, dev: Device, via: str | None, email: str | None = None) -> bool:
-        """Whether `dev` is still paired and still allowed through its door."""
-        if getattr(self, "cfg", None) is None:
-            return True
-        if not self._still_paired(dev.id):
-            return False
-        tunnel = bool(getattr(dev, "tunnel", False))
-        if via is None:
-            return not tunnel
-        self.cfg.refresh_tunnel()
-        return bool(tunnel and self._tunnel_admitted(via, email))
+        return _door_admitted(self, dev, via, email)
 
     async def close_revoked(self) -> int:
         """Close every socket or stream whose device or tunnel door is no longer
@@ -2902,7 +2999,7 @@ class Server:
             if dev.id not in self.cfg.devices:
                 await self._shut_revoked(ws, dev)
                 gone += 1
-            elif not self._door_admitted(dev, via, email):
+            elif not _door_admitted(self, dev, via, email):
                 await self._shut_tunnel(ws, dev)
                 gone += 1
         for ws, dev in list(self.peer_socks.items()):
@@ -2910,13 +3007,13 @@ class Server:
             if dev.id not in self.cfg.devices:
                 await self._shut_revoked(ws, dev)
                 gone += 1
-            elif not self._door_admitted(dev, via, email):
+            elif not _door_admitted(self, dev, via, email):
                 await self._shut_tunnel(ws, dev)
                 gone += 1
         for entry in list(getattr(self, "peer_streams", ())):
             dev_id, via, email, ev = entry
             dev = self.cfg.devices.get(dev_id)
-            if dev is None or not self._door_admitted(dev, via, email):
+            if dev is None or not _door_admitted(self, dev, via, email):
                 ev.set()
                 self.peer_streams.discard(entry)
                 gone += 1
@@ -3923,7 +4020,7 @@ class Server:
                 yield "event: backlog\ndata: " + json.dumps([[int(t * 1000), l, r] for t, l, r in backlog],
                                                             ensure_ascii=False) + "\n\n"
                 while True:
-                    if await request.is_disconnected() or not self._door_admitted(dev, via, email):
+                    if await request.is_disconnected() or not _door_admitted(self, dev, via, email):
                         return
                     try:
                         item = await asyncio.wait_for(q.get(), 15)
@@ -3966,7 +4063,7 @@ class Server:
 
     async def h_screen_info(self, dev: Device, d: dict) -> dict:
         """What this machine can do, and whether it is currently allowed to."""
-        return {**screenmod.available(), "enabled": self.cfg.remote_control and not self.cfg.demo}
+        return {**screenmod.available(), "enabled": self.cfg.remote_control and not _is_demo(self)}
 
     async def h_screen_enable(self, dev: Device, d: dict) -> dict:
         """Turn control on or off.
@@ -3977,7 +4074,7 @@ class Server:
         be is quiet.
         """
         on = bool(d.get("enabled"))
-        if on and self.cfg.demo:
+        if on and _is_demo(self):
             raise Err("forbidden", "remote control is not available in demo mode")
         if on and not screenmod.available()["control"]:
             raise Err("unsupported", "clicking is not implemented on this platform yet")
@@ -4018,7 +4115,7 @@ class Server:
         request, so turning it off there takes effect without a restart — and
         the shells still open when it does are ended, not left to run on."""
         self.cfg.refresh_tunnel()
-        if self.cfg.terminal and not self.cfg.demo:
+        if self.cfg.terminal and not _is_demo(self):
             return
         live = [t for t in self.terms.terms.values() if not t.ended]
         if live:
@@ -4197,7 +4294,7 @@ class Server:
     def _control_gate(self) -> None:
         """The one switch in front of everything that touches this computer:
         the pointer, the keyboard and the clipboard alike."""
-        if self.cfg.demo or not self.cfg.remote_control:
+        if _is_demo(self) or not self.cfg.remote_control:
             raise Err("control_disabled", "remote control is turned off on this computer")
 
     async def h_screen_clipboard_get(self, dev: Device, d: dict) -> dict:
@@ -4330,7 +4427,7 @@ class Server:
         if via is None:
             if dev.tunnel:
                 return None
-        elif not dev.tunnel or not self._tunnel_admitted(via, email):
+        elif not dev.tunnel or not _tunnel_admitted(self, via, email):
             return None
         return self.cfg.person_of(device_id) or ""
 
@@ -4401,7 +4498,7 @@ class Server:
         if via is None:
             return None if dev.tunnel else dev
         self.cfg.refresh_tunnel()
-        return dev if dev.tunnel and self._tunnel_admitted(via, email) else None
+        return dev if dev.tunnel and _tunnel_admitted(self, via, email) else None
 
     def _preview_http_client(self):
         """One connection pool per event loop: a test client runs each on its own."""
@@ -4706,7 +4803,7 @@ class Server:
         answer, or does not take the token, is not registered. Pairing the same
         address again replaces its credential and keeps its one row.
         """
-        if self.cfg.demo:
+        if _is_demo(self):
             raise Err("forbidden", "computers cannot be paired in demo mode")
         text = str(d.get("link") or "")
         # Whose computer it is comes first: a link-door code is spent by asking.
@@ -4769,7 +4866,7 @@ class Server:
 
     async def h_fleet_remove(self, dev: Device, d: dict) -> dict:
         """Forget a computer, and tell it to forget this daemon's credential."""
-        if self.cfg.demo:
+        if _is_demo(self):
             raise Err("forbidden", "computers cannot be unpaired in demo mode")
         peer = self._peer_for(dev, str(d.get("id") or ""))
         if peer is None:
@@ -4890,7 +4987,7 @@ class Server:
                     revoked = True
                     await self._shut_revoked(ws, dev)
                     return
-                if not self._door_admitted(dev, via, email):
+                if not _door_admitted(self, dev, via, email):
                     revoked = True
                     await self._shut_tunnel(ws, dev)
                     return
@@ -4917,7 +5014,7 @@ class Server:
             peer_conns.pop(ws, None)
             # Revoked while idle: `close_revoked` closed the browser's socket
             # without a request of its own to notice it by.
-            revoked = revoked or not self._door_admitted(dev, via, email)
+            revoked = revoked or not _door_admitted(self, dev, via, email)
             if not (revoked or once or bound or asked):
                 # Kept only while the peer still holds it open (Spares.put).
                 self.peer_spares.put(spare, up, first)
@@ -4981,7 +5078,7 @@ class Server:
                 msg = await ws.receive()
                 if msg["type"] == "websocket.disconnect":
                     return
-                if not self._door_admitted(dev, via, email):
+                if not _door_admitted(self, dev, via, email):
                     return
                 await up.send(msg["bytes"] if msg.get("bytes") is not None else msg.get("text") or "")
 
@@ -5144,15 +5241,16 @@ class Server:
         async def relay_body():
             it = r.aiter_raw().__aiter__()
             next_chunk: asyncio.Task | None = None
+            check_s = getattr(self, "REVOKE_CHECK_S", 1.0)
             try:
-                while self._door_admitted(dev, via, email) and not revoked_ev.is_set():
+                while _door_admitted(self, dev, via, email) and not revoked_ev.is_set():
                     if next_chunk is None:
                         next_chunk = asyncio.create_task(it.__anext__())
                     stop_wait = asyncio.create_task(revoked_ev.wait())
                     done, _ = await asyncio.wait(
                         (next_chunk, stop_wait),
                         return_when=asyncio.FIRST_COMPLETED,
-                        timeout=self.REVOKE_CHECK_S,
+                        timeout=check_s,
                     )
                     if not stop_wait.done():
                         stop_wait.cancel()
@@ -5163,7 +5261,7 @@ class Server:
                             chunk = task.result()
                         except StopAsyncIteration:
                             break
-                        if not self._door_admitted(dev, via, email) or revoked_ev.is_set():
+                        if not _door_admitted(self, dev, via, email) or revoked_ev.is_set():
                             break
                         yield chunk
             finally:
@@ -5318,7 +5416,7 @@ class Server:
                 if not self._still_paired(dev.id):
                     await self._shut_revoked(ws, dev)
                     break
-                if not self._door_admitted(dev, conn.via, conn.email):
+                if not _door_admitted(self, dev, conn.via, conn.email):
                     await self._shut_tunnel(ws, dev)
                     break
                 # Held until done: the loop keeps only a weak reference to a
@@ -5366,16 +5464,10 @@ class Server:
                 log.info("device disconnected: %s (%s) %s", dev.name, dev.id, conn.describe(code, reason))
 
     def _is_demo(self) -> bool:
-        return bool(getattr(getattr(self, "cfg", None), "demo", False))
+        return _is_demo(self)
 
     def _demo_refusal(self, norm: str, data: dict) -> tuple[str, str] | None:
-        if norm in _DEMO_DENIED:
-            return _DEMO_DENIED[norm]
-        if norm == "screen_enable" and bool(data.get("enabled")):
-            return ("forbidden", "remote control is not available in demo mode")
-        if norm in ("routine_add", "routine_update") and bool(str(data.get("gate") or "").strip()):
-            return ("forbidden", "gate commands are not available in demo mode")
-        return None
+        return _demo_refusal(norm, data)
 
     async def _dispatch(self, ws: WebSocket, dev: Device, req: dict) -> None:
         rid = req.get("id")
@@ -5388,7 +5480,7 @@ class Server:
             board_home = self._board_home() if typ.startswith("board.") else ""
             if board_home:
                 result = await boarddoor.forward(board_home, typ, data)
-            elif self._is_demo() and (refused := self._demo_refusal(norm, data)):
+            elif _is_demo(self) and (refused := _demo_refusal(norm, data)):
                 raise Err(*refused)
             elif handler is None:
                 raise ValueError(f"unknown type: {typ}")
@@ -5411,7 +5503,7 @@ class Server:
         login keychain and return only its placeholder. Never logged, never an
         event; registered in `secret_values` at once so anything that later
         prints it is blanked."""
-        if self._is_demo():
+        if _is_demo(self):
             raise Err("forbidden", "secrets cannot be stored in demo mode")
         value = d.get("value")
         if not isinstance(value, str) or not value:
@@ -5434,7 +5526,7 @@ class Server:
         """The value of a key an agent shared in this chat (`secret_share.py`),
         for the phone's clipboard. Answered on this socket only: never logged,
         never an event, and refused an hour after the agent shared it."""
-        if self._is_demo():
+        if _is_demo(self):
             raise Err("forbidden", "secrets are not available in demo mode")
         chat_id = str(d.get("chat_id") or "")
         service = str(d.get("service") or "")
@@ -5982,9 +6074,9 @@ class Server:
         provider = fields.get("provider", prev["provider"])
         switching_provider = provider != prev["provider"]
         if switching_provider:
-            if self._is_demo() and provider != DemoProvider.name:
+            if _is_demo(self) and provider != DemoProvider.name:
                 raise Err("unknown_provider", "unknown tool")
-            if not self._is_demo() and provider not in PROVIDERS:
+            if not _is_demo(self) and provider not in PROVIDERS:
                 raise Err("unknown_provider", "unknown tool")
         validate_limits(provider, fields, previous=prev)
         if switching_provider:
@@ -5992,13 +6084,14 @@ class Server:
             # Unrelated edits to legacy rows leave their stored values alone.
             fields.setdefault("max_turns", None)
             fields.setdefault("max_budget_usd", None)
-        perm_modes = list((self.catalog().get(provider) or {}).get("perm_modes") or ())
-        if "perm_mode" in fields:
-            if (switching_provider or fields["perm_mode"] != prev.get("perm_mode")) \
-                    and perm_modes and fields["perm_mode"] not in perm_modes:
-                raise Err("unknown_perm_mode", "unknown permission mode")
-        elif switching_provider and perm_modes:
-            fields["perm_mode"] = self._mapped_perm_mode(provider, prev.get("perm_mode"), perm_modes)
+        if "perm_mode" in fields or switching_provider:
+            perm_modes = _perm_modes_for(self, provider)
+            if "perm_mode" in fields:
+                if (switching_provider or fields["perm_mode"] != prev.get("perm_mode")) \
+                        and perm_modes and fields["perm_mode"] not in perm_modes:
+                    raise Err("unknown_perm_mode", "unknown permission mode")
+            elif switching_provider and perm_modes:
+                fields["perm_mode"] = _mapped_perm_mode(self, provider, prev.get("perm_mode"), perm_modes)
         # Mobile settings submit the whole selection even for a permission or
         # title edit. A catalog refresh must not make saved chats uneditable.
         # Only a new selection opts into today's catalog validation.
@@ -6518,7 +6611,7 @@ class Server:
 
     @account_operation
     async def h_account_rename(self, dev: Device, d: dict) -> dict:
-        if self._is_demo():
+        if _is_demo(self):
             raise Err("forbidden", "sign-ins cannot be changed in demo mode")
         a = self.accounts.get(d.get("account_id", ""))
         if a is None:
@@ -6534,7 +6627,7 @@ class Server:
         return a.public()
 
     async def h_account_create(self, dev: Device, d: dict) -> dict:
-        if self._is_demo():
+        if _is_demo(self):
             raise Err("forbidden", "sign-ins cannot be changed in demo mode")
         label = str(d.get("label") or "").strip()[:40]
         aid = d.get("account_id")
@@ -6555,7 +6648,7 @@ class Server:
 
     @account_operation
     async def h_account_login(self, dev: Device, d: dict, ws: WebSocket) -> dict:
-        if self._is_demo():
+        if _is_demo(self):
             raise Err("forbidden", "sign-ins cannot be changed in demo mode")
         a = self.accounts.get(d.get("account_id", ""))
         if a is None:
@@ -6638,7 +6731,7 @@ class Server:
 
     @account_operation
     async def h_account_login_submit(self, dev: Device, d: dict, ws: WebSocket | None = None) -> dict:
-        if self._is_demo():
+        if _is_demo(self):
             raise Err("forbidden", "sign-ins cannot be changed in demo mode")
         s = self.logins.get(d.get("account_id", ""))
         if s is None or s.done:
@@ -6676,7 +6769,7 @@ class Server:
 
     @account_operation
     async def h_account_login_cancel(self, dev: Device, d: dict) -> dict:
-        if self._is_demo():
+        if _is_demo(self):
             raise Err("forbidden", "sign-ins cannot be changed in demo mode")
         await self._cancel_account_login(d.get("account_id", ""))
         return {}
@@ -6687,7 +6780,7 @@ class Server:
             await s.cancel()
 
     def _signin_gate(self, dev: Device) -> None:
-        if self._is_demo():
+        if _is_demo(self):
             raise Err("forbidden", "sign-ins cannot be exported in demo mode")
         if dev.tunnel:
             raise Err("forbidden", "a sign-in is moved from the phone, not through the tunnel")
@@ -6772,7 +6865,7 @@ class Server:
 
     @account_operation
     async def h_account_logout(self, dev: Device, d: dict) -> dict:
-        if self._is_demo():
+        if _is_demo(self):
             raise Err("forbidden", "sign-ins cannot be changed in demo mode")
         a = self.accounts.get(d.get("account_id", ""))
         if a is None:
@@ -6786,7 +6879,7 @@ class Server:
 
     @account_operation
     async def h_account_delete(self, dev: Device, d: dict) -> dict:
-        if self._is_demo():
+        if _is_demo(self):
             raise Err("forbidden", "sign-ins cannot be changed in demo mode")
         a = self.accounts.get(d.get("account_id", ""))
         if a is None:
@@ -6878,7 +6971,7 @@ class Server:
     async def h_account_share(self, dev: Device, d: dict) -> dict:
         """Give this sign-in to the people of this Mac: each one's own daemon
         gets an account by the same id, signed in with its token."""
-        if self._is_demo():
+        if _is_demo(self):
             raise Err("forbidden", "sign-ins cannot be shared in demo mode")
         a, people = await self._share_request(dev, d)
         if not a.home:
@@ -6901,7 +6994,7 @@ class Server:
     @account_operation
     async def h_account_unshare(self, dev: Device, d: dict) -> dict:
         """Take this sign-in back from the people of this Mac."""
-        if self._is_demo():
+        if _is_demo(self):
             raise Err("forbidden", "sign-ins cannot be shared in demo mode")
         a, people = await self._share_request(dev, d)
         done, failed = await self._person_accounts(people, "--remove", a.id)
@@ -7081,7 +7174,7 @@ class Server:
         queue's own CLI owns what stopping means — it kills the process group
         and writes the status — and this only reports what it said.
         """
-        if self._is_demo():
+        if _is_demo(self):
             raise Err("forbidden", "the ticket queue is not available in demo mode")
         try:
             return await ustabasimod.cancel(self._ticket_id(d))
@@ -7090,7 +7183,7 @@ class Server:
 
     async def h_ustabasi_restart(self, dev: Device, d: dict) -> dict:
         """…and put it back in the queue afterwards."""
-        if self._is_demo():
+        if _is_demo(self):
             raise Err("forbidden", "the ticket queue is not available in demo mode")
         try:
             return await ustabasimod.restart(self._ticket_id(d))
@@ -7099,7 +7192,7 @@ class Server:
 
     async def h_ustabasi_priority(self, dev: Device, d: dict) -> dict:
         """Which one the supervisor takes next."""
-        if self._is_demo():
+        if _is_demo(self):
             raise Err("forbidden", "the ticket queue is not available in demo mode")
         try:
             n = int(d.get("priority", 1))
@@ -7117,7 +7210,7 @@ class Server:
         worker was handed, and changing it underneath would be a brief nobody
         agreed to.
         """
-        if self._is_demo():
+        if _is_demo(self):
             raise Err("forbidden", "the ticket queue is not available in demo mode")
         criteria = d.get("done_criteria")
         if criteria is not None and not isinstance(criteria, list):
@@ -7139,7 +7232,7 @@ class Server:
         otherwise, and the queue says which it did: commits are the one thing
         in here that cannot be written again.
         """
-        if self._is_demo():
+        if _is_demo(self):
             raise Err("forbidden", "the ticket queue is not available in demo mode")
         try:
             return await ustabasimod.delete(self._ticket_id(d), bool(d.get("force")))
@@ -7151,13 +7244,13 @@ class Server:
         --json` takes, as another computer hands one over (`divan ticket
         forward`). The queue's CLI files it and owns every rule; a card with
         no definition of done is refused here as well, before anything runs."""
-        if self._is_demo():
+        if _is_demo(self):
             raise Err("forbidden", "the ticket queue is not available in demo mode")
-        repo = self._checked_repo(d.get("repo"))
         card = d.get("card")
         if not isinstance(card, dict) or not isinstance(card.get("done_criteria"), list) \
                 or not any(str(c).strip() for c in card["done_criteria"]):
             raise Err("bad_card", "a ticket needs card.done_criteria")
+        repo = self._checked_repo(d.get("repo"))
         try:
             return {"id": await ustabasimod.add({**d, "repo": repo})}
         except ValueError as exc:
@@ -7166,7 +7259,7 @@ class Server:
     async def h_ustabasi_note(self, dev: Device, d: dict) -> dict:
         """Answer a ticket that stopped to ask. The only write this daemon
         makes to that queue, and it goes through the queue's own CLI."""
-        if self._is_demo():
+        if _is_demo(self):
             raise Err("forbidden", "the ticket queue is not available in demo mode")
         try:
             tid = int(d.get("id"))
@@ -7459,7 +7552,7 @@ class Server:
         # `board.item.move` (`divan.after_move`).
         card, error, code = await divanmod.after_move(
             self.db.divan, card, is_allowed=self.policy.is_allowed_cwd,
-            warn=log.warning, demo=self._is_demo())
+            warn=log.warning, demo=_is_demo(self))
         return {"card": card, "error": error, "code": code}
 
     async def h_divan_card_update(self, dev: Device, d: dict) -> dict:
@@ -7822,7 +7915,7 @@ class Server:
             raise Err("bad_move", str(exc))
         card, error, _ = await divanmod.after_move(
             self.db.divan, card, is_allowed=self.policy.is_allowed_cwd,
-            warn=log.warning, demo=self._is_demo())
+            warn=log.warning, demo=_is_demo(self))
         return {"item": self._board_item(card), "error": error}
 
     async def h_board_comment(self, dev: Device, d: dict) -> dict:
@@ -8060,7 +8153,7 @@ class Server:
         note, then an `answer` event. The admin's alone."""
         actor = self._board_actor(dev)
         card = self._board_card(d, actor, "answer")
-        if self._is_demo():
+        if _is_demo(self):
             raise Err("forbidden", "the ticket queue is not available in demo mode")
         text = str(d.get("text") or "").strip()
         if not text:
@@ -8087,7 +8180,7 @@ class Server:
         `divan-people requests`; the tool's own words when it says no."""
         actor = self._board_actor(dev)
         card = self._board_card(d, actor, "decide")
-        if self._is_demo():
+        if _is_demo(self):
             raise Err("forbidden", "production requests cannot be decided in demo mode")
         if not card["request_ref"]:
             raise Err("bad_card", "this item is not a production request")
@@ -8182,16 +8275,7 @@ class Server:
                 live.recheck_pool()
 
     async def _pace_outbox(self) -> None:
-        """Let connected writers drain between bulk broadcasts so a burst over
-        many chats does not trip `OUTBOX_MAX`."""
-        outbox = getattr(self, "outbox", None)
-        if not outbox:
-            return
-        await asyncio.sleep(0)
-        for _ in range(5):
-            if not any(q.qsize() >= OUTBOX_MAX // 2 for q in outbox.values()):
-                return
-            await asyncio.sleep(0.002)
+        await _pace_outbox(self)
 
     async def _refresh_account_chats(self, account_id: str) -> None:
         """Keep bindings and replay each chat's own history under a fresh identity."""
@@ -8216,7 +8300,7 @@ class Server:
             if (active or cached) and not chat.get("archived"):
                 await self.broadcast({"seq": None, "chat_id": chat["id"], "event": "chat.updated",
                                       "data": chat, "ts": time.time()})
-                await self._pace_outbox()
+                await _pace_outbox(self)
         # A newly usable fallback can release waits on other slots too. Wake
         # means ask the pool again; it never grants permission to bypass it.
         for cid, live in self.sessions.sessions.items():
@@ -8249,7 +8333,7 @@ class Server:
             if not chat.get("archived"):
                 await self.broadcast({"seq": None, "chat_id": chat["id"], "event": "chat.updated",
                                       "data": updated, "ts": time.time()})
-                await self._pace_outbox()
+                await _pace_outbox(self)
 
     async def _release_residents(self, account_id: str) -> None:
         """Rebind every resident on a deleted account to the best subscription
@@ -8402,11 +8486,11 @@ class Server:
             "update": {**{k: self.updater.state.get(k) for k in
                           ("behind", "ahead", "auto", "repo", "error", "checked_at",
                            "web", "latest")},
-                       "restart_owed": self._update_restart_owed(),
-                       "running_commit": self._running_commit()},
-            "screen": {**screenmod.available(), "enabled": self.cfg.remote_control and not self._is_demo()},
+                       "restart_owed": _update_restart_owed(self),
+                       "running_commit": _running_commit(self)},
+            "screen": {**screenmod.available(), "enabled": self.cfg.remote_control and not _is_demo(self)},
             # Whether `term.*` is answered here (config.toml's `terminal`).
-            "terminal": self.cfg.terminal and not self._is_demo(),
+            "terminal": self.cfg.terminal and not _is_demo(self),
             # Hours a chat may be quiet before it is archived; 0 is off.
             "auto_archive_h": self.cfg.auto_archive_h,
             # Who the empty chat greets by name (config.toml `owner_name`).
@@ -8482,7 +8566,7 @@ class Server:
                 self.arm_digest()
             except Exception as exc:
                 log.warning("memory digest: %s", exc)
-            if (self._update_restart_owed() and not self.draining
+            if (_update_restart_owed(self) and not self.draining
                     and not getattr(self, "restart_requested", asyncio.Event()).is_set()
                     and not self.sessions.pending() and not transcribe_busy()):
                 self.begin_restart("update")
@@ -8670,8 +8754,8 @@ class Server:
                     key, home_chat_id=chat["id"], provider=chat["provider"],
                     account_id=chat.get("account_id"), model=chat.get("model"),
                     effort=chat.get("effort"), cwd=chat.get("cwd"),
-                    perm_mode=self._stricter_perm_mode(
-                        chat["provider"], (res or {}).get("perm_mode"), chat.get("perm_mode"))
+                    perm_mode=_stricter_perm_mode(
+                        self, chat["provider"], (res or {}).get("perm_mode"), chat.get("perm_mode"))
                     or chat.get("perm_mode"))
                 if not _agentless(key):
                     self.db.update_chat(chat["id"], pinned=1, title_by="user")
@@ -8708,7 +8792,7 @@ class Server:
             # Where a digest that failed says so: a plain chat, never one
             # given every agent's memory to write.
             label = agent_memory.DIGEST_TITLE
-        perm_mode = self._stricter_perm_mode(provider, res.get("perm_mode"), (chat or {}).get("perm_mode"))
+        perm_mode = _stricter_perm_mode(self, provider, res.get("perm_mode"), (chat or {}).get("perm_mode"))
         spec = {"provider": provider, "title": label, "model": res.get("model"),
                 "effort": res.get("effort"), "cwd": res.get("cwd"), "account_id": account_id,
                 "perm_mode": perm_mode}
@@ -8735,14 +8819,14 @@ class Server:
         than not at all."""
         spec = {k: v for k, v in spec.items() if v}
         provider = spec.get("provider", "claude")
-        cat = self.catalog().get("demo" if self._is_demo() else provider)
+        cat = self.catalog().get("demo" if _is_demo(self) else provider)
         if cat is None:
             raise Err("unknown_provider", "unknown tool")
         if not spec.get("model") or not any(spec["model"] in (m["id"], m.get("model_id")) for m in cat["models"]):
             spec["model"] = cat["models"][0]["id"]
         spec["effort"] = model_effort(cat, spec["model"], spec.get("effort"))
         if spec.get("perm_mode") and spec["perm_mode"] not in cat["perm_modes"]:
-            spec["perm_mode"] = self._mapped_perm_mode(provider, spec["perm_mode"], list(cat["perm_modes"]))
+            spec["perm_mode"] = _mapped_perm_mode(self, provider, spec["perm_mode"], list(cat["perm_modes"]))
         try:
             return await self.h_chat_create(None, spec)
         except Err as exc:
@@ -9085,7 +9169,7 @@ class Server:
 
     async def h_routine_add(self, dev: Device, d: dict) -> dict:
         """`{chat_id | agent_id, title, prompt, schedule, kind?, model?, gate?, max_minutes?}` -> the routine."""
-        if self._is_demo() and str(d.get("gate") or "").strip():
+        if _is_demo(self) and str(d.get("gate") or "").strip():
             raise Err("forbidden", "gate commands are not available in demo mode")
         # The one run that may: the agent settling in, for itself.
         own = self._settling_in(d)
@@ -9094,7 +9178,8 @@ class Server:
         res = own or await self._resident_for(d, create=True)
         asking = self.db.get_chat(str(d["chat_id"])) if d.get("chat_id") else None
         home = self.db.get_chat(res["home_chat_id"]) if res.get("home_chat_id") else None
-        perm_mode = self._stricter_perm_mode(
+        perm_mode = _stricter_perm_mode(
+            self,
             res.get("provider") or "claude",
             (asking or {}).get("perm_mode"), res.get("perm_mode"), (home or {}).get("perm_mode"))
         who = "self" if own else "agent" if dev is not None and dev.name == "cli" else "person"
@@ -9111,7 +9196,7 @@ class Server:
 
     async def h_routine_update(self, dev: Device, d: dict) -> dict:
         """`{id, title?, prompt?, schedule?, kind?, model?, gate?, max_minutes?, enabled?}` -> the routine."""
-        if self._is_demo() and str(d.get("gate") or "").strip():
+        if _is_demo(self) and str(d.get("gate") or "").strip():
             raise Err("forbidden", "gate commands are not available in demo mode")
         self._not_from_a_run(d)
         try:
@@ -9403,12 +9488,12 @@ class ResidentHost(residentsmod.Host):
         self._rechecked: dict[str, float] = {}
 
     def allow_gate(self) -> bool:
-        return not self.s._is_demo()
+        return not _is_demo(self.s)
 
     def can_run(self, resident: dict) -> bool:
         # Any sign-in of the tool will do, or another tool's subscription when
         # the pool is on and can carry this resident (`_pool_other_tool`).
-        if self.s._is_demo():
+        if _is_demo(self.s):
             return True
         provider = resident.get("provider") or "claude"
         aid = resident.get("account_id")
@@ -9462,8 +9547,8 @@ class ResidentHost(residentsmod.Host):
         if resident.get("agent_id") == agent_memory.DIGEST_ID:
             perm_mode = "suggest" if provider == "codex" else "ask"
         else:
-            perm_mode = srv._stricter_perm_mode(
-                provider, routine.get("perm_mode"), resident.get("perm_mode"), (home or {}).get("perm_mode"))
+            perm_mode = _stricter_perm_mode(
+                srv, provider, routine.get("perm_mode"), resident.get("perm_mode"), (home or {}).get("perm_mode"))
         spec = {"provider": provider, "model": routine.get("model") or resident.get("model"),
                 "effort": resident.get("effort"), "account_id": account_id,
                 "cwd": routine.get("cwd") or resident.get("cwd"), "title": routine["title"],
