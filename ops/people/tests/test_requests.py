@@ -680,7 +680,7 @@ print("divan-person check: request probes")
 src = (HERE / "root" / "divan-person").read_text()
 probes = src.split("    # probes: requests begin\n")[1].split("    # probes: requests end\n")[0]
 helpers = "".join(ln + "\n" for ln in src.splitlines() if ln.lstrip().startswith(("yes() {", "no()  {")))
-check("chmod 700 \"$d\"" in src and len(helpers.splitlines()) == 2, "the probes and their yes/no are found in divan-person")
+check("os.fchmod(fd, 0o700)" in src and len(helpers.splitlines()) == 2, "the probes and their yes/no are found in divan-person")
 SIM = TMP / "as-person" / "opt"
 view = lambda m, cls: ((m >> {"owner": 6, "group": 3}[cls]) & 7) << 6
 def stand_in(loose=False):

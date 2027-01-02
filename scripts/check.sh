@@ -119,7 +119,8 @@ part_people() {
   # A daemon home of its own, as for the daemon part.
   DIVAN_HOME="$LOGS/people-home"; export DIVAN_HOME
   mkdir -p "$DIVAN_HOME"
-  PYTHON="$PYTHON" sh "$ROOT/ops/people/tests/run.sh"
+  PYTHON="$PYTHON" sh "$ROOT/ops/people/tests/run.sh" \
+    && bash "$ROOT/scripts/test_mac_audit.sh"
 }
 
 part_app() {

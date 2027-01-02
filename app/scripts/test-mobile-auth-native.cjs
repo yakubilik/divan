@@ -101,11 +101,19 @@ final class AVAudioSession {
   func requestRecordPermission(_ f: @escaping (Bool) -> Void) { permission = f }
 }
 final class TalkLine {
-  struct Options { let url: String; let kind: String; let chatId: String?; let lang: String; let audioFile: String?; var mode: String = "call" }
-  static var starts = 0, replacements = 0
+  struct Options {
+    let url: String; let kind: String; let chatId: String?; let lang: String; let audioFile: String?
+    var mode: String = "call"; var muted: Bool = false; var speaker: Bool = true
+  }
+  static var starts = 0, replacements = 0, last: TalkLine?
   let id: Int
   let ended = false
-  init(id: Int, options: Options, events: @escaping (Int) -> Void) { self.id = id }
+  var muted: Bool, speaker: Bool
+  init(id: Int, options: Options, events: @escaping (Int) -> Void) {
+    self.id = id; self.muted = options.muted; self.speaker = options.speaker; Self.last = self
+  }
+  func setMuted(_ on: Bool) { muted = on }
+  func setSpeaker(_ on: Bool) { speaker = on }
   func replaced() { Self.replacements += 1 }
   func start() { Self.starts += 1 }
 }
@@ -114,6 +122,8 @@ final class TalkFixture {
   func sendEvent(_ name: String, _ event: Int) {}
   func allowed(_ on: Bool) { ${body(talk, 'Function("setStartAllowed")')} }
   func background() { ${body(talk, 'OnAppEntersBackground')} }
+  func setMuted(_ on: Bool) { ${body(talk, 'Function("setMuted")')} }
+  func setSpeaker(_ on: Bool) { ${body(talk, 'Function("setSpeaker")')} }
   func start(_ options: [String: Any], _ promise: Promise) { ${body(talk, 'AsyncFunction("start")')} }
 }
 ` + String.raw`
@@ -125,17 +135,19 @@ let pending = Promise(); module.start(options, pending)
 module.allowed(false); module.allowed(true)
 AVAudioSession.shared.permission?(true)
 assert(pending.code == "cancelled" && TalkLine.starts == 0)
-let fresh = Promise(); module.start(options, fresh); AVAudioSession.shared.permission?(true)
-assert(fresh.value == 1 && TalkLine.starts == 1)
+let fresh = Promise(); module.start(["url": "ws://dummy.invalid/talk", "muted": false, "speaker": true], fresh)
+module.setMuted(true); module.setSpeaker(false)
+AVAudioSession.shared.permission?(true)
+assert(fresh.value == 1 && TalkLine.starts == 1 && TalkLine.last?.muted == true && TalkLine.last?.speaker == false)
 module.background()
 assert(TalkLine.replacements == 0 && TalkLine.starts == 1)
 let behind = Promise(); module.start(options, behind)
 assert(behind.code == "cancelled" && TalkLine.starts == 1)
 // Dictation is a tap on the chat screen: the call screen's gate, shut here
-// since the app went to the background, is not its gate.
+// since the app went to the background, is not its gate, nor is the call's mute.
 let dictating = Promise(); module.start(["url": "ws://dummy.invalid/talk", "mode": "dictate"], dictating)
 AVAudioSession.shared.permission?(true)
-assert(dictating.value == 2 && TalkLine.starts == 2 && TalkLine.replacements == 1)
+assert(dictating.value == 2 && TalkLine.starts == 2 && TalkLine.replacements == 1 && TalkLine.last?.muted == false)
 
 final class UIPasteboard {
   static let general = UIPasteboard()

@@ -86,6 +86,8 @@ export class Speaker {
   private held = false;
   /** Flushed or cut: not played, and never said to be. */
   private gone = new Set<number>();
+  /** Broken off by a lost socket: finishes what arrived, never said to be played whole. */
+  private truncated = new Set<number>();
   /** Where the next piece starts, while something is scheduled; 0 when not. */
   private next = 0;
   /** Milliseconds an utterance ran dry mid-sentence, for the call's numbers. */
@@ -103,8 +105,10 @@ export class Speaker {
     let u = this.queue.find((x) => x.id === utt);
     if (!u) {
       u = { id: utt, buf: new Float32Array(Math.max(PREBUFFER * 4, samples.length)), length: 0, read: 0,
-        ended: false, started: false, firstAt: null, firstTold: false, lastEnd: 0 };
+        ended: false, started: false, firstAt: null, firstTold: this.truncated.has(utt), lastEnd: 0 };
       this.queue.push(u);
+    } else if (u.ended && this.truncated.has(utt)) {
+      u.ended = false;
     }
     if (u.ended) return;
     if (u.length + samples.length > u.buf.length) {
@@ -123,7 +127,7 @@ export class Speaker {
     const u = this.queue.find((x) => x.id === utt);
     if (u) { u.ended = true; this.pump(); return; }
     // Nothing of it ever arrived, and it was not thrown away: it is over.
-    if (!this.gone.has(utt)) this.tell('played', utt, this.out.now());
+    if (!this.gone.has(utt) && !this.truncated.has(utt)) this.tell('played', utt, this.out.now());
   }
 
   /** `hold` and `resume`: the caller may be speaking over it. */
@@ -148,11 +152,32 @@ export class Speaker {
     this.pump();
   }
 
+  /** The socket broke or resumed: a held answer whose `resume` or `flush` was
+   *  lost is dropped rather than played late, and an open one whose `utt_end`
+   *  was lost finishes what arrived without being reported as `played`. */
+  sever(): void {
+    if (this.held) {
+      for (const u of this.queue) this.truncated.add(u.id);
+      this.queue = [];
+      this.held = false;
+    } else {
+      for (const u of this.queue) {
+        if (!u.ended) {
+          u.ended = true;
+          this.truncated.add(u.id);
+        }
+      }
+    }
+    if (this.truncated.size > 256) this.truncated = new Set([...this.truncated].slice(-128));
+    this.pump();
+  }
+
   /** Everything stopped and dropped: the call is over. */
   reset(): void {
     for (const p of this.live) p.handle.stop();
     this.live = [];
     this.queue = [];
+    this.held = false;
     this.next = 0;
   }
 
@@ -187,7 +212,7 @@ export class Speaker {
       const u = this.queue[0];
       if (!u.ended || u.read < u.length || u.lastEnd > now) break;
       this.queue.shift();
-      if (!this.gone.has(u.id)) this.tell('played', u.id, u.lastEnd);
+      if (!this.gone.has(u.id) && !this.truncated.has(u.id)) this.tell('played', u.id, u.lastEnd);
     }
     if (this.held) return;
     if (this.next <= now) this.next = 0;
@@ -357,6 +382,7 @@ export class CallLine {
   private over = false;
   private muted = false;
   private phase: CallPhase = 'connecting';
+  private serverPhase: CallPhase = 'listening';
   private seq = 0;
   /** Samples at 16 kHz heard since the microphone opened: the capture clock. */
   private captured = 0;
@@ -472,6 +498,7 @@ export class CallLine {
     const ws = this.ws;
     this.ws = null;
     try { ws?.close(); } catch { /* already closed */ }
+    this.speaker?.sever();
     this.setPhase('reconnecting');
     this.retryAt = now + Math.min(1500, 250 * (1 + this.reconnects));
   }
@@ -491,12 +518,17 @@ export class CallLine {
         this.callId = typeof m.call === 'string' ? m.call : this.callId;
         this.ready = true;
         this.lostAt = null;
+        if (m.resumed) this.speaker?.sever();
+        this.serverPhase = 'listening';
         this.setPhase(this.speaker?.speaking ? 'speaking' : 'listening');
         break;
       case 'state':
-        // The computer stops speaking before the speaker does.
-        if (m.s === 'listening' && this.speaker?.speaking) break;
-        if (['listening', 'hearing', 'thinking', 'speaking'].includes(m.s)) this.setPhase(m.s);
+        if (['listening', 'hearing', 'thinking', 'speaking'].includes(m.s)) {
+          this.serverPhase = m.s;
+          // The computer stops speaking before the speaker does.
+          if (m.s === 'listening' && this.speaker?.speaking) break;
+          this.setPhase(m.s);
+        }
         break;
       case 'caption':
         ev.caption({ who: m.who === 'you' ? 'you' : 'divan', text: String(m.text ?? ''), final: m.final === true,
@@ -513,6 +545,8 @@ export class CallLine {
         break;
       case 'resume':
         this.speaker?.hold(false);
+        if (this.speaker?.speaking) this.setPhase('speaking');
+        else if (this.ready) this.setPhase(this.serverPhase === 'speaking' ? 'listening' : this.serverPhase);
         break;
       case 'flush':
         this.eos.delete(utt);
@@ -579,7 +613,9 @@ export class CallLine {
     const now = Date.now();
     if (this.retryAt && now >= this.retryAt) { this.retryAt = 0; this.dial(); }
     this.speaker?.pump();
-    if (this.phase === 'speaking' && !this.speaker?.speaking) this.setPhase('listening');
+    if (this.phase === 'speaking' && !this.speaker?.speaking) {
+      this.setPhase(this.serverPhase === 'speaking' ? 'listening' : this.serverPhase);
+    }
     // Often at first, so the line is known before the first answer; then every two seconds.
     if (this.ready && this.ticks % (this.ticks < 200 ? 15 : 100) === 0) {
       this.pingN += 1;

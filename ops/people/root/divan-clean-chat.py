@@ -1,12 +1,15 @@
 """Run as the person whose home is over its limit: their own agent frees
 space, out of sight, and comes forward only if it has something to ask.
 
-    divan-clean-chat.py GB LIMIT < messages.json
+    divan-clean-chat.py [--detach] GB LIMIT < messages.json
 
 The chat is a job's chat (background, archived) while the agent looks. When
 its turn ends, the last thing it said is read: a question for the person puts
 the chat back in their list and sends their phone a notification; anything
-else leaves it where nobody has to see it.
+else leaves it where nobody has to see it. If the turn is still open when the
+watch limit runs out, the chat is unarchived and notified so a later question
+is never left hidden. With --detach, watching continues in a session of its
+own after the chat has been opened.
 
 Installed root-owned and started by divan-person, which hands it the
 root-owned copy of the site pack's messages (/etc/divan-people/messages.json,
@@ -17,6 +20,7 @@ import asyncio
 import json
 import os
 import sqlite3
+import stat
 import sys
 import time
 
@@ -24,7 +28,8 @@ from divan.config import CONFIG_DIR, Config
 from divan.__main__ import _protocol
 from divan.push import send_push
 
-WAIT_S = 900
+WAIT_S = 6 * 3600
+POLL_S = 5
 DEMO = os.environ.get("DIVAN_CLEAN_DEMO") == "1"
 
 WORDS = {
@@ -87,9 +92,7 @@ def state(chat_id: str) -> tuple:
     return ("ended" if done else (row[0] if row else "gone")), text
 
 
-async def main() -> None:
-    gb, limit = sys.argv[1], sys.argv[2]
-    w = words()
+async def open_chat(w: dict, gb: str, limit: str) -> str:
     cfg = Config.load()
     spec = {"cwd": cfg.allowed_roots[0], "title": w["title"], "background": True}
     if DEMO:
@@ -98,26 +101,83 @@ async def main() -> None:
     cid = chat["id"]
     await _protocol(cfg, "chat.send", {"chat_id": cid, "text": prompt(w, gb, limit)})
     await _protocol(cfg, "chat.update", {"chat_id": cid, "archived": 1})
+    return cid
 
-    deadline = time.time() + WAIT_S
+
+async def watch(cid: str, w: dict) -> None:
+    deadline = time.monotonic() + WAIT_S
     status, said = "running", ""
-    while time.time() < deadline:
-        await asyncio.sleep(5)
+    while time.monotonic() < deadline:
+        await asyncio.sleep(POLL_S)
         status, said = state(cid)
         if status in ("ended", "gone"):
             break
-    if w["asked_marker"].casefold() not in said.casefold():
-        print(f"chat {cid}: {status}, nothing to ask")
+    else:
+        status, said = state(cid)
+    if status == "gone":
+        print(f"chat {cid}: gone, nothing to ask", flush=True)
         return
-    # It has a question: in front of the person, and their phone is told.
+    if status == "ended" and w["asked_marker"].casefold() not in said.casefold():
+        print(f"chat {cid}: ended, nothing to ask", flush=True)
+        return
+    # Either it ended with a question, or the watch limit ran out while the
+    # turn is still open: put the chat in front of the person and notify their
+    # phone so a question is never left hidden.
+    cfg = Config.load()
     await _protocol(cfg, "chat.update", {"chat_id": cid, "archived": 0})
     cfg = Config.load()
     for d in cfg.devices.values():
         if d.push_token:
             await send_push([d.push_token], w["title"], w["push_body"], {
                 "chat_id": cid, "kind": "done", "device_id": d.id, "host_name": cfg.host_name})
-    print(f"chat {cid}: asked the person")
+    outcome = "asked the person" if status == "ended" else f"still {status}, shown to the person"
+    print(f"chat {cid}: {outcome}", flush=True)
+
+
+def _detach() -> bool:
+    """Continue in a session of our own so launchd ending the caller's job
+    group does not cut off a multi-hour turn watch."""
+    if os.fork() > 0:
+        return False
+    os.setsid()
+    devnull = os.open(os.devnull, os.O_RDWR)
+    try:
+        os.dup2(devnull, 0)
+        for fd in (1, 2):
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    os.dup2(devnull, fd)
+            except OSError:
+                pass
+    finally:
+        if devnull > 2:
+            os.close(devnull)
+    return True
+
+
+async def main(argv=None) -> None:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args[:1] == ["--detach"]:
+        args = args[1:]
+    gb, limit = args[0], args[1]
+    w = words()
+    cid = await open_chat(w, gb, limit)
+    await watch(cid, w)
+
+
+def cli(argv=None) -> None:
+    args = list(sys.argv[1:] if argv is None else argv)
+    detach = False
+    if args[:1] == ["--detach"]:
+        detach = True
+        args = args[1:]
+    gb, limit = args[0], args[1]
+    w = words()
+    cid = asyncio.run(open_chat(w, gb, limit))
+    if detach and not _detach():
+        return
+    asyncio.run(watch(cid, w))
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    cli()

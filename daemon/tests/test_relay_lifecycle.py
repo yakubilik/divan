@@ -120,3 +120,119 @@ def test_progressing_one_way_transfer_outlives_idle_interval():
         assert destination.data == b"dummy" * 20
     with asyncio.Runner(loop_factory=_loop_on_its_own_clock) as runner:
         runner.run(run())
+
+
+def _client_hello(fp: str) -> tuple[bytes, bytes]:
+    sni = f"{fp[:32]}.{fp[32:]}{relay.NAME_SUFFIX}".encode("ascii")
+    sni_entry = b"\x00" + len(sni).to_bytes(2, "big") + sni
+    sni_ext = (0).to_bytes(2, "big") + (len(sni_entry) + 2).to_bytes(2, "big") + len(sni_entry).to_bytes(2, "big") + sni_entry
+    body = (
+        b"\x03\x03" + b"\x00" * 32 + b"\x00"
+        + (2).to_bytes(2, "big") + b"\x13\x01"
+        + b"\x01\x00"
+        + len(sni_ext).to_bytes(2, "big") + sni_ext
+    )
+    hello = b"\x01" + len(body).to_bytes(3, "big") + body
+    head = b"\x16\x03\x01" + len(hello).to_bytes(2, "big")
+    return head, hello
+
+
+def test_parked_caps_and_busiest_eviction(monkeypatch):
+    monkeypatch.setattr(relay, "PARKED_PER_SOURCE", 2)
+    monkeypatch.setattr(relay, "PARKED_PER_HOST", 3)
+    monkeypatch.setattr(relay, "PARKED_MAX", 4)
+    monkeypatch.setattr(relay, "HELLO_S", 5)
+
+    class Transport:
+        def is_closing(self):
+            return True
+        def get_write_buffer_size(self):
+            return 0
+        def abort(self):
+            pass
+
+    class MemWriter:
+        def __init__(self):
+            self.sent = bytearray()
+            self.lines = asyncio.Queue()
+            self.transport = Transport()
+        def write(self, data):
+            self.sent.extend(data)
+            if data.startswith(b"CONN "):
+                self.lines.put_nowait(data.decode().split()[1])
+        async def drain(self):
+            pass
+        def close(self):
+            pass
+        async def wait_closed(self):
+            pass
+
+    async def run():
+        service = relay.Relay()
+        qa_fp, qb_fp, live_fp = "a" * 64, "b" * 64, "c" * 64
+        qa_w, qb_w, live_w = MemWriter(), MemWriter(), MemWriter()
+        service.hosts[qa_fp] = relay.Host(qa_fp, qa_w)
+        service.hosts[qb_fp] = relay.Host(qb_fp, qb_w)
+        service.hosts[live_fp] = relay.Host(live_fp, live_w)
+
+        def call(fp: str, addr: str, extra: bytes = b""):
+            head, hello = _client_hello(fp)
+            r = asyncio.StreamReader()
+            r.feed_data(hello + extra)
+            if not extra:
+                r.feed_eof()
+            w = MemWriter()
+            t = asyncio.create_task(service._phone(
+                head, r, w, addr, lambda: None, asyncio.get_running_loop().time() + 5))
+            return t, r, w
+
+        # Per-source cap: one source parks 2 calls across 2 quiet daemons; 3rd is refused.
+        t1, _, w1 = call(qa_fp, "198.51.100.1")
+        cid1 = await asyncio.wait_for(qa_w.lines.get(), 1)
+        t2, _, w2 = call(qb_fp, "198.51.100.1")
+        await asyncio.wait_for(qb_w.lines.get(), 1)
+        t_src, _, w_src = call(qb_fp, "198.51.100.1")
+        await asyncio.wait_for(t_src, 1)
+        assert bytes(w_src.sent) == relay.ALERT_UNKNOWN_NAME
+
+        # Per-daemon cap: quiet daemon qa reaches 3 parked calls; 4th from a new source is refused.
+        t3, _, _ = call(qa_fp, "198.51.100.2")
+        await asyncio.wait_for(qa_w.lines.get(), 1)
+        t4, _, _ = call(qa_fp, "198.51.100.3")
+        await asyncio.wait_for(qa_w.lines.get(), 1)
+        t_host, _, w_host = call(qa_fp, "198.51.100.4")
+        await asyncio.wait_for(t_host, 1)
+        assert bytes(w_host.sent) == relay.ALERT_UNKNOWN_NAME
+
+        # Global cap (4) is now full (3 on qa, 1 on qb). A newcomer for live_fp
+        # evicts qa's oldest call (cid1) and gets spliced with live_fp.
+        assert len(service.parked) == 4 and cid1 in service.parked
+        t_live, r_live, w_live = call(live_fp, "203.0.113.9", extra=b"ping")
+        r_live.feed_eof()
+        live_cid = await asyncio.wait_for(live_w.lines.get(), 1)
+        assert cid1 not in service.parked
+        await asyncio.wait_for(t1, 1)
+        assert bytes(w1.sent) == relay.ALERT_UNKNOWN_NAME
+
+        d_reader = asyncio.StreamReader()
+        d_reader.feed_data(b"pong")
+        d_reader.feed_eof()
+        d_writer = MemWriter()
+        await asyncio.wait_for(service._accept(live_cid, d_reader, d_writer, lambda: None), 1)
+        await asyncio.wait_for(t_live, 1)
+        head, hello = _client_hello(live_fp)
+        assert bytes(d_writer.sent) == head + hello + b"ping"
+        assert bytes(w_live.sent) == b"pong"
+
+        for cid in list(service.parked):
+            fetched, *_ = service.parked.pop(cid)
+            fetched.set_exception(asyncio.TimeoutError())
+        for t in (t2, t3, t4):
+            try:
+                await asyncio.wait_for(t, 1)
+            except asyncio.TimeoutError:
+                pass
+        assert not service.parked
+        assert all(h.open == 0 and not h.by_source for h in service.hosts.values())
+
+    asyncio.run(run())
