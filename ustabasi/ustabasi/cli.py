@@ -246,6 +246,8 @@ def cmd_add(a) -> None:
         spec = {
             "title": a.title, "repo": a.repo, "base_branch": a.base, "priority": a.priority,
             "deadline_hours": a.deadline, "depends_on": a.depends,
+            "from_branch": getattr(a, "from_branch", None),
+            "from_commit": getattr(a, "from_commit", None),
             "card": {"goal": a.goal, "summary": a.summary or "",
                      "done_criteria": a.done or [], "verify_cmd": a.verify,
                      "constraints": a.constraint or [], "allowed": a.allow or []},
@@ -285,6 +287,12 @@ def cmd_add(a) -> None:
     if getattr(a, "no_merge", False) or spec.get("merge") is False:
         # a comparison run: done with its branch kept, never merged or pushed (supervisor.is_comparison)
         card["merge"] = False
+    from_branch = getattr(a, "from_branch", None) or spec.get("from_branch") or card.get("from_branch")
+    from_commit = getattr(a, "from_commit", None) or spec.get("from_commit") or card.get("from_commit")
+    if from_branch:
+        card["from_branch"] = str(from_branch).strip()
+    if from_commit:
+        card["from_commit"] = str(from_commit).strip()
     lane = getattr(a, "lane", None)
     if lane is None:
         lane = spec.get("lane")
@@ -1236,7 +1244,12 @@ def main(argv=None) -> None:
     p.add_argument("--no-merge", action="store_true",
                    help="a comparison run: worker, check and verifier as usual, then done with its branch"
                         " kept, not merged and not pushed")
-    p.add_argument("--base", default=None, help="branch to land on (default: what main follows, e.g. origin/main, else main)"); p.add_argument("--priority", type=int, default=5)
+    p.add_argument("--base", default=None, help="branch to land on (default: what main follows, e.g. origin/main, else main)")
+    p.add_argument("--from", dest="from_branch", default=None,
+                   help="branch to start the worktree from, while --base stays the branch to land on")
+    p.add_argument("--from-commit", dest="from_commit", default=None,
+                   help="exact commit SHA the starting branch must resolve to")
+    p.add_argument("--priority", type=int, default=5)
     p.add_argument("--lane", help="run at most one ticket of this lane at a time")
     p.add_argument("--depends", type=int, metavar="N", help="do not start before ticket N is done")
     p.add_argument("--deadline", type=float, help="hours")

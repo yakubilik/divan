@@ -185,10 +185,11 @@ def _ticket(row: sqlite3.Row, last_event: dict | None,
         # a ticket in babysee/app belongs to babysee. The wall groups by it.
         "project": project,
         "branch": row["branch"],
-        # The branch it starts from. A production request's ticket starts from
-        # the request's own, which is how the board knows it is not everybody's
-        # to read (`divan.request_of_base`).
+        # The branch it lands on, and any separate branch it started from. A
+        # production request's ticket starts from the request's own branch while
+        # landing on main, which is how the board knows it is private (`divan.request_of_base`).
         "base": _col(row, "base_branch") or "",
+        "from_branch": card.get("from_branch") or "",
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
         "started_at": row["started_at"],
@@ -301,13 +302,24 @@ def ticket_steps(ticket_id: int) -> list[dict]:
 
 def tickets_by_base() -> dict[str, list[int]]:
     """Every ticket's number, oldest first, under the branch it starts from.
-    A production request's ticket starts from the request's own branch, and
-    that is how it is known to be that request's (`golive`)."""
+    A production request's ticket names the request's own branch as
+    `from_branch` (or `base_branch` on older tickets), which links it to that
+    request (`golive`)."""
     out: dict[str, list[int]] = {}
     if available():
         with _connect() as conn:
-            for row in conn.execute("SELECT id, base_branch FROM tickets ORDER BY id"):
-                out.setdefault(row["base_branch"] or "", []).append(row["id"])
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(tickets)")}
+            has_card = "card" in cols
+            sql = "SELECT id, base_branch, card FROM tickets ORDER BY id" if has_card else "SELECT id, base_branch FROM tickets ORDER BY id"
+            for row in conn.execute(sql):
+                start = ""
+                if has_card and row["card"]:
+                    try:
+                        start = str((json.loads(row["card"]) or {}).get("from_branch") or "")
+                    except (TypeError, ValueError, AttributeError):
+                        start = ""
+                key = start or row["base_branch"] or ""
+                out.setdefault(key, []).append(row["id"])
     return out
 
 
