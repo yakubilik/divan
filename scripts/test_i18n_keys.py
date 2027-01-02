@@ -23,9 +23,9 @@ Three ways a key is referenced, all of them checked:
 It is not a check that every key is *used*: an unused key is a dead string, not
 a broken screen, and the table is written in one place on purpose.
 
-`web/src/lib/i18n.ts` is the panel's equivalent and is deliberately not read
-here: CI typechecks the panel (`npm run build` is `tsc --noEmit && vite build`),
-so its `Key` type already refuses a name that is not in the table.
+`web/src/lib/i18n.ts` is the panel's equivalent: CI typechecks its `t(key)`
+call sites, while this script compares the daemon error-code mappings
+(`ERR_KEYS` and `ERR_GENERAL`) across both clients.
 """
 from __future__ import annotations
 
@@ -36,6 +36,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 I18N = ROOT / "app" / "src" / "i18n.ts"
+WEB_I18N = ROOT / "web" / "src" / "lib" / "i18n.ts"
+
+# Error codes that only the desktop panel receives (phone-link pairing door on
+# the desktop, and e-mailed vault unlock codes where the phone uses device lock).
+PANEL_ONLY_CODES = {
+    "link_off",
+    "vault_code_expired",
+    "vault_code_mail",
+    "vault_code_wait",
+    "vault_code_wrong",
+}
 
 # `T('key'` or `t('key'`, single or double quoted. The word boundary in front
 # keeps `format(` and `useT(` out.
@@ -72,10 +83,14 @@ def table_keys(text: str) -> set[str]:
     return set(re.findall(r"(?:[{,]|^)\s*([A-Za-z_][A-Za-z0-9_]*)\s*:", body, re.M))
 
 
-def err_keys(text: str) -> set[str]:
-    start = text.index("const ERR_KEYS")
-    end = text.index("\n};", start)
-    return set(re.findall(r":\s*'([A-Za-z0-9_]+)'", text[start:end]))
+def err_map(text: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for table in ("ERR_KEYS", "ERR_GENERAL"):
+        start = text.index(f"const {table}")
+        end = text.index("\n};", start)
+        for code, key in re.findall(r"([a-z0-9_]+)\s*:\s*'([A-Za-z0-9_]+)'", text[start:end]):
+            out[code] = key
+    return out
 
 
 def main() -> int:
@@ -132,10 +147,22 @@ def main() -> int:
     check(len(seen) > 300, f"{len(seen)} distinct keys are asked for by name")
     check(not missing, "every one of them is in the table", "\n        " + "\n        ".join(missing))
 
-    errs = err_keys(text)
-    check(len(errs) > 20, f"{len(errs)} daemon error codes map to a key")
-    gone = sorted(k for k in errs if k not in keys)
-    check(not gone, "and every one of those keys is in the table too", repr(gone))
+    app_errs = err_map(text)
+    check(len(app_errs) > 60, f"{len(app_errs)} daemon error codes map to a key in app")
+    gone = sorted(k for k in set(app_errs.values()) if k not in keys)
+    check(not gone, "and every one of those keys is in the app table too", repr(gone))
+
+    web_text = WEB_I18N.read_text(encoding="utf-8")
+    web_keys = table_keys(web_text)
+    web_errs = err_map(web_text)
+    web_gone = sorted(k for k in set(web_errs.values()) if k not in web_keys)
+    check(not web_gone, "every panel error-code key is in the panel table", repr(web_gone))
+    missing_on_web = sorted(set(app_errs) - set(web_errs))
+    extra_on_web = sorted(set(web_errs) - set(app_errs) - PANEL_ONLY_CODES)
+    stale_panel_only = sorted(PANEL_ONLY_CODES - set(web_errs))
+    check(not missing_on_web and not extra_on_web and not stale_panel_only,
+          "both clients map the same daemon error codes (apart from panel-only codes)",
+          f"missing_on_web={missing_on_web} extra_on_web={extra_on_web} stale_panel_only={stale_panel_only}")
 
     # Not a failure: a key this script cannot resolve is a key a person has to
     # read. It is printed so that "no missing keys" is not mistaken for "every
