@@ -488,24 +488,24 @@ function UnsentSection({ items, hosts, problems, storageProblem, onRetry, onMove
           const unpaired = !Object.prototype.hasOwnProperty.call(hosts, m.host);
           const rowProblem = problems[m.id] ?? storageProblem;
           const rowWaiting = !!rowProblem;
-          const note = m.refused
-            ? <span style={{ color: T.red }}>{m.refused}</span>
-            : unpaired ? `${m.host} · ${t('callRefused')}`
+          const note = unpaired
+            ? `${m.host} · ${t('callRefused')}`
+            : m.refused ? <span style={{ color: T.red }}>{m.refused}</span>
             : rowWaiting ? (rowProblem || t('meetingNoAnswer')) : t('meetingSendingNow');
-          const right = m.refused
-            ? <Button small face="outline" label={t('tryAgain')} onClick={() => onRetry(m.id)} />
-            : unpaired ? <Button small face="outline" label={t('moveButton')} onClick={() => onMove(m.id)} />
+          const right = unpaired
+            ? <Button small face="outline" label={t('moveButton')} onClick={() => onMove(m.id)} />
+            : m.refused ? <Button small face="outline" label={t('tryAgain')} onClick={() => onRetry(m.id)} />
             : undefined;
           return (
             <Row
               key={m.id}
               first={i === 0}
-              lead={<StatusDot state={m.refused ? 'stuck' : unpaired || rowWaiting ? 'asking' : 'running'} />}
+              lead={<StatusDot state={unpaired ? 'asking' : m.refused ? 'stuck' : rowWaiting ? 'asking' : 'running'} />}
               title={m.title || formatDateTime(m.started_at)}
               note={note}
               meta={meta}
               right={right}
-              tone={m.refused ? 'red' : unpaired || rowWaiting ? 'amber' : 'ink2'}
+              tone={unpaired ? 'amber' : m.refused ? 'red' : rowWaiting ? 'amber' : 'ink2'}
             />
           );
         })}

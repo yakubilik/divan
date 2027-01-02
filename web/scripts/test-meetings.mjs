@@ -279,6 +279,28 @@ try {
     'shared minutes with empty speakers map keep technical tokens intact',
   );
 
+  console.log('── bootMeetings clears 404/503 refused meetings kept in IndexedDB and sends them on startup');
+  await new Promise((resolve) => {
+    const r = indexedDB.open('divan-meetings', 1);
+    r.onupgradeneeded = () => {
+      r.result.createObjectStore('meetings', { keyPath: 'id' });
+      r.result.createObjectStore('pieces');
+    };
+    r.onsuccess = () => resolve();
+  });
+  idbStore('meetings').set('m-boot-503', {
+    id: 'm-boot-503', host: 'studio', title: 'Boot retry 503', started_at: 1_790_000_010, ended_at: 1_790_000_040,
+    cut: 1, sent: 0, open: false, opened: false, beat: Date.now(),
+    refused: 'That computer has no transcriber installed.', refused_status: 503,
+  });
+  idbStore('pieces').set('m-boot-503:0', new Int16Array(8000).buffer);
+  idbStore('meetings').set('m-boot-404', {
+    id: 'm-boot-404', host: 'studio', title: 'Boot retry 404', started_at: 1_790_000_050, ended_at: 1_790_000_080,
+    cut: 1, sent: 0, open: false, opened: false, beat: Date.now(),
+    refused: 'Meeting refused (404)', refused_status: 404,
+  });
+  idbStore('pieces').set('m-boot-404:0', new Int16Array(8000).buffer);
+
   await act(async () => {
     useFleet.setState({
       focus: 'studio',
@@ -291,6 +313,14 @@ try {
     });
     bootMeetings();
   });
+  for (let i = 0; i < 40 && (idbStore('meetings').has('m-boot-503') || idbStore('meetings').has('m-boot-404')); i++) {
+    await wait(25);
+  }
+  assert(!idbStore('meetings').has('m-boot-503') && !idbStore('meetings').has('m-boot-404'),
+    'pre-existing 503 and 404 refused meetings were cleared and uploaded on boot');
+  assert(serverState.studio.requests.some((r) => r.route === 'end' && r.id === 'm-boot-503'));
+  assert(serverState.studio.requests.some((r) => r.route === 'end' && r.id === 'm-boot-404'));
+  serverState.studio.meetings.clear();
   await act(async () => root.render(h(MeetingsScreen, { hostKey: 'studio', onOpenChat() {} })));
   await wait(40);
 
@@ -383,13 +413,14 @@ try {
   meetingsRows.delete('m-laptop');
   piecesRows.delete('m-laptop:0');
 
-  console.log('── a kept meeting whose computer was unpaired is shown and can be moved to this computer');
+  console.log('── a kept meeting whose computer was unpaired (even if refused and with kept first piece) moves cleanly');
   meetingsRows.set('m-unpaired', {
     id: 'm-unpaired', host: 'retired-mac', title: 'Board review', started_at: 1_790_000_300, ended_at: 1_790_000_420,
     cut: 2, sent: 1, open: false, opened: true, beat: Date.now(),
+    refused: 'That computer has no transcriber installed.', refused_status: 503,
   });
-  piecesRows.set('m-unpaired:1', new Int16Array(16000).buffer);
-  // Trigger a refresh via a quick fleet/state poke or retryLocalMeeting on a dummy id.
+  piecesRows.set('m-unpaired:0', new Int16Array(16000).buffer);
+  piecesRows.set('m-unpaired:1', new Int16Array(12000).buffer);
   serverState.studio.requests = [];
   await press('New meeting');
   await wait(30);
@@ -397,13 +428,15 @@ try {
   await wait(60);
   assert.match(document.body.textContent, /Board review/);
   assert.match(document.body.textContent, /retired-mac · This browser is no longer paired with that computer\./);
-  assert(button('Move to this computer'), 'Move button shown for unpaired host');
+  assert(button('Move to this computer'), 'Move button shown directly even when previously refused on unpaired host');
 
   await press('Move to this computer');
   for (let i = 0; i < 40 && useMeetings.getState().local.some((m) => m.id === 'm-unpaired'); i++) await wait(25);
   assert(!useMeetings.getState().local.some((m) => m.id === 'm-unpaired'), 'moved meeting uploaded and cleared');
   assert(serverState.studio.requests.some((r) => r.route === 'start' && r.id === 'm-unpaired'));
-  assert(serverState.studio.requests.some((r) => r.route === 'chunk' && r.id === 'm-unpaired' && r.seq === '1'));
+  assert(serverState.studio.requests.some((r) => r.route === 'chunk' && r.id === 'm-unpaired' && r.seq === '0' && r.bytes === 32000),
+    'kept first piece (seq 0) rewound from sent=1 and uploaded in full');
+  assert(serverState.studio.requests.some((r) => r.route === 'chunk' && r.id === 'm-unpaired' && r.seq === '1' && r.bytes === 24000));
   assert(serverState.studio.requests.some((r) => r.route === 'end' && r.id === 'm-unpaired' && r.pieces === '2'));
 
   console.log('\nall good');
