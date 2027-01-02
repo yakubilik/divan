@@ -242,6 +242,7 @@ def world(monkeypatch, tmp_path):
     # A database of this test's own: every test starts from an empty board.
     monkeypatch.setattr(servermod, "DB_PATH", tmp / "divan.sqlite")
     cfg = Config.load()
+    cfg.demo = False
     cfg.allowed_roots = [str(root)]
     cfg.people = {"yakup": [], "bedirhan": [], "mira": [], "deniz": []}
     cfg.owner_name = "Yakup"

@@ -21,7 +21,7 @@ from divan import accounts, agents, lang, preamble  # noqa: E402
 from divan.config import Config  # noqa: E402
 from divan.db import DB  # noqa: E402
 from divan.providers.base import ProviderConfig  # noqa: E402
-from divan.providers.claude import ClaudeProvider  # noqa: E402
+from divan.providers.claude import ClaudeProvider, appended  # noqa: E402
 from divan.providers.codex import CodexProvider  # noqa: E402
 from divan.providers.gemini import GeminiProvider  # noqa: E402
 from divan.session import ChatSession  # noqa: E402
@@ -81,7 +81,7 @@ def test_every_provider_places_style_after_context_agent_and_instructions(tmp_pa
         preamble="CONTEXT-BLOCK", agent_prompt="AGENT-BLOCK", style="<house-style>STYLE-BLOCK</house-style>",
     )
 
-    claude_append = (ClaudeProvider(pc, _nothing, _nothing)._options().system_prompt or {}).get("append", "")
+    claude_append = appended(ClaudeProvider(pc, _nothing, _nothing)._options())
     assert claude_append.index("CONTEXT-BLOCK") < claude_append.index("AGENT-BLOCK") < claude_append.index("STYLE-BLOCK")
 
     codex_inst = CodexProvider(pc, _nothing, _nothing)._developer_instructions()

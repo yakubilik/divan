@@ -343,7 +343,7 @@ def test_categories(cwd: str) -> None:
     for rule in security.RULES + security.SCRIPT_RULES + [security._CREDENTIALS]:
         check(rule.category in CATEGORIES, f"rule {rule.why}", rule.category)
     names = {MONEY: "Money", EXPOSURE: "Exposure", DESTRUCTION: "Destruction"}
-    for fn in (security._rm_reason, security._git_reason, security._find_reason, security._chmod_reason,
+    for fn in (security._rm_reasons, security._git_reason, security._find_reasons, security._chmod_reason,
                security._kill_reason, security._money_reason, security._send_secret_reason,
                security._script_reason, security._daemon_write_reason):
         doc = fn.__doc__ or ""
@@ -430,6 +430,28 @@ async def test_claude_allow_for_chat(cwd: str) -> None:
           "and below it", str(asked))
     await call("rm -rf ~/projects/some-bot/data.db")
     check(len(asked) == 2, "but not the folder above", str(asked))
+    for chained, named in ((f"rm -rf {d}/four.png ~/Documents", "Documents"),
+                           (f"rm -rf {d}/four.png && git push --force && fly deploy", "git push --force")):
+        asked.clear()
+        out = await call(chained)
+        check(not allowed(out) and len(asked) == 1 and named in (asked[0] or ""),
+              f"a hazard behind the one allowed still asks: {chained}", f"{out} {asked}")
+    asked.clear()
+    answers[:] = ["allow_session"]
+    await call("git push --force")
+    check(allowed(await call("git push --force")) and len(asked) == 1, "a force-push allowed for the chat", str(asked))
+    out = await call("git push --force; rm -rf ~/x")
+    check(not allowed(out) and len(asked) == 2 and "rm -r" in (asked[1] or ""),
+          "does not carry a delete chained behind it", str(asked))
+    asked.clear()
+    answers[:] = ["allow_session"]
+    c = "~/projects/other/cache"
+    await call(f"find {c}/a -delete")
+    check(allowed(await call(f"find {c}/b -delete")) and len(asked) == 1,
+          "a find -delete allowed for the chat covers its folder", str(asked))
+    out = await call(f"find {c}/../../../../etc -delete")
+    check(not allowed(out) and len(asked) == 2,
+          "but not a path that climbs out of it with ..", f"{out} {asked}")
     asked.clear()
     answers[:] = ["allow_session"]
     await call("rm -rf ~/projects/a-file")
@@ -440,6 +462,23 @@ async def test_claude_allow_for_chat(cwd: str) -> None:
     await call("eas build -p ios")
     await call("eas build -p ios")
     check(len(asked) == 2, "money asks every time, even after allow for this chat", str(asked))
+
+    print("claude, a command run by Monitor")
+    seen: list = []
+
+    async def card(tool, tool_input, reason):
+        seen.append((tool, tool_input.get("command"), reason))
+        return "deny"
+
+    p.approval = card
+    out = await p._pre_tool_hook({"tool_name": "Monitor", "cwd": cwd, "tool_input": {
+        "command": "rm -rf ~/old-project; tail -f log", "description": "watch"}}, "t2", None)
+    check(out.get("hookSpecificOutput", {}).get("permissionDecision") == "deny" and len(seen) == 1
+          and seen[0][0] == "Monitor" and seen[0][2], "is put to the phone like Bash", f"{out} {seen}")
+    leak = await p._pre_tool_hook({"tool_name": "Monitor", "cwd": cwd, "tool_input": {
+        "command": "security find-generic-password -s x -w"}}, "t3", None)
+    check(leak.get("hookSpecificOutput", {}).get("permissionDecision") == "deny" and len(seen) == 1,
+          "and a printed key is refused there too", str(leak))
 
 
 async def test_codex_bypass(cwd: str) -> None:
@@ -461,6 +500,23 @@ async def test_codex_bypass(cwd: str) -> None:
           "`git push --force` goes to the phone", str(asked))
     check(sent[-1] == {"id": 2, "result": {"decision": "decline"}},
           "and is declined when the phone says no", str(sent[-1]))
+
+    async def for_the_chat(tool, tool_input, reason):
+        asked.append((tool, tool_input, reason))
+        return "allow_session"
+
+    p.approval = for_the_chat
+    asked.clear()
+    for n in (3, 4):
+        await p._server_request(n, method, {"command": "fly deploy", "cwd": cwd})
+    check(len(asked) == 2 and sent[-2:] == [{"id": n, "result": {"decision": "accept"}} for n in (3, 4)],
+          "allow for this chat runs that one command; the next is asked again", f"{asked} {sent[-2:]}")
+    p.cfg.perm_mode = "suggest"
+    asked.clear()
+    for n in (5, 6):
+        await p._server_request(n, method, {"command": "ls", "cwd": cwd})
+    check(len(asked) == 1 and sent[-2:] == [{"id": n, "result": {"decision": "accept"}} for n in (5, 6)],
+          "and the daemon, not Codex, keeps a harmless command allowed for the chat", f"{asked} {sent[-2:]}")
 
 
 async def test_providers_know_the_scratch(tmp: Path) -> None:

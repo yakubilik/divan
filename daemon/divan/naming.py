@@ -24,6 +24,7 @@ from pathlib import Path
 import tomllib
 
 from . import tools
+from .config import private_tmp
 from .processes import owned
 
 log = logging.getLogger("rac.naming")
@@ -120,8 +121,9 @@ async def call(text: str, system: str, env: dict[str, str], *,
     cli = await tools.find_cli_async(provider)
     if not cli:
         return None
-    # An empty folder to run in: a project's CLAUDE.md is no part of the question.
-    with tempfile.TemporaryDirectory(prefix="rac-name-") as cwd:
+    # An empty folder to run in: a project's CLAUDE.md is no part of the
+    # question, nor a file another user left in a folder above it.
+    with tempfile.TemporaryDirectory(prefix="rac-name-", dir=private_tmp(), ignore_cleanup_errors=True) as cwd:
         if provider == "codex":
             # Keep the selected login, but load neither project instructions
             # nor any of its MCP servers for a sidebar label. Config overrides
@@ -141,9 +143,9 @@ async def call(text: str, system: str, env: dict[str, str], *,
                     "-c", "developer_instructions=" + json.dumps(system),
                     *PLUGIN_OVERRIDES,
                     *[arg for name in servers for arg in ("-c", f"mcp_servers.{name}.enabled=false")],
-                    *(["--model", model] if model else []), text]
+                    *(["--model", model] if model else []), "-"]
         else:
-            argv = [cli, "-p", text, "--model", MODEL, "--output-format", "json",
+            argv = [cli, "-p", "--model", MODEL, "--output-format", "json",
                     "--system-prompt", system, "--setting-sources", "", "--strict-mcp-config",
                     "--tools", "", "--disable-slash-commands", "--no-session-persistence"]
         try:
@@ -153,9 +155,12 @@ async def call(text: str, system: str, env: dict[str, str], *,
                 # takes eighteen seconds instead of two.
                 cwd=cwd, env=({**env, "MAX_THINKING_TOKENS": "0"} if provider == "claude"
                               else {k: v for k, v in env.items() if not k.startswith(("CLAUDE", "ANTHROPIC"))}),
-                stdin=asyncio.subprocess.DEVNULL,
+                # The question goes in on stdin, never as an argument: it
+                # quotes the chat or the meeting, and anyone on this computer
+                # reads a program's arguments with `ps`.
+                stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL) as proc:
-                out, _ = await asyncio.wait_for(proc.communicate(), TIMEOUT_S)
+                out, _ = await asyncio.wait_for(proc.communicate(text.encode("utf-8")), TIMEOUT_S)
         except OSError as exc:
             log.info("naming: could not start the CLI: %s", exc)
             return None

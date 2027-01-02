@@ -35,10 +35,10 @@ from pathlib import Path
 GRACE_SECONDS = 3.0
 
 #: executables that are a session a person (or Divan) is in, never a leftover
-PROTECTED_EXE = {"claude", "codex", "divan"}
+PROTECTED_EXE = {"claude", "codex", "divan", "agy"}
 #: the same, when started through an interpreter (`node .../codex`, `python3 .../divan serve`)
-PROTECTED_SCRIPT = {"codex", "divan"}
-PROTECTED_INTERPRETERS = re.compile(r"^(node|python[\d.]*|bun|deno)$")
+PROTECTED_SCRIPT = {"codex", "divan", "agy"}
+PROTECTED_INTERPRETERS = re.compile(r"^(node|python[\d.]*|bun|deno)$", re.I)
 
 
 @dataclass
@@ -133,7 +133,7 @@ def _cwds(uid: int, pids) -> dict[int, str]:
     if exe:
         try:
             r = subprocess.run([exe, "-nP", "-w", "-a", "-u", str(uid), "-d", "cwd", "-Fpn"],
-                               capture_output=True, text=True, timeout=60)
+                               capture_output=True, encoding="utf-8", errors="replace", timeout=60)
             pid = None
             for line in r.stdout.splitlines():
                 if line.startswith("p"):
@@ -161,7 +161,7 @@ def snapshot(cwds: bool = True) -> list[Proc]:
     uid = os.getuid()
     try:
         r = subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,pgid=,uid=,etime=,stat=,command="],
-                           capture_output=True, text=True, timeout=60)
+                           capture_output=True, encoding="utf-8", errors="replace", timeout=60)
     except (OSError, subprocess.SubprocessError):
         return []
     procs = []
@@ -206,8 +206,31 @@ def _is_protected(p: Proc) -> bool:
     exe = os.path.basename(argv[0])
     if exe in PROTECTED_EXE:
         return True
-    if PROTECTED_INTERPRETERS.match(exe) and len(argv) > 1 and os.path.basename(argv[1]) in PROTECTED_SCRIPT:
-        return True
+    if PROTECTED_INTERPRETERS.match(exe):
+        i = 1
+        while i < len(argv):
+            arg = argv[i]
+            if arg == "-m" and i + 1 < len(argv):
+                mod = argv[i + 1]
+                if mod == "divan" or mod.startswith("divan."):
+                    return True
+                break
+            if arg.startswith("-m") and len(arg) > 2:
+                mod = arg[2:]
+                if mod == "divan" or mod.startswith("divan."):
+                    return True
+                break
+            if arg in ("-c", "--"):
+                break
+            if arg in ("-W", "-X"):
+                i += 2
+                continue
+            if arg.startswith("-"):
+                i += 1
+                continue
+            if os.path.basename(arg) in PROTECTED_SCRIPT:
+                return True
+            break
     return "@anthropic-ai/claude-code" in p.command
 
 

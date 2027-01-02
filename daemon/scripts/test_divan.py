@@ -191,9 +191,10 @@ def fresh_db(name: str) -> DB:
 #: Host, because a machine out of quota and a machine with room are the same
 #: board asked twice.
 ACCOUNTS = {
-    "default-claude": Account(id="default-claude", provider="claude", label="this computer"),
+    "default-claude": Account(id="default-claude", provider="claude", label="this computer",
+                              logged_in=True),
     "acct-2": Account(id="acct-2", provider="claude", label="second", home="/tmp/a2",
-                      created_at=2),
+                      created_at=2, logged_in=True),
 }
 
 

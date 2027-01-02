@@ -1,6 +1,7 @@
 """Account selection regressions with dummy credentials and in-memory providers."""
 import asyncio
 import json
+import time
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,7 +12,7 @@ import pytest
 from divan import accounts as acct, pool, session as sessions
 from divan.config import Config
 from divan.db import DB
-from divan.providers.base import ProviderConfig, TurnResult
+from divan.providers.base import QUOTA_HOLD_S, ProviderConfig, TurnResult
 from divan.providers.codex import CodexError, CodexProvider
 from divan.server import Server
 from divan.session import ChatSession
@@ -479,6 +480,46 @@ def test_codex_structured_auth_failures_and_usage_reset(tmp_path):
     asyncio.run(go())
 
 
+@pytest.mark.parametrize('refused', ['in the turn', 'at the request'])
+def test_a_spent_codex_sign_in_is_recorded_and_skipped_until_it_resets(host, tmp_path, refused):
+    async def go():
+        host.accounts['cx'] = acct.Account('cx', 'codex', 'Codex', home=str(tmp_path / 'cx'),
+                                           logged_in=True, created_at=1)
+        host.accounts['cy'] = acct.Account('cy', 'codex', 'Other', home=str(tmp_path / 'cy'),
+                                           logged_in=True, created_at=2)
+        p = codex(tmp_path)
+
+        async def emit(kind, data, persist):
+            if kind == 'limits':     # what the session does with a provider's report
+                host._remember_limits({'event': 'limits', 'data': {**data, 'account_id': 'cx'}})
+        p.emit = emit
+        p._ensure = AsyncMock()
+        p.close = AsyncMock()
+        now = time.time()
+        week = now + 3 * 86400
+        err = {'message': "You've hit your usage limit. Try again later.", 'codexErrorInfo': 'usageLimitExceeded'}
+
+        async def in_the_turn(method, params):
+            await p._notification('account/rateLimits/updated', {'rateLimits': {
+                'limitId': 'codex',
+                'primary': {'usedPercent': 40, 'windowDurationMins': 300, 'resetsAt': int(now) + 3600},
+                'secondary': {'usedPercent': 100, 'windowDurationMins': 10080, 'resetsAt': int(week)}}})
+            await p._notification('error', {'error': err, 'willRetry': False})
+            await p._notification('turn/completed', {'turn': {'status': 'failed', 'error': err}})
+            return {'turn': {'id': 'dummy'}}
+        p._call = in_the_turn if refused == 'in the turn' else AsyncMock(side_effect=CodexError(err))
+        result = await p.run('Dummy')
+        assert result.is_error and sessions.LIMIT_BLIP_RE.search(result.error)
+        # Its own reset where Codex said when; an hour where it did not.
+        back = int(week) if refused == 'in the turn' else now + QUOTA_HOLD_S
+        st = host.pool.state('cx', 'codex')
+        assert st.blocked and abs(st.until - back) < 5, st
+        assert host.pool.candidates('codex') == ['cy']
+        assert host.db.load_limits()['cx']           # written down, not only in memory
+        assert not host.pool.state('cx', 'codex', back + 60).blocked
+    asyncio.run(go())
+
+
 def test_rpc_preserves_structured_auth_failure(tmp_path):
     async def go():
         p = codex(tmp_path)
@@ -938,6 +979,31 @@ def test_import_replaces_cli_preferred_identity_safely(monkeypatch, tmp_path, fl
     assert json.loads(effective) == new
     assert keychain == {acct.KEYCHAIN_SERVICE: 'dummy-unrelated'}
     assert list(Path(a.home).iterdir()) == [acct._cred_path(a)]
+
+
+@pytest.mark.parametrize('store', ['file', 'keychain'])
+@pytest.mark.parametrize('flow', ['sign-in', 'import'])
+def test_signing_in_again_keeps_the_accounts_mcp_sign_ins(monkeypatch, tmp_path, store, flow):
+    a = acct.Account('a', 'claude', 'Dummy', home=str(tmp_path / 'active'))
+    servers = {'dummy-server|0a1b': {'serverName': 'dummy-server', 'accessToken': 'dummy-mcp'}}
+    old = {'claudeAiOauth': {'accessToken': 'dummy-old', 'expiresAt': 1}, 'mcpOAuth': servers}
+    new = {'claudeAiOauth': {'accessToken': 'dummy-new', 'expiresAt': 2}}
+    keychain = {}
+    if store == 'file':
+        acct._write_credentials(a, old)
+    else:
+        keychain[acct.keychain_service(a)] = json.dumps(old)
+    monkeypatch.setattr(acct, '_keychain_read', keychain.get)
+    monkeypatch.setattr(acct, '_keychain_exists', lambda service: service in keychain)
+    monkeypatch.setattr(acct, '_keychain_delete', lambda service: keychain.pop(service, None))
+    monkeypatch.setattr(acct, 'verify_signed_in', Mock(return_value=(True, '')))
+    if flow == 'sign-in':
+        acct._install_credentials(a, new)      # what a finished browser sign-in installs
+    else:
+        acct.verified_import(a, new)
+    stored = json.loads(acct._cred_path(a).read_text())
+    assert stored['claudeAiOauth'] == new['claudeAiOauth'] and stored['mcpOAuth'] == servers
+    assert not keychain and acct.export_credentials(a) == new
 
 
 @pytest.mark.parametrize('key', ['sk-ant-oat-dummy', 'dummy-api-key'])

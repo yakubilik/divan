@@ -171,8 +171,9 @@ TOOLS: dict[str, tuple[str, dict]] = {
 
 def server() -> dict:
     """How a tool starts this server: the daemon's own interpreter and this
-    package, wherever it is installed, with the working folder left off the
-    import path, so a chat gets the same widgets as the daemon that runs it."""
+    package, wherever it is installed, so a chat gets the same widgets as the
+    daemon that runs it. A CLI starts it in the chat's folder, and `-P`
+    keeps that folder off the import path."""
     return {"command": sys.executable, "args": ["-P", "-m", "divan.widgets"],
             "env": {"PYTHONPATH": str(Path(__file__).resolve().parents[1])}}
 

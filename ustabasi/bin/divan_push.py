@@ -16,7 +16,8 @@ here", because ustabasi treats the two differently — a failed send is a WARN i
 supervisor.log, an absent daemon is simply a Mac without this path and Telegram carries
 the message alone:
 
-    0  delivered to at least one device
+    0  delivered to at least one device (a device Expo refused beside it is
+       said on stderr)
     2  the payload on stdin was not JSON (our bug)
     3  divan is not importable here — no daemon, or the wrong interpreter
     4  no paired device has a push token
@@ -99,14 +100,25 @@ def main() -> int:
         by_body.setdefault(_worded(body, str(spec.get("line") or ""), data.get("kind"),
                                    getattr(d, "lang", "en")), []).append(d.push_token)
 
+    took: list[int] = []
+
     async def send_all() -> None:
         for text, to in by_body.items():
-            await send_push(to, title, text, data)
+            got = await send_push(to, title, text, data)
+            # How many phones Expo took it for; a sender that does not say
+            # (None) leaves the verdict to its warnings alone.
+            if isinstance(got, int):
+                took.append(got)
     asyncio.run(send_all())
-    if problems:
-        print("; ".join(problems)[:300], file=sys.stderr)
+    reached = sum(took)
+    if not reached and (problems or took):
+        print("; ".join(problems or ["no device took it"])[:300], file=sys.stderr)
         return 5
-    print(f"pushed to {len(tokens)} device(s)")
+    if problems:
+        # Delivered, so not a failure: a phone whose app was removed is
+        # refused beside the ones that took it.
+        print(f"not every device took it: {'; '.join(problems)}"[:300], file=sys.stderr)
+    print(f"pushed to {reached if took else len(tokens)} device(s)")
     return 0
 
 

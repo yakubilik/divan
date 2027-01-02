@@ -35,6 +35,9 @@ url, token = os.environ["FAKE_URL"], os.environ["FAKE_TOKEN"]
 signed_in = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") == token and not os.environ.get("FAKE_REJECT")
 args = sys.argv[1:]
 if args == ["setup-token"]:
+    if os.environ.get("FAKE_RUNS"):
+        with open(os.environ["FAKE_RUNS"], "a") as runs:
+            runs.write("setup-token\n")
     w = sys.stdout.write
     w("\x1b[?25l\x1b[2KWelcome\x1b[9Gto\x1b[12GClaude\x1b[19GCode\x1b[24Gv2.1.334\r\n")
     w("This\x1b[6Gwill guide you through long-lived (1-year) auth token setup for your Claude account.\r\n")
@@ -56,6 +59,9 @@ if args == ["setup-token"]:
     w("\r\nStore\x1b[7Gthis token securely. You won't be able to see it again." + echo + "\r\n")
     sys.stdout.flush()
 elif args[:1] == ["-p"]:
+    if os.environ.get("FAKE_OFFLINE"):
+        print("API Error: Connection error.")
+        sys.exit(1)
     if signed_in and os.environ.get("FAKE_LIMIT"):
         print("You've hit your 5-hour limit · resets 2:10am (Europe/Istanbul)")
         sys.exit(1)
@@ -149,6 +155,65 @@ def test_the_token_method_keeps_the_token_for_a_year_and_says_it_nowhere(
         assert any("valid for 1 year" in line for line in dump), dump
     said = json.dumps(events(s)) + "\n".join(
         r.getMessage() + str(r.args) for r in caplog.records)
+    for piece in (TOKEN, TOKEN[24:48], TOKEN[-12:]):
+        assert piece not in said
+
+
+@pytest.mark.parametrize("why", ["a chat is busy on it", "the check could not be made"])
+def test_a_token_that_could_not_be_kept_is_tried_again_without_another_browser_sign_in(
+        fake_claude, tmp_path, monkeypatch, caplog, why):
+    runs = tmp_path / "runs"
+    monkeypatch.setenv("FAKE_RUNS", str(runs))
+    a = acct.Account("claude-0a1b2c", "claude", "Work", home=str(tmp_path / "work"))
+    s = host(tmp_path, accounts=[a])
+    s.db = SimpleNamespace(get_chat=lambda cid: None)
+    dev = SimpleNamespace(id="d1", name="Dummy phone", tunnel=False)
+    busy = SimpleNamespace(chat_id="c1", _provider_owner=f"claude:{a.id}", _provider_quota_owner=None,
+                           is_busy=lambda: True, _wake=None, _renaming=None, _recapping=None,
+                           _reviewing=None, _noting=None, recheck_pool=lambda: None)
+    caplog.set_level(logging.DEBUG)
+
+    async def go():
+        if why == "a chat is busy on it":
+            # Known before the browser opens: said then, and nothing is run.
+            s.sessions.sessions["c1"] = busy
+            with pytest.raises(Err) as refused:
+                await s.h_account_login(dev, {"account_id": a.id, "method": "token"}, None)
+            assert refused.value.code == "busy" and not runs.exists()
+            del s.sessions.sessions["c1"]
+        await s.h_account_login(dev, {"account_id": a.id, "method": "token"}, None)
+        await wait_for(s, "account.login.prompt")
+        if why == "a chat is busy on it":
+            s.sessions.sessions["c1"] = busy           # a chat started meanwhile
+        else:
+            monkeypatch.setenv("FAKE_OFFLINE", "1")
+        await s.h_account_login_submit(dev, {"account_id": a.id, "code": CODE})
+        first = await wait_for(s, "account.login.done")
+        staged = Path(a.home) / ".divan-login" / acct.STAGED_TOKEN
+        assert staged.stat().st_mode & 0o077 == 0          # kept for this user alone
+        first_ends = json.loads(staged.read_text())["expires_at"]
+        s.sessions.sessions.pop("c1", None)
+        monkeypatch.setenv("FAKE_OFFLINE", "1")
+        await s.h_account_login(dev, {"account_id": a.id, "method": "token"}, None)
+        second = await wait_for(s, "account.login.done", 2)
+        assert not second["ok"] and second["error_code"] == "login_incomplete"
+        assert json.loads(staged.read_text())["expires_at"] == first_ends
+        monkeypatch.delenv("FAKE_OFFLINE", raising=False)
+        await s.h_account_login(dev, {"account_id": a.id, "method": "token"}, None)
+        return first, first_ends, await wait_for(s, "account.login.done", 3)
+
+    made = time.time()
+    first, first_ends, third = asyncio.run(go())
+    assert not first["ok"] and first["retryable"]
+    assert first["error_code"] == ("busy" if why == "a chat is busy on it" else "login_incomplete")
+    kept = s.accounts[a.id]
+    assert third["ok"] and kept.api_key == TOKEN and kept.logged_in
+    assert kept.key_expires_at == first_ends
+    assert runs.read_text().splitlines() == ["setup-token"]       # the browser was opened once
+    assert made + acct.TOKEN_LIFE_S - 5 < kept.key_expires_at < made + acct.TOKEN_LIFE_S + 60
+    assert len([e for e in events(s) if e.get("event") == "account.login.prompt"]) == 1
+    assert not (Path(a.home) / ".divan-login").exists()
+    said = json.dumps(events(s)) + "\n".join(r.getMessage() + str(r.args) for r in caplog.records)
     for piece in (TOKEN, TOKEN[24:48], TOKEN[-12:]):
         assert piece not in said
 

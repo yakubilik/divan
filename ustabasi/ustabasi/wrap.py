@@ -65,6 +65,21 @@ def _install_relay() -> None:
         signal.signal(s, relay)
 
 
+def _open_private(path: Path, mode: str = "ab", *, truncate: bool = False):
+    flags = os.O_WRONLY | os.O_CREAT | (os.O_TRUNC if truncate else os.O_APPEND)
+    fd = os.open(path, flags, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+    except OSError:
+        pass
+    return os.fdopen(fd, mode)
+
+
+def _write_private_text(path: Path, text: str) -> None:
+    with _open_private(path, "w", truncate=True) as fh:
+        fh.write(text)
+
+
 def _nudge(argv: list[str] | None, run_dir: Path) -> subprocess.Popen | None:
     """Tell the supervisor the stage is over, rather than let it find out.
 
@@ -99,7 +114,7 @@ def _nudge(argv: list[str] | None, run_dir: Path) -> subprocess.Popen | None:
         # Not on stderr.log: that file is read back as the run's own output, and a
         # failure to ring a bell is not something the run did.
         try:
-            (run_dir / "nudge.error").write_text(repr(e))
+            _write_private_text(run_dir / "nudge.error", repr(e))
         except OSError:
             pass
 
@@ -160,15 +175,25 @@ def is_own_result(line: bytes) -> bool:
     return bool(obj.get("num_turns") or obj.get("duration_api_ms"))
 
 
-def _end_on_result(stdout_path: Path, wfd: int | None, proc: subprocess.Popen, state: dict) -> None:
+def _has_followup_turn(stdout_path: Path, offset: int) -> bool:
+    """Whether stdout grew past `offset` with a non-empty stream line that is not a result."""
+    try:
+        with open(stdout_path, "rb") as fh:
+            fh.seek(offset)
+            extra = fh.read()
+    except OSError:
+        return False
+    return any(ln.strip() and not is_own_result(ln) for ln in extra.splitlines())
+
+
+def _end_on_result(stdout_path: Path, wfd: int | None, proc: subprocess.Popen, state: dict,
+                   fifo_path: Path | None = None) -> None:
     """End the run once it has reported: close the input, then make sure it really stops.
 
     A stream input has no end of its own, so the session would otherwise sit waiting for
-    another message for ever. Closing the write end is the polite ask; a session reading a
-    FIFO does not always take it (a closed pipe it does), so after a grace period the child
-    is asked to stop and then made to. Everything the supervisor reads — the result line and
-    its structured output — is already on disk by then, so `state["reported"]` is what says
-    the run succeeded, not the exit status of a process we stopped on purpose.
+    another message for ever. Unlinking the FIFO and closing the write end shuts the door on
+    late `say` calls so they fall back to notes; if an earlier `say` was already buffered and
+    starts a follow-up turn, the watch waits for that turn's result instead of cutting it off.
     """
     seen = 0
     tail = b""
@@ -185,18 +210,43 @@ def _end_on_result(stdout_path: Path, wfd: int | None, proc: subprocess.Popen, s
         tail += chunk
         lines = tail.split(b"\n")
         tail = lines.pop()
-        if any(is_own_result(ln) for ln in lines):
-            time.sleep(1.0)          # let the result line be flushed in full
-            state["reported"] = True
+        last_res = max((i for i, ln in enumerate(lines) if is_own_result(ln)), default=-1)
+        if last_res >= 0:
+            if fifo_path is not None:
+                try:
+                    fifo_path.unlink()
+                except OSError:
+                    pass
+                fifo_path = None
+            if any(ln.strip() for ln in lines[last_res + 1:]):
+                try:
+                    if wfd is not None:
+                        os.close(wfd)
+                        wfd = None
+                except OSError:
+                    wfd = None
+                continue
+            time.sleep(1.0)          # let the result line (or a buffered follow-up turn) flush
             try:
                 if wfd is not None:
                     os.close(wfd)
+                    wfd = None
             except OSError:
-                pass
+                wfd = None
+            if _has_followup_turn(stdout_path, seen):
+                continue
+            state["reported"] = True
+            restarted = False
             for _ in range(EXIT_GRACE_SECONDS):
                 if proc.poll() is not None:
                     return
+                if _has_followup_turn(stdout_path, seen):
+                    state["reported"] = False
+                    restarted = True
+                    break
                 time.sleep(1.0)
+            if restarted:
+                continue
             for stop in (proc.terminate, proc.kill):
                 try:
                     stop()
@@ -229,7 +279,7 @@ def _stop_on(run_dir: Path, needles: list[str], proc: subprocess.Popen) -> None:
                     continue          # an event: the model's own words, not the CLI's
                 hit = next((n for n in want if n in line), None)
                 if hit:
-                    with open(run_dir / "stderr.log", "ab") as err:
+                    with _open_private(run_dir / "stderr.log", "ab") as err:
                         err.write(b"wrap: stopped, the run waits for a sign-in: " + line[:300] + b"\n")
                     for stop in (proc.terminate, proc.kill):
                         try:
@@ -274,7 +324,7 @@ def _watch_browsers(run_dir: Path, proc: subprocess.Popen, every: float) -> None
             new = [p for p in procs if p.pid in mine and reap.browser_name(p)
                    and abs(seen.get(p.pid, -1e9) - p.started) > 5]
             if new:
-                with open(path, "a") as fh:
+                with _open_private(path, "a") as fh:
                     for p in new:
                         seen[p.pid] = p.started
                         fh.write(json.dumps({"pid": p.pid, "started": p.started,
@@ -336,11 +386,12 @@ def main() -> int:
         if key:
             env["CLAUDE_CODE_OAUTH_TOKEN" if key.startswith("sk-ant-oat") else "ANTHROPIC_API_KEY"] = key
     _install_relay()
-    with open(run_dir / "stdout.log", "ab") as out, open(run_dir / "stderr.log", "ab") as err:
+    with _open_private(run_dir / "stdout.log", "ab") as out, _open_private(run_dir / "stderr.log", "ab") as err:
         stdin = subprocess.DEVNULL
         rfd = wfd = None
-        if spec.get("stdin_fifo"):
-            rfd, wfd = open_fifo(Path(spec["stdin_fifo"]))
+        fifo_path = Path(spec["stdin_fifo"]) if spec.get("stdin_fifo") else None
+        if fifo_path is not None:
+            rfd, wfd = open_fifo(fifo_path)
             stdin = rfd
         elif spec.get("stdin_file"):
             stdin = open(spec["stdin_file"], "rb")
@@ -349,7 +400,7 @@ def main() -> int:
         try:
             proc = subprocess.Popen(spec["argv"], cwd=spec["cwd"], env=env, stdin=stdin, stdout=out, stderr=err)
             try:
-                (run_dir / "agent.pid").write_text(str(proc.pid))
+                _write_private_text(run_dir / "agent.pid", str(proc.pid))
             except OSError:
                 pass
             if wfd is not None:
@@ -360,7 +411,7 @@ def main() -> int:
             if wfd is not None or spec.get("stdin_file"):
                 # a run fed from a file (agy) ends by itself, unless something it
                 # started keeps it alive after it has reported: the same watch ends it then
-                threading.Thread(target=_end_on_result, args=(run_dir / "stdout.log", wfd, proc, state),
+                threading.Thread(target=_end_on_result, args=(run_dir / "stdout.log", wfd, proc, state, fifo_path),
                                  daemon=True).start()
             if spec.get("stop_on"):
                 threading.Thread(target=_stop_on, args=(run_dir, list(spec["stop_on"]), proc), daemon=True).start()
@@ -375,6 +426,11 @@ def main() -> int:
         except _Killed as k:
             # Killed from outside, so the supervisor already knows and has counted it:
             # no exit.code, exactly as before — it only means "this run reported back".
+            if fifo_path is not None:
+                try:
+                    fifo_path.unlink()
+                except OSError:
+                    pass
             if proc is not None:
                 try:
                     proc.kill()
@@ -386,9 +442,15 @@ def main() -> int:
         except Exception as e:  # noqa: BLE001
             err.write(f"wrap: failed to start: {e}\n".encode())
             code = 127
+        finally:
+            if fifo_path is not None:
+                try:
+                    fifo_path.unlink()
+                except OSError:
+                    pass
     # Order matters: the exit code is what a pass reads, so it has to be on disk before
     # anything is told to come and read it.
-    (run_dir / "exit.code").write_text(str(code))
+    _write_private_text(run_dir / "exit.code", str(code))
     _nudge(spec.get("nudge"), run_dir)
     return code
 
