@@ -68,9 +68,14 @@ def daemon(name):
         while True:
             m = await receive(); n += len(m.get("body") or b"")
             if not m.get("more_body"): break
+        if scope["path"] == "/hang":
+            await asyncio.sleep(10)
         out = json.dumps({"who": name, "path": scope["raw_path"].decode(), "q": scope["query_string"].decode(), "n": n,
                           "ip": h.get("cf-connecting-ip"), "host": h.get("host"), "auth": h.get("authorization"), "m": scope["method"]}).encode()
-        await send({"type": "http.response.start", "status": 206, "headers": [(b"content-type", b"application/json"), (b"set-cookie", b"a=1"), (b"set-cookie", b"b=2")]})
+        await send({"type": "http.response.start", "status": 206, "headers": [
+            (b"content-type", b"application/json"), (b"set-cookie", b"a=1"), (b"set-cookie", b"b=2"),
+            (b"cache-control", b"public, max-age=31536000"), (b"cdn-cache-control", b"public"),
+            (b"expires", b"Wed, 01 Jan 2099 00:00:00 GMT"), (b"surrogate-control", b"max-age=3600")]})
         await send({"type": "http.response.body", "body": out})
     return app
 
@@ -97,6 +102,10 @@ async def main():
         check((j["who"], r2.json()["who"]) == ("a", "b"), "each mail reaches its own daemon, over one connection", (r1.text, r2.text))
         check((j["path"], j["q"], j["ip"], j["auth"], r1.status_code) == ("/x%2Fy/z", "q=1%20", "203.0.113.5", "Bearer d", 206) and r1.headers.get_list("set-cookie") == ["a=1", "b=2"]
               and j["host"] == f"127.0.0.1:{front[2]}", "the request and the answer pass unchanged", r1.text)
+        check(r1.headers.get("cache-control") == "private, no-store"
+              and not any(k in r1.headers for k in ("expires", "cdn-cache-control", "surrogate-control")),
+              "responses on the shared hostname are marked private, no-store and drop upstream cache headers",
+              dict(r1.headers))
         async def gen():
             for _ in range(50): yield b"x" * 65536
         r = await c.post(base + "/upload", headers=H(token("a@x.com")), content=gen())
@@ -171,6 +180,79 @@ async def main():
         check((await who(token("b@x.com"))).status_code == 502, "a daemon that is down is said so")
         conf.write_text("{"); os.utime(conf, (2, 2))
         check((await who(token("b@x.com"))).status_code == 403, "a broken file lets nobody in")
+
+        # Separate per-person far connection pools, disconnect cancellation, and code-update exit.
+        fake_repo = TMP / "checkout"
+        (fake_repo / ".git/refs/heads").mkdir(parents=True)
+        (fake_repo / ".git/HEAD").write_text("ref: refs/heads/main\n")
+        (fake_repo / ".git/refs/heads/main").write_text("1" * 40 + "\n")
+        code_changed = asyncio.Event()
+        conf2 = TMP / "doors2.json"
+        from divan import config as config_mod
+        orig_cfg_dir = config_mod.CONFIG_DIR
+        config_mod.CONFIG_DIR = TMP / "home-c"; id_c = linkmod.Identity.load()
+        config_mod.CONFIG_DIR = TMP / "home-d"; id_d = linkmod.Identity.load()
+        config_mod.CONFIG_DIR = orig_cfg_dir
+        over_c = linkmod.Door(cfg, id_c, ("127.0.0.1", a[2]))
+        over_d = linkmod.Door(cfg, id_d, ("127.0.0.1", b[2]))
+        await over_c.start("127.0.0.1", 0)
+        await over_d.start("127.0.0.1", 0)
+        routes = {}
+        for mail, ov in (("c@x.com", over_c), ("d@x.com", over_d)):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                await door.pair(linkmod.pair_link(ov.identity.fp, linkmod.mint_code("door"),
+                                                  [f"127.0.0.1:{ov.ports[0]}"], mail))
+            routes[mail] = json.loads(buf.getvalue())
+        conf2.write_text(json.dumps({"team": "team", "aud": "aud1", "people": routes}))
+        app2 = door.Door(conf2, TunnelAccess(fetch=keys), far_max_connections=2, far_read_timeout=1.5,
+                         far_pool_timeout=0.25, checkout=fake_repo, on_code_change=code_changed.set,
+                         code_check_interval=0.05)
+        front2 = await serve(app2)
+        base2 = f"http://127.0.0.1:{front2[2]}"
+        held = [asyncio.create_task(c.get(base2 + "/hang", headers=H(token("c@x.com")), timeout=5.0))
+                for _ in range(2)]
+        await asyncio.sleep(0.12)
+        other_ok = await c.get(base2 + "/ok", headers=H(token("d@x.com")), timeout=2.0)
+        third_c = await c.get(base2 + "/ok", headers=H(token("c@x.com")), timeout=2.0)
+        check(other_ok.status_code == 206 and other_ok.json()["who"] == "b" and third_c.status_code == 502,
+              "each far Divan has its own capped pool with a pool timeout, leaving other far people unblocked",
+              (other_ok.status_code, third_c.status_code))
+        for h_task in held:
+            h_task.cancel()
+        await asyncio.gather(*held, return_exceptions=True)
+
+        # Direct ASGI disconnect cancels a waiting upstream request without a body.
+        disc_ev = asyncio.Event()
+        sent_frames = []
+        reqs_seen = [False]
+        async def fake_recv():
+            if not reqs_seen[0]:
+                reqs_seen[0] = True
+                return {"type": "http.request", "body": b"", "more_body": False}
+            await disc_ev.wait()
+            return {"type": "http.disconnect"}
+        async def fake_send(msg):
+            sent_frames.append(msg)
+        scope_hang = {
+            "type": "http", "method": "GET", "path": "/hang", "raw_path": b"/hang", "query_string": b"",
+            "headers": [(b"cf-connecting-ip", b"203.0.113.5"),
+                        (b"cf-access-jwt-assertion", token("c@x.com").encode())],
+        }
+        req_task = asyncio.create_task(app2(scope_hang, fake_recv, fake_send))
+        await asyncio.sleep(0.1)
+        disc_ev.set()
+        await asyncio.wait_for(req_task, timeout=1.0)
+        check(not sent_frames, "client disconnect cancels an in-flight upstream request promptly", sent_frames)
+
+        (fake_repo / ".git/refs/heads/main").write_text("2" * 40 + "\n")
+        await asyncio.wait_for(code_changed.wait(), timeout=1.0)
+        check(code_changed.is_set(), "updating the checkout's HEAD notifies the door to exit for restart")
+
+        front2[0].should_exit = True
+        await front2[1]
+        await over_c.close()
+        await over_d.close()
     for s, t, _ in (front, a, b): s.should_exit = True
     await asyncio.gather(*(t for _, t, _ in (front, a, b)))
 

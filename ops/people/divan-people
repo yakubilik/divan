@@ -121,7 +121,21 @@ class Install:
         if self.prefix:
             return os.getuid(), os.getgid()
         u, g = owner.split(":")
-        return pwd.getpwnam(u).pw_uid, grp.getgrnam(g).gr_gid
+        try:
+            uid = pwd.getpwnam(u).pw_uid
+        except KeyError:
+            if self.dry:
+                uid = -1
+            else:
+                raise Failed(f"user {u} is not on this computer") from None
+        try:
+            gid = grp.getgrnam(g).gr_gid
+        except KeyError:
+            if self.dry:
+                gid = -1
+            else:
+                raise Failed(f"group {g} is not on this computer") from None
+        return uid, gid
 
     def ensure_dir(self, path: str, owner: str, mode: int) -> None:
         p = self.P(path)
@@ -360,6 +374,16 @@ class Install:
                         time.sleep(1)
                     raise Failed(f"launchctl would not load {label}")
                 self.did(f"job {label}: {'written and loaded' if not same else 'loaded'}", load)
+            elif label == AGENT_PREFIX + "door" and not self.prefix and not self.dry:
+                stamp = state / "door.commit"
+                head = run(["git", "-C", v["CHECKOUT"], "rev-parse", "HEAD"], check=False).stdout.strip()
+                try:
+                    running = stamp.read_text(encoding="utf-8").strip() if stamp.is_file() else head
+                except OSError:
+                    running = head
+                if head and running and running != head:
+                    self.did(f"job {label}: restarted on current checkout",
+                             lambda label=label: self.launchctl("kickstart", "-k", f"gui/{os.getuid()}/{label}"))
 
     def launchctl(self, *args) -> bool:
         if self.prefix:
