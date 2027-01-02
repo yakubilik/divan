@@ -202,18 +202,13 @@ free_port() {
 }
 
 # Run a command as the person, with nothing of the caller's environment or
-# terminal, in a session of its own and under a hard process-group time limit.
+# terminal, in a session of its own and under a hard process-group time limit
+# enforced by a root-owned supervisor outside sudo.
 as_person() {
   local name=$1 timeout=${AS_PERSON_TIMEOUT:-120}; shift
   local -a cmd=(
-    sudo -u "$name" -H /usr/bin/env -i
-    HOME="/Users/$name" USER="$name" LOGNAME="$name" SHELL=/bin/zsh
-    PATH="/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:/Users/$name/.local/bin"
-    DIVAN_HOME="/Users/$name/.divan" LANG=en_US.UTF-8 CHROME="$CHROME"
-    DIVAN_HERMES_ROOT="$HERMES" HERMES_HOME="/Users/$name/.hermes"
-    HERMES_INSTALL_STATE_DIR="/Users/$name/.hermes/install-state"
     /usr/bin/perl -e '
-      use POSIX;
+      use POSIX qw(:sys_wait_h);
       my $limit = shift @ARGV;
       my $p = fork();
       die "fork: $!" unless defined $p;
@@ -221,20 +216,57 @@ as_person() {
         POSIX::setsid() >= 0 or die "setsid: $!";
         exec @ARGV or POSIX::_exit(127);
       }
+      sub groups_under {
+        my ($root_pid) = @_;
+        my (%kids, %pg);
+        $pg{$root_pid} = $root_pid;
+        if (open my $ps, "-|", "/bin/ps", "-axo", "pid=,ppid=,pgid=") {
+          while (<$ps>) {
+            if (/^\s*(\d+)\s+(\d+)\s+(\d+)/) {
+              push @{$kids{$2 + 0}}, $1 + 0;
+              $pg{$1 + 0} = $3 + 0;
+            }
+          }
+          close $ps;
+        }
+        my @q = ($root_pid);
+        my %seen = ($root_pid => 1);
+        my %g = ($root_pid => 1);
+        while (my $c = shift @q) {
+          $g{$pg{$c}} = 1 if $pg{$c};
+          for my $k (@{$kids{$c} || []}) {
+            next if $seen{$k}++;
+            push @q, $k;
+          }
+        }
+        return keys %g;
+      }
       if ($limit > 0) {
         $SIG{ALRM} = sub {
-          kill "TERM", -$p;
+          my @gs = groups_under($p);
+          for my $g (@gs) { kill "TERM", -$g; kill "CONT", -$g; }
           select(undef, undef, undef, 0.2);
-          kill "KILL", -$p;
-          waitpid($p, 0);
-          exit 124;
+          my %all = map { $_ => 1 } (@gs, groups_under($p));
+          for my $g (keys %all) { kill "KILL", -$g; }
+          for (1..10) {
+            last if waitpid($p, WNOHANG) != 0;
+            select(undef, undef, undef, 0.05);
+          }
+          POSIX::_exit(124);
         };
         alarm($limit);
       }
-      waitpid($p, 0);
+      while (waitpid($p, 0) < 0) {}
       alarm(0);
       exit(($? & 127) ? (128 + ($? & 127)) : ($? >> 8));
-    ' "$timeout" "$@"
+    ' "$timeout"
+    sudo -u "$name" -H /usr/bin/env -i
+    HOME="/Users/$name" USER="$name" LOGNAME="$name" SHELL=/bin/zsh
+    PATH="/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:/Users/$name/.local/bin"
+    DIVAN_HOME="/Users/$name/.divan" LANG=en_US.UTF-8 CHROME="$CHROME"
+    DIVAN_HERMES_ROOT="$HERMES" HERMES_HOME="/Users/$name/.hermes"
+    HERMES_INSTALL_STATE_DIR="/Users/$name/.hermes/install-state"
+    "$@"
   )
   if [ -t 0 ]; then
     if [ -t 1 ] || [ -t 2 ]; then

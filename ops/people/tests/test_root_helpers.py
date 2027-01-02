@@ -394,16 +394,32 @@ check((app / "a").read_text() == "mine" and git("rev-parse", "origin/main", cwd=
 # --- divan-person as_person: detached session, no terminal, system PATH, process-group timeout ---
 print("divan-person: as_person isolation and timeout")
 import pty, signal, sqlite3, time
-fake_home = TMP / "ashome"
-(fake_home / ".local/bin").mkdir(parents=True)
-(fake_home / ".local/bin/id").write_text("#!/bin/sh\necho local-id-ran\n")
-(fake_home / ".local/bin/id").chmod(0o755)
+as_bin = TMP / "asbin"; as_bin.mkdir()
+sudo_meta = TMP / "sudo.meta"
+# A stand-in sudo on PATH: records that setsid() already ran before sudo was
+# entered and that its parent is the Perl supervisor outside sudo; when
+# FAKE_SUDO_PTY=1, starts a second session of its own like sudo use_pty.
+(as_bin / "sudo").write_text(f"""#!/usr/bin/python3 -I
+import os, sys
+with open({str(sudo_meta)!r}, "w") as f:
+    f.write(f"pid={{os.getpid()}} ppid={{os.getppid()}} sid={{os.getsid(0)}} pgid={{os.getpgrp()}}\\n")
+args = sys.argv[4:]  # drop -u NAME -H
+if os.environ.get("FAKE_SUDO_SETSID") == "1":
+    p = os.fork()
+    if p == 0:
+        os.setsid()
+        os.execvp(args[0], args)
+    _, st = os.waitpid(p, 0)
+    sys.exit(os.waitstatus_to_exitcode(st))
+os.execvp(args[0], args)
+""")
+(as_bin / "sudo").chmod(0o755)
 master_fd, slave_fd = pty.openpty()
 pty_script = (
     LIB + "set -euo pipefail\n"
-    f'sudo() {{ shift 3; "$@"; }}\n'
+    f'export PATH="{as_bin}:$PATH"\n'
     f'as_person {ME} /bin/sh -c \''
-    f'PATH="/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:{fake_home}/.local/bin"; '
+    'echo "as_path=$PATH"; '
     'echo "which_id=$(command -v id)"; '
     '/usr/bin/python3 -c "'
     'import fcntl, os, termios; '
@@ -432,14 +448,20 @@ while True:
 os.close(master_fd)
 proc.wait(timeout=10)
 pty_out = b"".join(pty_chunks).decode("utf-8", "replace")
+meta_vals = dict(kv.split("=") for kv in sudo_meta.read_text().strip().split()) if sudo_meta.exists() else {}
+as_path = next((ln.split("=", 1)[1].strip() for ln in pty_out.splitlines() if ln.startswith("as_path=")), "")
 check(proc.returncode == 0 and "which_id=/usr/bin/id" in pty_out
+      and "/usr/bin:" in as_path and f"/Users/{ME}/.local/bin" in as_path
+      and as_path.index("/usr/bin") < as_path.index(f"/Users/{ME}/.local/bin")
+      and meta_vals.get("pid") == meta_vals.get("sid") == meta_vals.get("pgid")
       and "tty=(False, False, False)" in pty_out and "dev_tty=closed tiocsti=refused" in pty_out,
-      "as_person detaches from the caller's terminal, hides tty descriptors, and puts system folders first in PATH",
-      pty_out)
+      "as_person runs setsid() before sudo, hides tty descriptors, and puts /usr/bin before ~/.local/bin in PATH",
+      pty_out + " meta=" + str(meta_vals))
 
 pid_file = TMP / "child.pid"
 t0 = time.monotonic()
-r = bash(LIB + f'sudo() {{ shift 3; "$@"; }}\nAS_PERSON_TIMEOUT=1 as_person {ME} /bin/sh -c '
+r = bash(LIB + f'export PATH="{as_bin}:$PATH"; export FAKE_SUDO_SETSID=1\n'
+         f'AS_PERSON_TIMEOUT=1 as_person {ME} /bin/sh -c '
          f'\'sleep 30 & echo $! > "{pid_file}"; wait\'')
 dt = time.monotonic() - t0
 bg_pid = int(pid_file.read_text().strip()) if pid_file.exists() else -1
@@ -448,7 +470,31 @@ try:
 except OSError:
     alive = False
 check(r.returncode == 124 and dt < 5 and bg_pid > 0 and not alive,
-      "a hung command run as a person times out and its whole process group is ended", f"rc={r.returncode} dt={dt:.2f} alive={alive}")
+      "the outer supervisor times out and ends every descendant process group, including across a nested sudo session",
+      f"rc={r.returncode} dt={dt:.2f} alive={alive}")
+
+# Also verify update-people.sh's run_timed does not hang in waitpid or pipe EOF when kill returns EPERM (setuid sudo).
+eperm_dir = TMP / "perl_eperm"; eperm_dir.mkdir()
+(eperm_dir / "NoKill.pm").write_text("package NoKill;\nuse POSIX ();\nBEGIN { *CORE::GLOBAL::kill = sub { $! = POSIX::EPERM; return 0 }; }\n1;\n")
+eperm_pid = TMP / "eperm.pid"
+up_timed_src = (HERE / "update-people.sh").read_text().split("# The root helpers and site.conf", 1)[0].split("HELPER_TIMEOUT=", 1)[1]
+t0 = time.monotonic()
+r_ep = bash(
+    "HELPER_TIMEOUT=" + up_timed_src + "\n"
+    f'out=$(PERL5OPT="-I{eperm_dir} -MNoKill" run_timed 1 /bin/sh -c \'echo partial-line; echo $$ > "{eperm_pid}"; exec sleep 30\')\n'
+    'rc=$?\n'
+    'printf "rc=%s out=%s\\n" "$rc" "$out"\n'
+)
+dt_ep = time.monotonic() - t0
+ep_pid = int(eperm_pid.read_text().strip()) if eperm_pid.exists() else -1
+if ep_pid > 0:
+    try:
+        os.kill(ep_pid, signal.SIGKILL)
+    except OSError:
+        pass
+check("rc=124 out=partial-line" in r_ep.stdout and dt_ep < 5,
+      "run_timed returns 124 promptly via WNOHANG without hanging on waitpid or stdout pipes when kill gets EPERM",
+      f"dt={dt_ep:.2f} stdout={r_ep.stdout!r} stderr={r_ep.stderr!r}")
 
 # --- divan-person: FIFOs in a person's home never block setup ----------------------------
 print("divan-person: non-regular files in home")

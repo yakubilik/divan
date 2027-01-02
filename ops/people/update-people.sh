@@ -30,32 +30,81 @@ LOG=${UPDATE_PEOPLE_LOG:-$STATE/update-people.log}
 say() { echo "$(stamp) $*" >> "$LOG"; }
 
 # Run a helper call in its own process group with a hard time limit, so one
-# person's hung process never holds up updates for everybody else.
+# person's hung process never holds up updates for everybody else. When the
+# caller is non-root and the child is setuid sudo, kill returns EPERM: WNOHANG
+# and owned output pipes ensure the caller still moves on with exit 124.
+TIMED_PERL='
+  use POSIX qw(:sys_wait_h);
+  my $limit = shift @ARGV;
+  pipe(my $or, my $ow) or die "pipe: $!";
+  pipe(my $er, my $ew) or die "pipe: $!";
+  my $p = fork();
+  die "fork: $!" unless defined $p;
+  if ($p == 0) {
+    POSIX::setsid() >= 0 or die "setsid: $!";
+    close $or; close $er;
+    open(STDOUT, ">&", $ow) or POSIX::_exit(126);
+    open(STDERR, ">&", $ew) or POSIX::_exit(126);
+    close $ow; close $ew;
+    exec @ARGV or POSIX::_exit(127);
+  }
+  close $ow; close $ew;
+  if ($limit > 0) {
+    $SIG{ALRM} = sub {
+      kill "TERM", -$p;
+      kill "CONT", -$p;
+      select(undef, undef, undef, 0.2);
+      kill "KILL", -$p;
+      for (1..6) {
+        last if waitpid($p, WNOHANG) != 0;
+        select(undef, undef, undef, 0.05);
+      }
+      POSIX::_exit(124);
+    };
+    alarm($limit);
+  }
+  my %open = (fileno($or) => [$or, \*STDOUT], fileno($er) => [$er, \*STDERR]);
+  my ($reaped, $status) = (0, 0);
+  while (keys %open) {
+    my $rin = "";
+    for my $fd (keys %open) { vec($rin, $fd, 1) = 1; }
+    my $n = select(my $rout = $rin, undef, undef, $reaped ? 0 : 0.1);
+    if ($n > 0) {
+      for my $fd (keys %open) {
+        next unless vec($rout, $fd, 1);
+        my $buf = "";
+        my $r = sysread($open{$fd}[0], $buf, 4096);
+        if (!$r) {
+          close $open{$fd}[0];
+          delete $open{$fd};
+        } else {
+          my $off = 0;
+          while ($off < $r) {
+            my $w = syswrite($open{$fd}[1], $buf, $r - $off, $off);
+            last unless defined $w && $w > 0;
+            $off += $w;
+          }
+        }
+      }
+    } elsif ($reaped) {
+      for my $fd (keys %open) { close $open{$fd}[0]; }
+      %open = ();
+    }
+    if (!$reaped && waitpid($p, WNOHANG) > 0) {
+      $reaped = 1;
+      $status = $?;
+    }
+  }
+  if (!$reaped) {
+    while (waitpid($p, 0) < 0) {}
+    $status = $?;
+  }
+  alarm(0);
+  exit(($status & 127) ? (128 + ($status & 127)) : ($status >> 8));
+'
 run_timed() {
   local limit=$1; shift
-  /usr/bin/perl -e '
-    use POSIX;
-    my $limit = shift @ARGV;
-    my $p = fork();
-    die "fork: $!" unless defined $p;
-    if ($p == 0) {
-      POSIX::setsid() >= 0 or die "setsid: $!";
-      exec @ARGV or POSIX::_exit(127);
-    }
-    if ($limit > 0) {
-      $SIG{ALRM} = sub {
-        kill "TERM", -$p;
-        select(undef, undef, undef, 0.2);
-        kill "KILL", -$p;
-        waitpid($p, 0);
-        exit 124;
-      };
-      alarm($limit);
-    }
-    waitpid($p, 0);
-    alarm(0);
-    exit(($? & 127) ? (128 + ($? & 127)) : ($? >> 8));
-  ' "$limit" "$@"
+  /usr/bin/perl -e "$TIMED_PERL" "$limit" "$@"
 }
 
 # The root helpers and site.conf, against what the checkout would install:
@@ -154,21 +203,9 @@ if [ "${1:-}" != mirrors ] && [[ "$helper_usage" == *"repos NAME"* ]]; then
     mkdir "$lock" 2>/dev/null || continue           # their last one is still going
     # A session of its own: launchd ends what is left in the job's group.
     /usr/bin/perl -e 'use POSIX; POSIX::setsid(); exec @ARGV or die' /bin/sh -c '
-      { /usr/bin/perl -e '\''
-          use POSIX;
-          my $limit = shift @ARGV;
-          my $p = fork();
-          die unless defined $p;
-          if ($p == 0) { POSIX::setsid() >= 0 or die; exec @ARGV or POSIX::_exit(127); }
-          if ($limit > 0) {
-            $SIG{ALRM} = sub { kill "TERM", -$p; select(undef, undef, undef, 0.2); kill "KILL", -$p; waitpid($p, 0); exit 124; };
-            alarm($limit);
-          }
-          waitpid($p, 0); alarm(0);
-          exit(($? & 127) ? (128 + ($? & 127)) : ($? >> 8));
-        '\'' "$5" sudo -n "$1" repos "$2" 2>&1 || echo "repos of $2 not refreshed"; } |
+      { /usr/bin/perl -e "$6" "$5" sudo -n "$1" repos "$2" 2>&1 || echo "repos of $2 not refreshed"; } |
         head -c 2000 | sed "s/^/$(date "+%Y-%m-%d %H:%M:%S") /" >>"$3"
-      rmdir "$4"' sh "$HELPER" "$name" "$LOG" "$lock" "$HELPER_TIMEOUT" </dev/null >/dev/null 2>&1 &
+      rmdir "$4"' sh "$HELPER" "$name" "$LOG" "$lock" "$HELPER_TIMEOUT" "$TIMED_PERL" </dev/null >/dev/null 2>&1 &
   done
 fi
 [ "${1:-}" = mirrors ] && exit 0
