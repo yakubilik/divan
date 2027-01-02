@@ -75,10 +75,20 @@ function Body() {
     client.call<{ resident: Resident }>('resident.set', { agent_id: resident!.agent_id, ...fields })
       .then((r) => setResident(r.resident)).catch((e) => alert(T('couldNotSave'), e.message));
   }
+  const appliedProvider = useRef<Provider | undefined>(chat?.provider);
   useEffect(() => {
-    if (!cat || provider === chat?.provider) return;
+    if (appliedProvider.current === provider) return;
+    if (provider === chat?.provider) {
+      appliedProvider.current = provider;
+      setModel(chat.model);
+      setEffort(chat.effort ?? null);
+      setPerm(chat.perm_mode ?? DEFAULT_PERM);
+      return;
+    }
+    if (!cat) return;
+    appliedProvider.current = provider;
     setModel(cat.models[0].id); setEffort(modelEffort(cat, cat.models[0].id, null)); setPerm(cat.perm_modes[0]);
-  }, [provider]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [provider, cat]); // eslint-disable-line react-hooks/exhaustive-deps
   const efforts = modelEfforts(cat, model);
   // Keep saved selections on unrelated edits, even after the catalog changes.
   function chooseModel(m: string) {

@@ -52,6 +52,12 @@ ACCOUNT_ENV = ("CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKE
 #: tool the chat had not loaded yet, which is how Claude Code reaches an MCP
 #: tool it holds back, Hermes's `memory` and `skill_manage` among them.
 REVIEW_READS = frozenset({"Read", "Grep", "Glob", "ToolSearch"})
+#: Built-in Claude Code tools disallowed during the nightly memory digest, which
+#: writes only through Hermes's `memory` tool (`agent_memory.DIGEST_ID`).
+DIGEST_DISALLOWED = (
+    "AskUserQuestion", "Bash", "Edit", "Write", "MultiEdit", "NotebookEdit",
+    "Read", "Glob", "Grep", "WebFetch", "WebSearch", "Agent", "Task", "Skill", "TodoWrite",
+)
 
 
 class _StreamEnded(Exception):
@@ -248,7 +254,8 @@ class ClaudeProvider(Provider):
                 "hookEventName": "PreToolUse", "permissionDecision": "deny",
                 "permissionDecisionReason": LONG_WAIT,
             }}
-        if self.cfg.perm_mode == "bypass" and not self.cfg.bypass_asks:
+        mode = self.cfg.perm_mode if self.cfg.perm_mode in PERM_MODES else "ask"
+        if mode == "bypass" and not self.cfg.bypass_asks:
             return {}
         # Judged where the shell stands (the hook is told; the tool's input is
         # not), and kept as found: `ask_for` decides what a person is asked,
@@ -258,7 +265,7 @@ class ClaudeProvider(Provider):
                                     shell="bash")
         reason = asked(hazard, self.cfg.ask_for)
         if not reason:
-            if self.cfg.perm_mode != "ask" or "Bash" in self._session_allow:
+            if mode != "ask" or "Bash" in self._session_allow:
                 return {}
         elif reason in self._session_reasons or self._folder_allowed(reason):
             return {"hookSpecificOutput": {
@@ -463,24 +470,48 @@ class ClaudeProvider(Provider):
         env = self._env()
         # every account reads and writes the same memory for this folder
         accounts.share_memory(env.get("CLAUDE_CONFIG_DIR"), c.cwd)
+        from .. import agent_memory, hermes
+        digest = c.agent_name == agent_memory.DIGEST_ID
+        perm_mode = "ask" if digest else (c.perm_mode if c.perm_mode in PERM_MODES else "ask")
         kw: dict[str, Any] = dict(
             env=env,
             cwd=c.cwd,
             model=model,
-            permission_mode=PERM_MODES.get(c.perm_mode, "default"),
+            permission_mode=PERM_MODES.get(perm_mode, "default"),
             include_partial_messages=True,
             max_buffer_size=32 * 1024 * 1024,   # big tool results (binary Read) must not kill the stream
-            disallowed_tools=["AskUserQuestion"],
+            disallowed_tools=list(DIGEST_DISALLOWED) if digest else ["AskUserQuestion"],
         )
+        if digest:
+            kw["strict_mcp_config"] = True
         # In every mode, bypass included: the hook is what stops a destructive
         # command, and it decides for itself what each mode lets through.
         # The CLI gives a hook 600 s unless told otherwise, and cancels it there:
         # the 900 s a request may wait never ran, so a request left unanswered
         # was cut off at ten minutes instead of expiring (30 Oct 2026).
-        kw["hooks"] = {"PreToolUse": [HookMatcher(matcher="Bash", hooks=[self._pre_tool_hook],
-                                                  timeout=c.approval_timeout_s + 60)],
-                       "PostToolUse": [HookMatcher(matcher=None, hooks=[self._post_tool_hook])],
-                       "UserPromptSubmit": [HookMatcher(matcher=None, hooks=[self._prompt_hook])]}
+        if digest:
+            allowed_digest = {f"mcp__{hermes.SERVER}__memory", "ToolSearch"}
+            digest_refusal = "The nightly memory digest may only call the memory tool. Do not retry {tool}."
+
+            async def digest_gate(input_data: dict, tool_use_id: str | None, context: Any) -> dict:
+                tool = str(input_data.get("tool_name") or "")
+                if tool in allowed_digest:
+                    return {}
+                return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                               "permissionDecisionReason": digest_refusal.format(tool=tool)}}
+
+            async def digest_ask(tool: str, tool_input: dict, context: Any):
+                return PermissionResultAllow() if tool in allowed_digest else PermissionResultDeny(
+                    message=digest_refusal.format(tool=tool), interrupt=False)
+
+            kw["hooks"] = {"PreToolUse": [HookMatcher(matcher=None, hooks=[digest_gate])],
+                           "PostToolUse": [HookMatcher(matcher=None, hooks=[self._post_tool_hook])],
+                           "UserPromptSubmit": [HookMatcher(matcher=None, hooks=[self._prompt_hook])]}
+        else:
+            kw["hooks"] = {"PreToolUse": [HookMatcher(matcher="Bash", hooks=[self._pre_tool_hook],
+                                                      timeout=c.approval_timeout_s + 60)],
+                           "PostToolUse": [HookMatcher(matcher=None, hooks=[self._post_tool_hook])],
+                           "UserPromptSubmit": [HookMatcher(matcher=None, hooks=[self._prompt_hook])]}
         # Context first, then who it is, then house style last so recency works
         # for tone rather than burying it under a large agent prompt.
         append = "\n\n".join(p for p in (c.preamble, c.agent_prompt, c.style) if p)
@@ -491,12 +522,15 @@ class ClaudeProvider(Provider):
         # this app's (`agents.default_plugin`), not in the person's own
         # settings, so the tool has to be shown it. Only for a chat that runs
         # an agent: every other chat on this account stays as it was.
-        if c.agent_prompt and not c.account_home and c.skill_plugin:
+        if c.agent_prompt and not c.account_home and c.skill_plugin and not digest:
             plugin = agents.default_plugin()
             if plugin:
                 kw["plugins"] = [{"type": "local", "path": plugin}]
         if c.mcp_servers:
-            kw["mcp_servers"] = {name: {"type": "stdio", **srv} for name, srv in c.mcp_servers.items()}
+            servers = ({hermes.SERVER: c.mcp_servers[hermes.SERVER]}
+                       if digest and hermes.SERVER in c.mcp_servers else c.mcp_servers)
+            if servers:
+                kw["mcp_servers"] = {name: {"type": "stdio", **srv} for name, srv in servers.items()}
         effort = model_effort(self.catalog(), c.model, c.effort)
         if effort:
             kw["effort"] = effort
@@ -512,7 +546,9 @@ class ClaudeProvider(Provider):
         if c.chat_id and held.enabled():
             kw["cli_path"] = held.relay_script()
             env.update(held.relay_env(c.chat_id, "claude", _real_cli(), fresh))
-        if c.perm_mode == "bypass":
+        if digest:
+            kw["can_use_tool"] = digest_ask
+        elif perm_mode == "bypass":
             kw["extra_args"] = {"dangerously-skip-permissions": None}
         else:
             kw["can_use_tool"] = self._can_use_tool

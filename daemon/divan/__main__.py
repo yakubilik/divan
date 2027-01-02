@@ -278,7 +278,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
             # can cancel the cleanup tasks themselves during final teardown.
             await asyncio.gather(*(t for t in (planer, routines, people_door) if t is not None),
                                  return_exceptions=True)
-            requests = list(srv._dispatches)
+            requests = [*srv._dispatches, *getattr(srv, "_owned_tasks", ())]
             for task in requests:
                 task.cancel()
             await asyncio.gather(*requests, return_exceptions=True)
@@ -745,7 +745,8 @@ def cmd_peer(args: argparse.Namespace) -> None:
     if old is not None and old.link and link_peer.pem_path(old.link["fp"]).exists():
         old_pem = link_peer.pem_path(old.link["fp"]).read_bytes()
     try:
-        peer, replaced = peers.put(fields, str(fields["info"].get("name") or fields["name"])[:80], owner, cfg.port, asked)
+        label = fleet.clean_name(fields["info"].get("name"), fields["name"])
+        peer, replaced = peers.put(fields, label, owner, cfg.port, asked)
     except (link_peer.LinkPeerError, OSError) as exc:
         asyncio.run(fleet.give_back(fields))
         print(f"not registered: {exc}", file=sys.stderr)

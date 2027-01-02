@@ -339,14 +339,23 @@ class CodexProvider(Provider):
         if not cli:
             raise Err("cli_missing", "the codex CLI is not installed")
         env = self._env()
+        from .. import agent_memory
+        digest = self.cfg.agent_name == agent_memory.DIGEST_ID
         # An agent's own servers go in as config overrides, which is how the
         # tool is given a server without writing into the person's config.toml.
         unasked = await self.attach_agent()
+        servers = ({hermes.SERVER: self.cfg.mcp_servers[hermes.SERVER]}
+                   if digest and hermes.SERVER in self.cfg.mcp_servers else self.cfg.mcp_servers)
         extra = [*PLUGIN_OVERRIDES,
-                 *(a for name, srv in self.cfg.mcp_servers.items()
+                 *(a for name, srv in servers.items()
                    for a in hermes.codex_overrides(name, srv))]
-        # A widget only draws a card: Codex is not to ask the phone first.
-        extra += ["-c", f'mcp_servers.{widgets.SERVER}.default_tools_approval_mode="approve"']
+        if digest:
+            for name in sorted(self._own_servers() - {hermes.SERVER}):
+                if re.fullmatch(r"[A-Za-z0-9_-]+", name):
+                    extra += ["-c", f"mcp_servers.{name}.enabled=false"]
+        else:
+            # A widget only draws a card: Codex is not to ask the phone first.
+            extra += ["-c", f'mcp_servers.{widgets.SERVER}.default_tools_approval_mode="approve"']
         if (hermes.SERVER, "memory") in unasked:
             # The memory digest's run: the daemon's own job, nobody to ask.
             extra += ["-c", f'mcp_servers.{hermes.SERVER}.default_tools_approval_mode="approve"']
@@ -374,7 +383,8 @@ class CodexProvider(Provider):
         self._reader = asyncio.create_task(self._read_loop())
         await self._call("initialize", {"clientInfo": {"name": "divan", "version": "0.1.0"}})
         await self._send({"method": "initialized"})
-        policy, sandbox = PERM_MODES.get(self.cfg.perm_mode, PERM_MODES["auto-edit"])
+        policy, sandbox = (PERM_MODES["suggest"] if digest
+                           else PERM_MODES.get(self.cfg.perm_mode, PERM_MODES["suggest"]))
         base = {"cwd": self.cfg.cwd, "approvalPolicy": policy, "sandbox": sandbox, "model": self.cfg.model}
         instructions = self._developer_instructions()
         if instructions:
@@ -471,8 +481,22 @@ class CodexProvider(Provider):
 
     # ── approvals ──────────────────────────────────────────────────────────
     async def _server_request(self, rid: Any, method: str, params: dict) -> None:
+        from .. import agent_memory
         result: dict
         try:
+            if self.cfg.agent_name == agent_memory.DIGEST_ID:
+                if method == "item/permissions/requestApproval":
+                    await self._send({"id": rid, "result": {"permissions": {}, "scope": "turn"}})
+                elif method in ("mcpServer/elicitation/request", "item/tool/requestUserInput"):
+                    if method == "mcpServer/elicitation/request":
+                        await self._send({"id": rid, "result": {"action": "decline", "content": None}})
+                    else:
+                        await self._send({"id": rid, "error": {"code": -32000, "message": "User input is disabled."}})
+                elif method in ("item/commandExecution/requestApproval", "item/fileChange/requestApproval"):
+                    await self._send({"id": rid, "result": {"decision": "decline"}})
+                else:
+                    await self._send({"id": rid, "error": {"code": -32601, "message": "Unsupported request: " + method}})
+                return
             if method == "item/commandExecution/requestApproval":
                 cmd = params.get("command") or ""
                 if isinstance(cmd, (list, tuple)):

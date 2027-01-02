@@ -196,12 +196,13 @@ class Provider(ABC):
         person's own with Hermes's name is asked about as it always was.
         """
         from .. import agent_memory, hermes, widgets
-        self.cfg.mcp_servers = {**self.cfg.mcp_servers, widgets.SERVER: widgets.server()}
-        drawn = [(widgets.SERVER, tool) for tool in widgets.TOOLS]
         if self.cfg.agent_name == agent_memory.DIGEST_ID:
             # Raises when the install cannot give the digest its memory: the
             # run then fails with the reason, before the model is asked.
-            return drawn + await self._attach_memory(agent_memory.attach_digest, digest=True)
+            self.cfg.mcp_servers = {}
+            return await self._attach_memory(agent_memory.attach_digest, digest=True)
+        self.cfg.mcp_servers = {**self.cfg.mcp_servers, widgets.SERVER: widgets.server()}
+        drawn = [(widgets.SERVER, tool) for tool in widgets.TOOLS]
         if agent_memory.has_own(self.cfg.agent_name, self.cfg.cwd):
             return drawn + await self._attach_memory(
                 lambda chat_id, cwd: agent_memory.attach(self.cfg.agent_name, chat_id, cwd))

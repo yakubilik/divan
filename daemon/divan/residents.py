@@ -82,7 +82,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS residents (
   agent_id TEXT PRIMARY KEY,
   home_chat_id TEXT,
-  provider TEXT, account_id TEXT, model TEXT, effort TEXT, cwd TEXT,
+  provider TEXT, account_id TEXT, model TEXT, effort TEXT, cwd TEXT, perm_mode TEXT,
   proactivity TEXT DEFAULT 'normal',
   quiet_start INTEGER, quiet_end INTEGER,
   paused INTEGER DEFAULT 0,
@@ -97,6 +97,7 @@ CREATE TABLE IF NOT EXISTS routines (
   kind TEXT NOT NULL DEFAULT 'check',
   model TEXT,
   cwd TEXT,
+  perm_mode TEXT,
   gate TEXT,
   gate_last TEXT,
   max_minutes INTEGER,
@@ -681,7 +682,7 @@ def skill_line(python: str) -> str:
 def migrate(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
     have = {r[1] for r in conn.execute("PRAGMA table_info(routines)")}
-    for col in ("cwd", "gate", "gate_last"):
+    for col in ("cwd", "gate", "gate_last", "perm_mode"):
         if col not in have:
             conn.execute(f"ALTER TABLE routines ADD COLUMN {col} TEXT")
     if "max_minutes" not in have:
@@ -690,6 +691,7 @@ def migrate(conn: sqlite3.Connection) -> None:
     # How an agent this app did not write looks on the roster (Hermes from the
     # store): its own file is not this app's to change, its look is.
     for col, kind in (("label", "TEXT"), ("character", "TEXT"),
+                      ("perm_mode", "TEXT"),
                       # When its settling in was set up, for good.
                       ("settle_at", "REAL")):
         if col not in have:
@@ -824,6 +826,11 @@ class Store:
         """The owner's agents: not the daemon's own jobs (`OWN_PREFIX`)."""
         return self._all("SELECT * FROM residents WHERE agent_id NOT LIKE ? AND TRIM(agent_id)!='' "
                          "ORDER BY created_at", (OWN_PREFIX + "%",))
+
+    def residents_on_account(self, account_id: str) -> list[dict]:
+        """Every resident row bound to `account_id`, internal jobs included."""
+        return self._all("SELECT * FROM residents WHERE account_id=? AND TRIM(agent_id)!='' "
+                         "ORDER BY created_at", (account_id,))
 
     def drop_resident(self, agent_id: str) -> None:
         self._write("DELETE FROM residents WHERE agent_id=?", (agent_id,))
@@ -1002,6 +1009,10 @@ class Host:
         already known; `recheck` is what asks the CLI."""
         return True
 
+    def allow_gate(self) -> bool:
+        """Whether routines on this host may run shell gate commands."""
+        return True
+
     async def recheck(self, providers: set[str]) -> None:
         """Ask again, now and then, whether these tools have a sign-in."""
 
@@ -1135,9 +1146,12 @@ class Scheduler:
     # routines, as the protocol and the CLI write them
     def add(self, agent_id: str, title: str, prompt: str, schedule: str,
             kind: str = "check", model: str | None = None, created_by: str = "person",
-            cwd: str | None = None, gate: str | None = None, max_minutes: Any = None) -> dict:
+            cwd: str | None = None, gate: str | None = None, max_minutes: Any = None,
+            perm_mode: str | None = None) -> dict:
         title, prompt = str(title or "").strip(), str(prompt or "").strip()
         gate = str(gate or "").strip() or None
+        if gate and not self.host.allow_gate():
+            raise ResidentError("forbidden", "gate commands are not available in demo mode")
         max_minutes = _run_minutes(max_minutes)
         if not title or not prompt:
             raise ResidentError("bad_routine", "a routine needs a title and instructions")
@@ -1154,7 +1168,7 @@ class Scheduler:
                                 f"an agent can hold {MAX_ENABLED} enabled routines; pause or remove one")
         r = self.store.add_routine(agent_id=agent_id, title=title[:120], prompt=prompt[:8000],
                                    schedule=sched.text, kind=kind, model=model or None, cwd=cwd or None,
-                                   gate=gate, max_minutes=max_minutes,
+                                   perm_mode=perm_mode or None, gate=gate, max_minutes=max_minutes,
                                    next_run_at=sched.next_after(now), created_by=created_by)
         self.host.changed(agent_id)
         return r
@@ -1170,6 +1184,8 @@ class Scheduler:
                 fields[k] = str(d[k]).strip() or (None if k == "model" else r[k])
         if "gate" in d:
             new_gate = str(d["gate"] or "").strip() or None
+            if new_gate and not self.host.allow_gate():
+                raise ResidentError("forbidden", "gate commands are not available in demo mode")
             fields["gate"] = new_gate
             if new_gate != r.get("gate"):
                 fields["gate_last"] = None
@@ -1441,7 +1457,7 @@ class Scheduler:
         note for the prompt and the output to remember once the run has looked."""
         fresh = self.store.routine(routine["id"]) or routine
         gate = fresh.get("gate")
-        if not gate:
+        if not gate or not self.host.allow_gate():
             return None, None, None
         timeout = GATE_TIMEOUT_S if self.gate_timeout is None else self.gate_timeout
         out, err = await run_gate(gate, fresh.get("cwd") or res.get("cwd"), timeout)
