@@ -355,8 +355,9 @@ async def build_panel(root: Path, *, if_stale: bool = False) -> tuple[bool, str]
                 except BlockingIOError:
                     await asyncio.sleep(0.05)
 
-        if if_stale or _panel_stamp_raw() != stamp_before:
-            current = await panel_state(root)
+        rev = await revision(root)
+        if if_stale or _panel_stamp_raw() != stamp_before or (rev.get("repo") and not rev.get("dirty")):
+            current = await panel_state(root, rev.get("sha"))
             if current.get("stale") is False:
                 return True, str(current.get("sha") or "")[:7]
 
@@ -750,7 +751,7 @@ class Updater:
                     # Nothing is mounted at "/" when the daemon started without
                     # a panel, so building one is not enough to serve it.
                     unserved = not panel.get("built")
-                    ok, detail = await build_panel(self.root, if_stale=True)
+                    ok, detail = await build_panel(self.root)
                     web = {"rebuilt": ok, "commit": detail if ok else None,
                            "error": None if ok else detail}
                     if ok:
