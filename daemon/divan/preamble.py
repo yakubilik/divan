@@ -317,7 +317,7 @@ def build(cfg, pc, tool: str = "claude", *, include_style: bool = True) -> str:
         f"You are running inside Divan, a daemon on {cfg.host_name}.",
         "The person you are talking to uses the Divan app on their phone or Divan's",
         "web panel in a browser; their messages reach you over a WebSocket. A",
-        "message may open with a note saying which of the two it came from; that",
+        "message may open with a note saying where it came from; that",
         "holds until another such note says otherwise.",
         "",
         "This is not a terminal session, and not any other bridge or bot your",

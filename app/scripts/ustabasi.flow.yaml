@@ -8,7 +8,8 @@
 # take a sentence, and the ticket has to leave the red state afterwards.
 #
 # So this flow does exactly that, once, against a computer with a real queue on
-# it: open the wall, find the ticket under its project's heading, read what the
+# it: open the wall from the Machine place, find the ticket under its project's
+# heading, read what the
 # agent on it is printing, look at the steps behind the (i), then go back and
 # answer the one that is waiting. The last step is the whole point — the queue
 # re-opened the ticket because the note reached the queue's own CLI.
@@ -34,13 +35,18 @@ name: a red ticket, answered from the phone
 ---
 - launchApp
 
-# 1 · the queue is visible before anybody goes looking for it: the button on the
-#     chats screen carries the number of tickets waiting on a person.
-- assertVisible:
-    text: "Ustabasi.*"
-- takeScreenshot: 1-chats-badge
-- tapOn:
-    text: "Ustabasi.*"
+# 1 · the way in: the app opens on a fresh chat over the chat list (or on the
+#     list itself), the list's Machine button opens the Machine place on its
+#     Computers tab, and the Tickets tile at its foot opens the wall.
+- runFlow:
+    when:
+      visible: "Back"
+    commands:
+      - tapOn: "Back"
+- tapOn: "Machine"
+- takeScreenshot: 1-machine
+- tapOn: "Tickets"
+- assertVisible: "Ustabasi"
 
 # 2 · the wall: grouped by project, the group with the waiting ticket in it at
 #     the top, and every card saying what it is doing in a word.

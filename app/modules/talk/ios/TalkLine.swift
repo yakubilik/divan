@@ -374,7 +374,7 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
   private var callId: String?
   private var phase = "connecting"
   private var remotePhase = "listening"
-  private var ended = false
+  private(set) var ended = false
   private var muted = false
   private var speaker = true
   private var ready = false

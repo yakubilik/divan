@@ -107,6 +107,7 @@ final class TalkLine {
   }
   static var starts = 0, replacements = 0, last: TalkLine?
   let id: Int
+  let ended = false
   var muted: Bool, speaker: Bool
   init(id: Int, options: Options, events: @escaping (Int) -> Void) {
     self.id = id; self.muted = options.muted; self.speaker = options.speaker; Self.last = self

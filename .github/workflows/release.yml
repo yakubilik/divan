@@ -102,7 +102,7 @@ jobs:
           PY="$(command -v python)" npm test
 
       - name: Panel builds
-        run: npm ci && npm run build && npm test
+        run: npm ci && npm run build && PY="$(command -v python)" npm test
         working-directory: web
       - name: The panel build is clean
         run: |

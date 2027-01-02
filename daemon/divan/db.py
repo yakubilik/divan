@@ -457,6 +457,11 @@ class DB:
             "WHERE d.chat_id=? AND d.client_id=?", (chat_id, client_id))
         return {"attachments": [], **json.loads(row["payload"]), **dict(row)} if row else None
 
+    def chat_of_client(self, client_id: str) -> str | None:
+        """The chat a client's message id was delivered to, whichever it is."""
+        row = self._one("SELECT chat_id FROM deliveries WHERE client_id=?", (client_id,))
+        return row[0] if row else None
+
     def finish_voice(self, chat_id: str, seq: int, text: str, files: list[dict]) -> dict | None:
         """Update history and append the change for readers past the receipt,
         in one transaction. A stopped or deleted message stays stopped."""

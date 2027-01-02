@@ -26,26 +26,20 @@
 const { execFileSync } = require('child_process');
 const { transform } = require('sucrase');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 
 const root = path.join(__dirname, '..');
 const repo = path.join(root, '..');
 
-function load(file, exports) {
-  const src = fs.readFileSync(path.join(root, file), 'utf8');
-  const js = transform(src, { transforms: ['typescript', 'imports'] }).code;
-  const out = path.join(os.tmpdir(), 'rac-live-' + path.basename(file).replace(/\W/g, '-') + '.cjs');
-  fs.writeFileSync(out, js + `\nmodule.exports={${exports.join(',')}};`);
-  delete require.cache[out];
-  return require(out);
+// The app's modules are compiled as they are required, where they are, so that
+// what they import themselves (i18n.ts its ./lang) is found next to them.
+if (!require.extensions['.ts']) {
+  require.extensions['.ts'] = (mod, filename) => mod._compile(transform(fs.readFileSync(filename, 'utf8'),
+    { transforms: ['typescript', 'imports'], filePath: filename }).code, filename);
 }
-
-const T = load('src/tickets.ts', ['STATUS_KEY', 'groupByProject', 'projectName', 'cardLine',
-                                  'totalAge', 'roundAge', 'commitCount', 'marks', 'stepMark',
-                                  'stepLine', 'stepAge', 'currentStep', 'answerable']);
-const X = load('src/transcript.ts', ['turns', 'attach', 'trim', 'MAX_TURNS']);
-const t = load('src/i18n.ts', ['t']).t;
+const T = require(path.join(root, 'src/tickets.ts'));
+const X = require(path.join(root, 'src/transcript.ts'));
+const { t } = require(path.join(root, 'src/i18n.ts'));
 const TR = (k, v) => t(k, v);
 
 // ── the daemon, asked the two things the screens ask it ─────────────────────

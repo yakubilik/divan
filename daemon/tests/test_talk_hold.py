@@ -348,6 +348,12 @@ def test_the_model_is_sent_the_merged_turn_as_one_message_and_not_the_half_befor
         await call._event({"ev": "retract", "n": 5})     # the caller went on inside the hold
         await call._event(_heard(WHOLE, 9, merges=5))
         await _written(lambda c: any(m["role"] == "assistant" and "Rome" in m["content"] for m in c))
+        # The fake CLI saves the conversation as it prints its answer, so the call may
+        # still be reading that answer when the file shows it: it is waited for too.
+        for _ in range(500):
+            if any(o["op"] == "reply" and o.get("done") and "Rome" in o.get("text", "") for o in engine.ops):
+                break
+            await asyncio.sleep(0.02)
         rewinds = call.talker.rewinds
         await call.talker.close()
         return before, json.loads(dump.read_text()), engine, rewinds

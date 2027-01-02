@@ -329,7 +329,8 @@ class ReminderTest(NotifyBase):
     def test_nothing_is_sent_inside_the_quiet_window(self):
         tid = self.blocked_ticket()
         h = time.localtime().tm_hour
-        self.write_cfg(quiet_hours=[h, (h + 1) % 24])      # "now" is inside the window
+        # "now" is inside the window, also when the clock turns the hour during the case
+        self.write_cfg(quiet_hours=[h, (h + 2) % 24])
         self.rewind(tid, 31 * 60)
         self.cli("tick")
         self.assertEqual(self.rows(tid, "reminder"), [], "a reminder escaped the quiet window")

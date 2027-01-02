@@ -21,6 +21,11 @@ public class DivanTalkModule: Module {
   private var muted = false
   private var speaker = true
 
+  /// Whether a call or a dictation has the microphone (the voice-note module
+  /// keeps its hands off it then).
+  public static var lineUp: Bool { latest.map { !$0.ended } ?? false }
+  private static weak var latest: TalkLine?
+
   private func current() -> TalkLine? { q.sync { line } }
 
   public func definition() -> ModuleDefinition {
@@ -95,6 +100,7 @@ public class DivanTalkModule: Module {
             let before = self.line
             let stopping = self.leaving
             self.line = fresh
+            Self.latest = fresh
             self.leaving = nil
             return (before, stopping, fresh)
           }()

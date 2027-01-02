@@ -44,7 +44,9 @@ def look(cat: dict, lid: str) -> dict | None:
 def test_the_defaults_alone(pack):
     cat = agent_art.catalogue(pack)
     assert [x["id"] for x in cat["looks"]][:2] == ["doctor", "engineer"]
-    assert len(cat["looks"]) == 10
+    # Every look the bundled manifest names is drawn, in its order.
+    named = json.loads((agent_art.BUNDLED / agent_art.MANIFEST).read_text())["looks"]
+    assert named and [x["id"] for x in cat["looks"]] == [x["id"] for x in named]
     doctor = look(cat, "doctor")
     assert doctor["posed"] and doctor["head"] == "head-doctor.png"
     assert doctor["poses"]["walk-front"] == "doctor-walk-front.png"
