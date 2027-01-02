@@ -150,7 +150,7 @@ ok('a name too long for its room is cut, not spilled', name().style.overflow ===
   && name().style.textOverflow === 'ellipsis' && name().style.whiteSpace === 'nowrap');
 
 group('the stylesheet keeps it in the middle');
-const css = readFileSync(join(web, 'src', 'styles', 'divan-app.css'), 'utf8').replace(/\s+/g, ' ');
+const css = readFileSync(join(web, 'src', 'styles', 'base.css'), 'utf8').replace(/\s+/g, ' ');
 const wide = css.match(/@container \(min-width:(\d+)px\)\{(.*?\})\s*\}/);
 ok('the head is the container its own width is asked of', /\.dv-chathead\{container-type:inline-size\}/.test(css));
 ok('hidden unless the head is wide enough for three things', /\.dv-chatproject\{display:none\}/.test(css) && !!wide

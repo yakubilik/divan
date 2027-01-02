@@ -153,7 +153,7 @@ ok('it is at the right of its line', row().style.marginLeft === 'auto' && row().
 ok('…and gives the screen reader a name', row().getAttribute('role') === 'group' && row().getAttribute('aria-label') === 'Chat settings');
 ok('it is words, not a chip: no frame, no fill of its own, lit only under the pointer',
   setting('model').classList.contains('dv-chatsetting') && setting('model').style.borderStyle === 'none' && !setting('model').style.background);
-const css = readFileSync(join(web, 'src', 'styles', 'divan-app.css'), 'utf8').replace(/\s+/g, ' ');
+const css = readFileSync(join(web, 'src', 'styles', 'base.css'), 'utf8').replace(/\s+/g, ' ');
 ok('…and the stylesheet lights it the way a menu row is lit',
   /\.dv-chatsetting\{background:transparent;min-width:0\}/.test(css)
     && /\.dv-chatsetting:hover,\.dv-chatsetting:focus-visible\{background:var\(--glass-2\)\}/.test(css));
