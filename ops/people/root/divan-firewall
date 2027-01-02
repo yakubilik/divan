@@ -86,8 +86,10 @@ RULE
 admin_rules() {
   cat <<RULE
 pass in quick on lo0 proto tcp from any to any port $GUARD_PORTS user $ADMIN_UID flags S/SA no state
+pass in quick on lo0 proto tcp from any to any port $DEVTOOLS_PORTS user $ADMIN_UID flags S/SA no state
 pass in quick on lo0 proto tcp from any to any port $BROWSER_PORTS user $ADMIN_UID flags S/SA no state
 block return in quick on lo0 proto tcp from any to any port $GUARD_PORTS flags S/SA
+block return in quick on lo0 proto tcp from any to any port $DEVTOOLS_PORTS flags S/SA
 block return in quick on lo0 proto tcp from any to any port $BROWSER_PORTS flags S/SA
 pass in quick inet  proto tcp from any to 100.64.0.0/10        port $GUARD_PORTS user $ADMIN_UID flags S/SA no state
 pass in quick inet6 proto tcp from any to fd7a:115c:a1e0::/48  port $GUARD_PORTS user $ADMIN_UID flags S/SA no state
