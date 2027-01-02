@@ -7700,10 +7700,14 @@ class Server:
 
     def _credential_users(self, account: acct.Account) -> list:
         """Every chat session that runs on this sign-in, or would next."""
+        live_map = getattr(getattr(self, "sessions", None), "sessions", None)
+        if not live_map:
+            return []
+        db = getattr(self, "db", None)
         owner = f"{account.provider}:{account.id}"
         affected = []
-        for live in self.sessions.sessions.values():
-            chat = self.db.get_chat(live.chat_id)
+        for live in live_map.values():
+            chat = db.get_chat(live.chat_id) if db is not None else None
             if (live._provider_owner == owner or live._provider_quota_owner == owner
                     or (chat is not None and live._session_owner(chat) == owner)):
                 affected.append(live)
