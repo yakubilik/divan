@@ -349,17 +349,40 @@ def _ensure_worktree(conn, t) -> tuple[str, str]:
         shutil.rmtree(wt, ignore_errors=True)
     base = t["base_branch"]
     if subprocess.run(["git", "-C", t["repo"], "rev-parse", "--verify", "--quiet", base], capture_output=True).returncode != 0:
+        if base not in ("main", "origin/main"):
+            raise RuntimeError(f"base branch {base!r} does not exist in {t['repo']}")
         # the card guessed a branch that does not exist (main vs master): use the repo's current HEAD branch
         head = _git(t["repo"], "symbolic-ref", "--short", "HEAD", check=False).strip() or _git(t["repo"], "rev-parse", "--abbrev-ref", "HEAD").strip()
         db.event(conn, t["id"], "worktree", f"base branch {base!r} does not exist; using {head!r}")
         base = head
         db.update(conn, t["id"], base_branch=base)
+    card = json.loads(t["card"] or "{}")
+    from_branch = str(card.get("from_branch") or "").strip()
+    from_commit = str(card.get("from_commit") or "").strip()
+    start_point = base
+    if from_branch or from_commit:
+        if from_branch:
+            ref = from_branch if from_branch.startswith("refs/") else f"refs/heads/{from_branch}"
+            r = subprocess.run(["git", "-C", t["repo"], "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+                               capture_output=True, text=True)
+            if r.returncode != 0:
+                raise RuntimeError(f"starting branch {from_branch!r} does not exist in {t['repo']}")
+            resolved = r.stdout.strip()
+            if from_commit and resolved != from_commit:
+                raise RuntimeError(f"starting branch {from_branch!r} is at {resolved[:12]}, not {from_commit[:12]}")
+            start_point = resolved
+        else:
+            r = subprocess.run(["git", "-C", t["repo"], "rev-parse", "--verify", "--quiet", f"{from_commit}^{{commit}}"],
+                               capture_output=True, text=True)
+            if r.returncode != 0:
+                raise RuntimeError(f"starting commit {from_commit!r} does not exist in {t['repo']}")
+            start_point = r.stdout.strip()
     if t["branch"] == branch and _branch_exists(t["repo"], branch):
         # the ticket has been here before and its worktree was cleaned away since (a restart
         # after cancel or done): the branch is where its commits are, and `-B` would reset it
         _git(t["repo"], "worktree", "add", str(wt), branch)
     else:
-        _git(t["repo"], "worktree", "add", "-B", branch, str(wt), base)
+        _git(t["repo"], "worktree", "add", "-B", branch, str(wt), start_point)
     db.update(conn, t["id"], worktree=str(wt), branch=branch)
     db.event(conn, t["id"], "worktree", f"{wt} on {branch}")
     for msg in _link_worktree(t["repo"], str(wt)):
