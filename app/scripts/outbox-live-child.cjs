@@ -40,8 +40,9 @@ const root = path.join(__dirname, '..');
 // render-chat.cjs has already loaded the store once, on its own stubs; this
 // one is loaded again on the disk above (the old one's listeners are let go
 // the way Fast Refresh lets them go).
-for (const name of ['store.ts', 'outbox-storage.ts']) delete require.cache[path.join(root, 'src', name)];
-const { useStore, OUTBOX_STORAGE } = require(path.join(root, 'src/store.ts'));
+for (const name of ['store.ts', 'store-disk.ts', 'outbox-storage.ts']) delete require.cache[path.join(root, 'src', name)];
+const { useStore } = require(path.join(root, 'src/store.ts'));
+const { OUTBOX_STORAGE } = require(path.join(root, 'src/outbox-storage.ts'));
 const { client } = require(path.join(root, 'src/ws.ts'));
 
 // Observe the actual wire, including retries, without replacing transport.

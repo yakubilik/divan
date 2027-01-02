@@ -27,8 +27,8 @@ require('./render-chat.cjs');
 
 const root = path.join(__dirname, '..');
 const H = require(path.join(root, 'src/history.ts'));
-const storeMod = require(path.join(root, 'src/store.ts'));
-const { useStore, HISTORY_STORAGE, history } = storeMod;
+const { useStore } = require(path.join(root, 'src/store.ts'));
+const { HISTORY_STORAGE, history } = require(path.join(root, 'src/store-disk.ts'));
 const { client } = require(path.join(root, 'src/ws.ts'));
 
 const checks = [];

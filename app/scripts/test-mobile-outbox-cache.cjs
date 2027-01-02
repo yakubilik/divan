@@ -12,7 +12,8 @@ Secure.getItemAsync = async (key) => keys.get(key) ?? null;
 Secure.setItemAsync = async (key, value) => { keys.set(key, value); };
 Secure.deleteItemAsync = async (key) => { keys.delete(key); };
 delete require.cache[require.resolve('../src/store.ts')];
-let { useStore, history } = require('../src/store.ts');
+let { useStore } = require('../src/store.ts');
+const { history } = require('../src/store-disk.ts');
 const { client } = require('../src/ws.ts');
 const tick = () => new Promise((r) => setImmediate(r));
 const offline = () => Object.assign(Error('dummy offline'), { code: 'offline' });
@@ -191,7 +192,7 @@ async function main() {
     if (recovery === 'relaunch') {
       client.disconnect();
       delete require.cache[require.resolve('../src/store.ts')];
-      ({ useStore, history } = require('../src/store.ts'));
+      ({ useStore } = require('../src/store.ts'));
       await useStore.getState().init();
     } else await useStore.getState().addHost({ ...host, token: 'dummy-new' });
     assert(!useStore.getState().outbox.some((m) => m.host === 'a'), `${recovery} discards the old queue`);
@@ -218,7 +219,7 @@ async function main() {
     assert(await history.load('a', 'chat'));
     client.disconnect();
     delete require.cache[require.resolve('../src/store.ts')];
-    ({ useStore, history } = require('../src/store.ts'));
+    ({ useStore } = require('../src/store.ts'));
     await useStore.getState().init();
     await assert.rejects(useStore.getState().addHost(host), /transcript deletion unavailable/);
     assert.equal(useStore.getState().hosts.length, 0, 'unfinished transcript cleanup blocks re-pair after relaunch');
