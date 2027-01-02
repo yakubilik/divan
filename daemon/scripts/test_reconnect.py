@@ -53,14 +53,10 @@ from divan.looplag import LoopWatch                     # noqa: E402
 from divan.server import Outbox, Server                 # noqa: E402
 
 TUNNEL_IP = "203.0.113.4"
-failures: list[str] = []
+from testkit import make_checks
+
+failures, check = make_checks()
 logged: list[str] = []
-
-
-def check(ok: bool, label: str, detail: str = "") -> None:
-    print(f"  {'ok  ' if ok else 'FAIL'}  {label}{'' if ok else f'  — {detail}'}")
-    if not ok:
-        failures.append(label)
 
 
 def token_in(printed: str) -> str:

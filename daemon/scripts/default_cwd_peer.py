@@ -36,7 +36,6 @@ try:
     import uvicorn                                               # noqa: E402
     from divan import naming, recap, transcribe                  # noqa: E402
     from divan.config import Config                              # noqa: E402
-    from divan.providers.base import TurnResult                  # noqa: E402
     from divan.server import Server                              # noqa: E402
     from divan.session import ChatSession                        # noqa: E402
 except ModuleNotFoundError as e:
@@ -46,33 +45,16 @@ except ModuleNotFoundError as e:
     shutil.rmtree(TMP, ignore_errors=True)
     raise SystemExit(0)
 
+from testkit import FakeProvider, free_port                      # noqa: E402
+
 FOLDERS = ["DevTrace-main", "quire", "zeta"]
-
-
-class StandIn:
-    """A CLI that answers every turn at once, and never runs."""
-
-    async def steer(self, prompt, attachments=None):
-        return False
-
-    async def run(self, prompt, attachments=None):
-        return TurnResult(session_id="sess-1", cost_usd=None, usage=None, duration_ms=1, num_turns=1)
-
-    def has_pending(self):
-        return False
-
-    async def interrupt(self):
-        pass
-
-    async def close(self):
-        pass
 
 
 async def nothing(*a, **k):
     return None
 
 
-ChatSession._make_provider = lambda self, chat: StandIn()
+ChatSession._make_provider = lambda self, chat: FakeProvider()
 # Titles and recaps are asked of a CLI after a turn; here nobody is asked.
 naming.ask = nothing
 recap.ask = nothing
@@ -80,12 +62,6 @@ recap.ask = nothing
 # mlx_whisper: on a loaded Mac that took over a minute and timed the greeting
 # out. Nothing here dictates, so the answer is given rather than worked out.
 transcribe._known = False
-
-
-def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 async def main() -> None:

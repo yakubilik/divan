@@ -12,7 +12,7 @@ GRACE_S = 2.0
 log = logging.getLogger("divan.processes")
 
 
-async def stop(proc, job=None) -> None:
+async def stop(proc, job=None, *, grace_s: float = GRACE_S) -> None:
     async def drain(stream):
         if stream is not None:
             while await stream.read(65536):
@@ -21,9 +21,9 @@ async def stop(proc, job=None) -> None:
     # while terminating so a full pipe cannot prevent wait from completing.
     readers = [asyncio.create_task(drain(stream)) for stream in (proc.stdout, proc.stderr)]
     try:
-        await _stop_tree(proc, job)
+        await _stop_tree(proc, job, grace_s=grace_s)
     finally:
-        done, pending = await asyncio.wait(readers, timeout=GRACE_S)
+        done, pending = await asyncio.wait(readers, timeout=grace_s)
         for task in pending:
             task.cancel()
         await asyncio.gather(*readers, return_exceptions=True)
@@ -34,7 +34,7 @@ async def stop(proc, job=None) -> None:
             transport.close()
 
 
-async def _stop_tree(proc, job=None) -> None:
+async def _stop_tree(proc, job=None, *, grace_s: float = GRACE_S) -> None:
     if os.name == "nt":
         # Job ownership survives an exited parent and does not depend on
         # taskkill being installed, succeeding, or finding the original PID.
@@ -54,7 +54,7 @@ async def _stop_tree(proc, job=None) -> None:
         except ProcessLookupError:
             pass
         try:
-            await asyncio.wait_for(proc.wait(), GRACE_S)
+            await asyncio.wait_for(proc.wait(), grace_s)
         except asyncio.TimeoutError:
             pass
         finally:
@@ -63,13 +63,13 @@ async def _stop_tree(proc, job=None) -> None:
             except ProcessLookupError:
                 pass
     try:
-        await asyncio.wait_for(proc.wait(), GRACE_S)
+        await asyncio.wait_for(proc.wait(), grace_s)
     except asyncio.TimeoutError:
         log.warning("helper did not finish pipe shutdown before the cleanup deadline")
 
 
 @asynccontextmanager
-async def owned(*args, **kwargs):
+async def owned(*args, grace_s: float = GRACE_S, **kwargs):
     job = None
     if os.name == "nt":
         from .windows_job import Job
@@ -88,7 +88,7 @@ async def owned(*args, **kwargs):
             try:
                 if proc is None:
                     proc = await spawning
-                await stop(proc, job)
+                await stop(proc, job, grace_s=grace_s)
             finally:
                 if job is not None:
                     job.close()

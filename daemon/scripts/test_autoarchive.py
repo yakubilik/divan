@@ -42,32 +42,9 @@ from divan.config import Config                                  # noqa: E402
 from divan.providers.base import TurnResult                      # noqa: E402
 from divan.server import Server                                  # noqa: E402
 
-failures: list[str] = []
+from testkit import FakeProvider, make_checks
 
-
-def check(ok: bool, label: str, detail: str = "") -> None:
-    print(f"  {'ok  ' if ok else 'FAIL'}  {label}{'' if ok else f'  — {detail}'}")
-    if not ok:
-        failures.append(label)
-
-
-class FakeProvider:
-    """A CLI that answers every turn at once."""
-
-    async def steer(self, prompt, attachments=None):
-        return False
-
-    async def run(self, prompt, attachments=None):
-        return TurnResult(session_id="sess-1", cost_usd=None, usage=None, duration_ms=1, num_turns=1)
-
-    def has_pending(self):
-        return False
-
-    async def interrupt(self):
-        pass
-
-    async def close(self):
-        pass
+failures, check = make_checks()
 
 
 def aged(srv: Server, title: str, hours: float, **fields) -> str:

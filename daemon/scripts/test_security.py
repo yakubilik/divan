@@ -80,14 +80,9 @@ from divan import config, security                      # noqa: E402
 from divan.security import (CATEGORIES, DESTRUCTION, EXPOSURE, MONEY,  # noqa: E402
                             destructive_reason)
 
-failures: list[str] = []
+from testkit import make_checks
 
-
-def check(ok: bool, label: str, detail: str = "") -> None:
-    label = label.replace("\n", " ⏎ ")
-    print(f"  {'ok  ' if ok else 'FAIL'}  {label}{'' if ok else f'  — {detail}'}")
-    if not ok:
-        failures.append(label)
+failures, check = make_checks()
 
 
 FLAGGED = [

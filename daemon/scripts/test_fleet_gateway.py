@@ -55,13 +55,9 @@ from divan import fleet                                          # noqa: E402
 from divan.config import CONFIG_PATH, Config                     # noqa: E402
 from divan.server import Server                                  # noqa: E402
 
-failures: list[str] = []
+from testkit import free_port as _free_port, make_checks
 
-
-def check(ok: bool, label: str, detail: str = "") -> None:
-    print(f"  {'ok  ' if ok else 'FAIL'}  {label}{'' if ok else f'  — {detail}'}")
-    if not ok:
-        failures.append(label)
+failures, check = make_checks()
 
 
 # ── a stand-in peer ─────────────────────────────────────────────────────────
@@ -148,12 +144,6 @@ class FakePeer:
 
     def link(self, token: str = PEER_TOKEN) -> str:
         return f"divan://pair?host=127.0.0.1&port={self.port}&token={token}&name=desktop&device_id=abc123"
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 def _port_closed(port: int) -> bool:

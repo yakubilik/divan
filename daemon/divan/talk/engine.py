@@ -55,7 +55,7 @@ import numpy as np
 from . import codec as codecs
 from . import hold as holds
 from . import models, wire
-from .dictation import Dictation
+from .dictation import AudioStream, Dictation
 
 log = logging.getLogger("divan.talk.engine")
 
@@ -200,11 +200,7 @@ class Engine:
                 "voices": {"tr": self.turkish_loaded, "en": bool(self.english)}}
 
 
-def _norm(text: str) -> str:
-    # The dotted capital I of Turkish casefolds to an i and a combining dot,
-    # which then matches nothing: a phrase from the noise list was let through.
-    text = text.replace("\u0130", "i").casefold().replace("\u0307", "")
-    return " ".join(re.sub(r"[^\w\s]", " ", text).split())
+_norm = models.norm
 
 
 def _past_echo(heard: str, spoken: str) -> str:
@@ -277,14 +273,14 @@ def _say_clauses(text: str) -> list[str]:
     return out
 
 
-class Line:
+class Line(AudioStream):
     """One call."""
 
+    _log_kind = "call"
+    _log = log
+
     def __init__(self, engine: Engine, send, cfg: dict):
-        self.e, self.send, self.loop = engine, send, asyncio.get_running_loop()
-        self.id = str(cfg.get("call") or "?")
-        self.lang = cfg.get("lang") or "en"
-        self.langs = tuple(cfg.get("langs") or (self.lang,))
+        super().__init__(engine, send, cfg)
         self.hints = cfg.get("hints") or {}
         self.voices = cfg.get("voices") or {}
         self.pron = cfg.get("pronunciations") or {}
@@ -302,10 +298,7 @@ class Line:
         self.proposal = None
         self.speech_proposal = None
         self.speech_t = 0
-        self.dec = codecs.decoder(cfg.get("codec") or "opus", wire.UP_RATE)
         self.enc = codecs.encoder(cfg.get("codec") or "opus", wire.DOWN_RATE)
-        self.vad = models.Vad()
-        self.rest = np.zeros(0, np.float32)
         self.preroll: deque = deque(maxlen=PREROLL_WINDOWS)
         self.utt: list[np.ndarray] = []
         self.loud: list[float] = []          # how much speech each window of the clip held
@@ -313,7 +306,6 @@ class Line:
         self.echo = ""                       # what the call was saying when this turn began over it
         self.phase = "idle"
         self.run = self.sil = self.speech_windows = self.resume = 0
-        self.t_end = 0                       # phone clock at the end of the newest audio
         self.eos_t = 0
         self.eos_wall = 0.0
         self.spec = 0                        # bumped to cancel speculative work
@@ -330,47 +322,15 @@ class Line:
         self.gate.set()
         self.speaker: asyncio.Task | None = None
         self.say_q: asyncio.Queue = asyncio.Queue()
-        self.last_feed = 0.0
         self._quiet_wake = asyncio.Event()
-        self.tasks: set[asyncio.Task] = set()
-        self.closed = False
         self._spawn(self._say_loop())
         self._spawn(self._quiet_loop())
 
-    # ── plumbing ──────────────────────────────────────────────────────────
-    def _spawn(self, coro) -> asyncio.Task:
-        t = asyncio.ensure_future(coro)
-        self.tasks.add(t)
-        t.add_done_callback(self._done)
-        return t
-
-    def _done(self, t: asyncio.Task) -> None:
-        self.tasks.discard(t)
-        if not t.cancelled() and t.exception():
-            log.error("call %s: task failed", self.id, exc_info=t.exception())
-
-    def emit(self, ev: str, **data) -> None:
-        if not self.closed:
-            self.send(wire.jframe({"ev": ev, **data}))
-
     def close(self) -> None:
-        self.closed = True
         self.spec += 1
-        for t in list(self.tasks):
-            t.cancel()
+        super().close()
 
-    # ── hearing ───────────────────────────────────────────────────────────
-    def feed(self, t_ms: int, packet: bytes) -> None:
-        pcm = self.dec.decode(packet[:wire.MAX_PACKET])[:wire.DOWN_RATE // 10]   # one packet is 20 ms; never more than 100
-        if not len(pcm):
-            return
-        self.last_feed = time.monotonic()
-        self.t_end = t_ms + len(pcm) * 1000 // models.RATE
-        self.rest = np.concatenate([self.rest, pcm.astype(np.float32) / 32768.0])
-        n = models.Vad.WINDOW
-        while len(self.rest) >= n:
-            w, self.rest = self.rest[:n], self.rest[n:]
-            self._window(w, self.vad.prob(w))
+    def _after_feed(self) -> None:
         if self._needs_silence():
             self._quiet_wake.set()
 
@@ -406,9 +366,6 @@ class Line:
                     self._window(zeros, 0.0)
                 if self._needs_silence():
                     await asyncio.sleep(step_s)
-
-    def _now_t(self) -> int:
-        return self.t_end - len(self.rest) * 1000 // models.RATE
 
     def _is_speaking(self) -> bool:
         s = self.speaking
@@ -951,8 +908,6 @@ class Line:
                 s["until"] = time.monotonic() + 0.25
         elif op == "reply":
             self._reply(m.get("n"), m.get("text") or "", bool(m.get("done")), m.get("lang") or self.lang)
-        elif op == "cut":
-            self._cut()
 
 
 async def serve(path: str, idle_exit: float = 0.0) -> None:

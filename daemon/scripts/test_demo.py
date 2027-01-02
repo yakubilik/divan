@@ -42,19 +42,9 @@ from divan.providers.demo import DemoProvider         # noqa: E402
 from divan.providers.gemini import GeminiProvider     # noqa: E402
 from divan.providers import strength                 # noqa: E402
 
-failures: list[str] = []
+from testkit import free_port, make_checks
 
-
-def check(ok: bool, label: str, detail: str = "") -> None:
-    print(f"  {'ok  ' if ok else 'FAIL'}  {label}{'' if ok else f'  — {detail}'}")
-    if not ok:
-        failures.append(label)
-
-
-def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+failures, check = make_checks()
 
 
 def snapshot(folder: Path) -> dict[str, str]:

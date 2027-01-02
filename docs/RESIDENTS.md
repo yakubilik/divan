@@ -124,7 +124,6 @@ flowchart LR
 | What the agent knows of its own reports | a block put in front of its next message | `session._turn` |
 | Presence | `residents.presence`, `agent.presence` event | chat status, `bg`, run rows |
 | The agent's hands | `divan routine` from the chat's shell | the CLI's `_protocol`, `DIVAN_CHAT_ID` |
-| Fast front in voice | `voice.py`, as is | — |
 
 ## Phases
 

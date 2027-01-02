@@ -38,14 +38,10 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus          # noq
 from divan import link                                                     # noqa: E402
 from divan.config import Config                                            # noqa: E402
 
-failures: list[str] = []
+from testkit import make_checks
+
+failures, check = make_checks()
 BIG = 3_000_000
-
-
-def check(ok: bool, label: str, detail: str = "") -> None:
-    print(f"  {'ok  ' if ok else 'FAIL'}  {label}{'' if ok else f'  — {detail}'}")
-    if not ok:
-        failures.append(label)
 
 
 class Phone:

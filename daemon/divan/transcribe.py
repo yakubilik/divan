@@ -150,6 +150,7 @@ async def _audio_work(fn, *args, timeout: float, peek=False, wait=False,
 
 
 def _backend() -> str | None:
+    """`mlx`, `faster` or None. Imports a backend: ask it on a thread."""
     try:
         import mlx_whisper  # noqa: F401
         import numpy  # noqa: F401
@@ -164,9 +165,7 @@ def _backend() -> str | None:
         return None
 
 
-def backend() -> str | None:
-    """`mlx`, `faster` or None. Imports a backend: ask it on a thread."""
-    return _backend()
+backend = _backend
 
 
 _known: bool | None = None
@@ -214,8 +213,8 @@ def _decode(src: Path):
 
 
 # mlx-whisper keeps exactly one model loaded and reloads it whenever another is
-# asked for, which is seconds each time. The voice session alternates between
-# two (voice.py), so every model used is kept here and handed back to it.
+# asked for, which is seconds each time. Dictation alternates between two
+# (MODEL and PEEK_MODEL), so every model used is kept here and handed back.
 _mlx_models: dict[str, object] = {}
 
 
@@ -243,10 +242,6 @@ def _mlx(audio, prompt: str | None, language: str | None = None,
     return {"text": text, "language": out.get("language")} if text else None
 
 
-def _transcribe_mlx(path: Path, prompt: str | None = None) -> dict | None:
-    return _mlx(_decode(path), prompt)
-
-
 # ── faster-whisper (Windows / Linux) ───────────────────────────────────────
 def _fw():
     global _fw_model
@@ -258,23 +253,22 @@ def _fw():
     return _fw_model
 
 
-def _transcribe_faster(path: Path, prompt: str | None = None) -> dict | None:
-    model = _fw()
-    # Same reasoning as the mlx path: detection on real speech is reliable
-    # (see smoke.py), and forcing a language turns transcription into
-    # translation.
-    segments, info = model.transcribe(str(path), language=None, beam_size=5,
+def _transcribe_faster(source, prompt: str | None = None,
+                       language: str | None = None) -> dict | None:
+    """faster-whisper takes a path or a numpy array."""
+    src = str(source) if isinstance(source, Path) else source
+    segments, info = _fw().transcribe(src, language=language or None, beam_size=5,
                                       initial_prompt=prompt or None)
     text = " ".join(s.text.strip() for s in segments).strip()
     return {"text": text, "language": getattr(info, "language", None)} if text else None
 
 
 def _transcribe_sync(path: Path, prompt: str | None = None) -> dict | None:
-    backend = _backend()
+    kind = _backend()
     with _run_lock:
-        if backend == "mlx":
-            return _transcribe_mlx(path, prompt)
-        if backend == "faster":
+        if kind == "mlx":
+            return _mlx(_decode(path), prompt)
+        if kind == "faster":
             return _transcribe_faster(path, prompt)
     return None
 
@@ -285,11 +279,11 @@ async def transcribe(path: Path, prompt: str | None = None) -> dict | None:
         if not await _audio_work(available, timeout=900, wait=True):
             return None
         remaining = deadline - asyncio.get_running_loop().time()
-        backend = await _audio_work(_backend, timeout=remaining, wait=True)
-        if backend is None:
+        kind = await _audio_work(_backend, timeout=remaining, wait=True)
+        if kind is None:
             return None
         # The very first call may have to download the model; give it longer.
-        loaded = MODEL in _mlx_models if backend == "mlx" else _fw_model is not None
+        loaded = MODEL in _mlx_models if kind == "mlx" else _fw_model is not None
         timeout = 240 if loaded else 900
         remaining = deadline - asyncio.get_running_loop().time()
         return await _audio_work(_transcribe_sync, prompt, source=path, wait=True,
@@ -383,11 +377,11 @@ def pcm(data: bytes, prompt: str | None = None, language: str | None = None,
     if len(data) < SAMPLE_RATE // 5:                 # under a tenth of a second
         return None
     audio = np.frombuffer(data[:len(data) // 2 * 2], dtype=np.int16).astype(np.float32) / 32768.0
-    backend = _backend()
-    if backend == "mlx":
+    kind = _backend()
+    if kind == "mlx":
         run = (lambda a, p, lang: _mlx(a, p, lang, model)) if model else _mlx  # noqa: E731
-    elif backend == "faster":
-        run = _transcribe_faster_array
+    elif kind == "faster":
+        run = _transcribe_faster
     else:
         return None
     if not _run_lock.acquire(blocking=wait):
@@ -406,14 +400,6 @@ def pcm(data: bytes, prompt: str | None = None, language: str | None = None,
         from .talk.models import own_script
         out["text"] = own_script(out["text"], out.get("language") or language)
     return out if out and said(out["text"]) else None
-
-
-def _transcribe_faster_array(audio, prompt: str | None, language: str | None = None) -> dict | None:
-    """faster-whisper takes a numpy array as happily as a path."""
-    segments, info = _fw().transcribe(audio, language=language or None, beam_size=5,
-                                      initial_prompt=prompt or None)
-    text = " ".join(s.text.strip() for s in segments).strip()
-    return {"text": text, "language": getattr(info, "language", None)} if text else None
 
 
 # What a look at the phrase still being spoken is written with (`peek` below):

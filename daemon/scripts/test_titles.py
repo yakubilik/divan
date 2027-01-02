@@ -26,12 +26,9 @@ from divan.session import (                             # noqa: E402
     NEW_CHAT_TITLE, TITLE_MAX, is_untitled, with_project,
 )
 
-fails: list[str] = []
+from testkit import make_equal_checks
 
-
-def check(what: str, got, want) -> None:
-    if got != want:
-        fails.append(f"{what}\n    got:  {got!r}\n    want: {want!r}")
+fails, check = make_equal_checks()
 
 
 root = Path(__file__).resolve().parents[2].parent          # the folder holding this repo

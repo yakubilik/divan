@@ -25,8 +25,7 @@ from ..accounts import USAGE_LIMIT_RE
 from ..errors import Err
 from ..security import asked, destructive_reason, prints_secret, redact
 from .. import held, hermes, legacy, tools, structured_approval, widgets
-from .. import attachments as attachmod
-from .base import QUOTA_HOLD_S, Provider, ProviderConfig, TurnResult
+from .base import JsonRpcProvider, ProviderConfig, QUOTA_HOLD_S, TurnResult, iter_attachments, stop_process
 from .settings import model_effort
 from .strength import version
 
@@ -327,34 +326,13 @@ async def live_models(timeout: float = 12) -> list[dict] | None:
         await stop_process(proc)
 
 
-async def stop_process(proc) -> None:
-    """Reap even a helper that ignores termination, including cancellation."""
-    if proc.returncode is None:
-        try:
-            proc.terminate()
-            await asyncio.wait_for(proc.wait(), timeout=5)
-        except (ProcessLookupError, asyncio.TimeoutError):
-            if proc.returncode is None:
-                try:
-                    proc.kill()
-                except ProcessLookupError:
-                    pass
-    await proc.wait()
-
-
-class CodexProvider(Provider):
+class CodexProvider(JsonRpcProvider):
     name = "codex"
+    _diagnostic_label = "Codex"
 
     def __init__(self, cfg: ProviderConfig, emit, approval):
         super().__init__(cfg, emit, approval)
-        self._proc: asyncio.subprocess.Process | None = None
         self._held_key: str | None = None
-        self._reader: asyncio.Task | None = None
-        self._stderr_reader: asyncio.Task | None = None
-        self._stderr_tail = ""
-        self._requests: set[asyncio.Task] = set()
-        self._rid = 0
-        self._pending: dict[int | str, asyncio.Future] = {}
         self._thread_id: str | None = cfg.session_id
         self._turn_id: str | None = None
         self._turn_done: asyncio.Event | None = None
@@ -564,21 +542,6 @@ class CodexProvider(Provider):
         self._thread_id = r["thread"]["id"]
         log.info("codex started thread %s cwd=%s model=%s", self._thread_id, self.cfg.cwd, self.cfg.model)
 
-    async def _read_stderr(self) -> None:
-        assert self._proc and self._proc.stderr
-        while chunk := await self._proc.stderr.read(4096):
-            self._stderr_tail = (self._stderr_tail + chunk.decode(errors="replace"))[-8192:]
-
-    def _error_detail(self, message: str) -> str:
-        # Keep diagnostics bounded and redact before exposing or logging them.
-        detail = redact(self._stderr_tail).strip()[-2000:]
-        return redact(message) + (f"\nCodex diagnostic: {detail}" if detail else "")
-
-    async def _send(self, msg: dict) -> None:
-        assert self._proc and self._proc.stdin
-        self._proc.stdin.write((json.dumps(msg) + "\n").encode())
-        await self._proc.stdin.drain()
-
     async def _call(self, method: str, params: dict, timeout: float = 60) -> Any:
         self._rid += 1
         rid = self.delivery_id if method == "turn/start" and self.delivery_id else self._rid
@@ -621,18 +584,10 @@ class CodexProvider(Provider):
                 self._turn_done.set()
 
     async def _handle(self, m: dict) -> None:
-        # response
-        if "id" in m and "method" not in m:
-            fut = self._pending.get(m["id"])
-            if fut and not fut.done():
-                if "error" in m:
-                    fut.set_exception(CodexError(m["error"]))
-                else:
-                    fut.set_result(m.get("result"))
+        if self._resolve_response(m, CodexError):
             return
         method = m.get("method", "")
         params = m.get("params") or {}
-        # server → client request
         if "id" in m:
             task = asyncio.create_task(self._server_request(m["id"], method, params))
             self._requests.add(task)
@@ -955,21 +910,10 @@ class CodexProvider(Provider):
         if self.stop_event is not None and self.stop_event.is_set():
             return TurnResult(self._thread_id, None, None, None, None, stop_reason="interrupted")
         inputs: list[dict] = [{"type": "text", "text": prompt, "text_elements": []}]
-        for a in attachments or []:
-            if not a.get("path"):
-                continue
-            path = Path(a["path"]).expanduser().resolve()
-            if not path.is_file():
-                raise ValueError("An attachment is no longer available.")
-            if a.get("kind") == "image":
+        for kind, path, text in iter_attachments(attachments):
+            if kind == "image":
                 inputs.append({"type": "localImage", "path": str(path)})
-                if attachmod.original_note(a):
-                    inputs.append({"type": "text", "text_elements": [],
-                                   "text": f"Attachment [image]: {path} ({attachmod.original_note(a)})"})
-            else:
-                text = f"Attachment [{a.get('kind') or 'file'}]: {path}"
-                if a.get("transcript"):
-                    text += "\nTranscript: " + a["transcript"]
+            if text:
                 inputs.append({"type": "text", "text": text, "text_elements": []})
         params: dict = {"threadId": self._thread_id, "input": inputs}
         effort = model_effort(self.catalog(), self.cfg.model, self.cfg.effort)
@@ -1054,30 +998,6 @@ class CodexProvider(Provider):
     async def close(self) -> None:
         key, self._held_key = self._held_key, None
         detach = held.is_detaching()
-        requests = list(self._requests)
-        for task in requests:
-            task.cancel()
-        if requests:
-            await asyncio.gather(*requests, return_exceptions=True)
-        self._requests.clear()
-        if self._reader:
-            self._reader.cancel()
-            await asyncio.gather(self._reader, return_exceptions=True)
-            self._reader = None
-        if self._proc and self._proc.returncode is None:
-            try:
-                self._proc.terminate()
-                await asyncio.wait_for(self._proc.wait(), timeout=5)
-            except Exception:
-                try:
-                    self._proc.kill()
-                    await self._proc.wait()
-                except Exception:
-                    pass
-        self._proc = None
+        await self._close_stdio()
         if key and not detach:
             await held.stop(key)
-        if self._stderr_reader:
-            self._stderr_reader.cancel()
-            await asyncio.gather(self._stderr_reader, return_exceptions=True)
-            self._stderr_reader = None

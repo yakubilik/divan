@@ -42,14 +42,10 @@ usagemod.read = lambda a: []
 from divan.session import (                           # noqa: E402
     HANDOVER_NOTE, REVIVE_MAX, REVIVE_PROMPT, ChatSession)
 
-failures: list[str] = []
+from testkit import make_checks
+
+failures, check = make_checks()
 HOUR = 3600
-
-
-def check(ok: bool, label: str, detail: str = "") -> None:
-    print(f"  {'ok  ' if ok else 'FAIL'}  {label}{'' if ok else f'  — {detail}'}")
-    if not ok:
-        failures.append(label)
 
 
 # ── reading a plan ─────────────────────────────────────────────────────────

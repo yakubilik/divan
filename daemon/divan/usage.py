@@ -40,12 +40,6 @@ BACKOFF_S = 600.0
 _quiet_until: dict[str, float] = {}
 
 
-def _service(a: acct.Account) -> str:
-    """The keychain item a sign-in lives in: the CLI's own name, and for a
-    config folder that is not its usual one, that folder's hash after it."""
-    return acct.keychain_service(a)
-
-
 def _token(a: acct.Account, now: float) -> str | None:
     """The newest token this sign-in has that still works. The file and the
     keychain can both hold one, and the older of them is usually dead."""
@@ -54,7 +48,7 @@ def _token(a: acct.Account, now: float) -> str | None:
         raws.append(acct._cred_path(a).read_text(encoding="utf-8"))
     except OSError:
         pass
-    kept = acct._keychain_read(_service(a))
+    kept = acct._keychain_read(acct.keychain_service(a))
     if kept:
         raws.append(kept)
     best: tuple[float, str] | None = None

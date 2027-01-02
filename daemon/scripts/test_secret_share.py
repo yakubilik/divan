@@ -19,13 +19,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from divan import secret_share, security  # noqa: E402
 from divan.db import DB  # noqa: E402
 
-failed: list[str] = []
+from testkit import FakeKeychain, make_checks
 
-
-def check(ok: bool, label: str, detail: str = "") -> None:
-    print(f"  {'ok  ' if ok else 'FAIL'}  {label}" + (f"  — {detail}" if detail and not ok else ""))
-    if not ok:
-        failed.append(label)
+failed, check = make_checks()
 
 
 def tokens() -> None:
@@ -44,14 +40,6 @@ def tokens() -> None:
         check(False, "a name with a slash is refused")
     except ValueError:
         check(True, "a name with a slash is refused")
-
-
-class FakeKeychain:
-    def __init__(self):
-        self.items = {}
-
-    def store(self, service, value):
-        self.items[service] = value
 
 
 def put() -> None:

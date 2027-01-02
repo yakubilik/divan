@@ -18,12 +18,9 @@ from divan.errors import Err                            # noqa: E402
 from divan.filing import matcher, pick                  # noqa: E402
 from divan.server import Server                         # noqa: E402
 
-fails: list[str] = []
+from testkit import make_equal_checks
 
-
-def check(what: str, got, want) -> None:
-    if got != want:
-        fails.append(f"{what}\n    got:  {got!r}\n    want: {want!r}")
+fails, check = make_equal_checks()
 
 
 HOME = "/Users/x"

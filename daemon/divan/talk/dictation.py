@@ -97,22 +97,81 @@ def screen(h: models.Heard, speech_ms: int) -> str | None:
     return None
 
 
-class Dictation:
-    """One dictation on the engine. Same interface as a call's `Line`:
-    `feed` for audio, `op` for what the daemon asks, `close`."""
+class AudioStream:
+    """Shared audio packet intake, VAD windowing and task lifecycle for a call
+    line or dictation session."""
+
+    _log_kind = "audio"
+    _log = log
 
     def __init__(self, engine, send, cfg: dict):
         self.e, self.send, self.loop = engine, send, asyncio.get_running_loop()
         self.id = str(cfg.get("call") or "?")
         self.lang = cfg.get("lang") or "en"
         self.langs = tuple(cfg.get("langs") or (self.lang,))
+        self.dec = codecs.decoder(cfg.get("codec") or "opus", wire.UP_RATE)
+        self.vad = models.Vad()
+        self.rest = np.zeros(0, np.float32)
+        self.t_end = 0
+        self.last_feed = 0.0
+        self.ending = False
+        self.closed = False
+        self.tasks: set[asyncio.Task] = set()
+
+    def _spawn(self, coro) -> asyncio.Task:
+        t = asyncio.ensure_future(coro)
+        self.tasks.add(t)
+        t.add_done_callback(self._done)
+        return t
+
+    def _done(self, t: asyncio.Task) -> None:
+        self.tasks.discard(t)
+        if not t.cancelled() and t.exception():
+            self._log.error("%s %s: task failed", self._log_kind, self.id, exc_info=t.exception())
+
+    def emit(self, ev: str, **data) -> None:
+        if not self.closed:
+            self.send(wire.jframe({"ev": ev, **data}))
+
+    def close(self) -> None:
+        self.closed = True
+        for t in list(self.tasks):
+            t.cancel()
+
+    def _now_t(self) -> int:
+        return self.t_end - len(self.rest) * 1000 // models.RATE
+
+    def feed(self, t_ms: int, packet: bytes) -> None:
+        if self.ending:
+            return
+        pcm = self.dec.decode(packet[:wire.MAX_PACKET])[:wire.DOWN_RATE // 10]
+        if not len(pcm):
+            return
+        self.last_feed = time.monotonic()
+        self.t_end = t_ms + len(pcm) * 1000 // models.RATE
+        self.rest = np.concatenate([self.rest, pcm.astype(np.float32) / 32768.0])
+        n = models.Vad.WINDOW
+        while len(self.rest) >= n:
+            w, self.rest = self.rest[:n], self.rest[n:]
+            self._window(w, self.vad.prob(w))
+        self._after_feed()
+
+    def _after_feed(self) -> None:
+        pass
+
+
+class Dictation(AudioStream):
+    """One dictation on the engine. Same interface as a call's `Line`:
+    `feed` for audio, `op` for what the daemon asks, `close`."""
+
+    _log_kind = "dictation"
+
+    def __init__(self, engine, send, cfg: dict):
+        super().__init__(engine, send, cfg)
         # 600: a panel's own list of names is as long as `POST /dictate`
         # takes it; the daemon cuts the computer's own at 300 (`DictationCall`).
         # Whisper keeps the end of a long prompt, nearest the audio.
         self.hint = str(cfg.get("hint") or "")[:600]
-        self.dec = codecs.decoder(cfg.get("codec") or "opus", wire.UP_RATE)
-        self.vad = models.Vad()
-        self.rest = np.zeros(0, np.float32)
         self.preroll: deque = deque(maxlen=PREROLL_WINDOWS)
         self.preroll_loud: deque = deque(maxlen=PREROLL_WINDOWS)
         self.phrase: list[np.ndarray] = []
@@ -130,48 +189,6 @@ class Dictation:
         self.shown = 0                       # audio windows behind the newest preview sent
         self.chain: asyncio.Future | None = None
         self.said: list[str] = []
-        self.t_end = 0
-        self.ending = False
-        self.closed = False
-        self.tasks: set[asyncio.Task] = set()
-
-    # ── plumbing ──────────────────────────────────────────────────────────
-    def _spawn(self, coro) -> asyncio.Task:
-        t = asyncio.ensure_future(coro)
-        self.tasks.add(t)
-        t.add_done_callback(self._done)
-        return t
-
-    def _done(self, t: asyncio.Task) -> None:
-        self.tasks.discard(t)
-        if not t.cancelled() and t.exception():
-            log.error("dictation %s: task failed", self.id, exc_info=t.exception())
-
-    def emit(self, ev: str, **data) -> None:
-        if not self.closed:
-            self.send(wire.jframe({"ev": ev, **data}))
-
-    def close(self) -> None:
-        self.closed = True
-        for t in list(self.tasks):
-            t.cancel()
-
-    def _now_t(self) -> int:
-        return self.t_end - len(self.rest) * 1000 // models.RATE
-
-    # ── hearing ───────────────────────────────────────────────────────────
-    def feed(self, t_ms: int, packet: bytes) -> None:
-        if self.ending:
-            return
-        pcm = self.dec.decode(packet[:wire.MAX_PACKET])[:wire.DOWN_RATE // 10]
-        if not len(pcm):
-            return
-        self.t_end = t_ms + len(pcm) * 1000 // models.RATE
-        self.rest = np.concatenate([self.rest, pcm.astype(np.float32) / 32768.0])
-        n = models.Vad.WINDOW
-        while len(self.rest) >= n:
-            w, self.rest = self.rest[:n], self.rest[n:]
-            self._window(w, self.vad.prob(w))
 
     def _window(self, w: np.ndarray, p: float) -> None:
         if not self.speaking:

@@ -6,7 +6,9 @@ import inspect
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable
+import json
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Iterator
 
 # emit(event_type, payload, persist) -> None
 EmitFn = Callable[[str, dict, bool], Awaitable[None]]
@@ -115,13 +117,6 @@ AUTH_FAILED_MARKERS = ("failed to authenticate", "oauth session expired",
                        # sign-in until it is paid, so the turn moves to the next account and
                        # the half-hour hold tries this one again (14 Nov 2026, 14 turns stuck)
                        "can't use your claude subscription")
-
-
-# A refusal for the plan's usage that says nothing of when it ends is held as
-# the sign-in's five-hour window being spent for this long: the pool moves the
-# chats on it and leaves it until then, and a reading with real figures, where
-# the tool gives one, goes over it.
-QUOTA_HOLD_S = 3600
 
 
 # The languages a person's message can be told apart in, each by the letters
@@ -360,3 +355,108 @@ class Provider(ABC):
         rank, 0 the strongest, and how new it is, larger newer
         (`strength.rank`). None leaves it unranked, under a picker's More."""
         return None
+
+
+async def stop_process(proc: asyncio.subprocess.Process, timeout: float = 5) -> None:
+    """Reap even a helper that ignores termination, including cancellation."""
+    if proc.returncode is None:
+        try:
+            proc.terminate()
+            await asyncio.wait_for(proc.wait(), timeout=timeout)
+        except (ProcessLookupError, asyncio.TimeoutError):
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+    await proc.wait()
+
+
+def iter_attachments(attachments: list[dict] | None) -> Iterator[tuple[str, Path, str | None]]:
+    """Resolve and validate turn attachments as `("image", path, note)` or
+    `("text", path, description)`."""
+    from .. import attachments as attachmod
+    for a in attachments or []:
+        if not a.get("path"):
+            continue
+        path = Path(a["path"]).expanduser().resolve()
+        if not path.is_file():
+            raise ValueError("An attachment is no longer available.")
+        if a.get("kind") == "image":
+            note = attachmod.original_note(a)
+            yield "image", path, (f"Attachment [image]: {path} ({note})" if note else None)
+        else:
+            line = f"Attachment [{a.get('kind') or 'file'}]: {path}"
+            if a.get("transcript"):
+                line += "\nTranscript: " + a["transcript"]
+            yield "text", path, line
+
+
+class JsonRpcProvider(Provider):
+    """Shared JSON-RPC-over-stdio subprocess plumbing for line-framed CLIs."""
+
+    _diagnostic_label = "CLI"
+    _jsonrpc_envelope: dict[str, Any] = {}
+
+    def __init__(self, cfg: ProviderConfig, emit: EmitFn, approval: ApprovalFn):
+        super().__init__(cfg, emit, approval)
+        self._proc: asyncio.subprocess.Process | None = None
+        self._reader: asyncio.Task | None = None
+        self._stderr_reader: asyncio.Task | None = None
+        self._stderr_tail = ""
+        self._requests: set[asyncio.Task] = set()
+        self._rid = 0
+        self._pending: dict[int | str, asyncio.Future] = {}
+
+    async def _read_stderr(self) -> None:
+        assert self._proc and self._proc.stderr
+        while chunk := await self._proc.stderr.read(4096):
+            self._stderr_tail = (self._stderr_tail + chunk.decode(errors="replace"))[-8192:]
+
+    def _error_detail(self, message: str) -> str:
+        from ..security import redact
+        detail = redact(self._stderr_tail).strip()[-2000:]
+        return redact(message) + (f"\n{self._diagnostic_label} diagnostic: {detail}" if detail else "")
+
+    async def _send(self, msg: dict) -> None:
+        assert self._proc and self._proc.stdin
+        self._proc.stdin.write((json.dumps({**self._jsonrpc_envelope, **msg}) + "\n").encode())
+        await self._proc.stdin.drain()
+
+    def _resolve_response(self, m: dict, make_error: Callable[[Any], Exception]) -> bool:
+        if "id" not in m or "method" in m:
+            return False
+        fut = self._pending.get(m["id"])
+        if fut and not fut.done():
+            if "error" in m:
+                fut.set_exception(make_error(m["error"]))
+            else:
+                fut.set_result(m.get("result"))
+        return True
+
+    async def _cancel_requests(self) -> None:
+        if not self._requests:
+            return
+        stale = list(self._requests)
+        for task in stale:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*stale, return_exceptions=True)
+        self._requests.difference_update(stale)
+
+    async def _close_stdio(self) -> None:
+        await self._cancel_requests()
+        if self._reader:
+            self._reader.cancel()
+            await asyncio.gather(self._reader, return_exceptions=True)
+            self._reader = None
+        if self._proc:
+            try:
+                await stop_process(self._proc)
+            except Exception:
+                pass
+            self._proc = None
+        if self._stderr_reader:
+            self._stderr_reader.cancel()
+            await asyncio.gather(self._stderr_reader, return_exceptions=True)
+            self._stderr_reader = None

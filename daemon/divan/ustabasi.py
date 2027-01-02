@@ -861,45 +861,30 @@ def _page(fh, start: int, end: int, newest: bool) -> tuple[list[dict], int, bool
     lines = raw[:cut].split(b"\n")
 
     events: list[dict] = []
-    size = 0
-    kept = 0
+    size = kept = 0
     at = start
     truncated = False
-    if newest:
-        for line in reversed(lines):
-            text = line.decode("utf-8", "replace").strip()
-            if not text:
-                continue
-            got = _records(text)
-            if not got:
-                continue
-            cost = sum(len(json.dumps(r, default=str)) for r in got)
-            worth = sum(_worth(r) for r in got)
-            if events and (kept + worth > MAX_RUN_EVENTS or size + cost > MAX_RUN_BYTES):
-                truncated = True
-                break
-            events = got + events
-            size += cost
-            kept += worth
-        return events, start + cut + 1, truncated
-
-    for line in lines:
-        at += len(line) + 1
+    for line in (reversed(lines) if newest else lines):
+        step = len(line) + 1
         text = line.decode("utf-8", "replace").strip()
-        if not text:
-            continue
-        got = _records(text)
+        got = _records(text) if text else []
         if not got:
+            if not newest:
+                at += step
             continue
         cost = sum(len(json.dumps(r, default=str)) for r in got)
         worth = sum(_worth(r) for r in got)
         if events and (kept + worth > MAX_RUN_EVENTS or size + cost > MAX_RUN_BYTES):
             truncated = True
-            at -= len(line) + 1
             break
-        events.extend(got)
+        events.extend(reversed(got) if newest else got)
         size += cost
         kept += worth
+        if not newest:
+            at += step
+    if newest:
+        events.reverse()
+        at = start + cut + 1
     return events, at, truncated
 
 
@@ -1298,7 +1283,6 @@ def notifications(after: int = 0, limit: int = INBOX_LIMIT,
     """
     if not available():
         return {"available": False, "items": [], "last": 0}
-    from . import secrets
     with _connect() as conn:
         rows = conn.execute(
             "SELECT n.id, n.ticket_id, n.ts, n.kind, n.text, t.title, t.repo, t.status, t.card"
@@ -1329,7 +1313,6 @@ def report(ticket_id: int) -> dict:
     either — the rotation list, the audit — read here, because those live
     outside the folders the file endpoint serves, and masked, because a report
     about keys is exactly the file that might quote one."""
-    from . import secrets
     if not available():
         raise LookupError("no queue")
     with _connect() as conn:
@@ -1405,12 +1388,28 @@ def wants_chat(kind: str) -> bool:
 
 
 def _queue_config(path: str | None = None) -> dict:
-    """The queue's config.json, next to its CLI unless `path` names another;
-    empty when there is none."""
-    try:
-        return json.loads(Path(path or CLI.parent.parent / "config.json").read_text()) or {}
-    except (OSError, ValueError):
-        return {}
+    """The queue's config.json: `USTABASI_CONFIG`, its state folder's, or the
+    one beside its CLI, in that order (or `path` alone when given); empty when
+    there is none."""
+    if path is not None:
+        candidates = [Path(path)]
+    else:
+        candidates = [STATE_DIR / "config.json", CLI.parent.parent / "config.json"]
+        env = (os.environ.get("USTABASI_CONFIG") or "").strip()
+        if env:
+            env_path = Path(env).expanduser()
+            if (env_path.parent.resolve() == STATE_DIR.resolve()
+                    or not (env_path.parent / "ustabasi.db").exists()):
+                candidates.insert(0, env_path)
+    out: dict = {}
+    for p in reversed(candidates):
+        try:
+            raw = json.loads(p.read_text())
+            if isinstance(raw, dict):
+                out.update(raw)
+        except (OSError, ValueError):
+            pass
+    return out
 
 
 def owner_language() -> str:
@@ -1474,7 +1473,6 @@ def followed(after: int) -> tuple[list[dict], int]:
     """
     if not available():
         return [], after
-    from . import secrets
     with _connect() as conn:
         cols = {r[1] for r in conn.execute("PRAGMA table_info(tickets)")}
         ask = "t.ask" if "ask" in cols else "NULL AS ask"
@@ -1543,16 +1541,10 @@ CHAT_FIRST_MINUTES = 45
 
 
 def chat_first_minutes() -> float:
-    """The queue's `chat_first_minutes`, from the config it runs on: the one
-    USTABASI_CONFIG names, the one in its state folder, or the one beside its
-    CLI, in that order; CHAT_FIRST_MINUTES where none sets it."""
-    for path in (os.environ.get("USTABASI_CONFIG"), STATE_DIR / "config.json", None):
-        if path is not None and not str(path).strip():
-            continue
-        v = _queue_config(str(path) if path is not None else None).get("chat_first_minutes")
-        if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0:
-            return float(v)
-    return float(CHAT_FIRST_MINUTES)
+    """The queue's `chat_first_minutes`, from `_queue_config()`, or
+    CHAT_FIRST_MINUTES where none sets it."""
+    v = _queue_config().get("chat_first_minutes")
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 else float(CHAT_FIRST_MINUTES)
 
 
 def asks() -> dict[int, dict]:

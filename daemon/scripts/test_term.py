@@ -64,13 +64,9 @@ from divan import fleet, term                                    # noqa: E402
 from divan.config import CONFIG_PATH, Config                     # noqa: E402
 from divan.server import Server                                  # noqa: E402
 
-failures: list[str] = []
+from testkit import make_checks
 
-
-def check(ok: bool, label: str, detail: str = "") -> None:
-    print(f"  {'ok  ' if ok else 'FAIL'}  {label}{'' if ok else f'  — {detail}'}")
-    if not ok:
-        failures.append(label)
+failures, check = make_checks()
 
 
 def configure(**settings) -> None:

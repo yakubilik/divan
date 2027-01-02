@@ -13,75 +13,31 @@ the person's own message and the turn it started ended with a push. Guarded:
   * a note queued behind the person's turn does not take the person's push.
 """
 import asyncio
+from pathlib import Path
 import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from divan import __main__ as cli, held, session as sessionmod
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from divan import __main__ as cli, session as sessionmod
 from divan.config import Config
-from divan.db import DB
 from divan.errors import Err
-from divan.providers.base import TurnResult
-from divan.server import Server
-from divan.session import ChatSession, SessionManager
+from delivery_rig import Provider as BaseProvider, build_host, patch_session_side_effects
 
 
-async def nothing(*args, **kwargs):
-    pass
-
-
-class Provider:
-    def __init__(self):
-        self.calls = []
-        self.gates = []
-
-    async def run(self, prompt, attachments=None):
-        self.calls.append(prompt)
-        if self.gates:
-            await self.gates.pop(0).wait()
-        return TurnResult(None, None, {}, 1, 1)
-
-    async def run_continuation(self):
-        return await self.run(None)
-
-    async def steer(self, prompt, attachments=None):
-        return False
-
-    def has_pending(self):
-        return False
-
-    interrupt = nothing
-    close = nothing
-    attach = nothing
+class Provider(BaseProvider):
+    prompt_only = True
 
 
 @pytest.fixture
 def host(tmp_path, monkeypatch):
-    monkeypatch.setenv(held.ENV_DIR, str(tmp_path / "held"))
-    monkeypatch.setattr(held, "enabled", lambda: False)
-    monkeypatch.setattr(ChatSession, "_recap_now", Mock())
-    monkeypatch.setattr(ChatSession, "_rename_if_due", Mock())
-    monkeypatch.setattr(ChatSession, "_review_if_due", Mock())
-    monkeypatch.setattr(ChatSession, "_build_recap", lambda *args, **kwargs: None)
-    providers = {}
-    monkeypatch.setattr(ChatSession, "_build_provider",
-                        lambda self, chat: providers.setdefault(chat["id"], Provider()))
+    providers = patch_session_side_effects(tmp_path, monkeypatch, Provider)
     # Every finished turn the person is owed is pushed, however quick.
     monkeypatch.setattr(sessionmod, "DONE_PUSH_AFTER_S", 0)
-    h = object.__new__(Server)
-    h.db = DB(tmp_path / "db.sqlite")
-    h.cfg = Config()
-    h.cfg.demo = True
-    h.broadcast = AsyncMock()
-    h.notify = AsyncMock()
-    h.sessions = SessionManager(h.db, h.cfg, h.broadcast, h.notify)
-    h._sent = {}
-    h._send_locks = {}
-    h._recovery = None
-    h.draining = None
-    h.attach_held = AsyncMock(return_value=[])
+    h = build_host(tmp_path)
     h.providers = providers
     yield h
     h.db._c.close()

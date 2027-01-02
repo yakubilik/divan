@@ -32,46 +32,9 @@ from divan.server import Server                        # noqa: E402
 from divan.session import (PROVIDER_FIELDS, RECAP_MSG_CHARS, RECAP_TOTAL_CHARS,  # noqa: E402
                            ChatSession)
 
-failures: list[str] = []
+from testkit import FakeProvider, make_checks
 
-
-def check(ok: bool, label: str, detail: str = "") -> None:
-    print(f"  {'ok  ' if ok else 'FAIL'}  {label}{'' if ok else f'  — {detail}'}")
-    if not ok:
-        failures.append(label)
-
-
-class FakeProvider:
-    """Stands in for a connected CLI. Records the config it was built with."""
-
-    def __init__(self, cfg):
-        self.cfg = cfg
-        self.closed = False
-        self.gate: asyncio.Event | None = None
-        self.prompts: list[str] = []
-
-    async def steer(self, prompt, attachments=None):
-        # Nothing is ever in flight here to steer into, so a message always
-        # waits for a turn of its own.
-        return False
-
-    async def run(self, prompt, attachments=None):
-        if self.gate is not None:
-            await self.gate.wait()
-        self.prompts.append(prompt)
-        return TurnResult(session_id="sess-1", cost_usd=None, usage=None,
-                          duration_ms=1, num_turns=1)
-
-    def has_pending(self):
-        # A real provider answers this from its reader queue; this one is never
-        # spoken to unasked.
-        return False
-
-    async def interrupt(self):
-        pass
-
-    async def close(self):
-        self.closed = True
+failures, check = make_checks()
 
 
 def make_session(db, chat):

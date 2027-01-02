@@ -45,12 +45,9 @@ os.environ["USTABASI_STATE_DIR"] = str(tmp / "state")
 
 from divan import ustabasi as u                          # noqa: E402
 
-fails: list[str] = []
+from testkit import make_equal_checks
 
-
-def check(what: str, got, want) -> None:
-    if got != want:
-        fails.append(f"{what}\n    got:  {got!r}\n    want: {want!r}")
+fails, check = make_equal_checks()
 
 
 def holds(what: str, ok: bool, detail: str = "") -> None:

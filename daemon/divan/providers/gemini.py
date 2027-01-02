@@ -42,9 +42,11 @@ from urllib.parse import unquote, urlparse
 from ..errors import Err
 from ..security import asked, destructive_reason, prints_secret, redact
 from .. import accounts as acct, legacy, preamble as preamble_mod, tools, widgets
-from .. import attachments as attachmod
 from ..config import machine_home, owner_only, resolve_home
-from .base import QUOTA_HOLD_S, Provider, ProviderConfig, TurnResult, is_auth_failure, person_language
+from .base import (
+    JsonRpcProvider, ProviderConfig, QUOTA_HOLD_S, TurnResult,
+    is_auth_failure, iter_attachments, person_language,
+)
 from .strength import version
 
 log = logging.getLogger("rac.gemini")
@@ -1380,18 +1382,13 @@ def _merge_usage(acc: dict[str, int | None] | None, raw: dict | None) -> dict[st
     return acc
 
 
-class GeminiProvider(Provider):
+class GeminiProvider(JsonRpcProvider):
     name = "gemini"
+    _diagnostic_label = "Gemini"
+    _jsonrpc_envelope = {"jsonrpc": "2.0"}
 
     def __init__(self, cfg: ProviderConfig, emit, approval):
         super().__init__(cfg, emit, approval)
-        self._proc: asyncio.subprocess.Process | None = None
-        self._reader: asyncio.Task | None = None
-        self._stderr_reader: asyncio.Task | None = None
-        self._stderr_tail = ""
-        self._requests: set[asyncio.Task] = set()
-        self._rid = 0
-        self._pending: dict[int, asyncio.Future] = {}
         self._session_id: str | None = cfg.session_id
         self._unasked: set[tuple[str, str]] = set()
         self._session_allow_cmds = False
@@ -1609,20 +1606,6 @@ class GeminiProvider(Provider):
         line = preamble_mod.style_reminder(getattr(self.cfg, "language", ""), detected)
         return f"<style-reminder>{line}</style-reminder>" if line else ""
 
-    async def _read_stderr(self) -> None:
-        assert self._proc and self._proc.stderr
-        while chunk := await self._proc.stderr.read(4096):
-            self._stderr_tail = (self._stderr_tail + chunk.decode(errors="replace"))[-8192:]
-
-    def _error_detail(self, message: str) -> str:
-        detail = redact(self._stderr_tail).strip()[-2000:]
-        return redact(message) + (f"\nGemini diagnostic: {detail}" if detail else "")
-
-    async def _send(self, msg: dict) -> None:
-        assert self._proc and self._proc.stdin
-        self._proc.stdin.write((json.dumps({"jsonrpc": "2.0", **msg}) + "\n").encode())
-        await self._proc.stdin.drain()
-
     async def _call(self, method: str, params: dict, timeout: float | None = 60) -> Any:
         self._rid += 1
         rid = self._rid
@@ -1681,13 +1664,7 @@ class GeminiProvider(Provider):
         self._watchdog_wake.set()
 
     async def _handle(self, m: dict) -> None:
-        if "id" in m and "method" not in m:
-            fut = self._pending.get(m["id"])
-            if fut and not fut.done():
-                if "error" in m:
-                    fut.set_exception(GeminiError(m["error"] or {}))
-                else:
-                    fut.set_result(m.get("result"))
+        if self._resolve_response(m, lambda err: GeminiError(err or {})):
             return
         method, params = m.get("method", ""), m.get("params") or {}
         if "id" in m:
@@ -1744,16 +1721,6 @@ class GeminiProvider(Provider):
             await proc.stdin.drain()
         except (OSError, ConnectionError, RuntimeError):
             pass
-
-    async def _cancel_requests(self) -> None:
-        if not self._requests:
-            return
-        stale = list(self._requests)
-        for task in stale:
-            if not task.done():
-                task.cancel()
-        await asyncio.gather(*stale, return_exceptions=True)
-        self._requests.difference_update(stale)
 
     def _note_background_wake(self, call: dict, tid: str) -> None:
         if tid:
@@ -2330,34 +2297,31 @@ class GeminiProvider(Provider):
     # ── Provider API ───────────────────────────────────────────────────────
     async def run(self, prompt: str, attachments: list[dict] | None = None) -> TurnResult:
         started = time.monotonic()
+        agg_usage: dict[str, int | None] | None = None
+
+        def ended(stop_reason: str | None = None, error: str | None = None, *,
+                  timed: bool = True, auth_failed: bool = False) -> TurnResult:
+            dur = int((time.monotonic() - started) * 1000) if timed else None
+            return TurnResult(self._session_id, None, agg_usage if timed else None, dur, None,
+                              error is not None, self._error_detail(error) if error is not None else None,
+                              stop_reason=stop_reason, auth_failed=auth_failed)
+
         try:
             if self._proc is not None and self._proc.returncode is None:
                 self._refuse_customizations()
             await self._ensure()
         except Exception as exc:
             await self.close()
-            return TurnResult(self._session_id, None, None, None, None, True,
-                              self._error_detail(f"gemini could not start: {exc}"), auth_failed=_auth_failed(exc))
+            return ended(error=f"gemini could not start: {exc}", timed=False, auth_failed=_auth_failed(exc))
         if self.stop_event is not None and self.stop_event.is_set():
-            return TurnResult(self._session_id, None, None, None, None, stop_reason="interrupted")
+            return ended(stop_reason="interrupted", timed=False)
         blocks: list[dict] = [{"type": "text", "text": prompt}]
-        for a in attachments or []:
-            if not a.get("path"):
-                continue
-            path = Path(a["path"]).expanduser().resolve()
-            if not path.is_file():
-                raise ValueError("An attachment is no longer available.")
-            if a.get("kind") == "image":
+        for kind, path, text in iter_attachments(attachments):
+            if kind == "image":
                 blocks.append({"type": "image", "mimeType": mimetypes.guess_type(path.name)[0] or "image/png",
                                "data": base64.b64encode(path.read_bytes()).decode()})
-                if attachmod.original_note(a):
-                    blocks.append({"type": "text",
-                                   "text": f"Attachment [image]: {path} ({attachmod.original_note(a)})"})
-            else:
-                line = f"Attachment [{a.get('kind') or 'file'}]: {path}"
-                if a.get("transcript"):
-                    line += "\nTranscript: " + a["transcript"]
-                blocks.append({"type": "text", "text": line})
+            if text:
+                blocks.append({"type": "text", "text": text})
         reminder = self._turn_style_reminder()
         if reminder:
             blocks.append({"type": "text", "text": reminder})
@@ -2374,7 +2338,6 @@ class GeminiProvider(Provider):
         self._refused_tids = set()
         self._interrupted_at = None
         self._in_turn = True
-        agg_usage: dict[str, int | None] | None = None
         recoveries = 0
         inline_retries = 0
         active_guard_reason: str | None = None
@@ -2389,25 +2352,19 @@ class GeminiProvider(Provider):
                 if kind == "user_interrupt_timeout":
                     await self._finalize_unclosed_tools("Canceled when the turn was stopped.")
                     await self._flush()
-                    return TurnResult(self._session_id, None, agg_usage,
-                                      int((time.monotonic() - started) * 1000), None,
-                                      stop_reason="interrupted")
+                    return ended(stop_reason="interrupted")
                 if kind == "silence_timeout":
                     dur = _format_duration(float(detail))
                     await self._finalize_unclosed_tools(f"Canceled by Divan after {dur} of silence.")
                     await self._flush()
                     if self._is_stopped():
-                        return TurnResult(self._session_id, None, agg_usage,
-                                          int((time.monotonic() - started) * 1000), None,
-                                          stop_reason="interrupted")
+                        return ended(stop_reason="interrupted")
                     if stalled_tools:
                         names = ", ".join(lbl for _, lbl in stalled_tools)
                         msg = f"Gemini timed out after {dur} of silence while waiting on {names}."
                     else:
                         msg = f"Gemini timed out after {dur} of silence with no active tool call."
-                    return TurnResult(self._session_id, None, agg_usage,
-                                      int((time.monotonic() - started) * 1000), None, True,
-                                      self._error_detail(msg))
+                    return ended(error=msg)
                 if kind == "post_refusal_stall":
                     reason = str(detail or "refused by Divan guard")
                     names = ", ".join(lbl for _, lbl in stalled_tools) or "background tool"
@@ -2416,9 +2373,7 @@ class GeminiProvider(Provider):
                     )
                     if self._is_stopped():
                         await self._flush()
-                        return TurnResult(self._session_id, None, agg_usage,
-                                          int((time.monotonic() - started) * 1000), None,
-                                          stop_reason="interrupted")
+                        return ended(stop_reason="interrupted")
                     if clean_cancel and recoveries < MAX_GUARD_RECOVERIES:
                         recoveries += 1
                         active_guard_reason = reason
@@ -2443,18 +2398,14 @@ class GeminiProvider(Provider):
                             f"Gemini stalled repeatedly after Divan's guard refused tool calls ({reason}) "
                             f"while {names} was open."
                         )
-                    return TurnResult(self._session_id, None, agg_usage,
-                                      int((time.monotonic() - started) * 1000), None, True,
-                                      self._error_detail(msg))
+                    return ended(error=msg)
 
                 await self._finalize_unclosed_tools()
                 stop = (r or {}).get("stopReason")
                 if self._is_stopped() or stop == "cancelled":
                     await self._finalize_unclosed_tools("Canceled when the turn was stopped.")
                     await self._flush_or_discard_inline_error()
-                    return TurnResult(session_id=self._session_id, cost_usd=None, usage=agg_usage,
-                                      duration_ms=int((time.monotonic() - started) * 1000), num_turns=None,
-                                      stop_reason="interrupted")
+                    return ended(stop_reason="interrupted")
                 inline_err = _parse_inline_api_error("".join(self._seg_text)) if self._seg_text else None
                 if inline_err is not None:
                     await self._discard_stream()
@@ -2476,11 +2427,7 @@ class GeminiProvider(Provider):
                             )
                             if not await self._wait_retry_backoff(delay):
                                 await self._flush_or_discard_inline_error()
-                                return TurnResult(
-                                    session_id=self._session_id, cost_usd=None, usage=agg_usage,
-                                    duration_ms=int((time.monotonic() - started) * 1000),
-                                    num_turns=None, stop_reason="interrupted",
-                                )
+                                return ended(stop_reason="interrupted")
                             if is_recovery_blocks:
                                 if len(self._started) > tools_before_attempt or self._segment > seg_before_attempt:
                                     blocks = [{"type": "text", "text": INLINE_RETRY_CONTINUATION_PROMPT}]
@@ -2518,18 +2465,12 @@ class GeminiProvider(Provider):
                         continue
                     await self._finalize_unclosed_tools("Stopped: Gemini ended while this was running.")
                     await self._flush()
-                    msg = f"Gemini stopped repeatedly after Divan's guard refused tool calls ({reason})."
-                    return TurnResult(self._session_id, None, agg_usage,
-                                      int((time.monotonic() - started) * 1000), None, True,
-                                      self._error_detail(msg))
+                    return ended(error=f"Gemini stopped repeatedly after Divan's guard refused tool calls ({reason}).")
                 if recoveries > 0 and not self._prompt_had_text:
                     await self._finalize_unclosed_tools("Stopped: Gemini ended while this was running.")
                     await self._flush()
                     reason = active_guard_reason or "refused by Divan guard"
-                    msg = f"Gemini produced no reply after Divan's guard refused a tool call ({reason})."
-                    return TurnResult(self._session_id, None, agg_usage,
-                                      int((time.monotonic() - started) * 1000), None, True,
-                                      self._error_detail(msg))
+                    return ended(error=f"Gemini produced no reply after Divan's guard refused a tool call ({reason}).")
                 break
         except Exception as exc:
             note = (
@@ -2545,10 +2486,7 @@ class GeminiProvider(Provider):
             await self._cancel_flush_timer()
         await self._finalize_unclosed_tools("Stopped: Gemini ended while this was running.")
         await self._flush()
-        return TurnResult(session_id=self._session_id, cost_usd=None,
-                          usage=agg_usage,
-                          duration_ms=int((time.monotonic() - started) * 1000), num_turns=None,
-                          stop_reason="interrupted" if stop == "cancelled" else stop)
+        return ended(stop_reason=stop)
 
     async def _failed(
         self,
@@ -2585,24 +2523,5 @@ class GeminiProvider(Provider):
     async def close(self) -> None:
         self._in_turn = False
         await self._cancel_flush_timer()
-        await self._cancel_requests()
-        if self._reader:
-            self._reader.cancel()
-            await asyncio.gather(self._reader, return_exceptions=True)
-            self._reader = None
+        await self._close_stdio()
         await self._cancel_flush_timer()
-        if self._proc and self._proc.returncode is None:
-            try:
-                self._proc.terminate()
-                await asyncio.wait_for(self._proc.wait(), timeout=5)
-            except Exception:
-                try:
-                    self._proc.kill()
-                    await self._proc.wait()
-                except Exception:
-                    pass
-        self._proc = None
-        if self._stderr_reader:
-            self._stderr_reader.cancel()
-            await asyncio.gather(self._stderr_reader, return_exceptions=True)
-            self._stderr_reader = None

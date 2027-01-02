@@ -45,13 +45,9 @@ from divan import lang as langmod                       # noqa: E402
 from divan.server import (CAPTCHA_PUSH_TEXT, LINK_PUSH_TEXT, PUSH_TEXT,  # noqa: E402
                           TUNNEL_PUSH_TEXT, Server, push_words)
 
-failures: list[str] = []
+from testkit import make_checks
 
-
-def check(ok: bool, label: str, detail: str = "") -> None:
-    print(f"  {'ok  ' if ok else 'FAIL'}  {label}{'' if ok else f'  — {detail}'}")
-    if not ok:
-        failures.append(label)
+failures, check = make_checks()
 
 
 def device(did: str, lang: str | None) -> Device:

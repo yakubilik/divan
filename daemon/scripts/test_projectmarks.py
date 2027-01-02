@@ -15,12 +15,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from divan import projectmarks                           # noqa: E402
 
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
-fails: list[str] = []
+from testkit import make_equal_checks
 
-
-def check(what, got, want):
-    if got != want:
-        fails.append(f"{what}\n    got:  {got!r}\n    want: {want!r}")
+fails, check = make_equal_checks()
 
 
 with tempfile.TemporaryDirectory() as tmp:

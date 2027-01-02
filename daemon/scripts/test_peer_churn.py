@@ -52,7 +52,9 @@ from divan import fleet                                          # noqa: E402
 from divan.config import Config                                  # noqa: E402
 from divan.server import Server                                  # noqa: E402
 
-failures: list[str] = []
+from testkit import free_port, make_checks
+
+failures, check = make_checks()
 TOKEN = "peer-credential-" + "z" * 32
 #: KEEP_S while browsers come and go: longer than any pause a loaded runner
 #: takes between two sockets, so that a socket is never let go before the
@@ -60,18 +62,6 @@ TOKEN = "peer-credential-" + "z" * 32
 HOLD = 60.0
 #: KEEP_S where the test waits for a kept socket to be let go.
 SHORT = 1.0
-
-
-def check(ok: bool, label: str, detail: str = "") -> None:
-    print(f"  {'ok  ' if ok else 'FAIL'}  {label}{'' if ok else f'  — {detail}'}")
-    if not ok:
-        failures.append(label)
-
-
-def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 def serve(app, port: int) -> uvicorn.Server:

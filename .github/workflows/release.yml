@@ -94,6 +94,8 @@ jobs:
       - name: Offline daemon tests
         working-directory: daemon
         run: sh scripts/ci.sh
+      - name: String tables and daemon error codes
+        run: python scripts/test_i18n_keys.py
       - name: Offline app tests
         working-directory: app
         run: |

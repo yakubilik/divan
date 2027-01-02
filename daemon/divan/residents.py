@@ -1786,9 +1786,6 @@ def doing(events: list[dict]) -> str:
     return ""
 
 
-STATES = ("paused", "needs_you", "thinking", "working", "failed", "news", "resting", "idle")
-
-
 def presence(res: dict, home: dict | None, runs: list[dict], run_chats: dict[str, dict],
              now: float | None = None) -> dict:
     """What an agent is doing right now, worst news first.

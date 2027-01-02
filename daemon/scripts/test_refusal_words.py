@@ -1,17 +1,14 @@
 #!/usr/bin/env python3
-"""The app's string table, and the tunnel's English and optional pack words.
+"""The tunnel's refusal and lock push words in English and installed packs.
 
-    python scripts/test_i18n_keys.py
+    python scripts/test_refusal_words.py
 
-The app's check is the repository's own `scripts/test_i18n_keys.py`, run from
-here so the daemon's checks can name it. What this adds is the tunnel's: every
-refusal `_admit` can send has English words, and installed language packs have
-matching keys. A clean checkout needs no private language pack to pass.
+Every refusal `_admit` can send has English words, and installed language packs
+have matching keys. A clean checkout needs no private language pack to pass.
 """
 from __future__ import annotations
 
 import re
-import subprocess
 import sys
 from pathlib import Path
 
@@ -19,13 +16,9 @@ DAEMON = Path(__file__).resolve().parents[1]
 ROOT = DAEMON.parent
 sys.path.insert(0, str(DAEMON))
 
-failures: list[str] = []
+from testkit import make_checks
 
-
-def check(ok: bool, label: str, detail: str = "") -> None:
-    print(f"  {'ok  ' if ok else 'FAIL'}  {label}{'' if ok else f'  — {detail}'}")
-    if not ok:
-        failures.append(label)
+failures, check = make_checks()
 
 
 def panel_kinds(lang: str) -> set[str]:
@@ -39,12 +32,7 @@ def panel_kinds(lang: str) -> set[str]:
 
 
 def main() -> None:
-    print("1. the app's string table")
-    app = subprocess.run([sys.executable, str(ROOT / "scripts" / "test_i18n_keys.py")],
-                         capture_output=True, text=True)
-    check(app.returncode == 0, "scripts/test_i18n_keys.py passes", app.stdout[-400:] + app.stderr[-400:])
-
-    print("\n2. the panel's refusals")
+    print("1. the panel's refusals")
     server = (DAEMON / "divan" / "server.py").read_text()
     sent = set(re.findall(r'"(\w+)"', server)) & {
         "not_tunnel_device", "tunnel_only", "revoked", "no_token", "unknown_token"}
@@ -57,7 +45,7 @@ def main() -> None:
     else:
         print("  SKIP  optional panel language pack is not installed; English is the fallback")
 
-    print("\n3. the lock's push")
+    print("\n2. the lock's push")
     from divan.server import TUNNEL_PUSH_TEXT
     langs = sorted(TUNNEL_PUSH_TEXT)
     check("en" in langs, "English is always available", repr(langs))

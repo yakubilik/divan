@@ -16,12 +16,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from divan import recap                                 # noqa: E402
 from divan.db import DB                                 # noqa: E402
 
-fails: list[str] = []
+from testkit import make_equal_checks
 
-
-def check(what: str, got, want) -> None:
-    if got != want:
-        fails.append(f"{what}\n    got:  {got!r}\n    want: {want!r}")
+fails, check = make_equal_checks()
 
 
 def user(text: str) -> dict:

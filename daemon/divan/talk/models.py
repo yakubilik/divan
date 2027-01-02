@@ -127,7 +127,8 @@ def own_script(text: str, lang: str) -> str:
 
 
 def norm(text: str) -> str:
-    """Words as compared: no case (a dotted capital I included), no punctuation."""
+    """Words as compared: no case (Turkish dotted capital I included, which
+    otherwise casefolds to an i plus combining dot), no punctuation."""
     text = text.replace("\u0130", "i").casefold().replace("\u0307", "")
     return " ".join(re.sub(r"[^\w\s]", " ", text).split())
 
@@ -237,13 +238,13 @@ class TurkishVoice:
     RATE = 24000
     SOFT = "\u2060"                 # ends a piece that stops mid-sentence: no pause after it
 
-    def __init__(self, pronunciations: dict | None = None):
+    def __init__(self):
         import torch
         import yazgi_tts.synth as synth
         from yazgi_tts import YazgiTTS
         torch.set_num_threads(2)
         self._torch, self._synth = torch, synth
-        self.tts = YazgiTTS(device="cpu", pronunciations=pronunciations)
+        self.tts = YazgiTTS(device="cpu")
         self.lock = threading.Lock()
 
     def speak(self, text: str, voice: str, pronunciations: dict | None = None):
@@ -251,7 +252,6 @@ class TurkishVoice:
         torch, synth, tts = self._torch, self._synth, self.tts
         inp = tts._inputs(voice if voice in tts.voices else "female-01", None, 0.7, 0.3)
         fast, ref, spk, use_ref = inp["fast"], inp["ref"], inp["spk"], inp["use_ref"]
-        sampling = {"temperature": inp["temperature"], "pred_temperature": inp["pred_temperature"]}
         pron = inp["pronunciations"] if pronunciations is None else pronunciations
         frame, left, right = synth.FRAME, synth.LEFT, self.RIGHT
         soft = text.endswith(self.SOFT)
@@ -274,8 +274,8 @@ class TurkishVoice:
                         audio = synth.fade(audio, fade_in=0)
                     sent = upto
                     return audio
-                for block in fast.stream(ids, ref, spk, 40 + 2 * len(ids), sampling["temperature"],
-                                         sampling["pred_temperature"], use_ref, self.EVERY):
+                for block in fast.stream(ids, ref, spk, 40 + 2 * len(ids), inp["temperature"],
+                                         inp["pred_temperature"], use_ref, self.EVERY):
                     if not len(block):
                         continue
                     seq = block if seq is None else torch.cat([seq, block])
@@ -291,8 +291,8 @@ class TurkishVoice:
                     yield np.zeros(int(self.RATE * synth.pause_after(chunk)), np.float32)
 
 
-def _without_espeak() -> bool:
-    """Let Kokoro load where espeak is not installed; True when it is.
+def _without_espeak() -> None:
+    """Let Kokoro load where espeak is not installed.
 
     Kokoro's text front end (misaki) reads words from its own dictionary and
     asks espeak-ng only for a word that is not in it. espeak-ng and the
@@ -307,7 +307,6 @@ def _without_espeak() -> bool:
     import types
     try:
         importlib.import_module("misaki.espeak")
-        return True
     except Exception:
         shim = types.ModuleType("misaki.espeak")
 
@@ -316,7 +315,6 @@ def _without_espeak() -> bool:
                 raise RuntimeError("espeak-ng is not installed")
         shim.EspeakFallback = shim.EspeakG2P = EspeakFallback
         sys.modules["misaki.espeak"] = shim
-        return False
 
 
 class EnglishVoice:
@@ -325,7 +323,7 @@ class EnglishVoice:
     RATE = 24000
 
     def __init__(self):
-        self.espeak = _without_espeak()
+        _without_espeak()
         from mlx_audio.tts.utils import load_model
         self.model = load_model(KOKORO_REPO)
 

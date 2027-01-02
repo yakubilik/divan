@@ -58,6 +58,12 @@ class EngineCall:
         except (asyncio.IncompleteReadError, ConnectionError, OSError):
             return
 
+    async def first_event(self, default: dict | None = None) -> dict | None:
+        async for kind, ev in self.events():
+            if kind == "event":
+                return ev
+        return default
+
     def close(self) -> None:
         try:
             self.op("close")
@@ -189,12 +195,7 @@ class EngineLink:
             return None
         try:
             call.writer.write(wire.jframe({"op": "stats"}))
-            async def first():
-                async for kind, ev in call.events():
-                    if kind == "event":
-                        return ev
-                return None
-            return await asyncio.wait_for(first(), 5)
+            return await asyncio.wait_for(call.first_event(), 5)
         except (asyncio.TimeoutError, OSError):
             return {}
         finally:
@@ -269,12 +270,8 @@ class EngineLink:
                 raise RuntimeError("the talk engine is not running")
         call.op("open", build=None if force else wire.build(), v=wire.ENGINE, **cfg)
         try:
-            async def first():
-                async for kind, ev in call.events():
-                    if kind == "event":
-                        return ev
-                return {"ev": "error", "message": "the engine hung up"}
-            ev = await asyncio.wait_for(first(), wait_s)
+            ev = await asyncio.wait_for(
+                call.first_event({"ev": "error", "message": "the engine hung up"}), wait_s)
         except asyncio.TimeoutError:
             call.close()
             raise RuntimeError("the talk engine did not get ready in time")

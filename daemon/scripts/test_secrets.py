@@ -29,13 +29,9 @@ from divan.providers.base import TurnResult           # noqa: E402
 from divan.server import Server                        # noqa: E402
 from divan.session import ChatSession                  # noqa: E402
 
-failures: list[str] = []
+from testkit import FakeKeychain, FakeProvider, RefusingKeychain, make_checks
 
-
-def check(ok: bool, label: str, detail: str = "") -> None:
-    print(f"  {'ok  ' if ok else 'FAIL'}  {label}{'' if ok else f'  — {detail}'}")
-    if not ok:
-        failures.append(label)
+failures, check = make_checks()
 
 
 A = "FAKEfake0123456789abcdefghijKLMNOPqrstuvwxyz"   # filler, letters and digits
@@ -101,23 +97,6 @@ ORDINARY = {
     "a name with an apostrophe after the word": "the password is John's birthday",
     "a word with an apostrophe as the value": "password: John's",
 }
-
-
-class FakeKeychain:
-    """Service → value, the way the keychain keeps a generic password."""
-
-    def __init__(self):
-        self.items: dict[str, str] = {}
-        self.writes = 0
-
-    def store(self, service, value):
-        self.writes += 1
-        self.items[service] = value
-
-
-class RefusingKeychain:
-    def store(self, service, value):
-        raise secrets.KeychainError("security exited 45")
 
 
 def detection():
@@ -252,27 +231,6 @@ def capture_store():
     check(OPENAI not in got.text and service in got.text and "not saved" in got.text,
           "the message is masked and says the key was not kept")
     check(service in logged and OPENAI not in logged, "the failure is logged by service, never by value")
-
-
-class FakeProvider:
-    def __init__(self):
-        self.prompts: list[str] = []
-
-    async def steer(self, prompt, attachments=None):
-        return False
-
-    async def run(self, prompt, attachments=None):
-        self.prompts.append(prompt)
-        return TurnResult(session_id="sess-1", cost_usd=None, usage=None, duration_ms=1, num_turns=1)
-
-    def has_pending(self):
-        return False
-
-    async def interrupt(self):
-        pass
-
-    async def close(self):
-        pass
 
 
 async def send_path():

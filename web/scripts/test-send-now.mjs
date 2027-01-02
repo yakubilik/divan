@@ -38,79 +38,6 @@ function findPython() {
   return 'python3';
 }
 
-const WIRE_PY = `
-import asyncio, json, os, tempfile
-from pathlib import Path
-from unittest.mock import AsyncMock
-from divan.config import Config
-from divan.db import DB
-from divan.providers.base import TurnResult
-from divan.server import Server
-from divan.session import SessionManager
-
-class Prov:
-    def __init__(self):
-        self.calls = []
-        self.steered = []
-        self.can_steer = False
-        self.gate = asyncio.Event()
-    async def run(self, prompt, attachments=None):
-        self.calls.append(prompt)
-        await self.gate.wait()
-        return TurnResult(None, None, {}, 1, 1)
-    async def steer(self, prompt, attachments=None):
-        if self.can_steer:
-            self.steered.append(prompt)
-            return True
-        return False
-    def has_pending(self):
-        return False
-    async def interrupt(self):
-        self.gate.set()
-    async def close(self):
-        pass
-
-async def main(home: Path):
-    live = []
-    async def record(ev):
-        if ev.get('seq') is not None:
-            live.append(ev)
-    host = object.__new__(Server)
-    host.db = DB(home / 'db.sqlite')
-    host.cfg = Config()
-    host.cfg.demo = True
-    host.broadcast = record
-    host.sessions = SessionManager(host.db, host.cfg, record, AsyncMock())
-    host._sent, host._send_dispatches, host._send_locks = {}, {}, {}
-    host._recovery, host.draining = None, None
-    cid = host.db.create_chat(cwd=str(home), title='Web send now')['id']
-    sess = host.sessions.get(cid)
-    for fn in ('_recap_now', '_rename_if_due', '_review_if_due', '_note_skills'):
-        setattr(sess, fn, lambda: None)
-    prov = Prov()
-    sess._build_provider = lambda _chat: prov
-    await sess.send('Running prompt', [])
-    while not prov.calls:
-        await asyncio.sleep(0)
-    await sess.send('First queued', [])
-    prov.can_steer = True
-    await sess.send('Second queued', [])
-    seqs = [e['seq'] for e in host.db.events(cid) if e['event'] == 'message.user']
-    before = (await host.h_chat_get(None, {'chat_id': cid}))['events']
-    cursor = before[-1]['seq']
-    await host.h_chat_send_now(None, {'chat_id': cid, 'seq': seqs[2]})
-    delta = [e for e in live if e['seq'] > cursor]
-    reloaded = (await host.h_chat_get(None, {'chat_id': cid}))['events']
-    prov.gate.set()
-    await sess.running
-    host.db._c.close()
-    print(json.dumps({'cid': cid, 'seqs': seqs, 'before': before, 'delta': delta, 'reloaded': reloaded}))
-
-with tempfile.TemporaryDirectory(prefix='divan-web-send-now-') as d:
-    os.environ['DIVAN_HOME'] = d
-    asyncio.run(main(Path(d)))
-`;
-
 let root;
 try {
   await build({
@@ -128,14 +55,14 @@ try {
   const { createRoot } = await import('react-dom/client');
   root = createRoot(document.getElementById('root'));
 
-  const wire = spawnSync(findPython(), ['-c', WIRE_PY], {
+  const wire = spawnSync(findPython(), [join(repo, 'daemon/scripts/send_now_fixture.py')], {
     // It imports the daemon: up to a minute on a loaded Mac, and the app's
     // fixtures give it three (app/scripts/ws-live-kit.cjs, DAEMON_START_MS).
     encoding: 'utf8', timeout: 180000,
     env: { ...process.env, PYTHONPATH: join(repo, 'daemon') },
   });
   assert.equal(wire.status, 0, wire.stderr || String(wire.error));
-  const fixture = JSON.parse(wire.stdout);
+  const fixture = JSON.parse(wire.stdout).steer;
 
   RacClient.prototype.connect = function () {};
   const cfg = { host: 'fixture.invalid', port: 9, token: 'dummy', name: 'Fixture' };

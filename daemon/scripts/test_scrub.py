@@ -26,13 +26,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from divan import scrub, secrets                       # noqa: E402
 from divan.db import DB                               # noqa: E402
 
-failures: list[str] = []
+from testkit import FakeKeychain, RefusingKeychain, make_checks
 
-
-def check(ok: bool, label: str, detail: str = "") -> None:
-    print(f"  {'ok  ' if ok else 'FAIL'}  {label}{'' if ok else f'  — {detail}'}")
-    if not ok:
-        failures.append(label)
+failures, check = make_checks()
 
 
 A = "FAKEfake0123456789abcdefghijKLMNOPqrstuvwxyz"
@@ -55,19 +51,6 @@ LIVE = ("slack", "xoxb-" + "123456789012-" + A[:24])
 V = {name: value for name, (_kind, value) in PLANTED.items()}
 OLD = time.time() - 3600
 NOTES = "notes/sessions"      # where this machine keeps its session logs, under the home
-
-
-class FakeKeychain:
-    def __init__(self):
-        self.items: dict[str, str] = {}
-
-    def store(self, service, value):
-        self.items[service] = value
-
-
-class RefusingKeychain:
-    def store(self, service, value):
-        raise secrets.KeychainError("security exited 45")
 
 
 def jsonl(path: Path, rows: list[dict]) -> None:

@@ -90,12 +90,9 @@ from divan.config import Config                           # noqa: E402
 # whose whole output is one line.
 logging.getLogger("rac.server").setLevel(logging.ERROR)
 
-fails: list[str] = []
+from testkit import make_equal_checks
 
-
-def check(what: str, got, want) -> None:
-    if got != want:
-        fails.append(f"{what}\n    got:  {got!r}\n    want: {want!r}")
+fails, check = make_equal_checks()
 
 
 def holds(what: str, ok: bool, detail: str = "") -> None:

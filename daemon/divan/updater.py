@@ -58,6 +58,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Awaitable, Callable
 
+from . import processes
+
 log = logging.getLogger("rac.updater")
 
 # How long a git call may take before it is assumed wedged. A fetch over a
@@ -110,40 +112,16 @@ def newest_release(releases: dict, cutoff: float) -> str:
 
 async def _run_child(*args: str, timeout: float, **kwargs) -> tuple[int, str]:
     """Own the entire command, including children, until it has stopped."""
-    group = ({"start_new_session": True} if os.name != "nt" else
-             {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP})
-    proc = await asyncio.create_subprocess_exec(
+    if os.name == "nt" and args and not os.path.dirname(args[0]):
+        path = (kwargs.get("env") or os.environ).get("PATH")
+        if shutil.which(args[0], path=path) is None:
+            raise FileNotFoundError(args[0])
+    async with processes.owned(
         *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-        **group, **kwargs)
-    output = asyncio.create_task(proc.communicate())
-    try:
-        out, _ = await asyncio.wait_for(asyncio.shield(output), timeout)
+        grace_s=CHILD_GRACE_S, **kwargs,
+    ) as proc:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout)
         return proc.returncode or 0, (out or b"").decode("utf-8", "replace").strip()
-    except BaseException:
-        # communicate is shielded so pipes keep draining while the process
-        # tree stops. A parent exiting does not mean its children exited.
-        if os.name == "nt":
-            killer = await asyncio.create_subprocess_exec(
-                "taskkill", "/PID", str(proc.pid), "/T", "/F",
-                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
-            await killer.wait()
-        else:
-            try:
-                os.killpg(proc.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            try:
-                await asyncio.wait_for(asyncio.shield(output), CHILD_GRACE_S)
-            except asyncio.TimeoutError:
-                pass
-            finally:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-        await proc.wait()
-        await output
-        raise
 
 
 async def _finish_in_thread(func: Callable, *args, **kwargs) -> tuple[asyncio.Future, bool]:

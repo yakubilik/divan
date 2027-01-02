@@ -58,19 +58,9 @@ USER = "ada.lovelace.handover@example.org"
 # manager's paste.
 SECRET = "Pw-" + "Zq9!xK7#" * 40 + "-end"
 
-failures: list[str] = []
+from testkit import free_port, make_checks
 
-
-def check(ok: bool, label: str, detail: str = "") -> None:
-    print(f"  {'ok  ' if ok else 'FAIL'}  {label}{'' if ok else f'  — {detail}'}")
-    if not ok:
-        failures.append(label)
-
-
-def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+failures, check = make_checks()
 
 
 # ── the stand-in browser ───────────────────────────────────────────────────

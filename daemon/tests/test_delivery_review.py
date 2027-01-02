@@ -2,11 +2,14 @@
 import asyncio
 import json
 import sqlite3
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from divan import held, session as sessionmod
 from divan.config import Config
@@ -17,76 +20,20 @@ from divan.providers.claude import ClaudeProvider
 from divan.providers.codex import CodexProvider
 from divan.server import Server
 from divan.session import ChatSession, SessionManager
+from delivery_rig import Provider, build_host, nothing, patch_session_side_effects
 
 
 build_recap = ChatSession._build_recap
 
 
-async def nothing(*args, **kwargs):
-    pass
-
-
-class Provider:
-    def __init__(self):
-        self.calls = []
-        self.gates = []
-        self.results = []
-        self.steered = []
-        self.can_steer = False
-
-    async def run(self, prompt, attachments=None):
-        self.calls.append((prompt, attachments))
-        if self.gates:
-            await self.gates.pop(0).wait()
-        return self.results.pop(0) if self.results else TurnResult(None, None, {}, 1, 1)
-
-    async def run_continuation(self):
-        return await self.run(None)
-
-    async def steer(self, prompt, attachments=None):
-        if self.can_steer:
-            self.steered.append(prompt)
-        return self.can_steer
-
-    def has_pending(self):
-        return False
-
-    interrupt = nothing
-    close = nothing
-    attach = nothing
-
-    def restore_tasks(self, tasks):
-        pass
-
-
 @pytest.fixture
 def rig(tmp_path, monkeypatch):
-    monkeypatch.setenv(held.ENV_DIR, str(tmp_path / 'held'))
-    monkeypatch.setattr(held, 'enabled', lambda: False)
-    monkeypatch.setattr(ChatSession, '_recap_now', Mock())
-    monkeypatch.setattr(ChatSession, '_rename_if_due', Mock())
-    monkeypatch.setattr(ChatSession, '_review_if_due', Mock())
-    monkeypatch.setattr(ChatSession, '_build_recap', lambda *args, **kwargs: None)
-    providers = {}
-    monkeypatch.setattr(ChatSession, '_build_provider', lambda self, chat: providers.setdefault(chat['id'], Provider()))
+    providers = patch_session_side_effects(tmp_path, monkeypatch, Provider)
     opened = []
 
     def make(db=None):
-        host = object.__new__(Server)
-        host.db = db or DB(tmp_path / 'db.sqlite')
+        host = build_host(tmp_path, db=db)
         opened.append(host.db)
-        host.cfg = Config()
-        host.cfg.demo = True
-        host.broadcast = AsyncMock()
-        host.sessions = SessionManager(host.db, host.cfg, host.broadcast, AsyncMock())
-        host._sent = {}
-        host._send_dispatches = {}
-        host._dispatches = set()
-        host._voicing = {}
-        host._send_locks = {}
-        host._recovery = None
-        host.draining = None
-        host.attach_held = AsyncMock(return_value=[])
         return host
 
     yield make, providers
