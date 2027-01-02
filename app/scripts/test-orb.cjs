@@ -203,8 +203,8 @@ for (const [file, re] of OLD) ok(`${file}: no Spinner where an agent works`, !re
 const NEAR = 300;
 const KEPT = [
   ['app/chat/[id].tsx', 'older messages loading', 'loadingEarlier ?'],
-  ['app/chat/[id].tsx', 'an attachment uploading', 'length: uploading'],
-  ['app/chat/[id].tsx', 'the mic while dictation opens or finishes', "dictation.phase === 'opening' || dictation.phase === 'finishing'"],
+  ['src/components/chat-composer.tsx', 'an attachment uploading', 'length: uploading'],
+  ['src/components/chat-composer.tsx', 'the mic while dictation opens or finishes', "dictation.phase === 'opening' || dictation.phase === 'finishing'"],
   ['app/chat/index.tsx', 'a new chat starting', 'starting ?'],
   ['app/login-web.tsx', 'the sign-in page loading', 'renderLoading='],
   ['app/login-web.tsx', 'the caught code being sent', "T('loginCodeCaught')"],
