@@ -41,7 +41,7 @@ import urllib.request
 from pathlib import Path
 from typing import Awaitable, Callable
 
-from .captcha import FRAME_SELECTORS, PAGE_SELECTORS
+from .captcha import CaptchaError, FRAME_SELECTORS, PAGE_SELECTORS, Page
 
 log = logging.getLogger("rac.mail_signin")
 
@@ -347,52 +347,6 @@ def _user_agent(browser: str) -> str | None:
 
 # ── the browser ──────────────────────────────────────────────────────────────
 
-class _Tab:
-    """The one page, over the DevTools websocket."""
-
-    def __init__(self, ws):
-        self.ws = ws
-        self._n = 0
-        self._waiting: dict[int, asyncio.Future] = {}
-        self._reader = asyncio.create_task(self._pump())
-
-    async def _pump(self) -> None:
-        try:
-            async for raw in self.ws:
-                msg = json.loads(raw)
-                f = self._waiting.pop(msg.get("id"), None)
-                if f and not f.done():
-                    f.set_result(msg)
-        except Exception:
-            pass
-        finally:
-            for f in self._waiting.values():
-                if not f.done():
-                    f.set_exception(ConnectionError("the browser went away"))
-
-    async def call(self, method: str, timeout: float = 15, **params) -> dict:
-        self._n += 1
-        i = self._n
-        f = asyncio.get_running_loop().create_future()
-        self._waiting[i] = f
-        await self.ws.send(json.dumps({"id": i, "method": method, "params": params}))
-        msg = await asyncio.wait_for(f, timeout)
-        if "error" in msg:
-            raise RuntimeError(msg["error"].get("message", "devtools error"))
-        return msg.get("result", {})
-
-    async def eval(self, expr: str):
-        r = await self.call("Runtime.evaluate", expression=expr, returnByValue=True)
-        return (r.get("result") or {}).get("value")
-
-    async def close(self) -> None:
-        self._reader.cancel()
-        try:
-            await self.ws.close()
-        except Exception:
-            pass
-
-
 class MailSignIn:
     """Drives one sign-in. The owner (accounts.LoginSession) gives it the
     authorize link and three callbacks:
@@ -425,7 +379,7 @@ class MailSignIn:
         self.port = 0
         self.browser = browser or find_browser()
         self.proc: subprocess.Popen | None = None
-        self.tab: _Tab | None = None
+        self.tab: Page | None = None
         self.task: asyncio.Task | None = None
         self.waiting = False             # the phone has been asked for the e-mail
         self._reply: asyncio.Queue[str] = asyncio.Queue()
@@ -523,9 +477,9 @@ class MailSignIn:
             await asyncio.sleep(0.3)
         if not ws_url:
             raise Unsupported("the browser has no page")
-        ws = await websockets.connect(ws_url, max_size=16 * 1024 * 1024, open_timeout=5)
-        self.tab = _Tab(ws)
-        await self.tab.call("Page.navigate", url=self.url)
+        self.tab = Page(ws_url)
+        await self.tab.connect()
+        await self.tab("Page.navigate", url=self.url)
 
     def _read_port(self) -> int | None:
         assert self.proc and self.proc.stderr
@@ -563,7 +517,11 @@ class MailSignIn:
                 raise Unsupported("the browser closed")
             try:
                 page = await self._look()
-            except (RuntimeError, asyncio.TimeoutError):
+            except asyncio.TimeoutError:
+                page = {}                    # mid-navigation
+            except CaptchaError as exc:
+                if exc.code != "cdp":
+                    raise
                 page = {}                    # mid-navigation
             href = page.get("href") or ""
             code = code_from_callback(href)
@@ -637,7 +595,11 @@ class MailSignIn:
                 try:
                     state = await self.tab.eval(
                         f"({APPROVE_JS})({json.dumps(list(APPROVE_WORDS))}, {json.dumps(time.time() - approved > 8)})")
-                except (RuntimeError, asyncio.TimeoutError):
+                except asyncio.TimeoutError:
+                    state = ""               # moving on to the callback after a click
+                except CaptchaError as exc:
+                    if exc.code != "cdp":
+                        raise
                     state = ""               # moving on to the callback after a click
                 if state in ("ready", "clicked"):
                     last_known = time.time()     # a button stuck busy still gives up
@@ -693,25 +655,27 @@ class MailSignIn:
             return None
 
     async def _read_link(self, link: str) -> str | None:
-        import websockets
-
         def devtools(path: str, method: str = "GET") -> bytes:
             req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", method=method)
             with urllib.request.urlopen(req, timeout=5) as r:
                 return r.read()
         target: dict | None = None
-        tab: _Tab | None = None
+        tab: Page | None = None
         try:
             target = json.loads(await asyncio.to_thread(devtools, "/json/new?about:blank", "PUT"))
-            tab = _Tab(await websockets.connect(target["webSocketDebuggerUrl"],
-                                                max_size=16 * 1024 * 1024, open_timeout=5))
-            await tab.call("Page.navigate", url=link)
+            tab = Page(target["webSocketDebuggerUrl"])
+            await tab.connect()
+            await tab("Page.navigate", url=link)
             text, until = "", time.time() + 15
             while time.time() < until:
                 await asyncio.sleep(0.5)
                 try:
                     page = await tab.eval("JSON.stringify([location.href, document.body ? document.body.innerText : ''])")
-                except (RuntimeError, asyncio.TimeoutError):
+                except asyncio.TimeoutError:
+                    continue                 # mid-navigation
+                except CaptchaError as exc:
+                    if exc.code != "cdp":
+                        raise
                     continue                 # mid-navigation
                 href, text = json.loads(page or '["", ""]')
                 code = code_on_link_page(href, text)

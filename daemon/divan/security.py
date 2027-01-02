@@ -21,7 +21,7 @@ import httpx
 import jwt
 
 from . import askpass, keychain, lang, legacy, secret_values
-from .secrets import FAMILIES, find as find_secrets
+from .secrets import find as find_secrets
 
 # The daemon's data home by name, now and before the rename: the migration
 # leaves the old path as a symlink, so it reaches the same files.
@@ -1267,11 +1267,6 @@ def _judged(cmd: str, cwd: str | None, at: str | None, tmpdir: str | None,
     return found
 
 
-# The families live in secrets.py, which also keeps what a user pastes; here
-# they only blank out what the agent says and what its tools print.
-SECRET_PATTERNS = [f.pattern for f in FAMILIES]
-
-
 # How far past a cut a key may still end and be found whole: further than the
 # PEM block of a 4096-bit RSA key reaches.
 _CUT_MARGIN = 8192
@@ -1702,13 +1697,12 @@ class TunnelGate:
     """
 
     HEADER = b"cf-connecting-ip"
-    TOLD_EVERY_S = 600.0
 
     def __init__(self, app, cfg, access: TunnelAccess | None = None) -> None:
         self.app = app
         self.cfg = cfg
         self.access = access or TunnelAccess()
-        self._told: dict[str, float] = {}
+        self._told = Told()
         self._forged = Told()
 
     @staticmethod
@@ -1782,13 +1776,7 @@ class TunnelGate:
         The whole internet is unlisted, so the line is held back rather than
         written for every request somebody sends.
         """
-        now = time.monotonic()
-        key = f"{ip} {why}"
-        if now - self._told.get(key, -self.TOLD_EVERY_S) >= self.TOLD_EVERY_S:
-            if len(self._told) > 500:
-                self._told.clear()
-            self._told[key] = now
-            log.warning("tunnel request from %s refused: %s", ip, why)
+        self._told(f"{ip} {why}", "tunnel request from %s refused: %s", ip, why)
 
     def _claimed(self, scope) -> str | None:
         """The address Cloudflare says asked, or None if this is not tunnelled."""

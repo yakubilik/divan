@@ -69,10 +69,8 @@ class HoldStore:
         """Keep what the next call begins with, and return it."""
         nxt = after_call(ms, cutoffs)
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_suffix(".tmp")
-            tmp.write_text(json.dumps({"hold_ms": nxt, "last_cutoffs": cutoffs, "at": round(time.time())}))
-            os.replace(tmp, self.path)
+            from ..atomic import write_atomic
+            write_atomic(self.path, json.dumps({"hold_ms": nxt, "last_cutoffs": cutoffs, "at": round(time.time())}))
         except OSError as exc:
             log.warning("could not keep the call's hold: %s", exc)
         return nxt

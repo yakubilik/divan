@@ -313,10 +313,8 @@ def relay_script() -> str:
             return str(p)
     except FileNotFoundError:
         pass
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(body)
-    tmp.chmod(0o755)
-    tmp.replace(p)
+    from .atomic import write_atomic
+    write_atomic(p, body, mode=0o755)
     return str(p)
 
 
@@ -456,9 +454,8 @@ class Holder:
         # A state file not written is logged, never raised: on 4 Dec 2026 a
         # full disk killed the CLI's reader here and its holder hung for a day.
         try:
-            tmp = state_path(self.key).with_suffix(".tmp")
-            tmp.write_text(json.dumps(st))
-            tmp.replace(state_path(self.key))
+            from .atomic import write_atomic
+            write_atomic(state_path(self.key), json.dumps(st))
         except Exception as e:
             note(self.key, f"state not saved: {e!r}")
 

@@ -614,6 +614,16 @@ def cmd_vault(args: argparse.Namespace) -> None:
     sys.stdout.write(str(answer.get("notes" if args.notes else "password") or ""))
 
 
+def _print_qr(text: str) -> None:
+    try:
+        import qrcode
+        qr = qrcode.QRCode(border=1)
+        qr.add_data(text)
+        qr.print_ascii(invert=True)
+    except Exception:
+        pass
+
+
 def cmd_handover(args: argparse.Namespace) -> None:
     """`divan handover`: an agent whose browser needs a person — a captcha, a
     site's sign-in page, a one-time code — hands that page to the phone and
@@ -624,7 +634,6 @@ def cmd_handover(args: argparse.Namespace) -> None:
     What comes back is only how it ended — done, cancelled or timeout — and
     never what the person typed: that goes to the page and nowhere else.
     Exit 0 done, 1 not. `divan captcha` is this with `--reason captcha`."""
-    import websockets
     cfg = Config.load()
     if not _already_serving(cfg.port):
         print(f"Nothing answers on port {cfg.port}: the daemon is not running.", file=sys.stderr)
@@ -635,33 +644,14 @@ def cmd_handover(args: argparse.Namespace) -> None:
             "until": getattr(args, "until", None), "timeout_s": args.timeout, "wait": True,
             "chat_id": os.environ.get("DIVAN_CHAT_ID") or None}
 
-    async def run() -> dict:
-        _own_daemon(cfg.port)
-        dev, token = cfg.add_device("cli")
-        try:
-            uri = f"ws://127.0.0.1:{cfg.port}/ws?token={token}"
-            async with websockets.connect(uri, max_size=8 * 1024 * 1024, ping_interval=20) as ws:
-                await ws.send(json.dumps({"id": 1, "type": "handover.open", "data": data}))
-                while True:
-                    try:
-                        raw = await asyncio.wait_for(ws.recv(), args.timeout + 60)
-                    except asyncio.TimeoutError:
-                        raise SystemExit("the daemon never answered")
-                    msg = json.loads(raw)
-                    if msg.get("id") != 1:
-                        continue
-                    if msg.get("type") == "error":
-                        d = msg.get("data") or {}
-                        if d.get("code") == "unknown_type" or "unknown type" in str(d.get("message")):
-                            raise SystemExit("this daemon is older than `divan handover`; update it")
-                        raise SystemExit(f"{d.get('code') or 'refused'}: {d.get('message')}")
-                    return msg.get("data") or {}
-        finally:
-            cfg.drop_call_device(dev.id)
-
     what = {"captcha": "captcha", "login": "sign-in page", "code": "code prompt"}[reason]
     print(f"{what} handed to the phone; waiting for the person…", flush=True)
-    out = asyncio.run(run())
+    out = asyncio.run(_protocol(
+        cfg, "handover.open", data,
+        timeout=args.timeout + 60,
+        timeout_msg="the daemon never answered",
+        unknown_msg="this daemon is older than `divan handover`; update it",
+    ))
     state = out.get("state")
     outcome = out.get("outcome") or {"solved": "done", "timeout": "timeout"}.get(state, "cancelled")
     print({"solved": "done — carry on",
@@ -694,13 +684,7 @@ def _pair_link(cfg: Config, name: str) -> None:
         text, addrs = link.phone_pairing(cfg, name, _answers(cfg.resolve_link_carrier_port()))
     except Err as exc:
         raise SystemExit(str(exc))
-    try:
-        import qrcode
-        qr = qrcode.QRCode(border=1)
-        qr.add_data(text)
-        qr.print_ascii(invert=True)
-    except Exception:
-        pass
+    _print_qr(text)
     print(f"\nDevice: {name}  Host: {', '.join(addrs)}")
     print(f"Good once, for {link.PAIR_TTL_S // 60} minutes. Or open this link on the phone:")
     print(text)
@@ -719,13 +703,7 @@ def cmd_pair(args: argparse.Namespace) -> None:
     payload = {"v": 1, "host": host, "port": cfg.port, "token": token,
                "name": cfg.host_name, "device_id": dev.id}
     text = json.dumps(payload, separators=(",", ":"))
-    try:
-        import qrcode
-        qr = qrcode.QRCode(border=1)
-        qr.add_data(text)
-        qr.print_ascii(invert=True)
-    except Exception:
-        pass
+    _print_qr(text)
     from urllib.parse import urlencode
     link = "divan://pair?" + urlencode({"host": host, "port": cfg.port, "token": token,
                                               "name": cfg.host_name, "device_id": dev.id})
@@ -1180,38 +1158,50 @@ def cmd_unlock(args: argparse.Namespace) -> None:
 _ANSWER_TIMEOUT_S = 120
 
 
-async def _protocol(cfg: Config, typ: str, data: dict) -> dict:
-    """One request to the daemon on this computer, as a paired device.
-
-    The token is minted for the call and revoked after it, the way `web` mints
-    one for a browser: a command that leaves a permanent key in the device list
-    is a key nobody knows is there.
-    """
+@contextlib.asynccontextmanager
+async def _cli_socket(cfg: Config):
     import websockets
     _own_daemon(cfg.port)
     dev, token = cfg.add_device("cli", cli=True)
     try:
         uri = f"ws://127.0.0.1:{cfg.port}/ws?token={token}"
         async with websockets.connect(uri, max_size=8 * 1024 * 1024) as ws:
-            await ws.send(json.dumps({"id": 1, "type": typ, "data": data}))
-            while True:
-                try:
-                    raw = await asyncio.wait_for(ws.recv(), _ANSWER_TIMEOUT_S)
-                except asyncio.TimeoutError:
-                    raise SystemExit(
-                        "the daemon did not answer. It may have done the work"
-                        " anyway — check `divan project list` before"
-                        " trying again.")
-                msg = json.loads(raw)
-                if msg.get("id") != 1:
-                    # Every connection opens with a `host.status` event.
-                    continue
-                if msg.get("type") == "error":
-                    d = msg.get("data") or {}
-                    raise SystemExit(f"{d.get('code') or 'refused'}: {d.get('message')}")
-                return msg.get("data") or {}
+            yield ws
     finally:
         cfg.drop_call_device(dev.id)
+
+
+async def _protocol(cfg: Config, typ: str, data: dict, *,
+                    timeout: float = _ANSWER_TIMEOUT_S,
+                    timeout_msg: str | None = None,
+                    unknown_msg: str | None = None) -> dict:
+    """One request to the daemon on this computer, as a paired device.
+
+    The token is minted for the call and revoked after it, the way `web` mints
+    one for a browser: a command that leaves a permanent key in the device list
+    is a key nobody knows is there.
+    """
+    async with _cli_socket(cfg) as ws:
+        await ws.send(json.dumps({"id": 1, "type": typ, "data": data}))
+        while True:
+            try:
+                raw = await asyncio.wait_for(ws.recv(), timeout)
+            except asyncio.TimeoutError:
+                raise SystemExit(
+                    timeout_msg
+                    or "the daemon did not answer. It may have done the work"
+                    " anyway — check `divan project list` before"
+                    " trying again.")
+            msg = json.loads(raw)
+            if msg.get("id") != 1:
+                # Every connection opens with a `host.status` event.
+                continue
+            if msg.get("type") == "error":
+                d = msg.get("data") or {}
+                if unknown_msg and (d.get("code") == "unknown_type" or "unknown type" in str(d.get("message"))):
+                    raise SystemExit(unknown_msg)
+                raise SystemExit(f"{d.get('code') or 'refused'}: {d.get('message')}")
+            return msg.get("data") or {}
 
 
 #: The flags, and the fields they are. Kept as a table because the mapping is
@@ -1401,54 +1391,47 @@ class _Link:
 
 
 async def _demo_seed(cfg: Config, folder: Path) -> dict:
-    import websockets
-    _own_daemon(cfg.port)
-    dev, token = cfg.add_device("cli")
     made = {"project": 0, "cards": 0, "chat": 0}
-    try:
-        uri = f"ws://127.0.0.1:{cfg.port}/ws?token={token}"
-        async with websockets.connect(uri, max_size=8 * 1024 * 1024) as ws:
-            link = _Link(ws)
-            name, slug = DEMO_PROJECT
-            listed = await link.call("divan.projects", {})
-            project = next((p for p in listed.get("projects") or []
-                            if p.get("slug") == slug), None)
-            if project is None:
-                project = await link.call("divan.project.create", {
-                    "name": name, "slug": slug, "kind": "app",
-                    "purpose": DEMO_PURPOSE, "repos": [str(folder)]})
-                made["project"] = 1
-            board = await link.call("divan.board", {"project_id": project["id"]})
-            have = {c["title"] for col in (board.get("columns") or {}).values() for c in col}
-            # Created bottom of the board first, so each column reads top-down
-            # in the order written above.
-            for title, summary, column in reversed(DEMO_CARDS):
-                if title in have:
-                    continue
-                await link.call("divan.card.create", {
-                    "project_id": project["id"], "title": title,
-                    "summary": summary, "column": column})
-                made["cards"] += 1
-            chats = (await link.call("chat.list", {"include_archived": True})).get("chats") or []
-            if not any(c.get("cwd") == str(folder) and DEMO_CHAT in (c.get("title") or "")
-                       for c in chats):
-                chat = await link.call("chat.create", {
-                    "provider": "demo", "cwd": str(folder), "title": DEMO_CHAT})
-                await link.call("chat.send", {"chat_id": chat["id"],
-                                              "text": "Can you fix the typo in the README?"})
-                ask = await link.event(chat["id"], ("approval.request", "turn.done", "turn.error"))
-                if ask["event"] == "approval.request":
-                    await link.call("approval.respond", {
-                        "chat_id": chat["id"], "decision": "allow",
-                        "request_id": ask["data"]["request_id"]})
-                    ask = await link.event(chat["id"], ("turn.done", "turn.error"))
-                if ask["event"] == "turn.error":
-                    raise SystemExit(f"the sample chat failed: {(ask.get('data') or {}).get('message')}")
-                await link.call("chat.update", {"chat_id": chat["id"],
-                                                "project_id": project["id"]})
-                made["chat"] = 1
-    finally:
-        cfg.drop_call_device(dev.id)
+    async with _cli_socket(cfg) as ws:
+        link = _Link(ws)
+        name, slug = DEMO_PROJECT
+        listed = await link.call("divan.projects", {})
+        project = next((p for p in listed.get("projects") or []
+                        if p.get("slug") == slug), None)
+        if project is None:
+            project = await link.call("divan.project.create", {
+                "name": name, "slug": slug, "kind": "app",
+                "purpose": DEMO_PURPOSE, "repos": [str(folder)]})
+            made["project"] = 1
+        board = await link.call("divan.board", {"project_id": project["id"]})
+        have = {c["title"] for col in (board.get("columns") or {}).values() for c in col}
+        # Created bottom of the board first, so each column reads top-down
+        # in the order written above.
+        for title, summary, column in reversed(DEMO_CARDS):
+            if title in have:
+                continue
+            await link.call("divan.card.create", {
+                "project_id": project["id"], "title": title,
+                "summary": summary, "column": column})
+            made["cards"] += 1
+        chats = (await link.call("chat.list", {"include_archived": True})).get("chats") or []
+        if not any(c.get("cwd") == str(folder) and DEMO_CHAT in (c.get("title") or "")
+                   for c in chats):
+            chat = await link.call("chat.create", {
+                "provider": "demo", "cwd": str(folder), "title": DEMO_CHAT})
+            await link.call("chat.send", {"chat_id": chat["id"],
+                                          "text": "Can you fix the typo in the README?"})
+            ask = await link.event(chat["id"], ("approval.request", "turn.done", "turn.error"))
+            if ask["event"] == "approval.request":
+                await link.call("approval.respond", {
+                    "chat_id": chat["id"], "decision": "allow",
+                    "request_id": ask["data"]["request_id"]})
+                ask = await link.event(chat["id"], ("turn.done", "turn.error"))
+            if ask["event"] == "turn.error":
+                raise SystemExit(f"the sample chat failed: {(ask.get('data') or {}).get('message')}")
+            await link.call("chat.update", {"chat_id": chat["id"],
+                                            "project_id": project["id"]})
+            made["chat"] = 1
     return made
 
 

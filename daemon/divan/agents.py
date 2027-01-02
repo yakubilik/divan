@@ -379,10 +379,6 @@ def _tree(repo: str, branch: str = "main") -> list[str]:
     return paths
 
 
-SKIP = {"readme", "contributing", "license", "changelog", "claude", "agents", "index",
-        "readme_ja", "code_of_conduct", "security", "architecture"}
-
-
 def store(source_id: str = "") -> list[dict]:
     """What can be installed, by collection. One request per collection, cached."""
     out: list[dict] = []
@@ -394,44 +390,13 @@ def store(source_id: str = "") -> list[dict]:
         except Exception as exc:
             out.append({**s, "error": str(exc)[:120], "items": []})
             continue
-        items = []
-        if s.get("kind") == "bundle":
-            n = sum(1 for p in paths
-                    if any(part in p.split("/", 1)[-1] for part in s.get("include", [])))
-            out.append({**s, "items": [{
-                "id": f"{s['id']}:*", "label": s["label"], "glyph": s.get("glyph", "🪽"),
-                "color": s.get("color", "#7C6BD8"), "repo": s["repo"], "kind": "bundle",
-                "skills": n, "about": s.get("about", ""),
-            }]})
-            continue
-        for p in paths:
-            stem = p.rsplit("/", 1)[-1][:-3]
-            if stem.upper() == "SKILL":
-                # the file is always called SKILL.md; the folder is the name
-                parts = p.split("/")
-                stem = parts[-2] if len(parts) > 1 else stem
-            if stem.lower() in SKIP or stem.startswith("."):
-                continue
-            inside = p.split("/", 1)[1] if "/" in p else p     # drop the branch
-            inc = s.get("include", ["/agents/"])
-            if inc == [""]:
-                if "/" in inside:                               # this one keeps them at the top level
-                    continue
-            else:
-                if "/" not in inside or not any(part in inside for part in inc):
-                    continue
-            if inside.startswith((".github/", "docs/", "test", "scripts/")):
-                continue
-            seed = sum(ord(c) for c in stem)
-            items.append({
-                "id": f"{s['id']}:{p}",
-                "label": stem.replace("-", " ").replace("_", " "),
-                "glyph": GLYPHS[seed % len(GLYPHS)],
-                "color": COLORS[seed % len(COLORS)],
-                "repo": s["repo"],
-            })
-        items.sort(key=lambda x: x["label"])
-        out.append({**s, "items": items})
+        n = sum(1 for p in paths
+                if any(part in p.split("/", 1)[-1] for part in s.get("include", [])))
+        out.append({**s, "items": [{
+            "id": f"{s['id']}:*", "label": s["label"], "glyph": s.get("glyph", "🪽"),
+            "color": s.get("color", "#7C6BD8"), "repo": s["repo"], "kind": "bundle",
+            "skills": n, "about": s.get("about", ""),
+        }]})
     return out
 
 
@@ -685,30 +650,11 @@ def install_starters() -> list[str]:
 
 def install(store_id: str, account_home: str | None) -> dict:
     """Fetch one agent definition and put it where the tool looks for agents."""
-    src_id, _, path = store_id.partition(":")
+    src_id, _, _ = store_id.partition(":")
     s = _BY_ID.get(src_id)
     if s and s.get("kind") == "bundle":
         return install_bundle(s, account_home)
-    if not s or not path.endswith(".md") or ".." in path:
-        raise Err("unknown_agent", "that agent is not in the list")
-    raw = f"https://raw.githubusercontent.com/{s['repo']}/{path}"
-    try:
-        blob = _get(raw)
-    except Exception as exc:
-        raise Err("agent_fetch_failed", f"could not download it: {str(exc)[:80]}")
-    if len(blob) > MAX_AGENT_BYTES:
-        raise Err("agent_too_big", "that file is too large to be an agent")
-    text = blob.decode("utf-8", "replace")
-    h = _header(text)
-    if not h.get("name") or not h.get("description"):
-        raise Err("not_an_agent", "that file is not an agent definition")
-    root = _own_agents_dir(account_home)
-    stem = re.sub(r"[^A-Za-z0-9_-]", "-", h["name"])[:60] or "agent"
-    target = root / f"{stem}.md"
-    if target.is_symlink():
-        target.unlink()
-    target.write_text(text, encoding="utf-8")
-    return {"path": str(target), "name": h["name"], "source": s["repo"]}
+    raise Err("unknown_agent", "that agent is not in the list")
 
 
 def _own_agents_dir(account_home: str | None) -> Path:

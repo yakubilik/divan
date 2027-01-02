@@ -159,7 +159,7 @@ def load_key(path: Path) -> bytes:
         with os.fdopen(fd, "wb") as f:
             f.write(key)
         return key
-    raise OSError(f"cannot make the preview key at {path}")
+    raise OSError(f"cannot make the signing key at {path}")
 
 
 def _sign(key: bytes, kind: str, body: str) -> str:

@@ -164,10 +164,8 @@ def _language(code: str) -> str:
 
 def _write(path: Path, data: bytes) -> None:
     """Whole or not at all, and two writers of one file never share a temp file."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{os.urandom(4).hex()}")
-    tmp.write_bytes(data)
-    os.replace(tmp, path)
+    from .atomic import write_atomic
+    write_atomic(path, data)
 
 
 def _write_json(path: Path, data) -> None:

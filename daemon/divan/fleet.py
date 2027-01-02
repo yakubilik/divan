@@ -603,20 +603,10 @@ class Directory:
         self.peers = peers
 
     def save(self) -> None:
-        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        from .atomic import write_atomic
         data = {"peers": {p.id: {k: v for k, v in asdict(p).items() if k != "id"}
                           for p in self.peers.values()}}
-        tmp = self.path.with_suffix(".tmp")
-        # Created private rather than chmod'ed after: there is no moment the
-        # credentials sit in a file somebody else could read.
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            json.dump(data, f, indent=1)
-        try:
-            os.chmod(tmp, 0o600)
-        except OSError:
-            pass
-        tmp.replace(self.path)
+        write_atomic(self.path, json.dumps(data, indent=1), dir_mode=0o700)
         self._mtime = self._stat()
 
     def all(self) -> list[Peer]:

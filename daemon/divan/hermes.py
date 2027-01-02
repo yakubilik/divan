@@ -642,19 +642,28 @@ async def review(provider, brain: Brain, scopes: set[str], notes: dict | None = 
         return []
 
 
+def _run_json(*args: str, timeout: float, label: str,
+              input_text: str | None = None, cwd: str | None = None):
+    cmd = runtime()
+    if cmd is None:
+        return None
+    kw: dict = {"capture_output": True, "text": True, "timeout": timeout, "cwd": cwd}
+    if input_text is None:
+        kw["stdin"] = subprocess.DEVNULL
+    else:
+        kw["input"] = input_text
+    try:
+        return json.loads(subprocess.run([*cmd, *args], **kw).stdout)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        log.warning("hermes: %s: %s", label, exc)
+        return None
+
+
 def summary(messages: list[dict], notify: str = "on") -> list[str]:
     """What a review did, as Hermes says it for its own review, under its
     `display.memory_notifications` (`off` says nothing). Blocking."""
-    cmd = runtime()
-    if cmd is None:
-        return []
-    try:
-        r = subprocess.run([*cmd, "summary"], input=json.dumps({"messages": messages, "notify": notify}), capture_output=True,
-                           text=True, timeout=SUMMARY_TIMEOUT_S)
-        lines = json.loads(r.stdout)
-    except (OSError, subprocess.SubprocessError, ValueError) as exc:
-        log.warning("hermes: no summary of the review: %s", exc)
-        return []
+    lines = _run_json("summary", timeout=SUMMARY_TIMEOUT_S, label="no summary of the review",
+                      input_text=json.dumps({"messages": messages, "notify": notify}))
     return [str(x) for x in lines] if isinstance(lines, list) else []
 
 
@@ -674,16 +683,7 @@ def upkeep(idle_s: float) -> dict | None:
     """Ask Hermes to do its own upkeep (`hermes_host.maintain`), the chats
     having been quiet for `idle_s`. None without an install, or when it did
     not answer. Blocking."""
-    cmd = runtime()
-    if cmd is None:
-        return None
-    try:
-        r = subprocess.run([*cmd, "maintain", str(int(idle_s))], capture_output=True, text=True,
-                           timeout=UPKEEP_TIMEOUT_S, stdin=subprocess.DEVNULL)
-        out = json.loads(r.stdout)
-    except (OSError, subprocess.SubprocessError, ValueError) as exc:
-        log.warning("hermes: upkeep did not answer: %s", exc)
-        return None
+    out = _run_json("maintain", str(int(idle_s)), timeout=UPKEEP_TIMEOUT_S, label="upkeep did not answer")
     return out if isinstance(out, dict) else None
 
 
@@ -692,17 +692,9 @@ def skills_note(brain: Brain, told: str | None, cwd: str | None) -> str | None:
     was built (`hermes_host.skills_note`), None when there is nothing new to
     say or it could not be had. Asked in the chat's folder, as the prompt was
     (`section`): Hermes counts a project's own skills. Blocking."""
-    cmd = runtime()
-    if cmd is None:
-        return None
-    try:
-        r = subprocess.run([*cmd, "skills-note"], input=json.dumps({"prompt": brain.prompt, "last_note": told}),
-                           capture_output=True, text=True, timeout=SUMMARY_TIMEOUT_S,
-                           cwd=cwd if cwd and os.path.isdir(cwd) else None)
-        note = json.loads(r.stdout)
-    except (OSError, subprocess.SubprocessError, ValueError) as exc:
-        log.warning("hermes: no skills note: %s", exc)
-        return None
+    note = _run_json("skills-note", timeout=SUMMARY_TIMEOUT_S, label="no skills note",
+                     input_text=json.dumps({"prompt": brain.prompt, "last_note": told}),
+                     cwd=cwd if cwd and os.path.isdir(cwd) else None)
     return note if isinstance(note, str) and note else None
 
 
@@ -881,9 +873,8 @@ def _hermes(*args: str) -> tuple[int, str] | None:
 
 
 def _write_known(path: Path, known: dict) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(known), encoding="utf-8")
-    os.replace(tmp, path)
+    from .atomic import write_atomic
+    write_atomic(path, json.dumps(known))
 
 
 def sync_sessions(chats: list[dict], home_of, busy: set[str]) -> int:

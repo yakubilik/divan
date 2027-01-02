@@ -211,10 +211,6 @@ class Device:
     token_hash: str
     created_at: float
     push_token: str | None = None
-    # A second token, for a second APNs topic. A phone that can take a banner
-    # cannot necessarily take a call: this one only exists on an iPhone, and
-    # only in a build that carries the call module.
-    voip_token: str | None = None
     last_seen: float | None = None
     push_approval: bool = True
     push_done: bool = True
@@ -239,7 +235,7 @@ class Device:
     # itself (`access_device`): the one every later sign-in of that mail at
     # that hostname is given again.
     access_for: str | None = None
-    # Set by the phone app's `hello` ("iPhone", or push / VoIP / reconnect
+    # Set by the phone app's `hello` ("iPhone", or push / reconnect
     # metadata — never by a helper script naming itself): fallback for
     # non-socket sends (`Session._surface_note`).
     app: bool = False
@@ -461,16 +457,6 @@ class Config:
     # written: a checkout with uncommitted work is never touched (see updater).
     auto_update: bool = True
     update_interval_s: int = 900
-    # Calling the phone. Only the pointers live here — the key itself is a file
-    # under CONFIG_DIR, which denied_paths already keeps chats out of. Empty
-    # until somebody configures it, and a daemon without it simply cannot call.
-    apns_key_path: str = str(CONFIG_DIR / "apns")
-    apns_key_id: str = ""
-    apns_team_id: str = ""
-    apns_bundle_id: str = ""
-    # A development build's device tokens only exist in Apple's sandbox, and a
-    # production push to one comes back BadDeviceToken.
-    apns_sandbox: bool = False
     devices: dict[str, Device] = field(default_factory=dict)
     # The token hashes of removed devices — see REVOKED_MAX. Not a key to
     # anything: a hash in here opens no door, it only names the refusal.
@@ -507,6 +493,15 @@ class Config:
     # never leave. Written by hand; kept here so a save does not drop it.
     executor: dict = field(default_factory=dict)
 
+    _LINK_STRS = ("link_relay", "link_tunnel")
+    _HAND_STRS = ("owner_name", "default_lang", "language")
+    _PREVIEW_STRS = ("preview_ports", "preview_host", "sudo_secret")
+
+    def _set_strs(self, raw: dict, keys: tuple[str, ...]) -> None:
+        for key in keys:
+            v = raw.get(key)
+            setattr(self, key, v if isinstance(v, str) else "")
+
     # ── persistence ────────────────────────────────────────────────────────
     @classmethod
     def load(cls) -> "Config":
@@ -537,25 +532,11 @@ class Config:
         cfg.link = raw.get("link") is True
         if not isinstance(cfg.link_port, int) or isinstance(cfg.link_port, bool):
             cfg.link_port = 0
-        if not isinstance(cfg.link_relay, str):
-            cfg.link_relay = ""
-        if not isinstance(cfg.link_tunnel, str):
-            cfg.link_tunnel = ""
+        cfg._set_strs(raw, (*cls._LINK_STRS, *cls._HAND_STRS, *cls._PREVIEW_STRS, "talk_engine"))
         cfg._link_from_env()
-        if not isinstance(cfg.owner_name, str):
-            cfg.owner_name = ""
-        if not isinstance(cfg.default_lang, str):
-            cfg.default_lang = ""
-        if not isinstance(cfg.language, str):
-            cfg.language = ""
-        if not isinstance(cfg.preview_host, str):
-            cfg.preview_host = ""
-        if not isinstance(cfg.sudo_secret, str):
-            cfg.sudo_secret = ""
         cfg._read_board(raw)
         cfg._preview_host_mtime = _mtime(CONFIG_PATH)
         cfg.voice = raw.get("voice") is not False
-        cfg.talk_engine = raw.get("talk_engine") if isinstance(raw.get("talk_engine"), str) else ""
         cfg.talk = cls._talk_on(raw)
         cfg._talk_file = cls._talk_said(raw)
         for key in ("talk_voice_tr", "talk_voice_en"):
@@ -775,11 +756,6 @@ class Config:
             "bypass_asks": self.bypass_asks,
             "ask_for": self.ask_for,
             "update_interval_s": self.update_interval_s,
-            "apns_key_path": self.apns_key_path,
-            "apns_key_id": self.apns_key_id,
-            "apns_team_id": self.apns_team_id,
-            "apns_bundle_id": self.apns_bundle_id,
-            "apns_sandbox": self.apns_sandbox,
             # A field a device does not have is left out rather than written
             # empty: TOML has no null, and `tunnel = false` on every phone is a
             # line somebody will one day flip to see what happens.
@@ -983,12 +959,7 @@ class Config:
         # The name, the languages and the call transcript are only ever set by hand, so the
         # file wins outright: a line
         # deleted to clear it is a cleared name, not one to write back.
-        name = raw.get("owner_name")
-        self.owner_name = name if isinstance(name, str) else ""
-        lang = raw.get("default_lang")
-        self.default_lang = lang if isinstance(lang, str) else ""
-        lang = raw.get("language")
-        self.language = lang if isinstance(lang, str) else ""
+        self._set_strs(raw, self._HAND_STRS)
         self.talk_transcript = raw.get("talk_transcript") is True
         executor = raw.get("executor")
         self.executor = executor if isinstance(executor, dict) else {}
@@ -1005,10 +976,7 @@ class Config:
         self.link = raw.get("link") is True
         port = raw.get("link_port")
         self.link_port = port if isinstance(port, int) and not isinstance(port, bool) else 0
-        relay = raw.get("link_relay")
-        self.link_relay = relay if isinstance(relay, str) else ""
-        tunnel = raw.get("link_tunnel")
-        self.link_tunnel = tunnel if isinstance(tunnel, str) else ""
+        self._set_strs(raw, self._LINK_STRS)
         self._link_from_env()
 
     def _link_from_env(self) -> None:
@@ -1037,10 +1005,10 @@ class Config:
             return
         self._preview_host_mtime = mtime
         try:
-            host = tomllib.loads(CONFIG_PATH.read_text()).get("preview_host", "")
+            raw = tomllib.loads(CONFIG_PATH.read_text())
         except Exception:
             return
-        self.preview_host = host if isinstance(host, str) else ""
+        self._set_strs(raw, ("preview_host",))
 
     def refresh_tunnel(self) -> bool:
         """Re-read the tunnel's settings if config.toml changed under us.
@@ -1080,12 +1048,7 @@ class Config:
         people = raw.get("people", {})
         if isinstance(people, dict):
             self.people = people
-        ports = raw.get("preview_ports", "")
-        self.preview_ports = ports if isinstance(ports, str) else ""
-        host = raw.get("preview_host", "")
-        self.preview_host = host if isinstance(host, str) else ""
-        sudo = raw.get("sudo_secret", "")
-        self.sudo_secret = sudo if isinstance(sudo, str) else ""
+        self._set_strs(raw, self._PREVIEW_STRS)
         # Plane is written by hand as well, and the same save would undo it.
         plane = raw.get("plane", {})
         if isinstance(plane, dict):

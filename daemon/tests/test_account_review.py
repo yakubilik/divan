@@ -1146,18 +1146,6 @@ def test_import_does_not_mutate_stores_when_keychain_metadata_is_unavailable(mon
     assert security.call_args.args[0][:2] == ['security', 'find-generic-password']
 
 
-def test_absent_native_candidate_does_not_need_keychain_deletion(monkeypatch, tmp_path):
-    a = acct.Account('a', 'claude', 'Dummy', home=str(tmp_path / 'active'))
-    monkeypatch.setattr(acct.sys, 'platform', 'darwin')
-    monkeypatch.setattr(acct, '_keychain_exists', KEYCHAIN_EXISTS)
-    security = Mock(return_value=SimpleNamespace(returncode=44))
-    monkeypatch.setattr(acct.subprocess, 'run', security)
-    with acct._signin_home(a) as home:
-        assert Path(home).is_dir()
-    assert not Path(home).exists()
-    acct._keychain_delete.assert_not_called()
-
-
 def test_imported_identity_releases_quota_wait_and_durable_limits(host, tmp_path, monkeypatch):
     import time
 

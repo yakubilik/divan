@@ -306,6 +306,10 @@ class Page:
             raise CaptchaError("cdp", f"{method}: {m['error'].get('message')}")
         return m["result"]
 
+    async def eval(self, expr: str):
+        r = await self("Runtime.evaluate", expression=expr, returnByValue=True)
+        return (r.get("result") or {}).get("value")
+
     async def close(self) -> None:
         if self.pump_task:
             self.pump_task.cancel()

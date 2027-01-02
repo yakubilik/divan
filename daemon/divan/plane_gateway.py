@@ -192,21 +192,7 @@ def with_lock(page: str, bot: str = BOT, human: str = HUMAN) -> str:
 
 
 # ── the pass ──────────────────────────────────────────────────────────────
-def load_key(path: Path) -> bytes:
-    """The gate's signing key, made once and kept beside the config, so a
-    restart does not sign everybody out of the board."""
-    try:
-        key = path.read_bytes()
-        if len(key) >= 32:
-            return key
-    except OSError:
-        pass
-    key = secrets.token_bytes(32)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "wb") as f:
-        f.write(key)
-    return key
+from .preview import load_key
 
 
 def _sign(key: bytes, body: str) -> str:

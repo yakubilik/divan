@@ -26,7 +26,6 @@ from functools import wraps
 from weakref import WeakValueDictionary
 from urllib.parse import unquote, urlsplit
 from pathlib import Path
-from weakref import WeakValueDictionary
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, Query, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -79,7 +78,7 @@ from . import divan as divanmod
 from . import golive as golivemod
 from . import boarddoor
 from .session import (MAX_QUEUED, NEW_CHAT_TITLE, PROVIDER_FIELDS, PROVIDERS, TITLE_MAX, TITLE_SEP, SessionManager,
-                      approval_gone, handoff_note, plain,
+                      approval_gone, handoff_note, plain, unpersisted_event as _event,
                       with_project)
 from .providers.claude_models import live_models as claude_live_models
 from .providers.codex import live_models as codex_live_models
@@ -201,18 +200,6 @@ UPDATE_HELD_KEY = "update_held"
 
 # The Turkish texts come from the language pack (tr/daemon/server.json).
 _TR = langmod.load("tr", "daemon/server")
-if isinstance(_TR.get("push_text"), dict):
-    PUSH_TEXT["tr"] = {**PUSH_TEXT["en"], **_TR["push_text"]}
-if isinstance(_TR.get("captcha_push"), str):
-    CAPTCHA_PUSH_TEXT["tr"] = _TR["captcha_push"]
-if isinstance(_TR.get("handover_push"), dict):
-    HANDOVER_PUSH_TEXT["tr"] = {**HANDOVER_PUSH_TEXT["en"], **_TR["handover_push"]}
-if isinstance(_TR.get("tunnel_push"), dict):
-    TUNNEL_PUSH_TEXT["tr"] = {**TUNNEL_PUSH_TEXT["en"], **_TR["tunnel_push"]}
-if isinstance(_TR.get("signin_push"), dict):
-    SIGNIN_PUSH_TEXT["tr"] = {**SIGNIN_PUSH_TEXT["en"], **_TR["signin_push"]}
-if isinstance(_TR.get("link_push"), str):
-    LINK_PUSH_TEXT["tr"] = _TR["link_push"]
 
 # The languages a device may ask its notifications to be worded in (`hello`,
 # `device.prefs`). English is the tables above; any other is its pack.
@@ -248,19 +235,18 @@ def _push_label(a) -> str:
 def push_words(table: dict, pack_key: str, lang: str | None):
     """A push text in a device's language: the pack's words for `lang`
     (`<lang>/daemon/server.json`, key `pack_key`) as they are when the push
-    goes out, else the table's own row for it, else English. A dict merges
-    over English key by key, so a pack that lacks one message still sends it."""
+    goes out, else English. A dict merges over English key by key, so a pack
+    that lacks one message still sends it."""
     en = table["en"]
     lang = str(lang or "")
     if lang in ("", "en"):
         return en
     got = langmod.load(lang, "daemon/server").get(pack_key) if langmod.valid(lang, "daemon/server") else None
     if isinstance(en, dict):
-        row = {**en, **table.get(lang, {})}
         if isinstance(got, dict):
-            row.update({k: v for k, v in got.items() if k in en and isinstance(v, str) and v})
-        return row
-    return got if isinstance(got, str) and got else table.get(lang, en)
+            return {**en, **{k: v for k, v in got.items() if k in en and isinstance(v, str) and v}}
+        return dict(en)
+    return got if isinstance(got, str) and got else en
 
 
 # How far a client may fall behind before it is cut loose, and how long one
@@ -1224,8 +1210,7 @@ class Server:
             finally:
                 self._installing = None
             self._versions = None                  # host.info reports the new version
-            await self.broadcast({"seq": None, "chat_id": None, "event": "host.status",
-                                  "data": await self.host_info_async(), "ts": time.time()})
+            await self.broadcast(_event("host.status", await self.host_info_async()))
             return res
 
         return await asyncio.shield(_own_task(self, run()))
@@ -1516,9 +1501,6 @@ class Server:
             if isinstance(step, (int, float)):
                 r["step"] = step
 
-    def limits_for(self, account_id: str | None, provider: str = "claude") -> list[dict]:
-        return self._limit_rows(account_id or acct.DEFAULT_ID + "-" + provider)
-
     def _limit_rows(self, key: str) -> list[dict]:
         return sorted(self.limits.get(key, {}).values(), key=lambda x: str(x.get("window")))
 
@@ -1548,8 +1530,7 @@ class Server:
                 keys = [k for k, a in self.accounts.items() if a.provider in ("claude", "gemini")]
                 await asyncio.gather(*(self._fresh_usage(k) for k in keys), return_exceptions=True)
                 if marks() != before:
-                    await self.broadcast({"seq": None, "chat_id": None, "event": "limits.changed",
-                                          "data": {"accounts": self._limits_view()}, "ts": time.time()})
+                    await self.broadcast(_event("limits.changed", {"accounts": self._limits_view()}))
             except Exception:
                 log.exception("plan usage pass failed")
 
@@ -1561,8 +1542,7 @@ class Server:
         if d.get("fresh"):
             keys = [k for k, a in self.accounts.items() if a.provider in ("claude", "gemini")]
             await asyncio.gather(*(self._fresh_usage(k) for k in keys), return_exceptions=True)
-        return {"accounts": {k: sorted(v.values(), key=lambda x: str(x.get("window")))
-                             for k, v in self.limits.items()}}
+        return {"accounts": self._limits_view()}
 
     # ── the pool ───────────────────────────────────────────────────────────
     async def h_pool_get(self, dev: Device, d: dict) -> dict:
@@ -1581,9 +1561,7 @@ class Server:
         self.pool.settings = poolmod.Settings.from_dict(raw)
         self.cfg.pool = self.pool.settings.to_dict()
         self.cfg.save()
-        await self.broadcast({"seq": None, "chat_id": None, "event": "pool.updated",
-                              "data": {"settings": self.cfg.pool,
-                                       "accounts": self.pool.states()}, "ts": time.time()})
+        await self.broadcast(_event("pool.updated", {"settings": self.cfg.pool, "accounts": self.pool.states()}))
         return {"settings": self.cfg.pool, "accounts": self.pool.states()}
 
     def _pool_on(self, chat: dict) -> bool:
@@ -2293,8 +2271,7 @@ class Server:
             return
         if s := self.sessions.peek(cid):
             s.out_of_sight(False)
-        await self.broadcast({"seq": None, "chat_id": cid, "event": "chat.updated",
-                              "data": chat, "ts": time.time()})
+        await self.broadcast(_event("chat.updated", chat, cid))
         if push:
             await self.notify("queue", chat)
         log.info("queue chat %s: needs the owner, shown", cid)
@@ -2446,13 +2423,12 @@ class Server:
         return self._notice_state
 
     def _notices_save(self) -> None:
+        from .atomic import write_atomic
         state = self._notices()
         for key in ("sent", "his"):
             if len(kept := state[key]) > self.NOTICE_SENT_KEEP:
                 state[key] = {k: kept[k] for k in sorted(kept, key=int)[-self.NOTICE_SENT_KEEP:]}
-        tmp = self.NOTICE_STATE.with_suffix(".tmp")
-        tmp.write_text(json.dumps(state))
-        tmp.replace(self.NOTICE_STATE)
+        write_atomic(self.NOTICE_STATE, json.dumps(state))
 
     def _notice_sent(self, nid: int, cid: str) -> None:
         self._notices()["sent"][str(nid)] = cid
@@ -2663,8 +2639,7 @@ class Server:
         for c in self.db.live_at_start:
             chat = self.db.get_chat(c) if (chat_id is None or c == chat_id) and c not in live else None
             if chat and chat["bg"]:                 # its background work died with it
-                await self.broadcast({"seq": None, "chat_id": c, "event": "chat.updated",
-                                      "data": self.db.mark_chat(c, bg="[]"), "ts": time.time()})
+                await self.broadcast(_event("chat.updated", self.db.mark_chat(c, bg="[]"), c))
         lost += [c for c in self.db.live_at_start
                  if (chat_id is None or c == chat_id) and c not in live and c not in lost
                  and self.db.deliveries(c, ("running", "pending"))]
@@ -2776,12 +2751,10 @@ class Server:
 
     async def _announce_drain(self, state: str) -> None:
         d = self.draining or {}
-        await self.broadcast({"seq": None, "chat_id": None, "event": "daemon.restarting",
-                              "data": {"state": state, "reason": d.get("reason"),
-                                       "pending": d.get("pending") or [],
-                                       "deadline": d.get("deadline"),
-                                       "forced": bool(d.get("force"))},
-                              "ts": time.time()})
+        await self.broadcast(_event("daemon.restarting", {
+            "state": state, "reason": d.get("reason"),
+            "pending": d.get("pending") or [], "deadline": d.get("deadline"),
+            "forced": bool(d.get("force"))}))
 
     async def h_daemon_restart(self, dev: Device, d: dict) -> dict:
         """Stop, so the supervisor can start us again on whatever is on disk.
@@ -2831,9 +2804,7 @@ class Server:
         return {"ok": True}
 
     async def _announce_update(self, data: dict) -> None:
-        await self.broadcast({"seq": None, "chat_id": None,
-                              "event": data.pop("event", "update.available"),
-                              "data": data, "ts": time.time()})
+        await self.broadcast(_event(data.pop("event", "update.available"), data))
 
     async def h_update_status(self, dev: Device, d: dict) -> dict:
         """Where this computer stands. `refresh` asks the remote, which costs a
@@ -3192,9 +3163,7 @@ class Server:
 
     def _alert(self, kind: str, **words) -> None:
         """Tell every phone something happened at the tunnel, without waiting."""
-        task = asyncio.create_task(self._tunnel_push(kind, **words))
-        self._alerts.add(task)
-        task.add_done_callback(self._alerts.discard)
+        self._background(self._tunnel_push(kind, **words))
 
     async def _tunnel_push(self, kind: str, **words) -> None:
         for d in self._phones():
@@ -3206,9 +3175,7 @@ class Server:
     def _signin_alert(self, kind: str, a: "acct.Account | None", **words) -> None:
         """Tell every phone about a sign-in (`SIGNIN_PUSH_TEXT`), without
         waiting, the way `_alert` tells them about the tunnel."""
-        task = asyncio.create_task(self._signin_push(kind, _push_label(a), **words))
-        self._alerts.add(task)
-        task.add_done_callback(self._alerts.discard)
+        self._background(self._signin_push(kind, _push_label(a), **words))
 
     async def _signin_push(self, kind: str, label: str, **words) -> None:
         for d in self._phones():
@@ -3263,9 +3230,7 @@ class Server:
             self.db.meta_set(UPDATE_HELD_KEY, {"since": now, "told": False})
         elif not held["told"] and now - held["since"] >= UPDATE_HELD_S:
             self.db.meta_set(UPDATE_HELD_KEY, {**held, "told": True})
-            task = asyncio.create_task(self._update_push(why, int((now - held["since"]) // 3600)))
-            self._alerts.add(task)
-            task.add_done_callback(self._alerts.discard)
+            self._background(self._update_push(why, int((now - held["since"]) // 3600)))
 
     async def _update_push(self, why: list[str], hours: int) -> None:
         for d in self._phones():
@@ -3280,8 +3245,7 @@ class Server:
         and every screen, so that a panel showing a pairing code can say it
         worked (`phone.paired`)."""
         async def push() -> None:
-            await self.broadcast({"seq": None, "chat_id": None, "event": "phone.paired",
-                                  "data": {"device_id": new.id, "name": new.name}, "ts": time.time()})
+            await self.broadcast(_event("phone.paired", {"device_id": new.id, "name": new.name}))
             for d in self._phones():
                 if d.id == new.id:
                     continue
@@ -3289,9 +3253,7 @@ class Server:
                 await send_push([d.push_token], self.cfg.host_name, text.format(name=new.name), {
                     "kind": "link_paired", "device_id": d.id, "host_name": self.cfg.host_name,
                 })
-        task = asyncio.create_task(push())
-        self._alerts.add(task)
-        task.add_done_callback(self._alerts.discard)
+        self._background(push())
 
     async def h_pair_phone(self, dev: Device, d: dict) -> dict:
         """A link pairing code for a phone, as `divan pair --link` makes one,
@@ -4081,8 +4043,7 @@ class Server:
         if not on:
             await screenmod.release_inputs()
         if changed:
-            await self.broadcast({"seq": None, "chat_id": None, "event": "host.status",
-                                  "data": await self.host_info_async(), "ts": time.time()})
+            await self.broadcast(_event("host.status", await self.host_info_async()))
         return {"enabled": self.cfg.remote_control}
 
     async def h_screen_frame(self, dev: Device, d: dict) -> dict:
@@ -4190,8 +4151,7 @@ class Server:
             if what == "open":
                 chat = self.db.unarchive(c.chat_id)
                 if chat is not None:
-                    await self.broadcast({"seq": None, "chat_id": c.chat_id, "event": "chat.updated",
-                                          "data": chat, "ts": time.time()})
+                    await self.broadcast(_event("chat.updated", chat, c.chat_id))
                 payload = {"handover_id": c.id, "reason": c.reason, "url": _bare_url(c.url),
                            "title": (c.title or "")[:200], "deadline": c.deadline}
                 await self.broadcast(self.db.append_event(c.chat_id, "handover.open", payload))
@@ -4881,8 +4841,7 @@ class Server:
     async def _fleet_changed(self) -> None:
         # Nothing about the peers rides along: each device asks `fleet.list`
         # and is answered with what its own person may see.
-        await self.broadcast({"seq": None, "chat_id": None, "event": "fleet.changed",
-                              "data": {}, "ts": time.time()})
+        await self.broadcast(_event("fleet.changed", {}))
 
     async def peer_ws(self, ws: WebSocket, peer_id: str) -> None:
         """A browser's socket to a registered peer, relayed.
@@ -5674,23 +5633,19 @@ class Server:
                      again.get("offline_s"), extra)
         if d.get("push_token"):
             dev.push_token = d["push_token"]
-        # Sent as an empty string when iOS invalidates it, which must clear the
-        # stored one: ringing a dead token is a call that never arrives.
-        if "voip_token" in d:
-            dev.voip_token = d["voip_token"] or None
         name = d.get("device_name")
         if name:
             dev.name = name
-        # Only the phone app names itself "iPhone" or carries push / VoIP /
+        # Only the phone app names itself "iPhone" or carries push /
         # reconnect metadata; helper scripts also pass `device_name` (such as
         # "cli" or a peer tool reusing a gateway credential) and must never
         # mark a shared device as a phone. The web panel sends no `device_name`.
-        is_phone = (bool(d.get("push_token")) or bool(d.get("voip_token"))
+        is_phone = (bool(d.get("push_token"))
                     or isinstance(d.get("reconnect"), dict) or name == "iPhone")
         surface = "phone" if is_phone else ("web" if not name else "")
         if is_phone:
             dev.app = True
-        elif dev.app and not dev.push_token and not dev.voip_token:
+        elif dev.app and not dev.push_token:
             # Self-heal a browser or peer-gateway device marked `app = True` by
             # an earlier daemon when a helper script greeted with `device_name`.
             dev.app = False
@@ -5706,8 +5661,7 @@ class Server:
         await self.learn_transcription()
         return {"host": await self.host_info_async(), "catalog": await self.catalog_async(),
                 "device": {"id": dev.id, "name": dev.name, "push_approval": dev.push_approval,
-                           "push_done": dev.push_done, "has_push_token": bool(dev.push_token),
-                           "can_be_called": bool(dev.voip_token)}}
+                           "push_done": dev.push_done, "has_push_token": bool(dev.push_token)}}
 
     async def h_host_info(self, dev: Device, d: dict) -> dict:
         await self.learn_transcription()
@@ -5720,15 +5674,13 @@ class Server:
             dev.push_done = bool(d["push_done"])
         if "push_token" in d:
             dev.push_token = d["push_token"] or None
-        if "voip_token" in d:
-            dev.voip_token = d["voip_token"] or None
         # The language its notifications are worded in, changed in the app's
         # Settings without waiting for the next `hello`.
         if d.get("lang") in DEVICE_LANGS:
             dev.lang = d["lang"]
         self.cfg.save()
         return {"push_approval": dev.push_approval, "push_done": dev.push_done,
-                "has_push_token": bool(dev.push_token), "can_be_called": bool(dev.voip_token)}
+                "has_push_token": bool(dev.push_token)}
 
     async def h_device_revoke_self(self, dev: Device, d: dict) -> dict:
         self.cfg.revoke(dev.id)
@@ -5769,8 +5721,7 @@ class Server:
                 self.cfg.save()
                 log.info("default folder set to %s by device %s",
                          want or "(first root)", dev.name if dev else "?")
-                await self.broadcast({"seq": None, "chat_id": None, "event": "host.status",
-                                      "data": await self.host_info_async(), "ts": time.time()})
+                await self.broadcast(_event("host.status", await self.host_info_async()))
         return {"cwd": self.new_chat_cwd(), "chosen": bool(self.cfg.default_cwd)}
 
     async def h_host_rename(self, dev: Device, d: dict) -> dict:
@@ -5790,8 +5741,7 @@ class Server:
             self.cfg.save()
             log.info("computer renamed from %s to %s by device %s",
                      was, name, dev.name if dev else "?")
-            await self.broadcast({"seq": None, "chat_id": None, "event": "host.status",
-                                  "data": await self.host_info_async(), "ts": time.time()})
+            await self.broadcast(_event("host.status", await self.host_info_async()))
         return {"name": self.cfg.host_name}
 
     async def h_host_projects(self, dev: Device, d: dict) -> dict:
@@ -5815,8 +5765,7 @@ class Server:
         return {"groups": self.db.list_groups()}
 
     async def _groups_changed(self) -> None:
-        await self.broadcast({"seq": None, "chat_id": None, "event": "groups.changed",
-                              "data": {"groups": self.db.list_groups()}, "ts": time.time()})
+        await self.broadcast(_event("groups.changed", {"groups": self.db.list_groups()}))
 
     async def h_group_create(self, dev: Device, d: dict) -> dict:
         g = self.db.create_group(str(d.get("name") or "Group").strip()[:60])
@@ -5831,8 +5780,7 @@ class Server:
     async def h_group_delete(self, dev: Device, d: dict) -> dict:
         self.db.delete_group(d["group_id"])
         await self._groups_changed()
-        await self.broadcast({"seq": None, "chat_id": None, "event": "chats.changed",
-                              "data": {"chats": self.db.list_chats(True)}, "ts": time.time()})
+        await self.broadcast(_event("chats.changed", {"chats": self.db.list_chats(True)}))
         return {}
 
     def _agent_marks(self, chats: list[dict]) -> dict[str, dict]:
@@ -5961,8 +5909,7 @@ class Server:
         )
         if project_id:
             chat = self.db.set_project(chat["id"], project_id)
-        await self.broadcast({"seq": None, "chat_id": chat["id"], "event": "chat.created",
-                              "data": chat, "ts": time.time()})
+        await self.broadcast(_event("chat.created", chat, chat["id"]))
         return chat
 
     def _heading_project(self, d: dict) -> str | None:
@@ -6001,8 +5948,7 @@ class Server:
         )
         if project_id:
             chat = self.db.set_project(chat["id"], project_id)
-        await self.broadcast({"seq": None, "chat_id": chat["id"], "event": "chat.created",
-                              "data": chat, "ts": time.time()})
+        await self.broadcast(_event("chat.created", chat, chat["id"]))
         return chat
 
     async def h_chat_get(self, dev: Device, d: dict) -> dict:
@@ -6178,8 +6124,7 @@ class Server:
             await s.reconfigure()
         if s and fields.get("archived"):
             s.archived_by_hand()
-        await self.broadcast({"seq": None, "chat_id": cid, "event": "chat.updated",
-                              "data": chat, "ts": time.time()})
+        await self.broadcast(_event("chat.updated", chat, cid))
         return chat
 
     async def h_chat_delete(self, dev: Device, d: dict) -> dict:
@@ -6208,8 +6153,7 @@ class Server:
                     and not target.is_symlink() and target.resolve().parent == UPLOAD_DIR.resolve()):
                 await workers.run(shutil.rmtree, target, True)
             await workers.run(discard_views, unused)
-        await self.broadcast({"seq": None, "chat_id": cid, "event": "chat.deleted",
-                              "data": {"id": cid}, "ts": time.time()})
+        await self.broadcast(_event("chat.deleted", {"id": cid}, cid))
         for agent_id in homeless:
             self.resident_changed(agent_id)
         return {}
@@ -6473,8 +6417,7 @@ class Server:
         chat = self.db.update_chat(chat_id, agent_id=to["id"])
         if s := self.sessions.peek(chat_id):
             await s.reconfigure()
-        await self.broadcast({"seq": None, "chat_id": chat_id, "event": "chat.updated",
-                              "data": chat, "ts": time.time()})
+        await self.broadcast(_event("chat.updated", chat, chat_id))
 
     async def _hold(self, s, chat_id: str, text: str, attachments, client_id: str | None,
                     phone: bool = False, sender: dict | None = None, via: str | None = None) -> dict:
@@ -6522,8 +6465,7 @@ class Server:
         if (chat.get("seen_at") or 0) >= (chat.get("done_at") or 0):
             return {"chat": chat}
         chat = self.db.mark_chat(cid, seen_at=time.time())
-        await self.broadcast({"seq": None, "chat_id": cid, "event": "chat.updated",
-                              "data": chat, "ts": time.time()})
+        await self.broadcast(_event("chat.updated", chat, cid))
         return {"chat": chat}
 
     async def h_chat_interrupt(self, dev: Device, d: dict) -> dict:
@@ -7156,13 +7098,10 @@ class Server:
         the place in a cursor. A page is capped in records and in bytes both:
         the whole file has no business crossing a phone's connection, and a
         poll that finds nothing new is two hundred bytes."""
-        try:
-            tid = int(d.get("id"))
-        except (TypeError, ValueError):
-            raise Err("bad_ticket", "no such ticket")
-        return await asyncio.to_thread(ustabasimod.run, tid, d.get("cursor"))
+        return await asyncio.to_thread(ustabasimod.run, Server._ticket_id(d), d.get("cursor"))
 
-    def _ticket_id(self, d: dict) -> int:
+    @staticmethod
+    def _ticket_id(d: dict) -> int:
         try:
             return int(d.get("id"))
         except (TypeError, ValueError):
@@ -7265,11 +7204,7 @@ class Server:
         if _is_demo(self):
             raise Err("forbidden", "the ticket queue is not available in demo mode")
         try:
-            tid = int(d.get("id"))
-        except (TypeError, ValueError):
-            raise Err("bad_ticket", "no such ticket")
-        try:
-            return await ustabasimod.note(tid, str(d.get("text") or ""))
+            return await ustabasimod.note(Server._ticket_id(d), str(d.get("text") or ""))
         except ValueError as exc:
             raise Err("ustabasi_refused", str(exc))
 
@@ -7413,11 +7348,7 @@ class Server:
         changed: it is what two computers match the same product by, so a rename
         moves the name and leaves the key.
         """
-        board = self.db.divan
-        ref = str(d.get("project_id") or d.get("project") or "")
-        project = board.find_project(ref)
-        if project is None:
-            raise Err("no_such_project", "no such project")
+        board, project = _find_project(self, d)
         if project["company"]:
             raise Err("company_project", "this is the company's product: it is changed"
                                          " on the admin's computer")
@@ -7453,11 +7384,7 @@ class Server:
         what is promised next is on the same line as what already happened, and
         a page that split them would have to decide which list "next" was in.
         """
-        board = self.db.divan
-        ref = str(d.get("project_id") or d.get("project") or "")
-        project = board.find_project(ref)
-        if project is None:
-            raise Err("no_such_project", "no such project")
+        board, project = _find_project(self, d)
         try:
             if "set" in d:
                 rows = [dict(x) for x in (d.get("set") or [])]
@@ -7482,11 +7409,7 @@ class Server:
         writers are a person and the assistant, and a note from the assistant
         read as the person's is how a finding becomes an instruction.
         """
-        board = self.db.divan
-        ref = str(d.get("project_id") or d.get("project") or "")
-        project = board.find_project(ref)
-        if project is None:
-            raise Err("no_such_project", "no such project")
+        board, project = _find_project(self, d)
         item_id = str(d.get("item_id") or "")
         try:
             if d.get("add"):
@@ -8317,8 +8240,7 @@ class Server:
             if live and (active or live._provider_owner == owner):
                 await live.reconfigure(invalidated_owner=owner)
             if (active or cached) and not chat.get("archived"):
-                await self.broadcast({"seq": None, "chat_id": chat["id"], "event": "chat.updated",
-                                      "data": chat, "ts": time.time()})
+                await self.broadcast(_event("chat.updated", chat, chat["id"]))
                 await _pace_outbox(self)
         # A newly usable fallback can release waits on other slots too. Wake
         # means ask the pool again; it never grants permission to bypass it.
@@ -8350,8 +8272,7 @@ class Server:
             to = moved_to[provider]
             updated = self.db.set_sessions(chat["id"], account_id=to, provider_session_id=None)
             if not chat.get("archived"):
-                await self.broadcast({"seq": None, "chat_id": chat["id"], "event": "chat.updated",
-                                      "data": updated, "ts": time.time()})
+                await self.broadcast(_event("chat.updated", updated, chat["id"]))
                 await _pace_outbox(self)
 
     async def _release_residents(self, account_id: str) -> None:
@@ -8698,8 +8619,7 @@ class Server:
         before = (time.time() if now is None else now) - hours * 3600
         chats = self.db.archive_stale(before, busy)
         for chat in chats:
-            await self.broadcast({"seq": None, "chat_id": chat["id"], "event": "chat.updated",
-                                  "data": chat, "ts": time.time()})
+            await self.broadcast(_event("chat.updated", chat, chat["id"]))
         if chats:
             log.info("auto-archived %d chat(s) quiet for over %gh", len(chats), hours)
         return chats
@@ -8801,12 +8721,8 @@ class Server:
         key = res["agent_id"]
         provider = res.get("provider") or "claude"
         account_id = await self._usable_resident_account(res)
-        label = key
-        try:
-            found = agents.find(key, self._account(account_id, provider).home, res.get("cwd"))
-            label = (found or {}).get("label") or ("Routines" if _agentless(key) else key.split(":", 1)[-1])
-        except Exception:
-            pass
+        found = self._resident_def(res, account_id)
+        label = (found or {}).get("label") or ("Routines" if _agentless(key) else key.split(":", 1)[-1])
         if key == agent_memory.DIGEST_ID:
             # Where a digest that failed says so: a plain chat, never one
             # given every agent's memory to write.
@@ -8861,6 +8777,19 @@ class Server:
             return None
         return self._account(aid, res.get("provider") or "claude").home
 
+    def _resident_def(self, res: dict | str, account_id: Any = ...) -> dict | None:
+        try:
+            if isinstance(res, str):
+                return agents.find(res, None, None)
+            aid = res.get("agent_id")
+            if not aid:
+                return None
+            home = (self._resident_home_dir(res) if account_id is ...
+                    else self._account(account_id, res.get("provider") or "claude").home)
+            return agents.find(aid, home, res.get("cwd"))
+        except Exception:
+            return None
+
     def _resident_row(self, res: dict) -> dict:
         n = sum(1 for r in self.db.residents.routines(res["agent_id"])
                 if r["enabled"] and r["created_by"] not in residentsmod.HIDDEN)
@@ -8869,10 +8798,7 @@ class Server:
             home = None
         look: dict = {}
         if not _agentless(res["agent_id"]):
-            try:
-                found = agents.find(res["agent_id"], self._resident_home_dir(res), res.get("cwd")) or {}
-            except Exception:
-                found = {}
+            found = self._resident_def(res) or {}
             look = {k: found.get(k) for k in ("label", "description", "about_id", "character", "color", "glyph")}
         # The roster's own choice, for an agent whose file is not ours.
         for k in ("label", "character"):
@@ -8957,7 +8883,7 @@ class Server:
             Path(found["path"]).unlink(missing_ok=True)
         if res.get("home_chat_id") and self.db.get_chat(res["home_chat_id"]):
             chat = self.db.update_chat(res["home_chat_id"], pinned=0)
-            await self.broadcast({"seq": None, "chat_id": chat["id"], "event": "chat.updated", "data": chat, "ts": time.time()})
+            await self.broadcast(_event("chat.updated", chat, chat["id"]))
         self.db.residents.drop_resident(res["agent_id"])
         self._presence.pop(res["agent_id"], None)
         log.info("agent %s taken off the roster by %s", res["agent_id"], dev.name if dev else "-")
@@ -9039,17 +8965,11 @@ class Server:
             return res["character"]
         if _agentless(res["agent_id"]):
             return None
-        try:
-            found = agents.find(res["agent_id"], self._resident_home_dir(res), res.get("cwd")) or {}
-        except Exception:
-            found = {}
+        found = self._resident_def(res) or {}
         return found.get("character")
 
     def _defined(self, res: dict) -> bool:
-        try:
-            return bool(agents.find(res["agent_id"], self._resident_home_dir(res), res.get("cwd")))
-        except Exception:
-            return False
+        return bool(self._resident_def(res))
 
     def _characters_taken(self, besides: str | None = None) -> dict[str, str]:
         """character -> the resident drawn as it, every resident but `besides`."""
@@ -9347,10 +9267,7 @@ class Server:
 
     def resident_changed(self, agent_id: str | None = None) -> None:
         """Routines moved: tell the screens, and look at presence again."""
-        task = asyncio.create_task(self.broadcast({"seq": None, "chat_id": None, "event": "routines.changed",
-                                                   "data": {"agent_id": agent_id}, "ts": time.time()}))
-        self._alerts.add(task)
-        task.add_done_callback(self._alerts.discard)
+        self._background(self.broadcast(_event("routines.changed", {"agent_id": agent_id})))
         self._presence_soon()
 
     def _presence_soon(self) -> None:
@@ -9381,8 +9298,7 @@ class Server:
                     {k: v for k, v in p.items() if k != "since"}:
                 continue
             self._presence[res["agent_id"]] = p
-            await self.broadcast({"seq": None, "chat_id": p.get("home_chat_id"), "event": "agent.presence",
-                                  "data": p, "ts": time.time()})
+            await self.broadcast(_event("agent.presence", p, p.get("home_chat_id")))
 
     def seed_residents(self) -> None:
         """The agent every computer starts with is on the roster from the first
@@ -9391,10 +9307,7 @@ class Server:
         home yet (opened when it is first picked)."""
         if self.cfg.demo or self.db.residents.residents():
             return
-        try:
-            found = agents.find("hermes", None, None)
-        except Exception:
-            found = None
+        found = self._resident_def("hermes")
         if found:
             # Hermes as the engineer: the agent that is always there, drawn in
             # the character whose pose shows what it is doing.
@@ -9434,8 +9347,7 @@ class Server:
                 self.cfg.auto_archive_h = int(hours) if hours.is_integer() else hours
                 self.cfg.save()
                 log.info("auto-archive set to %gh by device %s", hours, dev.name)
-                await self.broadcast({"seq": None, "chat_id": None, "event": "host.status",
-                                      "data": await self.host_info_async(), "ts": time.time()})
+                await self.broadcast(_event("host.status", await self.host_info_async()))
             await self.archive_quiet()
         return {"hours": self.cfg.auto_archive_h}
 
@@ -9469,18 +9381,14 @@ def _os_version() -> str:
     return platform.release()
 
 
-def _ver(cmd: list[str]) -> str | None:
-    exe = shutil.which(cmd[0])          # resolves .cmd/.exe shims on Windows
-    if not exe:
-        return None
-    try:
-        r = subprocess.run([exe, *cmd[1:]], capture_output=True, text=True, timeout=5)
-        return (r.stdout or r.stderr).strip().splitlines()[0][:40]
-    except Exception:
-        return None
+def _find_project(srv: Any, d: dict) -> tuple[Any, dict]:
+    board = srv.db.divan
+    project = board.find_project(str(d.get("project_id") or d.get("project") or ""))
+    if project is None:
+        raise Err("no_such_project", "no such project")
+    return board, project
 
 
-#: The order looks are handed out in: the two drawn in a pose per state first.
 def _agentless(agent_id: str | None) -> bool:
     """A resident that is a chat with no agent rather than an agent; one with
     no agent id at all is not an agent either."""
@@ -9639,10 +9547,7 @@ class ResidentHost(residentsmod.Host):
                 continue
             seen.add(where)
             res = srv.db.residents.resident(aid) or {}
-            try:
-                found = agents.find(aid, srv._resident_home_dir(res), cwd) or {}
-            except Exception:
-                found = {}
+            found = srv._resident_def({**res, "agent_id": aid, "cwd": cwd}) or {}
             wanted.append({"id": aid, "cwd": cwd, "label": res.get("label") or found.get("label"),
                            "about": found.get("description") or ""})
         d = await asyncio.to_thread(agent_memory.digest_prompt, srv.db, wanted, since, now)

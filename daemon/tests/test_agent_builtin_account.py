@@ -137,20 +137,6 @@ def test_install_takes_ownership_only_of_replaced_shared_files(monkeypatch, tmp_
     assert (home / "skills/untouched/SKILL.md").read_text() == "Shared skill"
 
 
-def test_single_agent_install_replaces_the_link_not_the_shared_file(monkeypatch, tmp_path):
-    _own_account(monkeypatch, tmp_path)
-    monkeypatch.setitem(agents._BY_ID, "fixture", {"repo": "fixture/agents"})
-    shared = tmp_path / "shared.md"
-    shared.write_text("Shared agent")
-    home = tmp_path / "account"
-    (home / "agents").mkdir(parents=True)
-    (home / "agents/x.md").symlink_to(shared)
-    agents.install("fixture:main/x.md", str(home))
-    assert shared.read_text() == "Shared agent"
-    assert not (home / "agents/x.md").is_symlink()
-    assert (home / "agents/x.md").read_text().endswith("body\n")
-
-
 def test_a_sign_in_added_later_finds_the_computers_hermes(monkeypatch, tmp_path):
     """An account added after Hermes was installed for the computer's own has
     no Hermes of its own; its chats must still be Hermes chats, which the

@@ -655,10 +655,8 @@ def run(home: Path, apply: bool, keychain=None, now: float | None = None) -> Run
                             "first": f.first, "last": f.last, "status": f.status}
                         for s, f in all_found.items()},
         }
-        tmp = state_path.with_name(f".{STATE}.tmp")
-        tmp.write_text(json.dumps(state, indent=1))
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, state_path)
+        from .atomic import write_atomic
+        write_atomic(state_path, json.dumps(state, indent=1))
     return r
 
 

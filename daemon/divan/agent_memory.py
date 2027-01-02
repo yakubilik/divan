@@ -484,10 +484,8 @@ def digest_prompt(db, agents: list[dict], since: float | None, now: float) -> Di
     chats, n, until = collect(db, since, now, names=names)
     if not chats:
         return Digest(None, until)
-    root().mkdir(parents=True, exist_ok=True)
-    tmp = plan_file().with_suffix(".tmp")
-    tmp.write_text(json.dumps({"agents": plan}), encoding="utf-8")
-    tmp.replace(plan_file())
+    from .atomic import write_atomic
+    write_atomic(plan_file(), json.dumps({"agents": plan}))
     fmt = "%A %Y-%m-%d %H:%M"
     prompt = (DIGEST_TASK.replace("{WHEN}", time.strftime(fmt, time.localtime(now)))
               .replace("{SINCE}", time.strftime(fmt, time.localtime(since)))

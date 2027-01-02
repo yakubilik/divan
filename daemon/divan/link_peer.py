@@ -309,10 +309,8 @@ async def pair(route: Route, code: str) -> tuple[dict, bytes]:
 
 def keep(fp: str, pem: bytes) -> None:
     """The pair in place of whatever this computer showed that door before."""
-    path = pem_path(fp)
-    tmp = path.with_suffix(".tmp")
-    linkmod._write_private(tmp, pem)
-    tmp.replace(path)
+    from .atomic import write_atomic
+    write_atomic(pem_path(fp), pem)
 
 
 # ── the local port ───────────────────────────────────────────────────────────

@@ -66,17 +66,6 @@ def canonical_dir(name: str, claude_home: Path | None = None) -> Path:
 
 # ── merging ───────────────────────────────────────────────────────────────
 
-def _free_name(dst_dir: Path, rel: Path, suffix: str) -> Path:
-    stem, ext = rel.stem, rel.suffix
-    n = 0
-    while True:
-        tag = suffix if n == 0 else f"{suffix}-{n}"
-        cand = dst_dir / rel.with_name(f"{stem}-{tag}{ext}")
-        if not cand.exists():
-            return cand
-        n += 1
-
-
 def _union_index(src: Path, dst: Path, renamed: dict[str, str]) -> bool:
     """Append src's index lines that dst lacks. Links to a file that was kept
     under a suffixed name point at that name. Returns whether dst changed."""
@@ -133,7 +122,7 @@ def merge_dir(src: Path, dst: Path, suffix: str) -> dict:
                 break
             n += 1
         if kept is None:
-            kept = _free_name(dst, rel, suffix)
+            kept = cand
             shutil.copy2(f, kept)
             conflicts.append({"file": str(rel), "kept_as": str(kept.relative_to(dst))})
         renamed[rel.name] = kept.name

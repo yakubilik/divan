@@ -108,12 +108,8 @@ class Provider:
                                 if not v.get("expires_at") or v["expires_at"] > now}
         self.fails = [t for t in self.fails if t > now - LOCKOUT]
         self.state["fails"] = self.fails
-        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(json.dumps(self.state, indent=1))
-        tmp.replace(self.path)
+        from .atomic import write_atomic
+        write_atomic(self.path, json.dumps(self.state, indent=1), dir_mode=0o700)
 
     # --- clients -------------------------------------------------------------
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:

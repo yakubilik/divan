@@ -291,11 +291,6 @@ class ChatSession:
         self.last_active = time.monotonic()
         # What the provider says is running in the background (`_on_tasks`).
         self.bg: list[dict] = []
-        # Wall clock at which the turn now running started, or None between
-        # turns. `updated_at` cannot answer this — an approval moves it too —
-        # and "how long has it been at this" is the first thing anyone asks the
-        # concierge over a call.
-        self.turn_started: float | None = None
         self.lock = asyncio.Lock()
         # settings changed since the provider was built; the next turn rebuilds
         self.dirty = False
@@ -413,8 +408,7 @@ class ChatSession:
                 self._archived_mid_turn = False
                 chat = self.db.unarchive(self.chat_id)
                 if chat is not None:
-                    await self.broadcast({"seq": None, "chat_id": self.chat_id, "event": "chat.updated",
-                                          "data": chat, "ts": time.time()})
+                    await self.broadcast(unpersisted_event("chat.updated", chat, self.chat_id))
         found = []
         if type_ == "message.assistant" and payload.get("text"):
             def prepare():
@@ -453,8 +447,7 @@ class ChatSession:
                 if type_ in ("turn.done", "turn.error"):
                     self._archived_mid_turn = False
             else:
-                ev = {"seq": None, "chat_id": self.chat_id, "event": type_,
-                      "data": payload, "ts": time.time()}
+                ev = unpersisted_event(type_, payload, self.chat_id)
         try:
             await self.broadcast(ev)
         except Exception:
@@ -467,8 +460,7 @@ class ChatSession:
         if status == "running" and self.pending:
             status = "awaiting_approval"
         chat = self.db.update_chat(self.chat_id, status=status, **fields)
-        await self.broadcast({"seq": None, "chat_id": self.chat_id, "event": "chat.updated",
-                              "data": chat, "ts": time.time()})
+        await self.broadcast(unpersisted_event("chat.updated", chat, self.chat_id))
 
     # ── approvals ──────────────────────────────────────────────────────────
     async def _approval(self, tool: str, tool_input: dict, reason: str | None,
@@ -647,8 +639,7 @@ class ChatSession:
             self.last_active = time.monotonic()
         chat = self.db.mark_chat(self.chat_id, bg=json.dumps(tasks))
         if chat is not None:
-            await self.broadcast({"seq": None, "chat_id": self.chat_id, "event": "chat.updated",
-                                  "data": chat, "ts": time.time()})
+            await self.broadcast(unpersisted_event("chat.updated", chat, self.chat_id))
 
     def has_background(self) -> bool:
         """Background work young enough to still be the chat's job.
@@ -1374,8 +1365,7 @@ class ChatSession:
                                           provider=chat["provider"], model=chat["model"])
                     if got and got != had and self.db.get_chat(self.chat_id) is not None:
                         chat = self.db.recap_chat(self.chat_id, got.task, got.done)
-                        await self.broadcast({"seq": None, "chat_id": self.chat_id, "event": "chat.updated",
-                                              "data": chat, "ts": time.time()})
+                        await self.broadcast(unpersisted_event("chat.updated", chat, self.chat_id))
                 if not self._recap_again:
                     return
         except Exception:
@@ -1519,8 +1509,7 @@ class ChatSession:
                     fields["title"] = with_project(title, project)
                 chat = self.db.update_chat(self.chat_id, **fields)
                 if "title" in fields:
-                    await self.broadcast({"seq": None, "chat_id": self.chat_id, "event": "chat.updated",
-                                          "data": chat, "ts": time.time()})
+                    await self.broadcast(unpersisted_event("chat.updated", chat, self.chat_id))
         except Exception:
             log.exception("naming chat %s failed", self.chat_id)
 
@@ -1721,7 +1710,6 @@ class ChatSession:
         owner = self._provider_owner
         had_session = bool((self.db.get_chat(self.chat_id) or {}).get("provider_session_id"))
         self._turn_has_output = self._delivered = False
-        self.turn_started = time.time()
         await self.emit("turn.started", {}, False)
         if self._stopped.is_set():
             if not continuation and not had_session:
@@ -1749,7 +1737,6 @@ class ChatSession:
             if self._handover is not None:
                 # The interrupt the pool asked for, arriving as a crash. _run
                 # is about to reopen this turn on the next sign-in.
-                self.turn_started = None
                 return
             log.exception("turn crashed")
             await self.emit("turn.error", {"message": str(exc)}, True)
@@ -1841,7 +1828,6 @@ class ChatSession:
             # stopped still counts.
             if res.session_id and owner and accepted:
                 self._remember_session(owner, res.session_id)
-            self.turn_started = None
             if res.cost_usd:
                 self.db.update_chat(self.chat_id, total_cost_usd=
                                     float(chat.get("total_cost_usd") or 0) + res.cost_usd)
@@ -2119,7 +2105,6 @@ class ChatSession:
         """End of one turn. Only a turn with nothing queued behind it puts the
         chat back to idle and tells the phone it is done — otherwise the next
         queued message is about to start and the chat never stopped working."""
-        self.turn_started = None
         # A chat nothing has claimed yet is filed by the first turn that works
         # on a product — before the status goes out, which carries the chat.
         self.db.file_chat(self.chat_id)
@@ -2346,19 +2331,21 @@ def approval_gone(outcome: dict | None) -> Err:
     return Err("approval_answered", "This request was already answered.")
 
 
+def unpersisted_event(event: str, data: Any, chat_id: str | None = None) -> dict:
+    return {"seq": None, "chat_id": chat_id, "event": event, "data": data, "ts": time.time()}
+
+
 class SessionManager:
-    def __init__(self, db: DB, cfg: Config, broadcast: BroadcastFn, notify: NotifyFn,
-                 resolve_account=None, agent_prompt=None, pool_pick=None, pool_next=None,
-                 naming_env=None, live_account=None, agent_installed=None, pool_on=None):
+    _CALLBACKS = ("resolve_account", "naming_env", "agent_prompt", "agent_installed",
+                  "pool_pick", "pool_next", "pool_on", "live_account")
+
+    def __init__(self, db: DB, cfg: Config, broadcast: BroadcastFn, notify: NotifyFn, **callbacks: Any):
         self.db, self.cfg, self.broadcast, self.notify = db, cfg, broadcast, notify
-        self.resolve_account = resolve_account
-        self.naming_env = naming_env
-        self.agent_prompt = agent_prompt
-        self.agent_installed = agent_installed
-        self.pool_pick = pool_pick
-        self.pool_next = pool_next
-        self.pool_on = pool_on
-        self.live_account = live_account
+        unknown = set(callbacks) - set(self._CALLBACKS)
+        if unknown:
+            raise TypeError(f"unexpected callback(s): {', '.join(sorted(unknown))}")
+        for name in self._CALLBACKS:
+            setattr(self, name, callbacks.get(name))
         self.sessions: dict[str, ChatSession] = {}
         # Set once every CLI is let go of for a restart (`detach_all`).
         self.detached = False
@@ -2370,14 +2357,8 @@ class SessionManager:
             if chat is None:
                 raise KeyError(chat_id)
             s = ChatSession(chat, self.db, self.cfg, self.broadcast, self.notify)
-            s.resolve_account = self.resolve_account
-            s.naming_env = self.naming_env
-            s.agent_prompt = self.agent_prompt
-            s.agent_installed = self.agent_installed
-            s.pool_pick = self.pool_pick
-            s.pool_next = self.pool_next
-            s.pool_on = self.pool_on
-            s.live_account = self.live_account
+            for name in self._CALLBACKS:
+                setattr(s, name, getattr(self, name))
             self.sessions[chat_id] = s
         return s
 

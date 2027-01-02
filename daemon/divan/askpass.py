@@ -64,19 +64,14 @@ def script_text(service: str, security: str = SECURITY, named: list[str] | None 
 def install(service: str, path: Path, security: str = SECURITY,
             named: list[str] | None = None) -> Path:
     """Write the script for `service` at `path` (0700), unless it is already there as is."""
+    from .atomic import write_atomic
     text = script_text(service, security, named)
     try:
         if path.read_text() == text and os.access(path, os.X_OK):
             return path
     except OSError:
         pass
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o700)
-    with os.fdopen(fd, "w") as f:
-        f.write(text)
-    os.chmod(tmp, 0o700)
-    os.replace(tmp, path)
+    write_atomic(path, text, mode=0o700)
     return path
 
 

@@ -172,13 +172,6 @@ class _Cursor:
         self._i += 1
         return row
 
-    def fetchmany(self, size: int = 1) -> list:
-        if size <= 0 or self._i >= len(self._rows):
-            return []
-        out = self._rows[self._i:self._i + size]
-        self._i += len(out)
-        return out
-
     def close(self) -> None:
         self._rows = []
         self._i = 0
@@ -258,7 +251,6 @@ class _LockedConn(sqlite3.Connection):
 class DB:
     def __init__(self, path: Path):
         self.view_lock = asyncio.Lock()
-        self._lock = threading.RLock()
         _private(path)
         self._c = sqlite3.connect(str(path), check_same_thread=False, factory=_LockedConn)
         self._lock = self._c._lock
@@ -333,20 +325,10 @@ class DB:
         self.to_resume += self._plan_resumes([c for c in pending if c not in interrupted], running=False)
 
     def _one(self, sql: str, args: Any = ()) -> sqlite3.Row | None:
-        with self._lock:
-            cur = self._c.execute(sql, args)
-            try:
-                return cur.fetchone()
-            finally:
-                cur.close()
+        return self._c.execute(sql, args).fetchone()
 
     def _all(self, sql: str, args: Any = ()) -> list[sqlite3.Row]:
-        with self._lock:
-            cur = self._c.execute(sql, args)
-            try:
-                return cur.fetchall()
-            finally:
-                cur.close()
+        return self._c.execute(sql, args).fetchall()
 
     # A turn is picked up again once. Twice would let a turn that stops the
     # daemon stop it on every start, and a crash loop is worse than a question
@@ -894,6 +876,15 @@ class DB:
         self.file_chat(chat["id"])
         return {**chat, **(self.get_chat(chat["id"]) or {})}
 
+    def _set_chat(self, cid: str, fields: dict[str, Any]) -> dict | None:
+        if not fields:
+            return self.get_chat(cid)
+        sets = ",".join(f"{k}=:{k}" for k in fields)
+        with self._lock:
+            self._c.execute(f"UPDATE chats SET {sets} WHERE id=:id", {**fields, "id": cid})
+            self._c.commit()
+        return self.get_chat(cid)
+
     def update_chat(self, cid: str, **fields: Any) -> dict | None:
         allowed = {"group_id", "title", "provider", "model", "effort", "perm_mode", "cwd",
                    "provider_session_id", "status", "last_preview", "max_turns",
@@ -906,15 +897,9 @@ class DB:
             # Back in the list — a job handing it over, or a person taking it
             # back — is no longer out of sight once it goes quiet again.
             fields["background"] = 0
-        if not fields:
-            return self.get_chat(cid)
-        fields["updated_at"] = time.time()
-        sets = ",".join(f"{k}=:{k}" for k in fields)
-        fields["id"] = cid
-        with self._lock:
-            self._c.execute(f"UPDATE chats SET {sets} WHERE id=:id", fields)
-            self._c.commit()
-        return self.get_chat(cid)
+        if fields:
+            fields["updated_at"] = time.time()
+        return self._set_chat(cid, fields)
 
     def mark_chat(self, cid: str, **fields: Any) -> dict | None:
         """Set the fields the list's lights are drawn from, and nothing else.
@@ -924,15 +909,7 @@ class DB:
         finishing in it, is not news, and must not float it to the top.
         """
         allowed = {"done_at", "done_failed", "seen_at", "bg"}
-        fields = {k: v for k, v in fields.items() if k in allowed}
-        if not fields:
-            return self.get_chat(cid)
-        sets = ",".join(f"{k}=:{k}" for k in fields)
-        fields["id"] = cid
-        with self._lock:
-            self._c.execute(f"UPDATE chats SET {sets} WHERE id=:id", fields)
-            self._c.commit()
-        return self.get_chat(cid)
+        return self._set_chat(cid, {k: v for k, v in fields.items() if k in allowed})
 
     def set_sessions(self, cid: str, **fields: Any) -> dict | None:
         """Write which account and provider sessions a chat uses, and nothing else.
@@ -942,15 +919,7 @@ class DB:
         bound to it, and that bookkeeping is not news for the lists.
         """
         allowed = {"account_id", "session_ids", "provider_session_id", "handoff_note"}
-        fields = {k: v for k, v in fields.items() if k in allowed}
-        if not fields:
-            return self.get_chat(cid)
-        sets = ",".join(f"{k}=:{k}" for k in fields)
-        fields["id"] = cid
-        with self._lock:
-            self._c.execute(f"UPDATE chats SET {sets} WHERE id=:id", fields)
-            self._c.commit()
-        return self.get_chat(cid)
+        return self._set_chat(cid, {k: v for k, v in fields.items() if k in allowed})
 
     def recap_chat(self, cid: str, task: str, done: list[str],
                    *, now: float | None = None) -> dict | None:
@@ -1030,12 +999,6 @@ class DB:
                                   (time.time(), cid))
             self._c.commit()
         return self.get_chat(cid) if cur.rowcount else None
-
-    def touch_chat(self, cid: str, preview: str | None = None) -> None:
-        if preview is not None:
-            self.update_chat(cid, last_preview=preview[:200])
-        else:
-            self.update_chat(cid, status=self.get_chat(cid)["status"])
 
     def empty_chats(self, before: float, skip: set[str] | frozenset = frozenset()) -> list[str]:
         """The chats opened before `before` that nobody ever wrote in.

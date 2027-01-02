@@ -2037,20 +2037,6 @@ def _install_credentials(acc: Account, blob: dict) -> None:
             raise
 
 
-@contextmanager
-def _signin_home(acc: Account):
-    with tempfile.TemporaryDirectory(prefix="divan-signin-") as home:
-        # Capture the disposable home's name before a successful candidate is
-        # rebound to its active home. Removing the directory does not remove
-        # the OAuth item a Claude validation/refresh wrote into Keychain.
-        service = keychain_service(replace(acc, home=home))
-        try:
-            yield home
-        finally:
-            if acc.provider == "claude" and _keychain_exists(service):
-                _keychain_delete(service)
-
-
 def verified_import(acc: Account, blob: dict) -> tuple[Account, bool, str]:
     """Validate in a recoverable home before replacing the account's sign-in."""
     if not acc.home:

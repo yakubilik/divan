@@ -148,7 +148,6 @@ STATUS_COLUMN = {
     "done": "done",
     "cancelled": "done",
 }
-IMPORT_COLUMN = STATUS_COLUMN  # the older name, kept for the tests that use it
 
 #: …and the stages that are not the writing of it. A ticket the queue has
 #: handed to its mechanical check or to the independent verifier is work that
@@ -279,9 +278,6 @@ EVENT_KINDS = ("created", "moved", "comment", "assignee", "priority", "labels",
 #: card (`parent_id`). Every card the queue mirror makes is a task.
 CARD_KINDS = ("epic", "story", "task", "bug", "subtask")
 
-#: A sprint is planned, then active (one per product at a time), then closed.
-SPRINT_STATES = ("planned", "active", "closed")
-
 #: A sprint's length when nobody says: two weeks.
 SPRINT_DAYS = 14
 
@@ -318,9 +314,6 @@ REQUEST_STATES = ("new", "approved", "rejected", "queued", "done")
 #: is, is the exact branch's to say (`golive`).
 REQUEST_BASE_RE = re.compile(
     r"(?:^|[^a-z0-9])([a-z][a-z0-9]{1,14})-([0-9]{8}-[0-9]{6}-[0-9a-f]{6})$")
-
-#: What a person may do on the company board, by name (`may`).
-BOARD_ACTIONS = ("read", "comment", "create", "move", "edit", "answer", "decide")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS projects (
@@ -516,7 +509,7 @@ CREATE TABLE IF NOT EXISTS sprints (
   goal TEXT DEFAULT '',
   start_at REAL,
   end_at REAL,
-  -- `SPRINT_STATES`
+  -- planned | active | closed
   state TEXT DEFAULT 'planned',
   done_count INTEGER,
   carried_count INTEGER,
@@ -1519,11 +1512,6 @@ class Board:
                 " VALUES (:id,:project_id,:at,:title,:note,:kind,:created_at)", row)
             self._commit()
         return {k: row[k] for k in ("id", "at", "title", "note", "kind")}
-
-    def delete_milestone(self, milestone_id: str) -> None:
-        with self._lock:
-            self._c.execute("DELETE FROM milestones WHERE id=?", (milestone_id,))
-            self._commit()
 
     def set_milestones(self, project_id: str, rows: list[dict]) -> list[dict]:
         """The whole history at once, replacing whatever was there.

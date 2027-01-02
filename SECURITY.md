@@ -194,15 +194,8 @@ Three credentials exist, and only the first two let anything in.
   token over in the URL *fragment* — the part of a URL a browser never sends to
   a server. The panel stores it and wipes it out of the address bar. It shows up
   in `devices` and `revoke <id>` cuts it off exactly like a phone.
-- **The APNs key.** Not a way in, only a way out: an `.p8` signing key that lets
-  this computer send a push to Apple. `config.toml` holds pointers to it — key
-  id, team id, bundle id, and a path — never the key, which lives under
-  `~/.divan/` at mode 600 and is covered by `denied_paths` so a chat
-  cannot open the folder it is in. Ordinary notifications do not use it at all;
-  those go through Expo's push service, which sees a title and a body and no
-  message text.
 
-The Cloudflare Access token of `docs/TUNNEL.md` is not a fourth: it is issued
+The Cloudflare Access token of `docs/TUNNEL.md` is not a third: it is issued
 and held by Cloudflare and the browser, never stored by the daemon, and it lets
 nothing in by itself — a tunnelled request needs it *and* a tunnel device's
 token. The mail address in it is written to the log when that device connects.
