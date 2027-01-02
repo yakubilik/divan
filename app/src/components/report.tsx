@@ -7,7 +7,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Pressable, View } from 'react-native';
 import { useStore, useT } from '../store';
 import { useColors } from '../theme';
-import { AssistantText } from './chat';
+import { AssistantText } from './markdown';
 import { Icon, Text } from './ui';
 import type { TicketReport } from '../protocol';
 

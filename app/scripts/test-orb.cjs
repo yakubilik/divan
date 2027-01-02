@@ -58,6 +58,7 @@ ok('writing is `composing`, queued `breathing`, reconnecting `connecting`',
 
 // ── the rows ────────────────────────────────────────────────────────────────
 const chat = require('../src/components/chat.tsx');
+const { AssistantText } = require('../src/components/markdown.tsx');
 const orbs = (markup) => [...markup.matchAll(/data-orb="([^"]+)"/g)].map((m) => m[1]);
 const spinners = (markup) => (markup.match(/border-top-color|borderTopColor/g) || []).length;
 
@@ -74,8 +75,8 @@ for (const [orb, want] of [[undefined, 'working-20'], ['searching', 'searching-2
   ok(`the working row draws the turn's orb (${orb ?? 'default'})`, orbs(m).join() === want, orbs(m).join());
 }
 {
-  const m = R.render('light', h(chat.AssistantText, { text: 'Here is', streaming: true }));
-  const done = R.render('light', h(chat.AssistantText, { text: 'Here is the answer.' }));
+  const m = R.render('light', h(AssistantText, { text: 'Here is', streaming: true }));
+  const done = R.render('light', h(AssistantText, { text: 'Here is the answer.' }));
   ok('an answer still being written is `composing`; a finished one has no orb',
     orbs(m).join() === 'composing-20' && orbs(done).length === 0, `${orbs(m)} / ${orbs(done)}`);
 }

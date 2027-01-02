@@ -3,7 +3,8 @@ import { LogBox, ScrollView, View } from 'react-native';
 import { Redirect, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ForceScheme, useColors } from '../src/theme';
-import { AssistantText, UserBubble } from '../src/components/chat';
+import { UserBubble } from '../src/components/chat';
+import { AssistantText } from '../src/components/markdown';
 
 /** A note another agent sent into a chat (`divan chat send --from-chat`),
  *  drawn by the chat's own rows between the person's message and the reply it

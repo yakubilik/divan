@@ -29,7 +29,8 @@ R.words.real();
 const MD = require('react-native-markdown-display');
 MD.renderRules.image = (node, _c, _p, _s, allowed) => h('remote-picture', { key: node.key, src: node.attributes.src, allowed });
 const chat = require('../src/components/chat.tsx');
-const { ApprovalCard, ToolGroup, rules } = chat;
+const { rules } = require('../src/components/markdown.tsx');
+const { ApprovalCard, ToolGroup } = chat;
 
 const checks = [];
 const check = (name, ok, got) => checks.push([ok ? name : `${name} — ${JSON.stringify(got)}`, !!ok]);

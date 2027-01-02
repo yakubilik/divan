@@ -34,16 +34,16 @@ export type Turn =
 /** A home directory eats the half of a one-line summary that carried meaning,
  *  and the account name is nobody's business on a screen held up to a room. The
  *  daemon scrubs nothing — it is reading a file, not writing one — so the
- *  scrubbing is here, where the words are drawn. The chat screen does the same
- *  to a tool line (components/chat.tsx). */
+ *  scrubbing is here, where the words are drawn. The chat screen's tool and
+ *  approval cards share these helpers. */
 const HOME = /\/Users\/[^/\s'"]+|\/home\/[^/\s'"]+|C:\\Users\\[^\\\s'"]+/gi;
 
-function tilde(text: string): string {
+export function tilde(text: string): string {
   return text.replace(HOME, '~');
 }
 
 /** `~/…/webhooks/handler.ts`: a path is identified by its tail. */
-function shortPath(p: string): string {
+export function shortPath(p: string): string {
   const t = tilde(p);
   const parts = t.split('/');
   return parts.length > 3 ? `${parts[0]}/…/${parts.slice(-2).join('/')}` : t;
