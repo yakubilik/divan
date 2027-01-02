@@ -64,8 +64,8 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 import httpx
 import websockets
 
-from .plane_sync import BOT, HUMAN
-from .security import Told, forged_peer, is_loopback
+from .plane_sync import BOT, HUMAN, _folds
+from .security import Told, TunnelGate, forged_peer, is_loopback
 
 log = logging.getLogger("divan.plane")
 
@@ -121,15 +121,23 @@ _LOCK_JS = r"""
   if (window.__divanLock) return; window.__divanLock = 1;
   var WHO = %s, MSG = %s;
   var names = {}, at = 0;
+  function folds(s) {
+    s = String(s == null ? "" : s).trim();
+    return [s.toLowerCase(), s.replace(/\u0130/g, "i").replace(/I/g, "\u0131").toLowerCase()];
+  }
   function labels(ws) {
     if (Date.now() - at < 60000) return Promise.resolve(names);
     return fetch("/api/workspaces/" + ws + "/labels/", { credentials: "include" })
       .then(function (r) { return r.json(); })
-      .then(function (j) { names = {}; (j || []).forEach(function (l) { names[l.id] = String(l.name).toLowerCase(); }); at = Date.now(); return names; })
+      .then(function (j) { names = {}; (j || []).forEach(function (l) { names[l.id] = folds(l.name); }); at = Date.now(); return names; })
       .catch(function () { return names; });
   }
   var CREATE = /\/api\/workspaces\/([^/]+)\/projects\/[^/]+\/issues\/?$/;
-  function owned(ids) { return (ids || []).some(function (i) { return WHO.indexOf(names[i]) >= 0; }); }
+  function owned(ids) {
+    return (ids || []).some(function (i) {
+      return (names[i] || []).some(function (n) { return WHO.indexOf(n) >= 0; });
+    });
+  }
   var open = XMLHttpRequest.prototype.open, send = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.open = function (m, u) { this.__m = m; this.__u = String(u); return open.apply(this, arguments); };
   XMLHttpRequest.prototype.send = function (body) {
@@ -138,7 +146,11 @@ _LOCK_JS = r"""
     var ids = []; try { ids = JSON.parse(body).label_ids; } catch (e) {}
     labels(m[1]).then(function () {
       if (owned(ids) || !Object.keys(names).length) return send.call(x, body);
-      window.alert(MSG); x.abort();
+      window.alert(MSG);
+      try { Object.defineProperty(x, "readyState", { value: 4, configurable: true }); } catch (e) {}
+      x.dispatchEvent(new Event("readystatechange"));
+      x.dispatchEvent(new Event("error"));
+      x.dispatchEvent(new Event("loadend"));
     });
   };
   // Save stays off while the create form has no label at all.
@@ -165,7 +177,8 @@ _LOCK_JS = r"""
 
 def lock_js(bot: str = BOT, human: str = HUMAN) -> str:
     """The page's lock, for these two label names."""
-    return _LOCK_JS % (json.dumps([bot.lower(), human.lower()]), json.dumps(must_say_who(bot, human)))
+    folded = sorted(_folds(bot) | _folds(human))
+    return _LOCK_JS % (json.dumps(folded), json.dumps(must_say_who(bot, human)))
 
 
 LOCK_JS = lock_js()
@@ -200,39 +213,65 @@ def _sign(key: bytes, body: str) -> str:
     return hmac.new(key, body.encode(), hashlib.sha256).hexdigest()
 
 
-def _mint(key: bytes, kind: str, person: str | None, device: str, ttl: int, now: float | None) -> str:
+def _mint(key: bytes, kind: str, person: str | None, device: str, ttl: int, now: float | None,
+          email: str | None = None, nonce: str = "") -> str:
     exp = int((now if now is not None else time.time()) + ttl)
-    body = f"{exp}.{(person or '').encode().hex()}.{device.encode().hex()}"
+    who_hex = (person or "").encode().hex()
+    dev_hex = device.encode().hex()
+    if email is None and not nonce:
+        body = f"{exp}.{who_hex}.{dev_hex}"
+    else:
+        mail_field = "-" if email is None else email.encode().hex()
+        body = f"{exp}.{who_hex}.{dev_hex}.{mail_field}.{nonce.encode().hex()}"
     return f"{body}.{_sign(key, kind + ':' + body)}"
 
 
-def mint(key: bytes, person: str | None = None, now: float | None = None, device: str = "") -> str:
+def mint(key: bytes, person: str | None = None, now: float | None = None, device: str = "",
+         email: str | None = None) -> str:
     """`<expiry>.<person, hex>.<device id, hex>.<signature>`: hex because a
     cookie value is no place for a name with a space or a dotless i in it."""
-    return _mint(key, "pass", person, device, PASS_TTL_S, now)
+    return _mint(key, "pass", person, device, PASS_TTL_S, now, email=email)
 
 
-def ticket(key: bytes, person: str | None, device: str, now: float | None = None) -> str:
+def ticket(key: bytes, person: str | None, device: str, now: float | None = None,
+           email: str | None = None) -> str:
     """What the frame's first address carries, to be traded for a pass. Signed
     as a ticket, so neither is ever taken for the other."""
-    return _mint(key, "ticket", person, device, TICKET_TTL_S, now)
+    return _mint(key, "ticket", person, device, TICKET_TTL_S, now, email=email)
+
+
+def pass_claims(key: bytes, value: str | None, now: float | None = None,
+                kind: str = "pass") -> tuple[str, str, str | None, str] | None:
+    """(who, device id, Access mail or None, nonce) a pass or ticket carries,
+    or None when forged, expired, or absent."""
+    if not value:
+        return None
+    parts = value.split(".")
+    if len(parts) == 4:
+        exp, who, dev, sig = parts
+        mail, nonce, body = "-", "", f"{exp}.{who}.{dev}"
+    elif len(parts) == 6:
+        exp, who, dev, mail, nonce, sig = parts
+        body = f"{exp}.{who}.{dev}.{mail}.{nonce}"
+    else:
+        return None
+    if not exp.isdigit() or not hmac.compare_digest(_sign(key, f"{kind}:{body}"), sig):
+        return None
+    if int(exp) <= (now if now is not None else time.time()):
+        return None
+    try:
+        email = None if mail == "-" else bytes.fromhex(mail).decode()
+        return bytes.fromhex(who).decode(), bytes.fromhex(dev).decode(), email, bytes.fromhex(nonce).decode()
+    except ValueError:
+        return None
 
 
 def pass_of(key: bytes, value: str | None, now: float | None = None,
             kind: str = "pass") -> tuple[str, str] | None:
     """(person, device id) a pass or ticket was made for ("" for nobody in
     particular), or None when it is not one: forged, expired, or not there."""
-    if not value or value.count(".") != 3:
-        return None
-    exp, who, dev, sig = value.split(".")
-    if not exp.isdigit() or not hmac.compare_digest(_sign(key, f"{kind}:{exp}.{who}.{dev}"), sig):
-        return None
-    if int(exp) <= (now if now is not None else time.time()):
-        return None
-    try:
-        return bytes.fromhex(who).decode(), bytes.fromhex(dev).decode()
-    except ValueError:
-        return None
+    got = pass_claims(key, value, now=now, kind=kind)
+    return (got[0], got[1]) if got else None
 
 
 def holder(key: bytes, value: str | None, now: float | None = None) -> str | None:
@@ -404,6 +443,8 @@ class PlaneGateway:
                  session_for: Callable[[str], str | None] | None = None,
                  labels: tuple[str, str] = (BOT, HUMAN), via: str = "",
                  holder_of: Callable[[str], str | None] | None = None,
+                 door_of: Callable[[str, str | None, str | None], str | None] | None = None,
+                 client: httpx.AsyncClient | None = None,
                  trust_env: bool = True) -> None:
         u = urlsplit(upstream.rstrip("/"))
         # The queue's label and the person label (plane_sync.labels).
@@ -415,16 +456,20 @@ class PlaneGateway:
         # is not paired: asked on every request, so a revoke closes the board
         # at once. Without it (a test) the pass's own word is taken.
         self.holder_of = holder_of
+        self.door_of = door_of
         self._sessions: dict[str, tuple[str | None, float]] = {}
         self._label_cache: dict[str, tuple[dict[str, str], float]] = {}
         self.upstream = f"{u.scheme}://{u.netloc}"
+        self._upstream_url = httpx.URL(self.upstream)
         self.up_host = u.netloc
         self.key = key
         # Who may frame Plane: the panel's own origins.
         self.ancestors = " ".join(sorted(set(a.rstrip("/") for a in ancestors if a)))
         self.via = via
-        self.client = httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0),
-                                        follow_redirects=False, transport=Via(via) if via else None, trust_env=trust_env)
+        self._owns_client = client is None
+        self.client = client or httpx.AsyncClient(
+            timeout=httpx.Timeout(60.0, connect=10.0),
+            follow_redirects=False, transport=Via(via) if via else None, trust_env=trust_env)
         # One client, everybody's requests: a cookie Plane sets for one person
         # must not be kept and sent along with the next person's.
         self.client.cookies.jar.set_policy(DefaultCookiePolicy(allowed_domains=[]))
@@ -447,19 +492,31 @@ class PlaneGateway:
         return f"{proto}://{host}"
 
     def _holder(self, h: dict[str, str]) -> str | None:
-        return self._admitted(_cookies(h.get("cookie", "")).get(PASS_COOKIE))
+        return self._admitted(_cookies(h.get("cookie", "")).get(PASS_COOKIE), h=h)
 
-    def _admitted(self, value: str | None, kind: str = "pass") -> str | None:
-        """The person a pass (or ticket) lets in, as the device list says now."""
-        got = pass_of(self.key, value, kind=kind)
+    def _admitted(self, value: str | None, kind: str = "pass",
+                  h: dict[str, str] | None = None) -> str | None:
+        """The person a pass (or ticket) lets in, as the device and tunnel rules say now."""
+        got = pass_claims(self.key, value, kind=kind)
         if got is None:
             return None
-        person, device = got
+        person, device, email, _ = got
+        via = TunnelGate.address(h["cf-connecting-ip"]) if h and "cf-connecting-ip" in h else None
+        if self.door_of is not None:
+            if not device:
+                return None
+            current = self.door_of(device, via, email)
+            if current is None or (person and current != person):
+                return None
+            return current
         if self.holder_of is None:
             return person
         if not device:
             return None
-        return self.holder_of(device)
+        current = self.holder_of(device)
+        if current is None or (person and current != person):
+            return None
+        return current
 
     @staticmethod
     def _foreign(h: dict[str, str]) -> str | None:
@@ -495,13 +552,13 @@ class PlaneGateway:
         scope["query_string"] = rest.encode("latin-1")
         if scope["type"] != "http" or scope.get("method") != "GET" or not tickets:
             return False
-        got = pass_of(self.key, tickets[-1], kind="ticket")
-        if got is None or self._admitted(tickets[-1], kind="ticket") is None:
+        got = pass_claims(self.key, tickets[-1], kind="ticket")
+        if got is None or self._admitted(tickets[-1], kind="ticket", h=h) is None:
             return False
-        person, device = got
+        person, device, email, _ = got
         origin = self._origin(scope, h)
         secure = "; Secure" if origin.startswith("https://") else ""
-        cookie = (f"{PASS_COOKIE}={mint(self.key, person, device=device)}; Max-Age={PASS_TTL_S}; "
+        cookie = (f"{PASS_COOKIE}={mint(self.key, person, device=device, email=email)}; Max-Age={PASS_TTL_S}; "
                   f"Path=/; HttpOnly; SameSite=Lax{secure}")
         path = scope.get("raw_path") or scope["path"].encode()
         # One leading slash: "//elsewhere/" would be another host's address.
@@ -573,7 +630,8 @@ class PlaneGateway:
                 if msg["type"] == "lifespan.startup":
                     await send({"type": "lifespan.startup.complete"})
                 elif msg["type"] == "lifespan.shutdown":
-                    await self.client.aclose()
+                    if self._owns_client:
+                        await self.client.aclose()
                     await send({"type": "lifespan.shutdown.complete"})
                     return
         h = self._headers(scope)
@@ -624,11 +682,28 @@ class PlaneGateway:
         else:
             await self._http(scope, receive, send, h, session, handed)
 
+    def _target_url(self, scope) -> httpx.URL | None:
+        raw = scope.get("raw_path") or scope["path"].encode("latin-1")
+        clean = b"/" + raw.lstrip(b"/\\")
+        qs = scope.get("query_string") or b""
+        try:
+            url = self._upstream_url.copy_with(raw_path=clean + (b"?" + qs if qs else b""))
+        except httpx.InvalidURL:
+            return None
+        if (url.scheme, url.host, url.port, url.userinfo) != (
+            self._upstream_url.scheme, self._upstream_url.host, self._upstream_url.port, b""
+        ):
+            return None
+        return url
+
     async def _http(self, scope, receive, send, h, session: str | None = None, handed: bool = False) -> None:
-        path = scope.get("raw_path") or scope["path"].encode()
-        url = self.upstream + path.decode("latin-1")
-        if scope.get("query_string"):
-            url += "?" + scope["query_string"].decode("latin-1")
+        url = self._target_url(scope)
+        if url is None:
+            await send({"type": "http.response.start", "status": 400,
+                        "headers": [(b"content-type", b"text/plain; charset=utf-8")]})
+            await send({"type": "http.response.body", "body": b"Invalid board path."})
+            return
+        clean_path = url.raw_path.decode("latin-1").split("?", 1)[0]
 
         async def body():
             while True:
@@ -644,7 +719,7 @@ class PlaneGateway:
         method = scope["method"]
         has_body = method not in ("GET", "HEAD", "OPTIONS") or "content-length" in h
         content = body() if has_body else None
-        created = CREATE.match(path.decode("latin-1")) if method == "POST" else None
+        created = CREATE.match(clean_path) if method == "POST" else None
         if created:
             # A new work item: read it whole, and refuse it without a "who".
             raw = b"".join([c async for c in body()])
@@ -751,7 +826,10 @@ class PlaneGateway:
                               if d and not d.lower().startswith("frame-ancestors"))
                 if not v:
                     continue
-            if lk == "location" and v.startswith(self.upstream):
+            if lk == "location" and (
+                v == self.upstream
+                or v.startswith((self.upstream + "/", self.upstream + "?", self.upstream + "#"))
+            ):
                 v = origin + v[len(self.upstream):]
             out.append((lk.encode("latin-1"), v.encode("latin-1")))
         out.append((b"content-security-policy",
@@ -759,10 +837,12 @@ class PlaneGateway:
         return out
 
     async def _ws(self, scope, receive, send, h) -> None:
-        path = scope.get("raw_path") or scope["path"].encode()
-        url = "ws" + self.upstream[4:] + path.decode("latin-1")
-        if scope.get("query_string"):
-            url += "?" + scope["query_string"].decode("latin-1")
+        target = self._target_url(scope)
+        if target is None:
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        ws_scheme = "wss" if self._upstream_url.scheme == "https" else "ws"
+        url = str(target.copy_with(scheme=ws_scheme))
         protocols = [p.strip() for p in h.get("sec-websocket-protocol", "").split(",") if p.strip()]
         msg = await receive()  # websocket.connect
         if msg["type"] != "websocket.connect":
@@ -770,7 +850,7 @@ class PlaneGateway:
         at = {}
         if self.via:
             v = urlsplit(self.via)
-            url = "ws" + url[url.index(":"):]
+            url = str(target.copy_with(scheme="ws"))
             at = {"host": v.hostname, "port": v.port}
             if PROXY_ARG:
                 at["proxy"] = None       # a port on this machine is no proxy's to dial
