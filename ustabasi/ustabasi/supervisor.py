@@ -6386,7 +6386,7 @@ def _finish_done(conn, t, cfg: dict, verdict: dict) -> None:
         else:
             db.update(conn, t["id"], status="queued", stage="merge", pid=None)
     else:
-        db.update(conn, t["id"], pid=None)
+        db.update(conn, t["id"], status="queued", stage="merge", pid=None)
     if not (retrying or rechecked):
         db.event(conn, t["id"], "done", verdict.get("summary", ""))
         log(f"#{t['id']} done")

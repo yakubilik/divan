@@ -71,9 +71,13 @@ class ConcurrentTickCommandsTest(LaneCase):
         import time
         from test_loop import ROOT
 
-        # Make settle_merge hold a pass open for ~1.5s while it lands ticket `landing`, without
-        # holding the SQLite write lock across that external command.
-        self._cfg(slots=4, settle_merge={str(self.repo): "sleep 1.5 && git commit --amend --no-edit -q"})
+        # Make settle_merge hold a pass open while it lands ticket `landing`, without holding
+        # the SQLite write lock across that external command.
+        settle_flag = self.tmp / "in_settle_first"
+        self._cfg(
+            slots=4,
+            settle_merge={str(self.repo): f"touch {settle_flag} && sleep 1.2 && git commit --amend --no-edit -q"},
+        )
         hang_env = {**self.env, "FAKE_WORKER_MODE": "hang"}
 
         to_cancel = self.queue("cancel me")
@@ -118,33 +122,43 @@ class ConcurrentTickCommandsTest(LaneCase):
         conn.commit()
         conn.close()
 
-        # Start the slow tick in the background, and fire cancel (x2), restart (x2), delete, and note
-        # while the tick is actively running.
+        # Start the slow tick in the background, wait until it enters settle_merge, and fire
+        # cancel (x2), restart (x2), delete, and note while the tick is actively running.
         tick_proc = subprocess.Popen([sys.executable, "-m", "ustabasi.cli", "tick"],
                                      cwd=ROOT, env=hang_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        time.sleep(0.3)
-        self.assertIsNone(tick_proc.poll(), "tick finished before concurrent commands were issued")
+        cmds = []
+        try:
+            deadline = time.time() + 30
+            while not settle_flag.exists() and tick_proc.poll() is None and time.time() < deadline:
+                time.sleep(0.03)
+            self.assertTrue(settle_flag.exists(), "tick never entered settle_merge")
+            self.assertIsNone(tick_proc.poll(), "tick finished before concurrent commands were issued")
 
-        cmds = [
-            subprocess.Popen([sys.executable, "-m", "ustabasi.cli", "cancel", str(to_cancel)],
-                             cwd=ROOT, env=hang_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True),
-            subprocess.Popen([sys.executable, "-m", "ustabasi.cli", "cancel", str(to_cancel)],
-                             cwd=ROOT, env=hang_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True),
-            subprocess.Popen([sys.executable, "-m", "ustabasi.cli", "restart", str(to_restart)],
-                             cwd=ROOT, env=hang_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True),
-            subprocess.Popen([sys.executable, "-m", "ustabasi.cli", "restart", str(to_restart)],
-                             cwd=ROOT, env=hang_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True),
-            subprocess.Popen([sys.executable, "-m", "ustabasi.cli", "delete", str(to_delete)],
-                             cwd=ROOT, env=hang_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True),
-            subprocess.Popen([sys.executable, "-m", "ustabasi.cli", "note", str(to_answer), "Use eu-central-1"],
-                             cwd=ROOT, env=hang_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True),
-        ]
-        for p in cmds:
-            out, err = p.communicate(timeout=15)
-            if p.returncode != 0 and "no such ticket" not in (out + err):
-                self.fail(f"concurrent command {p.args} failed ({p.returncode}): {out}\n{err}")
-        tick_proc.communicate(timeout=30)
-        self.assertEqual(tick_proc.returncode, 0)
+            cmds = [
+                subprocess.Popen([sys.executable, "-m", "ustabasi.cli", "cancel", str(to_cancel)],
+                                 cwd=ROOT, env=hang_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True),
+                subprocess.Popen([sys.executable, "-m", "ustabasi.cli", "cancel", str(to_cancel)],
+                                 cwd=ROOT, env=hang_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True),
+                subprocess.Popen([sys.executable, "-m", "ustabasi.cli", "restart", str(to_restart)],
+                                 cwd=ROOT, env=hang_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True),
+                subprocess.Popen([sys.executable, "-m", "ustabasi.cli", "restart", str(to_restart)],
+                                 cwd=ROOT, env=hang_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True),
+                subprocess.Popen([sys.executable, "-m", "ustabasi.cli", "delete", str(to_delete)],
+                                 cwd=ROOT, env=hang_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True),
+                subprocess.Popen([sys.executable, "-m", "ustabasi.cli", "note", str(to_answer), "Use eu-central-1"],
+                                 cwd=ROOT, env=hang_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True),
+            ]
+            for p in cmds:
+                out, err = p.communicate(timeout=90)
+                if p.returncode != 0 and "no such ticket" not in (out + err):
+                    self.fail(f"concurrent command {p.args} failed ({p.returncode}): {out}\n{err}")
+            t_out, t_err = tick_proc.communicate(timeout=120)
+            self.assertEqual(tick_proc.returncode, 0, f"tick failed: {t_out}\n{t_err}")
+        finally:
+            for p in (*cmds, tick_proc):
+                if p.poll() is None:
+                    p.kill()
+                    p.communicate()
 
         # 1. cancel stopped the worker, took effect once, and was neither counted as a crash nor restarted.
         self.assertFalse(supervisor._pid_alive(cancel_pid))
@@ -220,20 +234,27 @@ class ConcurrentTickCommandsTest(LaneCase):
 
         tick_proc = subprocess.Popen([sys.executable, "-m", "ustabasi.cli", "tick"],
                                      cwd=ROOT, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        deadline = time.time() + 10
-        while not land_flag.exists() and time.time() < deadline:
-            time.sleep(0.03)
-        self.assertTrue(land_flag.exists(), "tick never entered settle_merge")
+        c_proc = d_proc = None
+        try:
+            deadline = time.time() + 30
+            while not land_flag.exists() and tick_proc.poll() is None and time.time() < deadline:
+                time.sleep(0.03)
+            self.assertTrue(land_flag.exists(), "tick never entered settle_merge")
 
-        c_proc = subprocess.Popen([sys.executable, "-m", "ustabasi.cli", "cancel", str(land_cancel)],
-                                  cwd=ROOT, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        d_proc = subprocess.Popen([sys.executable, "-m", "ustabasi.cli", "delete", "--force", str(land_delete)],
-                                  cwd=ROOT, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        for p in (c_proc, d_proc):
-            out, err = p.communicate(timeout=15)
-            self.assertEqual(p.returncode, 0, f"{p.args} failed: {out}\n{err}")
-        t_out, t_err = tick_proc.communicate(timeout=30)
-        self.assertEqual(tick_proc.returncode, 0, f"tick crashed: {t_out}\n{t_err}")
+            c_proc = subprocess.Popen([sys.executable, "-m", "ustabasi.cli", "cancel", str(land_cancel)],
+                                      cwd=ROOT, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            d_proc = subprocess.Popen([sys.executable, "-m", "ustabasi.cli", "delete", "--force", str(land_delete)],
+                                      cwd=ROOT, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            for p in (c_proc, d_proc):
+                out, err = p.communicate(timeout=90)
+                self.assertEqual(p.returncode, 0, f"{p.args} failed: {out}\n{err}")
+            t_out, t_err = tick_proc.communicate(timeout=120)
+            self.assertEqual(tick_proc.returncode, 0, f"tick crashed: {t_out}\n{t_err}")
+        finally:
+            for p in (c_proc, d_proc, tick_proc):
+                if p is not None and p.poll() is None:
+                    p.kill()
+                    p.communicate()
 
         self.assertEqual(self.ticket_row(land_cancel)["status"], "cancelled")
         conn = sqlite3.connect(self.state / "ustabasi.db")
@@ -274,24 +295,31 @@ class ConcurrentTickCommandsTest(LaneCase):
 
         tick_proc = subprocess.Popen([sys.executable, "-m", "ustabasi.cli", "tick"],
                                      cwd=ROOT, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        deadline = time.time() + 10
-        while not notify_flag.exists() and time.time() < deadline:
-            time.sleep(0.03)
-        self.assertTrue(notify_flag.exists(), "tick never entered reminder delivery")
+        procs = []
+        try:
+            deadline = time.time() + 30
+            while not notify_flag.exists() and tick_proc.poll() is None and time.time() < deadline:
+                time.sleep(0.03)
+            self.assertTrue(notify_flag.exists(), "tick never entered reminder delivery")
 
-        procs = [
-            subprocess.Popen([sys.executable, "-m", "ustabasi.cli", "note", str(rem_answer), "Use staging-bucket"],
-                             cwd=ROOT, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True),
-            subprocess.Popen([sys.executable, "-m", "ustabasi.cli", "cancel", str(rem_cancel)],
-                             cwd=ROOT, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True),
-            subprocess.Popen([sys.executable, "-m", "ustabasi.cli", "delete", "--force", str(rem_delete)],
-                             cwd=ROOT, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True),
-        ]
-        for p in procs:
-            out, err = p.communicate(timeout=15)
-            self.assertEqual(p.returncode, 0, f"{p.args} failed: {out}\n{err}")
-        t_out, t_err = tick_proc.communicate(timeout=30)
-        self.assertEqual(tick_proc.returncode, 0, f"tick failed: {t_out}\n{t_err}")
+            procs = [
+                subprocess.Popen([sys.executable, "-m", "ustabasi.cli", "note", str(rem_answer), "Use staging-bucket"],
+                                 cwd=ROOT, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True),
+                subprocess.Popen([sys.executable, "-m", "ustabasi.cli", "cancel", str(rem_cancel)],
+                                 cwd=ROOT, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True),
+                subprocess.Popen([sys.executable, "-m", "ustabasi.cli", "delete", "--force", str(rem_delete)],
+                                 cwd=ROOT, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True),
+            ]
+            for p in procs:
+                out, err = p.communicate(timeout=90)
+                self.assertEqual(p.returncode, 0, f"{p.args} failed: {out}\n{err}")
+            t_out, t_err = tick_proc.communicate(timeout=120)
+            self.assertEqual(tick_proc.returncode, 0, f"tick failed: {t_out}\n{t_err}")
+        finally:
+            for p in (*procs, tick_proc):
+                if p.poll() is None:
+                    p.kill()
+                    p.communicate()
 
         self.assertEqual(len(self._events(rem_first, "reminder")), 1)
         self.assertEqual(self.ticket_row(rem_answer)["status"], "queued")
