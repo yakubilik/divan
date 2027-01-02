@@ -92,13 +92,14 @@ export interface HostDivan {
 
 export const NO_DIVAN: HostDivan = { snapshot: null, at: null, reachable: false, error: null, old: false };
 
-/** Keep only valid http(s) board addresses. */
+/** Keep only valid http(s) board addresses without embedded credentials. */
 export function httpBoardUrl(raw: string | null | undefined): string {
   const text = (raw ?? '').trim();
   if (!text) return '';
   try {
     const u = new URL(text);
-    return u.protocol === 'http:' || u.protocol === 'https:' ? text : '';
+    if ((u.protocol !== 'http:' && u.protocol !== 'https:') || u.username || u.password) return '';
+    return text;
   } catch { return ''; }
 }
 
@@ -264,6 +265,8 @@ export interface MergedProject {
   /** Its board: the Plane page the first machine that has one named; empty
    *  when none of them has a Plane. */
   plane: string;
+  /** The host key of the computer whose snapshot supplied `plane`, if any. */
+  planeHost?: string | null;
   /** The paired computers this product has work on, and their names. */
   hosts: string[];
   machines: string[];
@@ -525,6 +528,7 @@ export function merge(list: HostEntry[], now: number): DivanView {
       const key = projectKey(p);
       const found = products.get(key);
       if (!found) {
+        const plane = httpBoardUrl(p.plane);
         products.set(key, {
           key,
           name: p.name,
@@ -536,7 +540,8 @@ export function merge(list: HostEntry[], now: number): DivanView {
           milestones: [...(p.milestones || [])],
           open: (p.open_items || []).map((o) => ({ ...o, host: h.key })),
           repos: [...(p.repos || [])],
-          plane: httpBoardUrl(p.plane),
+          plane,
+          planeHost: plane ? h.key : null,
           hosts: [h.key],
           machines: [h.machine],
           ids: { [h.key]: p.id },
@@ -577,7 +582,13 @@ export function merge(list: HostEntry[], now: number): DivanView {
         found.milestones = [...(p.milestones || found.milestones)];
       }
       found.open = [...found.open, ...(p.open_items || []).map((o) => ({ ...o, host: h.key }))];
-      found.plane = found.plane || httpBoardUrl(p.plane);
+      if (!found.plane) {
+        const nextPlane = httpBoardUrl(p.plane);
+        if (nextPlane) {
+          found.plane = nextPlane;
+          found.planeHost = h.key;
+        }
+      }
       found.hosts = [...new Set([...found.hosts, h.key])];
       found.machines = [...new Set([...found.machines, h.machine])];
       found.ids[h.key] = p.id;
