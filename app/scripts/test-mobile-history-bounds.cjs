@@ -157,7 +157,7 @@ async function main() {
   assert.equal(disk.size, 0);
   // Drawing a long history costs in step with its length, not its square: ten
   // times the events is about ten times the work, and was a hundred.
-  const { buildTimeline } = require('../src/store.ts');
+  const { buildTimeline } = require('../src/timeline.ts');
   const cost = (n) => {
     const list = range(1, n).map((seq) => ({ seq, ts: seq, event: 'message.assistant', data: { segment: seq, text: 'x' } }));
     return Math.min(...range(1, 7).map(() => { const t = performance.now(); buildTimeline(list); return performance.now() - t; }));

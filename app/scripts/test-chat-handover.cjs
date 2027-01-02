@@ -94,7 +94,7 @@ const flush = async () => { await act(async () => { for (let i = 0; i < 8; i++) 
 
 const Conversation = require(path.join(root, 'app/chat/[id].tsx')).Conversation;
 const { HandoverCard, closedLine } = require(path.join(root, 'src/components/handover.tsx'));
-const buildTimeline = require(path.join(root, 'src/store.ts')).buildTimeline;
+const buildTimeline = require(path.join(root, 'src/timeline.ts')).buildTimeline;
 
 const NOW = Math.floor(Date.now() / 1000);
 const CHAT = (id, title) => ({ id, group_id: null, title, provider: 'claude', model: 'opus', effort: 'high',

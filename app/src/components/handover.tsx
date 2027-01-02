@@ -12,7 +12,7 @@ import { Icon, Spinner, Text } from './ui';
  *  hand, here, where the agent asked (daemon captcha.py, `divan handover`).
  *
  *  Drawn from the chat's `handover.open` / `handover.closed` events
- *  (store.ts `buildTimeline`), so it sits in the thread and comes back after a
+ *  (timeline.ts `buildTimeline`), so it sits in the thread and comes back after a
  *  reconnect. While open it is the page, live: a tap or a drag on the picture
  *  goes to the page, and a tap on a field opens the keyboard, whose keys go
  *  to that field as they are pressed (use-handover.ts `keys`), as on a page

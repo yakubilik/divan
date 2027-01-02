@@ -1,7 +1,8 @@
 /** Queue badges follow the delivery's seq, never an earlier answer. */
 const assert = require('node:assert/strict');
 const { R } = require('./render-chat.cjs');
-const { buildTimeline, useStore } = require('../src/store.ts');
+const { useStore } = require('../src/store.ts');
+const { buildTimeline } = require('../src/timeline.ts');
 const { UserBubble } = require('../src/components/chat.tsx');
 const h = R.React.createElement;
 R.words.real();

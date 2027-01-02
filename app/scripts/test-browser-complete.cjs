@@ -50,7 +50,7 @@ const TR = require('react-test-renderer');
 const { ForceScheme } = require(path.join(root, 'src/theme.ts'));
 const { AssistantText, UserBubble, browserComplete } = require(path.join(root, 'src/components/chat.tsx'));
 const { CodeBlock } = require(path.join(root, 'src/components/code.tsx'));
-const { buildTimeline } = require(path.join(root, 'src/store.ts'));
+const { buildTimeline } = require(path.join(root, 'src/timeline.ts'));
 
 const checks = [];
 const check = (name, ok, detail = '') => checks.push([name, !!ok, detail]);
