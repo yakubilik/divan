@@ -31,7 +31,8 @@
  *  `test-ustabasi.mjs` does it, so that `react` resolves as it does in a build.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -1193,22 +1194,36 @@ group('design/divan/TOKENS.md');
 /** Everything under `web/src` this branch touched, asked of git rather than
  *  written down: a list kept by hand is a list that goes stale the first time
  *  a file is added to the work, and then the check quietly stops covering it.
- *  The merge base with `main` (or `origin/main`, which is what a CI checkout
- *  has) is the comparison, so it says the same thing on the branch and after a
- *  merge, and the working tree is what is compared, committed or not.
+ *  The merge base with `main` or `origin/main` is the comparison, so it says
+ *  the same thing on the branch and after a merge, and the working tree is
+ *  what is compared, committed or not. When both refs resolve to different
+ *  commits, whichever merge base descends from the other wins (falling back to
+ *  `origin/main` if they diverged), so a branch off an unpushed local `main`
+ *  compares against `main` while a worktree with a stale local `main` compares
+ *  against `origin/main`.
  *
  *  `{ files: [[path, before]], added, unread }` — a renamed file is compared
  *  with what it was called at the base; a file this branch added has nothing
  *  to be compared with and is only named; one whose base copy could not be
  *  read is a failure of its own, and leaves the others their check. Without
  *  git or a `main`, `{ why }` says which. */
-function carried() {
+function carried(cwd = root) {
   const git = (args) => execFileSync('git', args,
-    { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
   try { git(['rev-parse', '--git-dir']); } catch { return { why: 'no git here' }; }
-  let base = null;
-  for (const ref of ['main', 'origin/main']) {
-    try { base = git(['merge-base', ref, 'HEAD']).trim(); break; } catch { /* the next one */ }
+  const mergeBase = (ref) => {
+    try { return git(['merge-base', ref, 'HEAD']).trim() || null; } catch { return null; }
+  };
+  const isAncestor = (ancestor, descendant) => {
+    try { git(['merge-base', '--is-ancestor', ancestor, descendant]); return true; } catch { return false; }
+  };
+  const originBase = mergeBase('origin/main');
+  const localBase = mergeBase('main');
+  let base = originBase ?? localBase;
+  if (originBase && localBase && originBase !== localBase) {
+    if (isAncestor(originBase, localBase)) base = localBase;
+    else if (isAncestor(localBase, originBase)) base = originBase;
+    else base = originBase;
   }
   if (!base) return { why: 'no `main` or `origin/main` to find the merge base with' };
   const out = git(['diff', '--name-status', '-z', '-M', '--diff-filter=AMR', base, '--', 'web/src']).split('\0');
@@ -1361,6 +1376,55 @@ group('every carried screen asks its computer for exactly what it did');
       // real file.
       CARRIED.unread.length === 0 && CARRIED.files.every(([, was]) => was.length > 200),
       `not read at the merge base: ${CARRIED.unread.join(', ')}`);
+  }
+  {
+    const tmp = mkdtempSync(join(tmpdir(), 'divan-carried-'));
+    try {
+      const g = (args) => execFileSync('git', args,
+        { cwd: tmp, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      const write = (rel, body) => {
+        mkdirSync(dirname(join(tmp, rel)), { recursive: true });
+        writeFileSync(join(tmp, rel), body);
+      };
+      const commit = (msg) => {
+        g(['add', '-A']);
+        g(['commit', '-m', msg]);
+        return g(['rev-parse', 'HEAD']).trim();
+      };
+      g(['init', '--template=']);
+      g(['config', 'user.name', 'test']);
+      g(['config', 'user.email', 'test@example.com']);
+      g(['config', 'commit.gpgsign', 'false']);
+      g(['symbolic-ref', 'HEAD', 'refs/heads/topic']);
+      write('web/src/base.tsx', 'v1');
+      write('web/src/branch.tsx', 'v1');
+      const c1 = commit('first');
+      write('web/src/base.tsx', 'v2');
+      const c2 = commit('second');
+      write('web/src/branch.tsx', 'v2');
+      commit('topic');
+      g(['update-ref', 'refs/heads/main', c1]);
+      g(['update-ref', 'refs/remotes/origin/main', c2]);
+      ok('a lagging local `main` compares against the newer `origin/main` merge base',
+        eq(carried(tmp).files.map(([f]) => f), ['src/branch.tsx']));
+      g(['update-ref', 'refs/heads/main', c2]);
+      g(['update-ref', 'refs/remotes/origin/main', c1]);
+      ok('a local `main` ahead of `origin/main` compares against `main`',
+        eq(carried(tmp).files.map(([f]) => f), ['src/branch.tsx']));
+      g(['checkout', '-q', '-B', 'origin-side', c1]);
+      write('web/src/origin-only.tsx', 'o');
+      const originTip = commit('origin side');
+      g(['checkout', '-q', '-B', 'local-side', c1]);
+      write('web/src/local-only.tsx', 'l');
+      const localTip = commit('local side');
+      g(['merge', '-q', '--no-edit', originTip]);
+      g(['update-ref', 'refs/remotes/origin/main', originTip]);
+      g(['update-ref', 'refs/heads/main', localTip]);
+      ok('diverged `main` and `origin/main` merge bases fall back to `origin/main`',
+        eq(carried(tmp).added, ['src/local-only.tsx']));
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   }
 }
 

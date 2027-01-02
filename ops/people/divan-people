@@ -378,10 +378,10 @@ class Install:
                 stamp = state / "door.commit"
                 head = run(["git", "-C", v["CHECKOUT"], "rev-parse", "HEAD"], check=False).stdout.strip()
                 try:
-                    running = stamp.read_text(encoding="utf-8").strip() if stamp.is_file() else head
+                    running = stamp.read_text(encoding="utf-8").strip() if stamp.is_file() else ""
                 except OSError:
-                    running = head
-                if head and running and running != head:
+                    running = ""
+                if head and running != head:
                     self.did(f"job {label}: restarted on current checkout",
                              lambda label=label: self.launchctl("kickstart", "-k", f"gui/{os.getuid()}/{label}"))
 

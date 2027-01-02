@@ -260,6 +260,16 @@ for extra_args in (["--digest", seen], ["--commit", tip[:12]], []):
           f"swapping the bundle to commit {other_tip[:8]} is refused ({extra_args or ['seen']})", r_swap.stderr)
 bundle_file.chmod(0o644); bundle_file.write_bytes(orig_bundle); bundle_file.chmod(bundle_mode)
 git("reset", "-q", "--hard", tip, cwd=clone)
+req_file = SP / RID / "request.json"
+req_mode = stat.S_IMODE(req_file.stat().st_mode)
+orig_req = req_file.read_text()
+req_file.chmod(0o644)
+req_file.write_text(orig_req.replace(WHY, WHY + " updated"))
+req_file.chmod(req_mode)
+r_req_edit = admin("approve", RID, "--commit", tip[:12])
+check(r_req_edit.returncode == 1 and "changed after it was read" in r_req_edit.stderr,
+      "changing request.json at the same commit requires reading it again before approval", r_req_edit.stderr)
+req_file.chmod(0o644); req_file.write_text(orig_req); req_file.chmod(req_mode)
 
 r = admin("approve", f"{ME}/{RID}", "--digest", seen, "--commit", tip[:12])
 check(r.returncode == 0 and "#42" in r.stdout, "approve succeeds when commit and digest match", r.stdout + r.stderr)

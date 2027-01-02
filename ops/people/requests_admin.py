@@ -862,9 +862,9 @@ def cmd_approve(a) -> None:
             raise Refused(f"{person}/{rid} changed after it was read; read it again before approving it")
         if want_commit and not tip.startswith(want_commit):
             raise Refused(f"{person}/{rid} is at commit {tip[:12]}, not {want_commit[:12]}; read it again before approving it")
-        if not a.digest and not want_commit:
+        if not a.digest:
             prev = read_seen().get(f"{person}/{rid}")
-            if not isinstance(prev, dict) or not prev.get("commit"):
+            if not isinstance(prev, dict) or not prev.get("commit") or not prev.get("digest"):
                 raise Refused(f"read {person}/{rid} with 'requests show {person}/{rid}' first (or pass --digest)")
             if now != prev.get("digest") or tip != prev.get("commit"):
                 raise Refused(f"{person}/{rid} changed after it was read; read it again before approving it")
