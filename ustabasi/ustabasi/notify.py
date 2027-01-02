@@ -22,7 +22,9 @@ Mac in the report, the verdict and the notes, where the next agent still reads t
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -57,7 +59,12 @@ def _warn(msg: str) -> None:
     print(line, file=sys.stderr)
     try:
         config.ensure_dirs()
-        with open(config.paths()["log"], "a") as f:
+        fd = os.open(config.paths()["log"], os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            pass
+        with os.fdopen(fd, "a") as f:
             f.write(line + "\n")
     except OSError:
         pass
@@ -227,22 +234,39 @@ def send(text: str, *, conn=None, ticket_id: int | None = None, kind: str = "not
             _warn(f"could not record the chat-first {kind} for #{ticket_id}: {e!r}; sending it out")
             return send(text, conn=conn, ticket_id=ticket_id, kind=kind, title=title, phone=True)
         return True
+    had_ticket = False
+    if ticket_id is not None:
+        with contextlib.suppress(Exception):
+            if conn is not None:
+                had_ticket = db.get(conn, ticket_id) is not None
+            else:
+                with db.tx() as c:
+                    had_ticket = db.get(c, ticket_id) is not None
+    was_in_tx = bool(conn is not None and conn.in_transaction)
+    if was_in_tx:
+        conn.commit()
     ok, paths, tried = _deliver(text, ticket_id, title, kind, handed)
     if not tried:                      # nothing configured (tests, a bare checkout)
         print(f"[notify] {text}")
-        ok = True
     elif not ok:
         _warn(f"no path delivered {kind} for #{ticket_id}; message follows\n{text}")
     try:
         if conn is not None:
-            if not ok:
+            if not conn.in_transaction:
+                conn.execute("PRAGMA busy_timeout=120000")
+                conn.execute("BEGIN IMMEDIATE")
+            if tried and not ok:
                 _mark_offline(conn)
-            db.record_notification(conn, ticket_id, kind, text, paths)
+            if not (had_ticket and db.get(conn, ticket_id) is None):
+                db.record_notification(conn, ticket_id, kind, text, paths)
+            if not was_in_tx:
+                conn.commit()
         else:
             with db.tx() as c:
-                if not ok:
+                if tried and not ok:
                     _mark_offline(c)
-                db.record_notification(c, ticket_id, kind, text, paths)
+                if not (had_ticket and db.get(c, ticket_id) is None):
+                    db.record_notification(c, ticket_id, kind, text, paths)
     except Exception as e:  # noqa: BLE001  — a bookkeeping failure must not swallow the alert
         _warn(f"could not record the attempt: {e!r}")
     return ok
@@ -256,13 +280,20 @@ def resend(conn, row) -> bool:
     tried a third time whatever this attempt does."""
     t = db.get(conn, row["ticket_id"]) if row["ticket_id"] else None
     text = f"⏳ {words.say('notify.delayed', when=when(row['ts']))}\n{row['text']}"
+    was_in_tx = bool(conn.in_transaction)
+    if was_in_tx:
+        conn.commit()
     ok, paths, tried = _deliver(text, row["ticket_id"], t["title"] if t else None, row["kind"])
-    ok = ok or not tried
-    if not ok:
+    if tried and not ok:
         _warn(f"retry of notification {row['id']} ({row['kind']} for #{row['ticket_id']}) failed too")
     merged = {**json.loads(row["paths"] or "{}"), **{f"{k} retry": v for k, v in paths.items()}}
+    if not conn.in_transaction:
+        conn.execute("PRAGMA busy_timeout=120000")
+        conn.execute("BEGIN IMMEDIATE")
     conn.execute("UPDATE notifications SET ok=?, paths=?, retried_at=? WHERE id=?",
                  (1 if ok else 0, json.dumps(merged, ensure_ascii=False), db.now(), row["id"]))
+    if not was_in_tx:
+        conn.commit()
     return ok
 
 

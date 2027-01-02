@@ -13,7 +13,7 @@ import { modelGroups, type ModelGroup } from '../lib/model-settings';
 import { PROVIDERS, TOOL_NAMES, type Catalog, type CliAccount, type Provider } from '../lib/protocol';
 import { T } from '../lib/theme';
 import { mono } from '../ui/kit';
-import { ProviderMark } from './Sidebar';
+import { ProviderMark } from './ProviderMark';
 import { t } from '../lib/i18n';
 
 export type GroupModel = ModelGroup['shown'][number];

@@ -143,6 +143,19 @@ def test_cli_reads_the_sender_from_the_chat_it_runs_in(host, monkeypatch):
     assert seen == [{"chat_id": "there", "text": "hi", "from_chat": "here"}]
 
 
+def test_a_notice_the_daemon_writes_is_marked_as_its_own(host):
+    """The ticket queue's notices are nobody's words (`agent_memory.collect`)."""
+    async def go():
+        cid = host.db.create_chat(cwd="/tmp", title="Ticket")["id"]
+        for d in ({"text": "ticket #4 is done"}, {"text": "ticket #5 is blocked", "quiet": True}):
+            await host.h_chat_send(None, {"chat_id": cid, **d})
+            await host.sessions.get(cid).running
+        return users(host, cid)
+    told, quiet = sorted(asyncio.run(go()), key=lambda m: m["text"])
+    assert told["notice"] is True and "quiet" not in told and "from_chat" not in told
+    assert quiet["notice"] is True and quiet["quiet"] is True
+
+
 def test_unmarked_phone_message_is_still_pushed(host):
     async def go():
         cid = host.db.create_chat(cwd="/tmp", title="Mine")["id"]

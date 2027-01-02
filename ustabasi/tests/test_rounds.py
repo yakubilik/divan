@@ -164,6 +164,160 @@ class RoundsTest(LoopCase):
         self.cli("note", str(tid), "scope narrowed", "--from", "hermes")
         self.assertIn("[hermes] scope narrowed", self.cli("show", str(tid), "--events", "50"))
 
+    def test_a_pass_with_an_unmet_criterion_does_not_land(self):
+        self.cfg_rounds(1)
+        tid = self.ticket()
+        env = {**self.env, "FAKE_VERIFIER_MODE": "pass_with_unmet", "FAKE_CEILING_MODE": "ask"}
+        self.run_until(tid, ["[done", "[blocked", "[failed"], ticks=40, env=env)
+        self.assertIn("[blocked", self.status(tid))
+        verdict = json.loads(self.ticket_row(tid)["verdict"])
+        self.assertEqual(verdict["verdict"], "fail")
+        self.assertFalse((self.repo / "feature.txt").exists(), "an unmet criterion merged into main")
+
+    def test_a_red_last_check_never_lands_even_if_lead_accepts_or_verifier_passes(self):
+        import sqlite3
+        from ustabasi import db
+        self.cfg_rounds(2)
+        tid = self.ticket()
+        # Round 1: worker -> check (passes) -> verifier (fails) -> tick starts round 2 worker.
+        for _ in range(8):
+            self.tick_and_settle(tid, env=self.env)
+            if self.ticket_row(tid)["round"] == 2:
+                break
+        self.assertEqual((self.ticket_row(tid)["round"], self.ticket_row(tid)["stage"]), (2, "worker"))
+        # Update verify_cmd before round 2's check stage is spawned so round 2's check exits 1 at ceiling.
+        self.cli("edit", str(tid), "--verify", "test -f missing_required_artifact.txt")
+        env_accept = {**self.env, "FAKE_CEILING_MODE": "accept"}
+        self.run_until(tid, ["[done", "[blocked", "[failed"], ticks=40, env=env_accept)
+        show = self.cli("show", str(tid), "--events", "100")
+        self.assertIn("[blocked", self.status(tid), show)
+        self.assertFalse((self.repo / "feature.txt").exists(), "a red check merged into main on lead accept")
+        self.assertIn("refused accept: the last mechanical check failed", show)
+        # The failed check note was preserved on the ticket, and the ceiling prompt told the lead the check failed.
+        notes = json.loads(self.ticket_row(tid)["notes"])
+        self.assertTrue(any("Mechanical check `test -f missing_required_artifact.txt` failed" in n["text"]
+                            for n in notes), notes)
+        ceiling_prompt = (self.state / "runs" / f"{tid}-r2-triage.prompt").read_text()
+        self.assertIn("=== LATEST MECHANICAL CHECK (FAILED, exit 1) ===", ceiling_prompt)
+        self.assertIn("ACCEPT — NOT AVAILABLE", ceiling_prompt)
+        self.assertIn("VERIFIER'S EARLIER VERDICT (round 1", ceiling_prompt)
+        self.assertIn('git diff "$(git merge-base main HEAD)"', ceiling_prompt)
+
+        # Even if a verifier run finishes with `verdict: pass` over a red check run dir, it never lands.
+        tid2 = self.ticket()
+        ver_env = {**self.env, "FAKE_VERIFIER_MODE": "advisory_only"}
+        for _ in range(8):
+            self.tick_and_settle(tid2, env=ver_env)
+            if self.ticket_row(tid2)["stage"] == "verifier":
+                break
+        self.assertEqual(self.ticket_row(tid2)["stage"], "verifier")
+        check_dirs = sorted((self.state / "runs").glob(f"{tid2}-*/r1-check-*"))
+        self.assertTrue(check_dirs)
+        (check_dirs[-1] / "exit.code").write_text("1")
+        conn = sqlite3.connect(self.state / "ustabasi.db")
+        conn.execute("INSERT INTO events (ticket_id, ts, kind, msg) VALUES (?, ?, 'check', 'verify_cmd failed (1)')",
+                     (tid2, db.now()))
+        conn.commit()
+        conn.close()
+        self.cli("tick", env=ver_env)
+        self.assertNotIn("[done", self.status(tid2))
+        self.assertFalse((self.repo / "feature.txt").exists(), "verifier pass landed over a red check")
+
+    def test_non_utf8_file_in_diff_verifies_and_merges_cleanly(self):
+        tid = self.ticket()
+        env = {**self.env, "FAKE_WORKER_MODE": "latin1_file"}
+        self.run_until(tid, ["[done", "[blocked", "[failed"], ticks=40, env=env)
+        self.assertIn("[done", self.status(tid), self.cli("show", str(tid), "--events", "100"))
+        self.assertEqual((self.repo / "legacy.txt").read_bytes(), b"caf\xe9\n")
+
+    def test_round_block_distinguishes_verifier_bounces_from_other_rounds_and_keeps_all_criteria(self):
+        card = {"goal": "g", "done_criteria": ["first item", "second item", "third item"], "verify_cmd": "pytest"}
+        v_r1 = {
+            "verdict": "fail",
+            "round": 1,
+            "done_criteria": ["first item", "second item", "third item"],
+            "findings": [
+                {"criterion": "1. first item", "status": "met", "detail": "ok"},
+                {"criterion": "2. second item", "status": "unmet", "detail": "broken"},
+            ],
+            "defects": [],
+            "missing_tests": [],
+        }
+        # Round 2 started by round 1's failing verdict: omitted third item is kept, and rule-5 check wording is used.
+        p_r2 = prompts.worker_prompt({"round": 2, "title": "t", "worktree": "/w", "branch": "b", "base_branch": "main"},
+                                     card, [{"from": "verifier", "text": "Verifier round 1 failed"}], v_r1)
+        self.assertIn("The list below is your whole job now", p_r2)
+        self.assertIn("NOT CHECKED LAST ROUND", p_r2)
+        self.assertIn("third item", p_r2)
+        self.assertIn("Run the tests for what you changed before reporting (rule 5)", p_r2)
+        self.assertNotIn("Run the mechanical check once, at the end.", p_r2)
+
+        # Edited criterion 2 via `edit --criteria` is no longer masked by old numbered finding 2.
+        edited_card = {**card, "done_criteria": ["first item", "rewritten second item", "third item"]}
+        p_edit = prompts.worker_prompt({"round": 2, "title": "t", "worktree": "/w", "branch": "b", "base_branch": "main"},
+                                       edited_card, [{"from": "verifier", "text": "Verifier round 1 failed"}], v_r1)
+        self.assertIn("rewritten second item", p_edit.split("NOT CHECKED LAST ROUND", 1)[1])
+
+        # Deleting the leading met criterion via `edit --criteria` shifts an unmet criterion to
+        # position 1 instead of dropping it or keeping the deleted criterion under ALREADY PASSED.
+        v_two = {
+            "verdict": "fail",
+            "round": 1,
+            "done_criteria": ["first item", "second item"],
+            "findings": [
+                {"criterion": "1. first item", "status": "met", "detail": "ok"},
+                {"criterion": "2. second item", "status": "unmet", "detail": "broken"},
+            ],
+            "defects": [],
+            "missing_tests": [],
+        }
+        shifted_card = {"goal": "g", "done_criteria": ["second item", "third item"], "verify_cmd": "pytest"}
+        p_shift = prompts.worker_prompt({"round": 2, "title": "t", "worktree": "/w", "branch": "b", "base_branch": "main"},
+                                        shifted_card, [{"from": "verifier", "text": "Verifier round 1 failed"}], v_two)
+        round_sec = p_shift.split("=== THIS ROUND", 1)[1].split("=== RULES ===", 1)[0]
+        self.assertNotIn("first item", round_sec)
+        self.assertIn("1. second item: unmet — broken", round_sec.split("OPEN", 1)[1])
+        self.assertIn("third item", round_sec.split("NOT CHECKED LAST ROUND", 1)[1])
+
+        # Shrinking the criteria list drops out-of-range numbered findings even on older verdicts.
+        v_legacy = {k: v for k, v in v_r1.items() if k != "done_criteria"}
+        shrunk_card = {"goal": "g", "done_criteria": ["first item"], "verify_cmd": "pytest"}
+        p_shrunk = prompts.worker_prompt({"round": 2, "title": "t", "worktree": "/w", "branch": "b", "base_branch": "main"},
+                                         shrunk_card, [{"from": "verifier", "text": "Verifier round 1 failed"}], v_legacy)
+        shrunk_sec = p_shrunk.split("=== THIS ROUND", 1)[1].split("=== RULES ===", 1)[0]
+        self.assertIn("1. first item", shrunk_sec)
+        self.assertNotIn("second item", shrunk_sec)
+
+        # Round 3 started by a red mechanical check in round 2: does not call round 1's verdict the whole job
+        # or cite a non-existent `verifier round 2`.
+        p_r3 = prompts.worker_prompt(
+            {"round": 3, "title": "t", "worktree": "/w", "branch": "b", "base_branch": "main"},
+            card,
+            [{"from": "verifier", "text": "Verifier round 1 failed"},
+             {"from": "supervisor", "text": "Mechanical check `pytest` failed with exit 1."}],
+            v_r1,
+        )
+        self.assertNotIn("The list below is your whole job now", p_r3)
+        self.assertIn("The newest [verifier], [supervisor] or [triage] note above is your job for this round", p_r3)
+        self.assertIn("verifier round 1", p_r3)
+        self.assertNotIn("verifier round 2", p_r3)
+
+        # Round 2 started by the lead's narrowed retry brief: lead's note comes first, not "whole job".
+        p_retry = prompts.worker_prompt(
+            {"round": 2, "title": "t", "worktree": "/w", "branch": "b", "base_branch": "main"},
+            card,
+            [{"from": "triage", "text": "Scope for this extra round (from the lead): fix only the flag."}],
+            v_r1,
+        )
+        self.assertNotIn("The list below is your whole job now", p_retry)
+        self.assertIn("The newest [verifier], [supervisor] or [triage] note above is your job for this round", p_retry)
+
+        # Merge-only prompt names verify_cmd and tells the worker not to run a slow full suite twice.
+        mp = prompts.merge_round_prompt({"title": "t", "worktree": "/w", "branch": "b", "base_branch": "main", "round": 2},
+                                        card, ["a.py"], "", "", "merge note")
+        self.assertIn("`pytest`", mp)
+        self.assertIn("check stage runs it right after you report", mp)
+
 
 class RunEnvTest(unittest.TestCase):
     def test_extra_path_dirs_lead_the_run_s_path_when_they_exist(self):

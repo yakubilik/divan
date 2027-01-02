@@ -21,7 +21,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { build, page, web } from './mount-panel.mjs';
+import { page, web } from './mount-panel.mjs';
+import { panelBuild } from './panel-build.mjs';
 
 let failures = 0;
 function ok(name, cond, detail) {
@@ -31,7 +32,7 @@ function ok(name, cond, detail) {
 }
 function group(name) { console.log(`── ${name}`); }
 
-const { out, load } = build('chatcontrols');
+const { out, load } = panelBuild('chatcontrols');
 const { dom, w } = await page();
 // The browser's own speech engine, as far as the panel can tell: it starts when
 // asked and says so. Cloud speech is allowed, so nothing asks first.
@@ -152,7 +153,7 @@ ok('it is at the right of its line', row().style.marginLeft === 'auto' && row().
 ok('…and gives the screen reader a name', row().getAttribute('role') === 'group' && row().getAttribute('aria-label') === 'Chat settings');
 ok('it is words, not a chip: no frame, no fill of its own, lit only under the pointer',
   setting('model').classList.contains('dv-chatsetting') && setting('model').style.borderStyle === 'none' && !setting('model').style.background);
-const css = readFileSync(join(web, 'src', 'styles', 'divan-app.css'), 'utf8').replace(/\s+/g, ' ');
+const css = readFileSync(join(web, 'src', 'styles', 'base.css'), 'utf8').replace(/\s+/g, ' ');
 ok('…and the stylesheet lights it the way a menu row is lit',
   /\.dv-chatsetting\{background:transparent;min-width:0\}/.test(css)
     && /\.dv-chatsetting:hover,\.dv-chatsetting:focus-visible\{background:var\(--glass-2\)\}/.test(css));

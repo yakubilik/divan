@@ -70,10 +70,35 @@ GEMINI_GUARD_MATCHER = ("run_command|send_command_input|run_workflow|notebook_ex
 GEMINI_SIGNIN_WAIT = ["Please visit the URL", "Authentication required", "authentication required"]
 
 
+def _write_private(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with contextlib.suppress(OSError):
+        os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def _tx_commit(conn) -> None:
+    if conn is not None and conn.in_transaction:
+        conn.commit()
+
+
+def _tx_begin(conn) -> None:
+    if conn is not None and not conn.in_transaction:
+        conn.execute("PRAGMA busy_timeout=120000")
+        conn.execute("BEGIN IMMEDIATE")
+
+
 def log(msg: str) -> None:
     line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}"
     print(line)
-    with open(config.paths()["log"], "a") as f:
+    p = config.paths()["log"]
+    p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with contextlib.suppress(OSError):
+        os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as f:
         f.write(line + "\n")
 
 
@@ -133,7 +158,7 @@ def _kill_group(pid: int) -> None:
 
 
 def _git(repo: str, *args: str, check: bool = True) -> str:
-    r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True)
+    r = subprocess.run(["git", "-C", repo, *args], capture_output=True, encoding="utf-8", errors="replace")
     if check and r.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed: {r.stderr.strip()}")
     return r.stdout
@@ -555,19 +580,23 @@ def auto_clean_reason(t) -> str | None:
         return f"ticket is {t['status']}"
     if _pid_alive(t["pid"]):
         return "a run is still alive"
-    if t["status"] == "done" and not (t["branch"] and branch_merged(t["repo"], t["branch"], t["base_branch"])):
-        return f"{t['branch']} is not merged into {t['base_branch']}"
-    if t["status"] == "done" and Path(t["worktree"]).is_dir() and (left := uncommitted_files(t["worktree"])):
-        # a branch with nothing of its own is "merged" too, and its work may be all in here
-        return f"it has work outside commits ({', '.join(left[:3])})"
+    if t["status"] == "done":
+        if not (t["branch"] and branch_merged(t["repo"], t["branch"], t["base_branch"])):
+            return f"{t['branch']} is not merged into {t['base_branch']}"
+        if Path(t["worktree"]).is_dir() and uncommitted_files(t["worktree"]):
+            # a branch with nothing of its own is "merged" too, and its work may be all in here
+            return "worktree has uncommitted changes"
     return None
 
 
-def _auto_clean(conn, t) -> bool:
+def _auto_clean(conn, t, *, as_status: str | None = None) -> bool:
     """Remove a finished ticket's worktree, keep its branch, and write it down. True when it
     went. The row is read again first: the caller's copy may be from before the ticket moved."""
     t = db.get(conn, t["id"])
-    if t is None or auto_clean_reason(t):
+    if t is None:
+        return False
+    view = {**dict(t), "status": as_status} if as_status else t
+    if auto_clean_reason(view):
         return False
     wt = Path(t["worktree"])
     remove_worktree(t["repo"], str(wt))
@@ -623,7 +652,10 @@ def scratch_dir(t) -> Path:
 def make_scratch(t) -> dict[str, str]:
     """Create the ticket's scratch folder; the env a run gets for it."""
     d = scratch_dir(t)
-    (d / "tmp").mkdir(parents=True, exist_ok=True)
+    (d / "tmp").mkdir(parents=True, exist_ok=True, mode=0o700)
+    with contextlib.suppress(OSError):
+        d.chmod(0o700)
+        (d / "tmp").chmod(0o700)
     return {"USTABASI_TMP": str(d), "TMPDIR": str(d / "tmp") + "/"}
 
 
@@ -906,11 +938,17 @@ def _nag_leftovers(conn, cfg: dict) -> None:
     every = float(cfg.get("leftover_nag_minutes") or 5) * 60
     now = db.now()
     for row in rows:
+        _tx_begin(conn)
         tid = int(row["key"].split(":", 1)[1])
-        state = json.loads(row["value"] or "{}")
+        raw_val = db.meta_get(conn, row["key"])
+        if raw_val is None:
+            _tx_commit(conn)
+            continue
+        state = json.loads(raw_val or "{}")
         t = db.get(conn, tid)
         if t is None:
             conn.execute("DELETE FROM meta WHERE key=?", (row["key"],))
+            _tx_commit(conn)
             continue
         live_run = reap.descendants(procs, [t["pid"]]) if ticket_is_live(t) else set()
         alive = {}
@@ -923,8 +961,11 @@ def _nag_leftovers(conn, cfg: dict) -> None:
             if state.get("nagged_at") and not db.meta_get(conn, _ignored_key(tid)):
                 notify.send(f"#{tid} ✅ {t['title'][:70]} — {words.say('notify.leftover_cleared')}",
                             conn=conn, ticket_id=tid, kind="leftover_cleared", title=t["title"])
-            db.event(conn, tid, "leftover", "every held leftover process is gone")
+                _tx_begin(conn)
+            if db.get(conn, tid) is not None:
+                db.event(conn, tid, "leftover", "every held leftover process is gone")
             conn.execute("DELETE FROM meta WHERE key=?", (row["key"],))
+            _tx_commit(conn)
             continue
         state["procs"] = {pid: rec for pid, (p, rec) in alive.items()}
         due = [(p.pid, p.age, rec) for p, rec in alive.values()
@@ -932,9 +973,15 @@ def _nag_leftovers(conn, cfg: dict) -> None:
         last = state.get("nagged_at")
         if due and not db.meta_get(conn, _ignored_key(tid)) and (not last or now - float(last) >= every):
             notify.send(leftover_message(t, due), conn=conn, ticket_id=tid, kind="leftover", title=t["title"])
+            _tx_begin(conn)
+            if db.get(conn, tid) is None:
+                conn.execute("DELETE FROM meta WHERE key=?", (row["key"],))
+                _tx_commit(conn)
+                continue
             state["nagged_at"] = now
             state["sent"] = int(state.get("sent") or 0) + 1
         db.meta_set(conn, row["key"], json.dumps(state))
+        _tx_commit(conn)
 
 
 # ---------------------------------------------------------------- simulators a ticket leaves behind
@@ -1324,10 +1371,15 @@ def new_run_dir(parent: Path, round_: int, stage: str) -> Path:
     identity: the directory has to be new whatever it says.
     """
     stamp, n = int(time.time()), 0
+    parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with contextlib.suppress(OSError):
+        parent.chmod(0o700)
     while True:
         run_dir = parent / (f"r{round_}-{stage}-{stamp}" + (f"-{n}" if n else ""))
         try:
-            run_dir.mkdir(parents=True)
+            run_dir.mkdir(mode=0o700)
+            with contextlib.suppress(OSError):
+                run_dir.chmod(0o700)
             return run_dir
         except FileExistsError:
             n += 1
@@ -1352,7 +1404,7 @@ def _spawn(conn, t, stage: str, argv: list[str], cwd: str, env: dict | None = No
     # is a picture — so the worker is given a folder for them and the panel
     # draws whatever is in it beside the step that produced it.
     shots = run_dir / "shots"
-    shots.mkdir(exist_ok=True)
+    shots.mkdir(exist_ok=True, mode=0o700)
     # every run writes its temp files into the ticket's scratch folder, and the wrapper keeps
     # a record of the browsers under it, so the ticket's end can remove both (#375)
     spec = {"argv": argv, "cwd": cwd,
@@ -1364,7 +1416,7 @@ def _spawn(conn, t, stage: str, argv: list[str], cwd: str, env: dict | None = No
     if prompt is not None:
         # kept next to the other runs as well as inside this one: it is the artifact that
         # says what this stage was actually asked, and it is read back by the tests
-        (p["runs"] / f"{t['id']}-r{t['round']}-{stage}.prompt").write_text(prompt)
+        _write_private(p["runs"] / f"{t['id']}-r{t['round']}-{stage}.prompt", prompt)
         if spec["env"].get("USTABASI_PROVIDER") == "gemini":
             found = _agy_customizations(cwd, str(p["scratch"])) + _agy_account_risks(
                 {"dir": spec["env"]["HOME"]})
@@ -1383,15 +1435,13 @@ def _spawn(conn, t, stage: str, argv: list[str], cwd: str, env: dict | None = No
             spec["argv"] = argv
             message = {"event": "user", "message": {"role": "user",
                                                     "content": prompt + "\n\n" + slot[len(GEMINI_PROMPT_SLOT):]}}
-            fd = os.open(run_dir / "prompt.txt", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w") as f:
-                f.write(json.dumps(message, ensure_ascii=False) + "\n")
+            _write_private(run_dir / "prompt.txt", json.dumps(message, ensure_ascii=False) + "\n")
             spec["stdin_file"] = str(run_dir / "prompt.txt")
             spec["stop_on"] = GEMINI_SIGNIN_WAIT
         else:
             spec["stdin_fifo"] = str(run_dir / "stdin.fifo")
             spec["stdin_messages"] = [prompt]
-    (run_dir / "cmd.json").write_text(json.dumps(spec, ensure_ascii=False))
+    _write_private(run_dir / "cmd.json", json.dumps(spec, ensure_ascii=False))
     proc = subprocess.Popen(
         [sys.executable, "-m", "ustabasi.wrap", str(run_dir)],
         cwd=str(config.REPO_DIR),
@@ -1547,6 +1597,16 @@ def _google_signed_in(home: Path) -> bool:
         return False
 
 
+def _agy_safe_cwd() -> str:
+    """A private, empty folder under the state dir for read-only agy probes (`usage`, `models`),
+    so agy never loads folder customizations from the caller's working directory."""
+    d = config.paths()["state"] / "agy-cwd"
+    d.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with contextlib.suppress(OSError):
+        d.chmod(0o700)
+    return str(d)
+
+
 def _gemini_usage_state(cfg: dict, account: dict) -> tuple[float | None, bool]:
     """(when a spent 5-hour or weekly bucket of the Gemini models comes back, or None; whether
     Google no longer takes the sign-in) from `agy usage`. Asked at most once every
@@ -1558,7 +1618,8 @@ def _gemini_usage_state(cfg: dict, account: dict) -> tuple[float | None, bool]:
     until, said = None, ""
     try:
         r = subprocess.run([cfg["gemini_bin"], "usage", "--json"], capture_output=True, text=True, timeout=45,
-                           env={**os.environ, **_gemini_env(account)}, stdin=subprocess.DEVNULL)
+                           cwd=_agy_safe_cwd(), env={**os.environ, **_gemini_env(account)},
+                           stdin=subprocess.DEVNULL)
         said = (r.stdout or "") + (r.stderr or "")
         groups = json.loads(r.stdout)["command"]["data"]["groups"]
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
@@ -1599,7 +1660,7 @@ def gemini_models_offered(cfg: dict) -> tuple[set[str], list[str]]:
     for a in (a for a in homes if a["name"] in signed_in):
         try:
             r = subprocess.run([cfg.get("gemini_bin") or "agy", "models"], capture_output=True, text=True,
-                               timeout=45, cwd=tempfile.gettempdir(), stdin=subprocess.DEVNULL,
+                               timeout=45, cwd=_agy_safe_cwd(), stdin=subprocess.DEVNULL,
                                env={**os.environ, **_gemini_env(a)})
         except (OSError, subprocess.SubprocessError) as e:
             problems.append(f"{a['name']}: `agy models` could not run ({e})")
@@ -1813,7 +1874,13 @@ def account_limits(conn, cfg: dict) -> dict[str, float | None]:
         until = db.meta_get(conn, f"limit_until:{a['name']}")
         out[a["name"]] = float(until) if until and db.now() < float(until) else None
         if a.get("provider") == "gemini" and out[a["name"]] is None:
+            seen = _gemini_usage.get(a["name"])
+            was_in_tx = bool(conn is not None and conn.in_transaction)
+            if not (seen and db.now() - seen[0] < GEMINI_USAGE_TTL_S):
+                _tx_commit(conn)
             until, signed_out = _gemini_usage_state(cfg, a)
+            if was_in_tx:
+                _tx_begin(conn)
             # a sign-in Google refuses would stop the run to ask for a code: asked again later
             out[a["name"]] = db.now() + GEMINI_USAGE_TTL_S if signed_out else until
         elif a.get("provider") != "gemini" and out[a["name"]] is None and a["name"] in preflight:
@@ -1853,6 +1920,14 @@ def _signed_in_elsewhere(conn, cfg: dict) -> None:
                 f"{time.strftime('%d %b %H:%M', time.localtime(float(at)))})")
 
 
+def _shared_limit_until(conn, cfg: dict, fallback: float | None = None) -> float | None:
+    """When the earliest limited shared (non-`pinned_only`) account comes back."""
+    shared = {a["name"] for a in accounts(cfg) + gemini_accounts(cfg) if not a.get("pinned_only")}
+    all_limits = account_limits(conn, cfg)
+    limits = [v for k, v in all_limits.items() if v and k in shared] or [v for v in all_limits.values() if v]
+    return min(limits) if limits else fallback
+
+
 def pick_account(conn, cfg: dict, card: dict | None = None, gemini: bool = True,
                  folder: str | None = None, role: str | None = None) -> dict | None:
     """First account in priority order that is not currently limited: the Claude accounts,
@@ -1871,6 +1946,8 @@ def pick_account(conn, cfg: dict, card: dict | None = None, gemini: bool = True,
     if gemini_role(cfg, card, role):
         return _free_gemini(cfg, limits, folder, want if is_gemini(cfg, want) else None)
     if want:
+        if is_gemini(cfg, want):
+            return _free_gemini(cfg, limits, folder, want) if gemini else None
         a = next((a for a in accounts(cfg) if a["name"] == want), None)
         return a if a and limits.get(a["name"]) is None else None
     for a in accounts(cfg):
@@ -1997,6 +2074,20 @@ def _fifo(t) -> Path | None:
     return f if f.exists() else None
 
 
+def _run_reported(run_dir: Path) -> bool:
+    """True once the run has written exit.code or emitted its own result line."""
+    if (run_dir / "exit.code").exists():
+        return True
+    log_file = run_dir / "stdout.log"
+    if not log_file.exists():
+        return False
+    try:
+        with open(log_file, "rb") as fh:
+            return any(wrap.is_own_result(line) for line in fh)
+    except OSError:
+        return False
+
+
 def _say(t, text: str) -> bool:
     """Drop a user message into the running session. False when there is no one listening.
 
@@ -2004,7 +2095,7 @@ def _say(t, text: str) -> bool:
     opening it for writing would otherwise hang the supervisor for ever.
     """
     f = _fifo(t)
-    if not f:
+    if not f or _run_reported(Path(t["run_dir"])):
         return False
     try:
         fd = os.open(f, os.O_WRONLY | os.O_NONBLOCK)
@@ -2445,7 +2536,8 @@ def _transcript(account: dict, session_id: str) -> Path | None:
     """
     if account.get("provider") == "gemini":
         hits = sorted((p for p in config.paths()["runs"].glob("*/*/stdout.log")
-                       if f'"conversation_id":"{session_id}"' in p.read_text(errors="replace").replace(" ", "")),
+                       if _recorded(p.parent) in (None, account["name"])
+                       and f'"conversation_id":"{session_id}"' in p.read_text(errors="replace").replace(" ", "")),
                       key=lambda p: p.stat().st_mtime)
         return hits[-1] if hits else None
     root, pattern = Path(account["dir"]) / "projects", f"*/{session_id}.jsonl"
@@ -2465,12 +2557,12 @@ def _carry_session(t, account: dict, cfg: dict) -> bool:
     sid, held = t["session_id"], t["session_account"]
     if not sid:
         return False
-    if _transcript(account, sid):
-        return True
     if account.get("provider") == "gemini":
         # agy finds a conversation only in the account that has it: another Gemini account
         # starts anew and reads this one (`_handoff`)
         return held == account["name"]
+    if _transcript(account, sid):
+        return True
     # the account that recorded it first, then anywhere else it may have been left
     found = _session_file(cfg, sid, held)
     if not found or found[1].get("provider") == "gemini":
@@ -2927,9 +3019,13 @@ def start_stage(conn, t, cfg: dict) -> None:
         report = json.loads(t["report"]) if t["report"] else {}
         if t["triage_kind"] == "ceiling":
             verdict = json.loads(t["verdict"]) if t["verdict"] else {}
+            red_failure = _last_check_red(conn, t)
+            if red_failure is None and _ended_red(t):
+                rc, rout, _ = _red_check(t)
+                red_failure = (rc, _failing_excerpt(rout))
             prompt = prompts.ceiling_prompt(t, card, notes, report, verdict, cfg["max_rounds"],
                                             retry_used=_ceiling_retry_used(t), owner_language=cfg["owner_language"],
-                                            red_check=_red_check(t)[0] if _ended_red(t) else None)
+                                            check_failure=red_failure)
             argv, env = _claude_argv(cfg, "triage", prompts.ceiling_schema(cfg["owner_language"]), card, account)
         else:
             # only what triage may settle: a key or a spend is never put in front of it (#115)
@@ -2970,13 +3066,19 @@ def start_stage(conn, t, cfg: dict) -> None:
         # the working tree.
         fork = _git(wt, "merge-base", t["base_branch"], "HEAD", check=False).strip()
         diff = _git(wt, "diff", fork or t["base_branch"], check=False)
+        untracked = [f for f in _git(wt, "ls-files", "--others", "--exclude-standard", check=False).splitlines()
+                     if f.strip()]
+        if untracked:
+            diff += ("\n" if diff and not diff.endswith("\n") else "") + (
+                "=== UNTRACKED FILES IN WORKTREE (not staged or committed; excluded from any merge) ===\n"
+                + "\n".join(f"?? {f}" for f in untracked) + "\n"
+            )
         if len(diff) > cfg["verifier_diff_chars"]:
             # the verifier cannot run git, and it is the code review too: without the rest of the
             # diff it never learns which files past the cut changed (most navi tickets ran into
             # the cut, 23 Dec 2026), so the whole diff waits in a file it reads in parts
             full = config.paths()["runs"] / f"{t['id']}-r{t['round']}-verifier.diff"
-            full.parent.mkdir(parents=True, exist_ok=True)
-            full.write_text(diff)
+            _write_private(full, diff)
             diff = (diff[: cfg["verifier_diff_chars"]]
                     + f"\n... [diff truncated at {cfg['verifier_diff_chars']} chars. The whole diff is in {full}:"
                       " Read the rest of it, in parts, before you judge; every file in it is part of this change]")
@@ -3346,14 +3448,47 @@ def _escalate(conn, t, why: str, status: str = "blocked", ask: str | None = None
     block that follows a device question does not inherit its single evening reminder.
     """
     # `ask` is kept beside the record so the board can show the question and keep the
-    # record behind a disclosure; without one, the record is the question.
-    db.update(conn, t["id"], status=status, escalation=why, ask=ask, pid=None, finished_at=db.now(),
+    # record behind a disclosure; without one, the record is the question. Status and
+    # notification row commit together after external delivery so readers never observe a
+    # red ticket before its notification has been sent and recorded.
+    _tx_begin(conn)
+    cur = db.get(conn, t["id"])
+    if cur is None or cur["status"] == "cancelled":
+        return
+    notes_before = len(json.loads(cur["notes"] or "[]"))
+    finished = db.now()
+    log(f"#{cur['id']} {status}: {why[:200]}")
+    notify.send(notify.escalation_message(cur["id"], cur["title"], status, ask or why),
+                conn=conn, ticket_id=cur["id"], kind=status, title=cur["title"])
+    _tx_begin(conn)
+    cur = db.get(conn, t["id"])
+    if cur is None or cur["status"] == "cancelled":
+        return
+    new_notes = json.loads(cur["notes"] or "[]")[notes_before:]
+    answered = any(n.get("from") == "user"
+                   and not str(n.get("text") or "").startswith("added as done criterion ")
+                   for n in new_notes)
+    if cur["status"] == "held":
+        db.update(conn, cur["id"], held_from="queued" if answered else status,
+                  stage="worker" if answered else cur["stage"],
+                  escalation=None if answered else why, ask=None if answered else ask,
+                  pid=None, crashes=0 if answered else cur["crashes"],
+                  finished_at=None if answered else finished,
+                  needs_device=0 if answered else (1 if needs_device else 0),
+                  checkout_held=None,
+                  block_criterion=None if (answered or status != "blocked") else block_criterion(cur))
+        db.event(conn, cur["id"], status, why)
+        return
+    if answered:
+        db.event(conn, cur["id"], status, why)
+        db.update(conn, cur["id"], status="queued", stage="worker", escalation=None, ask=None,
+                  pid=None, crashes=0, finished_at=None, needs_device=0, checkout_held=None,
+                  base_check_round=0, block_criterion=None)
+        return
+    db.update(conn, cur["id"], status=status, escalation=why, ask=ask, pid=None, finished_at=finished,
               needs_device=1 if needs_device else 0, checkout_held=None,
-              block_criterion=block_criterion(db.get(conn, t["id"])) if status == "blocked" else None)
-    db.event(conn, t["id"], status, why)
-    log(f"#{t['id']} {status}: {why[:200]}")
-    notify.send(notify.escalation_message(t["id"], t["title"], status, ask or why),
-                conn=conn, ticket_id=t["id"], kind=status, title=t["title"])
+              block_criterion=block_criterion(cur) if status == "blocked" else None)
+    db.event(conn, cur["id"], status, why)
 
 
 # ---------------------------------------------------------------- triage
@@ -3629,7 +3764,7 @@ def _triage_failed(conn, t, why: str) -> None:
     db.event(conn, t["id"], "triage", f"fell back to escalation: {why}")
     log(f"#{t['id']} triage fallback: {why}")
     if t["triage_kind"] == "ceiling":
-        _escalate_ceiling(conn, t, _ceiling_found(t))
+        _escalate_ceiling(conn, t, _ceiling_found(t, conn))
         return
     _escalate(conn, t, _questions_body(_worker_questions(t)))
 
@@ -3928,6 +4063,20 @@ def remote_base(repo: str, base: str) -> tuple[str, str] | None:
     return None
 
 
+def _landing_cancelled(conn, t) -> str | None:
+    """Why landing `t` must stop after a lock release, or None while `t` still owns the landing."""
+    if conn is None:
+        return None
+    cur = db.get(conn, t["id"])
+    if cur is None:
+        return "merge aborted: ticket is deleted"
+    if cur["status"] in ("cancelled", "held"):
+        return f"merge aborted: ticket is {cur['status']}"
+    if cur["status"] != t["status"] or cur["stage"] != t["stage"]:
+        return f"merge aborted: ticket moved to {cur['status']}/{cur['stage']}"
+    return None
+
+
 def uncommitted_files(wt: str) -> list[str]:
     """What the worktree holds that no commit on its branch does: changed, staged and new
     files, the ones git ignores left out. A new file counts as much as an edit: the check and
@@ -3953,6 +4102,15 @@ def _merge(conn, t, cfg: dict, allowed: list[str]) -> str:
     independent verifier passed. Refuses (and says why) instead of touching a diverted repo, one
     in the middle of another operation, or a dirty file the merge would overwrite. A base that
     is a remote branch (`origin/main`) is published by a push instead (`_land_on_remote`)."""
+    if conn is not None:
+        cur = db.get(conn, t["id"])
+        if cur is not None:
+            t = cur
+        else:
+            conn = None
+    red_check = _last_check_red(conn, t)
+    if red_check is not None:
+        return f"merge refused: the last mechanical check failed (exit {red_check[0]})"
     repo, base, branch = t["repo"], t["base_branch"], t["branch"]
     remote = remote_base(repo, base)
     if remote:
@@ -3968,6 +4126,9 @@ def _merge(conn, t, cfg: dict, allowed: list[str]) -> str:
         return left
 
     held = _merge_base_into_branch(conn, t, cfg)
+    _tx_begin(conn)
+    if aborted := _landing_cancelled(conn, t):
+        return aborted
     if held:
         return held
 
@@ -3977,25 +4138,42 @@ def _merge(conn, t, cfg: dict, allowed: list[str]) -> str:
     # file it does not touch and leaves it exactly as it was. So git is asked, and only its
     # own "would be overwritten" refusal — which it gives before writing anything, staged
     # changes included — counts as the checkout being busy. LC_ALL=C keeps that text English.
+    mmsg = merge_message(repo, base, branch, t["id"])
+    _tx_commit(conn)
     r = subprocess.run(["git", "-C", repo, "merge", "--no-ff", "--no-edit", "-m",
-                        merge_message(repo, base, branch, t["id"]), branch], capture_output=True, text=True,
-                       env={**os.environ, "LC_ALL": "C"})
+                        mmsg, branch], capture_output=True,
+                       encoding="utf-8", errors="replace", env={**os.environ, "LC_ALL": "C"})
     if r.returncode != 0 and "would be overwritten by merge" in (r.stderr + r.stdout):
+        _tx_begin(conn)
+        if aborted := _landing_cancelled(conn, t):
+            return aborted
         files = [l.strip() for l in (r.stderr + r.stdout).splitlines() if l.startswith(("\t", "  "))]
         return (f"merge skipped: {repo} has uncommitted changes the merge would overwrite"
                 + (f" ({', '.join(files)})" if files else ""))
     if r.returncode != 0:
         files = _git(repo, "diff", "--name-only", "--diff-filter=U", check=False).split()
         subprocess.run(["git", "-C", repo, "merge", "--abort"], capture_output=True)
+        _tx_begin(conn)
+        if aborted := _landing_cancelled(conn, t):
+            return aborted
         return (f"merge failed (aborted, {base} untouched): conflicts in "
                 f"{', '.join(files) or (r.stderr or r.stdout).strip()[:200]}")
+    _tx_begin(conn)
+    if aborted := _landing_cancelled(conn, t):
+        return aborted
     sha = _git(repo, "rev-parse", "--short", "HEAD").strip()
     msg = f"merged into {base} ({sha})"
     if "push" in allowed:
-        p = subprocess.run(["git", "-C", repo, "push", "origin", base], capture_output=True, text=True)
+        _tx_commit(conn)
+        p = subprocess.run(["git", "-C", repo, "push", "origin", base], capture_output=True,
+                           encoding="utf-8", errors="replace")
         msg += "; pushed" if p.returncode == 0 else f"; push failed: {(p.stderr or p.stdout).strip()[:200]}"
+        _tx_begin(conn)
+        if aborted := _landing_cancelled(conn, t):
+            return aborted
         if p.returncode == 0:
             _start_ci_watch(conn, t, cfg, _git(repo, "rev-parse", "HEAD").strip())
+        return msg
     return msg
 
 
@@ -4038,9 +4216,10 @@ def _settle_merge(conn, t, cfg: dict, tip: str, back_to: str) -> bool:
     cmd = settle_merge_cmd(cfg, t["repo"], tip)
     if not cmd:
         return False
+    _tx_commit(conn)
     try:
         p = subprocess.Popen([*login_shell(), cmd], cwd=wt, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                             stderr=subprocess.STDOUT, text=True, start_new_session=True,
+                             stderr=subprocess.STDOUT, encoding="utf-8", errors="replace", start_new_session=True,
                              env=wrap.run_env({"env": _with_extra_path(cfg, {})}))
         try:
             said = p.communicate(timeout=SETTLE_TIMEOUT)[0]
@@ -4055,13 +4234,19 @@ def _settle_merge(conn, t, cfg: dict, tip: str, back_to: str) -> bool:
         code = p.returncode
     except OSError as e:
         code, said = 1, repr(e)
-    if (code == 0 and not _operation_in_progress(wt)
-            and not _git(wt, "status", "--porcelain", "--untracked-files=no", check=False).strip()
+    _tx_begin(conn)
+    if _landing_cancelled(conn, t) is not None:
+        if Path(wt).is_dir():
+            _git(wt, "reset", "--hard", "--quiet", back_to, check=False)
+        return False
+    if (code == 0 and Path(wt).is_dir() and not _operation_in_progress(wt)
+            and not _git(wt, "status", "--porcelain", check=False).strip()
             and not _git(wt, "log", "--oneline", f"HEAD..{tip}", check=False).strip()):
         if said.strip():
             db.event(conn, t["id"], "merge", f"`{cmd}`: {said.strip()[-1500:]}")
         return True
-    _git(wt, "reset", "--hard", "--quiet", back_to, check=False)
+    if Path(wt).is_dir():
+        _git(wt, "reset", "--hard", "--quiet", back_to, check=False)
     log(f"#{t['id']} `{cmd}` did not settle the merge of {base}: {' '.join(said.split())[-300:]}")
     return False
 
@@ -4090,11 +4275,15 @@ def _merge_base_into_branch(conn, t, cfg: dict) -> str | None:
     tip = _git(wt, "rev-parse", f"{base}^{{commit}}").strip()   # a fetch may move the name meanwhile
     r = subprocess.run(["git", "-C", wt, "merge", "--no-ff", "--no-edit",
                         "-m", f"Merge branch '{base}' into {branch}", tip],
-                       capture_output=True, text=True)
+                       capture_output=True, encoding="utf-8", errors="replace")
     files = _git(wt, "diff", "--name-only", "--diff-filter=U", check=False).splitlines()
     if r.returncode == 0:
         _settle_merge(conn, t, cfg, tip, _git(wt, "rev-parse", "HEAD").strip())
+        if aborted := _landing_cancelled(conn, t):
+            return aborted
     elif not (files and _settle_merge(conn, t, cfg, tip, before)):
+        if aborted := _landing_cancelled(conn, t):
+            return aborted
         subprocess.run(["git", "-C", wt, "merge", "--abort"], capture_output=True)
         return (f"merge blocked: {base} moved on and conflicts with the branch in "
                 f"{', '.join(files) or 'files git did not name'}; {base} untouched")
@@ -4135,7 +4324,7 @@ def _remote_git(wt: str, *args: str) -> tuple[int, str]:
     line and what the remote said; otherwise (a local pre-push hook, a fetch) everything but
     the `To <url>` line and git's hints."""
     try:
-        r = subprocess.run(["git", "-C", wt, *args], capture_output=True, text=True,
+        r = subprocess.run(["git", "-C", wt, *args], capture_output=True, encoding="utf-8", errors="replace",
                            timeout=REMOTE_GIT_TIMEOUT, env={**os.environ, "LC_ALL": "C"})
     except (OSError, subprocess.TimeoutExpired) as e:
         return 1, repr(e)[:200]
@@ -4175,26 +4364,44 @@ def _land_on_remote(conn, t, cfg: dict, remote: str, rbranch: str) -> str:
     worktree (re-checking a moved base like any other), and push the verified head to the
     remote as a fast-forward. A push refused because the remote moved on in between is never
     forced: the new remote head goes through the same merge and check before another push."""
+    red_check = _last_check_red(conn, t)
+    if red_check is not None:
+        return f"merge refused: the last mechanical check failed (exit {red_check[0]})"
     wt, base = t["worktree"], t["base_branch"]
     left = _uncommitted_refusal(wt)
     if left:
         return left
+    _tx_commit(conn)
     err = _fetch_base(wt, remote, rbranch)
+    _tx_begin(conn)
+    if aborted := _landing_cancelled(conn, t):
+        return aborted
     if err:
         return f"merge failed ({base} untouched): could not fetch {base}: {err}"
     for _ in range(REMOTE_PUSH_TRIES):
         held = _merge_base_into_branch(conn, t, cfg)
+        _tx_begin(conn)
+        if aborted := _landing_cancelled(conn, t):
+            return aborted
         if held:
             return held
         head = _git(wt, "rev-parse", "HEAD").strip()
+        _tx_commit(conn)
         code, refused = _remote_git(wt, "push", remote, f"{head}:refs/heads/{rbranch}")
+        _tx_begin(conn)
+        if aborted := _landing_cancelled(conn, t):
+            return aborted
         if code == 0:
             # the push moved <remote>/<rbranch> here too, so `branch_merged` and the
             # worktree's removal see the ticket in its base without another fetch
             _start_ci_watch(conn, t, cfg, head)
             return (f"merged into {base} ({head[:7]}): pushed to {remote} as a fast-forward; "
                     f"the main checkout is left to its updater")
+        _tx_commit(conn)
         err = _fetch_base(wt, remote, rbranch)
+        _tx_begin(conn)
+        if aborted := _landing_cancelled(conn, t):
+            return aborted
         if err:
             return (f"merge failed ({base} untouched): {remote} refused the push ({refused}) "
                     f"and {base} could not be fetched again: {err}")
@@ -4838,7 +5045,7 @@ def _start_local_ci(conn, cfg: dict, lci: dict, st: dict) -> bool:
         _ensure_commit_present(repo, sha)
         _git(repo, "worktree", "add", "--detach", str(wt), sha)
         _link_worktree(repo, str(wt), cfg)
-        (scratch / "tmp").mkdir(parents=True, exist_ok=True)
+        (scratch / "tmp").mkdir(parents=True, exist_ok=True, mode=0o700)
         cmd = lci["cmd"]
         inner = [os.path.expanduser(c) for c in cmd] if isinstance(cmd, list) else [*login_shell(), cmd]
         nice = shutil.which("nice")
@@ -4853,7 +5060,7 @@ def _start_local_ci(conn, cfg: dict, lci: dict, st: dict) -> bool:
         spec: dict = {"argv": argv, "cwd": str(wt), "env": env, "watch_browsers": True}
         if cfg.get("nudge", True):
             spec["nudge"] = [sys.executable, "-m", "ustabasi.cli", "tick"]
-        (run_dir / "cmd.json").write_text(json.dumps(spec, ensure_ascii=False))
+        _write_private(run_dir / "cmd.json", json.dumps(spec, ensure_ascii=False))
         proc = subprocess.Popen(
             [sys.executable, "-m", "ustabasi.wrap", str(run_dir)],
             cwd=str(config.REPO_DIR),
@@ -5199,14 +5406,21 @@ def _check_ci(conn, cfg: dict) -> None:
     the local CI queue instead of reporting an unverified/billing-refused GitHub failure."""
     _reap_local_ci(conn, cfg)
     in_local = _local_ci_tickets(conn, cfg)
-    for t in conn.execute("SELECT * FROM tickets WHERE ci_since IS NOT NULL AND ci_result IS NULL").fetchall():
-        if int(t["id"]) in in_local:
+    for snap in conn.execute("SELECT * FROM tickets WHERE ci_since IS NOT NULL AND ci_result IS NULL").fetchall():
+        if int(snap["id"]) in in_local:
             continue
         try:
-            runs = _ci_runs(cfg, t["repo"], t["ci_sha"], f"#{t['id']}")
+            _tx_commit(conn)
+            runs = _ci_runs(cfg, snap["repo"], snap["ci_sha"], f"#{snap['id']}")
+            _tx_begin(conn)
+            t = db.get(conn, snap["id"])
+            if t is None or not t["ci_since"] or t["ci_result"] is not None:
+                _tx_commit(conn)
+                continue
             timed_out = db.now() - t["ci_since"] >= float(cfg.get("ci_watch_minutes", 45)) * 60
             done = bool(runs) and all(r.get("status") == "completed" for r in runs)
             if not (done or timed_out):
+                _tx_commit(conn)
                 continue
             gh_failed, runs = runs is None, runs or []
             mins = int((db.now() - t["ci_since"]) // 60)
@@ -5214,7 +5428,11 @@ def _check_ci(conn, cfg: dict) -> None:
             if lci:
                 cannot_why = _github_cannot_run(cfg, t["repo"], runs, mins, gh_failed)
                 if cannot_why:
-                    _queue_local_ci(conn, cfg, lci, t, t["ci_sha"], cannot_why)
+                    _tx_begin(conn)
+                    t = db.get(conn, snap["id"])
+                    if t is not None and t["ci_since"] and t["ci_result"] is None:
+                        _queue_local_ci(conn, cfg, lci, t, t["ci_sha"], cannot_why)
+                    _tx_commit(conn)
                     continue
             result = []
             for r in runs:
@@ -5234,7 +5452,9 @@ def _check_ci(conn, cfg: dict) -> None:
                             + f"\n\n{notify.detail_line(t['id'])}",
                             conn=conn, ticket_id=t["id"], kind="ci", title=t["title"])
         except Exception as e:  # noqa: BLE001
-            log(f"#{t['id']} error while watching CI: {e!r}")
+            log(f"#{snap['id']} error while watching CI: {e!r}")
+        _tx_commit(conn)
+    _tx_begin(conn)
     # after the watches, so a commit one of them just handed to local CI counts as queued
     _check_outside_pushes(conn, cfg)
 
@@ -5412,7 +5632,7 @@ def _conflict_files(wt: str, base: str) -> list[str]:
     touching the worktree. Where `merge-tree --write-tree` is missing (git < 2.38), the files
     both sides changed since the fork: a superset, never one short."""
     r = subprocess.run(["git", "-C", wt, "merge-tree", "--write-tree", "--name-only", "--no-messages",
-                        "HEAD", base], capture_output=True, text=True)
+                        "HEAD", base], capture_output=True, encoding="utf-8", errors="replace")
     if r.returncode in (0, 1):
         return [l for l in r.stdout.splitlines()[1:] if l.strip()]
     fork = _git(wt, "merge-base", base, "HEAD", check=False).strip()
@@ -5464,7 +5684,7 @@ def _merge_without_round(conn, t, why: str) -> bool:
     if _operation_in_progress(wt) == "merge":
         subprocess.run(["git", "-C", wt, "merge", "--abort"], capture_output=True)
     if (_conflict_files(wt, base) or not _git(wt, "log", "--oneline", f"HEAD..{base}", check=False).strip()
-            or _git(wt, "status", "--porcelain", "--untracked-files=no", check=False).strip()):
+            or _git(wt, "status", "--porcelain", check=False).strip()):
         return False
     db.event(conn, t["id"], "merge", f"nobody read the rules both sides changed ({why}); merging, as git can")
     log(f"#{t['id']} merge-only round for rules died; merging without it")
@@ -5517,16 +5737,23 @@ def _retry_merges(conn, cfg: dict) -> None:
     checkout that stayed busy past it (`_hold_for_checkout`). No account and no slot needed:
     a merge is plain git, so this runs even while the queue is paused."""
     offline = bool(db.meta_get(conn, "net_down_since")) and not net.up()
-    for t in db.all_tickets(conn, ("queued", "blocked")):
-        if not (t["stage"] == "merge" if t["status"] == "queued" else _checkout_held(t)):
+    for snap in db.all_tickets(conn, ("queued", "blocked")):
+        _tx_begin(conn)
+        t = db.get(conn, snap["id"])
+        if t is None or not (t["stage"] == "merge" if t["status"] == "queued" else _checkout_held(t)):
+            _tx_commit(conn)
             continue
         if offline and _waits_for_network(t) and not landing_marker(conn, t):
+            _tx_commit(conn)
             continue
         try:
             _finish_done(conn, t, cfg, json.loads(t["verdict"] or "{}"))
         except Exception as e:  # noqa: BLE001
             log(f"#{t['id']} error while retrying the merge: {e!r}")
-            db.event(conn, t["id"], "error", repr(e))
+            _tx_begin(conn)
+            if db.get(conn, t["id"]) is not None:
+                db.event(conn, t["id"], "error", repr(e))
+        _tx_commit(conn)
 
 
 def _waits_for_network(t) -> bool:
@@ -5658,31 +5885,39 @@ def _check_held_checkouts(conn, cfg: dict) -> None:
     for row in conn.execute("SELECT key FROM meta WHERE key LIKE 'checkout_held:%'").fetchall():
         if row["key"].split(":", 1)[1] not in held:
             conn.execute("DELETE FROM meta WHERE key=?", (row["key"],))
-    now = db.now()
     for repo, tickets in held.items():
-        waiting = [t for t in tickets if _checkout_held(t)]
+        _tx_begin(conn)
+        waiting = [cur for w in tickets if (cur := db.get(conn, w["id"])) is not None and _checkout_held(cur)]
         if not waiting:
+            _tx_commit(conn)
             continue                    # only back from a base check; nobody to name yet
+        now = db.now()
         state = _held_state(conn, repo)
         outcome = state.get("outcome") or ""
         ids = ", ".join(f"#{t['id']}" for t in waiting)
         if not state.get("pushed"):
             notify.send(_held_message(repo, outcome, waiting), conn=conn, kind="checkout_held",
                         title=words.say("notify.held_title", folder=Path(repo).name))
+            _tx_begin(conn)
             state["pushed"] = now
             for t in waiting:
-                db.event(conn, t["id"], "notify", f"one push for {Path(repo).name} ({ids}): checkout busy")
+                if db.get(conn, t["id"]) is not None:
+                    db.event(conn, t["id"], "notify", f"one push for {Path(repo).name} ({ids}): checkout busy")
             log(f"checkout of {repo} holds {ids}; told the owner once")
         elif _held_reminder_due(cfg, state, now):
             notify.send(_held_message(repo, outcome, waiting, reminder=True), conn=conn, kind="checkout_held",
                         title=words.say("notify.held_title", folder=Path(repo).name))
+            _tx_begin(conn)
             state["reminded"] = time.strftime("%Y-%m-%d", time.localtime(now))
             for t in waiting:
-                db.event(conn, t["id"], "reminder", f"daily reminder for {Path(repo).name} ({ids}): checkout busy")
+                if db.get(conn, t["id"]) is not None:
+                    db.event(conn, t["id"], "reminder", f"daily reminder for {Path(repo).name} ({ids}): checkout busy")
             log(f"checkout of {repo} still holds {ids}; daily reminder")
         else:
+            _tx_commit(conn)
             continue
         db.meta_set(conn, _held_key(repo), json.dumps(state))
+        _tx_commit(conn)
 
 
 # ---------------------------------------------------------------- merged by hand
@@ -5708,28 +5943,37 @@ def _hand_merge_sha(repo: str, branch: str, base: str) -> str:
 
 
 def _close_hand_merged(conn) -> None:
-    for t in db.all_tickets(conn, ("blocked", "queued")):
-        if not (_held_at_merge(t) and t["branch"]):
+    for snap in db.all_tickets(conn, ("blocked", "queued")):
+        _tx_begin(conn)
+        t = db.get(conn, snap["id"])
+        if t is None or t["status"] not in ("blocked", "queued") or not (_held_at_merge(t) and t["branch"]):
+            _tx_commit(conn)
             continue
         try:
             if not branch_merged(t["repo"], t["branch"], t["base_branch"]):
+                _tx_commit(conn)
                 continue
             # a branch with nothing of its own is "merged" too; if the work is still sitting
             # uncommitted in the worktree, closing would throw it away with the worktree
             if t["worktree"] and Path(t["worktree"]).is_dir() and _git(
                     t["worktree"], "status", "--porcelain", check=False).strip():
+                _tx_commit(conn)
                 continue
             sha = _hand_merge_sha(t["repo"], t["branch"], t["base_branch"])
-            db.update(conn, t["id"], status="done", pid=None, finished_at=db.now(), escalation=None,
-                      ask=None, merge_wait_since=None, merge_round=0, checkout_held=None)
             db.event(conn, t["id"], "merge", f"merged by hand ({sha})")
             mark_delivery_pending(conn, config.load(), t, sha)
             log(f"#{t['id']} {t['branch']} found in {t['base_branch']}: merged by hand ({sha}); done")
-            _auto_clean(conn, t)
+            _auto_clean(conn, t, as_status="done")
+            finished = db.now()
             notify.send(f"#{t['id']} ✅ {t['title']} — {words.say('notify.hand_merged', sha=sha)}",
                         conn=conn, ticket_id=t["id"], kind="done", title=t["title"])
+            _tx_begin(conn)
+            if db.get(conn, t["id"]) is not None:
+                db.update(conn, t["id"], status="done", pid=None, finished_at=finished, escalation=None,
+                          ask=None, merge_wait_since=None, merge_round=0, checkout_held=None)
         except Exception as e:  # noqa: BLE001
             log(f"#{t['id']} error while looking for a hand merge: {e!r}")
+        _tx_commit(conn)
 
 
 def _base_check_pending(t) -> bool:
@@ -5836,6 +6080,32 @@ def _check_tail(run_dir: Path) -> str:
     return _tail(run_dir / "stdout.log", 3000) + _tail(run_dir / "stderr.log", 2000)
 
 
+def _last_check_red(conn, t) -> tuple[int, str] | None:
+    """(exit code, failing excerpt) when this round's latest check run failed and was not
+    settled as the base's own failure; None when the last check passed or none ran."""
+    if not json.loads(t["card"]).get("verify_cmd"):
+        return None
+    d = _latest_run_dir(t, "check")
+    if d is None:
+        return None
+    try:
+        code = int((d / "exit.code").read_text().strip())
+    except (OSError, ValueError):
+        code = 1
+    if code == 0:
+        return None
+    if conn is not None:
+        row = conn.execute(
+            "SELECT msg FROM events WHERE ticket_id=? AND kind='check' "
+            "AND (msg LIKE 'verify_cmd %' OR msg LIKE 'red only where %' "
+            "OR msg LIKE '%handled as a failed check%') ORDER BY id DESC LIMIT 1",
+            (t["id"],),
+        ).fetchone()
+        if row and row["msg"].startswith("red only where ") and row["msg"].endswith("taken as passed"):
+            return None
+    return code, _failing_excerpt(_check_output(d))
+
+
 def _red_check(t) -> tuple[int, str, Path | None]:
     """This round's last check: its exit code, its output and where the output is."""
     d = _latest_run_dir(t, "check")
@@ -5912,6 +6182,10 @@ def _finish_red(conn, t, cfg: dict, out: dict) -> None:
     reds, _ = red.read(_red_check(t)[1])
     if verdict == "main":
         _ring_the_base(conn, t, list(reds))
+        _tx_begin(conn)
+        t = db.get(conn, t["id"])
+        if t is None or t["status"] != "running" or t["stage"] != "triage":
+            return
         if _only_the_bases(t, reds):
             for what in reds:
                 db.event(conn, t["id"], "red-main", red.key(t, what))
@@ -5925,6 +6199,10 @@ def _finish_red(conn, t, cfg: dict, out: dict) -> None:
     if verdict == "flaky":
         for what in reds:
             _flaky(conn, t, what)
+        _tx_begin(conn)
+        t = db.get(conn, t["id"])
+        if t is None or t["status"] != "running" or t["stage"] != "triage":
+            return
     _requeue(conn, t, "check", next_round=False, note=None, source="triage")
 
 
@@ -5978,7 +6256,7 @@ def _check_failed(conn, t, cfg: dict, why: str, headline: str, output: str) -> N
                                      f"then {why}, so nothing was merged")
         return
     _bounce(conn, t, cfg, f"Mechanical check `{cmdline}` {why}. Output tail:\n{output[-2500:]}",
-            headline=[f"mechanical check `{cmdline}` {headline}"], red=True)
+            headline=[f"mechanical check `{cmdline}` {headline}"], source="supervisor", red=True)
 
 
 #: how the event of a red-on-load rerun starts; one per round
@@ -6099,23 +6377,36 @@ def _finish_done(conn, t, cfg: dict, verdict: dict) -> None:
     retrying = bool(t["merge_wait_since"]) or held or offline or waited   # held by _wait_for_checkout, _merge_offline or _wait_for_landing, said once already
     if rechecked:
         db.update(conn, t["id"], base_check_round=0)
-    db.update(conn, t["id"], status="done", pid=None, finished_at=db.now())
-    if held:
-        # put back exactly as it was if this try finds the checkout busy again
-        db.update(conn, t["id"], status="blocked", finished_at=t["finished_at"] or t["checkout_held"])
+    allowed = ticket_allowed(cfg, json.loads(t["card"]))
+    if "merge" in allowed:
+        if held:
+            # put back exactly as it was if this try finds the checkout busy again
+            db.update(conn, t["id"], status="blocked", pid=None,
+                      finished_at=t["finished_at"] or t["checkout_held"])
+        else:
+            db.update(conn, t["id"], status="queued", stage="merge", pid=None)
+    else:
+        db.update(conn, t["id"], status="queued", stage="merge", pid=None)
     if not (retrying or rechecked):
         db.event(conn, t["id"], "done", verdict.get("summary", ""))
         log(f"#{t['id']} done")
     n = len(commits.splitlines()) if commits else 0
-    allowed = ticket_allowed(cfg, json.loads(t["card"]))
     merge_line = ""
     if "merge" in allowed:
+        landing_row = None
         try:
             if _wait_for_landing(conn, t):
                 return
-            outcome = _merge(conn, t, cfg, allowed)
+            landing_row = db.get(conn, t["id"])
+            if landing_row is None:
+                return
+            outcome = _merge(conn, landing_row, cfg, allowed)
         except Exception as e:  # noqa: BLE001
+            _tx_begin(conn)
             outcome = f"merge failed: {e!r}"
+        _tx_begin(conn)
+        if outcome.startswith("merge aborted:") or _landing_cancelled(conn, landing_row or t):
+            return
         if outcome.startswith("merge failed") and NET_RE.search(outcome) and not net.up():
             if not held:
                 _merge_offline(conn, t, outcome)
@@ -6138,7 +6429,7 @@ def _finish_done(conn, t, cfg: dict, verdict: dict) -> None:
             if held:
                 # the checkout is free but the merge now fails for another reason: that is
                 # an ordinary merge block from here on, told the ordinary way
-                db.update(conn, t["id"], status="done", checkout_held=None)
+                db.update(conn, t["id"], status="queued", stage="merge", checkout_held=None)
             # A ✅ on work that never reached the base is a lie: the branch is finished and
             # nothing will ever come back for it. Say it is waiting on the owner, and say what to do.
             # The note is what makes "a worker will do the merge and nothing else" true: whenever
@@ -6164,12 +6455,11 @@ def _finish_done(conn, t, cfg: dict, verdict: dict) -> None:
         sha = re.search(r"\(([0-9a-f]{4,})\)", outcome)
         for name in mark_delivery_pending(conn, cfg, t, sha.group(1) if sha else None):
             merge_line += words.say("notify.merge_delivery_queued", name=name) + "\n"
-        if retrying:
-            db.update(conn, t["id"], status="done", finished_at=db.now(), merge_wait_since=None,
-                      checkout_held=None, escalation=None, ask=None)
-            if not waited:
-                merge_line += "⏳ " + words.say("notify.merge_network_was_down" if offline
-                                                else "notify.merge_checkout_was_busy") + "\n"
+        db.update(conn, t["id"], pid=None, merge_wait_since=None,
+                  checkout_held=None, escalation=None, ask=None)
+        if retrying and not waited:
+            merge_line += "⏳ " + words.say("notify.merge_network_was_down" if offline
+                                            else "notify.merge_checkout_was_busy") + "\n"
         if held:
             db.event(conn, t["id"], "merge", f"checkout free again: merged by itself after being held "
                                              f"{_fmt_wait(db.now() - t['checkout_held'])}")
@@ -6185,15 +6475,22 @@ def _finish_done(conn, t, cfg: dict, verdict: dict) -> None:
     # the work is in the base now, so the checkout it was done in is only disk
     where = words.say("notify.done_worktree", path=t["worktree"])
     try:
-        if _auto_clean(conn, t):
+        if _auto_clean(conn, t, as_status="done"):
             where = words.say("notify.done_worktree_removed")
     except Exception as e:  # noqa: BLE001
         log(f"#{t['id']} error while removing its worktree: {e!r}")
+    _tx_begin(conn)
+    finished = db.now()
     notify.send(
         f"#{t['id']} ✅ {t['title']} — done\n{verdict.get('summary','')}\n{merge_line}"
         f"branch {t['branch']} · {words.say('notify.done_tail', commits=n, where=where)}\n\nustabasi show {t['id']}",
         conn=conn, ticket_id=t["id"], kind="done", title=t["title"],
     )
+    _tx_begin(conn)
+    cur = db.get(conn, t["id"])
+    if cur is not None and ("merge" in allowed or cur["status"] != "cancelled"):
+        db.update(conn, t["id"], status="done", pid=None, finished_at=finished, merge_wait_since=None,
+                  checkout_held=None, escalation=None, ask=None)
 
 
 #: How every merge escalation starts; `_close_hand_merged` knows a merge block by it, which
@@ -6297,8 +6594,7 @@ def _account_signed_out(conn, t, cfg: dict, used: str, stage: str) -> None:
                                                    fix=fix, minutes=cfg["auth_retry_minutes"]),
                         conn=conn, ticket_id=t["id"], kind="auth", title=t["title"])
         return
-    limits = [v for v in account_limits(conn, cfg).values() if v]
-    until = min(limits) if limits else until
+    until = _shared_limit_until(conn, cfg, until)
     hhmm = notify.when(until)
     db.meta_set(conn, "paused_until", until)
     db.event(conn, t["id"], "auth", f"account {used} cannot sign in and no other account is free; "
@@ -6421,6 +6717,7 @@ def handle_finished(conn, t, cfg: dict) -> None:
         # a role on a Gemini model of its own goes to another Gemini account or waits for one,
         # by itself: never to Claude, and never a pause of the queue the Claude tickets run in
         own_model = gemini_role(cfg, card, stage)
+        pinned = bool(card.get("account"))
         # a window that reopens in a few minutes is worth waiting for: switching accounts
         # means moving the session across, and waiting costs nothing but the wait. It is this
         # ticket that waits, for the account its session is on, while another Claude account
@@ -6440,7 +6737,7 @@ def handle_finished(conn, t, cfg: dict) -> None:
                         conn=conn, ticket_id=t["id"], kind="limit", title=t["title"])
             return
         nxt = pick_account(conn, cfg, card, gemini=stage != "triage", role=stage)
-        if (stage == "worker" and t["worktree"] and not (own_model and not nxt)
+        if (stage == "worker" and t["worktree"] and not (own_model and not nxt) and not (pinned and not nxt)
                 and not (nxt and _session_file(cfg, t["session_id"], t["session_account"]))):
             # neither the session nor its transcript (`_handoff`) can travel to the next
             # account, so the next worker is a stranger: what this note says is the only thing
@@ -6482,8 +6779,7 @@ def handle_finished(conn, t, cfg: dict) -> None:
                                                    until=hhmm, stage=stage, model=model),
                         conn=conn, ticket_id=t["id"], kind="limit", title=t["title"])
             return
-        limits = [v for v in account_limits(conn, cfg).values() if v]
-        until = min(limits) if limits else until
+        until = _shared_limit_until(conn, cfg, until)
         hhmm = notify.when(until)
         # One pause is one notice: every ticket the pause catches, and every hourly retry
         # that is refused again, used to send its own "all accounts limited", which says
@@ -6599,6 +6895,10 @@ def handle_finished(conn, t, cfg: dict) -> None:
         base = f" with {t['base_branch']} merged in" if _base_check_pending(t) else ""
         db.event(conn, t["id"], "check", f"verify_cmd {'passed' if code == 0 else f'failed ({code})'}{base}")
         _note_flaky(conn, t, run_dir)
+        _tx_begin(conn)
+        t = db.get(conn, t["id"])
+        if t is None or t["status"] != "running" or t["stage"] != "check":
+            return
         if code == 0:
             _check_passed(conn, t, cfg)
             return
@@ -6620,22 +6920,29 @@ def handle_finished(conn, t, cfg: dict) -> None:
             else:
                 _requeue(conn, t, "verifier", next_round=False, note=None, source="supervisor")
             return
+        red_check = _last_check_red(conn, t)
+        if red_check is not None:
+            db.event(conn, t["id"], "verifier",
+                     f"refused to pass over a red mechanical check (exit {red_check[0]})")
+            _red_is_the_tickets(conn, t, cfg)
+            return
         unmet = [f for f in out.get("findings", []) if f.get("status") != "met"]
         defects = [str(d) for d in out.get("defects", []) if str(d).strip()]
         advisory = [str(m) for m in out.get("missing_tests", []) if str(m).strip()]
         # a defect or a criterion that is not `met` fails the ticket whatever the verdict field
         # says: the code review lists bugs there, and a `pass` beside one would merge the bug,
         # or the unfinished criterion, with the finding dropped unread
-        passing = not defects and not unmet
+        card_criteria = list(json.loads(t["card"]).get("done_criteria") or [])
+        passing = not defects and not unmet and (out.get("verdict") == "pass" or bool(out.get("findings")))
         if not passing:
             # stored as what happened: `show`, the panel and the lead out of rounds read it
             out = {**out, "verdict": "fail"}
+        out = {**out, "round": t["round"], "done_criteria": card_criteria}
         # No unmet finding is not the same as every criterion met: a verdict that never
         # mentions a criterion has not checked it. Night watch A5 (10 Oct 2026) found passes
         # accepted on findings that covered only part of the card. Only a pass is held to
         # it — a fail goes back to the worker either way.
-        skipped = uncovered_criteria(json.loads(t["card"]).get("done_criteria") or [],
-                                     out.get("findings")) if passing else []
+        skipped = uncovered_criteria(card_criteria, out.get("findings")) if passing else []
         if skipped and _coverage_rerun(conn, t, out, skipped):
             return
         db.update(conn, t["id"], verdict=out, crashes=0)
@@ -6809,7 +7116,8 @@ def _stuck_line(found: list[str]) -> str:
     return ""
 
 
-def _bounce(conn, t, cfg: dict, note: str, *, headline: list[str] | None = None, red: bool = False) -> None:
+def _bounce(conn, t, cfg: dict, note: str, *, headline: list[str] | None = None,
+            source: str = "verifier", red: bool = False) -> None:
     """Send the ticket back to the worker for another round, or escalate when out of rounds.
 
     `note` is the agent surface and keeps every detail. `headline` is the same news for
@@ -6819,14 +7127,15 @@ def _bounce(conn, t, cfg: dict, note: str, *, headline: list[str] | None = None,
     marked as one that does not merge as it stands (`_ended_red`).
     """
     if t["round"] >= cfg["max_rounds"]:
+        if note:
+            db.add_note(conn, t["id"], note, source)
         found = [str(h).strip() for h in (headline or []) if str(h).strip()]
         if red:
-            db.add_note(conn, t["id"], note, "verifier")
             db.update(conn, t["id"], red_round=t["round"])
             t = db.get(conn, t["id"])
         _to_ceiling_triage(conn, t, cfg, found)
         return
-    _requeue(conn, t, "worker", next_round=True, note=note, source="verifier")
+    _requeue(conn, t, "worker", next_round=True, note=note, source=source)
     _mark_fresh_round(conn, t, cfg)
 
 
@@ -6838,15 +7147,17 @@ def _ended_red(t) -> bool:
     return bool(t["red_round"]) and t["red_round"] == t["round"]
 
 
-def _ceiling_found(t) -> list[str]:
+def _ceiling_found(t, conn=None) -> list[str]:
     """The last verdict's findings as one-liners, the shape `_bounce` builds them in, behind
     the red check when the round ended on one: the verdict is then an earlier round's."""
     v = json.loads(t["verdict"] or "{}")
     found = [f.get("criterion") or f.get("detail") for f in v.get("findings", []) if f.get("status") != "met"]
     found += [f"defect: {d}" for d in v.get("defects", [])]
-    if _ended_red(t):
+    red_check = _last_check_red(conn, t) if conn is not None else None
+    if red_check is not None or _ended_red(t):
+        code = red_check[0] if red_check is not None else _red_check(t)[0]
         cmd = json.loads(t["card"]).get("verify_cmd")
-        found.insert(0, f"mechanical check `{cmd}` fails with exit {_red_check(t)[0]}")
+        found.insert(0, f"mechanical check `{cmd}` fails with exit {code}")
     return [str(h).strip() for h in found if str(h).strip()]
 
 
@@ -6889,12 +7200,16 @@ def _finish_ceiling(conn, t, cfg: dict, out: dict) -> None:
     owner's question otherwise."""
     decision = str(out.get("decision") or "").strip()
     reason = notify.one_line(out.get("reason", ""), 240)
-    red = decision == "accept" and _ended_red(t)
+    red_check = _last_check_red(conn, t)
+    red_code = red_check[0] if red_check is not None else (_red_check(t)[0] if _ended_red(t) else None)
+    red = decision == "accept" and red_code is not None
     if red:
         cmd = json.loads(t["card"]).get("verify_cmd")
         decision = "ask" if _ceiling_retry_used(t) else "retry"
         db.event(conn, t["id"], "triage", f"accept refused: round {t['round']} ended on a red `{cmd}`, and red "
                                           f"work does not merge; {'the owner decides' if decision == 'ask' else 'one narrowed round'}")
+        log(f"#{t['id']} ceiling triage asked to accept over a red check (exit {red_code}); "
+            f"{'escalating' if decision == 'ask' else 'retrying once'}")
         out = {**out, "note": f"Make `{cmd}` pass (the note that starts `Mechanical check` has its output). "
                               "Everything else is out of scope.", "question": ""}
     if decision == "retry" and _ceiling_retry_used(t):
@@ -6905,7 +7220,10 @@ def _finish_ceiling(conn, t, cfg: dict, out: dict) -> None:
         return
     db.update(conn, t["id"], triage={"kind": "ceiling", "decision": decision, "reason": reason,
                                      "round": t["round"]}, crashes=0)
-    db.add_note(conn, t["id"], f"Lead, after {t['round']} rounds: {decision} — {reason}", "triage")
+    lead_head = (f"Lead, after {t['round']} rounds: {decision} "
+                 f"(refused accept: the last mechanical check failed, exit {red_code})"
+                 if red else f"Lead, after {t['round']} rounds: {decision}")
+    db.add_note(conn, t["id"], f"{lead_head} — {reason}", "triage")
     if decision == "accept":
         db.event(conn, t["id"], "triage", f"accepted after {t['round']} rounds: {reason}")
         log(f"#{t['id']} ceiling triage: accept")
@@ -6920,10 +7238,10 @@ def _finish_ceiling(conn, t, cfg: dict, out: dict) -> None:
         return
     # an accept that was refused has no question of its own, and its reason argues for the
     # merge: the owner gets the usual choice of a ticket out of rounds instead
-    question = notify.one_line(out.get("question", ""), 200) or (None if red else reason)
+    question = notify.one_line(out.get("question", ""), 200) or (None if red_code is not None else reason)
     db.event(conn, t["id"], "triage", f"left for the owner: {question or 'go on, narrow it or drop it'}")
     log(f"#{t['id']} ceiling triage: ask")
-    _escalate_ceiling(conn, t, _ceiling_found(t), question)
+    _escalate_ceiling(conn, t, _ceiling_found(t, conn), question or None)
 
 
 #: what a test runner prints when a test has failed: unittest (`FAIL: test_x`, `ERROR:`,
@@ -7276,21 +7594,33 @@ def reminder_due(conn, t, cfg: dict, now: float) -> int | None:
 
 def _check_reminders(conn, cfg: dict) -> None:
     """Keep asking while a red ticket sits unanswered. One message per pass at most."""
-    now = db.now()
-    for t in db.all_tickets(conn, ("blocked", "failed")):
+    for snap in db.all_tickets(conn, ("blocked", "failed")):
+        _tx_begin(conn)
+        t = db.get(conn, snap["id"])
+        now = db.now()
+        if t is None:
+            _tx_commit(conn)
+            continue
         n = reminder_due(conn, t, cfg, now)
         if not n:
+            _tx_commit(conn)
             continue
         anchor = reminder_anchor(conn, t) or now
-        msg = notify.escalation_message(
-            t["id"], t["title"], t["status"], t["escalation"] or words.say("notify.no_detail_recorded"),
-            reminder=n, reminder_max=reminders_for(t, cfg), waiting=_fmt_wait(now - anchor))
-        notify.send(msg, conn=conn, ticket_id=t["id"], kind="reminder", title=t["title"])
         total = reminders_for(t, cfg)
-        db.event(conn, t["id"], "reminder", words.say("events.reminder", n=n, total=total,
-                                                      waiting=_fmt_wait(now - anchor))
-                 + (words.say("events.reminder_device") if _needs_device(t) else ""))
-        log(f"#{t['id']} reminder {n}/{total} ({t['status']}, {_fmt_wait(now - anchor)} unanswered)")
+        waiting = _fmt_wait(now - anchor)
+        msg = notify.escalation_message(
+            t["id"], t["title"], t["status"],
+            t["ask"] or t["escalation"] or words.say("notify.no_detail_recorded"),
+            reminder=n, reminder_max=total, waiting=waiting)
+        notify.send(msg, conn=conn, ticket_id=t["id"], kind="reminder", title=t["title"])
+        _tx_begin(conn)
+        cur = db.get(conn, snap["id"])
+        if cur is not None and cur["status"] in ("blocked", "failed") and not _answered_since(cur, anchor):
+            db.event(conn, cur["id"], "reminder", words.say("events.reminder", n=n, total=total,
+                                                            waiting=waiting)
+                     + (words.say("events.reminder_device") if _needs_device(cur) else ""))
+            log(f"#{cur['id']} reminder {n}/{total} ({cur['status']}, {waiting} unanswered)")
+        _tx_commit(conn)
 
 
 def _reminders_are_over(conn, t, cfg: dict, now: float) -> str | None:
@@ -7325,19 +7655,29 @@ def _check_last_call(conn, cfg: dict) -> None:
     quiet was deliberate — reminder spam is worse — but silence and forgetting look identical
     from a phone, so the run ends with a sentence that says which it is.
     """
-    now = db.now()
-    for t in db.all_tickets(conn, ("blocked", "failed")):
+    for snap in db.all_tickets(conn, ("blocked", "failed")):
+        _tx_begin(conn)
+        t = db.get(conn, snap["id"])
+        now = db.now()
+        if t is None or t["status"] not in ("blocked", "failed"):
+            _tx_commit(conn)
+            continue
         why = _reminders_are_over(conn, t, cfg, now)
         anchor = reminder_anchor(conn, t)
         if not why or db.notifications_since(conn, t["id"], "last_call", anchor):
+            _tx_commit(conn)
             continue
         notify.send(
             f"#{t['id']} 🔕 {t['title']} — {words.say('notify.last_call', why=why)}\n"
             f"{notify.one_line(notify.questions_cut(t['escalation'] or words.say('notify.no_detail')), 220)}\n\n"
             f"{words.say('notify.last_call_how', id=t['id'])}",
             conn=conn, ticket_id=t["id"], kind="last_call", title=t["title"])
-        db.event(conn, t["id"], "last_call", words.say("events.last_call", why=why))
-        log(f"#{t['id']} reminders over ({why})")
+        _tx_begin(conn)
+        cur = db.get(conn, snap["id"])
+        if cur is not None and cur["status"] in ("blocked", "failed") and not _answered_since(cur, anchor):
+            db.event(conn, cur["id"], "last_call", words.say("events.last_call", why=why))
+            log(f"#{cur['id']} reminders over ({why})")
+        _tx_commit(conn)
 
 
 def _check_red_digest(conn, cfg: dict) -> None:
@@ -7369,15 +7709,22 @@ def _check_red_digest(conn, cfg: dict) -> None:
 
 
 def _check_deadlines(conn) -> None:
-    now = db.now()
-    for t in db.all_tickets(conn, ("queued", "running")):
-        if t["deadline_at"] and now > t["deadline_at"] and not db.meta_get(conn, f"deadline_notified_{t['id']}"):
-            db.meta_set(conn, f"deadline_notified_{t['id']}", "1")
-            db.event(conn, t["id"], "deadline", words.say("events.deadline"))
-            notify.send(f"#{t['id']} ⏰ {t['title']} — "
-                        + words.say("notify.deadline", status=t["status"], stage=t["stage"], round=t["round"])
-                        + f"\n\n{notify.answer_line(t['id'])}\n{notify.detail_line(t['id'])}",
-                        conn=conn, ticket_id=t["id"], kind="deadline", title=t["title"])
+    for snap in db.all_tickets(conn, ("queued", "running")):
+        _tx_begin(conn)
+        t = db.get(conn, snap["id"])
+        now = db.now()
+        if (t is None or t["status"] not in ("queued", "running")
+                or not t["deadline_at"] or now <= t["deadline_at"]
+                or db.meta_get(conn, f"deadline_notified_{t['id']}")):
+            _tx_commit(conn)
+            continue
+        db.meta_set(conn, f"deadline_notified_{t['id']}", "1")
+        db.event(conn, t["id"], "deadline", words.say("events.deadline"))
+        notify.send(f"#{t['id']} ⏰ {t['title']} — "
+                    + words.say("notify.deadline", status=t["status"], stage=t["stage"], round=t["round"])
+                    + f"\n\n{notify.answer_line(t['id'])}\n{notify.detail_line(t['id'])}",
+                    conn=conn, ticket_id=t["id"], kind="deadline", title=t["title"])
+        _tx_commit(conn)
 
 
 # ---------------------------------------------------------------- deliveries
@@ -7564,7 +7911,7 @@ def _start_delivery(conn, cfg: dict, d: dict, st: dict) -> None:
                     "PYTHONPATH": str(config.REPO_DIR)}}
     if cfg.get("nudge", True):
         spec["nudge"] = [sys.executable, "-m", "ustabasi.cli", "tick"]
-    (run_dir / "cmd.json").write_text(json.dumps(spec, ensure_ascii=False))
+    _write_private(run_dir / "cmd.json", json.dumps(spec, ensure_ascii=False))
     proc = subprocess.Popen(
         [sys.executable, "-m", "ustabasi.wrap", str(run_dir)],
         cwd=str(config.REPO_DIR),
@@ -7730,7 +8077,7 @@ def _start_install_retry(conn, cfg: dict, d: dict, st: dict) -> None:
                     "PYTHONPATH": str(config.REPO_DIR)}}
     if cfg.get("nudge", True):
         spec["nudge"] = [sys.executable, "-m", "ustabasi.cli", "tick"]
-    (run_dir / "cmd.json").write_text(json.dumps(spec, ensure_ascii=False))
+    _write_private(run_dir / "cmd.json", json.dumps(spec, ensure_ascii=False))
     proc = subprocess.Popen(
         [sys.executable, "-m", "ustabasi.wrap", str(run_dir)],
         cwd=str(config.REPO_DIR),
@@ -8687,7 +9034,7 @@ def _orphan_worktrees(conn) -> list[Path]:
             continue
         if repo not in known:
             r = subprocess.run(["git", "-C", repo, "worktree", "list", "--porcelain"],
-                               capture_output=True, text=True)
+                               capture_output=True, encoding="utf-8", errors="replace")
             known[repo] = None if r.returncode != 0 else {
                 Path(line[len("worktree "):]).resolve()
                 for line in r.stdout.splitlines() if line.startswith("worktree ")}
@@ -8735,12 +9082,14 @@ def _docker_cleanup(conn, cfg: dict) -> int:
     The bytes freed, as the volume's free space measures it."""
     if not cfg.get("disk_docker_prune") or not shutil.which("docker"):
         return 0
+    _tx_commit(conn)
     before = shutil.disk_usage(config.paths()["state"]).free
 
     def docker(*args: str) -> subprocess.CompletedProcess:
         return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=600)
 
     if docker("info", "--format", "{{.ID}}").returncode != 0:
+        _tx_begin(conn)
         db.event(conn, None, "disk", "Docker cleanup skipped: the Docker daemon is not running")
         return 0
     docker("builder", "prune", "-a", "-f")
@@ -8755,6 +9104,7 @@ def _docker_cleanup(conn, cfg: dict) -> int:
     freed = max(0, shutil.disk_usage(config.paths()["state"]).free - before)
     msg = f"Docker cleanup: build cache pruned, {removed} pushed image(s) removed, {_gb(freed)} freed"
     log(msg)
+    _tx_begin(conn)
     db.event(conn, None, "disk", msg)
     return freed
 
@@ -8897,77 +9247,137 @@ def tick() -> None:
     p["heartbeat"].write_text(str(time.time()))
     net.reset()                 # one probe a tick at most, shared by everything below
     with db.tx() as conn:
+        _tx_begin(conn)
         db.meta_set(conn, "last_tick", db.now())
-        for t in db.all_tickets(conn, ("running",)):
+        _tx_commit(conn)
+        # Warm any signed-in Gemini account's usage cache before per-ticket transactions start,
+        # so `account_limits` inside ticket handlers never needs to release `BEGIN IMMEDIATE`.
+        for a in gemini_accounts(cfg):
+            until = db.meta_get(conn, f"limit_until:{a['name']}")
+            if not (until and db.now() < float(until)):
+                _gemini_usage_state(cfg, a)
+        for snap in db.all_tickets(conn, ("running",)):
+            _tx_begin(conn)
+            t = db.get(conn, snap["id"])
+            if t is None or t["status"] != "running":
+                _tx_commit(conn)
+                continue
             try:
                 _check_running(conn, t, cfg)
             except Exception as e:  # noqa: BLE001
                 log(f"#{t['id']} error while checking: {e!r}")
-                db.event(conn, t["id"], "error", repr(e))
+                _tx_begin(conn)
+                if db.get(conn, t["id"]) is not None:
+                    db.event(conn, t["id"], "error", repr(e))
+            _tx_commit(conn)
         # before the worktrees go: a leftover is easiest to tell by a cwd that still exists
         try:
+            _tx_begin(conn)
             _sweep_leftovers(conn)
         except Exception as e:  # noqa: BLE001
             log(f"error while sweeping leftover processes: {e!r}")
+        _tx_commit(conn)
         try:
+            _tx_begin(conn)
             _nag_leftovers(conn, cfg)
         except Exception as e:  # noqa: BLE001
             log(f"error while reporting leftover processes: {e!r}")
+        _tx_commit(conn)
+        _tx_begin(conn)
         _sweep_worktrees(conn)
+        _tx_commit(conn)
         try:
+            _tx_begin(conn)
             _sweep_simulators(conn, cfg)
         except Exception as e:  # noqa: BLE001
             log(f"error while sweeping simulators: {e!r}")
+        _tx_commit(conn)
         try:
+            _tx_begin(conn)
             _one_simulator(conn, cfg)
         except Exception as e:  # noqa: BLE001
             log(f"error while keeping to one booted simulator: {e!r}")
+        _tx_commit(conn)
         try:
+            _tx_begin(conn)
             _signed_in_elsewhere(conn, cfg)
         except Exception as e:  # noqa: BLE001
             log(f"error while checking sign-ins in Divan: {e!r}")
-        _check_deadlines(conn)
-        _check_reminders(conn, cfg)
-        _check_last_call(conn, cfg)
-        _check_red_digest(conn, cfg)
-        _close_hand_merged(conn)
+        _tx_commit(conn)
+        for step in (
+            lambda: _check_deadlines(conn),
+            lambda: _check_reminders(conn, cfg),
+            lambda: _check_last_call(conn, cfg),
+            lambda: _check_red_digest(conn, cfg),
+            lambda: _close_hand_merged(conn),
+        ):
+            _tx_begin(conn)
+            step()
+            _tx_commit(conn)
         _retry_merges(conn, cfg)
-        _check_held_checkouts(conn, cfg)
-        _check_deliveries(conn, cfg)
-        _check_ci(conn, cfg)
+        _tx_commit(conn)
+        for step in (
+            lambda: _check_held_checkouts(conn, cfg),
+            lambda: _check_deliveries(conn, cfg),
+            lambda: _check_ci(conn, cfg),
+        ):
+            _tx_begin(conn)
+            step()
+            _tx_commit(conn)
         # every pass, paused or offline: the episode's clock, its cleanup and its one message
         # do not wait for the queue to be able to start something
         try:
+            _tx_begin(conn)
             low = disk_gate(conn, cfg)
         except Exception as e:  # noqa: BLE001
             log(f"error in the disk gate: {e!r}")
             low = disk_low(cfg)
+        _tx_commit(conn)
         try:
+            _tx_begin(conn)
             flat = battery_gate(conn, cfg)
         except Exception as e:  # noqa: BLE001
             log(f"error in the battery gate: {e!r}")
             flat = None
+        _tx_commit(conn)
         # before the usage pause: the messages an outage swallowed go out on the first tick
         # the network is back, paused queue or not; and while it is down nothing starts,
         # since every run would only die of it
+        _tx_begin(conn)
         offline = network_gate(conn)
+        _tx_commit(conn)
         if offline is not None:
             log(f"network down since {notify.when(offline)}; nothing started")
             return
         # A queue pause holds the tickets that run on the shared accounts (`on_shared_accounts`)
         # until a usage window reopens; a ticket pinned to a free account, a role on a Gemini
         # model of its own and a check start as ever.
+        _tx_begin(conn)
         paused = shared_pause(conn)
+        _tx_commit(conn)
         if paused:
             # a queue pause is the "no account to give triage" case found one step earlier,
             # and a ticket already waiting for triage would otherwise sit on a block nobody
             # has been told about until the usage window reopens
-            for t in db.all_tickets(conn, ("queued",)):
-                if t["stage"] == "triage":
-                    _triage_failed(conn, t, "queue paused: no Claude account available")
+            for snap in db.all_tickets(conn, ("queued",)):
+                _tx_begin(conn)
+                t = db.get(conn, snap["id"])
+                if t is not None and t["status"] == "queued" and t["stage"] == "triage":
+                    t_card = json.loads(t["card"])
+                    if not (t_card.get("account") and pick_account(
+                            conn, cfg, t_card, gemini=False,
+                            folder=t["worktree"] or t["repo"], role="triage") is not None):
+                        _tx_begin(conn)
+                        t = db.get(conn, snap["id"])
+                        if t is not None and t["status"] == "queued" and t["stage"] == "triage":
+                            _triage_failed(conn, t, "queue paused: no Claude account available")
+                _tx_commit(conn)
             log(f"paused until {notify.when(paused)} for the tickets on the shared accounts")
-        elif db.meta_get(conn, "paused_until"):
-            db.meta_set(conn, "paused_until", None)
+        else:
+            _tx_begin(conn)
+            if db.meta_get(conn, "paused_until"):
+                db.meta_set(conn, "paused_until", None)
+            _tx_commit(conn)
         # after the pause, so a paused queue on a full disk still frees its triage tickets;
         # before any start, and only starts: everything above (reaping, merges) runs as usual
         if low is not None:
@@ -8982,11 +9392,18 @@ def tick() -> None:
         load = load1()              # once a pass: every start below is judged on the same number
         held = [f"#{t['id']} {wait}" for t in db.all_tickets(conn, ("queued",))
                 if (wait := landing_marker(conn, t))]   # waiting in the merge stage, slots or not
-        for t in db.all_tickets(conn, ("queued",)):
+        for snap in db.all_tickets(conn, ("queued",)):
             if running >= cfg["slots"]:
                 break
+            _tx_begin(conn)
+            t = db.get(conn, snap["id"])
+            if t is None or t["status"] != "queued":
+                _tx_commit(conn)
+                continue
             if t["stage"] == "merge":
+                _tx_commit(conn)
                 continue            # _retry_merges' business, above
+            card = json.loads(t["card"])
             hold = hold_reason(conn, t)
             if not hold and t["stage"] == "check":
                 holder = check_lock_wait(conn, cfg, t)
@@ -9002,46 +9419,70 @@ def tick() -> None:
                 hold = f"{t['stage']} waits for the shared accounts (paused until {notify.when(paused)})"
             if hold:
                 # not a block: skipped, not broken out of, so the tickets behind it still run
+                _tx_commit(conn)
                 held.append(f"#{t['id']} {hold}")
                 continue
-            if t["stage"] != "check" and pick_account(conn, cfg, json.loads(t["card"]), gemini=t["stage"] != "triage",
+            if t["stage"] != "check" and pick_account(conn, cfg, card, gemini=t["stage"] != "triage",
                                                       folder=t["worktree"] or t["repo"], role=t["stage"]) is None:
+                _tx_begin(conn)
+                t = db.get(conn, snap["id"])
+                if t is None or t["status"] != "queued":
+                    _tx_commit(conn)
+                    continue
                 if t["stage"] == "triage":
                     # a blocked ticket waiting behind a queue pause helps nobody: ask the owner now
                     _triage_failed(conn, t, "no Claude account available")
+                    _tx_commit(conn)
                     continue
-                if gemini_role(cfg, json.loads(t["card"]), t["stage"]):
+                if gemini_role(cfg, card, t["stage"]):
                     # a role on a Gemini model waits for a Gemini account by itself: the
                     # tickets behind it run on Claude meanwhile, and the queue is not paused
+                    _tx_commit(conn)
                     held.append(f"#{t['id']} {t['stage']} waits for a Gemini account")
                     continue
-                if _waits_for_its_account(json.loads(t["card"])):
+                if _waits_for_its_account(card):
                     # pinned to an account that is limited: that account holds this ticket
                     # and no other, the tickets behind it run on the accounts still free
-                    held.append(f"#{t['id']} waits for account {json.loads(t['card']).get('account')}")
+                    _tx_commit(conn)
+                    held.append(f"#{t['id']} waits for account {card.get('account')}")
                     continue
                 # nothing free for the tickets on the shared accounts: they wait, from here on
                 # in this pass too, and a pinned ticket or an own-model role behind them still starts
-                limits = [v for v in account_limits(conn, cfg).values() if v]
-                if limits:
-                    db.meta_set(conn, "paused_until", min(limits))
-                    paused = min(limits)
+                pause_to = _shared_limit_until(conn, cfg)
+                _tx_begin(conn)
+                if pause_to:
+                    db.meta_set(conn, "paused_until", pause_to)
+                    paused = pause_to
+                _tx_commit(conn)
                 log("all shared accounts limited; only pinned tickets and own-model roles start")
                 held.append(f"#{t['id']} {t['stage']} waits for the shared accounts")
+                continue
+            _tx_begin(conn)
+            t = db.get(conn, snap["id"])
+            if t is None or t["status"] != "queued":
+                _tx_commit(conn)
                 continue
             try:
                 start_stage(conn, t, cfg)
                 running += 1
             except Exception as e:  # noqa: BLE001
                 log(f"#{t['id']} failed to start {t['stage']}: {e!r}")
-                if t["stage"] == "triage":
-                    # a triage that cannot even start is not a failed ticket: it is the old path
-                    _triage_failed(conn, t, f"could not start triage: {e}")
-                else:
-                    _gave_up(conn, t, f"could not start {t['stage']}: {e}")
+                _tx_begin(conn)
+                t = db.get(conn, snap["id"])
+                if t is not None and t["status"] == "queued":
+                    if t["stage"] == "triage":
+                        # a triage that cannot even start is not a failed ticket: it is the old path
+                        _triage_failed(conn, t, f"could not start triage: {e}")
+                    else:
+                        _gave_up(conn, t, f"could not start {t['stage']}: {e}")
+            _tx_commit(conn)
+        _tx_begin(conn)
         running = _start_pending_local_ci(conn, cfg, running=running, load=load, held=held)
+        _tx_commit(conn)
         if held:
             # one line a tick, not a note and not an event: a ticket that merely waits its
             # turn must leave the ticket itself untouched
             log("waiting: " + " · ".join(held))
+        _tx_begin(conn)
         _check_jam(conn, cfg)
+        _tx_commit(conn)

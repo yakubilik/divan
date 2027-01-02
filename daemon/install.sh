@@ -91,6 +91,11 @@ fi
 (umask 077 && mkdir -p "$DIVAN_HOME/logs") && chmod 700 "$DIVAN_HOME"
 SUFFIX=$("$VENV/bin/python" -c 'import hashlib, os, pathlib; b = (pathlib.Path.home().expanduser().resolve() / ".divan"); t = pathlib.Path(os.environ["DIVAN_HOME"]).expanduser().resolve(); print("" if t == b else hashlib.sha256(str(t).encode("utf-8")).hexdigest()[:8])')
 BIN="$VENV/bin/divan"
+# The data home holds the chats' database and the logs: private from the start.
+# (`mkdir -p -m` would give the mode to the last folder only, so it is made alone.)
+if [ ! -d "$DIVAN_HOME" ]; then
+  mkdir -p "$(dirname "$DIVAN_HOME")" && mkdir -m 700 "$DIVAN_HOME"
+fi
 case "$(uname -s)" in
   Darwin)
     LABEL="com.yakup.divan${SUFFIX:+.$SUFFIX}"

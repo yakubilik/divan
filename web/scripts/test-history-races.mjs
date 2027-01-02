@@ -5,9 +5,10 @@ import { historyPage } from './chat-history-fixture.mjs';
 import { resolve } from 'node:path';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { build, page, web } from './mount-panel.mjs';
+import { page, web } from './mount-panel.mjs';
+import { panelBuild } from './panel-build.mjs';
 
-const { out, load: loadOut } = build('history-races');
+const { out, load: loadOut } = panelBuild('history-races');
 const { dom } = await page('http://localhost/', '<div id="root"></div>');
 globalThis.fetch = async () => { throw new Error('Network forbidden in this test'); };
 globalThis.WebSocket = class { constructor() { throw new Error('Sockets forbidden in this test'); } };
@@ -402,7 +403,7 @@ try {
   assert.equal(fleet().hosts[host].archiveCursor, 70);
 
   patchHost({ archiveMore: true, archiveCursor: 70 });
-  useFleet.setState({ focus: host, allHosts: false });
+  useFleet.setState({ ready: true, focus: host, allHosts: false });
   client.call = async () => ({ chats: [row('oldest', { archived: 1, updated_at: 50 })], more: false });
   await act(async () => root.render(React.createElement(Sidebar, { onSelect() {}, onNewChat() {} })));
   const archiveButton = [...document.querySelectorAll('button')].find((b) => b.textContent.includes('Archive'));

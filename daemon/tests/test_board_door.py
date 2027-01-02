@@ -99,8 +99,9 @@ def persons_daemon(monkeypatch, tmp_path):
         monkeypatch.setattr(servermod, "DB_PATH", tmp_path / "person.sqlite")
         cfg = Config.load()
         cfg.refresh_tunnel()
-        cfg.demo, cfg.board_home = True, str(home)
+        cfg.demo, cfg.board_home = False, str(home)
         srv = Server(cfg)
+        srv._versions = {p: None for p in servermod.PROVIDERS}
         made.append(srv)
 
         async def ask(typ, data=None):

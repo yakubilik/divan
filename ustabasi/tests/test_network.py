@@ -238,6 +238,42 @@ class ResendAfterOutageTest(NetCase):
         self.assertEqual(len(texts), 2, texts)              # "another" itself, then its resend
         self.assertTrue(all("lost" not in t for t in texts), texts)
 
+    def test_no_configured_path_returns_false_triggers_deadman_fallback_and_keeps_resend_unmarked(self):
+        self._cfg(notify_cmd=[], divan_push_cmd=[])
+        code = (
+            "from ustabasi import db, notify\n"
+            "with db.tx() as conn:\n"
+            "    ok = notify.send('unconfigured alert', conn=conn, ticket_id=None, kind='blocked')\n"
+            "assert ok is False, f'expected False when no path delivered, got {ok}'\n"
+        )
+        subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=self.net("down"), check=True)
+        self.assertIsNone(self.meta("net_down_since"), "unconfigured delivery must not open a network outage")
+        self.assertEqual(self.rows()[0]["ok"], 0)
+
+        # If an outage opened by a run later closes while still no path is configured, resend keeps ok=0.
+        conn = self.db()
+        now = time.time()
+        conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('net_down_since', ?)", (str(now - 120),))
+        conn.execute("UPDATE notifications SET ts=? WHERE id=?", (now - 60, self.rows()[0]["id"]))
+        conn.commit()
+        conn.close()
+        self.cli("tick", env=self.net("up"))
+        self.assertEqual(self.rows()[0]["ok"], 0, "resend marked an undelivered notification as ok=1")
+
+        # deadman.sh runs USTABASI_NOTIFY_FALLBACK when python3 -m ustabasi.notify fails to deliver.
+        hb = self.state / "supervisor.heartbeat"
+        old = time.time() - 3600
+        hb.write_text(str(int(old)))
+        os.utime(hb, (old, old))
+        fallback_mark = self.tmp / "deadman-fallback-ran"
+        deadman_env = {
+            **self.net("up"),
+            "USTABASI_NOTIFY_FALLBACK": f"touch {str(fallback_mark)!r}",
+        }
+        subprocess.run(["/bin/sh", str(ROOT / "bin" / "deadman.sh"), "1"], cwd=ROOT, env=deadman_env,
+                       check=True, capture_output=True, text=True)
+        self.assertTrue(fallback_mark.exists(), "deadman.sh suppressed USTABASI_NOTIFY_FALLBACK without delivering")
+
 
 if __name__ == "__main__":
     unittest.main()

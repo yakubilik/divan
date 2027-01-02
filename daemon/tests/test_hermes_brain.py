@@ -22,7 +22,7 @@ import pytest
 
 from divan import agents, held, hermes, widgets
 from divan.providers.base import ProviderConfig
-from divan.providers.claude import ClaudeProvider
+from divan.providers.claude import ClaudeProvider, appended
 
 #: Every chat's widgets (`widgets.py`): never asked about, Hermes or not.
 DRAWN = {f"mcp__{widgets.SERVER}__{t}" for t in widgets.TOOLS}
@@ -172,7 +172,7 @@ def test_a_hermes_chat_on_claude_gets_hermes_itself(monkeypatch, tmp_path):
     assert srv["env"] == {"DIVAN_CHAT_ID": "chat-1", "DIVAN_HERMES_SESSIONS": str(hermes.sessions_file()),
                           **{k: os.environ[k] for k in hermes.HOME_ENV if os.environ.get(k)}}
     # Hermes's own sections, in Hermes's order, after who the agent is here
-    text = o.system_prompt["append"]
+    text = appended(o)
     marks = ["You are Hermes", "MEMORY GUIDANCE. SKILLS GUIDANCE.", "MEMORY BLOCK", "PROFILE BLOCK",
              "<available_skills>", "Do not open one to be safe"]
     assert [text.index(m) for m in marks] == sorted(text.index(m) for m in marks)
@@ -192,7 +192,7 @@ def test_a_store_hermes_has_turned_off_is_not_in_the_prompt(monkeypatch, tmp_pat
     _install(tmp_path, monkeypatch, profile=False)
     p = _claude(tmp_path)
     asyncio.run(p._prepare())
-    text = p._options().system_prompt["append"]
+    text = appended(p._options())
     assert "MEMORY BLOCK" in text and "PROFILE BLOCK" not in text
 
 
@@ -215,7 +215,7 @@ def test_without_an_install_it_knows_the_chat_is_what_it_was(monkeypatch, tmp_pa
     asyncio.run(p._prepare())
     o = p._options()
     assert set(o.mcp_servers) == {widgets.SERVER} and o.plugins == [{"type": "local", "path": plugin}]
-    assert "divan:arxiv" in o.system_prompt["append"]
+    assert "divan:arxiv" in appended(o)
     # and nothing is allowed unasked on the strength of an install that is not there,
     # nor Claude Code's memory taken away for a memory that is not there
     assert p._session_allow == DRAWN and "CLAUDE_CODE_DISABLE_AUTO_MEMORY" not in o.env
@@ -246,7 +246,7 @@ def test_each_start_asks_again(monkeypatch, tmp_path):
     asyncio.run(p._prepare())
     o = p._options()
     assert set(o.mcp_servers) == {widgets.SERVER} and o.plugins == [{"type": "local", "path": plugin}]
-    assert "divan:arxiv" in o.system_prompt["append"]
+    assert "divan:arxiv" in appended(o)
 
 
 def _shared(root: Path, monkeypatch, facts: str | None = "run") -> Path:
@@ -319,7 +319,7 @@ def test_only_the_hermes_this_app_installed_is_changed(monkeypatch, tmp_path, ag
     p = _claude(tmp_path, agent=agent, installed=installed)
     asyncio.run(p._prepare())
     o = p._options()
-    assert set(o.mcp_servers) == {widgets.SERVER} and "divan:arxiv" in o.system_prompt["append"]
+    assert set(o.mcp_servers) == {widgets.SERVER} and "divan:arxiv" in appended(o)
 
 
 @pytest.mark.skipif(not held.enabled(), reason="held CLIs are unix-only")
@@ -500,8 +500,19 @@ def test_a_review_is_due_on_hermes_counters():
 
 
 FAKE_REVIEW_CLI = '''#!%s
+# A `codex app-server` that answers a review's requests and does nothing in its turn.
 import json, sys
-json.dump(sys.argv[1:], open(%r, "w"))
+seen = {"argv": sys.argv[1:], "requests": []}
+json.dump(seen, open(%r, "w"))
+for line in sys.stdin:
+    m = json.loads(line)
+    seen["requests"].append(m)
+    json.dump(seen, open(%r, "w"))
+    result = {"thread/fork": {"thread": {"id": "fork-1"}}, "turn/start": {"turn": {"id": "t1"}}}
+    if "id" in m:
+        print(json.dumps({"id": m["id"], "result": result.get(m.get("method"), {})}), flush=True)
+    if m.get("method") == "turn/start":
+        print(json.dumps({"method": "turn/completed", "params": {"turn": {"id": "t1", "status": "completed"}}}), flush=True)
 '''
 
 
@@ -519,8 +530,8 @@ def test_a_claude_review_is_the_chat_itself_with_tools_refused_where_called(tmp_
         p.cfg.mcp_servers = {"divan-hermes": {"command": "hermes-python", "args": ["host.py", "serve"], "env": {}}}
         p._session_id = "sess-1"
         chat, review = p._options(), p._review_options(srv)
-        assert (review.system_prompt, review.model, review.permission_mode, review.tools) == \
-               (chat.system_prompt, chat.model, chat.permission_mode, chat.tools)
+        assert (review.system_prompt, appended(review), review.model, review.permission_mode, review.tools) == \
+               (chat.system_prompt, appended(chat), chat.model, chat.permission_mode, chat.tools)
         assert set(review.mcp_servers) == set(chat.mcp_servers)
         assert review.mcp_servers["divan-hermes"]["env"] == {"DIVAN_HERMES_REVIEW": "memory"}
         assert review.resume == "sess-1" and review.fork_session
@@ -618,7 +629,7 @@ def test_a_codex_review_runs_beside_none_of_the_persons_servers(monkeypatch, tmp
 
     seen = tmp_path / "argv.json"
     cli = tmp_path / "codex"
-    cli.write_text(FAKE_REVIEW_CLI % (sys.executable, str(seen)), encoding="utf-8")
+    cli.write_text(FAKE_REVIEW_CLI % (sys.executable, str(seen), str(seen)), encoding="utf-8")
     cli.chmod(cli.stat().st_mode | stat.S_IXUSR)
     def find_cli(name):
         assert name == "codex"
@@ -637,9 +648,11 @@ def test_a_codex_review_runs_beside_none_of_the_persons_servers(monkeypatch, tmp
 
     (home / "config.toml").write_text('[mcp_servers.github]\ncommand = "gh"\n', encoding="utf-8")
     assert asyncio.run(p.review("PROMPT", srv)) == []
-    argv = json.loads(seen.read_text())
-    assert argv[:2] == ["exec", "fork"] and "--ephemeral" in argv and argv[-2:] == ["thread-1", "PROMPT"]
-    assert "mcp_servers.github.enabled=false" in argv
+    got = json.loads(seen.read_text())
+    argv, asked = got["argv"], {m.get("method"): m.get("params") for m in got["requests"]}
+    assert argv[0] == "app-server" and "mcp_servers.github.enabled=false" in argv
+    assert asked["thread/fork"]["threadId"] == "thread-1" and asked["thread/fork"]["ephemeral"] is True
+    assert asked["turn/start"]["threadId"] == "fork-1" and asked["turn/start"]["input"][0]["text"] == "PROMPT"
 
     seen.unlink()
     (home / "config.toml").write_text('[mcp_servers."my.server"]\ncommand = "x"\n', encoding="utf-8")

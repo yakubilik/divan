@@ -11,7 +11,8 @@
  */
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { build, page, web } from './mount-panel.mjs';
+import { page, web } from './mount-panel.mjs';
+import { panelBuild } from './panel-build.mjs';
 
 let failures = 0;
 function ok(name, cond, detail) {
@@ -21,7 +22,7 @@ function ok(name, cond, detail) {
 }
 function group(name) { console.log(`── ${name}`); }
 
-const { out, load } = build('asking');
+const { out, load } = panelBuild('asking');
 const { dom, w } = await page();
 process.on('unhandledRejection', () => {});
 

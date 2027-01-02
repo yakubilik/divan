@@ -80,6 +80,19 @@ try {
   check('all passing exits 0', p.status === 0, p.out);
   check('and ran every non-ui file', existsSync(join(marks, 'p-a')) && existsSync(join(marks, 'p-b')));
   check('and says how many passed', /2 web test files passed/.test(p.out), p.out);
+
+  const sharedBuild = join(tmp, 'shared-build');
+  fixture(sharedBuild, {
+    'test-1.mjs': 'console.log("id1=" + (process.env.PANEL_BUILD || ""));',
+    'test-2.mjs': 'console.log("id2=" + (process.env.PANEL_BUILD || ""));',
+  });
+  const sb1 = run(['web', '--dir', sharedBuild], tmp);
+  const id1 = sb1.out.match(/id1=([^\s]+)/)?.[1] ?? '';
+  const id2 = sb1.out.match(/id2=([^\s]+)/)?.[1] ?? '';
+  const sb2 = run(['web', '--dir', sharedBuild], tmp);
+  const nextId = sb2.out.match(/id1=([^\s]+)/)?.[1] ?? '';
+  check('`web` hands one shared PANEL_BUILD id to every file in a run, and a fresh id to the next run',
+    Boolean(id1) && id1 === id2 && Boolean(nextId) && nextId !== id1, `${id1} / ${id2} -> ${nextId}`);
   const ui = run(['web-ui', '--dir', passing, '--list'], tmp);
   check('`web-ui` is the -ui files only', ui.status === 0 && ui.out.trim() === 'test-a-ui.mjs', ui.out);
   const empty = join(tmp, 'empty');

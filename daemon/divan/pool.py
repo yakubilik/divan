@@ -44,7 +44,10 @@ allows. Two things are worth being clear about.
   1. `is_using_overage` is a trip wire, not a data point. The tool sets it the
      moment paid usage starts covering the overflow, and that is the one signal
      that says money is being spent *now* rather than soon. It blocks the
-     account on its own, whatever the windows say.
+     account on its own, whatever the windows say, for as long as the report
+     that raised it speaks for the plan: until the first window that report
+     came with rolls over (`spending_ends`), when the plan has room of its own
+     again and it takes a new report to say money is going out.
   2. A margin, sized by how coarsely the tool actually reports. Readings
      arrive in steps, and whatever the largest step seen on this account was,
      the next one can be that big again — so an account within one step of the
@@ -96,6 +99,22 @@ def _util(v) -> float | None:
         return None
     f = float(v)
     return f / 100 if f > 1.5 else f
+
+
+def spending_ends(rows: list[dict], now: float) -> float:
+    """How long a turn's report that paid usage is covering sends speaks for.
+
+    Paid usage covers a plan that is spent, so the report stands until the
+    first of the plan's windows it came with rolls over; after that the plan
+    has room of its own, and only a new turn can say money is going out again.
+    A report with no reset time in it is taken at its word for as long as any
+    reading is (STALE_AFTER). The server stamps this on the rows as
+    `using_overage_until` when the report arrives: a reading asked for between
+    turns renews a row's `at` and `resets_at`, so neither can say it later."""
+    ahead = [t for t in (_ts(r.get("resets_at")) for r in rows
+                         if isinstance(r, dict) and r.get("window") != OVERAGE)
+             if t is not None and t > now]
+    return min(ahead) if ahead else now + STALE_AFTER
 
 
 def _ts(v) -> float | None:
@@ -209,8 +228,10 @@ class State:
     # or when the block has no known end.
     window: str | None = None
     until: float | None = None
-    # The fullest window that was measured, whether or not it blocks.
+    # The fullest window that was measured, whether or not it blocks, and when
+    # that same window rolls over.
     utilization: float | None = None
+    resets_at: float | None = None
     # True when the plan is spent but pay-as-you-go is carrying the account.
     on_overage: bool = False
     # The tool says paid extra usage is covering sends right now. Not the same
@@ -333,12 +354,20 @@ class Pool:
         # The tool's own word for "paid usage is covering sends right now".
         # Read together with the overage status, as the CLI's own note says to:
         # the flag stays set after the allowance is spent too, so alone it
-        # cannot tell "still billing" from "billed until it ran out".
+        # cannot tell "still billing" from "billed until it ran out". And only
+        # while the report that raised it still speaks for the plan
+        # (`spending_ends`); a row that carries no such end is not read as one.
+        spending_until: float | None = None
         if any(r.get("is_using_overage") for r in rows):
             status = next((r.get("overage_status") for r in rows
                            if r.get("overage_status") is not None), None)
-            st.spending = status in ("allowed", "allowed_warning")
+            ends = [t for t in (_ts(r.get("using_overage_until")) for r in rows
+                                if r.get("is_using_overage")) if t is not None]
+            spending_until = max(ends) if ends else None
+            st.spending = (status in ("allowed", "allowed_warning")
+                           and spending_until is not None and spending_until > now)
         worst: float | None = None
+        worst_resets: float | None = None
         blockers: list[tuple[str, float | None]] = []
         overage_spent = False
 
@@ -368,28 +397,30 @@ class Pool:
             if resets and resets <= now:
                 continue
             if util is not None and (worst is None or util > worst):
-                worst = util
+                worst, worst_resets = util, resets
             if not full:
                 continue
             if isinstance(at, (int, float)) and now - at > STALE_AFTER:
                 continue
             blockers.append((window, resets))
 
-        st.utilization = worst
+        st.utilization, st.resets_at = worst, worst_resets
         st.on_overage = bool(blockers) and rescue and not overage_spent
+
+        def free_at(ends: list[float | None]) -> float | None:
+            # Blocked while any of them blocks, so free once the last one has
+            # rolled over; one with no known end means no known end at all.
+            return None if any(t is None for t in ends) else max(ends)
         if st.spending and st.strict:
             # Money is going out of the door this second. Nothing about the
             # windows can make that acceptable, and waiting for one of them to
             # cross a threshold would be waiting while it is spent.
             st.blocked, st.window = True, OVERAGE
-            st.until = next((_ts(r.get("overage_resets_at")) for r in rows
-                             if r.get("overage_resets_at") is not None), None)
+            st.until = free_at([spending_until, *(b[1] for b in blockers)])
             return st
         if blockers and (not rescue or overage_spent):
-            # Whichever blocking window comes back first is when the account
-            # is worth trying again.
-            window, until = min(blockers, key=lambda b: (b[1] is None, b[1] or 0))
-            st.blocked, st.window, st.until = True, window, until
+            window, _ = max(blockers, key=lambda b: (b[1] is None, b[1] or 0))
+            st.blocked, st.window, st.until = True, window, free_at([b[1] for b in blockers])
         return st
 
     # ── choosing ───────────────────────────────────────────────────────────
@@ -475,19 +506,22 @@ class Pool:
             for aid in self.order(provider):
                 a = accounts[aid]
                 st = self.state(a.id, a.provider, now)
+                # Only a sign-in the pool could hand a turn to is room the
+                # machine has: never a key that bills per call, and not one
+                # that is signed out with nothing ever measured on it — the
+                # built-in sign-in of a tool nobody signed into.
+                if not self.allows_fallback(aid) or (st.unknown and not a.logged_in):
+                    continue
                 # When the fullest window this account has rolls over. `until`
                 # only exists on a blocked account, and a screen showing 64%
                 # left still wants to say when that number goes back up.
-                windows = [r for r in self._limits(self.key(a.id, a.provider))
-                           if isinstance(r, dict)]
-                ahead = sorted(t for t in (_ts(r.get("resets_at")) for r in windows)
-                               if t is not None and t > now)
-                rows.append((st, ahead[0] if ahead else None))
+                rows.append((st, st.resets_at))
 
         usable = [(st, at) for st, at in rows if not st.blocked]
         # The roomiest sign-in that could take work, and when *its* fullest
         # window rolls over. One account's share with another's clock beside it
-        # would read as one fact and be two.
+        # would read as one fact and be two, and so would one window's share
+        # with another window's clock.
         room = sorted(((1.0 - st.utilization, at) for st, at in usable
                        if st.utilization is not None), key=lambda r: -r[0])
         if usable:

@@ -332,8 +332,13 @@ one of the peer's door addresses takes a TCP connection within 2 s (it is on
 this network), its `host.status` says `power.ac`, and its queue has fewer
 tickets running than its slots (none, when it names no slots). The repo is
 rewritten to the peer's path and the base to `origin/<branch>`, and it prints
-`forwarded <name> #N`. Anything else prints one line, `local: <reason>`, exits
-3 and sends nothing, so the caller files the ticket here.
+`forwarded <name> #N`. A condition that does not hold prints one line,
+`local: <reason>`, exits 3 and sends nothing, so the caller files the ticket
+here. Once the ticket is sent, an answer that never comes (the link drops, the
+peer restarts, its queue is slow) or an error other than a refused card prints
+`unknown: <reason>` and exits 4: the peer may have queued it, so it is filed
+nowhere else until a look at the peer's queue says it is not there. The peer
+is given a minute to answer, longer than its own queue takes to file one.
 
 ## Another computer, instead of a phone
 
@@ -342,9 +347,13 @@ come through the door too, so that the two need no network in common. On this
 one, `divan pair --link`; on the other:
 
 ```bash
-divan peer add 'divan://link?…'                # a new row
-divan peer add --replace <id> 'divan://link?…' # the row it had on the tailnet
+divan peer add                  # a new row; paste the link when asked
+divan peer add --replace <id>   # the row it had on the tailnet
+pbpaste | divan peer add -      # or the link on stdin
 ```
+
+The link is read from stdin or asked for without an echo, never taken as
+an argument: every user of a computer can read a program's arguments.
 
 The other daemon then does what a phone does (`daemon/divan/link_peer.py`): a
 key of its own, in `~/.divan/link/peers/`, the pin checked before a byte is

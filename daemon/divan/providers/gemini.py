@@ -44,7 +44,7 @@ from ..security import asked, destructive_reason, prints_secret, redact
 from .. import accounts as acct, legacy, preamble as preamble_mod, tools, widgets
 from .. import attachments as attachmod
 from ..config import machine_home, owner_only, resolve_home
-from .base import Provider, ProviderConfig, TurnResult, is_auth_failure, person_language
+from .base import QUOTA_HOLD_S, Provider, ProviderConfig, TurnResult, is_auth_failure, person_language
 from .strength import version
 
 log = logging.getLogger("rac.gemini")
@@ -80,10 +80,9 @@ FAMILIES = ("argon", "neon", "carbon", "hydrogen")
 LEVELS = ("low", "medium", "high", "xhigh")
 _ID = re.compile(r"gemini-(\d+(?:\.\d+)*)-([a-z]+)(?:-([a-z]+))?")
 
-# A refusal for quota is held as the sign-in's 5-hour window being spent for an
-# hour; `agy usage` (usage.py) puts the real figures and reset times over it
-# the next time it is asked.
-QUOTA_HOLD_S = 3600
+# A refusal for quota is held as the sign-in's 5-hour window being spent for
+# QUOTA_HOLD_S; `agy usage` (usage.py) puts the real figures and reset times
+# over it the next time it is asked.
 # How long agy may take to answer `initialize`. A binary macOS holds at a
 # "downloaded from the internet, open?" prompt never answers, and a chat must
 # say so rather than wait for ever.
@@ -1886,6 +1885,11 @@ class GeminiProvider(Provider):
         return "other", [((name or title.split(" (", 1)[0] or "Tool")[:80], raw or {"description": title}, cwd)]
 
     async def _decide(self, call: dict) -> tuple[str, str | None]:
+        from .. import agent_memory, hermes
+        if self.cfg.agent_name == agent_memory.DIGEST_ID:
+            if _mcp_of(call, self.cfg.mcp_servers) == (hermes.SERVER, "memory"):
+                return "allow", None
+            return "deny", "the memory digest may only call the memory tool"
         bypass = self.cfg.perm_mode == "bypass"
         if call.get("kind") in LOOK_KINDS:
             return await self._decide_look(call, bypass), None

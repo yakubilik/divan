@@ -36,7 +36,7 @@ def test_naming_reaps_owned_process_on_cancel_and_timeout(monkeypatch, ending):
     async def run():
         entered = asyncio.Event()
 
-        async def communicate():
+        async def communicate(_input=None):
             entered.set()
             await asyncio.Event().wait()
 
@@ -449,15 +449,14 @@ def test_hermes_review_keeps_the_codex_provider_and_account(monkeypatch, tmp_pat
         assert provider == 'codex'
         return 'dummy-codex'
     monkeypatch.setattr(codex.tools, 'find_cli', cli)
-    async def run_cli(argv, cwd, env):
-        assert argv[:3] == ['dummy-codex', 'exec', 'fork']
-        assert 'model_reasoning_effort="minimal"' in argv
+    async def run_turn(argv, cwd, env, fork, turn):
+        assert argv[:2] == ['dummy-codex', 'app-server']
+        assert (fork['threadId'], fork['model'], turn['effort']) == ('dummy', 'sample', 'minimal')
         assert env['CODEX_HOME'] == str(tmp_path / 'codex')
         assert 'CLAUDE_CONFIG_DIR' not in env
-        return json.dumps({'type': 'item.completed', 'item': {'id': 'memory-1',
-            'type': 'mcp_tool_call', 'server': hermes.SERVER, 'tool': 'memory',
-            'arguments': {'action': 'add'}, 'result': {'content': [{'text': 'Saved'}]}}}).encode()
-    monkeypatch.setattr(hermes, 'run_review_cli', run_cli)
+        return [{'id': 'memory-1', 'type': 'mcpToolCall', 'server': hermes.SERVER, 'tool': 'memory',
+                 'arguments': {'action': 'add'}, 'result': {'content': [{'text': 'Saved'}]}}]
+    monkeypatch.setattr(codex, '_review_turn', run_turn)
     monkeypatch.setattr(hermes, 'summary', lambda messages, notify: ['Saved memory'] if messages else [])
     p = codex.CodexProvider(ProviderConfig(model='sample', effort='minimal', perm_mode='bypass',
         cwd=str(tmp_path), session_id='dummy', account_home=str(tmp_path / 'codex')), AsyncMock(), AsyncMock())

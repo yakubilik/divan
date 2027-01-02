@@ -41,7 +41,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import websockets
 
-from . import link_peer
+from . import link_peer, utf8
 
 log = logging.getLogger("rac.fleet")
 
@@ -112,6 +112,16 @@ class Peer:
                 "addr": self.addr, "owner": self.owner}
 
 
+def clean_name(raw: object, fallback: str = "") -> str:
+    """A computer's name as printable UTF-8 text of at most 80 characters."""
+    for candidate in (raw, fallback):
+        cleaned = "".join(c for c in utf8.text(str(candidate or "")) if c.isprintable())
+        cleaned = " ".join(cleaned.split())[:80]
+        if cleaned:
+            return cleaned
+    return "Computer"
+
+
 def parse_link(link: str) -> dict:
     """The fields of a pairing link, its QR JSON, or a panel `#t=` link.
 
@@ -152,7 +162,7 @@ def parse_link(link: str) -> dict:
     if not _host_ok(host):
         raise PeerError("bad_link", "the address in that link is not one a computer answers on")
     return {"host": host, "port": port, "token": token,
-            "name": str(fields.get("name") or host)[:80],
+            "name": clean_name(fields.get("name"), host),
             "device_id": (str(fields["device_id"])[:40] if fields.get("device_id") else None)}
 
 
@@ -584,7 +594,10 @@ class Directory:
         for pid, p in (raw.get("peers") or {}).items():
             if isinstance(p, dict):
                 try:
-                    peers[pid] = Peer(id=pid, **{k: v for k, v in p.items() if k in known and k != "id"})
+                    item = {k: v for k, v in p.items() if k in known and k != "id"}
+                    if "name" in item:
+                        item["name"] = clean_name(item["name"], str(item.get("host") or ""))
+                    peers[pid] = Peer(id=pid, **item)
                 except TypeError:
                     continue
         self.peers = peers
@@ -644,6 +657,7 @@ class Directory:
         if fields.get("link"):
             port = old.port if old and old.link else link_peer.free_port(
                 base, {p.port for p in self.peers.values() if p.link})
+        name = clean_name(name, fields.get("name") or f"{fields['host']}:{fields['port']}")
         peer = Peer(id=old.id if old else secrets.token_hex(6), name=name,
                     host=fields["host"], port=port, token=fields["token"],
                     device_id=fields.get("device_id"), owner=owner if not old else old.owner,
