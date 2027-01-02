@@ -755,12 +755,14 @@ def test_a_newer_sdk_is_installed_in_a_copy_switched_to_and_restarted(env, repos
         assert _git(repos.work, "rev-parse", "HEAD") == repos.start
         assert u.failed is None and u.state["last_update"]["upgraded"] == ["claude-agent-sdk==2.0"]
         # Once a day: the next interval, or the restarted process, only reads the stamp.
-        asyncio.run(u.tick())
-        assert asked == ["claude-agent-sdk"]
+        _release_lock(u)
+        restarted, _, asked_after = _refreshing(repos, py, monkeypatch, "2.0")
+        asyncio.run(restarted.tick())
+        assert asked_after == []
         # A day later the copy that runs now is the newest: nothing to do.
         _age(env.bin / ".venv-refreshed")
-        asyncio.run(u.tick())
-        assert asked == ["claude-agent-sdk"] * 2 and len(_calls(env.log, "claude-agent-sdk==")) == 1
+        asyncio.run(restarted.tick())
+        assert asked_after == ["claude-agent-sdk"] and len(_calls(env.log, "claude-agent-sdk==")) == 1
     finally:
         _release_lock(u)
 
@@ -1080,3 +1082,31 @@ def test_windows_busy_venv_defers_junction_switch_until_process_exit(tmp_path, m
     data = json.loads(marker.read_text())
     assert (data["pid"], data["active"], data["staged"]) == (os.getpid(), str(active), str(staged))
     assert len(spawned) == 1 and spawned[0][0] == "powershell.exe"
+
+
+def test_tick_with_restart_owed_requests_restart_without_running_refresh(
+    env, repos, monkeypatch
+):
+    py = _fake_sdk_python(env.bin, env.log)
+    u, restarts, asked = _refreshing(repos, py, monkeypatch, "2.0")
+    stamp = env.bin / ".venv-refreshed"
+    stamp.write_text("", encoding="utf-8")
+    _age(stamp)
+    old_mtime = stamp.stat().st_mtime
+    refresh_calls: list[int] = []
+    real_refresh = u.refresh
+
+    async def spy_refresh():
+        refresh_calls.append(1)
+        return await real_refresh()
+
+    monkeypatch.setattr(u, "refresh", spy_refresh)
+    u._lock_environment()
+    try:
+        asyncio.run(u.tick())
+        assert restarts == [1]
+        assert refresh_calls == []
+        assert asked == []
+        assert stamp.stat().st_mtime == old_mtime
+    finally:
+        _release_lock(u)

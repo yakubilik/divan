@@ -1564,15 +1564,12 @@ class ChatSession:
             self._owned_deliveries.clear()
             self._send_now.clear()
             self.queued.clear()
-            if self.dirty:
-                async with self.lock:
-                    if self.dirty and not self.queued and not self._send_now:
-                        await self._rebuild()
 
     async def _run_all(self, text: str | None, attachments: list[dict] | None,
                        continuation: bool = False) -> None:
         self._limit_moves = 0
         while True:
+            aborted = False
             if self._pending_wait is not None:
                 # Each preparation, including a queued message, can block the
                 # account. Settle here in the turn task, outside the send lock.
@@ -1580,9 +1577,13 @@ class ChatSession:
                 chat = self.db.get_chat(self.chat_id) or {}
                 settled = await self._settle(chat, plan, "limit")
                 if settled is None:
+                    if self._stopped.is_set():
+                        await self._close_stopped_deliveries()
                     if not self._send_now:
-                        await self._finish(last_preview="Stopped at the usage limit")
-                        return
+                        await self._finish(
+                            last_preview="Stopped" if self._stopped.is_set() else "Stopped at the usage limit"
+                        )
+                    aborted = True
                 elif not self._stopped.is_set():
                     if self.dirty:
                         await self._swap_provider(settled)
@@ -1594,52 +1595,55 @@ class ChatSession:
                             await self._set_status("running")
                         else:
                             await self._set_status("running", last_preview=plain(secrets.shown(text or ""))[:200])
-            await self._turn(text, attachments, continuation)
-            continuation = False
-            if self._stopped.is_set():
-                self._handover = None
-                await self._close_stopped_deliveries()
-                await self._finish(last_preview="Stopped")
-            if self._handover is not None:
-                # The turn was stopped, not finished. Same chat, same model,
-                # same effort — another sign-in.
-                retry, self._retry_handover = self._retry_handover, False
-                original = text
-                try:
-                    text = await self._apply_handover()
-                except Exception as exc:
-                    log.exception("handover failed")
+            if not aborted:
+                await self._turn(text, attachments, continuation)
+                continuation = False
+                if self._stopped.is_set():
                     self._handover = None
-                    await self.emit("turn.error",
-                                    {"message": f"could not move to another account: {exc}"}, True)
-                    await self._finish(last_preview="Error: could not change account")
-                    return
-                if text is None:
-                    if self._stopped.is_set():
-                        await self._close_stopped_deliveries()
-                        await self._finish(last_preview="Stopped")
-                    if not self._send_now:
-                        return
-                else:
-                    if retry and original is not None:
-                        # The refusal did not submit this message. An existing
-                        # resume id remembers earlier turns, not these words or
-                        # attachments. Replay them after the wait or account move.
-                        text = original
-                        chat = self.db.get_chat(self.chat_id) or {}
-                        self._recap = (None if chat.get("provider_session_id")
-                                       else self._build_recap(text))
-                        continue
-                    if self._unsaid and text != RESUME_NOTE:
-                        text += ("\n\nWhat that turn was asked, which the transcript does not show:\n\n"
-                                 + self._unsaid)
-                    attachments = None
-                    continue
+                    await self._close_stopped_deliveries()
+                    await self._finish(last_preview="Stopped")
+                if self._handover is not None:
+                    # The turn was stopped, not finished. Same chat, same model,
+                    # same effort — another sign-in.
+                    retry, self._retry_handover = self._retry_handover, False
+                    original = text
+                    try:
+                        text = await self._apply_handover()
+                    except Exception as exc:
+                        log.exception("handover failed")
+                        self._handover = None
+                        await self.emit("turn.error",
+                                        {"message": f"could not move to another account: {exc}"}, True)
+                        await self._finish(last_preview="Error: could not change account")
+                        aborted = True
+                    if not aborted:
+                        if text is None:
+                            if self._stopped.is_set():
+                                await self._close_stopped_deliveries()
+                                await self._finish(last_preview="Stopped")
+                            aborted = True
+                        else:
+                            if retry and original is not None:
+                                # The refusal did not submit this message. An existing
+                                # resume id remembers earlier turns, not these words or
+                                # attachments. Replay them after the wait or account move.
+                                text = original
+                                chat = self.db.get_chat(self.chat_id) or {}
+                                self._recap = (None if chat.get("provider_session_id")
+                                               else self._build_recap(text))
+                                continue
+                            if self._unsaid and text != RESUME_NOTE:
+                                text += ("\n\nWhat that turn was asked, which the transcript does not show:\n\n"
+                                         + self._unsaid)
+                            attachments = None
+                            continue
             while True:
                 async with self.lock:
                     if self._interrupting:
                         self._send_now.clear()
                         self.queued.clear()
+                        if self.dirty:
+                            await self._rebuild()
                         await self._finish(last_preview="Stopped")
                         return
                     if not self._send_now and not self.queued:
@@ -1650,7 +1654,8 @@ class ChatSession:
                         # itself while this turn ran — a background agent that
                         # finished halfway through it. That belongs to this chat
                         # now, not to whatever gets typed next.
-                        if not self._stopped.is_set() and self.provider is not None and self.provider.has_pending():
+                        if (not aborted and not self._stopped.is_set()
+                                and self.provider is not None and self.provider.has_pending()):
                             text, attachments, continuation = None, None, True
                             self._turn_id = new_id()
                             self._unsaid = None
@@ -2251,14 +2256,31 @@ class ChatSession:
             chat = self.db.get_chat(self.chat_id)
             if chat is None:
                 return False
-            held_perm = (state or {}).get("perm_mode")
+            receipts = state or {}
+            active = set(receipts.get("delivery_ids") or [])
+            completed = set(receipts.get("completed_delivery_ids") or [])
+
+            async def reconcile_running(*, keep_in_turn: bool) -> list[dict]:
+                kept = []
+                for m in self.db.deliveries(self.chat_id, ("running",)):
+                    legacy = str(m["turn_id"]).startswith("legacy:") and "delivery_ids" not in receipts
+                    if m["turn_id"] in completed or (legacy and not in_turn):
+                        await self._broadcast_delivery(self.db.delivery_state(m["seq"], "done"))
+                    elif keep_in_turn and in_turn and (m["turn_id"] in active or legacy):
+                        kept.append(m)
+                    elif "delivery_ids" in receipts:
+                        await self._broadcast_delivery(self.db.delivery_unclaimed(m["seq"]))
+                    else:
+                        # Older holders offer no receipt. Keep uncertain work
+                        # retryable; idleness alone is never completion evidence.
+                        await self._broadcast_delivery(self.db.delivery_state(m["seq"], "pending"))
+                return kept
+
+            held_perm = receipts.get("perm_mode")
             chat_perm = chat.get("perm_mode")
             if isinstance(held_perm, str) and held_perm and held_perm != chat_perm:
                 if held.perm_stricter(chat_perm, held_perm):
-                    completed = set((state or {}).get("completed_delivery_ids") or [])
-                    for m in self.db.deliveries(self.chat_id, ("running",)):
-                        if m["turn_id"] in completed:
-                            await self._broadcast_delivery(self.db.delivery_state(m["seq"], "done"))
+                    await reconcile_running(keep_in_turn=True)
                     await held.stop(self.chat_id)
                     self.provider = self._provider_quota_owner = None
                     await self._on_tasks([])
@@ -2266,6 +2288,7 @@ class ChatSession:
                         raise RuntimeError("the held CLI ran with broader permissions than this chat allows")
                     return False
                 if not in_turn:
+                    await reconcile_running(keep_in_turn=False)
                     await held.stop(self.chat_id)
                     self.provider = self._provider_quota_owner = None
                     await self._on_tasks([])
@@ -2283,22 +2306,7 @@ class ChatSession:
                 self.provider = self._provider_quota_owner = None
                 await self._on_tasks([])
                 raise
-            receipts = state or {}
-            active = set(receipts.get("delivery_ids") or [])
-            completed = set(receipts.get("completed_delivery_ids") or [])
-            running = []
-            for m in self.db.deliveries(self.chat_id, ("running",)):
-                legacy = str(m["turn_id"]).startswith("legacy:") and "delivery_ids" not in receipts
-                if m["turn_id"] in completed or (legacy and not in_turn):
-                    await self._broadcast_delivery(self.db.delivery_state(m["seq"], "done"))
-                elif in_turn and (m["turn_id"] in active or legacy):
-                    running.append(m)
-                elif "delivery_ids" in receipts:
-                    await self._broadcast_delivery(self.db.delivery_unclaimed(m["seq"]))
-                else:
-                    # Older holders offer no receipt. Keep uncertain work
-                    # retryable; idleness alone is never completion evidence.
-                    await self._broadcast_delivery(self.db.delivery_state(m["seq"], "pending"))
+            running = await reconcile_running(keep_in_turn=True)
             old, new = ((s or {}).get("cli_pid") for s in (state, held.read_state(self.chat_id)))
             if old and new and old != new:
                 # The relay found the CLI started another way (an update moved

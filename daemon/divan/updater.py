@@ -1290,6 +1290,8 @@ class Updater:
                     res = await self.apply()
                     if not res.get("ok"):
                         log.warning("update failed: %s", res.get("error"))
+        elif restart_owed and self.is_idle():
+            self.request_restart()
         elif (
             self.state["auto"]
             and self.root is not None
@@ -1298,11 +1300,7 @@ class Updater:
             and not local.get("dirty")
             and not self.state.get("ahead")
         ):
-            if restart_owed:
-                self.request_restart()
             await self.refresh()
-        elif restart_owed and self.is_idle():
-            self.request_restart()
 
     def _refresh_stamp(self) -> Path | None:
         """The file whose age says when REFRESHED were last looked at: beside

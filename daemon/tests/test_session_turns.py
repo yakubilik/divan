@@ -626,3 +626,154 @@ def test_restart_attach_stops_held_cli_with_broader_permissions(tmp_path):
     finally:
         asyncio.run(held.stop(chat["id"]))
         db._c.close()
+
+
+def test_concurrent_send_during_dirty_early_exit_rebuilds_and_runs_message(tmp_path, monkeypatch):
+    db = DB(tmp_path / "db.sqlite")
+    try:
+        cfg = _cfg(tmp_path)
+
+        async def noop(*_a, **_kw) -> None:
+            pass
+
+        built: list[FakeClaude] = []
+        prompts: list[tuple[str, str]] = []
+        in_wait = asyncio.Event()
+
+        class FakeClaude(_FakeProvider):
+            name = "claude"
+
+            def __init__(self, pcfg, emit, approval):
+                super().__init__(pcfg, emit, approval)
+                self.closed = False
+                built.append(self)
+
+            async def run(self, prompt: str, attachments=None) -> TurnResult:
+                self.submitted_delivery_id = self.delivery_id
+                prompts.append((self.cfg.perm_mode, prompt))
+                await self.emit("message.assistant", {"segment": 0, "text": f"Reply in {self.cfg.perm_mode}."}, True)
+                return TurnResult(f"sess-{len(prompts)}", None, None, 10, 1)
+
+            async def close(self) -> None:
+                self.closed = True
+
+        monkeypatch.setitem(sessions.PROVIDERS, "claude", FakeClaude)
+        chat = db.create_chat(provider="claude", model="opus", effort="high",
+                              perm_mode="bypass", cwd=str(tmp_path), account_id="acc-1")
+
+        async def go():
+            s = ChatSession(chat, db, cfg, noop, noop)
+
+            # Force turn 1 into _pending_wait -> _settle returning None (early _run_all exit),
+            # while holding self.lock from outside right as _run_all exits so a concurrent send()
+            # contends with turn exit while self.dirty is True.
+            plans = [pool.Wait(until=9999999999.0, stay=True), None]
+            s.pool_pick = AsyncMock(side_effect=lambda _c: plans.pop(0) if plans else None)
+
+            async def fake_wait(_until: float, _stay: bool) -> bool:
+                in_wait.set()
+                await asyncio.sleep(0.05)
+                return False
+
+            s._wait_for_reset = fake_wait
+
+            await s.send("Blocked first turn", [])
+            await in_wait.wait()
+            assert len(built) == 1
+            stale = built[0]
+
+            # Tighten perm_mode while turn 1 is in flight (sets s.dirty = True).
+            db.update_chat(chat["id"], perm_mode="ask")
+            await s.reconfigure()
+            assert s.dirty is True
+
+            # Hold s.lock briefly while fake_wait returns False, and queue a concurrent send()
+            # right behind it so send() and _run_all's exit race on s.lock.
+            async with s.lock:
+                send_task = asyncio.create_task(s.send("Second turn after stop", []))
+                await asyncio.sleep(0.08)
+
+            await send_task
+            if s.running is not None:
+                await s.running
+
+            assert stale.closed is True
+            assert s.queued == []
+            assert len(prompts) == 1
+            assert prompts[0][0] == "ask"
+            assert prompts[0][1].endswith("Second turn after stop")
+            assert db.get_chat(chat["id"])["status"] == "idle"
+
+        asyncio.run(go())
+    finally:
+        db._c.close()
+
+
+@pytest.mark.parametrize("from_mode,to_mode", [("bypass", "suggest"), ("suggest", "bypass")])
+def test_attach_with_changed_perm_mode_and_idle_holder_reconciles_running_deliveries(
+    tmp_path, from_mode, to_mode
+):
+    cli = tmp_path / "quiet-cli"
+    cli.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(30)\n", encoding="utf-8")
+    cli.chmod(0o755)
+    db = DB(tmp_path / "db.sqlite")
+    try:
+        cfg = _cfg(tmp_path)
+
+        async def noop(*_a, **_kw) -> None:
+            pass
+
+        chat = db.create_chat(provider="codex", model="gpt-6.1-sol", effort="high",
+                              perm_mode=from_mode, cwd=str(tmp_path))
+        cid = chat["id"]
+
+        # Record two 'running' deliveries in SQLite: one completed by the holder, one unclaimed.
+        ev_done = db.append_event(cid, "message.user", {"text": "Finished before restart", "client_id": "c-done"})
+        db.delivery_state(ev_done["seq"], "running", "turn-done")
+        ev_unclaimed = db.append_event(cid, "message.user", {"text": "Never reached holder", "client_id": "c-pending"})
+        db.delivery_state(ev_unclaimed["seq"], "running", "turn-unclaimed")
+
+        async def go():
+            env = {
+                **__import__("os").environ,
+                **held.relay_env(cid, "codex", str(cli), fresh=True, perm_mode=from_mode),
+            }
+            fp = held.fingerprint(str(cli), ["app-server"], str(tmp_path), env)
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable, "-P", "-m", "divan.held", "hold", cid, "codex", fp,
+                "--", str(cli), "app-server",
+                env=env, cwd=str(tmp_path),
+            )
+            st = None
+            for _ in range(100):
+                st = held.read_state(cid)
+                if st and held.sock_path(cid).exists():
+                    break
+                await asyncio.sleep(0.05)
+            else:
+                proc.kill()
+                raise AssertionError("holder did not start")
+
+            st = {
+                **st,
+                "in_turn": False,
+                "delivery_ids": [],
+                "completed_delivery_ids": ["turn-done"],
+            }
+            db.update_chat(cid, perm_mode=to_mode)
+            s = ChatSession(db.get_chat(cid), db, cfg, noop, noop)
+            assert await s.attach(st) is False
+            assert cid not in held.live_keys()
+
+            # Completed delivery is marked done; unclaimed 'running' delivery is returned to pending.
+            done_rows = db.deliveries(cid, ("done",))
+            pending_rows = db.deliveries(cid, ("pending",))
+            running_rows = db.deliveries(cid, ("running",))
+            assert [m["seq"] for m in done_rows] == [ev_done["seq"]]
+            assert [m["seq"] for m in pending_rows] == [ev_unclaimed["seq"]]
+            assert running_rows == []
+
+        asyncio.run(go())
+    finally:
+        asyncio.run(held.stop(chat["id"]))
+        db._c.close()
