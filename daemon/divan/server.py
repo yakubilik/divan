@@ -623,8 +623,9 @@ def _own_task(srv: object, coro) -> asyncio.Task:
 
 def _perm_modes_for(srv: object, provider: str) -> list[str]:
     catalog_fn = getattr(srv, "catalog", None)
+    custom_catalog = "catalog" in (getattr(srv, "__dict__", None) or {})
     if callable(catalog_fn) and (
-        not isinstance(srv, Server) or (hasattr(srv, "cfg") and hasattr(srv, "_models"))
+        not isinstance(srv, Server) or custom_catalog or (hasattr(srv, "cfg") and hasattr(srv, "_models"))
     ):
         cat = catalog_fn().get("demo" if _is_demo(srv) else provider) or {}
         if cat.get("perm_modes"):
