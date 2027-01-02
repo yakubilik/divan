@@ -18,7 +18,8 @@
  */
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { build, page, web } from './mount-panel.mjs';
+import { page, web } from './mount-panel.mjs';
+import { panelBuild } from './panel-build.mjs';
 
 let failures = 0;
 function ok(name, cond, detail) {
@@ -28,7 +29,7 @@ function ok(name, cond, detail) {
 }
 function group(name) { console.log(`── ${name}`); }
 
-const { out } = build('term-off', ['src/App.tsx', 'src/lib/term.ts', 'src/vite-env.d.ts']);
+const { out } = panelBuild('term-off');
 const { dom, w } = await page('http://127.0.0.1:5177/machine/machines');
 w.matchMedia = w.matchMedia || (() => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }));
 globalThis.matchMedia = w.matchMedia;

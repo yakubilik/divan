@@ -33,7 +33,8 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { build, web } from './mount-panel.mjs';
+import { web } from './mount-panel.mjs';
+import { panelBuild } from './panel-build.mjs';
 
 const src = (p) => readFileSync(join(web, p), 'utf8');
 
@@ -46,11 +47,7 @@ function ok(name, cond, detail) {
 function group(name) { console.log(`── ${name}`); }
 const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-const { out } = build('shell', [
-  'src/App.tsx', 'src/lib/shell.ts', 'src/lib/divan.ts', 'src/lib/overview.ts',
-  'src/components/Shell.tsx', 'src/screens/Overview.tsx', 'src/screens/Machine.tsx',
-  'src/vite-env.d.ts',
-]);
+const { out } = panelBuild('shell');
 
 // ── a browser, as far as a static render needs one ──────────────────────────
 

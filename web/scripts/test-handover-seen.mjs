@@ -19,10 +19,10 @@
  *      up after the reload and stale ids are pruned when `handover.list`
  *      answers (and capped at 50, falling back silently when storage throws).
  */
-import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { build, page, web } from './mount-panel.mjs';
+import { page, web } from './mount-panel.mjs';
+import { panelBuild } from './panel-build.mjs';
 
 let failures = 0;
 function ok(name, cond, detail) {
@@ -32,7 +32,7 @@ function ok(name, cond, detail) {
 }
 function group(name) { console.log(`── ${name}`); }
 
-const { out } = build('handover-seen');
+const { out, clean } = panelBuild('handover-seen');
 const { dom, w } = await page('http://127.0.0.1:5177/chats/c2');
 w.focus = () => {};
 w.HTMLCanvasElement.prototype.getContext = () => null;
@@ -400,7 +400,7 @@ ok('no unhandled promise rejections', unhandled.length === 0, JSON.stringify(unh
 
 await act(async () => { root.unmount(); });
 dom.window.close();
-rmSync(out, { recursive: true, force: true });
+clean();
 
 console.log(failures ? `\n${failures} failed` : '\nHandover seen rule: all good');
 process.exit(failures ? 1 : 0);

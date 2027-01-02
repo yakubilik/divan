@@ -35,7 +35,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { build, web } from './mount-panel.mjs';
+import { web } from './mount-panel.mjs';
+import { panelBuild } from './panel-build.mjs';
 
 const root = resolve(web, '..');
 const src = (p) => readFileSync(join(web, p), 'utf8');
@@ -48,7 +49,7 @@ function ok(name, cond, detail) {
 }
 function group(name) { console.log(`── ${name}`); }
 
-const { out } = build('divan', ['src/App.tsx', 'src/ui/divan.tsx', 'scripts/divan-gallery.tsx', 'src/vite-env.d.ts']);
+const { out } = panelBuild('divan');
 
 // ── a browser, as far as a static render needs one ──────────────────────────
 
@@ -1454,7 +1455,9 @@ group('nothing on a screen is standing in for something');
 // ── the gallery, written out ────────────────────────────────────────────────
 // Something to hold up against the frames: both themes, every part, no daemon.
 
-writeFileSync(join(out, 'gallery.html'),
+const galleryDir = join(web, '.test-build', 'divan');
+mkdirSync(galleryDir, { recursive: true });
+writeFileSync(join(galleryDir, 'gallery.html'),
   '<!doctype html><html lang="en"><head><meta charset="utf-8">'
   + '<title>Divan · the desktop parts</title><style>'
   + 'html,body{margin:0;font-family:-apple-system,"SF Pro Text",system-ui,sans-serif}'

@@ -43,10 +43,10 @@
  *  Compiled with the panel's own TypeScript, the way `test-accounts-refetch.mjs`
  *  does.
  */
-import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { build, page as mountPage, web } from './mount-panel.mjs';
+import { page as mountPage, web } from './mount-panel.mjs';
+import { panelBuild } from './panel-build.mjs';
 
 let failures = 0;
 function ok(name, cond, detail) {
@@ -56,7 +56,7 @@ function ok(name, cond, detail) {
 }
 function group(name) { console.log(`── ${name}`); }
 
-const { out } = build('passwords');
+const { out, clean } = panelBuild('passwords');
 const { dom, w } = await mountPage(
   'http://127.0.0.1:5177/passwords',
   '<!doctype html><html><head></head><body><div id="root" class="dv-root"></div></body></html>',
@@ -543,7 +543,7 @@ ok('another computer picked is that computer’s vault, at its address',
   of('vault.list').at(-1).key === 'studio' && w.location.pathname === '/machine/on/studio/passwords', w.location.pathname);
 await act(async () => { panel.unmount(); });
 
-rmSync(out, { recursive: true, force: true });
+clean();
 if (failures) {
   console.error(`\n${failures} check(s) failed`);
   process.exit(1);

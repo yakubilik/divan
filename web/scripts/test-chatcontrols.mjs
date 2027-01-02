@@ -21,7 +21,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { build, page, web } from './mount-panel.mjs';
+import { page, web } from './mount-panel.mjs';
+import { panelBuild } from './panel-build.mjs';
 
 let failures = 0;
 function ok(name, cond, detail) {
@@ -31,7 +32,7 @@ function ok(name, cond, detail) {
 }
 function group(name) { console.log(`── ${name}`); }
 
-const { out, load } = build('chatcontrols');
+const { out, load } = panelBuild('chatcontrols');
 const { dom, w } = await page();
 // The browser's own speech engine, as far as the panel can tell: it starts when
 // asked and says so. Cloud speech is allowed, so nothing asks first.

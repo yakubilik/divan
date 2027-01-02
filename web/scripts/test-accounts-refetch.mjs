@@ -18,10 +18,10 @@
  *  Accounts lists the focused computer after the sidebar goes to All computers
  *  and back, and after that computer reconnects.
  */
-import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { build, page, web } from './mount-panel.mjs';
+import { page, web } from './mount-panel.mjs';
+import { panelBuild } from './panel-build.mjs';
 
 let failures = 0;
 function ok(name, cond, detail) {
@@ -31,7 +31,7 @@ function ok(name, cond, detail) {
 }
 function group(name) { console.log(`── ${name}`); }
 
-const { out, load } = build('accounts-refetch');
+const { out, load, clean } = panelBuild('accounts-refetch');
 const { dom, w } = await page();
 process.on('unhandledRejection', () => {});
 
@@ -259,7 +259,7 @@ ok('the list says why the accounts could not be read',
   doc.querySelector('[role="listbox"]')?.textContent);
 refuse = null;
 await act(async () => { windowRoot.unmount(); });
-rmSync(out, { recursive: true, force: true });
+clean();
 if (failures) {
   console.error(`\n${failures} check(s) failed`);
   process.exit(1);

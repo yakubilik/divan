@@ -28,7 +28,8 @@
  */
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { build, page, web } from './mount-panel.mjs';
+import { page, web } from './mount-panel.mjs';
+import { panelBuild } from './panel-build.mjs';
 
 let failures = 0;
 function ok(name, cond, detail) {
@@ -38,7 +39,7 @@ function ok(name, cond, detail) {
 }
 function group(name) { console.log(`── ${name}`); }
 
-const { out } = build('panes-drive');
+const { out } = panelBuild('panes-drive');
 const { dom, w } = await page('http://127.0.0.1:5177/chats');
 process.on('unhandledRejection', () => {});
 // Back and Forward land on a popstate the browser fires later; React's

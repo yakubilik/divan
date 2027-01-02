@@ -16,10 +16,11 @@
  *  filed under nothing has nothing in the middle, and the chat's own name is
  *  still renamed in place.
  */
-import { readFileSync, rmSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { build, page as mountPage, web } from './mount-panel.mjs';
+import { page as mountPage, web } from './mount-panel.mjs';
+import { panelBuild } from './panel-build.mjs';
 
 let failures = 0;
 function ok(name, cond, detail) {
@@ -29,7 +30,7 @@ function ok(name, cond, detail) {
 }
 function group(name) { console.log(`── ${name}`); }
 
-const { out, load } = build('chatproject');
+const { out, load, clean } = panelBuild('chatproject');
 const { dom, w } = await mountPage();
 // Nothing here reaches a network: a poll that finds no socket is left to fail.
 process.on('unhandledRejection', () => {});
@@ -236,7 +237,7 @@ ok('Enter sends the rename and the head says it',
   `${JSON.stringify(renames)} · ${headTitle()?.textContent}`);
 
 await act(async () => { root.unmount(); });
-rmSync(out, { recursive: true, force: true });
+clean();
 if (failures) {
   console.error(`\n${failures} check(s) failed`);
   process.exit(1);

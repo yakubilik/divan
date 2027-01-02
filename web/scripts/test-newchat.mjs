@@ -17,10 +17,10 @@
  *  sends — once. A draft left in it is there when New chat is pressed again.
  */
 import { historyPage } from './chat-history-fixture.mjs';
-import { rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { build, page, web } from './mount-panel.mjs';
+import { page, web } from './mount-panel.mjs';
+import { panelBuild } from './panel-build.mjs';
 
 let failures = 0;
 function ok(name, cond, detail) {
@@ -30,7 +30,7 @@ function ok(name, cond, detail) {
 }
 function group(name) { console.log(`── ${name}`); }
 
-const { out, load } = build('newchat');
+const { out, load, clean } = panelBuild('newchat');
 
 const modelSettings = await load('src/lib/model-settings.js');
 const modelCatalog = { models: [{ id: 'plain', model_id: 'full-plain', efforts: [] },
@@ -441,7 +441,7 @@ ok('entering the Chat place again opens on the newest chat, not the empty compos
   await act(async () => { root.unmount(); });
   client.disconnect();
   dom.window.close();
-  rmSync(out, { recursive: true, force: true });
+  clean();
 }
 if (failures) {
   console.error(`\n${failures} check(s) failed`);

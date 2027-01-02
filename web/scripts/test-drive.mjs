@@ -31,7 +31,8 @@
  */
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { build, page as mountPage, web } from './mount-panel.mjs';
+import { page as mountPage, web } from './mount-panel.mjs';
+import { panelBuild } from './panel-build.mjs';
 
 let failures = 0;
 function ok(name, cond, detail) {
@@ -41,7 +42,7 @@ function ok(name, cond, detail) {
 }
 function group(name) { console.log(`── ${name}`); }
 
-const { out } = build('drive');
+const { out } = panelBuild('drive');
 const { dom, w } = await mountPage('http://127.0.0.1:5177/panel');
 
 // A screen that asks an unreachable computer something rejects, and a rejection

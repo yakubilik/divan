@@ -13,10 +13,10 @@
  *  what was typed, Escape and Discard send nothing, and the row in the list
  *  says the new name as soon as the computer answers — no event, no reload.
  */
-import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { build, page, web } from './mount-panel.mjs';
+import { page, web } from './mount-panel.mjs';
+import { panelBuild } from './panel-build.mjs';
 
 let failures = 0;
 function ok(name, cond, detail) {
@@ -26,7 +26,7 @@ function ok(name, cond, detail) {
 }
 function group(name) { console.log(`── ${name}`); }
 
-const { out, load } = build('chattitle');
+const { out, load, clean } = panelBuild('chattitle');
 const { dom, w } = await page();
 // Nothing here reaches a network: a poll that finds no socket is left to fail.
 process.on('unhandledRejection', () => {});
@@ -248,7 +248,7 @@ ok('the name goes back to what the computer has', headTitle()?.textContent === '
   `${headTitle()?.textContent} / ${row('daily').title}`);
 
 await act(async () => { root.unmount(); });
-rmSync(out, { recursive: true, force: true });
+clean();
 if (failures) {
   console.error(`\n${failures} check(s) failed`);
   process.exit(1);
