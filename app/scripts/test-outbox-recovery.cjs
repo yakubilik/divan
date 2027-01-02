@@ -101,7 +101,8 @@ async function main() {
 
   Module._load = beneath;
   const { R } = require('./render-chat.cjs');
-  const { useStore, history } = require('../src/store.ts');
+  const { useStore } = require('../src/store.ts');
+  const { history } = require('../src/store-disk.ts');
   const { client } = require('../src/ws.ts');
   try {
     await client.__outbox.load();

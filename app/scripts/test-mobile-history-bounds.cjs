@@ -2,7 +2,8 @@
 const assert = require('node:assert/strict');
 require('./render-chat.cjs');
 const H = require('../src/history.ts');
-const { useStore, history } = require('../src/store.ts');
+const { useStore } = require('../src/store.ts');
+const { history } = require('../src/store-disk.ts');
 const { client } = require('../src/ws.ts');
 const counts = new Map(), asked = [];
 const event = (id, seq) => ({ event: 'message.assistant', chat_id: id, seq, ts: seq, data: { segment: seq, text: `Fixture message ${seq}` } });

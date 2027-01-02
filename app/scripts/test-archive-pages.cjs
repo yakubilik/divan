@@ -11,7 +11,8 @@ const path = require('path');
 require('./render-chat.cjs');
 
 const root = path.join(__dirname, '..');
-const { useStore, ARCHIVE_PAGE } = require(path.join(root, 'src/store.ts'));
+const { useStore } = require(path.join(root, 'src/store.ts'));
+const { ARCHIVE_PAGE } = require(path.join(root, 'src/store-chats.ts'));
 const { client } = require(path.join(root, 'src/ws.ts'));
 
 const now = 2_000_000_000;
