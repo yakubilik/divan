@@ -577,6 +577,45 @@ class HumanSurfaceTest(NotifyBase):
         self.assertIn("Shall I accept it like this", reminders[0])
         self.assertNotIn("1 round did not pass, the findings left:", reminders[0])
 
+    def test_red_status_waits_for_external_delivery_and_commits_with_notification(self):
+        in_send = self.tmp / "in_send"
+        release = self.tmp / "release_send"
+        slow_notify = (
+            f"import json, pathlib, sys, time\n"
+            f"text = sys.stdin.read()\n"
+            f"pathlib.Path({str(in_send)!r}).write_text('1')\n"
+            f"deadline = time.time() + 10\n"
+            f"while not pathlib.Path({str(release)!r}).exists() and time.time() < deadline:\n"
+            f"    time.sleep(0.03)\n"
+            f"with open({str(self.sent)!r}, 'a') as f:\n"
+            f"    f.write(json.dumps({{'path': 'telegram', 'text': text}}) + '\\n')\n"
+        )
+        self.write_cfg(nudge=False, notify_cmd=[sys.executable, "-c", slow_notify])
+        tid = self.ticket()
+        env = {**self.env, "FAKE_WORKER_MODE": "blocked_verbose"}
+        self.cli("tick", env=env)
+        deadline = time.time() + 20
+        while not list((self.state / "runs").glob(f"{tid}-*/r*-worker-*/exit.code")) and time.time() < deadline:
+            time.sleep(0.05)
+        tick_proc = subprocess.Popen([sys.executable, "-m", "ustabasi.cli", "tick"],
+                                     cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            deadline = time.time() + 10
+            while not in_send.exists() and time.time() < deadline:
+                time.sleep(0.03)
+            self.assertTrue(in_send.exists(), "tick never entered external delivery")
+            mid = self.cli("show", str(tid)).splitlines()[0]
+            self.assertNotIn("[blocked", mid, f"ticket appeared blocked before delivery completed: {mid}")
+            self.assertNotIn("NOT TOLD", mid)
+        finally:
+            release.write_text("1")
+            out, err = tick_proc.communicate(timeout=20)
+        self.assertEqual(tick_proc.returncode, 0, f"{out}\n{err}")
+        head = self.cli("show", str(tid)).splitlines()[0]
+        self.assertIn("[blocked", head)
+        self.assertEqual(len(self.rows(tid, "blocked")), 1)
+        self.assertTrue([s for s in self.sent_for(tid) if s["path"] == "telegram"])
+
 
 class MessageShapeTest(unittest.TestCase):
     """The message has to be answerable from a phone, without opening anything."""

@@ -566,11 +566,14 @@ def auto_clean_reason(t) -> str | None:
     return None
 
 
-def _auto_clean(conn, t) -> bool:
+def _auto_clean(conn, t, *, as_status: str | None = None) -> bool:
     """Remove a finished ticket's worktree, keep its branch, and write it down. True when it
     went. The row is read again first: the caller's copy may be from before the ticket moved."""
     t = db.get(conn, t["id"])
-    if t is None or auto_clean_reason(t):
+    if t is None:
+        return False
+    view = {**dict(t), "status": as_status} if as_status else t
+    if auto_clean_reason(view):
         return False
     wt = Path(t["worktree"])
     remove_worktree(t["repo"], str(wt))
@@ -3422,14 +3425,47 @@ def _escalate(conn, t, why: str, status: str = "blocked", ask: str | None = None
     block that follows a device question does not inherit its single evening reminder.
     """
     # `ask` is kept beside the record so the board can show the question and keep the
-    # record behind a disclosure; without one, the record is the question.
-    db.update(conn, t["id"], status=status, escalation=why, ask=ask, pid=None, finished_at=db.now(),
+    # record behind a disclosure; without one, the record is the question. Status and
+    # notification row commit together after external delivery so readers never observe a
+    # red ticket before its notification has been sent and recorded.
+    _tx_begin(conn)
+    cur = db.get(conn, t["id"])
+    if cur is None or cur["status"] == "cancelled":
+        return
+    notes_before = len(json.loads(cur["notes"] or "[]"))
+    finished = db.now()
+    log(f"#{cur['id']} {status}: {why[:200]}")
+    notify.send(notify.escalation_message(cur["id"], cur["title"], status, ask or why),
+                conn=conn, ticket_id=cur["id"], kind=status, title=cur["title"])
+    _tx_begin(conn)
+    cur = db.get(conn, t["id"])
+    if cur is None or cur["status"] == "cancelled":
+        return
+    new_notes = json.loads(cur["notes"] or "[]")[notes_before:]
+    answered = any(n.get("from") == "user"
+                   and not str(n.get("text") or "").startswith("added as done criterion ")
+                   for n in new_notes)
+    if cur["status"] == "held":
+        db.update(conn, cur["id"], held_from="queued" if answered else status,
+                  stage="worker" if answered else cur["stage"],
+                  escalation=None if answered else why, ask=None if answered else ask,
+                  pid=None, crashes=0 if answered else cur["crashes"],
+                  finished_at=None if answered else finished,
+                  needs_device=0 if answered else (1 if needs_device else 0),
+                  checkout_held=None,
+                  block_criterion=None if (answered or status != "blocked") else block_criterion(cur))
+        db.event(conn, cur["id"], status, why)
+        return
+    if answered:
+        db.event(conn, cur["id"], status, why)
+        db.update(conn, cur["id"], status="queued", stage="worker", escalation=None, ask=None,
+                  pid=None, crashes=0, finished_at=None, needs_device=0, checkout_held=None,
+                  base_check_round=0, block_criterion=None)
+        return
+    db.update(conn, cur["id"], status=status, escalation=why, ask=ask, pid=None, finished_at=finished,
               needs_device=1 if needs_device else 0, checkout_held=None,
-              block_criterion=block_criterion(db.get(conn, t["id"])) if status == "blocked" else None)
-    db.event(conn, t["id"], status, why)
-    log(f"#{t['id']} {status}: {why[:200]}")
-    notify.send(notify.escalation_message(t["id"], t["title"], status, ask or why),
-                conn=conn, ticket_id=t["id"], kind=status, title=t["title"])
+              block_criterion=block_criterion(cur) if status == "blocked" else None)
+    db.event(conn, cur["id"], status, why)
 
 
 # ---------------------------------------------------------------- triage
@@ -5901,14 +5937,17 @@ def _close_hand_merged(conn) -> None:
                 _tx_commit(conn)
                 continue
             sha = _hand_merge_sha(t["repo"], t["branch"], t["base_branch"])
-            db.update(conn, t["id"], status="done", pid=None, finished_at=db.now(), escalation=None,
-                      ask=None, merge_wait_since=None, merge_round=0, checkout_held=None)
             db.event(conn, t["id"], "merge", f"merged by hand ({sha})")
             mark_delivery_pending(conn, config.load(), t, sha)
             log(f"#{t['id']} {t['branch']} found in {t['base_branch']}: merged by hand ({sha}); done")
-            _auto_clean(conn, t)
+            _auto_clean(conn, t, as_status="done")
+            finished = db.now()
             notify.send(f"#{t['id']} ✅ {t['title']} — {words.say('notify.hand_merged', sha=sha)}",
                         conn=conn, ticket_id=t["id"], kind="done", title=t["title"])
+            _tx_begin(conn)
+            if db.get(conn, t["id"]) is not None:
+                db.update(conn, t["id"], status="done", pid=None, finished_at=finished, escalation=None,
+                          ask=None, merge_wait_since=None, merge_round=0, checkout_held=None)
         except Exception as e:  # noqa: BLE001
             log(f"#{t['id']} error while looking for a hand merge: {e!r}")
         _tx_commit(conn)
@@ -6324,7 +6363,7 @@ def _finish_done(conn, t, cfg: dict, verdict: dict) -> None:
         else:
             db.update(conn, t["id"], status="queued", stage="merge", pid=None)
     else:
-        db.update(conn, t["id"], status="done", pid=None, finished_at=db.now())
+        db.update(conn, t["id"], pid=None)
     if not (retrying or rechecked):
         db.event(conn, t["id"], "done", verdict.get("summary", ""))
         log(f"#{t['id']} done")
@@ -6367,7 +6406,7 @@ def _finish_done(conn, t, cfg: dict, verdict: dict) -> None:
             if held:
                 # the checkout is free but the merge now fails for another reason: that is
                 # an ordinary merge block from here on, told the ordinary way
-                db.update(conn, t["id"], status="done", checkout_held=None)
+                db.update(conn, t["id"], status="queued", stage="merge", checkout_held=None)
             # A ✅ on work that never reached the base is a lie: the branch is finished and
             # nothing will ever come back for it. Say it is waiting on the owner, and say what to do.
             # The note is what makes "a worker will do the merge and nothing else" true: whenever
@@ -6393,7 +6432,7 @@ def _finish_done(conn, t, cfg: dict, verdict: dict) -> None:
         sha = re.search(r"\(([0-9a-f]{4,})\)", outcome)
         for name in mark_delivery_pending(conn, cfg, t, sha.group(1) if sha else None):
             merge_line += words.say("notify.merge_delivery_queued", name=name) + "\n"
-        db.update(conn, t["id"], status="done", pid=None, finished_at=db.now(), merge_wait_since=None,
+        db.update(conn, t["id"], pid=None, merge_wait_since=None,
                   checkout_held=None, escalation=None, ask=None)
         if retrying and not waited:
             merge_line += "⏳ " + words.say("notify.merge_network_was_down" if offline
@@ -6413,15 +6452,22 @@ def _finish_done(conn, t, cfg: dict, verdict: dict) -> None:
     # the work is in the base now, so the checkout it was done in is only disk
     where = words.say("notify.done_worktree", path=t["worktree"])
     try:
-        if _auto_clean(conn, t):
+        if _auto_clean(conn, t, as_status="done"):
             where = words.say("notify.done_worktree_removed")
     except Exception as e:  # noqa: BLE001
         log(f"#{t['id']} error while removing its worktree: {e!r}")
+    _tx_begin(conn)
+    finished = db.now()
     notify.send(
         f"#{t['id']} ✅ {t['title']} — done\n{verdict.get('summary','')}\n{merge_line}"
         f"branch {t['branch']} · {words.say('notify.done_tail', commits=n, where=where)}\n\nustabasi show {t['id']}",
         conn=conn, ticket_id=t["id"], kind="done", title=t["title"],
     )
+    _tx_begin(conn)
+    cur = db.get(conn, t["id"])
+    if cur is not None and ("merge" in allowed or cur["status"] != "cancelled"):
+        db.update(conn, t["id"], status="done", pid=None, finished_at=finished, merge_wait_since=None,
+                  checkout_held=None, escalation=None, ask=None)
 
 
 #: How every merge escalation starts; `_close_hand_merged` knows a merge block by it, which
