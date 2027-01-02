@@ -1076,6 +1076,7 @@ checks.push(
 // answer: a screen nothing registers is a screen nobody reaches, a notification
 // nothing routes lands on the chat list, and a wall with a second way to write
 // to the queue is a wall that can do more than look and answer.
+const { storeFiles, storeSource } = require('./sources.cjs');
 const src = (f) => fs.readFileSync(path.join(root, f), 'utf8');
 /** A file with its comments taken out. "The pid is not on the card" is a thing
  *  to check of the card and not of the paragraph above it explaining why. */
@@ -1089,7 +1090,7 @@ const about = src('app/ticket-about/[id].tsx');
 const card = src('src/components/ticket.tsx');
 const cardCode = code('src/components/ticket.tsx');
 const queueHook = src('src/queue.ts');
-const store = src('src/store.ts');
+const store = storeSource();
 
 checks.push(
   ['all three screens are registered like the other full ones',
@@ -1251,7 +1252,7 @@ checks.push(
 // queue's CLI can do — start, cancel, rewrite a card — is not this app's to
 // offer, and would be a fourth string here.
 const calls = new Set();
-for (const f of ['src/store.ts', 'src/queue.ts', 'app/ustabasi.tsx', 'app/ticket/[id].tsx',
+for (const f of [...storeFiles(), 'src/queue.ts', 'app/ustabasi.tsx', 'app/ticket/[id].tsx',
                  'app/ticket-about/[id].tsx', 'src/components/ticket.tsx', 'app/dashboard.tsx']) {
   for (const m of src(f).matchAll(/'(ustabasi\.[a-z.]+)'/g)) calls.add(m[1]);
 }

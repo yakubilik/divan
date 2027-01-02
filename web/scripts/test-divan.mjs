@@ -35,7 +35,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { build, web } from './mount-panel.mjs';
+import { web } from './mount-panel.mjs';
+import { panelBuild } from './panel-build.mjs';
 
 const root = resolve(web, '..');
 const src = (p) => readFileSync(join(web, p), 'utf8');
@@ -48,7 +49,7 @@ function ok(name, cond, detail) {
 }
 function group(name) { console.log(`── ${name}`); }
 
-const { out } = build('divan', ['src/App.tsx', 'src/ui/divan.tsx', 'scripts/divan-gallery.tsx', 'src/vite-env.d.ts']);
+const { out } = panelBuild('divan');
 
 // ── a browser, as far as a static render needs one ──────────────────────────
 
@@ -334,7 +335,7 @@ group('the switch');
   }
   env = browser({ system: 'dark' });
 
-  ok('the switch is offered on a screen', /AppearanceSection/.test(src('src/screens/Preferences.tsx'))
+  ok('the switch is offered on a screen', /AppearanceSection/.test(src('src/screens/PrefsGeneral.tsx'))
     && /\bappearance: 'general'/.test(src('src/screens/Preferences.tsx')));
   ok('…and in the command palette', /id: 'theme'/.test(src('src/App.tsx')));
   // Rendered rather than grepped: what this is about is that the one setting
@@ -791,7 +792,7 @@ group('the panels the screens open over themselves');
     // render does not reach on its own: the section this ticket adds, which is
     // behind a click on the rail, and the mark the panel dims for a tool that
     // is not installed or an account not signed in.
-    AppearanceSection: ['src/screens/Preferences.js', 'AppearanceSection', {}],
+    AppearanceSection: ['src/screens/PrefsGeneral.js', 'AppearanceSection', {}],
     // The ticket queue's wall, whose cards carry the other copy of the phase
     // table. The screen itself reads the queue over the socket and draws
     // nothing without one; its wall takes the tickets as a prop, which is what
@@ -799,8 +800,8 @@ group('the panels the screens open over themselves');
     TicketWall: ['src/screens/Ustabasi.js', 'Wall', {
       groups: ticketGroups, now: ticketNow, onOpen() {},
     }],
-    ProviderMarkDim: ['src/components/Sidebar.js', 'ProviderMark', { provider: 'codex', dim: true }],
-    ProviderMarkLive: ['src/components/Sidebar.js', 'ProviderMark', { provider: 'claude' }],
+    ProviderMarkDim: ['src/components/ProviderMark.js', 'ProviderMark', { provider: 'codex', dim: true }],
+    ProviderMarkLive: ['src/components/ProviderMark.js', 'ProviderMark', { provider: 'claude' }],
   };
   const broken = [];
   const strayed = [];
@@ -1307,6 +1308,16 @@ group('every carried screen asks its computer for exactly what it did');
     'src/App.tsx': ['approval.request', 'approval.resolved'],
     'src/lib/actions.ts': ['agent.install', 'agent.remove', 'agent.store', 'divan.card.create'],
   };
+  const SPLIT = {
+    'src/screens/Preferences.tsx': [
+      'src/screens/PrefsParts.tsx',
+      'src/screens/LoginSheet.tsx',
+      'src/screens/PrefsGeneral.tsx',
+      'src/screens/PrefsComputers.tsx',
+      'src/screens/PrefsAccounts.tsx',
+    ],
+  };
+  const wholeSrc = (f) => [f, ...(SPLIT[f] ?? []).filter((p) => existsSync(join(web, p)))].map(src).join('\n');
   const allow = (f, before) => {
     const [reqs, drives] = JSON.parse(before);
     const dropped = ON_PURPOSE[f] ?? [];
@@ -1320,7 +1331,7 @@ group('every carried screen asks its computer for exactly what it did');
     if (CARRIED.added.length) console.log(`  · new on this branch, so nothing to compare: ${CARRIED.added.join(', ')}`);
     if (!CARRIED.files.length) console.log('  · no file under src that main has is changed here');
     const changed = CARRIED.files
-      .map(([f, was]) => [f, allow(f, surface(was)), surface(src(f))])
+      .map(([f, was]) => [f, allow(f, surface(was)), surface(wholeSrc(f))])
       .filter(([, before, after]) => before !== after);
     ok('none of them gained a request, lost one, or dropped an event it drove with',
       changed.length === 0,
@@ -1454,7 +1465,9 @@ group('nothing on a screen is standing in for something');
 // ── the gallery, written out ────────────────────────────────────────────────
 // Something to hold up against the frames: both themes, every part, no daemon.
 
-writeFileSync(join(out, 'gallery.html'),
+const galleryDir = join(web, '.test-build', 'divan');
+mkdirSync(galleryDir, { recursive: true });
+writeFileSync(join(galleryDir, 'gallery.html'),
   '<!doctype html><html lang="en"><head><meta charset="utf-8">'
   + '<title>Divan · the desktop parts</title><style>'
   + 'html,body{margin:0;font-family:-apple-system,"SF Pro Text",system-ui,sans-serif}'

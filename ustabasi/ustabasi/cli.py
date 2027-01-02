@@ -661,6 +661,7 @@ def cmd_escalate(a) -> None:
     him by. The ticket stays blocked; his answer comes back the usual way, `ustabasi note`.
     """
     with db.tx() as conn:
+        _after_tick(conn)
         t = db.get(conn, a.id)
         if not t:
             sys.exit("no such ticket")
@@ -690,11 +691,13 @@ def cmd_cancel(a) -> None:
             sys.exit("no such ticket")
         if t["status"] == "done":
             sys.exit(f"#{a.id} is already done")
-        if t["status"] == "running" and t["pid"]:
-            supervisor._kill_group(t["pid"])
-            supervisor.reap_run(conn, t, "ticket cancelled")
-        db.update(conn, a.id, status="cancelled", pid=None, finished_at=db.now())
-        db.event(conn, a.id, "cancelled", words.say("events.cancelled"))
+        if t["status"] != "cancelled":
+            if t["status"] == "running" and t["pid"]:
+                supervisor._kill_group(t["pid"])
+                supervisor.reap_run(conn, t, "ticket cancelled")
+            db.update(conn, a.id, status="cancelled", pid=None, restart_requested=0,
+                      grace_at=None, finished_at=db.now())
+            db.event(conn, a.id, "cancelled", words.say("events.cancelled"))
     print(f"#{a.id} cancelled")
 
 
@@ -770,10 +773,13 @@ def cmd_restart(a) -> None:
             sys.exit(f"#{a.id} is running — `note --now` restarts the run it is in")
         # a whole round of work again, the verifier's included: not the merge-only round the
         # ticket may have ended in, and not a wake-up time from before
-        db.update(conn, a.id, status="queued", stage="worker", escalation=None, ask=None,
-                  pid=None, crashes=0, finished_at=None, checkout_held=None, base_check_round=0,
-                  merge_round=0, wake_at=None)
-        db.event(conn, a.id, "restarted", words.say("events.restarted"))
+        already = (t["status"] == "queued" and t["stage"] == "worker"
+                   and not t["base_check_round"] and not t["merge_round"] and not t["wake_at"])
+        if not already:
+            db.update(conn, a.id, status="queued", stage="worker", escalation=None, ask=None,
+                      pid=None, crashes=0, finished_at=None, checkout_held=None,
+                      base_check_round=0, merge_round=0, wake_at=None)
+            db.event(conn, a.id, "restarted", words.say("events.restarted"))
     print(f"#{a.id} back in the queue")
 
 
@@ -923,6 +929,7 @@ def cmd_delete(a) -> None:
                      f"or delete {'it' if len(waiting) == 1 else 'them'}")
         if t["status"] == "running" and t["pid"]:
             supervisor._kill_group(t["pid"])
+            supervisor.reap_run(conn, t, "ticket deleted")
         kept = None
         if t["worktree"]:
             ahead = supervisor._git(t["repo"], "rev-list", "--count",
@@ -937,6 +944,9 @@ def cmd_delete(a) -> None:
             db.event(conn, dep, "depends", f"#{a.id} -> none (#{a.id} was done and is deleted)")
         conn.execute("DELETE FROM events WHERE ticket_id=?", (a.id,))
         conn.execute("DELETE FROM notifications WHERE ticket_id=?", (a.id,))
+        conn.execute("DELETE FROM meta WHERE key IN (?, ?, ?, ?, ?)",
+                     (f"landing_wait:{a.id}", f"check_wait:{a.id}", f"leftover:{a.id}",
+                      f"leftover_ignored:{a.id}", f"deadline_notified_{a.id}"))
         conn.execute("DELETE FROM tickets WHERE id=?", (a.id,))
     print(f"#{a.id} deleted"
           + (f"; kept the branch {kept}" if kept else "")
@@ -1018,6 +1028,8 @@ def cmd_clean(a) -> None:
 def cmd_leftover(a) -> None:
     """The processes a ticket left that the reaper could not stop; `--ignore` ends the nag."""
     with db.tx() as conn:
+        if a.ignore:
+            _after_tick(conn)
         t = db.get(conn, a.id)
         if not t:
             sys.exit("no such ticket")

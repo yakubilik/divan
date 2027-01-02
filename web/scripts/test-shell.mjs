@@ -33,7 +33,8 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { build, web } from './mount-panel.mjs';
+import { web } from './mount-panel.mjs';
+import { panelBuild } from './panel-build.mjs';
 
 const src = (p) => readFileSync(join(web, p), 'utf8');
 
@@ -46,11 +47,7 @@ function ok(name, cond, detail) {
 function group(name) { console.log(`── ${name}`); }
 const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-const { out } = build('shell', [
-  'src/App.tsx', 'src/lib/shell.ts', 'src/lib/divan.ts', 'src/lib/overview.ts',
-  'src/components/Shell.tsx', 'src/screens/Overview.tsx', 'src/screens/Machine.tsx',
-  'src/vite-env.d.ts',
-]);
+const { out } = panelBuild('shell');
 
 // ── a browser, as far as a static render needs one ──────────────────────────
 
@@ -599,7 +596,7 @@ group('the switch changes the theme and nothing else');
   ok('…and it is a page with colours in it, so that is worth something',
     paint(drawnDark).vars.size >= 6, [...paint(drawnDark).vars].join(', '));
   ok('the switch is still offered where it was explained as well',
-    /AppearanceSection/.test(src('src/screens/Preferences.tsx'))
+    /AppearanceSection/.test(src('src/screens/PrefsGeneral.tsx'))
     && /id: 'theme'/.test(src('src/App.tsx')));
 }
 

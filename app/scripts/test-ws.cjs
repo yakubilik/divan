@@ -632,10 +632,11 @@ const ready = (async () => {
       s.fetches.length === 1 && s.sockets.at(-1).url.includes('192.168.178.149'));
   }
 
-  const store = fs.readFileSync(path.join(root, 'src/store.ts'), 'utf8');
+  const { chatScreenSource, storeSource } = require('./sources.cjs');
+  const store = storeSource();
   check('ws: a connection coming back is a new link the open chat replays on',
     /linkGen: get\(\)\.linkGen \+ 1/.test(store)
-    && /\[id, conn, linkGen, openChat, tryCount\]/.test(fs.readFileSync(path.join(root, 'app/chat/[id].tsx'), 'utf8')));
+    && /\[id, conn, linkGen, openChat, tryCount\]/.test(chatScreenSource()));
   check('ws: `hello` carries the reason the socket came back',
     /const reconnect = client\.takeReconnect\(\)/.test(store) && /client\.call\('hello', \{[^}]*\breconnect[, ][^}]*\}/.test(store));
 })();

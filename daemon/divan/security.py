@@ -12,7 +12,7 @@ import stat
 import sys
 import tempfile
 import time
-from collections.abc import Set
+from collections.abc import Iterator, Set
 from contextvars import ContextVar
 from pathlib import Path
 from typing import NamedTuple
@@ -528,15 +528,16 @@ def _cache(p: Path) -> bool:
     return False
 
 
-def _rm_reason(args: list[str], root: Path, here: Path | None, git_bash: bool = False) -> str | None:
-    """Destruction: `rm -r` of anything outside the chat's folder and /tmp.
+def _rm_reasons(args: list[str], root: Path, here: Path | None, git_bash: bool = False) -> Iterator[str]:
+    """Destruction: `rm -r` of anything outside the chat's folder and /tmp,
+    once for each such target.
 
     Home, ~/projects, another project, `/`: each is outside, and each is the
     kind of loss that cannot be taken back.
     """
     short, long, targets = _flags(args)
     if not ({"r", "R"} & short or "--recursive" in long):
-        return None
+        return
     for t in targets:
         # `build/*` empties build, so build is what must be inside; `*.pyc`
         # only picks from the folder it is in, so that folder may be the root.
@@ -548,12 +549,12 @@ def _rm_reason(args: list[str], root: Path, here: Path | None, git_bash: bool = 
             t = head + sep or "."
         p = _resolve(t, here, git_bash)
         if p is None:
-            return f"{DESTRUCTION}: rm -r of a path that cannot be resolved: {t}"
-        if not (_inside(p, root) or (p == root and not whole) or _scratch(p) or _cache(p)):
+            yield f"{DESTRUCTION}: rm -r of a path that cannot be resolved: {t}"
+        elif not (_inside(p, root) or (p == root and not whole) or _scratch(p) or _cache(p)):
             if p == root:
-                return f"{DESTRUCTION}: rm -r of the chat's whole folder"
-            return f"{DESTRUCTION}: rm -r outside the chat's folder: {p}"
-    return None
+                yield f"{DESTRUCTION}: rm -r of the chat's whole folder"
+            else:
+                yield f"{DESTRUCTION}: rm -r outside the chat's folder: {p}"
 
 
 def _git_reason(args: list[str]) -> str | None:
@@ -583,13 +584,14 @@ def _git_reason(args: list[str]) -> str | None:
     return None
 
 
-def _find_reason(args: list[str], root: Path, here: Path | None, git_bash: bool = False) -> str | None:
-    """Destruction: `find … -delete` (or `-exec rm`) outside the chat's folder."""
+def _find_reasons(args: list[str], root: Path, here: Path | None, git_bash: bool = False) -> Iterator[str]:
+    """Destruction: `find … -delete` (or `-exec rm`) outside the chat's
+    folder, once for each such starting point, named as it resolves."""
     deletes = "-delete" in args or any(
         a in ("-exec", "-execdir", "-ok") and os.path.basename(args[n + 1]) == "rm"
         for n, a in enumerate(args[:-1]))
     if not deletes:
-        return None
+        return
     i = 0
     while i < len(args) and args[i] in ("-H", "-L", "-P"):
         i += 1
@@ -599,9 +601,10 @@ def _find_reason(args: list[str], root: Path, here: Path | None, git_bash: bool 
         i += 1
     for t in paths or ["."]:
         p = _resolve(t, here, git_bash)
-        if p is None or not (p == root or _inside(p, root) or _scratch(p) or _cache(p)):
-            return f"{DESTRUCTION}: find … -delete outside the chat's folder: {t}"
-    return None
+        if p is None:
+            yield f"{DESTRUCTION}: find … -delete of a path that cannot be resolved: {t}"
+        elif not (p == root or _inside(p, root) or _scratch(p) or _cache(p)):
+            yield f"{DESTRUCTION}: find … -delete outside the chat's folder: {p}"
 
 
 def _chmod_reason(args: list[str]) -> str | None:
@@ -943,17 +946,26 @@ def _cd_destination(name: str, args: list[str]) -> str | None:
     return None if dest == "-" or (name == "pushd" and re.match(r"^[+-]\d+$", dest)) else dest
 
 
-def _parsed_reason(cmd: str, root: Path, here: Path | None, depth: int = 0,
-                   tmpdir: str | None = None, git_bash: bool = False,
-                   held: Set[str] = frozenset()) -> str | None:
-    """`held`: the variables that already hold a secret where this command runs."""
+def _one(reason: str | None) -> Iterator[str]:
+    if reason:
+        yield reason
+
+
+def _parsed_reasons(cmd: str, root: Path, here: Path | None, depth: int = 0,
+                    tmpdir: str | None = None, git_bash: bool = False,
+                    held: Set[str] = frozenset()) -> Iterator[str]:
+    """Every reason this command must be put to the phone, in the order the
+    command gives them: the first is the one a single answer names. Lazy, so
+    that a caller that wants the first reads no further.
+
+    `held`: the variables that already hold a secret where this command runs."""
     if depth > 4:
-        return None
+        return
     cmd = _inline_heredocs(cmd)
     code = _code(cmd)
     for rule in RULES:
         if rule.pattern.search(code):
-            return rule.reason()
+            yield rule.reason()
     marked = _mark_secrets(cmd)
     secret_vars = _secret_vars(marked, held)
     inners = [a or b for a, b in _SUBSTITUTION.findall(code)]
@@ -963,9 +975,7 @@ def _parsed_reason(cmd: str, root: Path, here: Path | None, depth: int = 0,
                if _holds_secret([inner := m.group(1) or m.group(2) or ""], secret_vars)
                and _live(marked, m.start())]
     for inner in inners:
-        reason = _parsed_reason(inner, root, here, depth + 1, tmpdir, git_bash, secret_vars)
-        if reason:
-            return reason
+        yield from _parsed_reasons(inner, root, here, depth + 1, tmpdir, git_bash, secret_vars)
     downloading = fed_secret = False
     name, args = "", []
     # The chat's TMPDIR is known; the shell has it from the daemon.
@@ -977,18 +987,16 @@ def _parsed_reason(cmd: str, root: Path, here: Path | None, depth: int = 0,
             target = words[0]
             if "<" in op:
                 if _CREDENTIALS.pattern.search(target):
-                    return _CREDENTIALS.reason()
+                    yield _CREDENTIALS.reason()
                 # A here-string, or a key file given as stdin, feeds the command
                 # in front of it, as a pipe would.
                 if (op.endswith("<<<") and _holds_secret([target], secret_vars)) or \
                         (op.lstrip("0123456789") in ("<", "<>") and _SECRET_FILE.search(target)):
-                    reason = _send_secret_reason(name, args, True)
-                    if reason:
-                        return reason
+                    yield from _one(_send_secret_reason(name, args, True))
                     fed_secret = True
             elif not (target.isdigit() or target == "-" or target.startswith("/dev/")) \
                     and _daemon_write(target, here, git_bash):
-                return f"{DESTRUCTION}: writes the daemon's own files: {target}"
+                yield f"{DESTRUCTION}: writes the daemon's own files: {target}"
             continue
         piped = op in ("|", "|&")
         name, args, sudo = _command(words)
@@ -996,10 +1004,10 @@ def _parsed_reason(cmd: str, root: Path, here: Path | None, depth: int = 0,
                       or words[0] in ("export", "local", "readonly", "declare", "typeset")):
             _assignments(words, known, tmpdir)
         if piped and downloading and name in _SHELLS:
-            return f"{EXPOSURE}: a download piped into a shell"
+            yield f"{EXPOSURE}: a download piped into a shell"
         if not piped:
             fed_secret = False
-        reason = None
+        found: Iterator[str] = iter(())
         if name in ("cd", "pushd", "popd"):
             # Where the commands after this one run. A `cd` that cannot be
             # followed leaves every relative path after it unknown: `cd -`
@@ -1011,19 +1019,19 @@ def _parsed_reason(cmd: str, root: Path, here: Path | None, depth: int = 0,
             # Root can delete what the system needs, recursive or not.
             if not sudo and known:
                 args = [(_expand(a, known) or a) for a in args]
-            reason = f"{DESTRUCTION}: sudo rm" if sudo else _rm_reason(args, root, here, git_bash)
+            found = _one(f"{DESTRUCTION}: sudo rm") if sudo else _rm_reasons(args, root, here, git_bash)
         elif name == "git":
-            reason = _git_reason(args)
+            found = _one(_git_reason(args))
         elif name == "find":
-            reason = _find_reason(args, root, here, git_bash)
+            found = _find_reasons(args, root, here, git_bash)
         elif name == "chmod":
-            reason = _chmod_reason(args)
+            found = _one(_chmod_reason(args))
         elif name in ("kill", "killall", "pkill"):
-            reason = _kill_reason(name, args)
+            found = _one(_kill_reason(name, args))
         elif name in _POWER:
-            reason = f"{DESTRUCTION}: {name} takes the machine down"
+            found = _one(f"{DESTRUCTION}: {name} takes the machine down")
         elif name in _SQL_CLIENTS and any(_DROP_DATABASE.search(a) for a in args):
-            reason = f"{DESTRUCTION}: drops a database"
+            found = _one(f"{DESTRUCTION}: drops a database")
         elif name in _SHELLS or name == "eval":
             # `bash -lc '…'` is how Codex hands over every command.
             script = None
@@ -1037,24 +1045,22 @@ def _parsed_reason(cmd: str, root: Path, here: Path | None, depth: int = 0,
             # Which shell an explicit `bash -c` starts is not known (on
             # Windows it may be WSL's, where /c is no drive): read natively.
             if script:
-                reason = _parsed_reason(script, root, here, depth + 1, tmpdir, held=secret_vars)
+                found = _parsed_reasons(script, root, here, depth + 1, tmpdir, held=secret_vars)
         elif _INTERPRETERS.match(name):
             script = next((args[n + 1] for n, a in enumerate(args[:-1])
                            if a in ("-c", "-e", "--eval", "-p", "--print")), None)
             if script:
-                reason = _script_reason(script)
-        reason = (reason or _money_reason(name, args)
-                  or _send_secret_reason(name, args, (fed_secret and piped)
-                                         or _holds_secret(args, secret_vars))
-                  or _daemon_write_reason(name, args, here, git_bash))
-        if not reason and any(" " not in a and _CREDENTIALS.pattern.search(a) for a in args):
-            reason = _CREDENTIALS.reason()
-        if reason:
-            return reason
+                found = _one(_script_reason(script))
+        yield from found
+        yield from _one(_money_reason(name, args))
+        yield from _one(_send_secret_reason(name, args, (fed_secret and piped)
+                                            or _holds_secret(args, secret_vars)))
+        yield from _one(_daemon_write_reason(name, args, here, git_bash))
+        if any(" " not in a and _CREDENTIALS.pattern.search(a) for a in args):
+            yield _CREDENTIALS.reason()
         downloading = name in ("curl", "wget")
         fed_secret = (fed_secret or _reads_secret(name, args, words)
                       or name in ("echo", "printf") and _holds_secret(args, secret_vars))
-    return None
 
 
 # What a keychain value piped into these still ends up as: their own output,
@@ -1223,19 +1229,42 @@ def destructive_reason(cmd: str, cwd: str | None = None, at: str | None = None,
     thing as `rm -rf /`. Quoted strings and heredoc bodies are data, unless
     they are handed to something that runs them.
     """
+    found = _judged(cmd, cwd, at, tmpdir, shell, every=False)
+    return found[0] if found else None
+
+
+def destructive_reasons(cmd: str, cwd: str | None = None, at: str | None = None,
+                        tmpdir: str | None = None, shell: str | None = None) -> list[str]:
+    """Every reason this shell command must be put to the phone, each once, in
+    the order the command gives them; the first is `destructive_reason`'s.
+
+    An answer kept for one of them ("allow for this chat") says nothing of the
+    others: `rm -r` of two folders outside the chat's is two reasons, and so
+    are a delete and a deploy chained behind it."""
+    return _judged(cmd, cwd, at, tmpdir, shell, every=True)
+
+
+def _judged(cmd: str, cwd: str | None, at: str | None, tmpdir: str | None,
+            shell: str | None, every: bool) -> list[str]:
     if not cmd:
-        return None
+        return []
     git_bash = shell == "bash" and os.name == "nt"
     root = Path(os.path.realpath(os.path.expanduser(cwd or os.getcwd())))
     if at and git_bash:
         at = _drive(at)
     here = Path(os.path.realpath(os.path.expanduser(at))) if at else root
+    found: list[str] = []
     try:
-        return _parsed_reason(cmd, root, here, tmpdir=tmpdir, git_bash=git_bash)
+        for reason in _parsed_reasons(cmd, root, here, tmpdir=tmpdir, git_bash=git_bash):
+            if reason not in found:
+                found.append(reason)
+            if not every:
+                break
     except Exception:
         # A classifier that falls over must not be the reason nobody was asked.
         log.exception("could not parse a command; asking")
-        return f"{DESTRUCTION}: a command that could not be read"
+        found.append(f"{DESTRUCTION}: a command that could not be read")
+    return found
 
 
 # The families live in secrets.py, which also keeps what a user pastes; here

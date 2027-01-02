@@ -1,7 +1,8 @@
 /** Reconnect and eviction lifetimes over the real store, with dummy RPC/storage. */
 const assert = require('node:assert/strict');
 require('./render-chat.cjs');
-const { useStore, history } = require('../src/store.ts');
+const { useStore } = require('../src/store.ts');
+const { history } = require('../src/store-disk.ts');
 const { client } = require('../src/ws.ts');
 const { MEMORY_CHATS, WINDOW } = require('../src/history.ts');
 const transcripts = new Map(), busy = new Map();

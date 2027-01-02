@@ -78,7 +78,7 @@ def test_both_hooks_are_installed_and_the_bash_gate_is_unchanged(tmp_path):
     p = _provider(tmp_path, lambda: TURKISH)
     hooks = p._options().hooks
     (pre,) = hooks["PreToolUse"]
-    assert pre.matcher == "Bash" and pre.hooks == [p._pre_tool_hook]
+    assert pre.matcher == "Bash|Monitor" and pre.hooks == [p._pre_tool_hook]
     (post,) = hooks["PostToolUse"]
     assert post.matcher is None and post.hooks == [p._post_tool_hook]
     (prompt,) = hooks["UserPromptSubmit"]

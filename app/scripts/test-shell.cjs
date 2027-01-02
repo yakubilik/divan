@@ -51,7 +51,8 @@ const dash = src('app/dashboard.tsx');
 const chatPlace = src('app/chat/index.tsx');
 const firstWord = src('src/components/first-word.tsx');
 const machine = src('app/machine.tsx');
-const conversation = src('app/chat/[id].tsx');
+const { chatScreenSource } = require('./sources.cjs');
+const conversation = chatScreenSource();
 const hostSheet = src('app/host-sheet.tsx');
 const settings = src('app/settings.tsx');
 const tap = src('src/tap.ts');
@@ -486,7 +487,7 @@ checks.push(
 /** The routes one screen leads to. Read off what it pushes: a literal, a
  *  `pathname:` in an object, or a template with an id in it. */
 function leadsTo(file) {
-  const code = src(file);
+  const code = file === 'app/chat/[id].tsx' ? chatScreenSource() : src(file);
   const out = new Set();
   for (const m of code.matchAll(/router\.(?:push|replace)\(\s*['"`](\/[\w\-/[\]]+)['"`]/g)) out.add(m[1]);
   for (const m of code.matchAll(/pathname:\s*['"`](\/[\w\-/[\]]+)['"`]/g)) out.add(m[1]);

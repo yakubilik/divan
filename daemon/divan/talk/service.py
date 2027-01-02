@@ -30,6 +30,7 @@ from .phrases import RULES, Phrases, handed
 from . import talker as talker_mod
 from .talker import Talker
 from .. import agents, secret_values
+from ..security import ACCESS_EMAIL, tunnel_via
 
 log = logging.getLogger("divan.talk")
 
@@ -1252,17 +1253,23 @@ class TalkService:
         return sum(1 for c in self.calls.values() if c.dev.id == dev.id and not c.closing) < self.PER_DEVICE
 
     async def close_revoked(self) -> int:
-        """End every call whose device is no longer paired (`server.close_revoked`)."""
+        """End every call whose device or tunnel door is no longer admitted."""
+        def admitted(item) -> bool:
+            check = getattr(self.server, "_door_admitted", None)
+            if check is not None:
+                return check(item.dev, *getattr(item, "tunnel_door", (None, None)))
+            return item.dev.id in self.server.cfg.devices
+
         gone = 0
         for call in list(self.calls.values()):
-            if call.dev.id not in self.server.cfg.devices:
+            if not admitted(call):
                 try:
                     await asyncio.wait_for(call.end("revoked"), timeout=CLOSE_S + 2.0)
                 except Exception:
                     pass
                 gone += 1
         for d in list(self.dictations.values()):
-            if d.dev.id not in self.server.cfg.devices:
+            if not admitted(d):
                 try:
                     await asyncio.wait_for(d.end("revoked"), timeout=CLOSE_S)
                 except Exception:
@@ -1294,13 +1301,15 @@ class TalkService:
             await ws.send_text(json.dumps({"t": "error", "message": "calls are switched off on this computer"}))
             await ws.close(code=4403)
             return
+        via = tunnel_via(ws.headers.get("cf-connecting-ip"), ws.client.host if ws.client else None)
+        door = (via, ACCESS_EMAIL.get() if via else None)
         call: TalkCall | None = None
         try:
             hello = json.loads(await asyncio.wait_for(ws.receive_text(), 10))
             if hello.get("t") != "hello":
                 raise ValueError("no hello")
             if hello.get("mode") == "dictate":
-                await self._dictate(ws, dev, hello)
+                await self._dictate(ws, dev, hello, door)
                 return
             call = self.calls.get(str(hello.get("resume") or ""))
             if call is not None and (call.closing or call.dev.id != dev.id):
@@ -1315,6 +1324,7 @@ class TalkService:
                     await ws.close(code=4429)
                     return
                 call = TalkCall(self, dev, hello)
+                call.tunnel_door = door  # type: ignore[attr-defined]
                 self.calls[call.id] = call
                 call.ws = ws
                 await call.tell("preparing")
@@ -1327,6 +1337,7 @@ class TalkService:
                     return
                 await call.attach(ws, False)
             else:
+                call.tunnel_door = door  # type: ignore[attr-defined]
                 await call.attach(ws, True)
             log.info("call %s %s: %s, %s, %s", call.id, "resumed" if call.counts["reconnects"] else "opened",
                      call.kind, call.lang, call.codec)
@@ -1339,7 +1350,8 @@ class TalkService:
             if call is not None:
                 call.detach(ws)
 
-    async def _dictate(self, ws: WebSocket, dev, hello: dict) -> None:
+    async def _dictate(self, ws: WebSocket, dev, hello: dict,
+                       door: tuple[str | None, str | None] = (None, None)) -> None:
         """A dictation on this socket (dictation.py): words back, nothing said.
         A phone dictates into one box at a time; an older dictation of the same
         phone is over."""
@@ -1349,6 +1361,7 @@ class TalkService:
             except Exception:
                 pass
         d = DictationCall(self, dev, hello)
+        d.tunnel_door = door  # type: ignore[attr-defined]
         self.dictations[d.id] = d
         d.ws = ws
         t0 = time.monotonic()

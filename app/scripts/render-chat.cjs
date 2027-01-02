@@ -4,8 +4,8 @@
  *  screen reaches for more — a `FlatList`, a dozen `Svg` shapes, eight Expo
  *  modules. These are the stand-ins the retired `audit-frames.cjs` built for the same job,
  *  bar one: the text field keeps `render-divan`'s own, so that typing into it
- *  is still something a check can do. `buildTimeline` is the real one off
- *  `src/store.ts`: it is pure, and it is what turns a chat's events into rows.
+ *  is still something a check can do. `buildTimeline` is loaded directly from
+ *  `src/timeline.ts`: it is pure, and it is what turns a chat's events into rows.
  *
  *  Used by `test-handover-machine.cjs`.
  */
@@ -159,7 +159,6 @@ Module._load = function load(request, parent, isMain) {
 
 
 const STORE = Module._load('./store', { filename: path.join(root, 'src', 'render-chat.ts') }, false);
-STORE.buildTimeline = require(path.join(root, 'src/store.ts')).buildTimeline;
 STORE.fileUrl = (p) => `file://${p}`;
 
 module.exports = { R, scrolls: { all: () => SCROLLS.slice(), reset: () => { SCROLLS.length = 0; } } };

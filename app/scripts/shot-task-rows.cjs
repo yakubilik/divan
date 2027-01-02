@@ -67,7 +67,8 @@ function markup(node) {
 
 (async () => {
   R.words.real();
-  const { AssistantText, CardLink, TaskStack, TicketNoticeRow } = require(path.join(root, 'src/components/chat.tsx'));
+  const { CardLink, TaskStack, TicketNoticeRow } = require(path.join(root, 'src/components/chat.tsx'));
+  const { AssistantText } = require(path.join(root, 'src/components/markdown.tsx'));
   const { View } = RN;
   const { act } = R.React;
   // Let the hook hear the setting before anything is photographed.

@@ -3,7 +3,8 @@
  *  group that the computer announces before it answers. */
 const assert = require('node:assert/strict');
 require('./render-chat.cjs');
-const { useStore, INSTALL_WAIT_MS } = require('../src/store.ts');
+const { useStore } = require('../src/store.ts');
+const { INSTALL_WAIT_MS } = require('../src/store-accounts.ts');
 const { client } = require('../src/ws.ts');
 
 const answers = {};

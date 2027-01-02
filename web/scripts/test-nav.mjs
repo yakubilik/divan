@@ -24,7 +24,8 @@
  */
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { build, page, web } from './mount-panel.mjs';
+import { page, web } from './mount-panel.mjs';
+import { panelBuild } from './panel-build.mjs';
 
 let failures = 0;
 function ok(name, cond, detail) {
@@ -35,7 +36,7 @@ function ok(name, cond, detail) {
 function group(name) { console.log(`── ${name}`); }
 
 // NAV_REUSE=1 runs against the last build, for working on this file alone.
-const { out, load } = build('nav', undefined, { reuse: Boolean(process.env.NAV_REUSE) });
+const { out, load } = panelBuild('nav', { reuse: Boolean(process.env.NAV_REUSE) });
 const { dom, w } = await page();
 // A popped-out window is not opened here; that it would be asked for is enough.
 const windows = [];

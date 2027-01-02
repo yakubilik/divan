@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
 import logging
 import re
@@ -29,7 +30,7 @@ from claude_agent_sdk import (
 )
 
 from ..config import UPLOAD_DIR, language_name
-from ..security import MONEY, asked, destructive_reason, prints_secret, redact
+from ..security import MONEY, asked, destructive_reasons, prints_secret, redact
 from .. import accounts, agents, held, legacy, widgets
 from .. import attachments as attachmod
 from . import claude_models
@@ -52,6 +53,12 @@ ACCOUNT_ENV = ("CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKE
 #: tool the chat had not loaded yet, which is how Claude Code reaches an MCP
 #: tool it holds back, Hermes's `memory` and `skill_manage` among them.
 REVIEW_READS = frozenset({"Read", "Grep", "Glob", "ToolSearch"})
+#: Built-in Claude Code tools disallowed during the nightly memory digest, which
+#: writes only through Hermes's `memory` tool (`agent_memory.DIGEST_ID`).
+DIGEST_DISALLOWED = (
+    "AskUserQuestion", "Bash", "Edit", "Write", "MultiEdit", "NotebookEdit",
+    "Read", "Glob", "Grep", "WebFetch", "WebSearch", "Agent", "Task", "Skill", "TodoWrite",
+)
 
 
 class _StreamEnded(Exception):
@@ -120,6 +127,54 @@ def long_wait(tool_input: dict) -> bool:
     timeout = tool_input.get("timeout")
     return (not tool_input.get("run_in_background") and isinstance(timeout, (int, float))
             and timeout > LONG_WAIT_MS and bool(_SLEEPS.search(_QUOTED.sub("", str(tool_input.get("command") or "")))))
+
+
+#: The tools that run a shell command, `command` in their input: Monitor
+#: runs one in the background and reports what it prints.
+SHELL_TOOLS = ("Bash", "Monitor")
+
+#: How a chat's own part of the system prompt reaches the CLI: in a file that
+#: only this user can read. It holds the owner's profile and the agent's
+#: memory, and a program's arguments are anyone's to read with `ps`.
+PROMPT_FLAG = "append-system-prompt-file"
+#: A prompt file nothing has asked for in this long is removed. The CLI reads
+#: it once, as it starts.
+PROMPT_KEEP_S = 24 * 3600
+
+
+def _prompt_file(text: str) -> str:
+    """The file holding `text`, one per text, in a folder of the daemon's home
+    only its user can enter."""
+    from .. import config
+    d = config.CONFIG_DIR / "prompts"
+    d.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(d, 0o700)
+    data = text.encode("utf-8")
+    p = d / (hashlib.sha256(data).hexdigest()[:32] + ".md")
+    now = time.time()
+    for old in d.glob("*.md"):
+        try:
+            if old != p and now - old.stat().st_mtime > PROMPT_KEEP_S:
+                old.unlink()
+        except OSError:
+            pass
+    try:
+        if p.read_bytes() == data:
+            os.utime(p)
+            return str(p)
+    except OSError:
+        pass
+    tmp = d / f".{p.name}.{uuid.uuid4().hex}"
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+        f.write(data)
+    os.replace(tmp, p)
+    return str(p)
+
+
+def appended(options: ClaudeAgentOptions) -> str:
+    """What a chat's options add to Claude Code's own system prompt."""
+    path = (options.extra_args or {}).get(PROMPT_FLAG)
+    return Path(path).read_bytes().decode("utf-8") if path else ""
 
 
 def _real_cli() -> str:
@@ -218,7 +273,8 @@ class ClaudeProvider(Provider):
 
     # ── permission plumbing ────────────────────────────────────────────────
     async def _pre_tool_hook(self, input_data: dict, tool_use_id: str | None, context: Any) -> dict:
-        """The phone's say over Bash.
+        """The phone's say over shell commands: Bash, and Monitor, which runs
+        one in the background.
 
         The permission callback is never consulted for Bash — the tool runs
         whatever the callback answers, which was measured, not assumed. So the
@@ -230,8 +286,14 @@ class ClaudeProvider(Provider):
         word — a mode chosen to stop being asked must not interrupt a log tail —
         but the destructive list is the one promise made about every mode, so
         the hook stays installed there and a hit still waits for the phone.
+
+        "Allow for this chat" on one hazard lets the next command through
+        without a question only when every hazard in it was allowed so: one
+        kept for a delete says nothing of a force-push or a deploy chained
+        behind the next one.
         """
-        if input_data.get("tool_name") != "Bash":
+        tool = input_data.get("tool_name")
+        if tool not in SHELL_TOOLS:
             return {}
         cmd = (input_data.get("tool_input") or {}).get("command", "") or ""
         # Not a question for the phone, in any mode: a printed key is in the
@@ -243,31 +305,34 @@ class ClaudeProvider(Provider):
                 "permissionDecisionReason": leak,
             }}
         # Nor this: how a subagent waits is nobody's to approve.
-        if input_data.get("agent_id") and long_wait(input_data.get("tool_input") or {}):
+        if tool == "Bash" and input_data.get("agent_id") and long_wait(input_data.get("tool_input") or {}):
             return {"hookSpecificOutput": {
                 "hookEventName": "PreToolUse", "permissionDecision": "deny",
                 "permissionDecisionReason": LONG_WAIT,
             }}
-        if self.cfg.perm_mode == "bypass" and not self.cfg.bypass_asks:
+        mode = self.cfg.perm_mode if self.cfg.perm_mode in PERM_MODES else "ask"
+        if mode == "bypass" and not self.cfg.bypass_asks:
             return {}
         # Judged where the shell stands (the hook is told; the tool's input is
         # not), and kept as found: `ask_for` decides what a person is asked,
         # not what a voice on a call may allow (talk/policy.py). The Bash tool
         # is bash wherever it runs: Git Bash on Windows, where `/c/x` is C:.
-        hazard = destructive_reason(cmd, self.cfg.cwd, input_data.get("cwd"), self.scratch_dir(),
-                                    shell="bash")
-        reason = asked(hazard, self.cfg.ask_for)
-        if not reason:
-            if self.cfg.perm_mode != "ask" or "Bash" in self._session_allow:
+        hazards = destructive_reasons(cmd, self.cfg.cwd, input_data.get("cwd"), self.scratch_dir(),
+                                      shell="bash")
+        reasons = [r for r in (asked(h, self.cfg.ask_for) for h in hazards) if r]
+        reason = next((r for r in reasons if not self._remembered(r)), None)
+        hazard = reason or (hazards[0] if hazards else None)
+        if not reasons:
+            if mode != "ask" or tool in self._session_allow:
                 return {}
-        elif reason in self._session_reasons or self._folder_allowed(reason):
+        elif reason is None:
             return {"hookSpecificOutput": {
                 "hookEventName": "PreToolUse", "permissionDecision": "allow",
                 "permissionDecisionReason": "Allowed from the phone for this chat.",
             }}
-        decision = await self._ask("Bash", input_data.get("tool_input") or {}, reason, hazard)
+        decision = await self._ask(tool, input_data.get("tool_input") or {}, reason, hazard)
         if decision == "allow_session":
-            self._session_allow.add("Bash")
+            self._session_allow.add(tool)
             if reason and not reason.startswith(MONEY):
                 self._session_reasons.add(reason)
                 folder = _reason_folder(reason)
@@ -335,6 +400,10 @@ class ClaudeProvider(Provider):
             return await self.approve(tool, tool_input, reason, hazard)
         finally:
             self._asking -= 1
+
+    def _remembered(self, reason: str) -> bool:
+        """Was this hazard allowed for this chat, itself or in its folder?"""
+        return reason in self._session_reasons or self._folder_allowed(reason)
 
     def _folder_allowed(self, reason: str) -> bool:
         """Was this rule allowed for this chat on a file in the same folder?"""
@@ -463,40 +532,67 @@ class ClaudeProvider(Provider):
         env = self._env()
         # every account reads and writes the same memory for this folder
         accounts.share_memory(env.get("CLAUDE_CONFIG_DIR"), c.cwd)
+        from .. import agent_memory, hermes
+        digest = c.agent_name == agent_memory.DIGEST_ID
+        perm_mode = "ask" if digest else (c.perm_mode if c.perm_mode in PERM_MODES else "ask")
         kw: dict[str, Any] = dict(
             env=env,
             cwd=c.cwd,
             model=model,
-            permission_mode=PERM_MODES.get(c.perm_mode, "default"),
+            permission_mode=PERM_MODES.get(perm_mode, "default"),
             include_partial_messages=True,
             max_buffer_size=32 * 1024 * 1024,   # big tool results (binary Read) must not kill the stream
-            disallowed_tools=["AskUserQuestion"],
+            disallowed_tools=list(DIGEST_DISALLOWED) if digest else ["AskUserQuestion"],
         )
+        if digest:
+            kw["strict_mcp_config"] = True
         # In every mode, bypass included: the hook is what stops a destructive
         # command, and it decides for itself what each mode lets through.
         # The CLI gives a hook 600 s unless told otherwise, and cancels it there:
         # the 900 s a request may wait never ran, so a request left unanswered
         # was cut off at ten minutes instead of expiring (30 Oct 2026).
-        kw["hooks"] = {"PreToolUse": [HookMatcher(matcher="Bash", hooks=[self._pre_tool_hook],
-                                                  timeout=c.approval_timeout_s + 60)],
-                       "PostToolUse": [HookMatcher(matcher=None, hooks=[self._post_tool_hook])],
-                       "UserPromptSubmit": [HookMatcher(matcher=None, hooks=[self._prompt_hook])]}
+        if digest:
+            allowed_digest = {f"mcp__{hermes.SERVER}__memory", "ToolSearch"}
+            digest_refusal = "The nightly memory digest may only call the memory tool. Do not retry {tool}."
+
+            async def digest_gate(input_data: dict, tool_use_id: str | None, context: Any) -> dict:
+                tool = str(input_data.get("tool_name") or "")
+                if tool in allowed_digest:
+                    return {}
+                return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                               "permissionDecisionReason": digest_refusal.format(tool=tool)}}
+
+            async def digest_ask(tool: str, tool_input: dict, context: Any):
+                return PermissionResultAllow() if tool in allowed_digest else PermissionResultDeny(
+                    message=digest_refusal.format(tool=tool), interrupt=False)
+
+            kw["hooks"] = {"PreToolUse": [HookMatcher(matcher=None, hooks=[digest_gate])],
+                           "PostToolUse": [HookMatcher(matcher=None, hooks=[self._post_tool_hook])],
+                           "UserPromptSubmit": [HookMatcher(matcher=None, hooks=[self._prompt_hook])]}
+        else:
+            kw["hooks"] = {"PreToolUse": [HookMatcher(matcher="|".join(SHELL_TOOLS), hooks=[self._pre_tool_hook],
+                                                      timeout=c.approval_timeout_s + 60)],
+                           "PostToolUse": [HookMatcher(matcher=None, hooks=[self._post_tool_hook])],
+                           "UserPromptSubmit": [HookMatcher(matcher=None, hooks=[self._prompt_hook])]}
         # Context first, then who it is, then house style last so recency works
         # for tone rather than burying it under a large agent prompt.
         append = "\n\n".join(p for p in (c.preamble, c.agent_prompt, c.style) if p)
         if append:
-            kw["system_prompt"] = {"type": "preset", "preset": "claude_code",
-                                   "append": append}
+            kw["system_prompt"] = {"type": "preset", "preset": "claude_code"}
+            kw["extra_args"] = {PROMPT_FLAG: _prompt_file(append)}
         # The built-in account's agents keep their skills in a plugin folder of
         # this app's (`agents.default_plugin`), not in the person's own
         # settings, so the tool has to be shown it. Only for a chat that runs
         # an agent: every other chat on this account stays as it was.
-        if c.agent_prompt and not c.account_home and c.skill_plugin:
+        if c.agent_prompt and not c.account_home and c.skill_plugin and not digest:
             plugin = agents.default_plugin()
             if plugin:
                 kw["plugins"] = [{"type": "local", "path": plugin}]
         if c.mcp_servers:
-            kw["mcp_servers"] = {name: {"type": "stdio", **srv} for name, srv in c.mcp_servers.items()}
+            servers = ({hermes.SERVER: c.mcp_servers[hermes.SERVER]}
+                       if digest and hermes.SERVER in c.mcp_servers else c.mcp_servers)
+            if servers:
+                kw["mcp_servers"] = {name: {"type": "stdio", **srv} for name, srv in servers.items()}
         effort = model_effort(self.catalog(), c.model, c.effort)
         if effort:
             kw["effort"] = effort
@@ -511,9 +607,11 @@ class ClaudeProvider(Provider):
         # its place; the relay finds — or starts — the holder for this chat.
         if c.chat_id and held.enabled():
             kw["cli_path"] = held.relay_script()
-            env.update(held.relay_env(c.chat_id, "claude", _real_cli(), fresh, perm_mode=c.perm_mode))
-        if c.perm_mode == "bypass":
-            kw["extra_args"] = {"dangerously-skip-permissions": None}
+            env.update(held.relay_env(c.chat_id, "claude", _real_cli(), fresh, perm_mode=perm_mode))
+        if digest:
+            kw["can_use_tool"] = digest_ask
+        elif perm_mode == "bypass":
+            kw.setdefault("extra_args", {})["dangerously-skip-permissions"] = None
         else:
             kw["can_use_tool"] = self._can_use_tool
         return ClaudeAgentOptions(**kw)
@@ -1414,6 +1512,8 @@ _PATH_RULES = ("rm -r outside the chat's folder: ", "find … -delete outside th
 
 
 def _reason_path(reason: str | None) -> tuple[str, Path] | None:
+    """The rule and the path a reason names, when the path is one place: an
+    absolute path with no `..` in it, as the guard writes it once resolved."""
     if not reason:
         return None
     for rule in _PATH_RULES:
@@ -1421,9 +1521,12 @@ def _reason_path(reason: str | None) -> tuple[str, Path] | None:
         if i >= 0:
             raw = reason[i + len(rule):].strip()
             try:
-                return rule, Path(raw).expanduser()
+                path = Path(raw).expanduser()
             except Exception:
                 return None
+            if not path.is_absolute() or ".." in path.parts or os.path.normpath(raw) != raw:
+                return None
+            return rule, path
     return None
 
 
@@ -1439,7 +1542,7 @@ def _reason_folder(reason: str | None) -> tuple[str, str] | None:
         return None
     rule, path = rp
     folder = path.parent
-    home = Path.home()
+    home = Path(os.path.realpath(Path.home()))
     if folder == home or folder in home.parents:
         return None
     if home in folder.parents:

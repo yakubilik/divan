@@ -3612,7 +3612,8 @@ _filing = asyncio.Lock()
 
 
 async def file_with_ustabasi(board: Board, card_id: str,
-                             is_allowed: Callable[[str], bool] | None = None) -> dict:
+                             is_allowed: Callable[[str], bool] | None = None,
+                             *, demo: bool = False) -> dict:
     """Queue a card as a ticket and write the number it came back with.
 
     The write goes through that program's CLI rather than its database, for the
@@ -3627,6 +3628,8 @@ async def file_with_ustabasi(board: Board, card_id: str,
     and a path that reached the database by some route nobody has thought of yet
     must still not become a worktree.
     """
+    if demo:
+        raise Err("forbidden", "the ticket queue is not available in demo mode")
     async with _filing:
         card = board.get_card(card_id)
         if card is None:
@@ -3681,6 +3684,7 @@ async def _follow_backlog(board: Board, card: dict,
 async def after_move(board: Board, card: dict,
                      is_allowed: Callable[[str], bool] | None = None,
                      warn: Callable[..., None] | None = None,
+                     *, demo: bool = False,
                      ) -> tuple[dict, str | None, str | None]:
     """What a move starts, once the card is where the finger put it: the one
     filing rule, shared by `divan.card.move` and `board.item.move`.
@@ -3699,6 +3703,10 @@ async def after_move(board: Board, card: dict,
     third value is the refusal's code where it has one.
     """
     error = code = None
+    if demo:
+        if wants_bumping(card) or (wants_ustabasi(card) and board.start_owed(card["id"])):
+            return card, "the ticket queue is not available in demo mode", "forbidden"
+        return card, None, None
     if card["ustabasi_id"]:
         task = asyncio.create_task(_follow_backlog(board, card, warn))
         _following.add(task)

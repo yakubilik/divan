@@ -25,7 +25,8 @@
  */
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { build, page as mountPage, web } from './mount-panel.mjs';
+import { page as mountPage, web } from './mount-panel.mjs';
+import { panelBuild } from './panel-build.mjs';
 
 let failures = 0;
 function ok(name, cond, detail) {
@@ -35,7 +36,7 @@ function ok(name, cond, detail) {
 }
 function group(name) { console.log(`── ${name}`); }
 
-const { out, load } = build('work', undefined, { reuse: Boolean(process.env.WORK_REUSE) });
+const { out, load } = panelBuild('work', { reuse: Boolean(process.env.WORK_REUSE) });
 const { dom, w } = await mountPage();
 w.open = () => null;
 process.on('unhandledRejection', () => {});

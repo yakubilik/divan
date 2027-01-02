@@ -110,6 +110,17 @@ def owner_only(path: Path, mode: int) -> None:
         pass
 
 
+def private_tmp() -> Path:
+    """A temp folder only this daemon's user can enter, for the CLIs it asks
+    one short question in an empty folder. Not the shared temp folder: a CLI
+    reads settings and MCP files from the folders above the one it runs in."""
+    private_home()
+    d = CONFIG_DIR / "tmp"
+    d.mkdir(mode=0o700, parents=True, exist_ok=True)
+    owner_only(d, 0o700)
+    return d
+
+
 def chat_scratch_name(chat_id: str) -> str:
     """The name of the chat's folder under the scratch root: one path part, never `..`."""
     return re.sub(r"[^A-Za-z0-9_.-]", "_", chat_id).strip(".") or "chat"

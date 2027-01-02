@@ -57,6 +57,11 @@ _audio_admission: WeakValueDictionary = WeakValueDictionary()
 _audio_tasks: set[asyncio.Task] = set()
 
 
+def busy() -> bool:
+    """Whether any audio decoding or transcription task is in flight."""
+    return bool(_audio_tasks)
+
+
 class Busy(Exception):
     """Every audio slot is taken. Dictation says so (the panel retries or
     tells the speaker) instead of answering with no words."""

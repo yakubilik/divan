@@ -80,7 +80,9 @@ await build({
       export { Machine } from './src/screens/Machine';
       export { Onboarding } from './src/screens/Onboarding';
       export { Overview } from './src/screens/Overview';
-      export { LoginSheet, Preferences, planLine } from './src/screens/Preferences';
+      export { LoginSheet } from './src/screens/LoginSheet';
+      export { Preferences } from './src/screens/Preferences';
+      export { planLine } from './src/screens/PrefsAccounts';
       export { Projects } from './src/screens/Projects';
       export { Screen, clampPan, screenTiming } from './src/screens/Screen';
       export { Terminal } from './src/screens/Terminal';

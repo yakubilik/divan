@@ -52,7 +52,7 @@ RN.Platform = RN.Platform || { OS: 'ios', select: (o) => o.ios ?? o.default };
 
 const B = require(path.join(root, 'src/brand.ts'));
 const K = require(path.join(root, 'src/tokens.ts'));
-const { AssistantText } = require(path.join(root, 'src/components/chat.tsx'));
+const { AssistantText } = require(path.join(root, 'src/components/markdown.tsx'));
 
 const checks = [];
 const check = (name, ok, detail) => checks.push([name, !!ok, detail]);

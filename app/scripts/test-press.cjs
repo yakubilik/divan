@@ -130,7 +130,8 @@ function button() {
 
 // The screen uses it: the send button reports its phases, its press goes
 // through the watch, and the mic is a different button.
-const screen = fs.readFileSync(path.join(root, 'app/chat/[id].tsx'), 'utf8');
+const { chatScreenSource } = require('./sources.cjs');
+const screen = chatScreenSource();
 check('screen: the send button is watched from a plain View under it',
   /<View key="send"[^>]*onTouchStart=[\s\S]{0,400}onTouchEnd=/.test(screen));
 check('screen: its press asks the watch before sending', /onPress=\{\(\) => \{ if \(sendWatch\.current\?\.press\(\) \?\? true\) void onSend\(\); \}\}/.test(screen));

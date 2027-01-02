@@ -59,11 +59,15 @@ if (files.length === 0) {
   process.exit(1);
 }
 
+const env = name === 'web'
+  ? { ...process.env, PANEL_BUILD: `${process.pid}-${Date.now()}` }
+  : process.env;
+
 for (const [i, f] of files.entries()) {
   const file = join(dir, f);
   const shown = relative(process.cwd(), file) || file;
   console.log(`\n▶ [${i + 1}/${files.length}] ${shown}`);
-  const run = spawnSync(process.execPath, [file, ...(suite.args ?? [])], { stdio: 'inherit' });
+  const run = spawnSync(process.execPath, [file, ...(suite.args ?? [])], { stdio: 'inherit', env });
   if (run.status !== 0) {
     const why = run.error ? run.error.message : run.signal ? `signal ${run.signal}` : `exit ${run.status}`;
     console.error(`\n✗ run-tests: ${shown} failed (${why}); ${files.length - i - 1} not run`);

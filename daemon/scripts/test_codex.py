@@ -177,7 +177,7 @@ for line in sys.stdin:
             approval.assert_awaited_once_with('MCP', CUA_BRAVE_CONFIRMATION, None)
             self.assertEqual(sent, [{'id': 21, 'result': {'action': 'accept', 'content': {}}}])
 
-        # Decline and cancellation retain their existing MCP elicitation responses.
+        # A decline is answered as one.
         p = self.provider()
         p.cfg.perm_mode = 'auto-edit'
         sent = []
@@ -186,9 +186,12 @@ for line in sys.stdin:
         await p._server_request(22, 'mcpServer/elicitation/request', dict(CUA_BRAVE_CONFIRMATION))
         self.assertEqual(sent[-1], {'id': 22, 'result': {'action': 'decline', 'content': None}})
 
+        # Cancelled, as when the daemon goes, it is not answered: a CLI kept
+        # through the restart puts the question to the next daemon.
         p.approval = AsyncMock(side_effect=asyncio.CancelledError())
-        await p._server_request(23, 'mcpServer/elicitation/request', dict(CUA_BRAVE_CONFIRMATION))
-        self.assertEqual(sent[-1], {'id': 23, 'result': {'action': 'cancel', 'content': None}})
+        with self.assertRaises(asyncio.CancelledError):
+            await p._server_request(23, 'mcpServer/elicitation/request', dict(CUA_BRAVE_CONFIRMATION))
+        self.assertEqual([m['id'] for m in sent], [22])
 
         # Timeout through ChatSession._approval still records expiry and declines the elicitation.
         with tempfile.TemporaryDirectory() as d:

@@ -183,6 +183,20 @@ def agy_env(acc: Account) -> dict[str, str]:
     return env
 
 
+@contextmanager
+def agy_workdir():
+    """A private, empty folder (0700) inside the daemon's own home, made afresh
+    and removed after, for an agy command that runs outside any project: agy
+    reads the folder it runs in and its parents for project settings and
+    customizations."""
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    base = CONFIG_DIR / "agy-workdir"
+    base.mkdir(exist_ok=True, mode=0o700)
+    base.chmod(0o700)
+    with tempfile.TemporaryDirectory(prefix="divan-agy-", dir=base) as folder:
+        yield folder
+
+
 def agy_usage(acc: Account) -> tuple[dict | None, str]:
     """`agy usage --json` for this account: (the answer, or None where there
     was none, and what it printed). It costs no model turn."""
@@ -190,8 +204,10 @@ def agy_usage(acc: Account) -> tuple[dict | None, str]:
     if not cli:
         return None, "the agy CLI is not installed"
     try:
-        r = subprocess.run([cli, "usage", "--json"], capture_output=True, text=True, timeout=AGY_TIMEOUT_S,
-                           env=agy_env(acc), cwd=tempfile.gettempdir(), stdin=subprocess.DEVNULL)
+        with agy_workdir() as folder:
+            r = subprocess.run([cli, "usage", "--json"], capture_output=True, text=True,
+                               timeout=AGY_TIMEOUT_S, env=agy_env(acc), cwd=folder,
+                               stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         return None, "agy did not answer in time"
     except OSError as exc:
@@ -524,6 +540,11 @@ class Account:
     # worked on it, no new sign-in. A refusal while this stands is held for
     # AUTH_REPEAT_HOLD_S instead of AUTH_HOLD_S.
     auth_lapsed_at: float | None = None
+    # What the fields above `refresh` fills in are: the CLI's own last answer
+    # for this sign-in. Never copied (`replace` leaves it False), so a copy
+    # made to try a new sign-in on is not taken for the account it was made
+    # from, and cleared where the sign-in is changed in place.
+    answered: bool = field(default=False, init=False, repr=False, compare=False)
 
     def env(self) -> dict[str, str]:
         """Environment for running this account's CLI."""
@@ -643,61 +664,91 @@ def refresh(acc: Account) -> Account:
     used to be set to signed out first and filled in once the CLI answered,
     and whatever read it meanwhile (an overlapping `account.list`, a chat
     choosing its sign-in) saw a signed-in account as signed out: two of them
-    read as {logged_in: False} (8 Dec 2026)."""
+    read as {logged_in: False} (8 Dec 2026).
+
+    A CLI that gives no answer (it timed out, could not be started, or printed
+    no status) is not a CLI saying "signed out": an account the CLI has
+    answered for (`answered`) keeps what it last said, and the log says why.
+    Anything else, a copy made for a new sign-in among them, is then not known
+    to be signed in."""
     found = _status(replace(acc), acc)
-    acc.__dict__.update({k: getattr(found, k) for k in ("logged_in", "detail", "plan", "expires_at")})
+    acc.__dict__.update({k: getattr(found, k) for k in UNKNOWN})
+    acc.answered = acc.answered or found.answered
     return acc
+
+
+#: What `refresh` says of a sign-in, as it reads before anything is known.
+UNKNOWN = {"logged_in": False, "detail": "", "plan": "", "expires_at": None}
+
+
+class _NoAnswer(Exception):
+    """The status command ran and said nothing it could be read by."""
+
+
+def _ask(acc: Account) -> tuple[bool, str, str, dict]:
+    """The CLI's answer for `acc`: (signed in, whose, plan, what `claude auth
+    status` printed). Raises where there is no answer to give."""
+    if acc.provider == "claude":
+        cli = tools.find_cli("claude")
+        if not cli:
+            return False, "the claude CLI is not installed", "", {}
+        r = subprocess.run([cli, "auth", "status"], capture_output=True, text=True,
+                           timeout=25, env=acc.env())
+        data = json.loads(r.stdout or "null")
+        if not isinstance(data, dict) or "loggedIn" not in data:
+            raise _NoAnswer("no status in what it printed")
+        logged_in = bool(data.get("loggedIn"))
+        detail = data.get("email") or data.get("authMethod") or ""
+        # a key bills API usage and has no tier at all; saying "api" is
+        # the honest answer there, not a blank.
+        plan = str(data.get("subscriptionType") or "").strip().lower()
+        if not plan and logged_in and is_oauth_token(acc.api_key):
+            plan = "subscription"
+        if not plan and logged_in:
+            plan = "api" if (acc.api_key or data.get("apiProvider") not in (None, "firstParty")
+                             or data.get("authMethod") not in (None, "claude.ai")) else ""
+        return logged_in, detail, plan, data
+    if acc.provider == "gemini":
+        if not tools.find_cli("gemini"):
+            return False, "the agy CLI (Gemini) is not installed", "", {}
+        _recheck_verify(acc)
+        return (*_gemini_status(acc), {})
+    cli = tools.find_cli("codex")
+    if not cli:
+        return False, "the codex CLI is not installed", "", {}
+    if acc.home:
+        Path(acc.home).mkdir(parents=True, exist_ok=True)
+    r = subprocess.run([cli, "login", "status"], capture_output=True, text=True,
+                       timeout=25, env=acc.env())
+    out = (r.stdout or "") + (r.stderr or "")
+    if not out.strip():
+        raise _NoAnswer("it printed nothing")
+    logged_in = "Logged in" in out
+    detail = out.strip().splitlines()[0][:80]
+    m = re.search(r"\(([^)]{1,20})\)", detail)
+    plan = ""
+    if logged_in:
+        plan = ("api" if acc.api_key or "api key" in out.lower()
+                else m.group(1).strip().lower() if m else "")
+    return logged_in, detail, plan, {}
 
 
 def _status(acc: Account, real: Account) -> Account:
     """`refresh`'s asking, done on `acc`, a copy of `real`. A failed
     authentication that no longer stands is cleared on `real` itself."""
-    acc.logged_in, acc.detail, acc.plan = False, "", ""
-    acc.expires_at = None
-    data: dict = {}
     try:
-        if acc.provider == "claude":
-            cli = tools.find_cli("claude")
-            if not cli:
-                acc.detail = "the claude CLI is not installed"
-                return acc
-            r = subprocess.run([cli, "auth", "status"], capture_output=True, text=True,
-                               timeout=25, env=acc.env())
-            data = json.loads(r.stdout or "{}")
-            acc.logged_in = bool(data.get("loggedIn"))
-            acc.detail = data.get("email") or data.get("authMethod") or ""
-            # a key bills API usage and has no tier at all; saying "api" is
-            # the honest answer there, not a blank.
-            acc.plan = str(data.get("subscriptionType") or "").strip().lower()
-            if not acc.plan and acc.logged_in and is_oauth_token(acc.api_key):
-                acc.plan = "subscription"
-            if not acc.plan and acc.logged_in:
-                acc.plan = "api" if (acc.api_key or data.get("apiProvider") not in (None, "firstParty")
-                                     or data.get("authMethod") not in (None, "claude.ai")) else ""
-        elif acc.provider == "gemini":
-            if not tools.find_cli("gemini"):
-                acc.detail = "the agy CLI (Gemini) is not installed"
-                return acc
-            _recheck_verify(acc)
-            acc.logged_in, acc.detail, acc.plan = _gemini_status(acc)
-        else:
-            cli = tools.find_cli("codex")
-            if not cli:
-                acc.detail = "the codex CLI is not installed"
-                return acc
-            if acc.home:
-                Path(acc.home).mkdir(parents=True, exist_ok=True)
-            r = subprocess.run([cli, "login", "status"], capture_output=True, text=True,
-                               timeout=25, env=acc.env())
-            out = (r.stdout or "") + (r.stderr or "")
-            acc.logged_in = "Logged in" in out
-            acc.detail = out.strip().splitlines()[0][:80] if out.strip() else ""
-            m = re.search(r"\(([^)]{1,20})\)", acc.detail)
-            if acc.logged_in:
-                acc.plan = ("api" if acc.api_key or "api key" in out.lower()
-                            else m.group(1).strip().lower() if m else "")
+        logged_in, detail, plan, data = _ask(acc)
     except Exception as exc:
-        acc.detail = str(exc)[:80]
+        why = (f"no answer in {exc.timeout:g} s" if isinstance(exc, subprocess.TimeoutExpired)
+               else str(exc)[:120] or type(exc).__name__)
+        log.warning("account=%s: the %s CLI gave no sign-in status (%s); %s", acc.id, acc.provider, why,
+                    "keeping its last answer" if real.answered else "not known to be signed in")
+        if not real.answered:
+            acc.__dict__.update(UNKNOWN)
+        answered, data = False, {}
+    else:
+        answered = acc.answered = True
+        acc.logged_in, acc.detail, acc.plan, acc.expires_at = logged_in, detail, plan, None
     if acc.logged_in and auth_broken(real):
         acc.logged_in = False
         acc.detail = "sign-in expired — sign in again"
@@ -705,7 +756,7 @@ def _status(acc: Account, real: Account) -> Account:
             and acc.detail.strip().casefold() != acc.expected_email.strip().casefold()):
         acc.logged_in = False
         acc.detail = "sign-in identity does not match — sign in again"
-    if acc.logged_in:
+    if answered and acc.logged_in:
         acc.expires_at = sign_in_expiry(acc)
         if acc.expires_at is None and acc.provider == "claude":
             # On a Mac the tokens sit in the keychain, out of sign_in_expiry's
@@ -859,9 +910,11 @@ class LoginSession:
         # The token method's store: (token, expires_at) -> (account, ok, why),
         # the server's own path for a pasted key.
         self.keep_key = keep_key
-        # The token `claude setup-token` printed, once whole; and the lines of
-        # it while they arrive, which never reach `lines` (or any log).
+        # The token `claude setup-token` printed, once whole, and when it runs
+        # out; and the lines of it while they arrive, which never reach
+        # `lines` (or any log).
         self._token: str | None = None
+        self._token_ends: float | None = None
         self._token_buf: list[str] | None = None
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self._candidate: Account | None = None
@@ -926,8 +979,13 @@ class LoginSession:
             except (OSError, ValueError):
                 request = None
             # The identity reads the keychain (a `security` run): off the loop.
-            if request == await asyncio.to_thread(self._signin_request):
-                # Only a verified attempt for this identity may skip login.
+            staged = (await asyncio.to_thread(_staged_token, home)) if self.method == "token" else None
+            if (request == await asyncio.to_thread(self._signin_request)
+                    and (self.method != "token" or staged)):
+                # Only a verified attempt for this identity may skip login, or
+                # a token `setup-token` printed for it that could not be kept.
+                if staged:
+                    self._token, self._token_ends = staged
                 self._keep_candidate = True
                 await self._finish()
                 return
@@ -1324,7 +1382,8 @@ class LoginSession:
         if self.ok or self._candidate is None:
             # Legacy callers without a staged home must quarantine a mismatch;
             # staged failures leave the previous live identity untouched.
-            for name in ("logged_in", "detail", "plan", "expires_at", "auth_failed_at", "auth_lapsed_at", "expected_email", "api_key"):
+            for name in ("logged_in", "detail", "plan", "expires_at", "auth_failed_at",
+                         "auth_lapsed_at", "expected_email", "api_key", "answered"):
                 setattr(self.account, name, getattr(candidate, name))
         if self.ok:
             # A genuine sign-in on this machine can be revoked here again.
@@ -1340,23 +1399,55 @@ class LoginSession:
     async def _keep_token(self) -> None:
         """`claude setup-token` stores nothing itself: the token it printed
         is the sign-in, kept the way a pasted one is, with the year it
-        has to run."""
+        has to run.
+
+        It is printed once. Where it cannot be kept yet (a chat on the account
+        is busy) or its check could not be made (no answer in time, no
+        connection), it stays in the staged home (`_stage_token`), and the
+        next sign-in with the token method for this account tries it again
+        instead of asking for another. One the service refused is dropped."""
         self._feed(b"\n")                 # a last line the CLI left unended
-        await complete_on_cancel(asyncio.to_thread(self._cleanup_candidate))
         token, self._token = self._token, None
-        if not token:
-            return
+        again = False
+        if token:
+            ends = self._token_ends or time.time() + TOKEN_LIFE_S
+            try:
+                account, ok, why = await complete_on_cancel(self.keep_key(token, ends))
+            except (Err, OSError) as exc:
+                ok, self.error_code, why = False, getattr(exc, "code", "bad_key"), str(exc)
+                again = self.error_code == "busy"
+            else:
+                # Not checked is not refused: it is the sign-in left undone.
+                self.error_code = None if ok else "login_incomplete" if ok is None else "bad_key"
+                again = ok is None
+            self.ok = bool(ok)
+            if self.ok:
+                self.account = account
+            else:
+                self.error = (why or "the service did not accept that token").replace(token, "[token]")
+            if again:
+                again = await complete_on_cancel(asyncio.to_thread(self._stage_token, token, ends))
+                log.info("login account=%s: the token is kept for the next try: %s", self.account.id, again)
+        self._keep_candidate = again
+        await complete_on_cancel(asyncio.to_thread(self._cleanup_candidate))
+
+    def _stage_token(self, token: str, ends: float) -> bool:
+        """Keep a printed token in the staged home, readable by this user
+        alone, with the request it answers; False where it could not be."""
+        if self._candidate is None:
+            return False
+        home = Path(self._candidate.home)
         try:
-            account, self.ok, why = await complete_on_cancel(
-                self.keep_key(token, time.time() + TOKEN_LIFE_S))
-        except (Err, OSError) as exc:
-            self.ok, self.error_code, why = False, getattr(exc, "code", "bad_key"), str(exc)
-        else:
-            self.error_code = None if self.ok else "bad_key"
-        if self.ok:
-            self.account = account
-        else:
-            self.error = (why or "the service did not accept that token").replace(token, "[token]")
+            home.mkdir(parents=True, mode=0o700, exist_ok=True)
+            path = home / STAGED_TOKEN
+            path.unlink(missing_ok=True)
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump({"token": token, "expires_at": ends}, fh)
+            (home / "verified-request.json").write_text(json.dumps(self._signin_request()))
+        except (OSError, Err):
+            return False
+        return True
 
     def _signin_request(self) -> dict:
         return {"provider": self.account.provider, "method": self.method,
@@ -1409,6 +1500,21 @@ SHARED_CODEX = ["config.toml", "AGENTS.md", "prompts", "skills"]
 # (providers/gemini.py), and its plugins, hooks and MCP servers would bring
 # their own past Divan's approvals.
 SHARED_GEMINI: list[str] = []
+
+
+#: Where a printed token waits in the staged home for its next try (`_stage_token`).
+STAGED_TOKEN = "setup-token.json"
+
+
+def _staged_token(home: Path) -> tuple[str, float] | None:
+    """The token a token sign-in kept for another try in `home`, and when it
+    runs out; None where there is none."""
+    try:
+        data = json.loads((home / STAGED_TOKEN).read_text(encoding="utf-8"))
+        token, ends = data["token"], float(data["expires_at"])
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    return (token, ends) if isinstance(token, str) and is_oauth_token(token) and ends > time.time() else None
 
 
 def _link_shared(provider: str, home: Path) -> None:
@@ -1480,6 +1586,7 @@ def logout(acc: Account) -> None:
     discard_staged_signins(acc)
     if acc.api_key:
         acc.api_key = acc.key_expires_at = None
+        acc.answered = False
         refresh(acc)
         return
     if acc.imported or acc.provider == "gemini":
@@ -1847,6 +1954,7 @@ def import_credentials(acc: Account, blob: dict) -> Account:
     acc.expected_email = None
     acc.auth_failed_at = acc.auth_lapsed_at = None
     acc.imported = True
+    acc.answered = False
     return refresh(acc)
 
 
@@ -1873,12 +1981,41 @@ def _write_credentials(acc: Account, blob: dict) -> None:
         raise Err("credentials_locked", "the tool is using that file — close it and try again")
 
 
+def _mcp_signins(acc: Account) -> dict:
+    """The sign-ins of MCP servers that a Claude account's credential store
+    keeps beside its own login (`mcpOAuth`), from the file and the keychain
+    item both; the keychain's where they name the same server, as the CLI
+    reads that one first."""
+    raws = []
+    try:
+        raws.append(_cred_path(acc).read_text(encoding="utf-8"))
+    except OSError:
+        pass
+    raws.append(_keychain_read(keychain_service(acc)) or "")
+    found: dict = {}
+    for raw in raws:
+        try:
+            kept = json.loads(raw).get("mcpOAuth")
+        except (ValueError, AttributeError):
+            continue
+        if isinstance(kept, dict):
+            found.update(kept)
+    return found
+
+
 def _install_credentials(acc: Account, blob: dict) -> None:
     # The CLI prefers Keychain to the file, even when it names another login.
     # Install the file before removing that item; a failed write must leave
     # the active login alone. If removal fails, restore the previous file too.
     if acc.provider == "gemini":
         write_gemini_settings(acc)
+    if acc.provider == "claude":
+        # The store holds the account's MCP servers' sign-ins too, and a login
+        # does not carry them (`export_credentials`): the new login goes in
+        # beside them rather than over them.
+        servers = _mcp_signins(acc)
+        if servers:
+            blob = {**blob, "mcpOAuth": {**servers, **(blob.get("mcpOAuth") or {})}}
     service = keychain_service(acc)
     if acc.provider != "claude" or not _keychain_exists(service):
         _write_credentials(acc, blob)
@@ -1998,11 +2135,14 @@ def check_api_key(key: str, provider: str = "claude") -> tuple[bool, str]:
         return False, str(exc)[:120]
 
 
-def login_with_key(acc: Account, key: str, expires_at: float | None = None) -> tuple[Account, bool, str]:
+def login_with_key(acc: Account, key: str, expires_at: float | None = None) -> tuple[Account, bool | None, str]:
     """Sign in with a key. Claude reads it from the environment, so it is kept
     with the account; Codex has a command that stores it itself — and that
     command wants the key piped in, not typed at a terminal. `expires_at` is
-    when a token made here stops working; a pasted one has none."""
+    when a token made here stops working; a pasted one has none.
+
+    The middle of the answer is None, not False, where a `setup-token` token
+    could not be checked at all (`verify_signed_in`): it may well work."""
     key = clean_key(key)
     if not key:
         raise Err("key_required", "paste the key for that sign-in method")
@@ -2016,7 +2156,7 @@ def login_with_key(acc: Account, key: str, expires_at: float | None = None) -> t
                                 auth_failed_at=None, auth_lapsed_at=None, expected_email=None)
             ok, why = verify_signed_in(candidate)
             if not ok:
-                return acc, False, why or "the service did not accept that token"
+                return acc, ok, why or "the service did not accept that token"
             refresh(candidate)
         candidate.home = acc.home
         return candidate, True, ""
@@ -2054,18 +2194,30 @@ def set_api_key(acc: Account, key: str) -> Account:
     if acc.provider != "claude":
         raise Err("unknown_method", "that sign-in method is not available")
     acc.api_key = key
+    acc.answered = False
     return refresh(acc)
 
 
 #: What the CLI says when the account is signed in but out of usage: "You've
 #: hit your 5-hour limit · resets 2:10am", "… monthly spend limit …".
 USAGE_LIMIT_RE = re.compile(r"hit your [\w -]*limit|usage limit|spend limit", re.I)
+#: What a CLI says when it could not reach its service at all: "API Error:
+#: Can't reach the API server (ENOTFOUND)". It says nothing about a sign-in.
+NET_LOST_RE = re.compile(
+    r"ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ECONNRESET|ECONNREFUSED|ETIMEDOUT"
+    r"|can't reach the API server|connection error|network issue|error sending request"
+    r"|stream disconnected|getaddrinfo|could not resolve host|fetch failed", re.I)
 
 
-def verify_signed_in(acc: Account, timeout: int = 90) -> tuple[bool, str]:
+def verify_signed_in(acc: Account, timeout: int = 90) -> tuple[bool | None, str]:
     """Ask the CLI to actually talk to the service. `auth status` only reads a
     local file, so it reports a revoked or rotated token as a healthy login;
-    only a real round-trip proves a copied sign-in works."""
+    only a real round-trip proves a copied sign-in works.
+
+    (True, "") where the service took the sign-in, (False, why) where it
+    refused it, and (None, why) where it could not be asked: the CLI did not
+    answer in time, could not be run, or could not reach the service. That
+    last says nothing about the sign-in either way."""
     if acc.provider == "gemini":
         # Nothing short of a model turn tells a revoked Google token from a
         # good one, and that spends the plan; the first turn is the check.
@@ -2084,11 +2236,13 @@ def verify_signed_in(acc: Account, timeout: int = 90) -> tuple[bool, str]:
         # it would throw away a token `setup-token` printed once.
         if USAGE_LIMIT_RE.search(out):
             return True, ""
+        if NET_LOST_RE.search(out):
+            return None, out.splitlines()[-1][:160]
         return False, out.splitlines()[-1][:160] if out else "the tool refused the sign-in"
     except subprocess.TimeoutExpired:
-        return False, "the tool did not answer in time"
+        return None, "the tool did not answer in time"
     except Exception as exc:
-        return False, str(exc)[:160]
+        return None, str(exc)[:160]
 
 
 # ── a token for the people of a shared Mac ────────────────────────────────

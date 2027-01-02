@@ -5,7 +5,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ForceScheme, useColors } from '../src/theme';
 import { Icon } from '../src/components/icon';
 import { Text } from '../src/components/text';
-import { AssistantText, UserBubble } from '../src/components/chat';
+import { UserBubble } from '../src/components/chat';
+import { AssistantText } from '../src/components/markdown';
 
 /** Answers carrying ```mermaid blocks (#645) — a flowchart, a pie, an
  *  xychart-beta bar chart, a sequence, one too wide for the phone (shrunk to

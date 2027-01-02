@@ -46,7 +46,6 @@ import logging
 import os
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import threading
@@ -641,35 +640,6 @@ async def review(provider, brain: Brain, scopes: set[str], notes: dict | None = 
     except Exception:
         log.exception("hermes: the review failed")
         return []
-
-
-async def run_review_cli(argv: list[str], cwd: str, env: dict[str, str]) -> bytes | None:
-    """A review's CLI, and its whole output; None when it could not start or
-    ran out of time. In a process group of its own, which goes when the review
-    does, cancelled included: `codex` is a wrapper whose child would outlive a
-    kill of the wrapper, and a review left running past a daemon restart would
-    go on writing Hermes's memory with nobody to say so."""
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            *argv, cwd=cwd, env=env, stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-            start_new_session=True, limit=32 * 1024 * 1024)
-    except OSError as exc:
-        log.warning("hermes review: could not start %s: %s", argv[0], exc)
-        return None
-    try:
-        out, _ = await asyncio.wait_for(proc.communicate(), REVIEW_TIMEOUT_S)
-        return out
-    except asyncio.TimeoutError:
-        log.warning("hermes review ran out of time")
-        return None
-    finally:
-        if proc.returncode is None:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
-        await proc.wait()
 
 
 def summary(messages: list[dict], notify: str = "on") -> list[str]:

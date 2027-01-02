@@ -165,6 +165,89 @@ class EndOnResultTest(unittest.TestCase):
         self.proc.code = 0
         th.join(10)
 
+    def test_fifo_unlinks_on_result_and_followup_turn_waits_for_its_own_result(self):
+        from ustabasi import supervisor
+        fifo = self.tmp / "stdin.fifo"
+        os.mkfifo(fifo, 0o600)
+        th = threading.Thread(target=wrap._end_on_result,
+                              args=(self.log, self.wfd, self.proc, self.state, fifo), daemon=True)
+        th.start()
+        followup = b'{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"working"}]}}\n'
+        with open(self.log, "ab") as fh:
+            fh.write(GENUINE + b"\n" + followup)
+        deadline = time.time() + 10
+        while time.time() < deadline and fifo.exists():
+            time.sleep(0.05)
+        self.assertFalse(fifo.exists(), "stdin.fifo stayed on disk after the first result")
+        # A follow-up turn is in progress, so the process is not terminated while it finishes.
+        old_grace = wrap.EXIT_GRACE_SECONDS
+        wrap.EXIT_GRACE_SECONDS = 1
+        try:
+            time.sleep(1.5)
+            self.assertEqual(self.proc.stopped, [], "follow-up turn was terminated mid-turn")
+            with open(self.log, "ab") as fh:
+                fh.write(GENUINE + b"\n")
+            end = time.time() + 8
+            while time.time() < end and "terminate" not in self.proc.stopped:
+                time.sleep(0.1)
+            self.assertTrue(self.state["reported"])
+            self.assertIn("terminate", self.proc.stopped)
+        finally:
+            wrap.EXIT_GRACE_SECONDS = old_grace
+        th.join(10)
+        # Even before a FIFO is unlinked, `_say` refuses once stdout.log ends on a genuine result.
+        run_dir = self.tmp / "reported-run"
+        run_dir.mkdir()
+        late_fifo = run_dir / "stdin.fifo"
+        os.mkfifo(late_fifo, 0o600)
+        (run_dir / "stdout.log").write_bytes(GENUINE + b"\n")
+        self.assertFalse(supervisor._say({"run_dir": str(run_dir)}, "too late"))
+
+
+class PrivateRunPermissionsTest(unittest.TestCase):
+    """State and run directories are 0700 and logs/metadata are 0600 under umask 022,
+    without altering the umask inherited by commands the worker runs."""
+
+    def test_state_run_dirs_and_logs_are_private(self):
+        import shutil
+        import subprocess
+        from ustabasi import config, notify, supervisor
+        tmp = Path(tempfile.mkdtemp(prefix="ustabasi-perms-"))
+        prev_state = os.environ.get("USTABASI_STATE_DIR")
+        prev_umask = os.umask(0o022)
+        os.environ["USTABASI_STATE_DIR"] = str(tmp / "state")
+        try:
+            config.ensure_dirs()
+            p = config.paths()
+            self.assertEqual(p["state"].stat().st_mode & 0o777, 0o700)
+            self.assertEqual(p["runs"].stat().st_mode & 0o777, 0o700)
+            supervisor.log("hello")
+            notify._warn("notice")
+            self.assertEqual(p["log"].stat().st_mode & 0o777, 0o600)
+
+            run_dir = supervisor.new_run_dir(p["runs"] / "1-test", 1, "check")
+            self.assertEqual(run_dir.parent.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(run_dir.stat().st_mode & 0o777, 0o700)
+            child_out = tmp / "child-created.txt"
+            supervisor._write_private(run_dir / "cmd.json", json.dumps({
+                "argv": [sys.executable, "-c", f"open({str(child_out)!r}, 'w').write('ok')"],
+                "cwd": str(tmp),
+                "env": {},
+            }))
+            self.assertEqual((run_dir / "cmd.json").stat().st_mode & 0o777, 0o600)
+            subprocess.run([sys.executable, "-m", "ustabasi.wrap", str(run_dir)],
+                           cwd=str(ROOT), check=True, timeout=30)
+            for name in ("stdout.log", "stderr.log", "agent.pid", "exit.code"):
+                self.assertEqual((run_dir / name).stat().st_mode & 0o777, 0o600, name)
+            self.assertEqual(child_out.stat().st_mode & 0o777, 0o644)
+        finally:
+            os.umask(prev_umask)
+            if prev_state is None:
+                os.environ.pop("USTABASI_STATE_DIR", None)
+            else:
+                os.environ["USTABASI_STATE_DIR"] = prev_state
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

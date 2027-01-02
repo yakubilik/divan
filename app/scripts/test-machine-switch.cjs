@@ -15,6 +15,7 @@
 const fs = require('fs');
 const path = require('path');
 const { R } = require('./render-chat.cjs');
+const { storeSource } = require('./sources.cjs');
 const machine = require('./machine-stand.cjs');
 
 const root = path.join(__dirname, '..');
@@ -51,7 +52,7 @@ checks.push(
   // pairing for, and that is left as it is.
   ['switch: the store still ignores an id it is not paired with, which is why the page must not offer it',
     /switchHost: async \(id\) => \{[^{}]*?const h = get\(\)\.hosts\.find\(\(x\) => x\.id === id\);\s*if \(!h \|\| id === get\(\)\.activeHostId\) return;/
-      .test(fs.readFileSync(path.join(root, 'src/store.ts'), 'utf8'))],
+      .test(storeSource())],
 );
 
 // ── 2 · the page, pressed ───────────────────────────────────────────────────

@@ -2,7 +2,8 @@
 const assert = require('node:assert/strict');
 require('./render-chat.cjs');
 const H = require('../src/history.ts');
-const { useStore, history } = require('../src/store.ts');
+const { useStore } = require('../src/store.ts');
+const { history } = require('../src/store-disk.ts');
 const { client } = require('../src/ws.ts');
 const counts = new Map(), asked = [];
 const event = (id, seq) => ({ event: 'message.assistant', chat_id: id, seq, ts: seq, data: { segment: seq, text: `Fixture message ${seq}` } });
@@ -157,7 +158,7 @@ async function main() {
   assert.equal(disk.size, 0);
   // Drawing a long history costs in step with its length, not its square: ten
   // times the events is about ten times the work, and was a hundred.
-  const { buildTimeline } = require('../src/store.ts');
+  const { buildTimeline } = require('../src/timeline.ts');
   const cost = (n) => {
     const list = range(1, n).map((seq) => ({ seq, ts: seq, event: 'message.assistant', data: { segment: seq, text: 'x' } }));
     return Math.min(...range(1, 7).map(() => { const t = performance.now(); buildTimeline(list); return performance.now() - t; }));

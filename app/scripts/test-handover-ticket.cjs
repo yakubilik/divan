@@ -17,6 +17,7 @@ const CardScreen = require(path.join(root, 'app/card/[id].tsx')).default;
 const Waiting = require(path.join(root, 'app/waiting.tsx')).default;
 const Dashboard = require(path.join(root, 'app/dashboard.tsx')).Dashboard;
 
+const { storeSource } = require('./sources.cjs');
 const src = (f) => fs.readFileSync(path.join(root, f), 'utf8');
 const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const NOW = Math.floor(Date.now() / 1000);
@@ -145,7 +146,7 @@ const ready = (async () => {
       checks.push(['phone: a sentence typed into Say one sentence to the agent is sent as ustabasi.note to that ticket and lands in Live',
         eq(calls, [['ustabasi.note', { ticket: 41, host: 'h1', text: 'Batch the commit' }]])
         && after(later, '>caLive<').includes('>caYouSaid<')
-        && /onHost\(what\.host, 'ustabasi\.note'/.test(src('src/store.ts'))]);
+        && /onHost\(what\.host, 'ustabasi\.note'/.test(storeSource())]);
     }
 
     // 3 · Live moves while the run goes
@@ -177,7 +178,7 @@ const ready = (async () => {
           && (i === 0 || shut.indexOf(`>${rows[i - 1]}<`) < shut.indexOf(`>${w}<`)))
         && shut.includes('>tkOff<') && shut.includes('>tkNotYet<')
         && eq(calls, [['divan.card.executor', { card: 'a1', host: 'h1', executor: 'assistant' }]])
-        && /onHost\(what\.host, 'divan\.card\.executor'/.test(src('src/store.ts'))]);
+        && /onHost\(what\.host, 'divan\.card\.executor'/.test(storeSource())]);
     }
 
     // 5 · Waiting on you
@@ -211,7 +212,7 @@ const ready = (async () => {
         && eq(marked, [['divan.project.open', { host: 'h1', project: 'Quire-id', item: 'o1', set: { state: 'done' } }],
                        ['divan.card.move', { do: 'move', card: 'h1', host: 'h1', column: 'done' }]])
         && eq(calls, [['divan.project.open', { host: 'h1', project: 'Quire-id', item: 'o1', comment: 'Bedirhan has the account' }]])
-        && /'divan\.project\.open', \{/.test(src('src/store.ts'))]);
+        && /'divan\.project\.open', \{/.test(storeSource())]);
     }
 
     // 5b · a comment the computer did not take is still in its box

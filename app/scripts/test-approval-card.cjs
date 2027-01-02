@@ -28,8 +28,9 @@ R.words.real();
 // The markdown library's own picture, as a box that says what it would load.
 const MD = require('react-native-markdown-display');
 MD.renderRules.image = (node, _c, _p, _s, allowed) => h('remote-picture', { key: node.key, src: node.attributes.src, allowed });
-const chat = require('../src/components/chat.tsx');
-const { ApprovalCard, ToolGroup, rules } = chat;
+const { ApprovalCard, SHOWN_CHARS } = require('../src/components/approval-card.tsx');
+const { rules } = require('../src/components/markdown.tsx');
+const { ToolGroup } = require('../src/components/tool-card.tsx');
 
 const checks = [];
 const check = (name, ok, got) => checks.push([ok ? name : `${name} — ${JSON.stringify(got)}`, !!ok]);
@@ -63,8 +64,8 @@ async function main() {
     await act(async () => { more.props.onPress(); });
     const whole = words();
     check('a command longer than the card ends in an ellipsis, says how much more there is, and opens whole',
-      command.length > chat.SHOWN_CHARS && !folded.includes('curl -s') && folded.includes('…')
-      && folded.includes(`Show ${command.length - chat.SHOWN_CHARS} more`)
+      command.length > SHOWN_CHARS && !folded.includes('curl -s') && folded.includes('…')
+      && folded.includes(`Show ${command.length - SHOWN_CHARS} more`)
       && whole.includes(tail.replace(/\\/g, '\\\\')) && whole.includes('Show less'),
       { folded: folded.length, whole: whole.includes('curl -s') });
     check('…and the reason the computer stopped to ask is said on the card',

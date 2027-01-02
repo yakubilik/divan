@@ -59,7 +59,8 @@ function markup(node) {
   R.store.set({ events: { c1: HISTORY, c2: [] }, openChat: async () => {}, closeChat() {}, markRead() {} });
   // The transcript column as the chat screen draws its rows, without the
   // screen's sheets and list windowing around it.
-  const { UserBubble, AssistantText } = require(path.join(root, 'src/components/chat.tsx'));
+  const { UserBubble } = require(path.join(root, 'src/components/chat.tsx'));
+  const { AssistantText } = require(path.join(root, 'src/components/markdown.tsx'));
   const { View } = require('react-native');
   const rows = HISTORY.map((e) => (e.event === 'message.user'
     ? h(UserBubble, { key: e.seq, text: e.data.text, attachments: e.data.attachments, queued: e.data.queued })

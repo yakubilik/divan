@@ -89,7 +89,7 @@ const { viewerSources } = require(path.join(root, 'src/media-size.ts'));
 const { openFile } = require(path.join(root, 'src/open-file.ts'));
 const { clearRenderCaches } = require(path.join(root, 'src/render-cache.ts'));
 const { chatOptionAnswers } = require(path.join(root, 'src/option-answers.ts'));
-const { buildTimeline } = require(path.join(root, 'src/store.ts'));
+const { buildTimeline } = require(path.join(root, 'src/timeline.ts'));
 delete require.cache[path.join(root, 'src/push.ts')];
 const { registerForPush } = require(path.join(root, 'src/push.ts'));
 const RootLayout = require(path.join(root, 'app/_layout.tsx')).default;

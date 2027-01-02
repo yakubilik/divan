@@ -58,6 +58,8 @@ ok('writing is `composing`, queued `breathing`, reconnecting `connecting`',
 
 // ── the rows ────────────────────────────────────────────────────────────────
 const chat = require('../src/components/chat.tsx');
+const { AssistantText } = require('../src/components/markdown.tsx');
+const { ToolCard } = require('../src/components/tool-card.tsx');
 const orbs = (markup) => [...markup.matchAll(/data-orb="([^"]+)"/g)].map((m) => m[1]);
 const spinners = (markup) => (markup.match(/border-top-color|borderTopColor/g) || []).length;
 
@@ -74,8 +76,8 @@ for (const [orb, want] of [[undefined, 'working-20'], ['searching', 'searching-2
   ok(`the working row draws the turn's orb (${orb ?? 'default'})`, orbs(m).join() === want, orbs(m).join());
 }
 {
-  const m = R.render('light', h(chat.AssistantText, { text: 'Here is', streaming: true }));
-  const done = R.render('light', h(chat.AssistantText, { text: 'Here is the answer.' }));
+  const m = R.render('light', h(AssistantText, { text: 'Here is', streaming: true }));
+  const done = R.render('light', h(AssistantText, { text: 'Here is the answer.' }));
   ok('an answer still being written is `composing`; a finished one has no orb',
     orbs(m).join() === 'composing-20' && orbs(done).length === 0, `${orbs(m)} / ${orbs(done)}`);
 }
@@ -84,7 +86,7 @@ for (const [orb, want] of [[undefined, 'working-20'], ['searching', 'searching-2
   ok('a message waiting its turn is `breathing`', orbs(m).join() === 'breathing-20', orbs(m).join());
 }
 {
-  const m = R.render('light', h(chat.ToolCard, { tool: 'Bash', input: { command: 'ls' } }));
+  const m = R.render('light', h(ToolCard, { tool: 'Bash', input: { command: 'ls' } }));
   ok('a tool call\'s pending mark keeps its Spinner', orbs(m).length === 0 && /data-rn="View"/.test(m));
 }
 
@@ -160,6 +162,7 @@ for (const [orb, want] of [[undefined, 'working-20'], ['searching', 'searching-2
 // What each screen hands the orb, read off its source: a call is drawn at 64
 // from its phase, the rest at 20. These screens need a socket or a call to
 // render, which the checks above stand in for part by part.
+const { chatComponentFiles } = require('./sources.cjs');
 const src = (f) => fs.readFileSync(path.join(root, f), 'utf8');
 const PLACES = [
   ['app/talk.tsx', /<AgentOrb state=\{orb\} size=\{64\}/, /const orb = orbOfTalk\(phase\)/],
@@ -180,8 +183,10 @@ for (const [file, ...want] of PLACES) {
 // …and none of the agent places still turns a Spinner: the lines that said
 // what an agent is doing no longer carry one.
 const OLD = [
-  ['src/components/chat.tsx', /<Spinner \/>\s*<\/View>\s*<Text numberOfLines=\{3\}/],
-  ['src/components/chat.tsx', /<Spinner size=\{11\} color=\{c\.warn\}/],
+  ...chatComponentFiles().flatMap((f) => [
+    [f, /<Spinner \/>\s*<\/View>\s*<Text numberOfLines=\{3\}/],
+    [f, /<Spinner size=\{11\} color=\{c\.warn\}/],
+  ]),
   ['src/components/agents.tsx', /<Spinner/],
   ['app/agent.tsx', /<Spinner/],
   ['src/components/ticket.tsx', /<Spinner/],
@@ -200,8 +205,8 @@ for (const [file, re] of OLD) ok(`${file}: no Spinner where an agent works`, !re
 const NEAR = 300;
 const KEPT = [
   ['app/chat/[id].tsx', 'older messages loading', 'loadingEarlier ?'],
-  ['app/chat/[id].tsx', 'an attachment uploading', 'length: uploading'],
-  ['app/chat/[id].tsx', 'the mic while dictation opens or finishes', "dictation.phase === 'opening' || dictation.phase === 'finishing'"],
+  ['src/components/chat-composer.tsx', 'an attachment uploading', 'length: uploading'],
+  ['src/components/chat-composer.tsx', 'the mic while dictation opens or finishes', "dictation.phase === 'opening' || dictation.phase === 'finishing'"],
   ['app/chat/index.tsx', 'a new chat starting', 'starting ?'],
   ['app/login-web.tsx', 'the sign-in page loading', 'renderLoading='],
   ['app/login-web.tsx', 'the caught code being sent', "T('loginCodeCaught')"],
@@ -214,7 +219,7 @@ const KEPT = [
   ['app/ticket/[id].tsx', 'a run starting', "T('wsStarting')"],
   ['app/ticket-about/[id].tsx', 'the page loading', "state === 'loading' ?"],
   ['src/components/chat.tsx', 'a message being sent', "T('outSending')"],
-  ['src/components/chat.tsx', 'a tool that has not answered', 'pending ?'],
+  ['src/components/tool-card.tsx', 'a tool that has not answered', 'pending ?'],
 ];
 /** Whether some place of `marker` in `text` has a Spinner within NEAR characters of it. */
 function spinnerNear(text, marker) {

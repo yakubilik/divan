@@ -94,7 +94,7 @@ const flush = async () => { await act(async () => { for (let i = 0; i < 8; i++) 
 
 const Conversation = require(path.join(root, 'app/chat/[id].tsx')).Conversation;
 const { HandoverCard, closedLine } = require(path.join(root, 'src/components/handover.tsx'));
-const buildTimeline = require(path.join(root, 'src/store.ts')).buildTimeline;
+const buildTimeline = require(path.join(root, 'src/timeline.ts')).buildTimeline;
 
 const NOW = Math.floor(Date.now() / 1000);
 const CHAT = (id, title) => ({ id, group_id: null, title, provider: 'claude', model: 'opus', effort: 'high',
@@ -219,7 +219,8 @@ const ready = (async () => {
       page.includes('Captcha solved') && !page.includes(T('hoCaptcha').toUpperCase())]);
     checks.push(['chat: a turn waiting on a handover does not also say it is working',
       !page.includes(T('wsStarting')) && !page.includes(T('wsWorking'))]);
-    const src = fs.readFileSync(path.join(root, 'app/chat/[id].tsx'), 'utf8');
+    const { chatScreenSource } = require('./sources.cjs');
+    const src = chatScreenSource();
     checks.push(['chat: the old captcha bar over the chat is gone (no captcha.list, no banner, no capBanner)',
       !src.includes("'captcha.list'") && !src.includes('capBanner') && !page.includes('A captcha is waiting for you')
       && !fs.readFileSync(path.join(root, 'src/i18n.ts'), 'utf8').includes('capBanner')]);

@@ -5,7 +5,7 @@
 // holds the two to one order.
 import type { Key } from './i18n';
 import type { AgentLook, Chat, Presence, PresenceState, Resident, Routine, RoutineRun } from './protocol';
-import type { TimelineItem } from './store';
+import type { TimelineItem } from './timeline';
 
 type T = (key: Key, params?: Record<string, string | number>) => string;
 

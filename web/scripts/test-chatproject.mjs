@@ -16,10 +16,11 @@
  *  filed under nothing has nothing in the middle, and the chat's own name is
  *  still renamed in place.
  */
-import { readFileSync, rmSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { build, page as mountPage, web } from './mount-panel.mjs';
+import { page as mountPage, web } from './mount-panel.mjs';
+import { panelBuild } from './panel-build.mjs';
 
 let failures = 0;
 function ok(name, cond, detail) {
@@ -29,7 +30,7 @@ function ok(name, cond, detail) {
 }
 function group(name) { console.log(`── ${name}`); }
 
-const { out, load } = build('chatproject');
+const { out, load, clean } = panelBuild('chatproject');
 const { dom, w } = await mountPage();
 // Nothing here reaches a network: a poll that finds no socket is left to fail.
 process.on('unhandledRejection', () => {});
@@ -149,7 +150,7 @@ ok('a name too long for its room is cut, not spilled', name().style.overflow ===
   && name().style.textOverflow === 'ellipsis' && name().style.whiteSpace === 'nowrap');
 
 group('the stylesheet keeps it in the middle');
-const css = readFileSync(join(web, 'src', 'styles', 'divan-app.css'), 'utf8').replace(/\s+/g, ' ');
+const css = readFileSync(join(web, 'src', 'styles', 'base.css'), 'utf8').replace(/\s+/g, ' ');
 const wide = css.match(/@container \(min-width:(\d+)px\)\{(.*?\})\s*\}/);
 ok('the head is the container its own width is asked of', /\.dv-chathead\{container-type:inline-size\}/.test(css));
 ok('hidden unless the head is wide enough for three things', /\.dv-chatproject\{display:none\}/.test(css) && !!wide
@@ -236,7 +237,7 @@ ok('Enter sends the rename and the head says it',
   `${JSON.stringify(renames)} · ${headTitle()?.textContent}`);
 
 await act(async () => { root.unmount(); });
-rmSync(out, { recursive: true, force: true });
+clean();
 if (failures) {
   console.error(`\n${failures} check(s) failed`);
   process.exit(1);

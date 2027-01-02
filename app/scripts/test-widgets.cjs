@@ -25,7 +25,7 @@ const h = R.React.createElement;
 const W = require(path.join(root, 'src/widgets.ts'));
 const F = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures/widgets.json'), 'utf8'));
 const { Widget } = require(path.join(root, 'src/components/widget.tsx'));
-const { buildTimeline } = require(path.join(root, 'src/store.ts'));
+const { buildTimeline } = require(path.join(root, 'src/timeline.ts'));
 
 let failed = 0;
 const check = (name, ok, detail = '') => {

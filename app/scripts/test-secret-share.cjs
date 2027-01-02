@@ -108,7 +108,7 @@ const TR = require('react-test-renderer');
 const { ForceScheme } = require(path.join(root, 'src/theme.ts'));
 const WS = require(path.join(root, 'src/ws.ts'));
 const S = require(path.join(root, 'src/secret-share.ts'));
-const { AssistantText } = require(path.join(root, 'src/components/chat.tsx'));
+const { AssistantText } = require(path.join(root, 'src/components/markdown.tsx'));
 const { SecretChip } = require(path.join(root, 'src/components/secret-chip.tsx'));
 
 // ── the daemon ─────────────────────────────────────────────────────────────

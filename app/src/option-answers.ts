@@ -1,6 +1,6 @@
 import type { RacEvent } from './protocol';
 import { delivered, type OutMsg } from './outbox';
-import type { TimelineItem } from './store';
+import type { TimelineItem } from './timeline';
 import { optionAnswers } from './widgets';
 
 /** Each options card's answer in a chat (`optionAnswers`), counting the

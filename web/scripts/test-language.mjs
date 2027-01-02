@@ -162,7 +162,7 @@ L.resetPacks({});
 
 // ── Preferences offers it ───────────────────────────────────────────────────
 
-const prefs = readFileSync(join(web, 'src/screens/Preferences.tsx'), 'utf8');
+const prefs = readFileSync(join(web, 'src/screens/PrefsGeneral.tsx'), 'utf8');
 ok('Preferences shows a Language row offering System, English and Turkish',
   /function LanguageRow\(/.test(prefs) && /<LanguageRow\b/.test(prefs) && /LANG_PREFS/.test(prefs) && /setLangPref\(/.test(prefs));
 ok('the three are labelled from the table', I.LANG_PREFS.join() === 'system,en,tr'

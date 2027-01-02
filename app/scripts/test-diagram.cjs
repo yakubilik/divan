@@ -109,7 +109,7 @@ const M = require(path.join(root, 'src/mermaid.ts'));
 const P = require(path.join(root, 'src/mermaid-page.ts'));
 const G = require(path.join(root, 'src/mermaid.gen.ts'));
 const I18N = require(path.join(root, 'src/i18n.ts'));
-const { AssistantText } = require(path.join(root, 'src/components/chat.tsx'));
+const { AssistantText } = require(path.join(root, 'src/components/markdown.tsx'));
 const { Diagram } = require(path.join(root, 'src/components/diagram.tsx'));
 const { CodeBlock } = require(path.join(root, 'src/components/code.tsx'));
 

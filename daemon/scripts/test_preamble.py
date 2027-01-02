@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from divan import preamble                             # noqa: E402
 from divan.config import Config                        # noqa: E402
 from divan.providers.base import ProviderConfig        # noqa: E402
-from divan.providers.claude import ClaudeProvider      # noqa: E402
+from divan.providers.claude import ClaudeProvider, appended      # noqa: E402
 
 failures = 0
 
@@ -127,8 +127,8 @@ def offline() -> None:
     p = ClaudeProvider(a_provider_config(preamble="CONTEXT-BLOCK",
                                         agent_prompt="AGENT-DEFINITION"),
                        None, None)
-    sp = p._options().system_prompt
-    append = (sp or {}).get("append", "")
+    o = p._options()
+    sp, append = o.system_prompt, appended(o)
     check(sp and sp.get("preset") == "claude_code", "the preset is still the base prompt")
     check("CONTEXT-BLOCK" in append, "the context is there")
     check("AGENT-DEFINITION" in append, "so is the agent's own definition")
@@ -137,7 +137,7 @@ def offline() -> None:
 
     print("\nand a chat with no agent still gets the context")
     p = ClaudeProvider(a_provider_config(preamble="CONTEXT-BLOCK"), None, None)
-    check("CONTEXT-BLOCK" in (p._options().system_prompt or {}).get("append", ""),
+    check("CONTEXT-BLOCK" in appended(p._options()),
           "no agent is not a reason to leave a session lost")
 
     print("\nthe session builds one for every chat it starts")

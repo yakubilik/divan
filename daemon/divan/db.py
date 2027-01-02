@@ -935,13 +935,13 @@ class DB:
         return self.get_chat(cid)
 
     def set_sessions(self, cid: str, **fields: Any) -> dict | None:
-        """Write which provider sessions a chat resumes, and nothing else.
+        """Write which account and provider sessions a chat uses, and nothing else.
 
         Without touching `updated_at`, for the reason `mark_chat` gives: an
-        account signing in again clears these on every chat bound to it, and
-        that bookkeeping is not news for the lists.
+        account signing in again or signing out updates these on every chat
+        bound to it, and that bookkeeping is not news for the lists.
         """
-        allowed = {"session_ids", "provider_session_id", "handoff_note"}
+        allowed = {"account_id", "session_ids", "provider_session_id", "handoff_note"}
         fields = {k: v for k, v in fields.items() if k in allowed}
         if not fields:
             return self.get_chat(cid)
@@ -1275,12 +1275,17 @@ class DB:
     def spoken_between(self, since: float, until: float, limit: int = 20000) -> list[dict]:
         """What was said after `since` and up to `until`, by either side, in
         every chat the person said something in then: what the nightly memory
-        digest reads (`agent_memory.collect`). Oldest first, at most `limit`;
-        the rest is for a read that starts where this one ended."""
+        digest reads (`agent_memory.collect`). A note from another agent's
+        chat (`from_chat`) or from the daemon (`notice`, `quiet`) is not the
+        person saying something. Oldest first, at most `limit`; the rest is
+        for a read that starts where this one ended."""
         with self._lock:
             rows = self._all(
                 "SELECT * FROM events WHERE type IN ('message.user','message.assistant') AND ts>? AND ts<=? "
-                "AND chat_id IN (SELECT chat_id FROM events WHERE type='message.user' AND ts>? AND ts<=?) "
+                "AND chat_id IN (SELECT chat_id FROM events WHERE type='message.user' AND ts>? AND ts<=? "
+                "AND json_extract(payload, '$.from_chat') IS NULL "
+                "AND NOT COALESCE(json_extract(payload, '$.notice'), 0) "
+                "AND NOT COALESCE(json_extract(payload, '$.quiet'), 0)) "
                 "ORDER BY ts, seq LIMIT ?",
                 (float(since), float(until), float(since), float(until), int(limit)))
             return self._event_rows(rows)
