@@ -5,7 +5,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
 import * as Haptics from 'expo-haptics';
-import { AudioModule, RecordingPresets, setAudioModeAsync, useAudioRecorder, useAudioRecorderState } from 'expo-audio';
 import { useShallow } from 'zustand/react/shallow';
 import { fileUrl, useStore, useT, type Attachment } from '../../src/store';
 import { buildTimeline, type TimelineItem } from '../../src/timeline';
@@ -42,6 +41,7 @@ import { delivered } from '../../src/outbox';
 import { takeBox } from '../../src/share';
 import { anchorKey, nameOf, stateOf } from '../../src/roster';
 import { useDictation } from '../../src/use-dictation';
+import { fmtVoiceTime, useVoiceNote } from '../../src/use-voice-note';
 import { AgentLine, AgentPicture, OriginLabel } from '../../src/components/agents';
 import { HandoverCard } from '../../src/components/handover';
 import { TOOL_NAMES, type Provider } from '../../src/protocol';
@@ -50,8 +50,6 @@ import { modelRows } from '../../src/model-settings';
 const HELLOS: Key[] = ['hello1', 'hello2', 'hello3', 'hello4', 'hello5', 'hello6'];
 
 const WINDOW_WORDS: Record<string, Key> = { five_hour: 'win5h', seven_day: 'winWeekly', seven_day_opus: 'winWeeklyOpus', seven_day_sonnet: 'winWeeklySonnet' };
-
-function fmt(sec: number) { const s = Math.max(0, Math.floor(sec)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; }
 
 function useTypewriter(target: string, segment: number | null): string {
   const [shown, setShown] = useState(0);
@@ -144,14 +142,10 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   }, [busy, events]);
   const [pending, setPending] = useState<Attachment[]>([]);
   const [uploading, setUploading] = useState(0);
-  // A voice note that was recorded and could not be uploaded, with its length.
-  // It is the one thing in the composer that cannot be typed again, so it is
-  // kept until it is sent or thrown away.
-  const [voice, setVoice] = useState<{ uri: string; seconds: number } | null>(null);
   // What the composer holds now. A send that finishes after an upload reads
   // the box here, not in the render that started it.
-  const box = useRef({ text, pending, voice });
-  box.current = { text, pending, voice };
+  const box = useRef({ text, pending });
+  box.current = { text, pending };
   // The + menu: where the + is on the screen while its droplets are out
   // (null when they are all back in), and whether they are going out.
   const [plusAt, setPlusAt] = useState<{ x: number; y: number } | null>(null);
@@ -182,16 +176,24 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
     if (atts.length) setPending((current) => [...atts, ...current]);
   }
 
-  const recorder = useAudioRecorder({ ...RecordingPresets.HIGH_QUALITY, isMeteringEnabled: true });
-  const rec = useAudioRecorderState(recorder, 120);
-  const [recording, setRecording] = useState(false);
-  const levels = useRef<number[]>([]);
-  useEffect(() => {
-    if (!recording) { levels.current = []; return; }
-    const m = rec.metering ?? -160;              // dBFS, roughly -60..0
-    const v = Math.max(0, Math.min(1, (m + 50) / 50));
-    levels.current = [...levels.current.slice(-27), v];
-  }, [rec.durationMillis, recording]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A message that has left the composer counts even before its event comes
+  // back: the answer is on its way, and the chat is no longer unused.
+  const spokenTo = useRef(false);
+  const { voice, recording, durationMillis, levels, startRecording, stopRecording, sendVoice, voiceStuck } = useVoiceNote({
+    chatId: id!,
+    takeDraft: () => {
+      const t = box.current.text.trim();
+      const atts = box.current.pending;
+      clearComposer();
+      setPending([]);
+      return { text: t, attachments: atts };
+    },
+    putBack,
+    setUploading,
+    uploadAttachment,
+    onSpoken: () => { spokenTo.current = true; },
+    sendNow,
+  });
 
   // The mic dictates into the box where the computer can (use-dictation.ts):
   // a tap starts it with a sound, words appear as they are said, a second
@@ -320,9 +322,6 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   // A chat the user opened and left without saying anything should not linger in
   // the list; only drop it when we know it is genuinely empty.
   const loaded = useStore((s) => !!s.loadedChats[id!]);
-  // A message that has left the composer counts even before its event comes
-  // back: the answer is on its way, and the chat is no longer unused.
-  const spokenTo = useRef(false);
   // Read the store at the moment of leaving rather than a value captured while
   // rendering. An unmount the user did not ask for — the stack being popped by
   // a notification tap — arrives after the last render, and a stale "this is
@@ -585,57 +584,6 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
     { key: 'file', label: T('file'), icon: 'draft', run: pickFile },
     { key: 'secret', label: T('secret'), icon: 'lock', run: () => openSecret('', false) },
   ];
-
-  // ── voice ──────────────────────────────────────────────────────────────
-  async function startRecording() {
-    try {
-      const perm = await AudioModule.requestRecordingPermissionsAsync();
-      if (!perm.granted) { alert(T('noPermission'), T('micDenied')); return; }
-      await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
-      await recorder.prepareToRecordAsync();
-      recorder.record();
-      setRecording(true);
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    } catch (e: any) { setRecording(false); alert(T('error'), e?.message ?? String(e)); }
-  }
-  async function stopRecording(sendIt: boolean) {
-    const seconds = Math.max(rec.durationMillis, recorder.currentTime * 1000) / 1000;
-    try { await recorder.stop(); } catch {}
-    setRecording(false);
-    await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }).catch(() => {});
-    const uri = recorder.uri;
-    if (!sendIt || !uri || seconds < 0.5) return;
-    await sendVoice({ uri, seconds });
-  }
-  /** A voice note, with what is in the box at the moment it is sent: the words
-   *  and files leave the box at once, as Send takes them, and anything typed
-   *  while the note uploads stays there for the next message. An upload that
-   *  fails puts the words and files back and keeps the note beside them. */
-  async function sendVoice(note: { uri: string; seconds: number }) {
-    const t = box.current.text.trim();
-    const atts = box.current.pending;
-    clearComposer(); setPending([]); setVoice(null);
-    setUploading((n) => n + 1);
-    let up: Attachment;
-    try {
-      up = await uploadAttachment(id!, note.uri, `voice-${Date.now()}.m4a`, true);
-    } catch (e: any) {
-      setVoice(note);
-      putBack(t, atts);
-      voiceStuck(e?.message);
-      return;
-    } finally { setUploading((n) => Math.max(0, n - 1)); }
-    spokenTo.current = true;
-    await sendNow(t, [...atts, { ...up, kind: 'audio', duration: note.seconds }]);
-  }
-  /** The kept voice note: try the upload again, or throw the note away. */
-  function voiceStuck(why?: string) {
-    alert(T('uploadFailed'), why || undefined, [
-      { text: T('cancel'), style: 'cancel' },
-      { text: T('outDiscard'), style: 'destructive', onPress: () => setVoice(null) },
-      { text: T('outRetry'), onPress: () => { const v = box.current.voice; if (v) void sendVoice(v); } },
-    ]);
-  }
 
   /** The + opens into its droplets where it is drawn on the screen. */
   const openPlus = () => {
@@ -1010,7 +958,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
                 <Icon name="mic" size={20} weight={400} color={c.danger} />
                 <View>
                   <Text numberOfLines={1} style={{ fontSize: 13, fontWeight: '500', maxWidth: 180 }}>{T('voiceMessage')}</Text>
-                  <Text mono style={{ fontSize: 10.5, color: c.danger }}>{fmt(voice.seconds)} · {T('uploadFailed')}</Text>
+                  <Text mono style={{ fontSize: 10.5, color: c.danger }}>{fmtVoiceTime(voice.seconds)} · {T('uploadFailed')}</Text>
                 </View>
               </Pressable>
             )}
@@ -1027,7 +975,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
               <Icon name="close" size={22} weight={400} color={c.text2} />
             </Pressable>
             <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: c.danger }} />
-            <Text mono style={{ fontSize: 14, fontWeight: '500' }}>{fmt(rec.durationMillis / 1000)}</Text>
+            <Text mono style={{ fontSize: 14, fontWeight: '500' }}>{fmtVoiceTime(durationMillis / 1000)}</Text>
             <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', height: 28 }}>
               {Array.from({ length: 28 }, (_, i) => {
                 const have = levels.current.length;
