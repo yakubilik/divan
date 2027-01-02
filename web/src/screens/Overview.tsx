@@ -194,7 +194,7 @@ export function Overview({
         )}
         {board && (
           <>
-            <PlaneBoard url={project.plane} />
+            <PlaneBoard url={project.plane} hostKey={project.planeHost ?? project.hosts[0] ?? Object.keys(project.ids)[0] ?? null} />
             {!!projectComposer && <div style={{ marginTop: 32 }}>{projectComposer}</div>}
           </>
         )}

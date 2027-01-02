@@ -2647,7 +2647,7 @@ class Board:
                         continue
                     imported += 1
                     continue
-                request = request_of_base(ticket.get("base"))
+                request = request_of_base(ticket.get("from_branch") or ticket.get("base"))
                 if request and not request_person(card):
                     self._keep_private(card["id"], request)
                 if self._refile(card, ticket, project_for):
@@ -2694,7 +2694,7 @@ class Board:
                 agent={"goal": ticket.get("goal") or "",
                        "done_criteria": ticket.get("done_criteria") or []},
                 ustabasi_id=ticket["id"], position=None,
-                request_of=request_of_base(ticket.get("base")))
+                request_of=request_of_base(ticket.get("from_branch") or ticket.get("base")))
         except sqlite3.IntegrityError:
             # The index refused it: the ticket has a card already.
             return None

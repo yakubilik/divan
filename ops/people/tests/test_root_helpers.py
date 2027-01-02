@@ -391,6 +391,99 @@ r = repos()
 check((app / "a").read_text() == "mine" and git("rev-parse", "origin/main", cwd=app) == git("rev-parse", "HEAD", cwd=work),
       "a clone with changes is fetched, never moved", r.stdout + r.stderr)
 
+# --- divan-people install --check / --dry-run before people.group exists --------------------
+print("divan-people: check before group exists")
+fresh_pack = TMP / "fresh-pack"; fresh_pack.mkdir(mode=0o700)
+missing_group = "divan_uncreated_grp"
+(fresh_pack / "site.json").write_text(json.dumps({
+    "admin": {"user": ME},
+    "people": {"group": missing_group},
+    "paths": {
+        "code": str(TMP / "np/code"),
+        "hermes": str(TMP / "np/hermes"),
+        "browsers": str(TMP / "np/browsers"),
+        "brain": str(TMP / "np/brain"),
+        "repos": str(TMP / "np/repos"),
+        "requests": str(TMP / "np/spool"),
+        "state": str(TMP / "np/state"),
+    },
+}))
+for flag in ("--check", "--dry-run"):
+    rc = subprocess.run([sys.executable, str(HERE / "divan-people"), "install", flag, "--site", str(fresh_pack)],
+                        capture_output=True, text=True,
+                        env={**os.environ, "DIVAN_PEOPLE_AGENTS": str(TMP / "np/agents")})
+    check(rc.returncode == 1 and f"would change: group {missing_group}" in rc.stdout and "KeyError" not in rc.stderr,
+          f"install {flag} reports changes without crashing when people.group is not created yet",
+          rc.stdout + rc.stderr)
+
+# --- disk-limits.sh: failed clean-ask retries, and warning band resets higher thresholds ----
+print("disk-limits.sh")
+dl_dir = TMP / "disk-limits"
+(dl_dir / "checkout/daemon/.venv/bin").mkdir(parents=True)
+(dl_dir / "site").mkdir(parents=True)
+(dl_dir / "state").mkdir(parents=True)
+(dl_dir / "admin/.divan").mkdir(parents=True)
+pushes_file = dl_dir / "pushes.log"
+asks_file = dl_dir / "asks.log"
+gb_file = dl_dir / "mira.gb"
+ask_fail = dl_dir / "ask.fail"
+(dl_dir / "site/limits.conf").write_text("mira 50\n")
+(dl_dir / "site.conf").write_text(
+    f"SITE_DIR='{dl_dir / 'site'}'\nSTATE='{dl_dir / 'state'}'\n"
+    f"ADMIN_HOME='{dl_dir / 'admin'}'\nCHECKOUT='{dl_dir / 'checkout'}'\n"
+    "DISK_FLOOR_GB='20'\nDISK_WARN_PCT='80'\nDISK_STOP_PCT='120'\n"
+)
+fake_py = dl_dir / "checkout/daemon/.venv/bin/python"
+fake_py.write_text(f"#!/bin/sh\nshift; shift; shift\necho \"$*\" >> '{pushes_file}'\necho pushed\n")
+fake_py.chmod(0o755)
+
+def run_disk_limits(gb: int, fail_ask: bool = False) -> tuple[list[str], int]:
+    gb_file.write_text(str(gb * 1048576))
+    if fail_ask:
+        ask_fail.write_text("1")
+    else:
+        ask_fail.unlink(missing_ok=True)
+    pushes_before = len(pushes_file.read_text().splitlines()) if pushes_file.exists() else 0
+    asks_before = len(asks_file.read_text().splitlines()) if asks_file.exists() else 0
+    script = f"""
+df() {{ printf 'Filesystem 1G-blocks Used Avail\\n/dev/disk1 900 100 500\\n'; }}
+sudo() {{
+  shift; shift
+  case "$1" in
+    usage) printf 'mira %s\\n' "$(cat '{gb_file}')" ;;
+    clean|stop) return 0 ;;
+    clean-ask)
+      echo "$*" >> '{asks_file}'
+      [ -f '{ask_fail}' ] && return 1
+      return 0
+      ;;
+  esac
+}}
+source '{HERE / "disk-limits.sh"}'
+"""
+    res = bash(script, env={"DIVAN_PEOPLE_CONF": str(dl_dir / "site.conf"),
+                            "DIVAN_SITE_DIR": str(dl_dir / "site"),
+                            "DIVAN_PEOPLE_STATE": str(dl_dir / "state")})
+    assert res.returncode == 0, res.stdout + res.stderr
+    pushes_now = pushes_file.read_text().splitlines()[pushes_before:] if pushes_file.exists() else []
+    asks_now = (len(asks_file.read_text().splitlines()) if asks_file.exists() else 0) - asks_before
+    return [ln.split()[0] for ln in pushes_now if ln.strip()], asks_now
+
+p1, a1 = run_disk_limits(52, fail_ask=True)
+check(a1 == 1 and p1 == [], "a clean-ask that fails does not mark the clean-up as running", (p1, a1))
+p2, a2 = run_disk_limits(52, fail_ask=False)
+check(a2 == 1 and p2 == ["over"], "the next pass retries clean-ask and reports the overrun once it opens", (p2, a2))
+p3, a3 = run_disk_limits(52, fail_ask=False)
+check(a3 == 0 and p3 == [], "while still over the limit, clean-ask is not repeated every hour", (p3, a3))
+p4, _ = run_disk_limits(60)
+check(p4 == ["stop"], "reaching the stop threshold reports the stop", p4)
+p5, _ = run_disk_limits(45)
+check(p5 == ["warn"], "dropping only into the warning band reports warn and clears higher markers", p5)
+p6, a6 = run_disk_limits(52)
+check(a6 == 1 and p6 == ["over"], "returning over the limit from the warning band asks and reports again", (p6, a6))
+p7, _ = run_disk_limits(60)
+check(p7 == ["stop"], "returning to the stop threshold after the warning band reports stop again", p7)
+
 # --- divan-person as_person: detached session, no terminal, system PATH, process-group timeout ---
 print("divan-person: as_person isolation and timeout")
 import pty, signal, sqlite3, time

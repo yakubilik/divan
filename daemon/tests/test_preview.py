@@ -265,8 +265,15 @@ def test_keep_prefix_asks_for_the_whole_path(env):
 
 
 def test_bare_prefix_gains_its_slash(env):
-    r = httpx.get(f"{env.base}/preview/{env.up}?t=abc")
-    assert r.status_code == 308 and r.headers["location"] == f"/preview/{env.up}/?t=abc"
+    r = httpx.get(f"{env.base}/preview/{env.up}?{preview.TICKET_PARAM}=abc")
+    assert r.status_code == 308 and r.headers["location"] == f"/preview/{env.up}/?{preview.TICKET_PARAM}=abc"
+
+
+def test_vite_timestamp_query_reaches_the_dev_server(env):
+    cookie = open_link(env, env.up)
+    r = httpx.get(f"{env.base}/preview/{env.up}/echo?t=1767200000000", headers={"Cookie": cookie})
+    assert r.status_code == 200
+    assert r.json()["path"] == "/echo" and r.json()["query"] == "t=1767200000000"
 
 
 # ── refusals ──────────────────────────────────────────────────────────────
@@ -298,25 +305,26 @@ def test_no_cookie_and_bad_tickets_are_401(env):
     other = open_link(env, env.dead)
     assert httpx.get(f"{env.base}/preview/{env.up}/echo", headers={"Cookie": other}).status_code == 401
     # Used once, it is spent.
+    p = preview.TICKET_PARAM
     t = ticket(env, env.up, env.local)
-    assert httpx.get(f"{env.base}/preview/{env.up}/?t={t}").status_code == 303
-    assert httpx.get(f"{env.base}/preview/{env.up}/?t={t}").status_code == 401
+    assert httpx.get(f"{env.base}/preview/{env.up}/?{p}={t}").status_code == 303
+    assert httpx.get(f"{env.base}/preview/{env.up}/?{p}={t}").status_code == 401
     # Ten minutes later it never worked.
     t = ticket(env, env.up, env.local)
     real = time.time
     env.srv.preview_clock = lambda: real() + preview.TICKET_TTL_S + 1
     try:
-        assert httpx.get(f"{env.base}/preview/{env.up}/?t={t}").status_code == 401
+        assert httpx.get(f"{env.base}/preview/{env.up}/?{p}={t}").status_code == 401
     finally:
         env.srv.preview_clock = real
     # One minted before this daemon started may have been spent with the last one.
     t = ticket(env, env.up, env.local, now=env.srv.started - 5)
-    assert httpx.get(f"{env.base}/preview/{env.up}/?t={t}").status_code == 401
+    assert httpx.get(f"{env.base}/preview/{env.up}/?{p}={t}").status_code == 401
     # A ticket for another port does not open this one.
     t = ticket(env, env.dead, env.local)
-    assert httpx.get(f"{env.base}/preview/{env.up}/?t={t}").status_code == 401
+    assert httpx.get(f"{env.base}/preview/{env.up}/?{p}={t}").status_code == 401
     # A forged one is nothing.
-    assert httpx.get(f"{env.base}/preview/{env.up}/?t={t[:-1]}0").status_code == 401
+    assert httpx.get(f"{env.base}/preview/{env.up}/?{p}={t[:-1]}0").status_code == 401
 
 
 def test_a_revoked_device_loses_its_previews_at_once(env):
@@ -353,7 +361,7 @@ def test_tunnel_requests_follow_the_files_rules(env):
     via = {"CF-Connecting-IP": TUNNEL_IP}
     # A tunnel device's link opens only through the tunnel, and its cookie
     # works only there; a tailnet device's the other way round.
-    assert httpx.get(f"{env.base}/preview/{env.up}/?t={ticket(env, env.up, env.tunnel)}").status_code == 401
+    assert httpx.get(f"{env.base}/preview/{env.up}/?{preview.TICKET_PARAM}={ticket(env, env.up, env.tunnel)}").status_code == 401
     tcookie = open_link(env, env.up, env.tunnel, via=TUNNEL_IP)
     assert httpx.get(f"{env.base}/preview/{env.up}/echo", headers={**via, "Cookie": tcookie}).status_code == 200
     assert httpx.get(f"{env.base}/preview/{env.up}/echo", headers={"Cookie": tcookie}).status_code == 401
@@ -522,7 +530,7 @@ def test_previews_and_the_panel_never_share_an_origin(env):
     # On the panel's host, /preview/ is refused: the link, the cookie, the socket.
     pws = f"{env.panel.replace('http', 'ws')}/preview/{env.up}/ws"
     for url, h in ((f"{env.panel}/preview/{env.up}/echo", {"Cookie": cookie}),
-                   (f"{env.panel}/preview/{env.up}/?t={ticket(env, env.up, env.local)}", {}),
+                   (f"{env.panel}/preview/{env.up}/?{preview.TICKET_PARAM}={ticket(env, env.up, env.local)}", {}),
                    (f"{env.panel}/preview/{env.up}", {})):
         r = httpx.get(url, headers=h)
         assert r.status_code == 403 and r.text == "previews are served on their own host only\n", url
@@ -580,7 +588,7 @@ def test_cli_prints_a_working_link_and_the_base_path(env, monkeypatch):
                                            keep_prefix=False))
     text = out.getvalue()
     link = next(line for line in text.splitlines() if line.startswith("https://"))
-    assert link.startswith(f"https://divan-preview.example.dev/preview/{env.up}/?t=")
+    assert link.startswith(f"https://divan-preview.example.dev/preview/{env.up}/?{preview.TICKET_PARAM}=")
     assert f"Base path: /preview/{env.up}/" in text
     assert f"--keep-prefix --at divan-preview.example.dev" in text
     assert "Note: the link is on preview_host" not in text
@@ -599,14 +607,14 @@ def test_cli_prints_a_working_link_and_the_base_path(env, monkeypatch):
     with contextlib.redirect_stdout(out):
         cli.cmd_preview(argparse.Namespace(port=env.up, at="divan.example.dev", name="Preview",
                                            keep_prefix=False))
-    assert f"\nhttps://divan-preview.example.dev/preview/{env.up}/?t=" in out.getvalue()
+    assert f"\nhttps://divan-preview.example.dev/preview/{env.up}/?{preview.TICKET_PARAM}=" in out.getvalue()
     assert "https://divan.example.dev" not in out.getvalue()
     # Off the tunnel: http, on the daemon's port.
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         cli.cmd_preview(argparse.Namespace(port=env.up, at=None, name="Preview", keep_prefix=False))
     port = Config.load().port
-    assert f"\nhttp://divan-preview.example.dev:{port}/preview/{env.up}/?t=" in out.getvalue()
+    assert f"\nhttp://divan-preview.example.dev:{port}/preview/{env.up}/?{preview.TICKET_PARAM}=" in out.getvalue()
     # No preview host, no previews: nothing is minted.
     configure(preview_host="")
     err = io.StringIO()
@@ -637,7 +645,7 @@ def test_preview_open_mints_a_link_for_the_asking_device(env):
     assert msg["type"] == "ok", msg
     d = msg["data"]
     assert d["base"] == f"/preview/{env.up}/" and d["listening"] is True and d["keep_prefix"] is False
-    assert d["path"] == f"/preview/{env.up}/?t={d['ticket']}"
+    assert d["path"] == f"/preview/{env.up}/?{preview.TICKET_PARAM}={d['ticket']}"
     assert d["url"] == f"http://127.0.0.1:{env.srv.cfg.port}{d['path']}"
     r = httpx.get(env.base + d["path"])
     assert r.status_code == 303

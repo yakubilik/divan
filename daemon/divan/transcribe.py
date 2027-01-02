@@ -284,7 +284,8 @@ async def transcribe(path: Path, prompt: str | None = None) -> dict | None:
         if backend is None:
             return None
         # The very first call may have to download the model; give it longer.
-        timeout = 240 if backend == "mlx" or _fw_model is not None else 900
+        loaded = MODEL in _mlx_models if backend == "mlx" else _fw_model is not None
+        timeout = 240 if loaded else 900
         remaining = deadline - asyncio.get_running_loop().time()
         return await _audio_work(_transcribe_sync, prompt, source=path, wait=True,
                                  timeout=min(timeout, remaining))

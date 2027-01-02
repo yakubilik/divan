@@ -326,8 +326,51 @@ async function main() {
   check('a build without dictation keeps the voice-note mic too', button('Record a voice note').length === 1);
   await act(async () => root.unmount());
 
+  // ── another screen is pushed over the chat: losing focus ends dictation ────
+  const router = require('expo-router'), quiet = router.useFocusEffect;
+  const Focus = React.createContext(true);
+  router.useFocusEffect = (cb) => {
+    const focused = React.useContext(Focus);
+    React.useEffect(() => (focused ? cb() : undefined), [focused, cb]);
+  };
+  NATIVE.available = true;
+  reset();
+  NATIVE.line = 31;
+  stand(true);
+  await act(async () => { root = TR.create(h(Focus.Provider, { value: true }, h(Conversation, { id: 'chat' }))); });
+  await act(async () => { button('Dictate')[0].props.onPress(); await wait(10); });
+  await act(async () => {
+    emit({ type: 'listening', ms: 60 });
+    emit({ type: 'words', n: 1, text: 'check the', final: false });
+    await wait(300);
+  });
+  await act(async () => { root.update(h(Focus.Provider, { value: false }, h(Conversation, { id: 'chat' }))); await wait(10); });
+  check('pushing another screen over the mounted chat ends the dictation line',
+    JSON.stringify(NATIVE.ended) === '[31]' && NATIVE.stopped.length === 0);
+  await act(async () => {
+    emit({ type: 'words', n: 1, text: 'Check the ticket.', final: true, ms: 240 });
+    emit({ type: 'ended', reason: 'done', numbers: {} });
+    await wait(20);
+  });
+  check('…keeps the final words in the box, and leaves the mic idle',
+    field().props.value === 'Check the ticket.' && button('Stop dictating').length === 0);
+  reset();
+  NATIVE.line = 32;
+  open = gate();
+  await act(async () => {
+    root.update(h(Focus.Provider, { value: true }, h(Conversation, { id: 'chat' })));
+    await wait(10);
+  });
+  await act(async () => { field().props.onChangeText(''); });
+  await act(async () => { button('Dictate')[0].props.onPress(); await wait(10); });
+  await act(async () => { root.update(h(Focus.Provider, { value: false }, h(Conversation, { id: 'chat' }))); await wait(10); });
+  await act(async () => { open(); await wait(10); });
+  check('…and a start still opening when another screen is pushed frees the microphone once it resolves',
+    JSON.stringify(NATIVE.stopped) === '[32]' && button('Dictate').length === 1);
+  await act(async () => root.unmount());
+
   // ── the store is told which chat is in front, and when its screen is gone ──
-  const router = require('expo-router'), quiet = router.useFocusEffect, told = [];
+  const told = [];
   router.useFocusEffect = (cb) => React.useEffect(() => cb(), [cb]);
   stand(false);
   R.store.set({ holdChat: (id) => { told.push(`open ${id}`); return () => told.push(`gone ${id}`); }, frontChat: (id) => told.push(`front ${id}`) });
