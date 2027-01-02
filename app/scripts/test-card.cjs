@@ -1,7 +1,7 @@
 /** One card opened as the ticket page (HANDOVER §4.4) in both themes, the rule
  *  that no text an agent produced reaches the human face, the run streaming onto
  *  Live with a sentence said into it, and the machine it all runs on.
- *  Run: node scripts/test-card.cjs  (also folded into test-ustabasi.cjs.)
+ *  Run: node scripts/test-card.cjs
  */
 const fs = require('fs');
 const path = require('path');

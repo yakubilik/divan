@@ -86,8 +86,8 @@ export function ShareChip({ service, label }: { service: string; label?: string 
   };
 
   const text = !where ? `🔒 ${name}`
-    : expired ? `🔒 ${name} · expired`
-      : state === 'copied' ? '✓ copied'
+    : expired ? `🔒 ${name} · ${t('shareChiExpired')}`
+      : state === 'copied' ? `✓ ${t('chatDetaCopied')}`
         : state === 'failed' ? t('shareChiCouldNotCopy')
           : state === 'busy' ? `🔑 ${name} …` : `🔑 ${name}`;
   return (

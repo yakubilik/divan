@@ -2,12 +2,11 @@
  *  that came over from main, driven to the store call (and so the daemon
  *  request) it makes. Cited by docs/divan-ui-migration.md.
  *
- *  Run: node scripts/test-phone-actions.cjs  (also folded into test-ustabasi.cjs.)
+ *  Run: node scripts/test-phone-actions.cjs
  */
 const path = require('path');
 const { R } = require('./render-chat.cjs');
-const every = require('./test-every-screen.cjs');
-const machine = require('./test-handover-machine.cjs');
+const machine = require('./machine-stand.cjs');
 
 const root = path.join(__dirname, '..');
 const h = R.React.createElement;
@@ -45,8 +44,7 @@ function stand(params) {
   const rec = Object.fromEntries(METHODS.map((m) => [m, async (...args) => { calls.push([m, args]); return { id: 'n1' }; }]));
   R.store.set({
     ...rec, authAvailable: true,
-    agents: [{ id: 'user:reviewer', name: 'reviewer', label: 'Reviewer', installed: true, scope: 'user', path: '/x' }],
-    agentsLoaded: true, loadAgents: async () => {}, storeLoaded: true, loadStore: async () => {},
+    storeLoaded: true, loadStore: async () => {},
     pool: { enabled: false, threshold: 0.9 }, poolAccounts: [], loadPool: async () => {},
     tools: [{ provider: 'claude', version: '1.2.4', path: '/usr/local/bin/claude', login_methods: [{ id: 'subscription' }] },
             { provider: 'codex', version: null, path: null, login_methods: [] }],
@@ -81,7 +79,6 @@ const made = (name, pred = () => true) => calls.some(([m, a]) => m === name && p
 
 const checks = [];
 const ready = (async () => {
-  await every.ready;
   R.words.real();
 
   // Accounts: add, rename, sign out, delete, and the missing tool's install.

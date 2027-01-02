@@ -5,7 +5,7 @@ import { AgentOrb } from '../ui/orb';
 import { uptime } from '../lib/format';
 import { Bubble, Prose } from './Bubble';
 import {
-  answerable, cardChanges, conversation, hasDetails, noteHint, voiceOf, type CardFields, type Ticket,
+  answerable, conversation, hasDetails, noteHint, voiceOf, type CardFields, type Ticket,
 } from '../lib/ustabasi';
 import { current as currentStep, flow, STEP_MARK, stepNote, stepOn, type Round, type Step } from '../lib/flow';
 import { useRun } from '../lib/run';
@@ -13,7 +13,8 @@ import { RunLog } from './RunLog';
 import { MicButton, MicNote, useMic } from './Mic';
 import { appendSpeech } from '../lib/dictate';
 import { draftText, ticketDraft, unsent, useDrafts } from '../lib/drafts';
-import { cancelTicket, deleteTicket, editTicket, prioritiseTicket, restartTicket } from '../lib/actions';
+import { QUEUE_WORD } from '../lib/ticket';
+import { QUEUE_DOING, useCardEditor, useTicketQueue } from '../lib/use-ticket-queue';
 import { locale as uiLocale, t as tl } from '../lib/i18n';
 import { verdictWord } from '../lib/ustabasi';
 
@@ -320,39 +321,34 @@ function CardEditor({ t, busy, onSave, onClose }: {
   onSave: (card: CardFields) => void;
   onClose: () => void;
 }) {
-  const [title, setTitle] = useState(t.title);
-  const [goal, setGoal] = useState(t.goal);
-  const [criteria, setCriteria] = useState((t.done_criteria || []).join('\n'));
-  const [verify, setVerify] = useState(t.verify_cmd || '');
+  const ed = useCardEditor(t);
   const field = {
     width: '100%', boxSizing: 'border-box' as const, padding: '8px 10px',
     background: C.bg, border: `1px solid ${C.border}`, borderRadius: R.input,
     color: C.text, fontSize: 13, lineHeight: '20px', fontFamily: 'inherit', outline: 'none',
   };
-  const lines = criteria.split('\n').map((c) => c.trim()).filter(Boolean);
   return (
     <div style={{
       borderRadius: R.card, background: C.surface, border: `1px solid ${C.border}`,
       padding: 12, marginRight: 32, display: 'flex', flexDirection: 'column', gap: 10,
     }}>
       <Label>{tl('ticketChWhatThisTicketAsks')}</Label>
-      <input value={title} onChange={(e) => setTitle(e.target.value)}
+      <input value={ed.title} onChange={(e) => ed.setTitle(e.target.value)}
         aria-label={tl('ticketChTicketTitle')} placeholder={tl('ticketChTitle')} style={field} />
-      <textarea value={goal} onChange={(e) => setGoal(e.target.value)}
+      <textarea value={ed.goal} onChange={(e) => ed.setGoal(e.target.value)}
         aria-label={tl('ticketChGoal')} placeholder={tl('ticketChGoal2')} rows={3} style={{ ...field, resize: 'vertical' }} />
-      <textarea value={criteria} onChange={(e) => setCriteria(e.target.value)}
+      <textarea value={ed.criteria} onChange={(e) => ed.setCriteria(e.target.value)}
         aria-label={tl('ticketChDoneCriteria')} placeholder={tl('ticketChDoneWhenOneA')} rows={4}
         style={{ ...field, resize: 'vertical' }} />
-      <input value={verify} onChange={(e) => setVerify(e.target.value)}
+      <input value={ed.verify} onChange={(e) => ed.setVerify(e.target.value)}
         aria-label={tl('ticketChVerifyCommand')} placeholder={tl('ticketChTheCommandThatProves')} style={{ ...field, ...mono, fontSize: 12.5 }} />
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
         <span style={{ ...mono, fontSize: 11, color: C.faint, flex: 1 }}>
-          {lines.length} {lines.length === 1 ? tl('ticketChCriterion') : tl('ticketChCriteria')}
+          {ed.lines.length} {ed.lines.length === 1 ? tl('ticketChCriterion') : tl('ticketChCriteria')}
         </span>
         <Act label={tl('cancel')} onClick={onClose} />
         <Act label={busy ? tl('ticketChSaving') : tl('save')} busy={busy}
-          onClick={() => onSave({ title: title.trim(), goal: goal.trim(),
-                                  done_criteria: lines, verify_cmd: verify.trim() })} />
+          onClick={() => onSave(ed.fields())} />
       </div>
     </div>
   );
@@ -375,13 +371,8 @@ export function TicketChat({ t, tone, hostKey, onClose, onNote, onChanged }: {
   // being sent reads as a note that was not sent.
   const [pending, setPending] = useState<{ id: string; ts: number; text: string }[]>([]);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  /** What the queue said about the last thing that was done to this ticket —
-   *  its own sentence, not a word this screen made up. */
-  const [said, setSaid] = useState<string | null>(null);
-  const [doing, setDoing] = useState<string | null>(null);
-  const [asking, setAsking] = useState<'delete' | null>(null);
-  const [editing, setEditing] = useState(false);
+  const [noteError, setNoteError] = useState<string | null>(null);
+  const q = useTicketQueue({ host: hostKey, id: t.id, ticket: t, onChanged, onDeleted: onClose });
   const scroller = useRef<HTMLDivElement>(null);
   /** The editor, the question before a delete, and what the queue said about
    *  the last thing done: each is asked for from the head, and is drawn down
@@ -433,30 +424,6 @@ export function TicketChat({ t, tone, hostKey, onClose, onNote, onChanged }: {
    *  note on it is the only thing in here. */
   const tail = useMemo(() => conversation(t).find((m) => m.tail) ?? null, [t]);
 
-  /** One thing done to the ticket, and what the queue said about it.
-   *
-   *  Nothing here decides whether it was allowed: `running` refuses an edit,
-   *  `done` refuses a priority, and those are the queue's rules and are
-   *  enforced where the queue is. What this does is ask, and put the answer on
-   *  screen — including the refusal, which is a sentence worth reading. */
-  const act = useCallback(async (what: string, run: () => Promise<{ message?: string }>,
-                                 after?: () => void) => {
-    if (!hostKey || doing) return;
-    setDoing(what);
-    setError(null);
-    setSaid(null);
-    try {
-      const r = await run();
-      setSaid((r?.message || '').trim() || `${what} — done`);
-      onChanged?.();
-      after?.();
-    } catch (e: any) {
-      setError(e?.message || tl('ticketChTheQueueRefusedTo', { what }));
-    } finally {
-      setDoing(null);
-    }
-  }, [hostKey, doing, onChanged]);
-
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
     window.addEventListener('keydown', onKey);
@@ -489,14 +456,14 @@ export function TicketChat({ t, tone, hostKey, onClose, onNote, onChanged }: {
     // got to.
     stick.current = true;
     setBusy(true);
-    setError(null);
+    setNoteError(null);
     try {
       await onNote(text);
       // In the conversation once the queue has it; until then it is the box's.
       setPending((p) => [...p, { id: `local-${Date.now()}`, ts: Date.now() / 1000, text }]);
       return true;
     } catch (e: any) {
-      setError(e?.message || tl('ticketChTheQueueRefusedThat'));
+      setNoteError(e?.message || tl('ticketChTheQueueRefusedThat'));
       return false;
     } finally {
       setBusy(false);
@@ -506,7 +473,7 @@ export function TicketChat({ t, tone, hostKey, onClose, onNote, onChanged }: {
   useEffect(() => {
     const el = answerRef.current;
     if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest' });
-  }, [editing, asking, said]);
+  }, [q.editing, q.deleting, q.said]);
 
   return (
     <div
@@ -553,23 +520,15 @@ export function TicketChat({ t, tone, hostKey, onClose, onNote, onChanged }: {
               always refused is a button that lies. */}
           {!!hostKey && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-              {t.status === 'running' && (
-                <Act label={doing === 'stop' ? tl('ticketChStopping') : tl('chatCompStop')} danger busy={!!doing}
-                  onClick={() => act('stop', () => cancelTicket(hostKey, t.id))} />
-              )}
-              {t.status === 'queued' && (
-                <Act label={doing === 'run next' ? tl('ticketChMoving') : tl('ticketChRunNext')} busy={!!doing}
-                  onClick={() => act(tl('ticketChRunNext2'), () => prioritiseTicket(hostKey, t.id))} />
-              )}
-              {t.status !== 'running' && t.status !== 'queued' && (
-                <Act label={doing === 'restart' ? tl('ticketChQueueing') : tl('loginRestart')} busy={!!doing}
-                  onClick={() => act('restart', () => restartTicket(hostKey, t.id))} />
-              )}
-              {t.status !== 'running' && (
-                <Act label={tl('rosterEdit')} busy={!!doing} onClick={() => { setAsking(null); setEditing((e) => !e); }} />
-              )}
-              <Act label={tl('delete')} danger busy={!!doing}
-                onClick={() => { setEditing(false); setAsking(asking ? null : 'delete'); }} />
+              {q.acts.map((a) => (
+                <Act
+                  key={a}
+                  label={q.doing === a ? QUEUE_DOING[a] : QUEUE_WORD[a]}
+                  danger={a === 'stop' || a === 'delete'}
+                  busy={!!q.doing}
+                  onClick={() => q.press(a)}
+                />
+              ))}
             </div>
           )}
           <button
@@ -648,20 +607,16 @@ export function TicketChat({ t, tone, hostKey, onClose, onNote, onChanged }: {
                 <Said from={tail.from} text={tail.text} />
               </div>
             )}
-            {(editing || asking === 'delete' || !!said) && (
+            {(q.editing || q.deleting || !!q.said) && (
             <div ref={answerRef} style={{ display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 }}>
-            {editing && (
+            {q.editing && (
               <CardEditor
-                t={t} busy={doing === 'edit'}
-                onClose={() => setEditing(false)}
-                onSave={(card) => {
-                  const changes = cardChanges(t, card);
-                  if (!Object.keys(changes).length) { setEditing(false); return; }
-                  void act('edit', () => editTicket(hostKey!, t.id, changes), () => setEditing(false));
-                }}
+                t={t} busy={q.doing === 'edit'}
+                onClose={() => q.setEditing(false)}
+                onSave={q.save}
               />
             )}
-            {asking === 'delete' && (
+            {q.deleting && (
               <div style={{
                 borderRadius: R.card, background: C.dangerBg, border: `1px solid ${C.dangerLine}`,
                 padding: 12, marginRight: 32, display: 'flex', flexDirection: 'column', gap: 8,
@@ -670,16 +625,15 @@ export function TicketChat({ t, tone, hostKey, onClose, onNote, onChanged }: {
                   {tl('ticketChDeleteAndEverythingThe', { id: t.id })}
                 </span>
                 <div style={{ display: 'flex', gap: 8 }}>
-                  <Act label={tl('ticketChKeepIt')} onClick={() => setAsking(null)} />
-                  <Act label={doing === 'delete' ? tl('ticketChDeleting') : tl('ticketChDeleteIt')} danger busy={!!doing}
-                    onClick={() => act('delete', () => deleteTicket(hostKey!, t.id),
-                      () => { setAsking(null); onClose(); })} />
+                  <Act label={tl('ticketChKeepIt')} onClick={() => q.setDeleting(false)} />
+                  <Act label={q.doing === 'delete' ? tl('ticketChDeleting') : tl('ticketChDeleteIt')} danger busy={!!q.doing}
+                    onClick={q.confirmDelete} />
                 </div>
               </div>
             )}
-            {!!said && (
+            {!!q.said && (
               <div style={{ ...mono, fontSize: 11.5, color: C.mute, marginRight: 32 }}>
-                {said}
+                {q.said}
               </div>
             )}
             </div>
@@ -688,7 +642,7 @@ export function TicketChat({ t, tone, hostKey, onClose, onNote, onChanged }: {
           </div>
         </div>
 
-        <Composer t={t} hostKey={hostKey} busy={busy} error={error} onSend={send} />
+        <Composer t={t} hostKey={hostKey} busy={busy} error={noteError ?? q.error} onSend={send} />
       </div>
     </div>
   );

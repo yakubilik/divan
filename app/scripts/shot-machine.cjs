@@ -2,13 +2,13 @@
  *
  *     node scripts/shot-machine.cjs <out-dir> [dark|light]
  *
- *  Stood up off `test-handover-machine.cjs`'s own fixture, with the real words,
+ *  Stood up off `machine-stand.cjs`, with the real words,
  *  and photographed the way `shot-dashboard.cjs` photographs the Dashboard. Not
  *  a check, and in no npm script. */
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const T = require('./test-handover-machine.cjs');
+const T = require('./machine-stand.cjs');
 const { R } = require('./render-chat.cjs');
 const { photograph } = require('./shot-dashboard.cjs');
 
@@ -19,7 +19,7 @@ const suffix = scheme === 'light' ? '-light' : '';
 const h = R.React.createElement;
 const screen = (f, name = 'default') => require(path.join(root, f))[name];
 
-T.ready.then(() => {
+(() => {
   R.words.real();
   fs.mkdirSync(dir, { recursive: true });
   const shoot = (name, element, params, height) => {
@@ -34,4 +34,4 @@ T.ready.then(() => {
   shoot('chat', h(screen('app/chat/[id].tsx', 'Conversation'), { id: 'c1' }), {}, 1800);
   shoot('branch', h(screen('app/branch/[id].tsx')), { id: 'engineering', project: 'quire' }, 1800);
   process.exit(0);
-});
+})();

@@ -18,10 +18,9 @@
  *  computer has people of its Divan to pick, every one of them is picked as in
  *  the room before it starts, and the summary and the decisions come as PDFs
  *  (MEETING_PDFS=<dir> keeps them). */
-import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { findChrome, launch } from './walk-browser.mjs';
 
 const [panel, wavArg, offlineArg] = process.argv.slice(2);
 if (!panel || !wavArg) {
@@ -29,8 +28,7 @@ if (!panel || !wavArg) {
   process.exit(2);
 }
 const offlineS = Number(offlineArg ?? 30);
-const chrome = [process.env.CHROME, '/opt/browsers/chrome-bin'].filter(Boolean).find((p) => existsSync(p));
-if (!chrome) { console.error('no browser found — set CHROME to one'); process.exit(2); }
+if (!findChrome()) { console.error('no browser found — set CHROME to one'); process.exit(2); }
 
 const b = readFileSync(resolve(wavArg));
 const at = b.indexOf('data');
@@ -74,27 +72,11 @@ const MIC = `(() => {
   };
 })()`;
 
-const profile = mkdtempSync(join(tmpdir(), 'meeting-browser-'));
-const browser = spawn(chrome, [
-  '--headless=new', '--use-mock-keychain', '--no-first-run', '--no-default-browser-check', '--remote-debugging-port=0',
-  `--user-data-dir=${profile}`, '--window-size=1280,900', '--mute-audio',
-  '--disable-background-timer-throttling', '--disable-renderer-backgrounding', 'about:blank',
-], { stdio: ['ignore', 'ignore', 'pipe'] });
-const endpoint = await new Promise((done) => {
-  let buf = '';
-  browser.stderr.on('data', (d) => { buf += d; const m = buf.match(/ws:\/\/[^\s]+/); if (m) done(m[0]); });
+const browser = await launch('e2e-meeting', {
+  at: panel,
+  flags: ['--mute-audio', '--disable-background-timer-throttling', '--disable-renderer-backgrounding'],
 });
-const ws = new WebSocket(endpoint);
-await new Promise((done) => { ws.onopen = done; });
-let id = 0;
-const waiting = new Map();
-ws.onmessage = (e) => { const m = JSON.parse(e.data); const w = waiting.get(m.id); if (w) { waiting.delete(m.id); w(m.result ?? m.error); } };
-const cdp = (method, params = {}, sessionId) => new Promise((done) => {
-  const n = ++id; waiting.set(n, done); ws.send(JSON.stringify({ id: n, method, params, sessionId }));
-});
-const { targetId } = await cdp('Target.createTarget', { url: 'about:blank' });
-const { sessionId } = await cdp('Target.attachToTarget', { targetId, flatten: true });
-const page = (m, p) => cdp(m, p, sessionId);
+const { page } = browser;
 const js = async (expr) => (await page('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true }))?.result?.value;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (what, expr, ms) => {
@@ -184,9 +166,6 @@ try {
     if (shot?.data) writeFileSync(process.env.MEETING_SHOT, Buffer.from(shot.data, 'base64'));
   }
 } finally {
-  const gone = new Promise((done) => browser.once('exit', done));
-  browser.kill();
-  await gone;
-  rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+  await browser.close();
 }
 process.exit(failed ? 1 : 0);

@@ -1,3 +1,4 @@
+import { ago } from './format';
 import { setComputerLang, t } from './i18n';
 import { create } from 'zustand';
 import { clearPacks, setPacks } from './lang';
@@ -7,7 +8,7 @@ import { localCwdToAdopt, usePrefs } from './prefs';
 import type {
   AccountList, AccountSharing, AgentLooks, AgentMark, Catalog, Chat, CliAccount, DirectoryPeer, Group, HostConfig, HostInfo, LimitWindow, Project, ProjectMark, RacEvent, Resident,
 } from './protocol';
-import type { Refusal } from './refusal';
+import { refusalText, type Refusal } from './refusal';
 
 /** A computer is identified by where it answers, not by the name it was paired
  *  under: two entries pointing at the same daemon are the same computer. */
@@ -30,8 +31,30 @@ export function hostAddr(cfg: HostConfig): { host: string; port: number } {
 
 /** What a computer is called on screen: the name it gives itself, without the
  *  `.local` a Mac's hostname ends in, else the name it was paired under. */
-export function hostName(slot: { cfg: HostConfig; info?: HostInfo | null }): string {
-  return slot.info?.name?.replace(/\.local$/, '') || slot.cfg.name;
+export function hostName(slot: { cfg?: Pick<HostConfig, 'name'>; info?: HostInfo | null }): string {
+  return slot.info?.name?.replace(/\.local$/, '') || slot.cfg?.name || '';
+}
+
+export type RemoveOutcome = 'revoked' | 'local' | 'directory';
+
+/** What removing a paired computer will do, said before it is confirmed. */
+export function removeWords(slot: { cfg?: Pick<HostConfig, 'via'>; status?: ConnStatus } | null | undefined): string {
+  return t(slot?.cfg?.via ? 'removeHostDirectory'
+    : slot?.status === 'online' ? 'removeHostOnline' : 'removeHostOffline');
+}
+
+/** What removing a paired computer did, said once `removeHost` settles. */
+export function removedWords(result: RemoveOutcome): string {
+  return t(result === 'revoked' ? 'removeHostRevoked'
+    : result === 'local' ? 'removeHostLocal' : 'removeHostDirectoryDone');
+}
+
+/** One-line connection summary for a paired computer. */
+export function hostDetail(slot: Pick<HostSlot, 'status' | 'refusal' | 'lastOnline'>): string {
+  if (slot.status === 'online') return t('wordOnline');
+  if (slot.status === 'connecting') return `${t('connecting')}…`;
+  if (slot.status === 'unauthorized') return refusalText(slot.refusal).short;
+  return slot.lastOnline ? `${t('offline')} · ${ago(slot.lastOnline / 1000)}` : t('offline');
 }
 
 /** Whether this is the computer that served the page. */

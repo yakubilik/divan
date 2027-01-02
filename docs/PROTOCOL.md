@@ -301,11 +301,13 @@ need a migration. Only engineering has a real source behind it today; the rest
 report an empty `summary` and the client says so rather than drawing a number
 nobody measured.
 
-**Cards sit in one of four columns** — `ice_box`, `queued`, `in_progress`,
-`done` — at an explicit `position` in it. There is no calendar and no due date:
-planning is the order of `queued`, top to bottom, and it is an order somebody
-arranged by hand rather than a sort. Positions are contiguous, and every request
-that moves a card closes the gap behind it and opens one where it goes.
+**Cards sit in one of five columns** — `ice_box`, `queued`, `in_progress`,
+`review`, `done` — at an explicit `position` in it (`review` holds a ticket
+while it is being verified; four-column product views fold it into
+`in_progress`). There is no calendar and no due date: planning is the order of
+`queued`, top to bottom, and it is an order somebody arranged by hand rather
+than a sort. Positions are contiguous, and every request that moves a card
+closes the gap behind it and opens one where it goes.
 
 **The backlog holds a ticket.** A card whose ticket is not finished, moved into
 `ice_box`, holds the ticket for as long as it stays there (`ustabasi hold`; a
@@ -438,8 +440,7 @@ tick nobody measured is the one figure a branch page must never show.
 about a checkout whose `origin` is a GitHub remote, read out of the local git
 config, and only through a `gh` that is installed and answers; a repository that
 is neither has no entry at all. A client has to be able to tell "nothing to
-review" from "nobody could be asked", and the branch page draws the two
-differently (`app/src/branch.ts pulls`).
+review" from "nobody could be asked".
 
 The reading is cached for ten minutes — pull requests do not change minute to
 minute and every miss is a request over the network — a refusal is cached exactly

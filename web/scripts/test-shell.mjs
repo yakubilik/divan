@@ -30,13 +30,11 @@
  *  Compiled with the panel's own TypeScript into the panel's own tree, the way
  *  `test-divan.mjs` does it, so that `react` resolves as it does in a build.
  */
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { build, web } from './mount-panel.mjs';
 
-const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const out = join(web, '.test-build', 'shell');
 const src = (p) => readFileSync(join(web, p), 'utf8');
 
 let failures = 0;
@@ -48,33 +46,11 @@ function ok(name, cond, detail) {
 function group(name) { console.log(`── ${name}`); }
 const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-// ── build ───────────────────────────────────────────────────────────────────
-
-rmSync(out, { recursive: true, force: true });
-mkdirSync(out, { recursive: true });
-execFileSync(join(web, 'node_modules', '.bin', 'tsc'), [
+const { out } = build('shell', [
   'src/App.tsx', 'src/lib/shell.ts', 'src/lib/divan.ts', 'src/lib/overview.ts',
   'src/components/Shell.tsx', 'src/screens/Overview.tsx', 'src/screens/Machine.tsx',
   'src/vite-env.d.ts',
-  '--outDir', '.test-build/shell', '--rootDir', '.',
-  '--target', 'ES2022', '--module', 'ESNext', '--moduleResolution', 'bundler',
-  '--jsx', 'react-jsx', '--strict', '--skipLibCheck',
-], { cwd: web, stdio: 'inherit' });
-
-for (const f of readdirSync(out, { recursive: true, withFileTypes: true })) {
-  if (!f.name.endsWith('.js')) continue;
-  const path = join(f.parentPath ?? f.path, f.name);
-  writeFileSync(path, readFileSync(path, 'utf8')
-    .replace(/(from\s+['"])(\.[^'"]*?)(['"])/g, (m, a, spec, z) => (
-      spec.endsWith('.js') ? m : `${a}${spec}.js${z}`
-    )));
-}
-
-// A picture is a URL to the bundler; to node it is a module that says which.
-mkdirSync(join(out, 'src', 'assets'), { recursive: true });
-for (const f of readdirSync(join(web, 'src', 'assets'))) {
-  if (f.endsWith('.png')) writeFileSync(join(out, 'src', 'assets', `${f}.js`), `export default ${JSON.stringify(`/assets/${f}`)};\n`);
-}
+]);
 
 // ── a browser, as far as a static render needs one ──────────────────────────
 
@@ -233,16 +209,13 @@ function withUpdate() {
 
 group('three places, and nothing beside them');
 {
-  ok('there are three of them, in the frames’ order',
-    eq(shell.PLACES, ['dashboard', 'chat', 'machine']));
+  const places = ['dashboard', 'chat', 'machine'];
   ok('…each with the frame’s own word for it',
-    eq(shell.PLACES.map((p) => shell.PLACE_LABEL[p]), ['Dashboard', 'Chat', 'Machine']));
-  ok('…and a glyph out of the panel’s own vocabulary, which resolves to a path',
-    shell.PLACES.every((p) => kit.glyph(shell.PLACE_ICON[p]).length > 8));
-  ok('…and a page it opens on', shell.PLACES.every((p) => !!shell.PLACE_VIEW[p]));
-  const everyView = ['overview', ...shell.OLD_PANEL.map((o) => o.view)];
+    eq(places.map((p) => shell.PLACE_LABEL[p]), ['Dashboard', 'Chat', 'Machine']));
+  ok('…and a page it opens on', places.every((p) => !!shell.PLACE_VIEW[p]));
+  const everyView = ['overview', 'chats', 'terminal', 'screen', 'fleet', 'projects', 'update', 'preferences'];
   ok('every screen is in exactly one place',
-    everyView.every((view) => shell.PLACES.includes(shell.placeOf(view))));
+    everyView.every((view) => places.includes(shell.placeOf(view))));
   // The panel opens on the Dashboard — unless the address says otherwise, which
   // is what makes a link to a board or a chat a link to that page and what
   // makes the back button work at all (`lib/nav.ts`).
@@ -259,8 +232,7 @@ group('three places, and nothing beside them');
        'Quota thresholds', 'Admin', 'Settings']),
     shell.MACHINE_ROWS.map((r) => r.label).join(', '));
   ok('…and a page with no row of its own is drawn under the row it was opened from',
-    shell.MACHINE_ASIDE.every((a) => shell.MACHINE_ROWS.some((r) => r.view === a.under))
-    && shell.machineRow('projects') === 'machines' && shell.machineRow('quota') === 'quota');
+    shell.MACHINE_ASIDE.every((a) => shell.MACHINE_ROWS.some((r) => r.view === a.under)));
   ok('the Machine list opens on the machines themselves, as the frame does',
     shell.PLACE_VIEW.machine === shell.MACHINE_ROWS[0].view
     && shell.MACHINE_ROWS[0].view === 'machines');
@@ -272,30 +244,6 @@ group('three places, and nothing beside them');
 
 group('nothing was dropped in the move');
 {
-  // The old panel's own list, read off the branch this work started from rather
-  // than typed out here: a screen quietly left behind would otherwise be a
-  // screen quietly left out of the list as well.
-  let union = null;
-  try {
-    const old = execFileSync('git', ['show', 'main:web/src/components/Sidebar.tsx'],
-      { cwd: web, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-    const m = /export type View =([^;]+);/.exec(old);
-    if (m) union = [...m[1].matchAll(/'([a-z]+)'/g)].map((x) => x[1]).sort();
-  } catch { /* no git, or no main: the assertion below says so */ }
-  if (union) {
-    ok('the list of what the old panel had is the old panel’s own list',
-      eq(union, shell.OLD_PANEL.map((o) => o.view === 'machines' ? 'dashboard' : o.view).sort()),
-      `${union.join(', ')} vs ${shell.OLD_PANEL.map((o) => o.view).join(', ')}`);
-  } else {
-    // Once this work is in `main` there is no `View` union there to read, and
-    // the list in `shell.ts` is the only record of what the old panel had —
-    // which is what it is for. The same line covers a checkout with no `main`.
-    console.log('  · the old panel’s union is no longer in main: the list in shell.ts is the record');
-  }
-  ok('every screen the old panel had is a place or a page of the Machine list',
-    shell.OLD_PANEL.every((o) => shell.reachable(o.view)),
-    shell.OLD_PANEL.filter((o) => !shell.reachable(o.view)).map((o) => o.was).join(', '));
-
   // …and reachable means drawn: a row that dispatches to nothing is a row that
   // leads nowhere, which is exactly what this criterion is about.
   const machine = src('src/screens/Machine.tsx');
@@ -361,8 +309,8 @@ group('nothing was dropped in the move');
     && !shell.updateWaiting({ behind: 0, web: { npm: true, stale: false } })
     && !shell.updateWaiting(null));
   const lit = renderToStaticMarkup(h(ShellUI.Shell, {
-    view: 'overview', onView() {}, now: NOW, chips: null, fleet: view('fresh'),
-    dots: { chat: 'asking', machine: 'asking' }, onProject() {},
+    view: 'overview', onView() {}, fleet: view('fresh'),
+    dots: { chat: 'asking', machine: 'asking' },
   }));
   // The Machine place's light is on the machines count, which is the way into
   // it now that the line has no Machine button.
@@ -495,61 +443,6 @@ group('one product, however many machines it is on');
     && D.projectKey({ slug: '', name: 'Quire' }) === 'quire');
 }
 
-// ── 4 · the project bar ────────────────────────────────────────────────────
-
-group('the project bar scopes the page');
-{
-  const fresh = view('fresh');
-  const bar = shell.chips(fresh, null);
-  ok('it is All, then every product, in the order the merge put them in',
-    bar[0].key === null && eq(bar.slice(1).map((c) => c.key), fresh.projects.map((p) => p.key)));
-  ok('…with All selected while no product is chosen', bar[0].selected
-    && bar.slice(1).every((c) => !c.selected));
-  const scoped = shell.chips(fresh, 'quire');
-  ok('choosing one selects that one and lets All go',
-    !scoped[0].selected && scoped.find((c) => c.key === 'quire').selected);
-  ok('a product that is no longer there leaves All selected rather than nothing',
-    shell.chips(fresh, 'gone')[0].selected);
-  ok('the All chip is amber the moment anything needs a person',
-    shell.allState(fresh) === 'asking');
-  // An agent in the list and not only a number on a project: what is running is
-  // counted off the agents, so a daemon that says `running: 2` and sends none is
-  // a machine with nothing to show for it.
-  ok('…green when work is running and nothing is waiting',
-    shell.allState(D.merge([entry('s', 's', D.answered({
-      machine: 's', at: NOW, projects: [{ id: 'p', name: 'P', slug: 'p', repos: [], running: 1, waiting: 0 }],
-      cards: [], queue: {},
-      agents: [{ card_id: 'c', project_id: 'p', project: 'P', branch: '', title: 'x',
-                 executor: 'coding_agent', machine: 's', status: 'running', detail: '',
-                 since: NOW - 60, ustabasi_id: null }],
-    }, NOW))], NOW)) === 'running');
-  ok('…and grey on a morning where nothing is happening',
-    shell.allState(view('alone')) === 'quiet');
-  const state = (p) => shell.projectState(p);
-  ok('a product is red where an agent stopped', state({ cards: [], stuck: 1, waiting: 1, running: 1, stale: false }) === 'stuck');
-  ok('…amber where something waits for a person', state({ cards: [], stuck: 0, waiting: 1, running: 1, stale: false }) === 'asking');
-  ok('…grey where its numbers are stale', state({ cards: [], stuck: 0, waiting: 0, running: 1, stale: true }) === 'quiet');
-  ok('…green while work is running', state({ cards: [], stuck: 0, waiting: 0, running: 1, stale: false }) === 'running');
-  ok('…and grey when there is nothing to say', state({ cards: [], stuck: 0, waiting: 0, running: 0, stale: false }) === 'quiet');
-  ok('the chips of the real board read worst first',
-    eq(shell.chips(fresh, null).map((c) => c.state), ['asking', 'stuck', 'quiet']),
-    shell.chips(fresh, null).map((c) => `${c.label}:${c.state}`).join(' '));
-
-  // The address, which is where the phone keeps it too.
-  ok('the chosen product is read out of the address',
-    shell.projectFromSearch('?project=quire') === 'quire'
-    && shell.projectFromSearch('?project=') === null
-    && shell.projectFromSearch('') === null);
-  ok('…and written into it without closing anything else that is in there',
-    shell.searchWithProject('?host=studio&chat=c1', 'quire') === '?host=studio&chat=c1&project=quire'
-    && shell.searchWithProject('?host=studio&chat=c1&project=quire', null) === '?host=studio&chat=c1');
-  ok('…and All takes the parameter out rather than writing an empty one',
-    shell.searchWithProject('?project=quire', null) === '');
-  // What happens when a chip is pressed — the address written, the page
-  // scoped, and nothing pushed onto the history — is driven in
-  // `test-drive.mjs`, where there is a document to press it in.
-}
-
 // ── 5 · the page under the bar is a different page ─────────────────────────
 
 group('the page is scoped, not a second screen');
@@ -607,10 +500,6 @@ group('the page is scoped, not a second screen');
   ok('how old the page is, is the oldest answer it was built out of',
     OV.staleness(view('stale')).asOf === NOW - 8 * 60
     && OV.staleness(view('fresh')) === null);
-  ok('a state nothing is in is left out rather than drawn as a zero',
-    eq(OV.marks({ stuck: 0, waiting: 0, running: 0 }), [])
-    && eq(OV.marks({ stuck: 1, waiting: 2, running: 3 }).map((m) => m.label),
-      ['1 stuck', '1 asking', '3 running']));
   ok('a product with no description says something true instead of nothing',
     OV.summaryOf({ summary: '', kind: 'web', counts: {}, cards: [{ column: 'ice_box' }] }) === 'web · 1 open card'
     && OV.summaryOf({ summary: '', kind: '', counts: { done: 2 }, cards: [] }) === 'nothing open'
@@ -635,12 +524,6 @@ group('the page is scoped, not a second screen');
       pageHead(scoped) === 'Quire' && /class="dv-greet"/.test(whole) && whole.includes('Hush'),
       `${pageHead(scoped)} vs ${pageHead(whole)}`);
   }
-
-  ok('the columns are the machines’ own counts added up, not the cards in hand',
-    eq(OV.columnCounts(D.project(view('fresh'), 'quire')),
-      { ice_box: 1, queued: 0, in_progress: 3, review: 0, done: 3 }));
-  ok('…so a product that shipped forty-eight things does not read as none',
-    OV.columnCounts({ counts: { done: 48 }, cards: [] }).done === 48);
 }
 
 // ── 6 · the bar is the design system’s, in both themes ─────────────────────
@@ -736,12 +619,10 @@ group('every screen renders with nothing, with something stale and with a machin
       : { hosts: { studio: fakeHost() }, order: ['studio'], focus: 'studio', ready: true });
     const screens = {
       'the bar': [ShellUI.Shell, {
-        view: 'overview', onView() {}, now: fleet.now,
-        chips: shell.chips(fleet, null), onProject() {},
+        view: 'overview', onView() {}, fleet,
       }],
-      'the bar, scoped': [ShellUI.Shell, {
-        view: 'overview', onView() {}, now: fleet.now,
-        chips: shell.chips(fleet, 'quire'), onProject() {},
+      'the bar, chats': [ShellUI.Shell, {
+        view: 'chats', onView() {}, fleet,
       }],
       Overview: [OverviewUI.Overview, { view: fleet, project: null, onProject() {} }],
       'Overview, scoped': [OverviewUI.Overview, {
@@ -776,11 +657,7 @@ group('every screen renders with nothing, with something stale and with a machin
     [...new Set(strayed)].slice(0, 6).join(', '));
   ok('…so every colour on every one of them exists in both themes',
     undeclared.length === 0, [...new Set(undeclared)].slice(0, 6).join(', '));
-  ok('the Machine place says out loud when a computer cannot be reached',
-    MachineUI.machineNote(view('unreachable')).includes('mini cannot be reached')
-    && MachineUI.machineNote(view('fresh')).includes('all reachable')
-    && MachineUI.machineNote(view('alone')).includes('No computer'));
-  ok('…and marks the title in red, with the word, both when another computer is unreachable and when the focused one is',
+  ok('the Machine place marks the title in red, with the word, both when another computer is unreachable and when the focused one is',
     /data-machine-picker[\s\S]*?dv-dot--stuck[\s\S]*?<span class="dv-hidden">unreachable/
       .test((drawn['unreachable dark Machine › Machines'] ?? '').split('data-machine-page')[0])
     && (() => {

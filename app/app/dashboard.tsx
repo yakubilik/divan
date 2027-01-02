@@ -22,7 +22,7 @@ import {
   type Line,
 } from '../src/project';
 import {
-  boardAddress, boardHostFor, COLUMN_LABEL, counts, faces, inProgress, status,
+  boardAddress, boardHostFor, COLUMN_LABEL, faces, inProgress, status, tabs,
   type Face,
 } from '../src/board';
 import {
@@ -118,7 +118,7 @@ export function Dashboard() {
     // An address from before the board was a screen of its own.
     if (face === 'board') return <Redirect href={boardOf(picked, one(params.col))} />;
     const product = (
-      <Project project={picked} index={view.projects.findIndex((p) => p.key === picked.key)}
+      <Project project={picked}
         view={view} now={now} ago={ago} face={face}
         onFace={(to) => {
           if (to === 'board') go(() => router.push(boardOf(picked)));
@@ -139,7 +139,6 @@ export function Dashboard() {
 
   const awake = view.projects.filter((p) => !dormant(p, now));
   const asleep = view.projects.filter((p) => dormant(p, now));
-  const index = (key: string) => view.projects.findIndex((p) => p.key === key);
   const pairs: MergedProject[][] = [];
   for (let i = 0; i < awake.length; i += 2) pairs.push(awake.slice(i, i + 2));
   const rows = agentRows(view);
@@ -165,7 +164,7 @@ export function Dashboard() {
                 : String(view.projects.length)} />
             {pairs.map((pair) => (
               <View key={pair.map((p) => p.key).join('+')} style={{ flexDirection: 'row', gap: 12 }}>
-                {pair.map((p) => <ProductTile key={p.key} project={p} index={index(p.key)} now={now}
+                {pair.map((p) => <ProductTile key={p.key} project={p} now={now}
                   onPress={() => enter(p.key)} />)}
                 {pair.length === 1 && <View style={{ flex: 1 }} />}
               </View>
@@ -173,7 +172,7 @@ export function Dashboard() {
             {!!asleep.length && (
               <Rows>
                 {asleep.map((p, i) => (
-                  <QuietRow key={p.key} first={i === 0} name={p.name} index={index(p.key)}
+                  <QuietRow key={p.key} first={i === 0} name={p.name}
                     meta={T('cmQuiet', { age: short(age(p, now) ?? 0) })} onPress={() => enter(p.key)} />
                 ))}
               </Rows>
@@ -300,7 +299,6 @@ function Waiting({ view, only = null }: {
         }
         return (
           <WaitCard key={`${item.card.host}:${item.card.id}`} project={item.project}
-            index={item.index < 0 ? null : item.index}
             age={item.age == null ? null : short(item.age)}
             question={item.said} word={T(KIND_WORD[item.kind])} tone={KIND_TONE[item.kind]}
             actions={buttons}
@@ -319,8 +317,8 @@ const KIND_WORD: Record<WaitItem['kind'], Key> = {
 };
 
 /** One product's tile: its name, what it is doing now, and the counts under it. */
-function ProductTile({ project: p, index, now, onPress }: {
-  project: MergedProject; index: number; now: number; onPress: () => void;
+function ProductTile({ project: p, now, onPress }: {
+  project: MergedProject; now: number; onPress: () => void;
 }) {
   const T = useT();
   const fell = p.cards.filter(stuck).length;
@@ -334,7 +332,7 @@ function ProductTile({ project: p, index, now, onPress }: {
     ...(fell > 0 ? [{ state: 'stuck' as State, n: fell, word: T('cmStuck', { n: '' }).trim() }] : []),
   ];
   return (
-    <Tile name={p.name} index={index} onPress={onPress}
+    <Tile name={p.name} onPress={onPress}
       now={latest(p.cards) || p.summary || T(ln.key, ln.params)} counts={counts}
       when={fresh ? T(fresh.key, fresh.params) : since == null ? null : short(since)} />
   );
@@ -480,7 +478,7 @@ function DashComposer({ view, lock = null }: {
 
   return (
     <Composer to={T('cmTo')} locked={!!lock}
-      scope={scope ? { name: scope.name, index: view.projects.indexOf(scope) } : null}
+      scope={scope ? { name: scope.name } : null}
       onClearScope={() => reset('project')} clearLabel={T('cmClearScope', { name: scope?.name ?? '' })}
       addLabel={T('cmAddProject')} emptyScope={T('cmEmptyScope')}
       scopeOptions={{ options: projectOptions, empty: T('dashEmpty'), onPick: (v) => pick({ project: v }) }}
@@ -531,8 +529,8 @@ function DashComposer({ view, lock = null }: {
  *
  *  Overview and Chats are drawn here. Board is the company board on this
  *  product, which is a screen of its own (`app/board.tsx`). */
-function Project({ project: p, index, view, now, ago, face, onFace, onOpen }: {
-  project: MergedProject; index: number; view: DivanView; now: number; ago: Ago;
+function Project({ project: p, view, now, ago, face, onFace, onOpen }: {
+  project: MergedProject; view: DivanView; now: number; ago: Ago;
   face: Face;
   onFace: (to: Face) => void;
   onOpen: (card: MergedCard) => void;
@@ -551,7 +549,7 @@ function Project({ project: p, index, view, now, ago, face, onFace, onOpen }: {
   );
   return (
     <View style={{ flexGrow: 1, gap: 20 }}>
-      <ProjectHead name={p.name} index={index} meta={metaLine} description={subtitle(p) || undefined} />
+      <ProjectHead name={p.name} meta={metaLine} description={subtitle(p) || undefined} />
       {!!stale && (
         <Text style={{ fontSize: 13.5, lineHeight: 13.5 * 1.45, color: t.ink2 }}>{T(stale.key, stale.params)}</Text>
       )}
@@ -600,7 +598,7 @@ function Overview({ project: p, view, now, ago, onBoard, onOpen }: {
           </Tap>
         </View>
         <BoardSummary label={T('bdBoard')} onPress={onBoard}
-          counts={counts(p, now).map((c) => ({ key: c.key, label: T(c.label), count: c.count }))} />
+          counts={tabs(p, now).map((c) => ({ key: c.key, label: T(c.label), count: c.count }))} />
         {blank(p) ? (
           <EmptyState title={T('prNewTitle')} body={T(body.key, body.params)} foot={T('prNewFoot')} />
         ) : !rows.length ? (

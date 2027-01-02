@@ -27,7 +27,7 @@ import { pack, packRegex } from './lang';
 import { stuck, waiting, type DivanView, type MergedCard } from './divan';
 import type { Key } from './i18n';
 import type { DivanColumn, DivanExecutor, DivanOpenItem } from './protocol';
-import type { State, Tone } from './tokens';
+import type { Tone } from './tokens';
 
 /** The four groups of Mobile6 S3, in the order it draws them. */
 export type Kind = 'question' | 'decision' | 'stuck' | 'yours';
@@ -41,18 +41,6 @@ export type Kind = 'question' | 'decision' | 'stuck' | 'yours';
  *  worker standing still waiting for a sentence is a minute's work, and a
  *  ticket that fell over is not. */
 export const KINDS: Kind[] = ['question', 'decision', 'stuck', 'yours'];
-
-/** Which state's mark and colour each group takes, so the mark carries what the
- *  colour does for an eye that does not separate red from amber. `yours` has no
- *  mark in the frame — its head is the bare word, in grey — and that is the one
- *  group that is not about somebody else waiting. */
-export const KIND_STATE: Record<Kind, State> = {
-  stuck: 'stuck', question: 'asking', decision: 'yours', yours: 'quiet',
-};
-
-export const KIND_LABEL: Record<Kind, Key> = {
-  stuck: 'wkStuck', question: 'wkQuestions', decision: 'wkDecisions', yours: 'wkYours',
-};
 
 export const KIND_TONE: Record<Kind, Tone> = {
   stuck: 'red', question: 'amber', decision: 'amber', yours: 'ink2',
@@ -199,13 +187,9 @@ function capital(s: string): string {
 export interface Item {
   card: MergedCard;
   kind: Kind;
-  /** The product this is work on, by the name the merge folded it under, and
-   *  its place in the view's list — which is the hue its monogram takes, so
-   *  that one product is one colour across every Divan screen. -1 for a card
-   *  whose product is not in the list, which cannot happen and must not throw. */
+  /** The product this is work on, by the name the merge folded it under. */
   project: string;
   projectKey: string;
-  index: number;
   /** …and the computer it came off. Never the path, never the host:port — the
    *  machine's own name, which is what the frames show. */
   machine: string;
@@ -241,19 +225,17 @@ export interface Item {
  *  the same as just now — and the title breaks the remaining ties so the list
  *  does not move under a thumb. */
 export function items(view: DivanView): Item[] {
-  const at = new Map(view.projects.map((p, i) => [p.key, i]));
+  const names = new Map(view.projects.map((p) => [p.key, p.name]));
   const out: Item[] = [];
   for (const card of [...view.cards, ...(view.unfiled ?? [])]) {
     const kind = kindOf(card);
     if (!kind) continue;
-    const index = at.has(card.projectKey) ? at.get(card.projectKey)! : -1;
     const said = (card.agent_detail || '').trim() || card.title;
     out.push({
       card,
       kind,
-      project: view.projects[index]?.name ?? ((card.repo || '').split('/').filter(Boolean).pop() || card.branch),
+      project: names.get(card.projectKey) ?? ((card.repo || '').split('/').filter(Boolean).pop() || card.branch),
       projectKey: card.projectKey,
-      index,
       machine: card.machine,
       stale: card.stale,
       who: executorKey(card.executor),
@@ -367,7 +349,6 @@ export interface OpenEntry {
   /** That machine's own id for the product, which is what a write names. */
   projectId: string;
   project: string;
-  index: number;
   item: DivanOpenItem;
   age: number | null;
 }
@@ -418,9 +399,9 @@ export interface Bucketed {
 export function buckets(view: DivanView, me?: Me): Bucketed[] {
   const oldest = (a: Entry, b: Entry) => (b.age ?? -1) - (a.age ?? -1);
   const cards: Entry[] = items(view).map((item) => ({ kind: 'card', id: `${item.card.host}:${item.card.id}`, item, age: item.age }));
-  const open: Entry[] = view.projects.flatMap((p, index) => p.open.filter((o) => mine(o, me)).map((item) => ({
+  const open: Entry[] = view.projects.flatMap((p) => p.open.filter((o) => mine(o, me)).map((item) => ({
     kind: 'open' as const, id: `${item.host}:${item.id}`, age: item.created_at ? Math.max(0, view.now - item.created_at) : null,
-    open: { id: item.id, host: item.host, projectId: p.ids[item.host] ?? item.project_id, project: p.name, index,
+    open: { id: item.id, host: item.host, projectId: p.ids[item.host] ?? item.project_id, project: p.name,
             item, age: item.created_at ? Math.max(0, view.now - item.created_at) : null },
   })));
   return BUCKETS.map((bucket) => ({

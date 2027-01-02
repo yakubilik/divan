@@ -28,7 +28,7 @@ import { HandoverView } from '../components/Handover';
 import { PhonePairDialog } from '../components/PhonePair';
 import { ProviderMark } from '../components/Sidebar';
 import { Pool } from './Pool';
-import { hostAddr, hostName, onAnyEvent, useFleet, type HostSlot } from '../lib/fleet';
+import { hostAddr, hostDetail, hostName, onAnyEvent, removeWords, removedWords, useFleet, type HostSlot } from '../lib/fleet';
 import { defaultAgent, hostDefaults, newChatCwd, providerDefaults, resolveDefaults, usePrefs } from '../lib/prefs';
 import { installTool, listAgents, pairComputer, parsePairing, setDefaultCwd, toolStatus } from '../lib/actions';
 import { modelEfforts, modelRows } from '../lib/model-settings';
@@ -39,14 +39,13 @@ import {
 import { errText, LANG_LABEL, LANG_PREFS, langPref, setLangPref, t } from '../lib/i18n';
 import { talkLang } from '../lib/talk';
 import { useLang } from '../lib/use-lang';
-import { ago, tilde, until, uptime } from '../lib/format';
+import { tilde, until, uptime } from '../lib/format';
 import { copyText } from '../lib/clipboard';
 import {
   PROVIDERS, TOOL_NAMES,
   type Agent, type CliAccount, type HostConfig, type LoginMethod, type LoginPrompt, type Provider, type ShareResult,
   type ToolStatus,
 } from '../lib/protocol';
-import { refusalText } from '../lib/refusal';
 import { signInState, signInWords } from '../lib/machine';
 import { START, inFlight, looksLikeEmailCode, sameSignIn, step } from '../lib/signin';
 import { left as leftWords, sharedWith } from '../lib/account-display';
@@ -95,13 +94,6 @@ const METHOD: Record<string, { label: string; body: string }> = {
 function methodName(id: string): string { return METHOD[id]?.label ?? id; }
 
 function err(e: any): string { return errText(e?.code, e?.message); }
-
-function hostDetail(slot: HostSlot): string {
-  if (slot.status === 'online') return t('wordOnline');
-  if (slot.status === 'connecting') return `${t('connecting')}…`;
-  if (slot.status === 'unauthorized') return refusalText(slot.refusal).short;
-  return slot.lastOnline ? `${t('offline')} · ${ago(slot.lastOnline / 1000)}` : t('offline');
-}
 
 /* ── small pieces ─────────────────────────────────────────────────────── */
 
@@ -1171,14 +1163,13 @@ function ComputerSection({ hostKey, slot, tools, npm, onTools, onScreen, onFolde
       {confirming && (
         <Confirm
           title={`${t('removeHost')}: ${name}?`}
-          body={t(slot.cfg.via ? 'removeHostDirectory'
-            : online ? 'removeHostOnline' : 'removeHostOffline')}
+          body={removeWords(slot)}
           action={t('remove')}
           onConfirm={() => {
             setRemoving(true);
             setRemoval(t('removingHost'));
             void removeHost(hostKey).then(
-              (result) => setRemoval(t(result === 'revoked' ? 'removeHostRevoked' : result === 'local' ? 'removeHostLocal' : 'removeHostDirectoryDone')),
+              (result) => setRemoval(removedWords(result)),
               () => setRemoval(t('removeHostFailed')),
             ).finally(() => setRemoving(false));
           }}
@@ -1217,7 +1208,7 @@ function ComputersSection({ tools, npm, onTools, onScreen }: {
         const slot = hosts[k];
         if (!slot) return null;
         const here = k === focus;
-        const name = slot.info?.name || slot.cfg.name;
+        const name = hostName(slot);
         return (
           <Card key={k} inset={false} style={{ flex: 'none' }}>
             <div data-computer={k} className="dv-setting" style={{ padding: '16px 20px' }}>
@@ -1259,15 +1250,14 @@ function ComputersSection({ tools, npm, onTools, onScreen }: {
 
       {doomed && (
         <Confirm
-          title={`${t('removeHost')}: ${hosts[doomed]?.info?.name || hosts[doomed]?.cfg.name || doomed}?`}
-          body={t(hosts[doomed]?.cfg.via ? 'removeHostDirectory'
-            : hosts[doomed]?.status === 'online' ? 'removeHostOnline' : 'removeHostOffline')}
+          title={`${t('removeHost')}: ${hosts[doomed] ? hostName(hosts[doomed]) : doomed}?`}
+          body={removeWords(hosts[doomed])}
           action={t('remove')}
           onConfirm={() => {
             setRemoving(true);
             setRemoval(t('removingHost'));
             void removeHost(doomed).then(
-              (result) => setRemoval(t(result === 'revoked' ? 'removeHostRevoked' : result === 'local' ? 'removeHostLocal' : 'removeHostDirectoryDone')),
+              (result) => setRemoval(removedWords(result)),
               () => setRemoval(t('removeHostFailed')),
             ).finally(() => setRemoving(false));
           }}
@@ -1529,7 +1519,7 @@ function AccountsSection({ hostKey, slot, tools, now = Date.now() / 1000 }: {
         <Modal onClose={() => setMore(null)} width={560}>
           <ModalHead title={t('prefsAccountPool')} onClose={() => setMore(null)} />
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: '16px 20px 20px', overflowY: 'auto' }}>
-            <Pool hosts={{ [hostKey]: slot }} order={[hostKey]} />
+            <Pool hostKey={hostKey} slot={slot} />
           </div>
         </Modal>
       )}
@@ -1672,9 +1662,8 @@ export function Preferences({ section: opening, onSection, only, now, onScreen, 
   onFolders?: (hostKey: string) => void;
 }) {
   const { hosts, order, focus } = useFleet();
-  const [own, setOwn] = useState<SectionId>(sectionOf(opening));
-  const section = onSection ? sectionOf(opening) : own;
-  const setSection = onSection ?? setOwn;
+  const section = sectionOf(opening);
+  const setSection = (s: SectionId) => onSection?.(s);
   const held = (focus && hosts[focus]) ? focus : order[0] ?? null;
   const slot = held ? hosts[held] ?? null : null;
   const online = slot?.status === 'online';

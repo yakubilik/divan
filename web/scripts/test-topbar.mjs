@@ -27,14 +27,8 @@
  *  that leaves no room for the buttons' words they go and the buttons still
  *  answer a press, and a wider window brings the words back.
  */
-import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-
-const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const out = join(web, '.test-build', 'topbar');
+import { build, page as mountPage } from './mount-panel.mjs';
+import { findChrome, launch } from './walk-browser.mjs';
 
 let failures = 0;
 function ok(name, cond, detail) {
@@ -44,56 +38,17 @@ function ok(name, cond, detail) {
 }
 function group(name) { console.log(`── ${name}`); }
 
-// ── build ───────────────────────────────────────────────────────────────────
+const { load } = build('topbar', ['src/components/Shell.tsx', 'src/components/Inbox.tsx', 'src/vite-env.d.ts']);
 
-rmSync(out, { recursive: true, force: true });
-mkdirSync(out, { recursive: true });
-execFileSync(join(web, 'node_modules', '.bin', 'tsc'), [
-  'src/components/Shell.tsx', 'src/components/Inbox.tsx', 'src/vite-env.d.ts',
-  '--outDir', '.test-build/topbar', '--rootDir', '.',
-  '--target', 'ES2022', '--module', 'ESNext', '--moduleResolution', 'bundler',
-  '--jsx', 'react-jsx', '--strict', '--skipLibCheck',
-], { cwd: web, stdio: 'inherit' });
-
-for (const f of readdirSync(out, { recursive: true, withFileTypes: true })) {
-  if (!f.name.endsWith('.js')) continue;
-  const path = join(f.parentPath ?? f.path, f.name);
-  writeFileSync(path, readFileSync(path, 'utf8')
-    .replace(/(from\s+['"])(\.[^'"]*?)(['"])/g, (m, a, spec, z) => (
-      spec.endsWith('.js') ? m : `${a}${spec}.js${z}`
-    )));
-}
-mkdirSync(join(out, 'src', 'assets'), { recursive: true });
-for (const f of readdirSync(join(web, 'src', 'assets'))) {
-  if (f.endsWith('.png')) writeFileSync(join(out, 'src', 'assets', `${f}.js`), `export default ${JSON.stringify(`/assets/${f}`)};\n`);
-}
-
-// ── a document ──────────────────────────────────────────────────────────────
-
-const { JSDOM } = await import('jsdom');
-const dom = new JSDOM('<!doctype html><html><head></head><body><div id="root"></div><p id="away">elsewhere</p></body></html>', {
-  url: 'http://127.0.0.1:5177/chats', pretendToBeVisual: true,
-});
-const w = dom.window;
 // Node's own: the browser part below talks over Node's WebSocket, which will
 // not fire jsdom's events.
 const nodeEvent = globalThis.Event;
-for (const name of Object.getOwnPropertyNames(w)) {
-  if (name in globalThis) continue;
-  try { globalThis[name] = w[name]; } catch { /* not ours */ }
-}
-for (const name of ['window', 'document', 'location', 'history', 'localStorage',
-                    'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame',
-                    'Node', 'Element', 'HTMLElement', 'Event', 'KeyboardEvent', 'MouseEvent']) {
-  try { globalThis[name] = w[name]; } catch { /* as above */ }
-}
-try {
-  Object.defineProperty(globalThis, 'navigator', { value: w.navigator, configurable: true });
-} catch { /* node's own is good enough */ }
-globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+const { dom, w } = await mountPage(
+  'http://127.0.0.1:5177/chats',
+  '<!doctype html><html><head></head><body><div id="root"></div><p id="away">elsewhere</p></body></html>',
+);
 process.on('unhandledRejection', () => {});
 
-const load = (p) => import(pathToFileURL(join(out, p)).href);
 const { Shell } = await load('src/components/Shell.js');
 const { InboxBell } = await load('src/components/Inbox.js');
 const { useFleet } = await load('src/lib/fleet.js');
@@ -294,87 +249,15 @@ await act(async () => { root.unmount(); });
 
 // ── the line laid out ───────────────────────────────────────────────────────
 
-const chrome = [
-  process.env.CHROME,
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
-  '/usr/bin/google-chrome', '/usr/bin/chromium',
-].filter(Boolean).find((p) => existsSync(p));
-if (chrome) await laidOut(chrome);
+if (findChrome()) await laidOut();
 else console.log('── the line laid out: skipped, no browser found (set CHROME to one)');
 
-async function laidOut(chrome) {
+async function laidOut() {
   globalThis.Event = nodeEvent;
-  const { panelFonts } = await import('./panel-fonts.mjs');
-  const build = join(web, '.test-build', 'topbar-ui');
-  rmSync(build, { recursive: true, force: true });
-  mkdirSync(build, { recursive: true });
-  execFileSync(join(web, 'node_modules', '.bin', 'esbuild'), [
-    'scripts/topbar-harness.tsx', '--bundle', '--format=iife', '--jsx=automatic', '--target=es2022',
-    `--outfile=${join(build, 'harness.js')}`, '--define:process.env.NODE_ENV="production"',
-    '--define:import.meta.env.DEV=false', '--loader:.png=dataurl', '--log-level=warning',
-  ], { cwd: web, stdio: 'inherit' });
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8">${panelFonts()}<link rel="stylesheet" href="/harness.css">`
-    + '<style>html,body,#root{height:100%;margin:0}body{overflow:hidden}button,input,textarea{font:inherit;color:inherit}</style>'
-    + '</head><body><div id="root"></div><script src="/harness.js"></script></body></html>';
-  const server = createServer((req, res) => {
-    const path = (req.url ?? '/').split('?')[0];
-    if (path === '/harness.js' || path === '/harness.css') {
-      res.writeHead(200, { 'content-type': path.endsWith('.js') ? 'text/javascript' : 'text/css' });
-      res.end(readFileSync(join(build, path)));
-      return;
-    }
-    res.writeHead(200, { 'content-type': 'text/html' });
-    res.end(html);
-  });
-  await new Promise((done) => server.listen(0, '127.0.0.1', done));
-  const url = `http://127.0.0.1:${server.address().port}/`;
-  const browser = spawn(chrome, [
-    '--headless=new', '--use-mock-keychain', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
-    // A Linux runner's kernel may refuse the sandbox its namespaces; the page is this harness.
-    ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
-    '--remote-debugging-port=0', `--user-data-dir=${join(build, 'profile')}`, 'about:blank',
-  ], { stdio: ['ignore', 'ignore', 'pipe'] });
-  // Closed however this ends, a throw in a socket's handler included.
-  process.once('exit', () => browser.kill());
-  let ws = null;
+  const b = await launch('topbar-ui', { harness: 'scripts/topbar-harness.tsx', bare: true });
+  const { page, evaluate } = b;
+  const url = `${b.origin}/`;
   try {
-    const endpoint = await new Promise((done, fail) => {
-      let buf = '';
-      const timer = setTimeout(() => fail(new Error('the browser never said where it was listening')), 20000);
-      browser.stderr.on('data', (d) => {
-        buf += d;
-        const m = buf.match(/ws:\/\/[^\s]+/);
-        if (m) { clearTimeout(timer); done(m[0]); }
-      });
-    });
-    ws = new WebSocket(endpoint);
-    await new Promise((done, fail) => { ws.onopen = done; ws.onerror = fail; });
-    let n = 0;
-    const waiting = new Map();
-    ws.onmessage = (e) => {
-      const m = JSON.parse(e.data);
-      const it = waiting.get(m.id);
-      if (!it) return;
-      waiting.delete(m.id);
-      m.error ? it.fail(new Error(m.error.message)) : it.done(m.result);
-    };
-    const cdp = (method, params = {}, sessionId) => new Promise((done, fail) => {
-      const id = ++n;
-      waiting.set(id, { done, fail });
-      ws.send(JSON.stringify({ id, method, params, sessionId }));
-    });
-    const { targetId } = await cdp('Target.createTarget', { url: 'about:blank' });
-    const { sessionId } = await cdp('Target.attachToTarget', { targetId, flatten: true });
-    const page = (method, params) => cdp(method, params, sessionId);
-    const evaluate = async (body) => {
-      const r = await page('Runtime.evaluate', {
-        expression: `(async () => { ${body} })()`, awaitPromise: true, returnByValue: true,
-      });
-      if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || 'threw');
-      return r.result.value;
-    };
     const frames = 'for (let i = 0; i < 3; i++) await new Promise((r) => requestAnimationFrame(r));';
     const size = async (width) => {
       await page('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false });
@@ -469,9 +352,7 @@ async function laidOut(chrome) {
         `${again.shown} of ${again.words} shown; ends at ${again.right} of ${again.width}`);
     }
   } finally {
-    ws?.close();
-    browser.kill();
-    server.close();
+    await b.close();
   }
 }
 

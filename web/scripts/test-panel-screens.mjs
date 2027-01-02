@@ -6,43 +6,16 @@
  */
 import assert from 'node:assert/strict';
 import { mkdirSync, rmSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
-import { JSDOM } from 'jsdom';
+import { page, web } from './mount-panel.mjs';
 
-const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const out = join(web, '.test-build', 'panel-screens');
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 
-const dom = new JSDOM('<!doctype html><html><head></head><body><div id="root"></div></body></html>', {
-  url: 'http://10.0.0.8:8790/',
-  pretendToBeVisual: true,
-});
-const w = dom.window;
-for (const name of Object.getOwnPropertyNames(w)) {
-  if (name in globalThis) continue;
-  try { globalThis[name] = w[name]; } catch {}
-}
-for (const name of [
-  'window', 'document', 'location', 'history', 'localStorage',
-  'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame',
-  'Node', 'Element', 'HTMLElement', 'HTMLInputElement', 'HTMLTextAreaElement',
-  'Event', 'KeyboardEvent', 'MouseEvent', 'WheelEvent',
-]) {
-  try { globalThis[name] = w[name]; } catch {}
-}
-try {
-  Object.defineProperty(globalThis, 'navigator', { value: w.navigator, configurable: true });
-} catch {}
-globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-for (const name of ['ResizeObserver', 'IntersectionObserver']) {
-  if (!globalThis[name]) {
-    globalThis[name] = class { observe() {} unobserve() {} disconnect() {} };
-    w[name] = globalThis[name];
-  }
-}
+const { dom, w } = await page('http://10.0.0.8:8790/');
 
 Object.defineProperty(w.HTMLElement.prototype, 'clientWidth', { configurable: true, get() { return 800; } });
 Object.defineProperty(w.HTMLElement.prototype, 'clientHeight', { configurable: true, get() { return 450; } });
@@ -735,7 +708,7 @@ console.log('── Search case-folding for capital I and Folders git loading st
   // Terminal wall search directly finds 'Improve login' when typing 'improve'.
   w.localStorage.setItem('rac.terminal.wall', JSON.stringify(['studio/imp1']));
   await act(async () => {
-    root.render(h(B.Terminal, { view: 'chats', onPeek() {}, onNewChat() {} }));
+    root.render(h(B.Terminal, { source: 'chats', onPeek() {}, onNewChat() {} }));
   });
   await settle();
   const wallInput = [...doc.querySelectorAll('input')].find((i) =>

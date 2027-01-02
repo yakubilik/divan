@@ -29,7 +29,7 @@ const FROM_AGENT: Record<AgentStatus, RowState> = {
 };
 
 const FROM_COLUMN: Record<DivanColumn, RowState> = {
-  ice_box: 'queued', queued: 'queued', in_progress: 'running', done: 'done',
+  ice_box: 'queued', queued: 'queued', in_progress: 'running', review: 'running', done: 'done',
 };
 
 const FROM_TICKET: Record<TicketStatus, RowState> = {

@@ -10,7 +10,7 @@ const os = require('os');
 const path = require('path');
 const { renderToStaticMarkup } = require('react-dom/server');
 const { R } = require('./render-chat.cjs');
-const machine = require('./test-handover-machine.cjs');
+const machine = require('./machine-stand.cjs');
 const { photograph } = require('./shot-dashboard.cjs');
 
 const root = path.join(__dirname, '..');
@@ -54,7 +54,6 @@ function markup(node) {
 }
 
 (async () => {
-  await machine.ready;
   R.words.real();
   machine.stand();
   R.store.set({ events: { c1: HISTORY, c2: [] }, openChat: async () => {}, closeChat() {}, markRead() {} });

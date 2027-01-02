@@ -111,13 +111,12 @@ at the first failure:
 |---|---|---|
 | `web/` | `npm test` | every `scripts/test-*.mjs` that is not `*-ui.mjs` |
 | `web/` | `npm run test:ui` | every `scripts/test-*-ui.mjs` |
-| `app/` | `npm test` | every `scripts/test-*.cjs`, less the modules `test-ustabasi.cjs` folds in |
+| `app/` | `npm test` | every `scripts/test-*.cjs` |
 
 So a new check is `web/scripts/test-<name>.mjs` (or `app/scripts/test-<name>.cjs`)
 that exits non-zero when it fails, and nothing else. The package.json lines name
 no test file on purpose: when they did, every two tickets that added a test
-conflicted on that one line. A file that must not run on its own goes on the
-commented `skip` list in `scripts/run-tests.mjs`, with the reason.
+conflicted on that one line.
 
 The daemon's `scripts/ci.sh` discovers `scripts/test_*.py` and then runs
 `pytest -q tests`. `sh scripts/ci.sh --list` prints the selection without running

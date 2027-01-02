@@ -4,7 +4,7 @@
  *  shells and their bytes are term.ts's. */
 import { useEffect, useRef } from 'react';
 import { MEDIA, RADIUS, T } from '../lib/theme';
-import { useFleet } from '../lib/fleet';
+import { hostName, useFleet } from '../lib/fleet';
 import { scrollback, subscribe, useShells, viewFactory, type Shell, type TermView } from '../lib/term';
 import { Icon, P } from '../ui/kit';
 import { Button, EmptyState, SectionHeader } from '../ui/divan';
@@ -35,7 +35,7 @@ export function Shells({ header }: { header: React.ReactNode }) {
     if (!useShells.getState().shells.some((s) => s.hostKey === key)) void open(key);
   }, [key, online, open]);
 
-  const name = (k: string) => hosts[k]?.info?.name?.replace('.local', '') || hosts[k]?.cfg.name || k;
+  const name = (k: string) => (hosts[k] ? hostName(hosts[k]) : k);
 
   return (
     <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', background: T.bg }}>

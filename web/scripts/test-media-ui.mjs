@@ -17,29 +17,18 @@
  *
  *  Not in `npm test`: it needs a browser on the machine.
  */
-import { spawn } from 'node:child_process';
 import { createReadStream, existsSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { basename, dirname, extname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { basename, extname, join } from 'node:path';
 import { panelFonts } from './panel-fonts.mjs';
 import { build } from 'vite';
+import { findChrome, launch, web } from './walk-browser.mjs';
 
-const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const out = join(web, '.test-build', 'media-ui');
 const fixtures = join(web, 'scripts', 'fixtures', 'media');
 const shots = process.env.USTABASI_SHOTS || join(out, 'shots');
 
-const CHROMES = [
-  process.env.CHROME,
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
-  '/usr/bin/google-chrome',
-  '/usr/bin/chromium',
-].filter(Boolean);
-const chrome = CHROMES.find((p) => existsSync(p));
-if (!chrome) {
+if (!findChrome()) {
   console.error('no browser found — set CHROME to one');
   process.exit(2);
 }
@@ -102,8 +91,7 @@ const port = server.address().port;
 
 // ── drive it ────────────────────────────────────────────────────────────────
 
-let browser;
-let ws;
+let b;
 let failures = 0;
 function ok(name, cond, detail) {
   if (cond) { console.log(`  · ${name}`); return; }
@@ -112,50 +100,11 @@ function ok(name, cond, detail) {
 }
 
 try {
-  browser = spawn(chrome, [
-    '--headless=new', '--use-mock-keychain', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
-    '--autoplay-policy=no-user-gesture-required', '--mute-audio',
-    '--remote-debugging-port=0', '--user-data-dir=' + join(out, 'chrome-profile'),
-    'about:blank',
-  ], { stdio: ['ignore', 'ignore', 'pipe'] });
-
-  const endpoint = await new Promise((done, fail) => {
-    let buf = '';
-    const timer = setTimeout(() => fail(new Error('the browser never said where it was listening')), 20000);
-    browser.stderr.on('data', (d) => {
-      buf += d;
-      const m = buf.match(/ws:\/\/[^\s]+/);
-      if (m) { clearTimeout(timer); done(m[0]); }
-    });
-    browser.on('exit', (code) => { clearTimeout(timer); fail(new Error(`the browser stopped (${code})`)); });
+  b = await launch('media-browser', {
+    at: `http://127.0.0.1:${port}`,
+    flags: ['--autoplay-policy=no-user-gesture-required', '--mute-audio'],
   });
-
-  ws = new WebSocket(endpoint);
-  await new Promise((done, fail) => { ws.onopen = done; ws.onerror = fail; });
-  let id = 0;
-  const waiting = new Map();
-  ws.onmessage = (e) => {
-    const msg = JSON.parse(e.data);
-    const w = waiting.get(msg.id);
-    if (!w) return;
-    waiting.delete(msg.id);
-    msg.error ? w.fail(new Error(msg.error.message)) : w.done(msg.result);
-  };
-  const cdp = (method, params = {}, sessionId) => new Promise((done, fail) => {
-    const n = ++id;
-    waiting.set(n, { done, fail });
-    ws.send(JSON.stringify({ id: n, method, params, sessionId }));
-  });
-  const { targetId } = await cdp('Target.createTarget', { url: 'about:blank' });
-  const { sessionId } = await cdp('Target.attachToTarget', { targetId, flatten: true });
-  const page = (method, params) => cdp(method, params, sessionId);
-  const evaluate = async (expression) => {
-    const r = await page('Runtime.evaluate', {
-      expression: `(async () => { ${expression} })()`, awaitPromise: true, returnByValue: true,
-    });
-    if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || 'threw');
-    return r.result.value;
-  };
+  const { page, evaluate } = b;
   const until = (cond, what) => evaluate(`
     for (let i = 0; i < 100; i++) {
       if (${cond}) return;
@@ -337,8 +286,7 @@ try {
   failures++;
   console.error(`  ✗ ${e.message}`);
 } finally {
-  try { ws?.close(); } catch {}
-  browser?.kill();
+  await b?.close();
   server.close();
 }
 

@@ -6,7 +6,7 @@ import { Dot, Icon, P, mono } from '../ui/kit';
 import { AgentOrb } from '../ui/orb';
 import { ORB_CONNECTING, orbOfCount } from '../lib/orb';
 import { ago, foldSearch, titleParts, uptime } from '../lib/format';
-import { hostAddr, hostName, putChat, useFleet, type HostSlot } from '../lib/fleet';
+import { hostAddr, hostDetail, hostName, putChat, useFleet, type HostSlot } from '../lib/fleet';
 import { createGroup, deleteChat, deleteGroup, renameGroup, updateChat } from '../lib/actions';
 import { hasChatDrag, hasSectionDrag, readChatDrag, readSectionDrag, setChatDrag, setSectionDrag } from '../lib/dnd';
 import { DeleteChatDialog } from './ChatMenu';
@@ -23,6 +23,7 @@ import codexIcon from '../assets/provider-codex.png';
 import geminiIcon from '../assets/provider-gemini.png';
 import { Roster } from './Roster';
 import { useAnswered } from '../lib/first-pass';
+import { useDismiss } from '../lib/use-dismiss';
 
 const W = 260;
 /** Collapsed, the sidebar is a strip with the way back to the list on it and
@@ -102,13 +103,6 @@ export function ProviderMark({ provider, dim, size = 30, agent, project }: {
       {provider.slice(0, 2).toUpperCase()}
     </div>
   );
-}
-
-function hostDetail(slot: HostSlot): string {
-  if (slot.status === 'online') return t('wordOnline');
-  if (slot.status === 'connecting') return `${t('connecting')}…`;
-  if (slot.status === 'unauthorized') return refusalText(slot.refusal).short;
-  return slot.lastOnline ? `${t('offline')} · ${ago(slot.lastOnline / 1000)}` : t('offline');
 }
 
 function HostCard({ hosts, order, focus, allHosts, onFocus, onAll }: {
@@ -970,21 +964,12 @@ function GroupMenu({ onRename, onDelete, onClose }: {
   onRename: () => void; onDelete: () => void; onClose: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const onDown = (e: MouseEvent) => {
-      // The button that opened it closes it by itself; putting it away here as
-      // well would have that same click open it again.
-      if ((e.target as Element).closest?.('[data-group-menu]')) return;
-      if (ref.current && !ref.current.contains(e.target as Node)) onClose();
-    };
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    window.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [onClose]);
+  // The button that opened it closes it by itself; exempting it stops that
+  // same click from reopening the menu.
+  useDismiss(true, onClose, {
+    ref,
+    inside: (el) => !!el.closest?.('[data-group-menu]'),
+  });
 
   const row = (label: string, icon: string, onPick: () => void, danger?: boolean) => (
     <button

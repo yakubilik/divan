@@ -96,42 +96,6 @@ export function Label({ children }: { children: React.ReactNode }) {
   );
 }
 
-/** A row of mutually exclusive choices — effort and permission mode both read
- *  as one control with a chosen slot, not as five buttons. */
-export function Segment<T extends string>({ value, options, onChange, tone }: {
-  value: T | null;
-  options: readonly T[];
-  onChange: (v: T) => void;
-  tone?: (v: T) => 'plain' | 'warn';
-}) {
-  return (
-    <div style={{
-      display: 'flex', background: C.bg, border: `1px solid ${C.border}`,
-      borderRadius: R.btn, padding: 3, gap: 2,
-    }}>
-      {options.map((o) => {
-        const on = o === value;
-        const warn = on && tone?.(o) === 'warn';
-        return (
-          <button
-            key={o} type="button" onClick={() => onChange(o)}
-            style={{
-              // Basis 'auto' so a long option ("accept-edits") keeps its own
-              // width and only the slack is shared — equal slots clipped it.
-              flex: '1 1 auto', height: 28, padding: '0 8px',
-              borderRadius: 6, border: 'none', cursor: 'pointer',
-              fontSize: 13, fontWeight: on ? 600 : 400,
-              background: on ? (warn ? C.warnBg : C.surface2) : 'transparent',
-              color: on ? (warn ? C.warn : C.text) : C.mute,
-              whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-            }}
-          >{o}</button>
-        );
-      })}
-    </div>
-  );
-}
-
 /** One choice in a list of them. Accounts, models, permission words and
  *  folders are all picked the same way, so they all look the same way — only
  *  the words differ. `last` drops the separator under the final row. */
@@ -259,11 +223,6 @@ export const KEYFRAMES = `
   .dv-step-detail { animation: none !important; }
   .dv-shimmer { animation: none !important; background-position: 50% center !important; }
 }
-/* The one thing in the panel that has to answer to the width of the window: in
-   a narrow one the top bar's three places and its machine chip need the room,
-   and a wordmark is the part of a logo you can drop — the mark on its own is
-   still the mark. */
-@media (max-width: 900px) { .dv-wordmark { display: none; } }
 `;
 
 /** The name of each path in `P`, so that a brand pack's icon of that name

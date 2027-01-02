@@ -23,7 +23,7 @@ const Q = require(path.join(root, 'src/queue.ts'));
 const { POLL_MS } = require(path.join(root, 'src/tickets.ts'));
 const { t } = require(path.join(root, 'src/i18n.ts'));
 const router = require('expo-router');
-const M = require('./test-handover-machine.cjs');
+const M = require('./machine-stand.cjs');
 
 const checks = [];
 const card = (ustabasi_id, column) => ({ ustabasi_id, column });

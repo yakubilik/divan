@@ -18,7 +18,8 @@ import { LiveWaveform } from '../../src/components/live-waveform';
 import { VoiceGlow } from '../../src/components/voice-glow';
 import { SendButton } from '../../src/components/send-button';
 import { Icon, SmallButton, Spinner, Text, TextInput } from '../../src/components/ui';
-import { alert, measure, openMenu, prompt, replaceMenu, type MenuItem } from '../../src/components/overlay';
+import { alert, measure, openMenu } from '../../src/components/overlay';
+import { useChatMenu } from '../../src/use-chat-menu';
 import { PlusMenu, type PlusAction } from '../../src/components/plus-menu';
 import { SecretSheet } from '../../src/components/secret-sheet';
 import { formatSecretMessage, matchSecretPrefix, parseSecretCommand, secretCommandLabel, secretCommands } from '../../src/secret-input';
@@ -111,7 +112,6 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   const [held, setHeld] = useState(false);
   const linkGen = useStore((s) => s.linkGen);
   const catalog = useStore((s) => s.catalog);
-  const groups = useStore((s) => s.groups);
   const accounts = useStore((s) => s.accounts);
   const accountsLoaded = useStore((s) => s.accountsLoaded);
   const hostInfo = useStore((s) => s.hostInfo);
@@ -125,11 +125,10 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   // Selector-less `useStore()` would subscribe this screen to every store write,
   // so a *different* chat streaming in the background re-rendered this one on
   // every token. Take just the actions; their identities never change.
-  const { openChat, peekChat, holdChat, frontChat, loadEarlier, send, retrySend, discardSend, interrupt, respond, uploadAttachment, updateChat, deleteChat, createGroup, settleLive, loadAccounts } =
+  const { openChat, peekChat, holdChat, frontChat, loadEarlier, send, retrySend, discardSend, interrupt, respond, uploadAttachment, settleLive, loadAccounts } =
     useStore(useShallow((s) => ({
       openChat: s.openChat, peekChat: s.peekChat, holdChat: s.holdChat, frontChat: s.frontChat, loadEarlier: s.loadEarlier, send: s.send, retrySend: s.retrySend, discardSend: s.discardSend, interrupt: s.interrupt, respond: s.respond,
-      uploadAttachment: s.uploadAttachment, updateChat: s.updateChat, deleteChat: s.deleteChat,
-      createGroup: s.createGroup, settleLive: s.settleLive, loadAccounts: s.loadAccounts,
+      uploadAttachment: s.uploadAttachment, settleLive: s.settleLive, loadAccounts: s.loadAccounts,
     })));
   const [text, setText] = useState('');
   // Elapsed is measured from the user message that opened the turn, not from
@@ -657,50 +656,20 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   const openModelSheet = () => go(() => router.push({ pathname: '/model-sheet', params: { id } }));
 
   // ── chat menu ──────────────────────────────────────────────────────────
-  const err = (e: any) => alert(T('error'), e?.message ?? String(e));
-  function moveItems(): MenuItem[] {
-    if (!chat) return [];
-    const newGroup = () => prompt({
-      title: T('newGroupTitle'), placeholder: T('groupName'), confirm: T('create'), cancel: T('cancel'),
-      submit: async (n) => { if (!n.trim()) return T('groupNameEmpty'); const g = await createGroup(n.trim()); await updateChat(chat.id, { group_id: g.id } as any); },
-    });
-    return [
-      { kind: 'back', label: T('moveToGroup'), onPress: () => replaceMenu(menuItems()) },
-      ...groups.map((g) => ({ label: g.name, checked: g.id === chat.group_id, onPress: () => void updateChat(chat.id, { group_id: g.id } as any).catch(err) })),
-      { kind: 'divider' as const },
-      { label: T('noGroup'), onPress: () => void updateChat(chat.id, { group_id: null, project_id: '' }).catch(err) },
-      { label: T('newGroupAction'), icon: 'add', onPress: newGroup },
-    ];
-  }
-  function menuItems(): MenuItem[] {
-    if (!chat) return [];
-    return [
-      { label: T('rename'), icon: 'edit', onPress: () => prompt({
-          title: T('renameChat'), value: chat.title, placeholder: T('chatName'), confirm: T('save'), cancel: T('cancel'),
-          submit: async (t) => { if (t.trim()) await updateChat(chat.id, { title: t.trim().slice(0, 60) } as any); },
-        }) },
-      { label: T('moveToGroup'), icon: 'folder_open', submenu: true, onPress: () => replaceMenu(moveItems()) },
-      { label: chat.pinned ? T('unpin') : T('pin'), icon: chat.pinned ? 'keep_off' : 'keep', onPress: () => void updateChat(chat.id, { pinned: chat.pinned ? 0 : 1 } as any).catch(err) },
-      { label: chat.archived ? T('unarchive') : T('archiveAction'), icon: chat.archived ? 'unarchive' : 'inventory_2', onPress: () => {
-          updateChat(chat.id, { archived: chat.archived ? 0 : 1 } as any)
-            .then(() => { if (!chat.archived) { showToast(T('archived')); setTimeout(() => { if (router.canGoBack()) router.back(); else router.replace(PLACE_ROUTE.chat); }, 400); } })
-            .catch(err);
-        } },
-      { label: T('chatSettingsItem'), icon: 'tune', onPress: () => go(() => router.push({ pathname: '/chat-settings', params: { id } })) },
+  const leaveChat = () => { if (router.canGoBack()) router.back(); else router.replace(PLACE_ROUTE.chat); };
+  const { chatItems, err } = useChatMenu({
+    onArchived: () => { showToast(T('archived')); setTimeout(leaveChat, 400); },
+    onDeleted: leaveChat,
+    extra: () => [
       { kind: 'divider' },
-      { label: T('deleteChat'), icon: 'delete', danger: true, onPress: () => alert(T('deleteChat'), T('deleteChatBody'), [
-          { text: T('cancel'), style: 'cancel' },
-          { text: T('delete'), style: 'destructive', onPress: () => {
-              if (router.canGoBack()) router.back(); else router.replace(PLACE_ROUTE.chat);
-              deleteChat(chat.id).catch(err);
-            } }]) },
-    ];
-  }
+      { label: T('chatSettingsItem'), icon: 'tune', onPress: () => go(() => router.push({ pathname: '/chat-settings', params: { id } })) },
+    ],
+  });
   async function chatMenu() {
     if (!chat) return;
     const anchor = await measure(moreRef);
     setDim(1);
-    openMenu({ anchor, align: 'right', width: 236, items: menuItems(), onClose: () => setDim(0) });
+    openMenu({ anchor, align: 'right', width: 236, items: chatItems(chat), onClose: () => setDim(0) });
   }
 
   const online = conn === 'online';

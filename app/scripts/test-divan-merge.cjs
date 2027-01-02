@@ -481,11 +481,12 @@ checks.push(
   ['one snapshot per machine when a connection comes up',
     /void get\(\)\.loadDivan\(\);/.test(store)],
   ['the computer the phone is on is asked over the socket it already has',
-    /client\.call<DivanSnapshot>\('divan\.snapshot'/.test(store)],
+    /if \(isActive\(h\)\) \{\n\s*if \(get\(\)\.conn !== 'online'\) throw new Error\(tt\('wsNotConnected'\)\);\n\s*return await client\.call<T>\(type, data, timeoutMs\);/.test(store)],
   ['…and every other machine on a socket of its own',
-    /callOnce<DivanSnapshot>\(at\.host, at\.port, h\.token, 'divan\.snapshot'/.test(store)],
+    /callOnce<T>\(at\.host, at\.port, h\.token, type, data, timeoutMs\)/.test(store)
+    && /onHost<DivanSnapshot>\(h\.id, 'divan\.snapshot', \{\}, DIVAN_TIMEOUT_MS\)/.test(store)],
   ['every one of those requests is timed out',
-    (store.match(/'divan\.snapshot', \{\}, DIVAN_TIMEOUT_MS\)/g) || []).length === 2],
+    /'divan\.snapshot', \{\}, DIVAN_TIMEOUT_MS\)/.test(store)],
   ['a machine with a poll already out is not asked twice',
     /const era = polls\.start\(h\.id\);\n\s*if \(era == null\) return;/.test(store)],
   ['…and an answer older than the last thing written to that board is dropped',
@@ -511,7 +512,7 @@ checks.push(
   // the product is there (`divan.project.update`, `setAdminsOnly`).
   ['the board asks the computer for seven things and no more',
     [...store.matchAll(/'(divan\.[a-z.]+)'/g)].map((m) => m[1]).join(',')
-      === 'divan.snapshot,divan.snapshot,divan.card.get,divan.card.executor,divan.project.open,divan.project.update,divan.card.move,divan.card.create'],
+      === 'divan.snapshot,divan.card.get,divan.card.executor,divan.project.open,divan.project.update,divan.card.move,divan.card.create'],
   // …and the write goes to the machine the card is on, which on a screen made
   // of four computers' boards is not the one this phone holds a socket to.
   ['a write goes to the computer the card is on, by name',
@@ -570,9 +571,6 @@ checks.push(
   })()],
   ['…and does not mistake the design system for the view',
     !DRAWS.test("import { Card } from '../src/components/divan';")
-    // The design system has a `useDivan` of its own that hands out tokens. The
-    // view's hook is `useDivanView` so that neither the compiler nor this rule
-    // has to guess which one a screen meant.
     && !DRAWS.test(src('src/components/divan.tsx'))
     && /export function useDivanView/.test(src('src/queue.ts'))],
 );
@@ -581,7 +579,7 @@ const hook = src('src/queue.ts');
 const ws = src('src/ws.ts');
 checks.push(
   ['a screen that is open re-asks on a slow timer',
-    /setInterval\(reload, DIVAN_POLL_MS\)/.test(hook) && D.DIVAN_POLL_MS >= 30_000],
+    /useFocusPoll\(reload, DIVAN_POLL_MS\)/.test(hook) && D.DIVAN_POLL_MS >= 30_000],
   ['…and when the phone comes back to the foreground',
     /AppState\.addEventListener\('change', \(st\) => \{ if \(st === 'active'\) reload\(\); \}\)/.test(hook)],
   ['…while it is the screen being looked at, and not while it is buried',

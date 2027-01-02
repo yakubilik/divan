@@ -367,9 +367,3 @@ function youLine(mine: MergedCard[]): ExecutorLine {
     ring: false,
   };
 }
-
-/** How many workers the drawer's own row counts (Mobile11 S16's summary line).
- *  The same list the page is, so the number and the page cannot disagree. */
-export function executorCount(view: DivanView): number {
-  return executorGroups(view).reduce((n, g) => n + g.rows.length, 0);
-}

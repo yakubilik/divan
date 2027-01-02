@@ -19,9 +19,10 @@
  *  the droplets travel in a layer laid over it that takes no room and no
  *  presses of its own — only the buttons in it do.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { Liquid } from 'liquid-gooey';
 import { t } from '../lib/i18n';
+import { useDismiss } from '../lib/use-dismiss';
 import { C, outline } from '../lib/theme';
 import { Icon, P } from '../ui/kit';
 
@@ -102,27 +103,10 @@ export function PlusMenu({ press, glyph, onAttach, onPhoto, onSecret }: {
     go();
   };
 
-  useEffect(() => {
-    if (!open) return;
-    const away = (e: MouseEvent) => {
-      if (slot.current && !slot.current.contains(e.target as Node)) setOpen(false);
-    };
-    // Caught before anything else hears it: the Esc that puts the menu away
-    // is not also the one that discards a dictation or shrinks a pane.
-    const esc = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopPropagation();
-      setOpen(false);
-      plus.current?.focus();
-    };
-    window.addEventListener('mousedown', away);
-    window.addEventListener('keydown', esc, true);
-    return () => {
-      window.removeEventListener('mousedown', away);
-      window.removeEventListener('keydown', esc, true);
-    };
-  }, [open]);
+  useDismiss(open, () => setOpen(false), {
+    ref: slot,
+    restoreFocus: () => plus.current,
+  });
 
   const disc: React.CSSProperties = {
     width: press, height: press, borderRadius: '50%', padding: 0, margin: 0,

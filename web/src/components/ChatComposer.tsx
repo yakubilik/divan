@@ -38,6 +38,7 @@ import { PlusMenu } from './PlusMenu';
 import { SecretModal } from './SecretModal';
 import { SendButton } from './SendButton';
 import { VoiceGlow, WAVE_BAND, Waveform, waveMode } from './Voice';
+import { FilePreview, useFileDrop } from '../lib/use-file-drop';
 import { formatSecretMessage, matchSecretPrefix, parseSecretCommand, secretCommandLabel, secretCommands } from '../lib/secret-input';
 import type { Chat } from '../lib/protocol';
 
@@ -54,17 +55,6 @@ export function held(file: File): Held {
   return { path: `held:${newDeliveryId()}:${file.name}`, name: file.name, size: file.size, kind, file };
 }
 
-function Preview({ file, src, style }: { file?: File; src: string; style: React.CSSProperties }) {
-  const [url, setUrl] = useState('');
-  useEffect(() => {
-    if (!file) return;
-    const next = URL.createObjectURL(file);
-    setUrl(next);
-    return () => URL.revokeObjectURL(next);
-  }, [file]);
-  return <img src={file ? url || undefined : src} alt="" style={style} />;
-}
-
 export function Tray({ items, hostKey, busy, onRemove }: {
   items: any[]; hostKey: string; busy: boolean; onRemove: (path: string) => void;
 }) {
@@ -77,7 +67,7 @@ export function Tray({ items, hostKey, busy, onRemove }: {
       {items.map((a) => (
         <div key={a.path} style={{ position: 'relative' }}>
           {a.kind === 'image' && (a.file || src(a)) ? (
-            <Preview
+            <FilePreview
               file={a.file} src={src(a)}
               style={{
                 width: 56, height: 56, objectFit: 'cover', display: 'block',
@@ -170,7 +160,6 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
   const choiceError = useDrafts((s) => s.choiceErrors[key]);
   const error = choiceError ?? (failure?.key === key ? failure.message : null);
   const setError = (message: string | null) => setFailure(message ? { key, message } : null);
-  const [dragging, setDragging] = useState(false);
   const [starting, setStarting] = useState(false);
   const [secretBox, setSecretBox] = useState<{ label: string; fromSlash: boolean } | null>(null);
   const submitting = useRef(false);
@@ -208,9 +197,6 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
     const el = ref.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [listening, shown]);
-  // dragenter/dragleave also fire crossing between children, so the highlight
-  // follows a depth count rather than the first leave it sees.
-  const depth = useRef(0);
 
   // Attaching is an upload now and a send later, so the pictures can be looked
   // at — and a caption typed — before the agent is handed them.
@@ -235,30 +221,12 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
     } catch (e: any) { setError(e?.message ?? t('uploadFailed')); }
     finally { counted(into, -1); }
   };
-
-  // A screenshot on the clipboard is a file, not text — nothing lands in the
-  // textarea on its own. Rich copies (a spreadsheet cell, a styled snippet)
-  // carry both a rendering and the text that was actually meant, so only a
-  // paste with no text of its own becomes an upload.
-  const onPaste = (e: React.ClipboardEvent) => {
-    const files = e.clipboardData?.files;
-    if (!files?.length) return;
-    if (e.clipboardData.getData('text/plain').trim()) return;
-    e.preventDefault();
-    addFiles(files);
-  };
+  const { dragging, onPaste, dropProps } = useFileDrop(addFiles);
 
   // Cleared after every pick, so the same file chosen twice is still a change.
   const picked = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files?.length) addFiles(e.target.files);
+    if (e.target.files?.length) void addFiles(e.target.files);
     e.target.value = '';
-  };
-
-  const onDrop = (e: React.DragEvent) => {
-    e.preventDefault();
-    depth.current = 0;
-    setDragging(false);
-    if (e.dataTransfer?.files?.length) addFiles(e.dataTransfer.files);
   };
 
   /** The two discs at either end of the box. The frames draw them at 36; a
@@ -361,14 +329,7 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
         padding: compact ? '6px 10px 10px' : '8px 20px 16px', flexShrink: 0,
         ...(clear > (compact ? 10 : 20) ? { paddingRight: clear } : null),
       }}
-      onDragEnter={(e) => {
-        if (!e.dataTransfer?.types.includes('Files')) return;
-        depth.current += 1;
-        setDragging(true);
-      }}
-      onDragOver={(e) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); }}
-      onDragLeave={() => { depth.current = Math.max(0, depth.current - 1); if (!depth.current) setDragging(false); }}
-      onDrop={onDrop}
+      {...dropProps}
     >
       {(pending.length > 0 || uploading) && (
         <Tray

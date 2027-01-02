@@ -1,7 +1,7 @@
 /** The phone's project page, board and new ticket (HANDOVER §4.2, §4.3, §4.5),
  *  one check per criterion of ustabasi #125.
  *
- *  Run: node scripts/test-handover-project.cjs  (also folded into test-ustabasi.cjs.)
+ *  Run: node scripts/test-handover-project.cjs
  */
 const Module = require('module');
 const path = require('path');

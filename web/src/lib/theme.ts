@@ -269,9 +269,8 @@ export function useTheme(): ThemeState {
 export const ON_COLOUR = '#FFFFFF';
 
 /** A project's monogram ground. Monograms are colourless — the letter on the
- *  second surface — because projects are told apart by name, not by colour.
- *  `index` is still taken so that a caller holding a list need not change. */
-export function monogram(_name: string, _index?: number | null): string {
+ *  second surface — because projects are told apart by name, not by colour. */
+export function monogram(_name: string): string {
   return T.s2;
 }
 
@@ -574,10 +573,3 @@ export const R = {
   badge: RADIUS.sm, btn: RADIUS.sm, input: RADIUS.sm, card: RADIUS.md, media: RADIUS.md,
   chip: RADIUS.pill, bubble: RADIUS.lg, composer: RADIUS.xl,
 } as const;
-
-/** Colour for a chat's status dot, and for the row that carries it. */
-export function statusColor(status: string): string {
-  if (status === 'running') return C.info;
-  if (status === 'awaiting_approval') return C.warn;
-  return C.faint;
-}

@@ -6,48 +6,29 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { JSDOM } from 'jsdom';
+import { page, web } from './mount-panel.mjs';
 
 const require = createRequire(import.meta.url);
-const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 mkdirSync(join(web, '.test-build'), { recursive: true });
 const out = mkdtempSync(join(web, '.test-build', 'panel-common-'));
 const windows = [];
 
-const dom = new JSDOM('<!doctype html><html><head><title>Divan</title></head><body><div id="root"></div></body></html>', {
-  url: 'http://panel.invalid:8790/chats',
-  pretendToBeVisual: true,
-});
+const { dom } = await page(
+  'http://panel.invalid:8790/chats',
+  '<!doctype html><html><head><title>Divan</title></head><body><div id="root"></div></body></html>',
+);
 windows.push(dom.window);
 
 const tick = (ms = 25) => new Promise((r) => setTimeout(r, ms));
 let exitCode = 0;
 
 try {
-  for (const name of Object.getOwnPropertyNames(dom.window)) {
-    if (name in globalThis) continue;
-    try { globalThis[name] = dom.window[name]; } catch { /* skip */ }
-  }
-  for (const name of [
-    'window', 'document', 'location', 'history', 'localStorage', 'sessionStorage',
-    'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame',
-    'Node', 'Element', 'HTMLElement', 'Event', 'CustomEvent',
-    'KeyboardEvent', 'MouseEvent', 'PopStateEvent', 'MutationObserver',
-  ]) {
-    try { globalThis[name] = dom.window[name]; } catch { /* skip */ }
-  }
-  globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
-  dom.window.ResizeObserver = globalThis.ResizeObserver;
-  globalThis.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} };
-  dom.window.IntersectionObserver = globalThis.IntersectionObserver;
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  Object.defineProperty(globalThis, 'navigator', { value: dom.window.navigator, configurable: true });
   Object.defineProperty(dom.window.document, 'hidden', { value: false, configurable: true });
   dom.window.scrollTo = () => {};
-  dom.window.Element.prototype.scrollIntoView = () => {};
   dom.window.HTMLCanvasElement.prototype.getContext = () => null;
   dom.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
   globalThis.matchMedia = dom.window.matchMedia;

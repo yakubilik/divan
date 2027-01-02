@@ -13,106 +13,14 @@
  *  Not in CI: it needs a browser on the machine. Point CHROME at one, or leave
  *  it and let it look in the usual places.
  */
-import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { checker, launch } from './walk-browser.mjs';
 
-const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const out = join(web, '.test-build');
-
-const CHROMES = [
-  process.env.CHROME,
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
-  '/usr/bin/google-chrome',
-  '/usr/bin/chromium',
-].filter(Boolean);
-const chrome = CHROMES.find((p) => existsSync(p));
-if (!chrome) {
-  console.error('no browser found — set CHROME to one');
-  process.exit(2);
-}
-
-// ── build the page ──────────────────────────────────────────────────────────
-
-mkdirSync(out, { recursive: true });
-execFileSync(join(web, 'node_modules', '.bin', 'esbuild'), [
-  'scripts/wall-harness.tsx',
-  // A plain script, not a module: a module loaded from a file:// page is a
-  // cross-origin request, and the page comes up empty.
-  '--bundle', '--format=iife', '--jsx=automatic', '--target=es2022',
-  `--outfile=${join(out, 'wall.js')}`,
-  '--define:process.env.NODE_ENV="development"',
-  '--log-level=error',
-], { cwd: web, stdio: 'inherit' });
-
-writeFileSync(join(out, 'wall.html'),
-  '<!doctype html><html lang="en"><head><meta charset="utf-8">'
-  + '<meta name="viewport" content="width=device-width, initial-scale=1">'
-  + '<title>Wall harness</title><style>'
-  + 'html,body{margin:0;'
-  + 'font-family:-apple-system,system-ui,sans-serif}#root{padding:24px}'
-  + '</style></head><body><div id="root"></div>'
-  + '<script src="./wall.js"></script></body></html>');
-
-// ── drive it ────────────────────────────────────────────────────────────────
-
-const browser = spawn(chrome, [
-  '--headless=new', '--use-mock-keychain', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
-  '--remote-debugging-port=0', '--user-data-dir=' + join(out, 'chrome-profile'),
-  'about:blank',
-], { stdio: ['ignore', 'ignore', 'pipe'] });
-
-const endpoint = await new Promise((done, fail) => {
-  let buf = '';
-  const timer = setTimeout(() => fail(new Error('the browser never said where it was listening')), 20000);
-  browser.stderr.on('data', (d) => {
-    buf += d;
-    const m = buf.match(/ws:\/\/[^\s]+/);
-    if (m) { clearTimeout(timer); done(m[0]); }
-  });
-  browser.on('exit', (code) => { clearTimeout(timer); fail(new Error(`the browser stopped (${code})`)); });
+const { ok, done } = checker();
+const b = await launch('wall-ui', {
+  harness: 'scripts/wall-harness.tsx', bare: true,
+  style: 'html,body,#root{height:auto}body{overflow:auto}#root{padding:24px}',
 });
-
-const ws = new WebSocket(endpoint);
-await new Promise((done, fail) => { ws.onopen = done; ws.onerror = fail; });
-
-let id = 0;
-const waiting = new Map();
-ws.onmessage = (e) => {
-  const msg = JSON.parse(e.data);
-  const w = waiting.get(msg.id);
-  if (!w) return;
-  waiting.delete(msg.id);
-  msg.error ? w.fail(new Error(msg.error.message)) : w.done(msg.result);
-};
-const cdp = (method, params = {}, sessionId) => new Promise((done, fail) => {
-  const n = ++id;
-  waiting.set(n, { done, fail });
-  ws.send(JSON.stringify({ id: n, method, params, sessionId }));
-});
-
-const { targetId } = await cdp('Target.createTarget', { url: 'about:blank' });
-const { sessionId } = await cdp('Target.attachToTarget', { targetId, flatten: true });
-const page = (method, params) => cdp(method, params, sessionId);
-
-async function evaluate(expression) {
-  const r = await page('Runtime.evaluate', {
-    expression: `(async () => { ${expression} })()`,
-    awaitPromise: true, returnByValue: true,
-  });
-  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || 'threw');
-  return r.result.value;
-}
-
-let failures = 0;
-function ok(name, cond, detail) {
-  if (cond) { console.log(`  · ${name}`); return; }
-  failures++;
-  console.error(`  ✗ ${name}${detail ? `\n    ${detail}` : ''}`);
-}
+const { page, evaluate } = b;
 
 /** The wall as the browser has it: the columns, their width, whether anything
  *  at all sticks out past the right edge of the page, and where on the card the
@@ -163,7 +71,7 @@ async function at(width, height) {
 
 try {
   await page('Page.enable');
-  await page('Page.navigate', { url: `file://${join(out, 'wall.html')}` });
+  await page('Page.navigate', { url: `${b.origin}/` });
   // Waiting for the wall rather than for a number of milliseconds: a browser
   // opening a cold profile takes a good deal longer to put a megabyte of React
   // on the screen than a warm one, and a fixed wait fails on the cold one.
@@ -226,9 +134,7 @@ try {
   ok('and still nothing to drag sideways', small.sideways === 0, String(small.sideways));
   ok('nor anything past the edge', small.past.length === 0, JSON.stringify(small.past));
 } finally {
-  ws.close();
-  browser.kill();
+  await b.close();
 }
 
-console.log(failures ? `\n${failures} failed` : '\nall good');
-process.exit(failures ? 1 : 0);
+process.exit(done());

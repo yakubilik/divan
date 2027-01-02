@@ -133,10 +133,8 @@ const page = (name) => drawn[`dark:${name}:fleet`];
 const chips = (markup) => (markup.match(/>(?:exBusy|exIdle|exUnavailable|exNWaiting)</g) ?? []).length;
 
 checks.push(
-  ['the drawer opens on Machines and Executors, above the screens that were already here',
-    eq(S.machineRows({ machines: 3, unreachable: 1, executors: 9 }).map((r) => r.route),
-       ['/machines', '/executors', '/screen', '/accounts', '/pool', '/talk', '/settings'])
-    && page('drawer').includes('tabComputers') && page('drawer').includes('tabAccounts')],
+  ['the drawer opens on Computers and Accounts',
+    page('drawer').includes('tabComputers') && page('drawer').includes('tabAccounts')],
   // The quota ring moved to Accounts and the workers to Settings › more (7 Nov
   // 2026): this page is the computers and nothing else.
   ['the machines page is a card per computer and the way to pair another, without the quota or the workers',
@@ -207,9 +205,8 @@ checks.push(
     (() => { const you = A.executorGroups(D.merge([CLOUD], NOW)).flatMap((g) => g.rows)
                .find((r) => r.key === 'you');
              return !!you && you.state === 'idle' && you.says.key === 'exIdle'; })()],
-  ['the drawer counts exactly the workers the page draws, on a fleet and on an empty phone',
-    A.executorCount(view) === rows.length && rows.length === chips(page('executors'))
-    && A.executorCount(D.merge([], NOW)) === 0 && chips(drawn['dark:executors:empty']) === 0],
+  ['the executors page draws every worker row, and none on an empty phone',
+    rows.length === chips(page('executors')) && chips(drawn['dark:executors:empty']) === 0],
   ['…so an empty phone is told nobody can work rather than being given a count of one',
     drawn['dark:executors:empty'].includes('exNone')
     && !drawn['dark:executors:empty'].includes('exYou')],

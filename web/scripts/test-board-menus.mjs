@@ -8,13 +8,10 @@
  *  both when there is room and when the trigger sits next to the right or
  *  bottom edge of the window with a long epic label.
  */
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-
-const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const out = join(web, '.test-build', 'board-menus');
+import { rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { build, page, web } from './mount-panel.mjs';
 
 let failures = 0;
 function ok(name, cond, detail) {
@@ -27,44 +24,10 @@ function ok(name, cond, detail) {
 const LONG_EPIC = 'Pilot ilk s\u00fcr\u00fcm (14 Ara toplant\u0131s\u0131) ve \u00e7ok daha uzun bir ba\u015fl\u0131k';
 // audit: end-language-data
 
-// ── build ───────────────────────────────────────────────────────────────────
-
-rmSync(out, { recursive: true, force: true });
-mkdirSync(out, { recursive: true });
-execFileSync(join(web, 'node_modules', '.bin', 'tsc'), [
-  'src/components/BoardCreate.tsx', 'src/components/BoardMenus.tsx', 'src/vite-env.d.ts',
-  '--outDir', '.test-build/board-menus', '--rootDir', '.',
-  '--target', 'ES2022', '--module', 'ESNext', '--moduleResolution', 'bundler',
-  '--jsx', 'react-jsx', '--strict', '--skipLibCheck',
-], { cwd: web, stdio: 'inherit' });
-
-for (const f of readdirSync(out, { recursive: true, withFileTypes: true })) {
-  if (!f.name.endsWith('.js')) continue;
-  const path = join(f.parentPath ?? f.path, f.name);
-  writeFileSync(path, readFileSync(path, 'utf8')
-    .replace(/(from\s+['"])(\.[^'"]*?)(['"])/g, (m, a, spec, z) => (
-      spec.endsWith('.js') ? m : `${a}${spec}.js${z}`
-    )));
-}
-
-// ── document ────────────────────────────────────────────────────────────────
-
-const { JSDOM } = await import('jsdom');
-const dom = new JSDOM('<!doctype html><html><head></head><body><div id="root"></div></body></html>', {
-  url: 'http://127.0.0.1:5177/board', pretendToBeVisual: true,
-});
-const w = dom.window;
+const { out } = build('board-menus', ['src/components/BoardCreate.tsx', 'src/components/BoardMenus.tsx', 'src/vite-env.d.ts']);
+const { dom, w } = await page('http://127.0.0.1:5177/board');
 w.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
-for (const name of Object.getOwnPropertyNames(w)) {
-  if (name in globalThis) continue;
-  try { globalThis[name] = w[name]; } catch { /* host property */ }
-}
-for (const name of ['window', 'document', 'location', 'history', 'localStorage',
-                    'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame',
-                    'Node', 'Element', 'HTMLElement', 'Event', 'KeyboardEvent', 'MouseEvent']) {
-  try { globalThis[name] = w[name]; } catch { /* host property */ }
-}
-globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+globalThis.matchMedia = w.matchMedia;
 
 const setViewport = (vw, vh) => {
   Object.defineProperty(w, 'innerWidth', { value: vw, configurable: true, writable: true });

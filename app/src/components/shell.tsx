@@ -5,14 +5,14 @@
  *  in `src/shell.ts`, where a test can reach it. This is the drawing of it, out
  *  of the design system's own parts and nothing else (`components/divan`). */
 import React from 'react';
-import { Pressable, ScrollView, View } from 'react-native';
+import { Pressable, View } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { usePathname, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useStore, useT } from '../store';
 import { useNavGuard } from '../nav';
 import { em, useTokens } from '../theme';
-import { Pill, StatusDot } from './divan';
+import { StatusDot } from './divan';
 import { Icon } from './icon';
 import { Text } from './text';
 import { useDivanShown } from '../queue';
@@ -20,7 +20,7 @@ import { machineWords, quotaWords, systemLine } from '../dashboard';
 import { since } from '../tickets';
 import { WARN_AT } from '../machine';
 import { boardHost } from '../board';
-import { BOARD_ICON, BOARD_ROUTE, HOME, HOME_PLACE, PLACE_ICON, PLACE_LABEL, PLACE_ROUTE, placeOf, type Chip, type Place } from '../shell';
+import { BOARD_ICON, BOARD_ROUTE, HOME, HOME_PLACE, PLACE_ICON, PLACE_LABEL, PLACE_ROUTE, placeOf, type Place } from '../shell';
 
 /** A place: the thin line over it, and its own content under it (HANDOVER §1,
  *  §3 `dv-topline`; DashboardPhone).
@@ -37,8 +37,6 @@ import { BOARD_ICON, BOARD_ROUTE, HOME, HOME_PLACE, PLACE_ICON, PLACE_LABEL, PLA
  *  the chat screen has always drawn its own. */
 export function Shell({ place, top = true, back, children }: {
   place: Place;
-  /** Kept for the callers; the count is on the Dashboard's own line now. */
-  badge?: number;
   top?: boolean;
   /** Where the left end leads. Absent: to the Dashboard from another place, and
    *  the word on the Dashboard itself. */
@@ -154,26 +152,5 @@ export function Ring({ pct, colour, track, size = 16 }: { pct: number; colour: s
       <Path d="M8 2a6 6 0 1 1 0 12a6 6 0 1 1 0-12" stroke={track} strokeWidth={3} fill="none" />
       {p > 0 && <Path d={arc} stroke={colour} strokeWidth={3} fill="none" />}
     </Svg>
-  );
-}
-
-/** The bar across the top of the Dashboard (Mobile1 V1): `All`, then one chip
- *  per product, each with the dot that says how it is doing. It scrolls
- *  sideways and never wraps — the frame runs its fifth chip off the edge. */
-export function ProjectBar({ chips, onSelect }: {
-  chips: Chip[];
-  onSelect: (key: string | null) => void;
-}) {
-  // `flex:none` in the frame: the bar is one chip tall, and a horizontal
-  // scroller in a column will otherwise take the whole page.
-  return (
-    <ScrollView horizontal showsHorizontalScrollIndicator={false}
-      style={{ flexGrow: 0, flexShrink: 0 }}
-      contentContainerStyle={{ gap: 6, paddingTop: 10, paddingHorizontal: 16 }}>
-      {chips.map((chip) => (
-        <Pill key={chip.key ?? '*'} label={chip.label} dot={chip.state}
-          face={chip.selected ? 'ink' : 'surface'} onPress={() => onSelect(chip.key)} />
-      ))}
-    </ScrollView>
   );
 }

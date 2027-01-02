@@ -25,14 +25,14 @@
  *  A gallery of all of it is at `app/divan-gallery.tsx`, reachable from
  *  Settings in a development build. */
 import React from 'react';
-import { Pressable, View, type GestureResponderEvent, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
+import { Pressable, View, type GestureResponderEvent, type StyleProp, type ViewStyle } from 'react-native';
 import { Icon } from './icon';
 import { Text, TextInput } from './text';
-import { Sheet as SheetShell, SheetBar as _SheetBar, useSheet } from './sheet';
+import { Sheet as SheetShell, useSheet } from './sheet';
 import {
   em, EXECUTORS, EXEC_PENDING_INK, EXEC_PENDING_LINE, monogram, ON_COLOUR, RADIUS, shadows, SIZE,
   STATE_MARK, stateColour, toneColours, useTokens,
-  type ExecutorFace, type State, type Tokens, type Tone,
+  type ExecutorFace, type State, type Tone,
 } from '../theme';
 
 export { useSheet } from './sheet';
@@ -46,28 +46,19 @@ const dim = ({ pressed }: { pressed: boolean }) => (pressed ? { opacity: 0.6 } :
  *
  *  Exported because a row inside a card is pressable too, and the feedback a
  *  press gets is the design system's to decide rather than each screen's. */
-export function Tap({ onPress, onLongPress, holdMs, onPressOut, label, style, children }: {
+export function Tap({ onPress, onLongPress, label, style, children }: {
   onPress?: () => void;
   /** What a control with no words in it is called, for a reader who cannot
    *  see the icon. */
   label?: string;
   onLongPress?: (e: GestureResponderEvent) => void;
-  /** How long a hold is, where the design says: the board's drag is 350 ms
-   *  (`src/drag.ts HOLD_MS`) against the half second a `Pressable` takes by
-   *  default. A number rather than the constant itself, because this file is the
-   *  design system and knows nothing about a board. */
-  holdMs?: number;
-  /** The finger came up, however it came up. The board needs it: a card that was
-   *  held and then let go without moving is a cancelled drag, and a press that
-   *  ended is the only thing that says so. */
-  onPressOut?: () => void;
   style?: StyleProp<ViewStyle>;
   children: React.ReactNode;
 }) {
   if (!onPress && !onLongPress) return <View style={style}>{children}</View>;
   return (
-    <Pressable onPress={onPress} onLongPress={onLongPress} onPressOut={onPressOut}
-      delayLongPress={holdMs} accessibilityRole="button" accessibilityLabel={label}
+    <Pressable onPress={onPress} onLongPress={onLongPress}
+      accessibilityRole="button" accessibilityLabel={label}
       style={(st) => [style as ViewStyle, dim(st) as ViewStyle]}>{children}</Pressable>
   );
 }
@@ -100,7 +91,7 @@ export function Tap({ onPress, onLongPress, holdMs, onPressOut, label, style, ch
  *  It is a statement rather than a thing lying on the page, and the empty middle
  *  is what says so. */
 export function Card({ ring = 'line', lifted, hollow, dashed, wash, bar, radius = RADIUS.card, inset = true,
-                       onPress, onLongPress, holdMs, onPressOut, style, children }: {
+                       onPress, onLongPress, style, children }: {
   ring?: 'line' | 'amber' | 'red' | 'run' | 'none';
   lifted?: boolean;
   /** No surface, and the emphasised line around it (Mobile7 S5). */
@@ -119,8 +110,6 @@ export function Card({ ring = 'line', lifted, hollow, dashed, wash, bar, radius 
   inset?: boolean;
   onPress?: () => void;
   onLongPress?: (e: GestureResponderEvent) => void;
-  holdMs?: number;
-  onPressOut?: () => void;
   style?: StyleProp<ViewStyle>;
   children?: React.ReactNode;
 }) {
@@ -131,7 +120,7 @@ export function Card({ ring = 'line', lifted, hollow, dashed, wash, bar, radius 
     : ring === 'run' ? t.run
     : lifted || hollow ? t.line2 : t.line;
   return (
-    <Tap onPress={onPress} onLongPress={onLongPress} holdMs={holdMs} onPressOut={onPressOut}
+    <Tap onPress={onPress} onLongPress={onLongPress}
       style={[{ backgroundColor: hollow || dashed ? 'transparent'
                   : wash ? toneColours(t, wash).bg : lifted ? t.sLift : t.s1,
                 borderRadius: radius, overflow: 'hidden',
@@ -383,122 +372,7 @@ export function Button({ label, face = 'ink', icon, tall, onPress, style }: {
   );
 }
 
-// ── 4 · tab bar ─────────────────────────────────────────────────────────────
-
-export interface Tab {
-  key: string;
-  label: string;
-  icon: string;
-  /** The amber count over the icon. Nothing is drawn for 0. */
-  badge?: number;
-}
-
-/** Dashboard · Chat · Machine, at the foot of every screen.
- *
- *  Mobile1 V1: `height:84px` over the home indicator, a `line` above it, three
- *  equal columns, and the selected one's glyph sitting in a 60×32 well of `s2`
- *  with the label a weight heavier. The badge is Mobile1 V1's own: amber, with
- *  a two-pixel ring in the page colour so it reads as separate from the icon. */
-export function TabBar({ tabs, value, onChange, style }: {
-  tabs: Tab[]; value: string; onChange: (key: string) => void; style?: StyleProp<ViewStyle>;
-}) {
-  const t = useTokens();
-  return (
-    <View style={[{ height: SIZE.tabBar, flexDirection: 'row', backgroundColor: t.bg,
-                    borderTopWidth: 1, borderTopColor: t.line, paddingTop: 8, paddingHorizontal: 16 }, style]}>
-      {tabs.map((tab) => {
-        const on = tab.key === value;
-        const fg = on ? t.ink : t.ink3;
-        return (
-          <Pressable key={tab.key} accessibilityRole="tab" accessibilityState={{ selected: on }}
-            onPress={() => onChange(tab.key)}
-            style={{ flex: 1, alignItems: 'center', gap: 4 }}>
-            <View style={{ width: SIZE.tabWell[0], height: SIZE.tabWell[1], borderRadius: SIZE.tabWell[1] / 2,
-                           alignItems: 'center', justifyContent: 'center',
-                           backgroundColor: on ? t.s2 : 'transparent' }}>
-              <Icon name={tab.icon} size={SIZE.tabIcon} color={fg} />
-              {!!tab.badge && (
-                <View style={{ position: 'absolute', top: -2, right: 8, minWidth: 18, height: 18, borderRadius: 9,
-                               paddingHorizontal: 5, backgroundColor: t.amber, borderWidth: 2, borderColor: t.bg,
-                               alignItems: 'center', justifyContent: 'center' }}>
-                  <Text mono style={{ fontSize: 10, fontWeight: '700', color: t.bg }}>{tab.badge}</Text>
-                </View>
-              )}
-            </View>
-            <Text style={{ fontSize: 11.5, fontWeight: on ? '600' : '500', color: fg }}>{tab.label}</Text>
-          </Pressable>
-        );
-      })}
-    </View>
-  );
-}
-
-// ── 5 · the board's column tabs ─────────────────────────────────────────────
-
-export interface Column { key: string; label: string; count: number }
-
-/** Ice Box · Queued · In Progress · Done — the board's four columns as four
- *  tabs, which on a phone are also the only drop targets there is room for.
- *
- *  Mobile2 V5 and Mobile3's drag frame: four equal `height:46px` tiles,
- *  `border-radius:12px`,
- *  4 pt apart, over a `line`. The selected one is filled with `s2`. While a
- *  card is in the air every other tab picks up a dashed `line2` outline and the
- *  one under the thumb turns green — `1.5px solid var(--run)` over `runBg`,
- *  with its name and its count in `run` — which is the whole of the gesture's
- *  feedback. */
-export function ColumnTabs({ columns, value, onChange, dragging, target, onMeasure, style }: {
-  columns: Column[];
-  value: string;
-  onChange?: (key: string) => void;
-  /** A card is being dragged: the tabs become targets. */
-  dragging?: boolean;
-  /** The one under the thumb. */
-  target?: string | null;
-  /** Where each tab ended up, in this strip's own coordinates, so that the board
-   *  can tell which one a thumb is over. Reported from here rather than worked
-   *  out by the screen: how wide a tab is and how far apart they sit is this
-   *  part's business, and a second copy of it in a gesture is how a drop target
-   *  comes to be four points off the thing it is drawn on. */
-  onMeasure?: (tabs: { key: string; x: number; y: number; w: number; h: number }[]) => void;
-  style?: StyleProp<ViewStyle>;
-}) {
-  const t = useTokens();
-  const seen = React.useRef<Record<string, { key: string; x: number; y: number; w: number; h: number }>>({});
-  const measured = (key: string, x: number, y: number, w: number, h: number) => {
-    if (!onMeasure) return;
-    seen.current[key] = { key, x, y, w, h };
-    const all = columns.map((c) => seen.current[c.key]).filter(Boolean);
-    if (all.length === columns.length) onMeasure(all);
-  };
-  return (
-    <View style={[{ flexDirection: 'row', gap: 4, paddingHorizontal: 12, paddingBottom: 10,
-                    borderBottomWidth: 1, borderBottomColor: t.line }, style]}>
-      {columns.map((col) => {
-        const isTarget = dragging && col.key === target;
-        const on = col.key === value;
-        const outline = isTarget ? t.run : dragging && !on ? t.line2 : 'transparent';
-        return (
-          <Pressable key={col.key} accessibilityRole="tab" accessibilityState={{ selected: on }}
-            onPress={onChange && (() => onChange(col.key))}
-            onLayout={onMeasure && ((e) => { const l = e.nativeEvent.layout;
-                                             measured(col.key, l.x, l.y, l.width, l.height); })}
-            style={{ flex: 1, height: SIZE.columnTab, borderRadius: RADIUS.tab, alignItems: 'center',
-                     justifyContent: 'center', gap: 1,
-                     borderWidth: isTarget ? 1.5 : 1, borderColor: outline,
-                     borderStyle: dragging && !on && !isTarget ? 'dashed' : 'solid',
-                     backgroundColor: isTarget ? t.runBg : on ? t.s2 : 'transparent' }}>
-            <Text numberOfLines={1} style={{ fontSize: 12.5, fontWeight: '600',
-                                             color: isTarget ? t.run : on ? t.ink : t.ink2 }}>{col.label}</Text>
-            <Text mono style={{ fontSize: 10.5, color: isTarget ? t.run : t.ink3 }}>{col.count}</Text>
-          </Pressable>
-        );
-      })}
-    </View>
-  );
-}
-
-// ── 5b · the two faces of one page ──────────────────────────────────────────
+// ── 4 · the two faces of one page ───────────────────────────────────────────
 
 export interface Segment {
   key: string;
@@ -564,58 +438,7 @@ export function Segments({ segments, value, onChange, on = 's1', disabled, style
   );
 }
 
-// ── 5c · the three faces of one card ────────────────────────────────────────
-
-export interface Face {
-  key: string;
-  label: string;
-  /** The mono number after the name: how long the brief is (Mobile4 T1's `46`).
-   *  Nothing is drawn without one. */
-  count?: number | null;
-  /** The green dot in front of it: something is being written right now. */
-  live?: boolean;
-}
-
-/** Human · Agent · Live — one card read three ways, as an underlined tab strip.
- *
- *  Mobile4 T1: three equal columns over a `line`, each `padding:10px 0` and
- *  centred at 13.5 pt medium, the selected one in `ink` with a two-pixel rule
- *  under it and the other two in `ink3`. The count beside a name is mono 11 in
- *  `ink3` whichever tab it is on, and the Live tab's 6 pt dot is `run`.
- *
- *  Not `Segments`, which is the same idea drawn as a track: that one switches
- *  between two faces of a *page* and this one between three readings of one
- *  thing, and the frames draw them differently on purpose — a segmented track
- *  under a title would read as a second navigation bar. */
-export function FaceTabs({ faces, value, onChange, style }: {
-  faces: Face[]; value: string; onChange: (key: string) => void; style?: StyleProp<ViewStyle>;
-}) {
-  const t = useTokens();
-  return (
-    <View style={[{ flexDirection: 'row', borderBottomWidth: 1, borderBottomColor: t.line }, style]}>
-      {faces.map((face) => {
-        const on = face.key === value;
-        return (
-          <Pressable key={face.key} accessibilityRole="tab" accessibilityState={{ selected: on }}
-            onPress={() => onChange(face.key)}
-            style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6,
-                     paddingVertical: 10, borderBottomWidth: 2,
-                     borderBottomColor: on ? t.ink : 'transparent', marginBottom: -1 }}>
-            {!!face.live && <StatusDot state={t.run} size={6} />}
-            <Text numberOfLines={1} style={{ fontSize: 13.5, fontWeight: '500', color: on ? t.ink : t.ink3 }}>
-              {face.label}
-            </Text>
-            {face.count != null && (
-              <Text mono style={{ fontSize: 11, color: t.ink3 }}>{face.count}</Text>
-            )}
-          </Pressable>
-        );
-      })}
-    </View>
-  );
-}
-
-// ── 6 · status dot ──────────────────────────────────────────────────────────
+// ── 5 · status dot ──────────────────────────────────────────────────────────
 
 /** The smallest thing on the screen that carries a state.
  *
@@ -638,20 +461,7 @@ export function StatusDot({ state, size = SIZE.dot, hollow, style }: {
   );
 }
 
-/** The same state as a character. Mobile1 V2's project counts and agent
- *  roster, and Mobile6 S3's section heads, label a state `■ ? ● ✓ ○` as well as
- *  colouring it, which is what keeps the board readable to an eye that does not
- *  separate red from green. */
-export function StateMark({ state, size = 12, style }: { state: State; size?: number; style?: StyleProp<TextStyle> }) {
-  const t = useTokens();
-  return (
-    <Text mono style={[{ fontSize: size, fontWeight: '700', color: stateColour(t, state) }, style]}>
-      {STATE_MARK[state]}
-    </Text>
-  );
-}
-
-// ── 7 · executor badge ──────────────────────────────────────────────────────
+// ── 6 · executor badge ──────────────────────────────────────────────────────
 
 /** Who is on a ticket, in a square you can read at 28 pt.
  *
@@ -685,18 +495,15 @@ export function ExecutorBadge({ executor, size = SIZE.executor, style }: {
 /** A project's letter: the design's `.dv-mono` — the letter in ink on the
  *  second surface, inside the 1px edge every surface wears. No colour:
  *  projects are told apart by name. */
-export function Monogram({ name, index, size = SIZE.monogram, style }: {
+export function Monogram({ name, size = SIZE.monogram, style }: {
   name: string;
-  /** The project's place in the list being drawn. Kept for the callers; the
-   *  monogram no longer changes with it. */
-  index?: number | null;
   size?: number;
   style?: StyleProp<ViewStyle>;
 }) {
   const t = useTokens();
   return (
     <View style={[{ width: size, height: size, borderRadius: Math.min(RADIUS.sm, Math.round(size * 0.3)),
-                    backgroundColor: monogram(t, name, index), borderWidth: 1, borderColor: t.line,
+                    backgroundColor: monogram(t, name), borderWidth: 1, borderColor: t.line,
                     alignItems: 'center', justifyContent: 'center' }, style]}>
       <Text style={{ fontSize: size * 0.47, fontWeight: '600', color: t.ink }}>
         {(name.trim()[0] ?? '?').toUpperCase()}
@@ -705,49 +512,7 @@ export function Monogram({ name, index, size = SIZE.monogram, style }: {
   );
 }
 
-// ── 8 · counter ─────────────────────────────────────────────────────────────
-
-/** One of the four numbers across the top of the Dashboard.
- *
- *  Mobile1 V1: `border-radius:14px; padding:10px 10px 9px`, the number in mono
- *  at `26px/1` and its name 8 pt under it at `11.5px`. A counter that is at
- *  zero drops its tint and its colour and goes grey on `s1` — Mobile1 V3 is the
- *  same four tiles on a calm morning, and the difference between the two is
- *  this component's whole behaviour.
- *
- *  `ring` is Mobile5 S1's fourth tile: `box-shadow: inset 0 0 0 1.5px
- *  var(--amber)` and no wash at all. It is how "2 agents whose state nobody
- *  knows" is told apart from "2 things need you" — the same colour, and not the
- *  same kind of fact, which two identical washes side by side would deny. */
-export function Counter({ value, label, tone, ring, onPress, style }: {
-  value: number | string;
-  label: string;
-  /** What it is a count of. Ignored while the count is 0. */
-  tone?: Tone;
-  /** Outlined in its tone rather than washed with it. */
-  ring?: boolean;
-  onPress?: () => void;
-  style?: StyleProp<ViewStyle>;
-}) {
-  const t = useTokens();
-  const zero = value === 0 || value === '0';
-  const col = tone && !zero ? toneColours(t, tone) : null;
-  return (
-    <Tap onPress={onPress}
-      style={[{ flex: 1, borderRadius: RADIUS.tile, paddingTop: 10, paddingHorizontal: 10, paddingBottom: 9,
-                backgroundColor: col && !ring ? col.bg : ring ? 'transparent' : t.s1 },
-              col && ring ? { borderWidth: 1.5, borderColor: col.fg } : null, style]}>
-      <Text mono style={{ fontSize: 26, lineHeight: 26, fontWeight: '500', color: col ? col.fg : zero ? t.ink3 : t.ink }}>
-        {value}
-      </Text>
-      <Text numberOfLines={1} style={{ fontSize: 11.5, fontWeight: '500', marginTop: 8, color: col ? col.fg : t.ink2 }}>
-        {label}
-      </Text>
-    </Tap>
-  );
-}
-
-// ── 9 · section header ──────────────────────────────────────────────────────
+// ── 7 · section header ──────────────────────────────────────────────────────
 
 /** What stands above a run of cards. The frames use two, and they mean
  *  different things:
@@ -897,10 +662,6 @@ export function SheetTitle({ title, note }: { title: string; note?: string }) {
   );
 }
 
-/** Re-exported so a screen that wants the app's plainer sheet bar does not have
- *  to reach past this module for it. */
-export const SheetBar = _SheetBar;
-
 // ── 12 · a row you type into ────────────────────────────────────────────────
 
 /** The one shape no frame draws: a field.
@@ -955,7 +716,3 @@ export function FieldRow({ label, value, onChange, placeholder, keyboard, secret
     </View>
   );
 }
-
-/** The tokens themselves, for the rare place that needs one directly. Anything
- *  that reaches for this and is not a one-off belongs in this file instead. */
-export function useDivan(): Tokens { return useTokens(); }

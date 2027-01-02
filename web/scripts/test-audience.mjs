@@ -19,13 +19,9 @@
  *   · the panel's page draws the switch where there is one, saying which of the
  *     two it is on, and draws nothing where there is none.
  */
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-
-const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const out = join(web, '.test-build', 'audience');
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { build, web } from './mount-panel.mjs';
 
 let failures = 0;
 function ok(name, cond, detail) {
@@ -35,31 +31,10 @@ function ok(name, cond, detail) {
 }
 const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-// ── build: both clients into one tree, as `test-overview.mjs` does ───────────
-
-rmSync(out, { recursive: true, force: true });
-mkdirSync(out, { recursive: true });
-execFileSync(join(web, 'node_modules', '.bin', 'tsc'), [
+const { load } = build('audience', [
   'web/src/lib/divan.ts', 'web/src/lib/project.ts', 'web/src/screens/Project.tsx', 'web/src/vite-env.d.ts',
   'app/src/divan.ts', 'app/src/project.ts',
-  '--outDir', out, '--rootDir', '.',
-  '--target', 'ES2022', '--module', 'ESNext', '--moduleResolution', 'bundler',
-  '--jsx', 'react-jsx', '--strict', '--skipLibCheck',
-], { cwd: resolve(web, '..'), stdio: 'inherit' });
-for (const f of readdirSync(out, { recursive: true, withFileTypes: true })) {
-  if (!f.name.endsWith('.js')) continue;
-  const path = join(f.parentPath ?? f.path, f.name);
-  writeFileSync(path, readFileSync(path, 'utf8')
-    .replace(/(from\s+['"])(\.[^'"]*?)(['"])/g, (m, a, spec, z) => (
-      spec.endsWith('.js') ? m : `${a}${spec}.js${z}`
-    )));
-}
-
-// A picture is a URL to the bundler; to node it is a module that says which.
-mkdirSync(join(out, 'web', 'src', 'assets'), { recursive: true });
-for (const f of readdirSync(join(web, 'src', 'assets'))) {
-  if (f.endsWith('.png')) writeFileSync(join(out, 'web', 'src', 'assets', `${f}.js`), `export default ${JSON.stringify(`/assets/${f}`)};\n`);
-}
+], { cwd: resolve(web, '..') });
 
 const store = new Map();
 globalThis.localStorage = {
@@ -75,7 +50,6 @@ globalThis.window = { matchMedia: () => query, addEventListener() {}, removeEven
 globalThis.matchMedia = globalThis.window.matchMedia;
 globalThis.location = globalThis.window.location;
 
-const load = (p) => import(pathToFileURL(join(out, p)).href);
 const D = await load('web/src/lib/divan.js');
 const PR = await load('web/src/lib/project.js');
 const PD = await load('app/src/divan.js');

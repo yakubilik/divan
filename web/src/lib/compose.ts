@@ -60,18 +60,6 @@ export function defaultProject(view: Pick<DivanView, 'projects'>): string | null
   return named(view, 'divan')?.key ?? null;
 }
 
-// ── where a card is written ─────────────────────────────────────────────────
-
-/** The machine a card is written on and that machine's own id for the product:
- *  one that is answering, failing that the first that has it. */
-export function writer(view: Pick<DivanView, 'hosts'>, p: MergedProject | null):
-  { host: string; project: string } | null {
-  if (!p) return null;
-  const mine = view.hosts.filter((h) => p.ids[h.key]);
-  const h = mine.find((x) => x.reachable) ?? mine[0];
-  return h ? { host: h.key, project: p.ids[h.key] } : null;
-}
-
 // ── the head of the page ────────────────────────────────────────────────────
 
 /** `Good evening.` by the reader's own clock. No name: nothing a computer
@@ -92,15 +80,6 @@ export function summary(view: Pick<DivanView, 'totals'>): { key: string; n: numb
     { key: 'working', n: running, text: running === 0 ? t('composeNothingWorking') : t('nWorking', { n: running }) },
     { key: 'stuck', n: stuck, text: stuck === 0 ? t('composeNothingIsStuck') : t('nStuck', { n: stuck }) },
   ];
-}
-
-/** `Quiet for 5 weeks. Nothing queued.` — a dormant product's line, from the
- *  age of its newest commit. */
-export function quietFor(seconds: number, queued: number): string {
-  const days = Math.floor(seconds / 86400);
-  const span = days >= 60 ? t('nMonths', { n: Math.floor(days / 30) })
-    : days >= 14 ? t('nWeeks', { n: Math.floor(days / 7) }) : t('nDays', { n: days });
-  return t('composeQuietFor', { span, v1: queued ? t('nQueuedSentence', { n: queued }) : t('composeNothingQueued') });
 }
 
 /** A short age for a tile's corner: `14m`, `3h`, `5w`, `2mo`. */

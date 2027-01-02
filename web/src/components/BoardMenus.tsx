@@ -12,8 +12,9 @@
  *  of the pill's own top-left corner. With reduced motion asked for, and in a
  *  document that cannot measure, the same controls switch without the liquid.
  */
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Liquid } from 'liquid-gooey';
+import { useDismiss } from '../lib/use-dismiss';
 import {
   AGENT, BOARD_STATES, COLUMN_ICON, FILTER_FIELDS, NOBODY, NO_FILTER, ORDERS, PRIORITIES, PROPERTIES, labelsOn, priorityName,
   stateName, toggled, type BoardFilter, type BoardOrder, type BoardProperty, type FilterField,
@@ -172,28 +173,10 @@ function PillMenu({ name, label, icon, width, dot, layer, children }: {
     setOpen(!open);
   };
 
-  useEffect(() => {
-    if (!open) return undefined;
-    const away = (e: MouseEvent) => {
-      if (!slot.current?.contains(e.target as Node)) setOpen(false);
-    };
-    // Caught before anything else hears it: the Esc that puts the menu away is
-    // not also the one that closes what is under it.
-    const esc = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopPropagation();
-      setOpen(false);
-      head.current?.focus();
-    };
-    window.addEventListener('mousedown', away);
-    window.addEventListener('keydown', esc, true);
-    window.addEventListener('resize', measureRoom);
-    return () => {
-      window.removeEventListener('mousedown', away);
-      window.removeEventListener('keydown', esc, true);
-      window.removeEventListener('resize', measureRoom);
-    };
+  useDismiss(open, () => setOpen(false), {
+    ref: slot,
+    restoreFocus: () => head.current,
+    onResize: measureRoom,
   });
 
   const vh = typeof window === 'undefined' ? 0 : window.innerHeight;
