@@ -5667,7 +5667,7 @@ class Server:
         if (switching_provider and "gemini" in (provider, prev["provider"])) or (moved and provider == "gemini"):
             # Also with no note: one still waiting from the move before is
             # about another tool (Claude to Gemini, and back before it ran).
-            live = self.sessions.peek(cid)
+            live = self.sessions.get(cid) if handoff else self.sessions.peek(cid)
             if live:
                 live.hand_off(handoff)
         s = self.sessions.peek(cid)
