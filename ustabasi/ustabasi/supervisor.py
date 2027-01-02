@@ -1842,7 +1842,7 @@ def _claude_account_blocked_until(
         at = r.get("at")
         if resets_at is not None and resets_at <= now:
             continue
-        if resets_at is None and (not isinstance(at, (int, float)) or now - float(at) > 3600):
+        if isinstance(at, (int, float)) and not isinstance(at, bool) and now - float(at) > 7 * 24 * 3600:
             continue
         status = str(r.get("status") or "").lower()
         util = _norm_util(r.get("utilization"))

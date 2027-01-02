@@ -1389,27 +1389,25 @@ def wants_chat(kind: str) -> bool:
 
 def _queue_config(path: str | None = None) -> dict:
     """The queue's config.json: `USTABASI_CONFIG`, its state folder's, or the
-    one beside its CLI, in that order (or `path` alone when given); empty when
-    there is none."""
+    one beside its CLI — the first file that exists (or `path` alone when
+    given); empty when there is none."""
     if path is not None:
-        candidates = [Path(path)]
+        candidates = [Path(path).expanduser()]
     else:
-        candidates = [STATE_DIR / "config.json", CLI.parent.parent / "config.json"]
         env = (os.environ.get("USTABASI_CONFIG") or "").strip()
-        if env:
-            env_path = Path(env).expanduser()
-            if (env_path.parent.resolve() == STATE_DIR.resolve()
-                    or not (env_path.parent / "ustabasi.db").exists()):
-                candidates.insert(0, env_path)
-    out: dict = {}
-    for p in reversed(candidates):
+        candidates = ([Path(env).expanduser()] if env else []) + [
+            STATE_DIR / "config.json",
+            CLI.parent.parent / "config.json",
+        ]
+    for p in candidates:
+        if not p.is_file():
+            continue
         try:
             raw = json.loads(p.read_text())
-            if isinstance(raw, dict):
-                out.update(raw)
         except (OSError, ValueError):
-            pass
-    return out
+            return {}
+        return raw if isinstance(raw, dict) else {}
+    return {}
 
 
 def owner_language() -> str:

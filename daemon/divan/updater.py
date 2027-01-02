@@ -304,7 +304,16 @@ def _keep_assets(tmp: Path, now: float) -> dict[str, float]:
     return kept
 
 
-async def build_panel(root: Path) -> tuple[bool, str]:
+def _panel_stamp_raw() -> str | None:
+    if not (PANEL_DIR / "index.html").is_file():
+        return None
+    try:
+        return (PANEL_DIR / STAMP).read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
+async def build_panel(root: Path, *, if_stale: bool = False) -> tuple[bool, str]:
     """`npm run build`, into a directory nobody is serving yet.
 
     Vite empties its output directory before it writes to it. Building straight
@@ -329,16 +338,28 @@ async def build_panel(root: Path) -> tuple[bool, str]:
             return 1, str(exc)[:300]
 
     PANEL_DIR.parent.mkdir(parents=True, exist_ok=True)
-    lock_fh = None
+    stamp_before = _panel_stamp_raw()
     try:
         import fcntl
-        lock_fh = open(PANEL_DIR.parent / ".panel-build.lock", "a+")
-        await asyncio.to_thread(fcntl.flock, lock_fh, fcntl.LOCK_EX)
     except ImportError:
-        pass
+        fcntl = None  # type: ignore[assignment]
 
+    lock_fh = open(PANEL_DIR.parent / ".panel-build.lock", "a+") if fcntl is not None else None
     tmp = PANEL_DIR.parent / f"webui.build-{int(time.time())}-{os.getpid()}"
     try:
+        if fcntl is not None and lock_fh is not None:
+            while True:
+                try:
+                    fcntl.flock(lock_fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    await asyncio.sleep(0.05)
+
+        if if_stale or _panel_stamp_raw() != stamp_before:
+            current = await panel_state(root)
+            if current.get("stale") is False:
+                return True, str(current.get("sha") or "")[:7]
+
         for stale in PANEL_DIR.parent.glob("webui.build-*"):
             shutil.rmtree(stale, ignore_errors=True)
 
@@ -729,7 +750,7 @@ class Updater:
                     # Nothing is mounted at "/" when the daemon started without
                     # a panel, so building one is not enough to serve it.
                     unserved = not panel.get("built")
-                    ok, detail = await build_panel(self.root)
+                    ok, detail = await build_panel(self.root, if_stale=True)
                     web = {"rebuilt": ok, "commit": detail if ok else None,
                            "error": None if ok else detail}
                     if ok:

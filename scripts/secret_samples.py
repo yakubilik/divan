@@ -12,10 +12,16 @@ _PEM_VAL = (
     "MIIEfake" + _FILL + "\n" + _FILL + "\n"
     "-----END RSA " + _PEM_TAG
 )
+_PKCS8_VAL = (
+    "-----BEGIN PKCS8 " + _PEM_TAG + "\n"
+    "abcdef\n"
+    "-----END PKCS8 " + _PEM_TAG
+)
 
 # (label, sample_text, secret_value)
 SECRET_SAMPLES: tuple[tuple[str, str, str], ...] = (
     ("pem", f"key:\n{_PEM_VAL}\ndone", _PEM_VAL),
+    ("pem_pkcs8", f"key:\n{_PKCS8_VAL}\ndone", _PKCS8_VAL),
     ("anthropic", "use " + "sk-ant-api03-" + _FILL[:30] + " now", "sk-ant-api03-" + _FILL[:30]),
     ("openai_proj", "use " + "sk-proj-" + _FILL[:32] + " now", "sk-proj-" + _FILL[:32]),
     ("openai_classic", "use " + "sk-" + _FILL[:24] + " now", "sk-" + _FILL[:24]),
@@ -43,6 +49,7 @@ SECRET_SAMPLES: tuple[tuple[str, str, str], ...] = (
      "eyJhbGciOiJIUzI1NiJ9." + "eyJzdWIiOiJmYWtlIn0." + _FILL[:20]),
     ("labelled_secret", 'config has "client_secret": "' + _FILL[4:24] + '" set', _FILL[4:24]),
     ("labelled_password", "login password: " + "Hunter22!", "Hunter22!"),
+    ("short_password", "login password=" + "asd1", "asd1"),
     ("apppassword", "gmail app password: " + "abcd efgh ijkl mnop", "abcd efgh ijkl mnop"),
     ("unlock_keychain", "security unlock-keychain -p " + "'Asd123!'" + " login.keychain", "Asd123!"),
     ("sudo_stdin", "echo " + "Hunter9!" + " | sudo -S ls", "Hunter9!"),

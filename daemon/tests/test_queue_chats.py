@@ -47,6 +47,7 @@ QUEUE = Path(tempfile.mkdtemp(prefix="divan-queuechat-q-"))
 os.environ["DIVAN_HOME"] = HOME
 os.environ["USTABASI_STATE_DIR"] = str(QUEUE / "state")
 os.environ["USTABASI_CLI"] = str(QUEUE / "bin" / "ustabasi")
+os.environ.pop("USTABASI_CONFIG", None)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from divan import accounts as acct  # noqa: E402
@@ -102,6 +103,7 @@ def world(monkeypatch):
     (root / "loose").mkdir()
     # Another test file may have imported the daemon first, with its own
     # environment: the queue and the notice store are pointed here outright.
+    monkeypatch.delenv("USTABASI_CONFIG", raising=False)
     monkeypatch.setattr(u, "STATE_DIR", QUEUE / "state")
     monkeypatch.setattr(u, "DB_PATH", QUEUE / "state" / "ustabasi.db")
     monkeypatch.setattr(u, "CLI", QUEUE / "bin" / "ustabasi")
@@ -718,3 +720,30 @@ def test_a_notice_left_unanswered_is_shown(world):
     srv.db.append_event(cid, "pool.exhausted", {})
     asyncio.run(srv._surface_notices())
     assert srv.db.get_chat(cid)["archived"] == 0
+
+
+def test_queue_config_prefers_ustabasi_config_without_leaking_cli_keys(tmp_path, monkeypatch):
+    custom_q = tmp_path / "custom_queue"
+    state_q = tmp_path / "default_state"
+    cli_repo = tmp_path / "cli_repo"
+    for d in (custom_q, state_q, cli_repo / "bin"):
+        d.mkdir(parents=True)
+    # A real queue folder has ustabasi.db right beside its config.json while STATE_DIR differs.
+    sqlite3.connect(custom_q / "ustabasi.db").close()
+    (custom_q / "config.json").write_text(json.dumps({"chat_first_minutes": 12, "slots": 3}))
+    (state_q / "config.json").write_text(json.dumps({"owner_language": "fr", "slots": 9}))
+    (cli_repo / "config.json").write_text(json.dumps({
+        "owner_language": "de", "chat_first_minutes": 99, "slots": 7,
+    }))
+
+    monkeypatch.setattr(u, "STATE_DIR", state_q)
+    monkeypatch.setattr(u, "CLI", cli_repo / "bin" / "ustabasi")
+    monkeypatch.setenv("USTABASI_CONFIG", str(custom_q / "config.json"))
+    assert u._queue_config() == {"chat_first_minutes": 12, "slots": 3}
+    assert u.chat_first_minutes() == 12.0
+    assert u.owner_language() == ""
+
+    # When USTABASI_CONFIG is unset, STATE_DIR/config.json wins whole over CLI's config.json.
+    monkeypatch.delenv("USTABASI_CONFIG", raising=False)
+    assert u._queue_config() == {"owner_language": "fr", "slots": 9}
+    assert u.chat_first_minutes() == float(u.CHAT_FIRST_MINUTES)

@@ -220,7 +220,7 @@ def build_panel(head: str) -> None:
         sys.path.insert(0, str(daemon_src))
     from divan import updater
     updater.PANEL_DIR = PANEL
-    ok, detail = asyncio.run(updater.build_panel(REPO))
+    ok, detail = asyncio.run(updater.build_panel(REPO, if_stale=True))
     if not ok:
         fail(detail)
     print(f"panel built at {head[:7]}", flush=True)

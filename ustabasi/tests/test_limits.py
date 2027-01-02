@@ -429,9 +429,10 @@ class SharedClaudeLimitTableTest(unittest.TestCase):
             conn.execute("CREATE TABLE limits (account_key TEXT, window TEXT, payload TEXT, at REAL)")
             for row in case["windows"]:
                 payload = {k: v for k, v in row.items() if k not in ("window", "at")}
+                at_val = row["at"] if "at" in row else now_t
                 conn.execute(
                     "INSERT INTO limits VALUES (?, ?, ?, ?)",
-                    ("acct-2", row["window"], _json.dumps(payload), row.get("at", now_t)),
+                    ("acct-2", row["window"], _json.dumps(payload), at_val),
                 )
             conn.commit()
             conn.close()

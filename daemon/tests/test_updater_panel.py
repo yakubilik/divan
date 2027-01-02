@@ -147,3 +147,81 @@ def test_interrupted_panel_build_cleans_staging_and_is_gitignored(tmp_path, monk
 
     asyncio.run(go())
     assert not list(panel_parent.glob("webui.build-*"))
+
+
+def test_concurrent_panel_build_skips_freshened_panel_and_closes_lock_on_cancel(tmp_path, monkeypatch):
+    import builtins
+    import fcntl
+
+    root, bin_dir = tmp_path / "repo", tmp_path / "bin"
+    (root / "web").mkdir(parents=True)
+    (root / "web" / "package.json").write_text("{}")
+    bin_dir.mkdir()
+    panel_parent = tmp_path / "divan_pkg"
+    panel_parent.mkdir()
+    monkeypatch.setattr(upd, "PANEL_DIR", panel_parent / "webui")
+
+    async def revision(_root):
+        return {"sha": "abc1234567"}
+    monkeypatch.setattr(upd, "revision", revision)
+
+    entered = tmp_path / "entered"
+    release_gate = tmp_path / "release"
+    runs_log = tmp_path / "runs.log"
+    npm = bin_dir / "npm"
+    npm.write_text(
+        "#!/bin/sh\n"
+        '[ "$1" = run ] || exit 0\n'
+        f'echo build >> "{runs_log}"\n'
+        f'touch "{entered}"\n'
+        f'while [ ! -e "{release_gate}" ]; do sleep 0.02; done\n'
+        'mkdir -p "$5/assets"\n'
+        'echo page > "$5/index.html"\n'
+    )
+    npm.chmod(0o755)
+    monkeypatch.setattr(upd.shutil, "which", lambda name: str(npm) if name == "npm" else None)
+
+    opened_locks = []
+    real_open = builtins.open
+
+    def tracking_open(file, *args, **kwargs):
+        fh = real_open(file, *args, **kwargs)
+        if Path(file).name == ".panel-build.lock":
+            opened_locks.append(fh)
+        return fh
+
+    monkeypatch.setattr(builtins, "open", tracking_open)
+
+    async def concurrent():
+        t1 = asyncio.create_task(upd.build_panel(root))
+        while not entered.exists():
+            await asyncio.sleep(0.02)
+        t2 = asyncio.create_task(upd.build_panel(root))
+        await asyncio.sleep(0.1)
+        release_gate.write_text("go")
+        r1, r2 = await asyncio.gather(t1, t2)
+        assert r1 == (True, "abc1234") and r2 == (True, "abc1234")
+        r3 = await upd.build_panel(root, if_stale=True)
+        assert r3 == (True, "abc1234")
+
+    asyncio.run(concurrent())
+    assert runs_log.read_text().splitlines() == ["build"]
+    assert all(fh.closed for fh in opened_locks)
+
+    # Cancelling while waiting on an externally held lock closes .panel-build.lock cleanly.
+    opened_locks.clear()
+    lock_path = panel_parent / ".panel-build.lock"
+    holder = real_open(lock_path, "a+")
+    fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        async def cancelled():
+            task = asyncio.create_task(upd.build_panel(root))
+            await asyncio.sleep(0.12)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+        asyncio.run(cancelled())
+    finally:
+        holder.close()
+    assert len(opened_locks) == 1 and opened_locks[0].closed

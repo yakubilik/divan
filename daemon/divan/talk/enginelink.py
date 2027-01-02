@@ -65,8 +65,6 @@ class EngineCall:
         except (asyncio.IncompleteReadError, ConnectionError, OSError):
             return
 
-    first_event = _first_event
-
     def close(self) -> None:
         try:
             self.op("close")

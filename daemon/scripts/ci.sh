@@ -44,6 +44,7 @@ export DIVAN_HOME="$SCRATCH/home" TMPDIR="$SCRATCH/tmp"
 # (agent_memory.py), and the person's own ~/.hermes is not the tests'.
 export HERMES_HOME="$SCRATCH/hermes"
 unset DIVAN_KEYCHAIN   # a person daemon's keychain file (divan/keychain.py) is not the tests'
+unset USTABASI_CONFIG USTABASI_STATE_DIR USTABASI_CLI USTABASI_NOTICE_ACCOUNTS
 export DIVAN_LANG_DIR="$SCRATCH/lang" DIVAN_SHARED_LANG_DIR="$SCRATCH/shared-lang"
 export DIVAN_BRAND_DIR="$SCRATCH/brand" DIVAN_SHARED_BRAND_DIR="$SCRATCH/shared-brand"
 export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"

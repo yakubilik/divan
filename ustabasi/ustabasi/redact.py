@@ -18,8 +18,8 @@ MASK = "«redacted»"
 
 # a PEM block, however many lines it spans. Its body never holds five dashes in a row, so
 # a run of BEGIN lines without an END is read once, not once from each of them.
-_PEM = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?>[^-]*(?:-(?!----)[^-]*)*)"
-                  r"-----END [A-Z ]*PRIVATE KEY-----")
+_PEM = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?>[^-]*(?:-(?!----)[^-]*)*)"
+                  r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
 
 _CREDENTIAL_WORDS = (r"(?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|token|secret"
                      r"|password|passwd|pwd|credential|bearer|private[_-]?key)")
@@ -29,7 +29,7 @@ _CREDENTIAL_WORDS = (r"(?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|tok
 # where a word does: a long line is then read once, not once from every place in it.
 _LABELLED = re.compile(
     r"(?i)(?<![A-Za-z0-9_])([A-Za-z0-9_]{0,64}" + _CREDENTIAL_WORDS + r"[A-Za-z0-9_]{0,64})"
-    r"(['\"]?\s*[:=]\s*|\s+is\s+)(['\"]?)([^\s'\",;]{6,})")
+    r"(['\"]?\s*[:=]\s*|\s+is\s+)(['\"]?)([^\s'\",;]{4,})")
 
 # an HTTP credential after its header or scheme, whatever its shape: "Authorization: Bearer
 # 9f8e…", "Authorization: token …", "Bearer tok_…", "Basic dXNlcjpwYXNz"

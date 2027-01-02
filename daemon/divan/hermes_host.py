@@ -170,7 +170,7 @@ KEY_SHAPES = re.compile(
     r"(?:api[_\-]?key|secret|access[_\-]?token|auth[_\-]?token)[A-Za-z0-9_\-]{0,64}"
     r"['\"]?\s*[:=]\s*['\"]?[A-Za-z0-9_\-/+=.]{12,})"
     r"|(?i:(?<![A-Za-z0-9_\-])[A-Za-z0-9_\-]{0,64}(?:passw(?:or)?d|passwd|pwd)[A-Za-z0-9_\-]{0,64}"
-    r"['\"]?\s*[:=]\s*['\"]?(?=\S*[0-9!@#$%^&*+=?])(?!\$)\S{6,})")
+    r"['\"]?\s*[:=]\s*['\"]?(?=\S*[0-9!@#$%^&*+=?])(?!\$)\S{4,})")
 
 NOTE_DESCRIPTION = (
     "Leave one short note for everybody who works on {name}. Every night the notes are worked into "
