@@ -186,7 +186,7 @@ const KEPT = [
   ['src/screens/LoginSheet.tsx', 'a sign-in sheet waiting', 'function Waiting('],
   ['src/screens/LoginSheet.tsx', 'the sign-in finishing', "t('preferenWaitingForYouTo')"],
   ['src/screens/LoginSheet.tsx', 'the sign-in being prepared', "t('preferenPreparingTheSignIn')"],
-  ['src/screens/Preferences.tsx', 'the accounts loading', 'slot.loading.accounts &&'],
+  ['src/screens/PrefsAccounts.tsx', 'the accounts loading', 'slot.loading.accounts &&'],
   ['src/screens/Screen.tsx', 'the first frame of a shared screen', 'live && !slots[front] && !error &&'],
   ['src/screens/Update.tsx', 'the machines being read', "t('updateEachCardWasRead')"],
   ['src/screens/Ustabasi.tsx', 'the queue being read', "tl('ustabasiReadingTheQueue')"],
