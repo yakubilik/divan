@@ -19,10 +19,93 @@ export PATH=/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin
 
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 load_site
+if [ -n "${DIVAN_PEOPLE_CONF:-}" ] && [ "$(id -u)" != 0 ]; then
+  HELPER=${DIVAN_PEOPLE_HELPER:-$HELPER}
+  [ -z "${DIVAN_PEOPLE_PATH:-}" ] || export PATH="$DIVAN_PEOPLE_PATH:$PATH"
+fi
+HELPER_TIMEOUT=${UPDATE_PEOPLE_TIMEOUT:-300}
 SRC=$CHECKOUT
 DST=$CODE
 LOG=${UPDATE_PEOPLE_LOG:-$STATE/update-people.log}
 say() { echo "$(stamp) $*" >> "$LOG"; }
+
+# Run a helper call in its own process group with a hard time limit, so one
+# person's hung process never holds up updates for everybody else. When the
+# caller is non-root and the child is setuid sudo, kill returns EPERM: WNOHANG
+# and owned output pipes ensure the caller still moves on with exit 124.
+TIMED_PERL='
+  use POSIX qw(:sys_wait_h);
+  my $limit = shift @ARGV;
+  pipe(my $or, my $ow) or die "pipe: $!";
+  pipe(my $er, my $ew) or die "pipe: $!";
+  my $p = fork();
+  die "fork: $!" unless defined $p;
+  if ($p == 0) {
+    POSIX::setsid() >= 0 or die "setsid: $!";
+    close $or; close $er;
+    open(STDOUT, ">&", $ow) or POSIX::_exit(126);
+    open(STDERR, ">&", $ew) or POSIX::_exit(126);
+    close $ow; close $ew;
+    exec @ARGV or POSIX::_exit(127);
+  }
+  close $ow; close $ew;
+  if ($limit > 0) {
+    $SIG{ALRM} = sub {
+      kill "TERM", -$p;
+      kill "CONT", -$p;
+      select(undef, undef, undef, 0.2);
+      kill "KILL", -$p;
+      for (1..6) {
+        last if waitpid($p, WNOHANG) != 0;
+        select(undef, undef, undef, 0.05);
+      }
+      POSIX::_exit(124);
+    };
+    alarm($limit);
+  }
+  my %open = (fileno($or) => [$or, \*STDOUT], fileno($er) => [$er, \*STDERR]);
+  my ($reaped, $status) = (0, 0);
+  while (keys %open) {
+    my $rin = "";
+    for my $fd (keys %open) { vec($rin, $fd, 1) = 1; }
+    my $n = select(my $rout = $rin, undef, undef, $reaped ? 0 : 0.1);
+    if ($n > 0) {
+      for my $fd (keys %open) {
+        next unless vec($rout, $fd, 1);
+        my $buf = "";
+        my $r = sysread($open{$fd}[0], $buf, 4096);
+        if (!$r) {
+          close $open{$fd}[0];
+          delete $open{$fd};
+        } else {
+          my $off = 0;
+          while ($off < $r) {
+            my $w = syswrite($open{$fd}[1], $buf, $r - $off, $off);
+            last unless defined $w && $w > 0;
+            $off += $w;
+          }
+        }
+      }
+    } elsif ($reaped) {
+      for my $fd (keys %open) { close $open{$fd}[0]; }
+      %open = ();
+    }
+    if (!$reaped && waitpid($p, WNOHANG) > 0) {
+      $reaped = 1;
+      $status = $?;
+    }
+  }
+  if (!$reaped) {
+    while (waitpid($p, 0) < 0) {}
+    $status = $?;
+  }
+  alarm(0);
+  exit(($status & 127) ? (128 + ($status & 127)) : ($status >> 8));
+'
+run_timed() {
+  local limit=$1; shift
+  /usr/bin/perl -e "$TIMED_PERL" "$limit" "$@"
+}
 
 # The root helpers and site.conf, against what the checkout would install:
 # one log line when that changes, none while it stays the same.
@@ -111,37 +194,81 @@ mirrors || say "mirrors: the step did not finish"
 # update rather than in its way, one at a time per person, with a few lines of
 # the log, and nothing is asked of a helper installed before it knew
 # the command (root_drift says when to install).
-helper_usage=$(sudo -n "$HELPER" 2>&1 || true)
+helper_usage=$(run_timed "$HELPER_TIMEOUT" sudo -n "$HELPER" 2>&1 || true)
 if [ "${1:-}" != mirrors ] && [[ "$helper_usage" == *"repos NAME"* ]]; then
-  for name in $(sudo -n "$HELPER" list | awk '{print $1}'); do
+  for name in $(run_timed "$HELPER_TIMEOUT" sudo -n "$HELPER" list 2>/dev/null | awk '{print $1}' || true); do
+    [[ "$name" =~ ^[a-z][a-z0-9]{1,14}$ ]] || continue
     lock="$STATE/repos-$name.lock"
     find "$lock" -maxdepth 0 -mmin +60 -exec rmdir {} \; 2>/dev/null || true
     mkdir "$lock" 2>/dev/null || continue           # their last one is still going
     # A session of its own: launchd ends what is left in the job's group.
     /usr/bin/perl -e 'use POSIX; POSIX::setsid(); exec @ARGV or die' /bin/sh -c '
-      { sudo -n "$1" repos "$2" 2>&1 || echo "repos of $2 not refreshed"; } |
+      { /usr/bin/perl -e "$6" "$5" sudo -n "$1" repos "$2" 2>&1 || echo "repos of $2 not refreshed"; } |
         head -c 2000 | sed "s/^/$(date "+%Y-%m-%d %H:%M:%S") /" >>"$3"
-      rmdir "$4"' sh "$HELPER" "$name" "$LOG" "$lock" </dev/null >/dev/null 2>&1 &
+      rmdir "$4"' sh "$HELPER" "$name" "$LOG" "$lock" "$HELPER_TIMEOUT" "$TIMED_PERL" </dev/null >/dev/null 2>&1 &
   done
 fi
 [ "${1:-}" = mirrors ] && exit 0
 
-# The panel is build output, not in git: always the one the admin's daemon built.
-rsync -a --delete "$SRC/daemon/divan/webui/" "$DST/daemon/divan/webui/"
-
 cd "$DST"
 old=$(git rev-parse HEAD)
 new=$(git -C "$SRC" rev-parse HEAD)
+AHEAD_FILE="$STATE/update-people.ahead"
+DEPS_OWED="$STATE/update-people.deps-owed"
 divan_moved=0
+ahead=0
 if [ "$old" != "$new" ]; then
   if [ -n "$(git status --porcelain)" ]; then say "$DST has local changes; not updating"; root_drift; exit 1; fi
-  git fetch -q "$SRC" main
-  if ! git merge -q --ff-only "$new" 2>>"$LOG"; then say "cannot fast-forward $old -> $new"; root_drift; exit 1; fi
-  if git diff --name-only "$old" "$new" | grep -q -x 'daemon/pyproject.toml'; then
-    daemon/.venv/bin/pip install -q -e daemon >>"$LOG" 2>&1 || say "pip install failed"
+  git fetch -q "$SRC" HEAD 2>>"$LOG" || git fetch -q "$SRC" main 2>>"$LOG" || true
+  if git merge-base --is-ancestor "$new" "$old" 2>/dev/null; then
+    ahead=1
+    pair="$old $new"
+    was_ahead=""
+    [ -f "$AHEAD_FILE" ] && was_ahead=$(cat "$AHEAD_FILE")
+    if [ "$was_ahead" != "$pair" ]; then
+      printf '%s' "$pair" > "$AHEAD_FILE"
+      say "shared code (${old:0:8}) is ahead of checkout (${new:0:8}); waiting for checkout to catch up"
+    fi
+  else
+    if ! git merge-base --is-ancestor "$old" "$new" 2>/dev/null; then
+      say "cannot fast-forward $old -> $new"
+      root_drift
+      exit 1
+    fi
+    if git diff --name-only "$old" "$new" | grep -q -x 'daemon/pyproject.toml'; then
+      : > "$DEPS_OWED"
+    fi
+    if ! git merge -q --ff-only "$new" 2>>"$LOG"; then
+      say "cannot fast-forward $old -> $new"
+      root_drift
+      exit 1
+    fi
+    after=$(git rev-parse HEAD)
+    if [ "$after" != "$old" ]; then
+      rm -f "$AHEAD_FILE"
+      say "updated ${old:0:8} -> ${after:0:8}"
+      divan_moved=1
+    fi
   fi
-  say "updated ${old:0:8} -> ${new:0:8}"
-  divan_moved=1
+else
+  rm -f "$AHEAD_FILE"
+fi
+
+# The panel is build output, not in git: always the one the admin's daemon built,
+# unless the admin's checkout moved back behind the shared copy.
+if [ "$ahead" = 0 ] && [ -d "$SRC/daemon/divan/webui" ]; then
+  mkdir -p "$DST/daemon/divan/webui"
+  rsync -a --delete "$SRC/daemon/divan/webui/" "$DST/daemon/divan/webui/"
+fi
+
+if [ -f "$DEPS_OWED" ]; then
+  if daemon/.venv/bin/pip install -q -e daemon >>"$LOG" 2>&1; then
+    rm -f "$DEPS_OWED"
+    say "dependencies installed"
+    divan_moved=1
+  else
+    say "pip install failed; holding restarts until dependencies install"
+  fi
 fi
 
 # The agent SDK carries the Claude CLI every chat runs, and with it the model
@@ -240,10 +367,84 @@ if [ -d "$HDST/hermes-agent" ] && [ -w "$HDST" ]; then
 fi
 
 root_drift
-[ "$divan_moved" = 1 ] || [ "$hermes_moved" = 1 ] || exit 0
-for name in $(sudo -n "$HELPER" list | awk '{print $1}'); do
-  if [ "$hermes_moved" = 1 ]; then
-    sudo -n "$HELPER" hermes "$name" >>"$LOG" 2>&1 || say "hermes home of $name not refreshed"
+
+OWED_RESTART="$STATE/owed-restart"
+OWED_HERMES="$STATE/owed-hermes"
+mkdir -p "$OWED_RESTART" "$OWED_HERMES"
+
+has_owed() {
+  local f
+  for f in "$OWED_HERMES"/* "$OWED_RESTART"/* "$STATE/update-people.hermes-owed-all" "$STATE/update-people.restart-owed-all"; do
+    [ -f "$f" ] && return 0
+  done
+  return 1
+}
+
+[ "$divan_moved" = 1 ] || [ "$hermes_moved" = 1 ] || has_owed || exit 0
+
+people_names=""
+list_ok=0
+if raw_list=$(run_timed "$HELPER_TIMEOUT" sudo -n "$HELPER" list 2>>"$LOG"); then
+  list_ok=1
+  people_names=$(printf '%s\n' "$raw_list" | awk '{print $1}')
+else
+  say "could not list people"
+fi
+
+if [ "$divan_moved" = 1 ] || [ "$hermes_moved" = 1 ]; then
+  if [ "$list_ok" = 1 ]; then
+    for name in $people_names; do
+      [[ "$name" =~ ^[a-z][a-z0-9]{1,14}$ ]] || continue
+      [ "$hermes_moved" = 1 ] && : > "$OWED_HERMES/$name"
+      : > "$OWED_RESTART/$name"
+    done
+  else
+    [ "$hermes_moved" = 1 ] && : > "$STATE/update-people.hermes-owed-all"
+    : > "$STATE/update-people.restart-owed-all"
   fi
-  sudo -n "$HELPER" restart "$name" >>"$LOG" 2>&1 || say "could not restart $name"
+fi
+
+if [ "$list_ok" = 1 ]; then
+  if [ -f "$STATE/update-people.hermes-owed-all" ] || [ -f "$STATE/update-people.restart-owed-all" ]; then
+    for name in $people_names; do
+      [[ "$name" =~ ^[a-z][a-z0-9]{1,14}$ ]] || continue
+      [ -f "$STATE/update-people.hermes-owed-all" ] && : > "$OWED_HERMES/$name"
+      [ -f "$STATE/update-people.restart-owed-all" ] && : > "$OWED_RESTART/$name"
+    done
+    rm -f "$STATE/update-people.hermes-owed-all" "$STATE/update-people.restart-owed-all"
+  fi
+  active=" $(printf '%s\n' $people_names | tr '\n' ' ') "
+  for dir in "$OWED_HERMES" "$OWED_RESTART"; do
+    for f in "$dir"/*; do
+      [ -f "$f" ] || continue
+      name=$(basename "$f")
+      case "$active" in *" $name "*) ;; *) rm -f "$f" ;; esac
+    done
+  done
+fi
+
+for f in "$OWED_HERMES"/*; do
+  [ -f "$f" ] || continue
+  name=$(basename "$f")
+  [[ "$name" =~ ^[a-z][a-z0-9]{1,14}$ ]] || { rm -f "$f"; continue; }
+  if run_timed "$HELPER_TIMEOUT" sudo -n "$HELPER" hermes "$name" >>"$LOG" 2>&1; then
+    rm -f "$f"
+  else
+    say "hermes home of $name not refreshed"
+  fi
+done
+
+if [ -f "$DEPS_OWED" ]; then
+  exit 0
+fi
+
+for f in "$OWED_RESTART"/*; do
+  [ -f "$f" ] || continue
+  name=$(basename "$f")
+  [[ "$name" =~ ^[a-z][a-z0-9]{1,14}$ ]] || { rm -f "$f"; continue; }
+  if run_timed "$HELPER_TIMEOUT" sudo -n "$HELPER" restart "$name" >>"$LOG" 2>&1; then
+    rm -f "$f"
+  else
+    say "could not restart $name"
+  fi
 done

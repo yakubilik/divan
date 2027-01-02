@@ -72,6 +72,9 @@ CUT_BACK_WINDOWS = 125     # a longer turn is cut at its quietest place in the l
 MAX_PARTS = 8              # and after this many cuts (nearly four minutes of unbroken sound) it is taken as it is
 ON, OFF = 0.5, 0.35
 MIN_SPEECH_MS = 200
+QUIET_GAP_S = 0.16         # no frames arriving after speech (a muted line): wall-clock silence follows
+MAX_SAY_CHARS = 2000       # spoken utterances stay bounded on a shared engine
+SAY_CHUNK_CHARS = 240      # and yield the GPU thread between clauses so hearing is never starved
 # The recogniser's hint (the names of the chats and projects) helps it spell
 # names, but it costs a short answer its confidence and even its words: a
 # call's "yes" was heard at -1.02 with a hint ending in a clipped chat title
@@ -247,6 +250,33 @@ def _echo_of(heard: str, spoken: str) -> bool:
     return best >= 0.7
 
 
+def _trim_say(text: str) -> str:
+    if len(text) <= MAX_SAY_CHARS:
+        return text
+    cut = text.rfind(" ", 0, MAX_SAY_CHARS)
+    return text[:cut if cut > MAX_SAY_CHARS // 2 else MAX_SAY_CHARS]
+
+
+def _say_clauses(text: str) -> list[str]:
+    pieces: list[str] = []
+    for part in re.split(r"(?<=[.!?…;:\n])\s+", text.strip()):
+        while len(part) > SAY_CHUNK_CHARS:
+            cut = part.rfind(" ", 0, SAY_CHUNK_CHARS)
+            if cut <= 0:
+                cut = SAY_CHUNK_CHARS
+            pieces.append(part[:cut].strip())
+            part = part[cut:].lstrip()
+        if part:
+            pieces.append(part)
+    out: list[str] = []
+    for piece in pieces:
+        if out and len(out[-1]) + 1 + len(piece) <= SAY_CHUNK_CHARS:
+            out[-1] = out[-1] + " " + piece
+        else:
+            out.append(piece)
+    return out
+
+
 class Line:
     """One call."""
 
@@ -300,9 +330,12 @@ class Line:
         self.gate.set()
         self.speaker: asyncio.Task | None = None
         self.say_q: asyncio.Queue = asyncio.Queue()
+        self.last_feed = 0.0
+        self._quiet_wake = asyncio.Event()
         self.tasks: set[asyncio.Task] = set()
         self.closed = False
         self._spawn(self._say_loop())
+        self._spawn(self._quiet_loop())
 
     # ── plumbing ──────────────────────────────────────────────────────────
     def _spawn(self, coro) -> asyncio.Task:
@@ -331,12 +364,48 @@ class Line:
         pcm = self.dec.decode(packet[:wire.MAX_PACKET])[:wire.DOWN_RATE // 10]   # one packet is 20 ms; never more than 100
         if not len(pcm):
             return
+        self.last_feed = time.monotonic()
         self.t_end = t_ms + len(pcm) * 1000 // models.RATE
         self.rest = np.concatenate([self.rest, pcm.astype(np.float32) / 32768.0])
         n = models.Vad.WINDOW
         while len(self.rest) >= n:
             w, self.rest = self.rest[:n], self.rest[n:]
             self._window(w, self.vad.prob(w))
+        if self._needs_silence():
+            self._quiet_wake.set()
+
+    def _needs_silence(self) -> bool:
+        return self.phase in ("speech", "pause") or self.pend is not None or self.held
+
+    async def _quiet_loop(self) -> None:
+        """When a muted client stops sending frames right after speech, feed
+        wall-clock silence so the turn commits and any hold releases."""
+        n = models.Vad.WINDOW
+        zeros = np.zeros(n, np.float32)
+        step_s = WIN_MS / 1000
+        while not self.closed:
+            await self._quiet_wake.wait()
+            self._quiet_wake.clear()
+            reset_vad = False
+            while not self.closed and self.last_feed > 0 and self._needs_silence():
+                gap = time.monotonic() - self.last_feed
+                if gap < QUIET_GAP_S:
+                    await asyncio.sleep(QUIET_GAP_S - gap)
+                    continue
+                if len(self.rest):
+                    pad = n - len(self.rest)
+                    w = np.concatenate([self.rest, np.zeros(pad, np.float32)])
+                    self.rest = np.zeros(0, np.float32)
+                    self.t_end += pad * 1000 // models.RATE
+                    self._window(w, self.vad.prob(w))
+                else:
+                    if not reset_vad:
+                        self.vad.reset()
+                        reset_vad = True
+                    self.t_end += WIN_MS
+                    self._window(zeros, 0.0)
+                if self._needs_silence():
+                    await asyncio.sleep(step_s)
 
     def _now_t(self) -> int:
         return self.t_end - len(self.rest) * 1000 // models.RATE
@@ -682,6 +751,7 @@ class Line:
         as it exists, the rest once the answer is whole."""
         if n in self.over:
             return
+        text = _trim_say(text)
         r = self.replies.setdefault(n, {"utt": None, "pieces": None, "spoken": 0})
         if r["utt"] is None:
             cut = len(text) if done else models.first_clause(text)
@@ -723,7 +793,7 @@ class Line:
 
     def say(self, text: str, lang: str | None, tag: str | None = None) -> int:
         utt, pieces = self._open_utt(lang or self.lang, None, tag)
-        pieces.put_nowait(text)
+        pieces.put_nowait(_trim_say(text))
         pieces.put_nowait(None)
         return utt
 
@@ -734,7 +804,8 @@ class Line:
             try:
                 await self.speaker
             except asyncio.CancelledError:
-                if self.closed:
+                task = asyncio.current_task()
+                if self.closed or (task is not None and task.cancelling()):
                     raise
             except Exception:
                 log.exception("call %s: speaking failed", self.id)
@@ -765,20 +836,38 @@ class Line:
                 e.turkish.put(v)
                 put(None)
 
-        def english():
+        async def english():
+            voice = self.voices.get("en") or "af_heart"
             try:
-                for chunk in e.english.speak(text, self.voices.get("en") or "af_heart"):
-                    if cancel.is_set():
+                for part in _say_clauses(text):
+                    if cancel.is_set() or self.closed:
                         break
-                    put(chunk)
+                    gen: list = [None]
+
+                    def step(p=part, gen=gen):
+                        if gen[0] is None:
+                            gen[0] = iter(e.english.speak(p, voice))
+                        return next(gen[0], None)
+
+                    while not cancel.is_set() and not self.closed:
+                        chunk = await e.gpu.submit(
+                            1, step,
+                            alive=lambda: not cancel.is_set() and not self.closed,
+                        )
+                        if chunk is None:
+                            break
+                        out.put_nowait(chunk)
+            except asyncio.CancelledError:
+                pass
             except Exception:
                 log.exception("English voice failed")
             finally:
-                put(None)
+                out.put_nowait(None)
+
         if use_tr:
             loop.run_in_executor(e.cpu, turkish)
         elif e.english:
-            e.gpu.submit(1, english)
+            self._spawn(english())
         else:
             put(None)
         return out
@@ -833,10 +922,16 @@ class Line:
                 pad = np.concatenate([tail, np.zeros(n - len(tail), np.int16)])
                 for pkt in self.enc.encode(pad):
                     self.send(wire.frame(wire.A_DOWN, struct.pack(">H", utt) + pkt))
-            self.emit("utt_end", utt=utt, text=said, ms=sent_ms, tag=tag, spoke=first is not None)
+            if first is None and self.speaking is me:
+                self.speaking = None
+            self.emit("utt_end", utt=utt, text=said if first is not None else "", ms=sent_ms, tag=tag,
+                      spoke=first is not None)
         except asyncio.CancelledError:
             cancel.set()
-            self.emit("utt_end", utt=utt, text=said, ms=sent_ms, tag=tag, cut=True, spoke=first is not None)
+            if first is None and self.speaking is me:
+                self.speaking = None
+            self.emit("utt_end", utt=utt, text=said if first is not None else "", ms=sent_ms, tag=tag, cut=True,
+                      spoke=first is not None)
             raise
 
     # ── what the daemon asks ──────────────────────────────────────────────
@@ -893,7 +988,8 @@ async def serve(path: str, idle_exit: float = 0.0) -> None:
                         break
                     await engine.ready.wait()
                     if engine.error or not engine.stt:
-                        send(wire.jframe({"ev": "error", "message": engine.error or "models did not load"}))
+                        send(wire.jframe({"ev": "error", "message": engine.error or "models did not load",
+                                          "load_failed": True}))
                         break
                     # A dictation hears and says nothing back: words only (dictation.py).
                     line = Dictation(engine, send, m) if m.get("mode") == "dictate" else Line(engine, send, m)
@@ -931,14 +1027,16 @@ async def serve(path: str, idle_exit: float = 0.0) -> None:
                 log.info("nobody has called for %d s: leaving", idle_exit)
                 stop.set()
     watcher = asyncio.ensure_future(idle())
-    await stop.wait()
-    watcher.cancel()
-    server.close()
-    loader.cancel()
     try:
-        os.unlink(path)
-    except OSError:
-        pass
+        await stop.wait()
+    finally:
+        watcher.cancel()
+        server.close()
+        loader.cancel()
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
 
 
 def main() -> None:

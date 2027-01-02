@@ -13,106 +13,15 @@
  *  USTABASI_SHOTS set it leaves one picture per state there
  *  (`web-task-row-<state>.png`), one opened and one of the whole chat.
  */
-import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { panelFonts } from './panel-fonts.mjs';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { checker, launch } from './walk-browser.mjs';
 
-const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const out = join(web, '.test-build', 'task-rows-ui');
-
-const CHROMES = [
-  process.env.CHROME,
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
-  '/usr/bin/google-chrome',
-  '/usr/bin/chromium',
-].filter(Boolean);
-const chrome = CHROMES.find((p) => existsSync(p));
-if (!chrome) {
-  console.error('no browser found — set CHROME to one');
-  process.exit(2);
-}
-
-// ── build the page ──────────────────────────────────────────────────────────
-
-mkdirSync(out, { recursive: true });
-execFileSync(join(web, 'node_modules', '.bin', 'esbuild'), [
-  'scripts/task-rows-harness.tsx',
-  '--bundle', '--format=iife', '--jsx=automatic', '--target=es2022',
-  `--outfile=${join(out, 'harness.js')}`, '--loader:.css=css',
-  '--define:process.env.NODE_ENV="development"',
-  // timeline.ts reaches fleet.ts, whose dev-only branch reads import.meta.env.
-  '--define:import.meta.env={"DEV":false}',
-  '--log-level=warning',
-], { cwd: web, stdio: 'inherit' });
-
-writeFileSync(join(out, 'harness.html'),
-  '<!doctype html><html lang="en"><head><meta charset="utf-8">'
-  + '<title>Task rows harness</title><link rel="stylesheet" href="./harness.css">' + panelFonts() + '<style>'
-  + 'html,body,#root{height:100%;margin:0;'
-  + 'font-family:-apple-system,system-ui,sans-serif}</style></head>'
-  + '<body><div id="root"></div><script src="./harness.js"></script></body></html>');
-
-// ── drive it ────────────────────────────────────────────────────────────────
-
-const browser = spawn(chrome, [
-  '--headless=new', '--use-mock-keychain', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
-  '--remote-debugging-port=0', '--user-data-dir=' + join(out, 'chrome-profile'),
-  '--window-size=1000,760', 'about:blank',
-], { stdio: ['ignore', 'ignore', 'pipe'] });
-
-const endpoint = await new Promise((done, fail) => {
-  let buf = '';
-  const timer = setTimeout(() => fail(new Error('the browser never said where it was listening')), 20000);
-  browser.stderr.on('data', (d) => {
-    buf += d;
-    const m = buf.match(/ws:\/\/[^\s]+/);
-    if (m) { clearTimeout(timer); done(m[0]); }
-  });
-  browser.on('exit', (code) => { clearTimeout(timer); fail(new Error(`the browser stopped (${code})`)); });
+const { ok, done } = checker();
+const b = await launch('task-rows-ui', {
+  harness: 'scripts/task-rows-harness.tsx', bare: true, style: 'body{overflow:auto}',
 });
-
-const ws = new WebSocket(endpoint);
-await new Promise((done, fail) => { ws.onopen = done; ws.onerror = fail; });
-
-let id = 0;
-const waiting = new Map();
-ws.onmessage = (e) => {
-  const msg = JSON.parse(e.data);
-  const w = waiting.get(msg.id);
-  if (!w) return;
-  waiting.delete(msg.id);
-  msg.error ? w.fail(new Error(msg.error.message)) : w.done(msg.result);
-};
-const cdp = (method, params = {}, sessionId) => new Promise((done, fail) => {
-  const n = ++id;
-  waiting.set(n, { done, fail });
-  ws.send(JSON.stringify({ id: n, method, params, sessionId }));
-});
-
-const { targetId } = await cdp('Target.createTarget', { url: 'about:blank' });
-const { sessionId } = await cdp('Target.attachToTarget', { targetId, flatten: true });
-const page = (method, params) => cdp(method, params, sessionId);
-
-/** Run an expression in the page and hand back what it evaluated to. */
-async function evaluate(expression) {
-  const r = await page('Runtime.evaluate', {
-    expression: `(async () => { ${expression} })()`,
-    awaitPromise: true, returnByValue: true,
-  });
-  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || 'threw');
-  return r.result.value;
-}
-
-let failures = 0;
-function ok(name, cond, detail) {
-  if (cond) { console.log(`  · ${name}`); return; }
-  failures++;
-  console.error(`  ✗ ${name}${detail ? `\n    ${detail}` : ''}`);
-}
+const { page, evaluate } = b;
 
 /** One key, pressed and let go, at whatever has focus. */
 async function press(key) {
@@ -148,7 +57,7 @@ const region = (id) => evaluate(`
 
 async function load(query = '', width = 760) {
   await page('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 2, mobile: false });
-  await page('Page.navigate', { url: `file://${join(out, 'harness.html')}${query}` });
+  await page('Page.navigate', { url: `${b.origin}/${query}` });
   const up = await evaluate(`
     for (let i = 0; i < 100; i++) {
       if (document.querySelector('.dv-task')) return true;
@@ -277,9 +186,7 @@ try {
     await picture(`web-task-row-${state}.png`);
   }
 } finally {
-  ws.close();
-  browser.kill();
+  await b.close();
 }
 
-console.log(failures ? `\n${failures} failed` : '\nall good');
-process.exit(failures ? 1 : 0);
+process.exit(done());

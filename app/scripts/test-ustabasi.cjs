@@ -1113,12 +1113,12 @@ checks.push(
   ['…and says how many of its tickets need a person',
     /queue\.red/.test(dash) && /redCount\(/.test(queueHook)],
   ['…on a number that is re-read slowly rather than once on connect',
-    /setInterval\(\(\) => void loadUstabasi\(\), BADGE_POLL_MS\)/.test(queueHook)],
+    /useFocusPoll\(ask, BADGE_POLL_MS/.test(queueHook)],
   ['a card on the wall opens its ticket', /router\.push\(`\/ticket\/\$\{t\.id\}`\)/.test(wallScreen)],
   ['the opened ticket is the only thing that writes', /noteTicket\(/.test(detail)],
   ['and the wall itself writes nothing', !/noteTicket\(/.test(wallScreen)],
   ['the queue is re-read on a timer while a screen is looking',
-    /setInterval\(reload, POLL_MS\)/.test(queueHook)],
+    /useFocusPoll\(reload, POLL_MS\)/.test(queueHook)],
   ['…and again on the way back to the foreground',
     /AppState\.addEventListener\('change'[\s\S]{0,80}'active'[\s\S]{0,20}reload/.test(queueHook)],
   ['answering a ticket re-reads the queue rather than guessing at it',
@@ -1261,106 +1261,11 @@ const ASKED = ['ustabasi.list', 'ustabasi.note', 'ustabasi.notifications', 'usta
 checks.push([`the screens ask the computer for these and no more (${[...calls].sort().join(', ')})`,
   calls.size === ASKED.length && ASKED.every((c) => calls.has(c))]);
 
-// The Divan design system is checked next door, where its subject is — the
-// palette read off the artboards, and the parts the new screens are made of —
-// and so is the reading behind those screens: several computers' boards merged
-// into one view, with a machine that has gone quiet still in it. Folded in here
-// so that one command still covers everything in the app that can be checked
-// without a phone.
-checks.push(...require('./test-divan.cjs').checks);
-checks.push(...require('./test-divan-merge.cjs').checks);
-// …and the shell those screens stand in: the three places, the project bar,
-// and everything about a computer having moved under the third one.
-checks.push(...require('./test-shell.cjs').checks);
-// …and the first of the screens: the Dashboard, which is the reason for all of
-// it — every counter counted, a quiet machine said out loud, and a morning with
-// nothing on it drawn as the state it is.
-checks.push(...require('./test-dashboard.cjs').checks);
-// …and the screen its first counter opens: everything that needs a person,
-// across every project and every machine, grouped by the kind of answer it
-// needs — and answered in one tap where the question offered the words for it.
-checks.push(...require('./test-waiting.cjs').checks);
-// …and the page behind one chip in the project bar: one product alone, what is
-// happening on it and what it is waiting for, its branches as cards — and the
-// two states that are not that, a product asleep for weeks and one whose board
-// has never had a card on it.
-checks.push(...require('./test-project.cjs').checks);
-// …and its other face: the board, four columns of it, where the column is what a
-// person intended and the mark on a card is what is actually happening to it —
-// including a worker that failed at four in the morning and a machine that has
-// stopped answering since.
-checks.push(...require('./test-board.cjs').checks);
-// …and the one gesture on that board that changes what a computer is doing:
-// press and hold, the column tabs as the drop targets, what is felt at each
-// step, the worker a drop into In Progress starts — and the drag that is
-// cancelled or dropped nowhere, which asks nothing of anybody.
-// …and one card of that board, opened: what it is, what the machine was told to
-// do with it, and what the worker on it is printing right now — three faces over
-// one head, with the rule that nothing an agent wrote reaches the first of them.
-checks.push(...require('./test-card.cjs').checks);
-// …and the third place opened up: the drawer, the machines with one of them
-// unreachable and the executors (Mobile11 S16, S15, S14) — the staleness worn
-// rather than inferred, and nothing that used to be reachable from there lost.
-checks.push(...require('./test-machine.cjs').checks);
-// …and the eight screens Divan drew no frame for, carried into its language:
-// pairing, welcome, the sign-ins, the agent store and its install, Settings and
-// the two sheets — every face of them stood up in both themes with no data, with
-// stale data and with a machine that cannot be reached, and holding on to every
-// way through the app they had before.
-checks.push(...require('./test-divan-screens.cjs').checks);
-// …and the screen a card is written on: a title, two or three sentences and
-// nothing else — no executor, no brief, no approval. Its own checks are pushed
-// after its `ready`, because filing is a request and the page it lands on is
-// chosen when that request comes back.
-const newTicket = require('./test-new-ticket.cjs');
-// …and a voice note in a chat: one plays at a time, a finger on its waveform
-// seeks, the speed chip goes round and is remembered. Its bubble is pressed
-// for real, and play waits on the audio mode, so it too has a `ready`.
-const voicenote = require('./test-voicenote.cjs');
-// …and the socket's reconnect path: two missed heartbeats, a foreground return,
-// and the reason each one hands to the next `hello` (#188).
-const wsReconnect = require('./test-ws.cjs');
-
-// …and the Dashboard's Composer, pressed once the two above have let go of
-// the shared store: it types, presses send and waits for what comes back.
-void Promise.all([newTicket.ready, voicenote.ready, wsReconnect.ready]).then(async () => {
-  const composer = require('./test-composer.cjs');
-  await composer.ready();
-  // …and the project page, its board and the locked Composer (#125).
-  const project = require('./test-handover-project.cjs');
-  await project.ready;
-  // …and the ticket page and Waiting on you (#126).
-  const ticket = require('./test-handover-ticket.cjs');
-  await ticket.ready;
-  // …and Branch, Chat and Machine (#127). Last: it stands the chat screen up,
-  // which adds stand-ins to the shared harness that nothing before it needs.
-  const machine = require('./test-handover-machine.cjs');
-  await machine.ready;
-  // …and every route in both schemes (#128), over the fleet that one stands up.
-  const every = require('./test-every-screen.cjs');
-  await every.ready;
-  // …and the actions on screens that came over from main unchanged, pressed.
-  const actions = require('./test-phone-actions.cjs');
-  await actions.ready;
-  // …and the pen on the chat list, which opens a fresh chat in one press (#176).
-  const fresh = require('./test-fresh-chat.cjs');
-  await fresh.ready;
-  // …and switching computers from the Machine page itself (#206).
-  const machineSwitch = require('./test-machine-switch.cjs');
-  await machineSwitch.ready;
-  // …and ticket notices in a chat (#159): one line, tapped open and shut.
-  const notice = require('./test-notice.cjs');
-  await notice.ready;
-  checks.push(...newTicket.checks, ...voicenote.checks, ...wsReconnect.checks, ...composer.checks, ...project.checks, ...ticket.checks,
-              ...machine.checks, ...every.checks, ...actions.checks, ...fresh.checks, ...machineSwitch.checks,
-              ...notice.checks);
-
-  let bad = 0;
-  for (const [name, ok] of checks) {
-    console.log((ok ? '  ok    ' : '  FAIL  ') + name);
-    if (!ok) bad++;
-  }
-  console.log(bad ? `${bad} failed` : `all ${checks.length} checks passed`);
-  finished = true;
-  process.exit(bad ? 1 : 0);
-});
+let bad = 0;
+for (const [name, ok] of checks) {
+  console.log((ok ? '  ok    ' : '  FAIL  ') + name);
+  if (!ok) bad++;
+}
+console.log(bad ? `${bad} failed` : `all ${checks.length} checks passed`);
+finished = true;
+process.exit(bad ? 1 : 0);

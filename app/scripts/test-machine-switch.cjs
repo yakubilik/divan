@@ -6,16 +6,16 @@
  *  pairing for — a machine from the shared directory (#194) — offers pairing,
  *  because `switchHost` would quietly do nothing with it.
  *
- *  Then the page is stood up over `test-handover-machine.cjs`'s fleet and the
+ *  Then the page is stood up over `machine-stand.cjs`'s fleet and the
  *  buttons are pressed: `Use this machine` switches and stays, `Screen` on the
  *  held one still opens the remote screen, and an unpaired card opens pairing.
  *
- *  Run: node scripts/test-machine-switch.cjs  (also folded into test-ustabasi.cjs.)
+ *  Run: node scripts/test-machine-switch.cjs
  */
 const fs = require('fs');
 const path = require('path');
 const { R } = require('./render-chat.cjs');
-const machine = require('./test-handover-machine.cjs');
+const machine = require('./machine-stand.cjs');
 
 const root = path.join(__dirname, '..');
 const h = R.React.createElement;
@@ -84,7 +84,6 @@ const cardOf = (html, name) => {
 };
 
 const ready = (async () => {
-  await machine.ready;
   R.words.real();
   try {
     {

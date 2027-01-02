@@ -215,7 +215,6 @@ const KEPT = [
   ['app/ticket-about/[id].tsx', 'the page loading', "state === 'loading' ?"],
   ['src/components/chat.tsx', 'a message being sent', "T('outSending')"],
   ['src/components/chat.tsx', 'a tool that has not answered', 'pending ?'],
-  ['src/components/plane.tsx', 'the page loading', 'loading && ('],
 ];
 /** Whether some place of `marker` in `text` has a Spinner within NEAR characters of it. */
 function spinnerNear(text, marker) {

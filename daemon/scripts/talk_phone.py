@@ -51,6 +51,7 @@ class Phone:
         self.ws = None
         self.call_id: str | None = None
         self.events: list[dict] = []
+        self._activity = 0
         self.captions: list[dict] = []
         self.utts: dict[int, dict] = {}        # utt -> {eos_t, frames, first_at, ...}
         self.latencies: list[int] = []
@@ -112,6 +113,8 @@ class Phone:
                 m["_at"] = self.now_ms()
                 self.events.append(m)
                 t = m.get("t")
+                if t != "pong":
+                    self._activity += 1
                 if not self.quiet:
                     print(f"{m['_at']:7d} {json.dumps({k: v for k, v in m.items() if k != '_at'}, ensure_ascii=False)[:200]}",
                           flush=True)
@@ -245,12 +248,12 @@ class Phone:
         """Keep the line open (sending silence) until the daemon has finished
         speaking and has been quiet for a moment, or `seconds` pass."""
         end, last = time.monotonic() + seconds, time.monotonic()
-        seen = len(self.events)
+        seen = self._activity
         while time.monotonic() < end and not self.ended:
             await self.silence(0.2)
             busy = any(not t.done() for t in self._players.values())
-            if busy or len(self.events) != seen:
-                last, seen = time.monotonic(), len(self.events)
+            if busy or self._activity != seen:
+                last, seen = time.monotonic(), self._activity
             elif time.monotonic() - last > quiet_for:
                 return
 

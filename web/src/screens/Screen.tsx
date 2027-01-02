@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MEDIA, T } from '../lib/theme';
 import { Icon, P, Spinner } from '../ui/kit';
 import { Button, Cell, EmptyState, Pill, SectionHeader } from '../ui/divan';
-import { useFleet } from '../lib/fleet';
+import { hostName, useFleet } from '../lib/fleet';
 import { screenUrl } from '../lib/actions';
 import { refusedFor, refusalText } from '../lib/refusal';
 import { copyText } from '../lib/clipboard';
@@ -129,7 +129,7 @@ export function Screen() {
   const [lag, setLag] = useState<number | null>(null);
   const askedAt = useRef(0);
 
-  const machineName = slot?.info?.name?.replace('.local', '') || slot?.cfg.name || '';
+  const machineName = slot ? hostName(slot) : '';
   const base = slot ? `http://${slot.cfg.host}:${slot.cfg.port}` : null;
   const controllable = !!caps?.control && !!caps?.enabled;
   const blocker = controlBlocker(caps);
@@ -629,7 +629,7 @@ export function Screen() {
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', minWidth: 0 }}>
           {order.filter((k) => hosts[k]).map((k) => (
             <Pill
-              key={k} label={hosts[k].info?.name?.replace('.local', '') || hosts[k].cfg.name}
+              key={k} label={hostName(hosts[k])}
               face={k === key ? 'ink' : 'surface'}
               dot={hosts[k].status === 'online' ? 'running' : null}
               title={k === key ? undefined : tl('screenWatchThisComputerInstead')}

@@ -6,8 +6,7 @@
  *  computer that has it serves it through its own gateway (the daemon's
  *  `plane_gateway.py`, on its port + 1): same site as this page, framable by
  *  this page and nobody else, and on the tunnel only with a pass this page
- *  fetches first (`planePass`). The phone shows the same page in a web view
- *  (`app/src/components/plane.tsx`).
+ *  fetches first (`planePass`).
  */
 import { useEffect, useState } from 'react';
 import { planePass } from '../lib/actions';

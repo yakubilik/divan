@@ -174,7 +174,8 @@ function Item({ host, snap, item, detail }: {
   };
 
   // ── the activity ──
-  const rows = useMemo(() => (detail ? activity(snap, detail, (k) => T(k)) : []), [snap.you, snap.admin, snap.people, detail, T]); // eslint-disable-line react-hooks/exhaustive-deps
+  const rows = useMemo(() => (detail ? activity(snap, detail, (k) => T(k)) : []),
+    [snap.you, snap.admin, snap.people, snap.items, snap.sprints, detail, T]); // eslint-disable-line react-hooks/exhaustive-deps
   const list = useRef<ScrollView>(null);
   const at = useRef({ offset: 0, height: 0, content: 0 });
   const last = useRef<string | null>(null);

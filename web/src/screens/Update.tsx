@@ -19,7 +19,7 @@ import { Button, Card, EmptyState, Note, Row, SectionHeader, StatusDot } from '.
 import type { Tone } from '../lib/theme';
 import { ago, uptime } from '../lib/format';
 import { daemonStatus } from '../lib/actions';
-import { onAnyEvent, useFleet, type HostSlot } from '../lib/fleet';
+import { hostName, onAnyEvent, useFleet, type HostSlot } from '../lib/fleet';
 import { locale as uiLocale, t } from '../lib/i18n';
 import type {
   DaemonStatus, LastUpdate, PanelBuild, Release, Restarting, RestartResult, UpdateResult,
@@ -112,7 +112,7 @@ function HostCard({ hostKey, slot }: { hostKey: string; slot: HostSlot }) {
   const restartSeq = useRef(0);
 
   const online = slot.status === 'online';
-  const name = slot.info?.name || slot.cfg.name;
+  const name = hostName(slot);
 
   const check = useCallback(async (refresh: boolean) => {
     if (!online) return;

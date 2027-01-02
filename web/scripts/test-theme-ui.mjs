@@ -4,24 +4,14 @@
  *
  *     CHROME=/path/to/chrome node scripts/test-theme-ui.mjs
  */
-import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { dirname, extname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { extname, join } from 'node:path';
+import { checker, findChrome, launch, web } from './walk-browser.mjs';
 
-const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const out = join(web, '.test-build', 'panel');
-
-const chrome = [
-  process.env.CHROME,
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
-  '/usr/bin/google-chrome',
-  '/usr/bin/chromium',
-].filter(Boolean).find((p) => existsSync(p));
-if (!chrome) {
+if (!findChrome()) {
   console.error('no browser found — set CHROME to one');
   process.exit(2);
 }
@@ -40,48 +30,9 @@ const server = createServer((req, res) => {
 await new Promise((done) => server.listen(0, '127.0.0.1', done));
 const url = `http://127.0.0.1:${server.address().port}/`;
 
-const profile = join(web, '.test-build', 'theme-profile');
-rmSync(profile, { recursive: true, force: true });
-const browser = spawn(chrome, [
-  '--headless=new', '--use-mock-keychain', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
-  '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--window-size=1440,900', 'about:blank',
-], { stdio: ['ignore', 'ignore', 'pipe'] });
-const endpoint = await new Promise((done, fail) => {
-  let buf = '';
-  const timer = setTimeout(() => fail(new Error('the browser never said where it was listening')), 20000);
-  browser.stderr.on('data', (d) => {
-    buf += d;
-    const m = buf.match(/ws:\/\/[^\s]+/);
-    if (m) { clearTimeout(timer); done(m[0]); }
-  });
-});
-
-const ws = new WebSocket(endpoint);
-await new Promise((done, fail) => { ws.onopen = done; ws.onerror = fail; });
-let id = 0;
-const waiting = new Map();
-ws.onmessage = (e) => {
-  const msg = JSON.parse(e.data);
-  const w = waiting.get(msg.id);
-  if (!w) return;
-  waiting.delete(msg.id);
-  msg.error ? w.fail(new Error(msg.error.message)) : w.done(msg.result);
-};
-const cdp = (method, params = {}, sessionId) => new Promise((done, fail) => {
-  const n = ++id;
-  waiting.set(n, { done, fail });
-  ws.send(JSON.stringify({ id: n, method, params, sessionId }));
-});
-const { targetId } = await cdp('Target.createTarget', { url: 'about:blank' });
-const { sessionId } = await cdp('Target.attachToTarget', { targetId, flatten: true });
-const page = (method, params) => cdp(method, params, sessionId);
-async function evaluate(expression) {
-  const r = await page('Runtime.evaluate', {
-    expression: `(async () => { ${expression} })()`, awaitPromise: true, returnByValue: true,
-  });
-  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || 'threw');
-  return r.result.value;
-}
+const { ok, done } = checker();
+const b = await launch('theme-ui', { at: url });
+const { page, evaluate } = b;
 async function open() {
   await page('Page.navigate', { url });
   return evaluate(`
@@ -102,13 +53,6 @@ const press = () => evaluate(`
   document.querySelector('button[title^="Switch to the"]').click();
   await new Promise((r) => setTimeout(r, 100));
 `);
-
-let failures = 0;
-function ok(name, cond, detail) {
-  if (cond) { console.log(`  · ${name}`); return; }
-  failures++;
-  console.error(`  ✗ ${name}${detail ? `\n    ${detail}` : ''}`);
-}
 
 try {
   await page('Page.enable');
@@ -163,10 +107,8 @@ try {
     writeFileSync(join(web, '.test-build', `panel-${scheme}.png`), Buffer.from(shot.data, 'base64'));
   }
 } finally {
-  ws.close();
-  browser.kill();
+  await b.close();
   server.close();
 }
 
-console.log(failures ? `\n${failures} failed` : '\nall good');
-process.exit(failures ? 1 : 0);
+process.exit(done());

@@ -99,6 +99,7 @@ const en = {
   lookAtFile: 'Look at the attached file.', allow: 'Allow', deny: 'Deny', allowSession: 'Always allow {tool} this session',
   pending: 'PENDING', danger: 'DANGEROUS', moneyTitle: 'Heads up! This agent will **spend money**!', allowed: 'Allowed', allowedSession: 'Allowed for this session', denied: 'Denied', expired: 'Expired',
   approvalExpired: 'Permission timed out, so it was not run', approvalDropped: 'Dropped when the daemon restarted, so it was not run',
+  approvalYes: 'Yes', approvalNo: 'No',
   errorPrefix: 'Error: ', empty: '(empty)', stopped: 'stopped',
   dropHere: 'Drop to attach',
   voiceTranscribing: 'Sent · Transcribing…',
@@ -330,9 +331,7 @@ const en = {
   acctForChat: 'Account for this chat',
   acctSwitchHint: "Switching accounts resets this chat's memory.",
   add: 'Add',
-  agentsBelong: 'Agents belong to a Claude account.',
   agentsFor: 'Agents for ',
-  agentsHas: ' has {n}.',
   appliesNowShort: 'this chat · applies now',
   authCodeLabel: 'Authorization code',
   autoOff: 'Auto-update off',
@@ -346,13 +345,9 @@ const en = {
   deviceBody: 'Open the device page on any signed-in browser and type the code below.',
   deviceCode: 'Device code',
   deviceTitle: 'Enter this code in your browser',
-  dirtyFiles: '{n} dirty files',
   dropHint: 'Uploads to {host} right away',
   emailLabel: 'Email',
   faceIdForBypass: 'Device authentication is required to choose bypass',
-  hStep1Now: 'Downloading skills…',
-  hStep2Now: 'Writing the agent definition…',
-  hostRefresh: 'Refreshes every 30 s while open.',
   keyWarnHost: 'The key is stored on {host}, not on this phone.',
   latest: 'Latest: “{s}”',
   limMeasuredH: 'measured {h} h ago',
@@ -390,7 +385,6 @@ const en = {
   nTools: '{n} tools',
   nameTakenOn: '“{name}” is already used on {host}. Try another name.',
   newGroupPill: '+ New group',
-  noAgentsHere: 'No agents on this account',
   outStorageError: 'Could not save or restore pending messages: {error}',
   outRecovered: 'Some saved messages were damaged. Recovered messages need review before retrying. Original data was kept on this phone.',
   outRecoveredRetry: 'Recovered from damaged storage. Check whether this message was already sent or deleted before retrying.',
@@ -425,7 +419,6 @@ const en = {
   ranSearches: 'Ran {n} searches',
   ranCommand: 'Ran 1 command', ranSearch: 'Ran 1 search', ranTool: 'Ran 1 tool',
   returning: 'Returning…',
-  skillsWhere: "Skills are written to the account's folder.",
   toolInput: 'Input',
   toolOutput: 'Output',
   // An empty chat opens on one of these, picked at random; `{name}` is
@@ -466,12 +459,11 @@ const en = {
   cmStarting: 'starting a chat…', cmFiling: 'filing the card…', cmFiled: 'Filed in {col} on {project}.',
   cmNoComputer: 'No computer is connected.', cmNotOnHost: 'No paired computer has {project}.',
   cmAbout: '(This is about {project}.)',
-  cmWorkingNow: 'Working now', cmQuiet: 'quiet {age}', cmQuietFor: 'Quiet for {age}. Nothing queued.',
+  cmWorkingNow: 'Working now', cmQuiet: 'quiet {age}',
   cmAsking: 'asking', cmYourCall: 'your call', cmStuckWord: 'stuck', cmYours: 'yours',
-  cmMachines: 'machines', cmQuota: 'quota', cmLow: 'low', cmBackTo: 'Back to {place}', cmOpen: 'Open',
+  cmLow: 'low', cmBackTo: 'Back to {place}', cmOpen: 'Open',
   cmSent: 'sent · {text}', cmNotSent: 'not sent · {text}', cmProjectsMeta: '{n} · {q} quiet',
-  allProjects: 'All', overview: 'Overview', projects: 'Projects',
-  dashProjects: '{n} projects', dashSorted: 'sorted by urgency',
+  overview: 'Overview', projects: 'Projects',
   dashQueueNote: 'what this computer is working through',
   conversations: 'Conversations',
   dashChatsNote: 'every chat on this computer, including the ones put away',
@@ -481,18 +473,16 @@ const en = {
   // in its three states, the questions only a person can answer, and what a
   // project card says. Every figure in here is counted somewhere; a figure with
   // no source has no string, because it is not drawn.
-  cNeedsYou: 'Needs you', cStuck: 'Stuck', cRunning: 'Running',
-  cUnknown: 'Unknown', cPaused: 'Paused', cDoneToday: 'Done today',
+  cUnknown: 'Unknown',
   exCoder: 'Coder', exBranch: 'Branch', exAssistant: 'Research', exYou: 'You', exNobody: 'Nobody',
   // the thin line under the project bar: which computers answered, and whether
   // there is any agent quota left
   sysMachines: '{n} machines', sysOneMachine: '1 machine', sysNoMachines: 'no computers paired',
   sysUnreachable: '{name} unreachable · {d}', sysUnreachableNever: '{name} never answered',
   sysUnreachableMany: '{n} machines unreachable',
-  sysQuota: 'quota', sysQuotaLeft: '{p}% · resets {time}', sysQuotaBare: '{p}%',
+  sysQuotaLeft: '{p}% · resets {time}', sysQuotaBare: '{p}%',
   sysQuotaShort: 'quota {p}%', sysQuotaSpent: 'quota 0% · until {time}', sysQuotaOut: 'quota 0%',
   // …and what a machine going quiet costs the numbers above it
-  dashPartly: 'partly as of {time}',
   dashStale: '{name} has not answered for {d}. {projects} runs there, so its numbers and agent states are from {time}. Everything else is live.',
   dashStaleBare: '{name} has not answered for {d}. Nothing was running there, so everything on this screen is live.',
   dashStaleMany: '{n} machines have not answered. What was running on them is as of {time}. Everything else is live.',
@@ -505,12 +495,8 @@ const en = {
   // what needs a person, and the morning it does not
   needsYou: 'Needs you', agents: 'Agents',
   whoAsks: '? {who} asks', whoStopped: '■ {who} stopped', whoYours: '○ Your call',
-  calmTitle: 'All clear. Nothing needs you.', calmDone: '{n} finished today',
-  calmDoneOne: '1 finished today',
   // a project card: the two figures that exist, and nothing where the third
   // one's source is not connected
-  pcStuck: '{n} stuck', pcAsking: '{n} asks', pcYours: 'yours', pcStale: 'stale {d}',
-  pcPaused: '{n} paused', pcRunning: '{n} running', pcQuiet: 'quiet', pcNoAgents: 'no agents',
   plRunning: 'on {on} · {n} agents', plOneRunning: 'on {on} · 1 agent',
   plUnknown: 'on {on} · {n} agents, state unknown', plOneUnknown: 'on {on} · 1 agent, state unknown',
   plIdle: 'nothing running', plDormant: 'quiet for {d} days',
@@ -521,14 +507,11 @@ const en = {
   // Waiting on you (src/waiting.ts): everything that needs a person, across
   // every project and every computer, grouped by the kind of answer it needs.
   waitTitle: 'Waiting on you',
-  waitAcross: 'Across {n} projects. Oldest first within each kind.',
-  waitAcrossOne: 'All in one project. Oldest first.',
-  wkQuestions: 'questions', wkDecisions: 'decisions', wkStuck: 'stuck', wkYours: 'yours',
   waitFrom: '{project} · {title} · on {machine}',
   // What a tap on a card does. `waitAnswer` is the one string here that is
   // never shown: an answer wears the question's own words, and this is the
   // name the button is known by rather than the words on it.
-  waitAnswer: 'Answer', waitReply: 'Reply…', waitLook: 'Open live view', waitDone: 'Mark done',
+  waitAnswer: 'Answer', waitReply: 'Reply…', waitDone: 'Mark done',
   // HANDOVER §4.6: the title says the counts, and three groups.
   waitAnswerOne: '1 answer', waitAnswers: '{n} answers', waitTaskOne: '1 task', waitTasks: '{n} tasks',
   waitNothing: 'Nothing is waiting on you.',
@@ -537,11 +520,8 @@ const en = {
   wgPlateNote: 'only you can do these',
   waitOpenTicket: 'Open ticket', waitComment: 'Comment', waitCommentBox: 'Add a comment',
   waitCommented: 'comment added', waitStillOpen: '{project} · Still open',
-  waitWhere: '{project} · {title}',
-  waitSending: 'sending…', waitSent: 'sent',
+  waitSending: 'sending…',
   waitNotSent: "Couldn't reach {machine}",
-  waitCalm: 'Nothing is waiting on you',
-  waitCalmBody: 'Every agent is either working or finished. A question, something that fell over, or a card that is yours to do lands here the moment it happens.',
   waitStale: '{machine} is not answering. This is the last thing it said.',
   // One product's own page (src/project.ts): the two lines at the top, the
   // block a product nothing has touched in weeks gets instead of them, the one
@@ -581,31 +561,21 @@ const en = {
   // which month it is holding rather than how many are in the archive.
   bdBoard: 'Board',
   bdIceBox: 'Ice Box', bdQueued: 'Queued', bdInProgress: 'In Progress', bdDone: 'Done',
-  bdAsking: 'Asking you', bdYours: 'Waiting on you',
-  bdStuck: 'Stuck {d}', bdStuckBare: 'Stuck',
-  bdFailed: 'Failed {d}', bdFailedBare: 'Failed',
-  bdRunning: 'Running {d}', bdRunningBare: 'Running',
-  bdReviewed: 'Passed review', bdCancelled: 'Cancelled',
-  bdPickedUp: 'Picked up',
+  bdCancelled: 'Cancelled',
   // The status word on a card and in In progress now (HANDOVER §3 dv-status).
   stAsking: 'asking', stTesting: 'testing', stRunning: 'running', stStuck: 'stuck', stFailed: 'failed',
   stPassed: 'passed', stCancelled: 'cancelled', stYours: 'yours', stNextUp: 'next up', stWaiting: 'waiting',
   stDone: 'done',
-  bdHint: 'Hold a card and drop it on a tab to move it. In Progress starts it.',
   bdShowMore: 'Show {n} more',
   // A product's page (HANDOVER §4.2).
-  pjChats: 'Chats', pjOpen: 'Open', pjInProgressNow: 'In progress now',
+  pjChats: 'Chats', pjOpen: 'Open',
   pjSince: '{stage} since {date}', pjRunsOn: 'runs on {machines}',
   pjWhoSees: 'Who sees it', pjAdminsOnly: 'Admins only',
   pjAdminsOnlyOn: 'Only admins are told it is there. For everybody else it is not on the board, and their computers drop it within a minute.',
   pjAdminsOnlyOff: 'Everybody on this computer who uses the company board is told this product is there.',
   plNone: 'No board yet', plNoneBody: 'This computer has no Plane. Add a [plane] url and workspace to its config.toml.',
-  plDown: 'Plane did not answer', plDownBody: 'Is the phone on Tailscale, and is the Plane computer awake?',
   plRetry: 'Try again',
   pjNoChats: 'No chat is filed under this project yet.',
-  bdNothing: 'Nothing in this column.',
-  bdDoneNote: 'The last month of finished work, out of {n}.',
-  bdDoneNone: 'Nothing finished in the last month is on this phone. {n} in all.',
   // The company board (src/board.ts, app/board.tsx, app/board-item/[id].tsx).
   // Labels and names only: the board explains nothing. The activity's phrases
   // follow a name drawn before them ("Coder finished the build").
@@ -627,33 +597,15 @@ const en = {
   boBuilt: 'finished the build', boBuildFailed: 'could not finish the build', boAsked: 'asked a question',
   boTestsPassed: 'passed the tests', boTestsFailed: 'found failing tests',
   boChecked: 'passed the check', boSentBack: 'sent it back',
-  // …and carrying a card between those columns (src/drag.ts). The first four are
-  // the one mono line above the cards while a card is in the air, and they say
-  // "to start" only where the release actually starts a worker. The last three
-  // are what the card says for five seconds after it lands — including the one
-  // sentence a queue that would not take it leaves behind.
-  dgHold: 'Drag onto a column above',
-  dgOpen: 'Hold to open {col}',
-  dgBack: 'Release to leave it where it is',
-  dgDrop: 'Release · position {n} of {of}',
-  dgStart: 'Release to start · position {n} of {of}',
-  dgStartBare: 'Release to start',
-  dgRelease: 'Release',
-  dgStarted: 'Started · {who}',
-  dgMoved: 'Moved to {col}',
-  dgNoStart: 'Moved, but nothing started: {why}',
-  dgNoMove: "Couldn't move it: {why}",
-  dgUndo: 'Undo',
-  // one card, opened (src/card.ts): its three faces, the list under the human
-  // one, and the log the live one draws. The frames' `Created by` and `Drafted
-  // by Divan` lines have no source on the wire and no string here.
-  caHuman: 'Human', caAgent: 'Agent', caLive: 'Live',
-  caTicket: 'Ticket', caInColumn: '#{n} in column', caOnMachine: 'on {machine}',
-  caExecutor: 'Executor', caCreated: 'Created', caUpdated: 'Updated', caBranch: 'Branch',
-  caBrief: 'Agent brief', caBriefBare: 'nothing written yet',
-  caCriteria: '{n} criteria', caOneCriterion: '1 criterion',
-  caCommands: '{n} commands', caOneCommand: '1 command',
-  caFiles: '{n} files', caOneFile: '1 file',
+  boardHitLimit: 'hit the usage limit',
+  planDidKind: 'set the type to {kind}',
+  planDidSprint: 'moved it to {name}', planDidSprintAny: 'moved it to a sprint', planDidBacklog: 'moved it to the backlog',
+  planDidEpic: 'added it to {name}', planDidEpicAny: 'added it to an epic', planDidUnepic: 'took it out of its epic',
+  planDidParent: 'made it a subtask of {name}', planDidParentAny: 'made it a subtask',
+  // one card, opened (src/card.ts): its brief and the log the live section draws.
+  caLive: 'Live',
+  caInColumn: '#{n} in column',
+  caExecutor: 'Executor', caBranch: 'Branch',
   caActivity: 'Activity',
   caPickedUp: '{who} picked it up on {machine}', caAsked: '{who} asked you something',
   caStopped: '{who} stopped', caFell: 'The run fell over', caPassed: 'It passed review',
@@ -668,14 +620,12 @@ const en = {
   caBriefQuietBody: 'The brief lives on the computer the card is on. What this page can still show is on the Human tab.',
   // the live face: what it is doing right now, and the one line you can say
   caNow: 'now: {text}', caYouSaid: 'you: \u201C{text}\u201D',
-  caSay: 'Say one sentence to {who}\u2026',
   caSayFoot: 'It reads this at its next step. The run does not stop.',
   caSayNobody: 'Nothing is running on this card, so there is nobody to say it to.',
-  caRunning: 'running {d}',
   caLiveQuiet: 'Nothing is being written',
   caLiveQuietBody: 'No worker is printing anything on this card right now.',
   // HANDOVER §4.4: one ticket on one page.
-  tkAsking: 'The agent is asking', tkStopped: 'The agent stopped', tkReply: 'Reply',
+  tkAsking: 'The agent is asking', tkStopped: 'The agent stopped',
   tkAnswered: 'answered', tkNoSentences: 'Nobody has written the sentences for this one yet.',
   tkSay: 'Say one sentence to the agent',
   tkAgentFace: 'Agent face', tkAgentFaceNote: 'goal, done when, tests, files',
@@ -690,38 +640,29 @@ const en = {
   // the fastest screen (src/compose.ts): a title, two or three sentences, and
   // two buttons. There is no string here for an executor or a brief, because
   // there is no field for one.
-  ntAdd: '+ ticket', ntNew: 'New ticket',
-  ntStartNow: 'Start now', ntCreate: 'Create', ntPutIn: 'Put it in', ntTitle: 'Title', ntSentences: 'Two or three sentences',
+  ntStartNow: 'Start now', ntCreate: 'Create', ntTitle: 'Title', ntSentences: 'Two or three sentences',
   ntTitleHint: 'What is it?',
   ntSummaryHint: 'Two or three sentences, or none.',
   ntLater: 'executor & agent brief: later, or drafted by Divan',
   ntCount: '{n} / {max}',
-  ntIceBox: 'Add to Ice Box', ntQueued: 'Queue it',
-  ntOn: 'on {machine}',
   ntQuiet: '{machine} has not answered lately. Filing it will say whether that stuck.',
   ntNotFiled: "Couldn't write it down on {machine}",
   ntNowhere: 'Nowhere to put a card yet',
   ntNowhereBody: 'No paired computer has answered with a product on it, so there is no board for this to land on.',
-  mTitle: 'Machine', mSubtitle: 'Infrastructure. Nothing here needs you.',
-  mMachines: 'Machines', mMachinesNote: '{n} paired',
-  mAllReachable: 'all reachable', mUnreachable: '{n} unreachable',
-  mAgents: 'Agents', mAgentsNote: 'the agents this computer can start',
-  mScreen: 'Remote screen', mScreenNote: 'watch this computer, and take it over',
-  mAccounts: 'Accounts & sign-ins', mAccountsNote: 'the tools this computer is signed in to',
-  mPool: 'Account pool', mPoolNote: 'several sign-ins driven as one',
-  mCall: 'Call', mCallNote: 'talk to this computer out loud',
-  mSettings: 'Settings', mSettingsNote: 'appearance, security, notifications',
-  mExecutors: 'Executors', mExecutorsNote: '{n} who can do work',
+  mPool: 'Account pool',
+  mCall: 'Call',
+  mSettings: 'Settings',
+  mExecutors: 'Executors',
   // HANDOVER §4.9: the four tabs, and the pages under each.
   mTerminal: 'Terminal',
-  mUnder: 'Also under {tab}', sgMore: 'more',
+  sgMore: 'more',
   pickComputer: 'Computer', tabComputers: 'Computers', tabAccounts: 'Accounts', sgThisPhone: 'this phone',
   stAbout: 'About', stAboutNote: '{os} · daemon {v} · up {up} · {n} running',
   maOnline: 'online', maRunningList: 'Running {n}: {list}.', maNothingRunning: 'Nothing running.',
   maWasRunning: 'Was running {n}: {list}.', maNothingWas: 'Nothing was running.',
   maStale: 'What it last reported may be stale.', maNeverSaid: 'It has never answered, so there is nothing to show.',
-  maSeen: 'seen {d}', maLastSeen: 'last seen {d}', maJustNow: 'just now', maNeverSeen: 'never seen',
-  maLeftOfPlan: 'left of the plan', maLow: 'low', maNoWindow: 'No plan window measured yet.',
+  maLastSeen: 'last seen {d}', maNeverSeen: 'never seen',
+  maLeftOfPlan: 'left of the plan', maLow: 'low',
   maAllUp: 'All {n} reachable.', maSomeUp: '{up} of {n} reachable.', maOneUp: 'Reachable.',
   maEnough: 'Enough quota to start work.', maThin: 'Quota is low.', maOut: 'No quota left.',
   tmNote: 'Every chat on this computer, and the ticket queue.', tmNone: 'No chat on this computer yet.',
@@ -783,13 +724,12 @@ const en = {
   trCompleted: 'Completed',
   // A message another agent's chat sent here (`divan chat send`); the words match the web.
   anNote: 'Note from {name}', anSomeone: 'another agent',
-  dayToday: 'today', dayYesterday: 'yesterday',
   // Machine › Machines (Mobile11 S15): one card per computer, and the quota
   // that belongs to the account rather than to any of them over the top.
-  maTitle: 'Machines', maPair: '+ Pair',
+  maPair: '+ Pair',
   maQuota: 'Agent quota', maQuotaLeft: '{p}% left', maQuotaNone: 'none left',
   maResets: 'resets {time} · in {d}',
-  maReachable: 'reachable', maUnreachable: 'unreachable', maNever: 'never answered',
+  maUnreachable: 'unreachable', maNever: 'never answered',
   maAgo: '{d} ago', maLastContact: 'last contact',
   maTasks: '{n} tasks', maOneTask: '1 task', maIdleTasks: 'idle',
   maOneTaskUnknown: '1 task · unknown', maUnknownTasks: '{n} tasks · unknown',
@@ -797,7 +737,6 @@ const en = {
   maScreen: 'Screen', maRetry: 'Try again',
   maUse: 'Use this machine', maCurrent: 'current', maPairThis: 'Pair to use',
   maNotPaired: 'Not paired with this phone yet: pair it to switch to it.',
-  maPicker: 'Computer picker', maPickerNote: 'which one this phone is holding, and where it answers',
   maNone: 'No computer is paired', maNoneBody: 'Nothing has been paired with this phone yet, so there is no machine to show.',
   // Machine › Executors (Mobile11 S14): everyone who can do work, grouped by
   // kind, each saying what it is on and whether it can be.
@@ -827,7 +766,7 @@ const en = {
   // the other fell over — and the line under the title says which.
   tsRunning: 'working', tsBlocked: 'waiting on you', tsFailed: 'waiting on you',
   tsDone: 'done', tsQueued: 'queued', tsCancelled: 'cancelled',
-  ticketAnswer: 'Answer it', ticketInState: '{d} in this state', ticketNoEvents: 'no events yet',
+  ticketAnswer: 'Answer it', ticketNoEvents: 'no events yet',
   ticketNoteCount: '{n} notes', ticketOneNote: '1 note', ticketRound: '{stage} r{round}',
   // What a card counts, which is only what is countable. No percentage.
   ticketOpen: 'open {d}', ticketTook: 'took {d}', ticketThisRound: '{d} in this round',
@@ -840,7 +779,6 @@ const en = {
   kindLimit: 'usage limit', kindDeadline: 'past its deadline', kindDeadman: 'queue stopped',
   groupCount: '{n}',
   // the ticket's own page: the steps, the criteria, and the rest of the card
-  detailTitle: 'Ticket #{id}',
   detailSteps: 'Steps', detailStepsNone: 'Nothing has been handed to anybody yet.',
   detailStepNow: 'running now', detailStepOn: '{model} · {account}', detailStepPid: 'pid {pid}',
   detailStepStopped: 'stopped', detailStepRejected: 'sent back',
@@ -848,11 +786,10 @@ const en = {
   detailUnjudged: 'not judged yet',
   detailVerdictLine: 'verifier round {round}: {verdict}',
   detailAsked: 'What was asked for', detailAsking: 'What it is waiting for',
-  detailNotes: 'Notes', detailNoteFrom: '{who}',
+  detailNotes: 'Notes',
   detailOpenChat: 'Watch it work', detailBranch: 'branch',
   // the chat page: the run's own log, as it is written
-  runLive: 'working now', runOver: 'this run has ended',
-  runThinking: 'Thinking', runClipped: 'cut here',
+  runLive: 'working now',
   runEnded: 'The run ended.', runEndedBadly: 'The run ended badly.',
   runJumped: 'There was more than a page of this. Jumped to the end.',
   runNothing: 'Nothing has run on this ticket yet',
@@ -894,12 +831,6 @@ const en = {
   // rows, not a heading over a section.
   hostRemoving: 'removing…',
   pairScanBack: 'Scan instead', pairConnecting: 'Connecting…',
-  asLoading: 'asking the computer…',
-  asNone: 'Nothing to add yet',
-  asNoneBody: 'This computer lists no agent anywhere it can reach, so there is nothing here to install.',
-  asSourceFailed: 'This source did not answer', asUnreachable: 'unreachable',
-  aiUnknown: 'That agent is not in the store',
-  aiUnknownBody: 'Nothing this computer can reach lists it, so there is nothing here to install. It may have been taken out of the source it came from.',
   acSignedIn: '{n}/{of} signed in', acSignedInOne: 'signed in', acLoading: 'asking the computer…',
   acShare: 'Share with everyone', acUnshare: 'Stop sharing',
   acShareTitle: 'Share {name} with everyone?',
@@ -908,16 +839,11 @@ const en = {
   acShareSome: 'Not everyone was reached',
   acSharedWith: 'Shared with {names}', acSharedEveryone: 'Shared with everyone',
   acShowSignedOut: 'Signed out ({n})', acHideSignedOut: 'Hide signed out',
-  sgComputers: 'computers', sgSoftware: 'software', sgAccounts: 'accounts and sign-ins',
-  sgDefaults: 'what a new chat starts as', sgSecurity: 'security', sgNotifications: 'reaching you',
-  sgHost: 'the computer itself', sgChats: 'chats',
   autoArchive: 'Archive idle chats',
   autoArchiveOff: 'Off', autoArchiveH: '{n} hours', autoArchiveD: '{n} days', autoArchive1D: '1 day',
-  sgDefaultsNote: 'used by the pen button, and by nothing already running',
-  sgCheckout: 'This checkout', sgAuto: 'Follows main by itself',
   sgBlocked: 'Cannot update', sgWaiting: 'Waiting to be pulled',
   // the design gallery, which only a development build can reach
-  devSection: 'Development', divanParts: 'Divan parts',
+  divanParts: 'Divan parts',
   // a link shared to Divan from another app (src/share.ts)
   shareNoLink: 'No link to open', shareNoLinkBody: 'What was shared has no web link in it, so no chat was opened.',
   sharePair: 'Pair a computer first', sharePairBody: 'The link you shared is kept. Pair Divan with your computer and it opens in a new chat.',
@@ -989,7 +915,7 @@ const en = {
   errWrongProvider: 'That sign-in belongs to a different tool.',
   couldNotSendRetry: 'Could not send. Please try again.',
   // the language setting (Settings)
-  sgLanguage: 'language', language: 'Language', langSystem: 'System', langEn: 'English',
+  language: 'Language', langSystem: 'System', langEn: 'English',
   // audit: language-data — each language is named in its own words in the language picker
   langTr: 'Türkçe',
   // audit: end-language-data

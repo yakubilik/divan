@@ -35,41 +35,7 @@ import { assigneeKey, BOARD_LABEL, chipInView, initial, KIND_LABEL, kindOf, labe
          type StatusKind } from '../board';
 import type { BoardAssignee, BoardItem, BoardKind, BoardPriority, DivanColumn } from '../protocol';
 
-// ── 1 · the line above the cards ────────────────────────────────────────────
-
-/** What is in this column, and where it is running (Mobile8 S7: `? 1  ■ 1  × 1
- *  ● 1` with `studio 3 · cloud 2 · mini 1` at the far end; Mobile2 V5 draws the
- *  same line with the states spelled out, on a product that has room for it).
- *
- *  All of it is mono at 11.5 pt with `padding:0 4px 4px`, which is the line's
- *  whole layout: it is a reading of the column rather than a legend, so it is
- *  drawn once above the cards and not repeated on them. */
-export function ColumnLine({ marks, machines, style }: {
-  /** The states in this column, worst first, with how many of each. */
-  marks: { mark: string; n: number; tone: Tone }[];
-  /** `studio 3 · cloud 2`. Empty on a product that lives on one computer. */
-  machines?: string;
-  style?: StyleProp<ViewStyle>;
-}) {
-  const t = useTokens();
-  if (!marks.length && !machines) return null;
-  return (
-    <View style={[{ flexDirection: 'row', alignItems: 'center', gap: 10,
-                    paddingHorizontal: 4, paddingBottom: 4 }, style]}>
-      {marks.map((m) => (
-        <Text key={m.mark} mono style={{ fontSize: 11.5, fontWeight: '500', color: toneColours(t, m.tone).fg }}>
-          {m.mark} {m.n}
-        </Text>
-      ))}
-      {!!machines && (
-        <Text mono numberOfLines={1}
-          style={{ marginLeft: 'auto', flexShrink: 1, fontSize: 11.5, color: t.ink3 }}>{machines}</Text>
-      )}
-    </View>
-  );
-}
-
-// ── 2 · the status word ─────────────────────────────────────────────────────
+// ── 1 · the status word ─────────────────────────────────────────────────────
 
 /** The dot a status word is drawn with (HANDOVER §2): running green, asking
  *  amber, stuck red, testing grey, done the quiet grey; queued and idle are an

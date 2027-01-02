@@ -167,19 +167,6 @@ export function whereFor(
   return { host, cwd, project: scope.name };
 }
 
-/** What the bar says it will do, where that is not the obvious thing: the
- *  product the chat will be about, by name and nothing else.
- *
- *  The folder and the machine are how it is done rather than what is being
- *  said, and a bar that spelled out a path every time you scoped a page would
- *  be a bar with a path on it all day. Null on an unscoped page: "it opens
- *  where new chats open" is not worth a line. */
-export function whereNote(
-  at: { host: string | null; cwd: string | null; project: string | null },
-): string | null {
-  return at.project || null;
-}
-
 // ── starting one ────────────────────────────────────────────────────────────
 
 /** Say it: a chat on the computer in focus, and these words in it.

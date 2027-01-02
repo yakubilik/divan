@@ -80,7 +80,7 @@ export function matches(c: Chat, q: string): boolean {
     || foldSearch(c.cwd || '').includes(f);
 }
 
-const hostName = (h: ListHost) => h.info?.name || h.cfg.name;
+const hostName = (h: ListHost) => h.info?.name?.replace(/\.local$/, '') || h.cfg.name;
 
 /** All computers at once: the sections become the computers themselves. The
  *  groups are a per-computer idea and would nest two deep here, so inside a

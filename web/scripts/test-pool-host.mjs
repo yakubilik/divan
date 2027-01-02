@@ -31,7 +31,7 @@ try {
   root = createRoot(document.getElementById('root'));
   const draw = async (focus) => React.act(async () => {
     useFleet.setState({ focus, hosts });
-    root.render(React.createElement(Pool, { hosts, order: ['a', 'b'] }));
+    root.render(React.createElement(Pool, { hostKey: focus, slot: hosts[focus] }));
   });
   const answer = async (request, view) => React.act(async () => request.resolve(view));
   const view = (threshold, label) => ({ settings: { enabled: true, threshold,

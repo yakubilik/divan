@@ -188,6 +188,30 @@ async function reading() {
   checks.push(['a step is said once it has ended, so a line already read never changes place',
     B.activity(F.snapshot(), going, (k) => I.t(k)).length === rows.length]);
 
+  // Planning changes and limit-stopped steps carry their phrase and reason.
+  const snapWithPlan = { ...F.snapshot('sam'),
+    sprints: [{ id: 's1', project_id: 'p1', name: 'Sprint 4', state: 'active', seq: 1 }],
+    items: [...F.snapshot('sam').items, { id: 'ep1', ref: 'Q-10', title: 'Billing', project_id: 'p1', column: 'in_progress' }] };
+  const planRows = B.activity(snapWithPlan, { request: null, activity: [
+    F.ev(20, 40, 'kind', 'yakup', { to: 'bug' }),
+    F.ev(21, 35, 'sprint', 'yakup', { to: 's1' }),
+    F.ev(22, 30, 'sprint', 'yakup', { to: '' }),
+    F.ev(23, 25, 'epic', 'yakup', { to: 'ep1' }),
+    F.ev(24, 20, 'epic', 'yakup', { to: '' }),
+    F.ev(25, 15, 'parent', 'yakup', { to: 'ep1' }),
+    { kind: 'step', who: '', at: F.NOW - 10, data: { stage: 'worker', round: 1, outcome: 'limited', ended_at: F.NOW - 10, note: '5h window exhausted' } },
+  ] }, (k) => I.t(k));
+  const planLines = planRows.map((r) => `${typeof r.who === 'string' ? r.who : I.t(r.who.key)} · ${I.t(r.what.key, r.what.params)}${r.note ? ` (${r.note})` : ''}`);
+  checks.push(['planning events and limit-stopped steps show their phrase and reason', eq(planLines, [
+    'Yakup · set the type to Bug',
+    'Yakup · moved it to Sprint 4',
+    'Yakup · moved it to the backlog',
+    'Yakup · added it to Q-10 Billing',
+    'Yakup · took it out of its epic',
+    'Yakup · made it a subtask of Q-10 Billing',
+    'Coder · hit the usage limit (5h window exhausted)',
+  ])]);
+
   const s = await open(Item, { who: 'sam', detail: F.ASKING }, ITEM(F.ASKING));
   const list = () => s.scroller('Activity');
   const size = (height) => act(() => { list().props.onContentSizeChange(390, height); });

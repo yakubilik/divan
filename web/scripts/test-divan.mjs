@@ -34,12 +34,10 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
+import { build, web } from './mount-panel.mjs';
 
-const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const root = resolve(web, '..');
-const out = join(web, '.test-build', 'divan');
-
 const src = (p) => readFileSync(join(web, p), 'utf8');
 
 let failures = 0;
@@ -50,33 +48,7 @@ function ok(name, cond, detail) {
 }
 function group(name) { console.log(`── ${name}`); }
 
-// ── build ───────────────────────────────────────────────────────────────────
-
-rmSync(out, { recursive: true, force: true });
-mkdirSync(out, { recursive: true });
-execFileSync(join(web, 'node_modules', '.bin', 'tsc'), [
-  'src/App.tsx', 'src/ui/divan.tsx', 'scripts/divan-gallery.tsx', 'src/vite-env.d.ts',
-  '--outDir', '.test-build/divan',
-  '--target', 'ES2022', '--module', 'ESNext', '--moduleResolution', 'bundler',
-  '--jsx', 'react-jsx', '--strict', '--skipLibCheck',
-], { cwd: web, stdio: 'inherit' });
-
-// The panel is bundled, so its imports are written the way a bundler reads
-// them: `./theme`, not `./theme.js`.
-for (const f of readdirSync(out, { recursive: true, withFileTypes: true })) {
-  if (!f.name.endsWith('.js')) continue;
-  const path = join(f.parentPath ?? f.path, f.name);
-  writeFileSync(path, readFileSync(path, 'utf8')
-    .replace(/(from\s+['"])(\.[^'"]*?)(['"])/g, (m, a, spec, z) => (
-      spec.endsWith('.js') ? m : `${a}${spec}.js${z}`
-    )));
-}
-
-// A picture is a URL to the bundler; to node it is a module that says which.
-mkdirSync(join(out, 'src', 'assets'), { recursive: true });
-for (const f of readdirSync(join(web, 'src', 'assets'))) {
-  if (f.endsWith('.png')) writeFileSync(join(out, 'src', 'assets', `${f}.js`), `export default ${JSON.stringify(`/assets/${f}`)};\n`);
-}
+const { out } = build('divan', ['src/App.tsx', 'src/ui/divan.tsx', 'scripts/divan-gallery.tsx', 'src/vite-env.d.ts']);
 
 // ── a browser, as far as a static render needs one ──────────────────────────
 
@@ -194,7 +166,7 @@ group('flat surfaces');
 
 group('monograms');
 ok('a monogram is the neutral surface for every name, and the ramp is gone',
-  ['Quire', 'Hush', '', 'babysee'].every((n, i) => K.monogram(n) === K.T.s2 && K.monogram(n, i) === K.T.s2)
+  ['Quire', 'Hush', '', 'babysee'].every((n) => K.monogram(n) === K.T.s2)
   && K.MONOGRAM === undefined);
 
 // ── 2 · nothing else in the panel is a colour ──────────────────────────────
@@ -282,13 +254,8 @@ group('both themes are written into the document');
     }
   };
   walk('src');
-  // One send button in the product: the command bar's, the moment there is
-  // something to send, is the disc the chat's composer has always drawn — the
-  // panel's accent, the ink fill, under the ink that belongs on it.
-  ok('the bar’s send is the send the chat has, in the colour the chat sends in',
-    /background: ready \? T\.ink : T\.line2, color: ready \? T\.onInk : T\.ink/
-      .test(src('src/ui/divan.tsx'))
-    && K.C.accent === K.T.ink && K.C.onAccent === K.T.onInk);
+  ok('the accent maps straight to the design’s primary ink',
+    K.C.accent === K.T.ink && K.C.onAccent === K.T.onInk);
   const undeclared = [...used].filter((n) => K.DARK[n] === undefined);
   ok('every token the panel reaches for is one the table declares', undeclared.length === 0, undeclared.join(', '));
   ok('…and it does reach for them by name rather than by value', used.size >= 15, `${used.size}`);
@@ -391,8 +358,8 @@ group('the switch');
 
 group('the parts');
 
-const PARTS = ['Card', 'Row', 'Pill', 'Tabs', 'ColumnTab', 'StatusDot', 'ExecutorBadge',
-               'Counter', 'SectionHeader', 'EmptyState', 'SidePanel'];
+const PARTS = ['Card', 'Row', 'Pill', 'StatusDot', 'ExecutorBadge',
+               'SectionHeader', 'EmptyState', 'SidePanel'];
 {
   const divan = src('src/ui/divan.tsx');
   for (const part of PARTS) {
@@ -559,15 +526,6 @@ const drawn = {};
     anyStyle(drawn.Pill, (s) => s.background === v('ink') && s.color === v('bg')));
   ok('the amber answer carries the one text colour the frames spell out',
     anyStyle(drawn.PillAnswers, (s) => s.background === v('amber') && s.color === v('onAmber')));
-  ok('a tab strip is a well with a card in it',
-    styles(drawn.Tabs)[0].background === v('s1')
-    && countStyles(drawn.Tabs, (s) => s.background === v('s2') && s['border-radius'] === '10px') === 1);
-  ok('a column with work in it carries the green wash',
-    countStyles(drawn.ColumnTab, (s) => s.background === v('runBg')) === 1);
-  ok('while a card is in the air every column says it would take it',
-    countStyles(drawn.ColumnTabDrop, (s) => (s.border ?? '').includes('dashed')) === 2);
-  ok('…and the one under the cursor turns green, and only that one',
-    countStyles(drawn.ColumnTabDrop, (s) => s.border === `1.5px solid ${v('run')}`) === 1);
   ok('a status dot is 7 across, and the hollow one is the same circle as a ring',
     anyStyle(drawn.StatusDot, (s) => s.width === '7px' && s.background === v('run'))
     && anyStyle(drawn.StatusDot, (s) => s.border === `1.5px solid ${v('amber')}`
@@ -583,17 +541,6 @@ const drawn = {};
     anyStyle(drawn.ExecutorBadge, (s) => s['letter-spacing'] === '-.06em'));
   ok('every project on one screen wears the same neutral monogram',
     eq([...new Set(styles(drawn.Monogram).map((s) => s.background).filter(Boolean))], [v('s2')]));
-  ok('a counter with something to say is tinted and coloured',
-    anyStyle(drawn.Counter, (s) => s.background === v('amberBg'))
-    && anyStyle(drawn.Counter, (s) => s.color === v('amber')));
-  ok('…one that is a different kind of fact is outlined instead of washed',
-    anyStyle(drawn.Counter, (s) => s['box-shadow'] === `0 0 0 1.5px ${v('amber')}`
-      && s.background === 'transparent'));
-  ok('…and one at zero drops both, which is the whole of the calm screen',
-    !paint(drawn.CounterZero).vars.has('amber') && !paint(drawn.CounterZero).vars.has('amberBg')
-    && anyStyle(drawn.CounterZero, (s) => s.color === v('ink3')));
-  ok('the number is mono at the frames’ own size',
-    anyStyle(drawn.Counter, (s) => s['font-size'] === '32px' && s['font-family']?.includes('mono')));
   ok('a page head is one per screen, at 28 with the aside at the far end',
     anyStyle(drawn.SectionHeader, (s) => s['font-size'] === '28px' && s['letter-spacing'] === '-.02em')
     && anyStyle(drawn.SectionHeader, (s) => s['margin-left'] === 'auto'));
@@ -622,7 +569,7 @@ group('the screens the panel already had');
   const screens = {
     Fleet: ['src/screens/Fleet.js', 'Fleet', { onOpenChat() {}, onNewChat() {} }],
     Projects: ['src/screens/Projects.js', 'Projects', { onNewChatIn() {}, onOpenChat() {} }],
-    Terminal: ['src/screens/Terminal.js', 'Terminal', { onPeek() {}, onNewChat() {}, view: 'chats' }],
+    Terminal: ['src/screens/Terminal.js', 'Terminal', { onPeek() {}, onNewChat() {}, source: 'chats' }],
     Shell: ['src/screens/Terminal.js', 'Terminal', { onPeek() {}, onNewChat() {} }],
     Screen: ['src/screens/Screen.js', 'Screen', {}],
     Update: ['src/screens/Update.js', 'Update', {}],
@@ -1249,7 +1196,7 @@ group('no page is still drawn in the older vocabulary');
   // `Button`, `R.card` is 12 where a Divan card is 16, and a page made of them
   // is a page from before the frames. So this is the one criterion that is
   // answered by what a screen is written with rather than by what it paints.
-  const OLD = ['Btn', 'Chip', 'Dot', 'Label', 'Segment', 'Radio', 'Empty'];
+  const OLD = ['Btn', 'Chip', 'Dot', 'Label', 'Radio', 'Empty'];
   const pages = [];
   for (const e of readdirSync(join(web, 'src/screens'), { withFileTypes: true })) {
     if (e.isFile() && e.name.endsWith('.tsx')) pages.push(`src/screens/${e.name}`);
@@ -1302,6 +1249,11 @@ group('every carried screen asks its computer for exactly what it did');
     // The Chat place's one-line first word became the chat's own box, drawn
     // by components/ChatComposer.tsx (ustabasi #293): the typing moved there.
     'src/App.tsx': ['Change'],
+    // Both composers share one drag-and-drop hook in lib/use-file-drop.ts.
+    'src/components/ChatComposer.tsx': ['DragLeave', 'DragOver', 'Drop'],
+    'src/components/Composer.tsx': ['DragLeave', 'DragOver', 'Drop'],
+    // The unused Radio input left ui/kit.tsx.
+    'src/ui/kit.tsx': ['Change'],
   };
   /** …and the gains that are on purpose. The chat's name in its head became
    *  the field it is renamed in (ustabasi #229): typed into, left, Enter and
@@ -1346,11 +1298,14 @@ group('every carried screen asks its computer for exactly what it did');
     'src/screens/Preferences.tsx': ['account.list', 'account.share', 'account.unshare', 'chat.autoarchive'],
     // A queued user bubble's Send now button asks the daemon to run or steer that message now.
     'src/components/Timeline.tsx': ['chat.send_now'],
+    // The approval queue moved out of App.tsx into ApprovalModal.tsx.
+    'src/components/ApprovalModal.tsx': ['approval.request', 'approval.resolved'],
   };
   /** …and the requests dropped on purpose: the Agents page, the store and
    *  its install and remove left the panel on 2 Dec 2026. */
   const DROPS = {
-    'src/lib/actions.ts': ['agent.install', 'agent.remove', 'agent.store'],
+    'src/App.tsx': ['approval.request', 'approval.resolved'],
+    'src/lib/actions.ts': ['agent.install', 'agent.remove', 'agent.store', 'divan.card.create'],
   };
   const allow = (f, before) => {
     const [reqs, drives] = JSON.parse(before);

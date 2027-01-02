@@ -32,7 +32,8 @@
  *  Every card is washed in its status's colour (`tintOf`).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useFleet } from '../lib/fleet';
+import { hostName, useFleet } from '../lib/fleet';
+import { useDismiss } from '../lib/use-dismiss';
 import { WorkChat } from '../components/WorkChat';
 import { cancelTicket, prioritiseTicket, restartTicket } from '../lib/actions';
 import {
@@ -292,7 +293,7 @@ export function Work({ onOpen, layout, onLayout }: {
           what it says when it lands, are never shown on the next. */}
       {!!talking && (
         <WorkChat key={talking.key} f={talking}
-          machine={hosts[talking.host]?.info?.name ?? hosts[talking.host]?.cfg.name ?? talking.host}
+          machine={hosts[talking.host] ? hostName(hosts[talking.host]) : talking.host}
           onClose={() => setChat(null)} onSent={(key) => { void read(key); }} />
       )}
     </div>
@@ -403,14 +404,9 @@ function Projects({ chosen, counts, total, onPick }: {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!open) return;
-    const away = (e: Event) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
-    document.addEventListener('mousedown', away);
-    document.addEventListener('keydown', esc);
-    box.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus();
-    return () => { document.removeEventListener('mousedown', away); document.removeEventListener('keydown', esc); };
+    if (open) box.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus();
   }, [open]);
+  useDismiss(open, () => setOpen(false), { ref: box });
   const pick = (p: string | null) => { setOpen(false); onPick(p); };
   return (
     <div ref={box} style={{ position: 'relative' }}>
@@ -834,12 +830,10 @@ function Menu({ id, options, onPick, onClose }: {
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     box.current?.querySelector<HTMLButtonElement>('button')?.focus();
-    const away = (e: Event) => { if (!box.current?.parentElement?.contains(e.target as Node)) onClose(); };
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    document.addEventListener('mousedown', away);
-    document.addEventListener('keydown', esc);
-    return () => { document.removeEventListener('mousedown', away); document.removeEventListener('keydown', esc); };
-  }, [onClose]);
+  }, []);
+  useDismiss(true, onClose, {
+    inside: (el) => !!box.current?.parentElement?.contains(el),
+  });
   const keys = (e: React.KeyboardEvent) => {
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
     e.preventDefault();

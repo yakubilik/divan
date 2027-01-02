@@ -112,7 +112,7 @@ function Body() {
   }, [cat, model]);
 
   const accountOpts = useMemo(
-    () => accountOptions(accounts, provider, T('useDefaultAccount'), T('notSignedIn')),
+    () => accountOptions(accounts, provider, T('useDefaultAccount')),
     [accounts, provider, T]);
   // A remembered sign-in that is gone, signed out, or belongs to the other tool
   // gives way to the remembered default if that one works, else to the first
@@ -235,7 +235,7 @@ function Body() {
         {accountOpts.length > 1 && (
           <View style={{ gap: 6 }}>
             <Label>{T('accountFor')}</Label>
-            <OptionCard options={accountOpts.map((o) => ({ id: o.id, label: o.label, hint: o.hint, muted: !o.signedIn }))}
+            <OptionCard options={accountOpts}
               value={account} onChange={setAccount} />
           </View>
         )}

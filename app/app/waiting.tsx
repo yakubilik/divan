@@ -88,7 +88,7 @@ export default function Waiting() {
   };
 
   return (
-    <Shell place="dashboard" badge={view.totals.needsYou}>
+    <Shell place="dashboard">
       <ScrollView keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ flexGrow: 1, paddingTop: 8, paddingHorizontal: 16, paddingBottom: 24, gap: 24 }}>
         <View style={{ gap: 8 }}>

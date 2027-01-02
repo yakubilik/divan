@@ -904,3 +904,37 @@ def test_frames_and_codecs_round_trip():
     enc, dec = codec.OpusEncoder(16000), codec.OpusDecoder(16000)
     out = np.concatenate([dec.decode(p) for _ in range(10) for p in enc.encode(pcm)])
     assert len(out) == 3200 and np.abs(out).max() > 2000
+
+
+def test_common_word_instructions_pass_when_spoken_and_unspoken_task_text_is_stripped():
+    from divan.talk import phrases
+
+    assert "quoted data" in phrases.RULES
+    filler = Phrases(("en",)).filler()
+
+    def sent(task, said, *before, alone=True):
+        return handed(task, said, list(before), "What I said:", alone=alone, filler=filler)
+
+    # Instructions made only of common words succeed when the caller actually spoke them.
+    assert sent("Go on.", "tell the shop chat to go on") == "tell the shop chat to go on"
+    assert sent("Do it.", "tell checkout to do it") == "tell checkout to do it"
+    assert sent("Yes, use that one.", "tell checkout yes, use that one") == "tell checkout yes, use that one"
+    assert "Go on." in (sent("Go on.", "yes", "tell the shop chat to go on") or "")
+
+    # The same common-word tasks are still refused when the caller only agreed after long small talk.
+    talk = ("so how is it going today", "the page is slow and I do not know why it is like that",
+            "we had this in the old one too", "that is all for the tests then",
+            "they said it would be good to move on and use that one")
+    for task in ("Go on.", "Do it.", "Yes, use that one."):
+        assert sent(task, "ok sounds good to me", *talk) is None, task
+
+    # When most of the model's task is words the caller never spoke, only the caller's own words go.
+    elaborated = "Archive the ledger for the AWS invoice."
+    assert sent(elaborated, "what did we pay AWS this month") == "what did we pay AWS this month"
+    multi = sent(elaborated, "what did we pay AWS this month", "let us check our cloud spend")
+    assert multi == "let us check our cloud spend\nwhat did we pay AWS this month"
+    assert "Archive" not in multi and "ledger" not in multi
+    # Repeating one spoken word does not raise the share, and an unverified extra DO line is refused.
+    repeated = "AWS AWS AWS AWS AWS AWS archive the ledger for the invoice."
+    assert sent(repeated, "check the AWS bill") == "check the AWS bill"
+    assert sent(elaborated, "what did we pay AWS this month", alone=False) is None

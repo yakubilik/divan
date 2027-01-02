@@ -1,49 +1,25 @@
 #!/usr/bin/env node
 /** Dummy transports, speech engines and files only. No daemon or provider. */
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { JSDOM } from 'jsdom';
+import { cpSync, rmSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { host, chat } from './panel-fixture.js';
+import { build, page, web } from './mount-panel.mjs';
 
-const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const out = join(web, '.test-build/send-dictation');
-mkdirSync(out, { recursive: true });
-execFileSync(join(web, 'node_modules/.bin/tsc'), [
+const { out, load: loadOut } = build('send-dictation', [
   'src/components/ChatComposer.tsx', 'src/components/Composer.tsx', 'src/components/DraftHead.tsx', 'src/vite-env.d.ts',
-  '--outDir', out, '--rootDir', '.', '--target', 'ES2022', '--module', 'ESNext',
-  '--moduleResolution', 'bundler', '--jsx', 'react-jsx', '--strict', '--skipLibCheck',
-], { cwd: web, stdio: 'inherit' });
-for (const f of readdirSync(out, { recursive: true, withFileTypes: true })) {
-  if (!f.name.endsWith('.js')) continue;
-  const path = join(f.parentPath ?? f.path, f.name);
-  writeFileSync(path, readFileSync(path, 'utf8').replace(/(from\s+['"])(\.[^'"]*?)(['"])/g,
-    (m, a, spec, z) => spec.endsWith('.js') ? m : `${a}${spec}.js${z}`));
-}
-
-// A picture is a URL to the bundler; to node it is a module that says which.
-// The model pickers draw each tool's icon (components/ModelGroups.tsx).
-mkdirSync(join(out, 'src', 'assets'), { recursive: true });
-for (const f of readdirSync(join(web, 'src', 'assets'))) {
-  if (f.endsWith('.png')) writeFileSync(join(out, 'src', 'assets', `${f}.js`), `export default ${JSON.stringify(`/assets/${f}`)};\n`);
-}
-const dom = new JSDOM('<div id="root"></div>', { url: 'https://panel.invalid/' });
-const w = dom.window;
-for (const name of ['window', 'document', 'localStorage', 'Event', 'MouseEvent', 'KeyboardEvent', 'HTMLElement']) {
-  globalThis[name] = name === 'window' ? w : w[name];
-}
-Object.defineProperty(globalThis, 'navigator', { value: w.navigator, configurable: true });
+]);
+const { dom, w } = await page('https://panel.invalid/', '<div id="root"></div>');
 w.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
-globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+globalThis.matchMedia = w.matchMedia;
 globalThis.fetch = async () => { throw new Error('Unexpected HTTP request'); };
 globalThis.WebSocket = class { constructor() { throw new Error('Unexpected socket'); } };
 const React = await import('react');
 const { createRoot } = await import('react-dom/client');
 const { act, createElement: h } = React;
 const root = createRoot(document.getElementById('root'));
-const load = (p) => import(pathToFileURL(join(out, `src/${p}.js`)).href);
+const load = (p) => loadOut(`src/${p}.js`);
 const { ChatComposer, held, Tray } = await load('components/ChatComposer');
 const { Composer } = await load('components/Composer');
 const { MicButton } = await load('components/Mic');

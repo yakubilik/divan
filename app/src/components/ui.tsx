@@ -180,25 +180,6 @@ export function Segmented<T extends string>({ options, value, onChange, labels, 
   );
 }
 
-/** Chats | Agents, at the top of both home screens. */
-export function Tabs({ value, onChange, labels }: { value: 0 | 1; onChange: (v: 0 | 1) => void; labels: [string, string] }) {
-  const c = useColors();
-  return (
-    <View style={{ marginHorizontal: 16, flexDirection: 'row', backgroundColor: c.fill, borderRadius: 999, padding: 3 }}>
-      {labels.map((l, i) => {
-        const on = i === value;
-        return (
-          <Pressable key={l} onPress={() => !on && onChange(i as 0 | 1)}
-            style={[{ flex: 1, alignItems: 'center', padding: 7, borderRadius: 999 },
-              on && { backgroundColor: c.ink, boxShadow: c.shadow.seg }]}>
-            <Text style={{ fontSize: 13, fontWeight: on ? '600' : '500', color: on ? c.onInk : c.muted }}>{l}</Text>
-          </Pressable>
-        );
-      })}
-    </View>
-  );
-}
-
 /** 46×28, ink when on. */
 export function Toggle({ value, onChange, disabled }: { value: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
   const c = useColors();

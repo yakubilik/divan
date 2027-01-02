@@ -250,7 +250,7 @@ export function TicketPage({ id, host, from }: { id: string; host: string | null
 
   if (!card) {
     return (
-      <Shell place="dashboard" badge={view.totals.needsYou}>
+      <Shell place="dashboard">
         <View style={{ flex: 1, paddingTop: 8, paddingHorizontal: 16 }}>
           <BackRow label={backLabel} onPress={back} style={{ paddingHorizontal: 4 }} />
           <EmptyState title={T('caGone')} body={T('caGoneBody')} />
@@ -285,7 +285,7 @@ export function TicketPage({ id, host, from }: { id: string; host: string | null
   };
 
   return (
-    <Shell place="dashboard" badge={view.totals.needsYou}>
+    <Shell place="dashboard">
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
         <ScrollView keyboardShouldPersistTaps="handled"
           contentContainerStyle={{ paddingTop: 6, paddingHorizontal: 16, paddingBottom: 32, gap: 24 }}>

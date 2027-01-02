@@ -20,6 +20,7 @@ from . import lang
 
 FONTS = Path(__file__).parent / "fonts"
 KINDS = ("summary", "decisions")
+CID_FONTS = {"ja": "HeiseiKakuGo-W5", "zh": "STSong-Light", "ko": "HYGothic-Medium"}
 
 WORDS = {
     "summary": "Meeting summary",
@@ -36,6 +37,7 @@ WORDS = {
 
 _lock = threading.Lock()
 _ready = False
+_geist_chars: set[int] = set()
 
 
 def words(code: str) -> dict:
@@ -58,20 +60,122 @@ def _fonts() -> None:
         if _ready:
             return
         from reportlab.pdfbase import pdfmetrics
+        from reportlab.pdfbase.cidfonts import UnicodeCIDFont
         from reportlab.pdfbase.ttfonts import TTFont
-        pdfmetrics.registerFont(TTFont("Geist", str(FONTS / "Geist-Regular.ttf")))
+        regular = TTFont("Geist", str(FONTS / "Geist-Regular.ttf"))
+        pdfmetrics.registerFont(regular)
         pdfmetrics.registerFont(TTFont("Geist-SemiBold", str(FONTS / "Geist-SemiBold.ttf")))
         pdfmetrics.registerFontFamily("Geist", normal="Geist", bold="Geist-SemiBold",
                                       italic="Geist", boldItalic="Geist-SemiBold")
+        _geist_chars.update(regular.face.charToGlyph)
+        for cid in CID_FONTS.values():
+            pdfmetrics.registerFont(UnicodeCIDFont(cid))
+            pdfmetrics.registerFontFamily(cid, normal=cid, bold=cid, italic=cid, boldItalic=cid)
         _ready = True
 
 
-def _inline(text: str) -> str:
+def _is_hangul(cp: int) -> bool:
+    return (0xAC00 <= cp <= 0xD7AF) or (0x1100 <= cp <= 0x11FF) or (0x3130 <= cp <= 0x318F)
+
+
+def _is_kana(cp: int) -> bool:
+    return (0x3040 <= cp <= 0x30FF) or (0x31F0 <= cp <= 0x31FF) or (0xFF65 <= cp <= 0xFF9F)
+
+
+def _is_cjk_ideograph_or_punct(cp: int) -> bool:
+    return ((0x4E00 <= cp <= 0x9FFF) or (0x3400 <= cp <= 0x4DBF) or (0xF900 <= cp <= 0xFAFF)
+            or (0x3000 <= cp <= 0x303F) or (0x3100 <= cp <= 0x312F)
+            or (0xFF01 <= cp <= 0xFF60) or (0xFFE0 <= cp <= 0xFFE6))
+
+
+def _in_cid(cp: int, cid: str) -> bool:
+    if 0x20 <= cp <= 0x7E or _is_cjk_ideograph_or_punct(cp):
+        return True
+    if cid == "HeiseiKakuGo-W5":
+        return _is_kana(cp)
+    if cid == "HYGothic-Medium":
+        return _is_hangul(cp)
+    return False
+
+
+def _char_font(cp: int, primary_cjk: str | None) -> str | None:
+    if primary_cjk and _in_cid(cp, primary_cjk):
+        return primary_cjk
+    if _is_hangul(cp):
+        return "HYGothic-Medium"
+    if _is_kana(cp):
+        return "HeiseiKakuGo-W5"
+    if _is_cjk_ideograph_or_punct(cp):
+        return "STSong-Light"
+    if cp in _geist_chars:
+        return "Geist"
+    return None
+
+
+def _pick_font(texts: list[str], lang_code: str) -> str:
+    """The primary font for `texts`: Geist when it covers every letter, else a
+    built-in CJK CID font; ValueError when any letter has no glyph here."""
+    chars = [ord(ch) for s in texts for ch in s if not ch.isspace()]
+    if all(cp in _geist_chars for cp in chars):
+        return "Geist"
+    primary = CID_FONTS.get((lang_code or "").lower()[:2])
+    if primary is None:
+        if any(_is_hangul(cp) for cp in chars):
+            primary = "HYGothic-Medium"
+        elif any(_is_kana(cp) for cp in chars):
+            primary = "HeiseiKakuGo-W5"
+        elif any(_is_cjk_ideograph_or_punct(cp) for cp in chars):
+            primary = "STSong-Light"
+    for cp in chars:
+        if _char_font(cp, primary) is None:
+            raise ValueError(f"the PDF fonts have no glyph for U+{cp:04X}")
+    return primary or "Geist"
+
+
+def _escape(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _font_runs(text: str, base_font: str) -> str:
+    if not text:
+        return ""
+    out: list[str] = []
+    cur_font = base_font
+    buf: list[str] = []
+    for ch in text:
+        f = cur_font if ch.isspace() else (_char_font(ord(ch), base_font) or base_font)
+        if buf and f != cur_font:
+            escaped = _escape("".join(buf))
+            out.append(escaped if cur_font == base_font else f'<font name="{cur_font}">{escaped}</font>')
+            buf = [ch]
+        else:
+            buf.append(ch)
+        cur_font = f
+    if buf:
+        escaped = _escape("".join(buf))
+        out.append(escaped if cur_font == base_font else f'<font name="{cur_font}">{escaped}</font>')
+    return "".join(out)
+
+
+def _inline(text: str, base_font: str = "Geist") -> str:
     """One line of Markdown as ReportLab's markup: escaped, with bold kept."""
-    text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    if base_font == "Geist":
+        text = _escape(text)
+        text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
+        text = re.sub(r"\*\*(.+?)\*\*|__(.+?)__", lambda m: f"<b>{m.group(1) or m.group(2)}</b>", text)
+        return re.sub(r"`([^`]*)`", r"\1", text)
     text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
-    text = re.sub(r"\*\*(.+?)\*\*|__(.+?)__", lambda m: f"<b>{m.group(1) or m.group(2)}</b>", text)
-    return re.sub(r"`([^`]*)`", r"\1", text)
+    text = re.sub(r"`([^`]*)`", r"\1", text)
+    parts: list[str] = []
+    pos = 0
+    for m in re.finditer(r"\*\*(.+?)\*\*|__(.+?)__", text):
+        if m.start() > pos:
+            parts.append(_font_runs(text[pos:m.start()], base_font))
+        parts.append(f"<b>{_font_runs(m.group(1) or m.group(2), base_font)}</b>")
+        pos = m.end()
+    if pos < len(text):
+        parts.append(_font_runs(text[pos:], base_font))
+    return "".join(parts)
 
 
 def blocks(markdown: str) -> list[tuple[str, int, str]]:
@@ -122,18 +226,8 @@ def render(kind: str, meeting: dict, said: dict) -> bytes:
     from reportlab.platypus import HRFlowable, Paragraph, SimpleDocTemplate, Spacer
 
     ink, ink3 = colors.HexColor("#18181B"), colors.HexColor("#71717A")
-    body = ParagraphStyle("body", fontName="Geist", fontSize=10.5, leading=15.5, textColor=ink, spaceAfter=6)
-    style = {
-        "label": ParagraphStyle("label", parent=body, fontSize=9, textColor=ink3, spaceAfter=2),
-        "title": ParagraphStyle("title", parent=body, fontName="Geist-SemiBold", fontSize=18, leading=23,
-                                spaceAfter=8),
-        "meta": ParagraphStyle("meta", parent=body, fontSize=9.5, leading=13.5, textColor=ink3, spaceAfter=1),
-        "head": ParagraphStyle("head", parent=body, fontName="Geist-SemiBold", fontSize=12, leading=16,
-                               spaceBefore=10, spaceAfter=4),
-    }
     title = meeting.get("title") or time.strftime(said["date_format"],
                                                   time.localtime(meeting.get("started_at") or time.time()))
-    story = [Paragraph(_inline(said[kind]), style["label"]), Paragraph(_inline(title), style["title"])]
     meta = []
     if meeting.get("started_at"):
         meta.append((said["date"], time.strftime(said["date_format"], time.localtime(meeting["started_at"]))))
@@ -143,21 +237,38 @@ def render(kind: str, meeting: dict, said: dict) -> bytes:
         meta.append((said["participants"], ", ".join(meeting["participants"])))
     if meeting.get("shared_by"):
         meta.append((said["shared_by"], meeting["shared_by"]))
-    story += [Paragraph(f"<b>{_inline(k)}:</b> {_inline(v)}", style["meta"]) for k, v in meta]
-    story += [Spacer(1, 4 * mm), HRFlowable(width="100%", thickness=0.6, color=colors.HexColor("#E4E4E7")),
-              Spacer(1, 4 * mm)]
     text = (meeting.get(kind) or "").strip()
     if not text and kind == "decisions":
         text = said["no_decisions"]
-    for what, depth, line in blocks(text):
+    parsed = blocks(text)
+    base_font = _pick_font([said[kind], title, *(x for pair in meta for x in pair),
+                            *(line for _, _, line in parsed)], str(meeting.get("language") or ""))
+    bold_font = "Geist-SemiBold" if base_font == "Geist" else base_font
+    wrap = None if base_font == "Geist" else "CJK"
+    body = ParagraphStyle("body", fontName=base_font, fontSize=10.5, leading=15.5, textColor=ink, spaceAfter=6,
+                          wordWrap=wrap)
+    style = {
+        "label": ParagraphStyle("label", parent=body, fontSize=9, textColor=ink3, spaceAfter=2),
+        "title": ParagraphStyle("title", parent=body, fontName=bold_font, fontSize=18, leading=23,
+                                spaceAfter=8),
+        "meta": ParagraphStyle("meta", parent=body, fontSize=9.5, leading=13.5, textColor=ink3, spaceAfter=1),
+        "head": ParagraphStyle("head", parent=body, fontName=bold_font, fontSize=12, leading=16,
+                               spaceBefore=10, spaceAfter=4),
+    }
+    story = [Paragraph(_inline(said[kind], base_font), style["label"]),
+             Paragraph(_inline(title, base_font), style["title"])]
+    story += [Paragraph(f"<b>{_inline(k, base_font)}:</b> {_inline(v, base_font)}", style["meta"]) for k, v in meta]
+    story += [Spacer(1, 4 * mm), HRFlowable(width="100%", thickness=0.6, color=colors.HexColor("#E4E4E7")),
+              Spacer(1, 4 * mm)]
+    for what, depth, line in parsed:
         if what in ("head", "para"):
-            story.append(Paragraph(_inline(line), style[what] if what == "head" else body))
+            story.append(Paragraph(_inline(line, base_font), style[what] if what == "head" else body))
             continue
         indent = 14 + depth * 14
         mark = "•" if what == "bullet" else f"{what}."
-        story.append(Paragraph(_inline(line), ParagraphStyle(
-            "item", parent=body, leftIndent=indent, bulletIndent=indent - 12, spaceAfter=3),
-            bulletText=mark))
+        story.append(Paragraph(_inline(line, base_font), ParagraphStyle(
+            "item", parent=body, leftIndent=indent, bulletIndent=indent - 12, bulletFontName="Geist",
+            spaceAfter=3), bulletText=mark))
 
     def page(canvas, doc) -> None:
         canvas.saveState()

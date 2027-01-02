@@ -42,7 +42,7 @@ const TONE: Record<Phase, Tone> = {
 };
 
 /** The size of the browser, followed. */
-function useViewport() {
+export function useViewport() {
   const read = () => ({
     width: typeof window === 'undefined' ? 1440 : window.innerWidth,
     height: typeof window === 'undefined' ? 900 : window.innerHeight,

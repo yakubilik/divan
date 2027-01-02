@@ -156,7 +156,7 @@ export function Overview({
         <div className="dv-page">
           <Ticket
             key={idOf(open)}
-            card={open} project={project} index={view.projects.indexOf(project)} now={view.now}
+            card={open} project={project} now={view.now}
             onProject={() => { onCard?.(null); onTab?.('overview'); }}
           />
           {/* No Composer here: a ticket's page talks to that ticket, through

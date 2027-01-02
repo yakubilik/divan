@@ -17,7 +17,7 @@ import {
   type CallPhase,
 } from '../lib/call';
 import { dictateTalk } from '../lib/actions';
-import { useFleet } from '../lib/fleet';
+import { hostName, useFleet } from '../lib/fleet';
 import { t, type Key } from '../lib/i18n';
 import { orbOfTalk } from '../lib/orb';
 import { MONO, RADIUS, SHADOW, T, outline } from '../lib/theme';
@@ -52,7 +52,7 @@ export function CallButton({ hostKey, chatId, title, compact }: {
   const slot = useFleet((s) => s.hosts[hostKey]);
   const call = useCall((s) => s.call);
   if (!callable(slot)) return null;
-  const name = slot.info?.name ?? slot.cfg.name;
+  const name = hostName(slot);
   const on = !!call && call.phase !== 'ended';
   const mine = on && call.hostKey === hostKey && call.chatId === (chatId ?? null);
   const label = chatId ? t('callThisChat') : t('callComputer', { name });

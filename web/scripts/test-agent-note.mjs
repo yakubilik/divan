@@ -40,6 +40,8 @@ const { createElement: h, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
 const { Timeline } = await import(pathToFileURL(join(out, 'src/components/Timeline.js')));
 const { apply } = await import(pathToFileURL(join(out, 'src/lib/timeline.js')));
+const { setLangPref } = await import(pathToFileURL(join(out, 'src/lib/i18n.js')));
+const { clearPacks, setPacks } = await import(pathToFileURL(join(out, 'src/lib/lang.js')));
 
 const NOTE = 'Planner here. Please review PR 12 before the release.\nThe failing test is in web/scripts.';
 const MINE = 'What is left on the release?';
@@ -87,6 +89,14 @@ await show(items);
 // Queued behind a running turn, it says so on the same line.
 await show(fold([user(NOTE, { from_chat: 'c2', from_name: 'Builder', queued: true })]));
 assert.match(notes()[0].querySelector('button').textContent, /Note from Builder\s*queued/);
+
+// And both strings follow an installed language pack.
+setPacks('tr', { 'web/i18n': { strings: { anNote: 'Message from {name}', timelineQueued: 'waiting' } } });
+setLangPref('tr');
+await show(fold([user(NOTE, { from_chat: 'c2', from_name: 'Builder', queued: true })]));
+assert.match(notes()[0].querySelector('button').textContent, /Message from Builder\s*waiting/);
+setLangPref('en');
+clearPacks();
 
 await act(async () => root.unmount());
 dom.window.close();

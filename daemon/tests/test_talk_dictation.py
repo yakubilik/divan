@@ -465,3 +465,305 @@ def test_warm_starts_this_daemons_engine_and_leaves_a_shared_one(tmp_path, monke
         shared = enginelink.EngineLink(tmp_path, "/tmp/somebody.sock")
         assert await shared.warm() == "shared"
     asyncio.run(go())
+
+
+def test_everyday_short_replies_are_kept_while_subtitle_credits_are_dropped(monkeypatch):
+    async def go():
+        for phrase in ("Okay.", "Thank you.", "So.", "Bye.", "I'm sorry."):
+            d, sent, _ = make(monkeypatch, stt=FakeStt(phrase, whole=True))
+            await stream(d, [(0.2, False), (0.5, True), (0.6, False)])
+            d.op({"op": "end"})
+            await settle()
+            finals = [m for m in sent if m["ev"] == "final"]
+            assert finals and finals[0]["text"] == phrase and finals[0]["dropped"] is None, phrase
+
+        d, sent, _ = make(monkeypatch, stt=FakeStt("Thank you for watching!", whole=True))
+        await stream(d, [(0.2, False), (0.5, True), (0.6, False)])
+        d.op({"op": "end"})
+        await settle()
+        finals = [m for m in sent if m["ev"] == "final"]
+        assert finals and finals[0]["text"] == "" and finals[0]["dropped"] == "noise_phrase"
+    asyncio.run(go())
+
+
+def test_superseded_pause_guesses_fall_out_of_the_gpu_queue(monkeypatch):
+    class HeldGpu:
+        def __init__(self):
+            self.jobs: list = []
+
+        def submit(self, prio, fn, *args, alive=None):
+            fut = asyncio.get_running_loop().create_future()
+            self.jobs.append((prio, fn, args, fut, alive))
+            return fut
+
+        def drain(self) -> int:
+            ran = 0
+            while self.jobs:
+                _, fn, args, fut, alive = self.jobs.pop(0)
+                if alive is not None and not alive():
+                    fut.set_result(None)
+                else:
+                    ran += 1
+                    fut.set_result(fn(*args))
+            return ran
+
+    async def go():
+        monkeypatch.setattr(models, "Vad", LoudVad)
+        sent: list[dict] = []
+        gpu, stt = HeldGpu(), FakeStt()
+        engine = SimpleNamespace(gpu=gpu, stt=stt)
+        d = dict_mod.Dictation(engine, lambda data: sent.append(json.loads(data[5:])),
+                               {"call": "t", "lang": "en", "langs": ["en"], "codec": "pcm16", "hint": "Divan"})
+        # Burst replay with two brief 64 ms dips before the phrase closes at a real pause.
+        t = 0
+        for seconds, loud in ((0.2, False), (0.6, True), (0.08, False), (0.6, True), (0.08, False),
+                              (0.6, True), (0.5, False)):
+            for _ in range(int(seconds * 50)):
+                pcm = (np.sin(np.arange(FRAME) / 3.0) * (12000 if loud else 30)).astype(np.int16)
+                d.feed(t, pcm.tobytes())
+                t += 20
+        ran = gpu.drain()
+        await settle()
+        finals = [m for m in sent if m["ev"] == "final"]
+        assert len(finals) == 1 and finals[0]["text"]
+        assert ran == 1 and len(stt.calls) == 1, f"only the surviving final ran, got {ran}"
+    asyncio.run(go())
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="unix sockets")
+def test_a_failed_engine_load_recovers_on_the_next_call_and_backs_off_in_warm(monkeypatch):
+    from divan.talk import engine as engine_mod
+
+    d = tempfile.mkdtemp(prefix="tk", dir="/tmp")
+    home = Path(d)
+    loads = [0]
+    servers: list[asyncio.Task] = []
+
+    async def fake_load(self):
+        loads[0] += 1
+        if loads[0] == 1:
+            self.error = "models missing; run `divan talk-engine --fetch`"
+        else:
+            self.stt = FakeStt()
+        self.ready.set()
+
+    monkeypatch.setattr(engine_mod.Engine, "load", fake_load)
+    monkeypatch.setattr(models, "Vad", LoudVad)
+
+    async def go():
+        link = enginelink.EngineLink(home)
+        link.resident = True
+        restarts = [0]
+
+        async def start():
+            restarts[0] += 1
+            Path(link.own).parent.mkdir(parents=True, exist_ok=True)
+            if os.path.exists(link.own):
+                os.unlink(link.own)
+            task = asyncio.ensure_future(engine_mod.serve(link.own))
+            servers.append(task)
+            for _ in range(100):
+                if os.path.exists(link.own):
+                    break
+                await asyncio.sleep(0.01)
+
+        async def stop():
+            if servers:
+                t = servers.pop()
+                t.cancel()
+                try:
+                    await t
+                except asyncio.CancelledError:
+                    pass
+            if os.path.exists(link.own):
+                os.unlink(link.own)
+            link.proc = None
+
+        monkeypatch.setattr(link, "_start", start)
+        monkeypatch.setattr(link, "stop", stop)
+        monkeypatch.setattr(link, "_retire_own", lambda: True)
+
+        # First start fails to load models; `warm` backs off rather than restarting every minute.
+        assert await link.warm() == "started" and restarts[0] == 1
+        link.proc = SimpleNamespace(returncode=None, pid=1)
+        assert await link.warm() == "backoff" and restarts[0] == 1
+        assert await link.warm() == "backoff" and restarts[0] == 1
+
+        # Once models are fetched, the very next call or dictation retires the broken engine and opens.
+        call = await link.open({"call": "x", "mode": "dictate", "lang": "en", "langs": ["en"], "codec": "pcm16"},
+                               wait_s=5, need=wire.DICTATION)
+        assert restarts[0] == 2
+        call.close()
+        link.done()
+        link.proc = SimpleNamespace(returncode=None, pid=2)
+        assert await link.warm() == "up" and link._warm_retry_at == 0.0
+        await stop()
+
+    try:
+        asyncio.run(go())
+    finally:
+        for t in servers:
+            t.cancel()
+        for root, dirs, files in os.walk(d, topdown=False):
+            for f in files:
+                os.unlink(os.path.join(root, f))
+            for sub in dirs:
+                os.rmdir(os.path.join(root, sub))
+        os.rmdir(d)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="unix sockets")
+def test_twenty_eight_seconds_of_speech_without_a_pause_is_written_to_its_end(tmp_path, monkeypatch):
+    """A 28 s synthetic recording of unbroken speech (no window below OFF) goes
+    through `/talk` in `mode: dictate`, cuts at the quietest breath before the
+    24 s phrase cap, keeps soft continuous speech across the cut, and writes all
+    28 seconds to the last word without hitting a 120-token decoder ceiling."""
+    from divan.talk import engine as engine_mod
+    from divan.talk.service import TalkService
+
+    class EnvelopeVad:
+        WINDOW = models.Vad.WINDOW
+
+        def reset(self) -> None:
+            pass
+
+        def prob(self, window: np.ndarray) -> float:
+            return min(1.0, float(np.abs(window).max()))
+
+    seg_windows = 35                                   # 35 * 32 ms = 1.12 s; 25 * 1.12 s = 28.000 s (875 windows)
+    seg_samples = seg_windows * models.Vad.WINDOW
+    clauses = {
+        k: (f"clause {k} keeps every spoken word here" if k < 25 else "clause 25 reaches twenty eight seconds whole.")
+        for k in range(1, 26)
+    }
+
+    # Build the 16 kHz mono PCM16 recording: 0.32 s lead-in silence, 28.000 s unbroken speech, 0.48 s tail silence.
+    lead = np.full(10 * models.Vad.WINDOW, 20, dtype=np.int16)
+    parts: list[np.ndarray] = [lead]
+    bin_hz = RATE / models.Vad.WINDOW
+    for k in range(1, 26):
+        freq = (4 + k * 4) * bin_hz
+        idx = np.arange(seg_samples, dtype=np.float64)
+        wave = np.sin(2.0 * np.pi * freq * idx / RATE)
+        # Segments 21-22 (22.4 s..24.64 s) stay in soft continuous voice (OFF <= p < ON).
+        amp = np.full(seg_samples, 13500.0 if k in (21, 22) else 22000.0)
+        if k == 20:
+            # A soft breathy link at the end of segment 20 (still >= OFF, never a pause).
+            amp[-2 * models.Vad.WINDOW:-models.Vad.WINDOW] = 12100.0
+            amp[-models.Vad.WINDOW:] = 12000.0
+        elif k == 21:
+            amp[:models.Vad.WINDOW] = 12200.0
+        parts.append((wave * amp).astype(np.int16))
+    parts.append(np.full(15 * models.Vad.WINDOW, 20, dtype=np.int16))
+    recording = np.concatenate(parts)
+    assert (len(recording) - len(lead) - 15 * models.Vad.WINDOW) == 28 * RATE
+
+    seen_sample_lens: list[int | None] = []
+
+    class Mel:
+        def __init__(self, pcm: np.ndarray):
+            self.pcm = pcm
+
+        def astype(self, _):
+            return self
+
+        def __getitem__(self, _):
+            return self
+
+    def decode_recording(_model, feats: Mel, opt: dict):
+        seen_sample_lens.append(opt.get("sample_len"))
+        pcm = feats.pcm
+        found: list[int] = []
+        for pos in range(0, len(pcm) - models.Vad.WINDOW + 1, models.Vad.WINDOW):
+            w = pcm[pos:pos + models.Vad.WINDOW]
+            if float(np.abs(w).max()) < dict_mod.OFF:
+                continue
+            peak_bin = int(np.argmax(np.abs(np.fft.rfft(w))))
+            k = (peak_bin - 4) // 4
+            if 1 <= k <= 25 and (not found or found[-1] != k):
+                found.append(k)
+        tokens = " ".join(clauses[k] for k in found).split()
+        limit = opt.get("sample_len") or 224
+        text = " ".join(tokens[:limit])
+        return [SimpleNamespace(text=text, avg_logprob=-0.15, no_speech_prob=0.01, compression_ratio=1.2)]
+
+    stt = models.Stt.__new__(models.Stt)
+    stt._mx = SimpleNamespace(float16=None)
+    stt._audio = SimpleNamespace(N_SAMPLES=0, N_FRAMES=0, log_mel_spectrogram=lambda pcm, **_: Mel(pcm),
+                                 pad_or_trim=lambda mel, *a, **k: mel)
+    stt._dec = SimpleNamespace(DecodingOptions=lambda **k: k, decode=decode_recording,
+                               detect_language=lambda *a: (None, [{"en": 0.99}]))
+    stt.model = SimpleNamespace(dims=SimpleNamespace(n_mels=128), embed_audio=lambda mel: mel)
+    stt._tok = object()
+
+    async def ready(self):
+        self.stt = stt
+        self.ready.set()
+
+    monkeypatch.setattr(engine_mod.Engine, "load", ready)
+    monkeypatch.setattr(models, "Vad", EnvelopeVad)
+
+    d = tempfile.mkdtemp(prefix="tk", dir="/tmp")
+    sock = os.path.join(d, "e.sock")
+
+    frames = []
+    seq = 0
+    for off in range(0, len(recording) - FRAME + 1, FRAME):
+        seq += 1
+        frames.append({"type": "websocket.receive",
+                       "bytes": wire.pack_up(seq, off * 1000 // RATE, recording[off:off + FRAME].tobytes())})
+    frames.append({"type": "websocket.receive", "text": json.dumps({"t": "end"})})
+
+    server = SimpleNamespace(
+        cfg=SimpleNamespace(talk=True, talk_engine=sock, devices={"dev1": object()}, talk_resident=False),
+        policy=SimpleNamespace(list_projects=lambda: [{"name": "divan"}]),
+        db=SimpleNamespace(get_chat=lambda cid: {"title": "Dictation"}),
+        _auth=lambda ws: (SimpleNamespace(id="dev1"), None),
+    )
+    svc = TalkService(server, tmp_path)
+    svc._link = enginelink.EngineLink(Path(d), sock)
+
+    class FastWs(FakeWs):
+        async def receive(self):
+            if self.incoming:
+                if len(self.incoming) % 100 == 0:
+                    await asyncio.sleep(0)
+                return self.incoming.pop(0)
+            for _ in range(500):
+                if self.closed is not None:
+                    break
+                await asyncio.sleep(0.01)
+            return {"type": "websocket.disconnect", "code": 1000}
+
+    ws = FastWs(frames)
+
+    async def go():
+        srv = asyncio.ensure_future(engine_mod.serve(sock))
+        for _ in range(100):
+            if os.path.exists(sock):
+                break
+            await asyncio.sleep(0.01)
+        try:
+            await svc._dictate(ws, SimpleNamespace(id="dev1"),
+                               {"t": "hello", "mode": "dictate", "lang": "en", "chat_id": "c1", "codecs": ["pcm16"]})
+        finally:
+            srv.cancel()
+            try:
+                await srv
+            except asyncio.CancelledError:
+                pass
+
+    try:
+        asyncio.run(go())
+    finally:
+        if os.path.exists(sock):
+            os.unlink(sock)
+        os.rmdir(d)
+
+    finals = [m for m in ws.out if m.get("t") == "words" and m.get("final") and m.get("text")]
+    assert len(finals) == 2, finals
+    written = " ".join(m["text"] for m in finals)
+    expected = " ".join(clauses[k] for k in range(1, 26))
+    assert written == expected
+    assert written.endswith("clause 25 reaches twenty eight seconds whole.")
+    assert seen_sample_lens and all((n is None or n >= 220) for n in seen_sample_lens)

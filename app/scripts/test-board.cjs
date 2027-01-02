@@ -1,7 +1,7 @@
 /** One product's board, checked without a phone: the four columns, the mark on a
  *  card, the machine it runs on, and what Done is allowed to draw; then the
  *  company board the Board button opens (its items: test-board-item.cjs).
- *  Run: node scripts/test-board.cjs  (also folded into test-ustabasi.cjs.)
+ *  Run: node scripts/test-board.cjs
  */
 const path = require('path');
 const R = require('./render-divan.cjs');
@@ -102,8 +102,8 @@ const NEW = M.merge([FRESH], NOW);
 const quire = M.project(TWO, 'quire');
 const alone = M.project(ONE, 'quire');
 const ago = (s) => (s == null ? '' : `${Math.round(s / 3600)}h`);
-const of = (col, view = TWO, p = quire) => B.items(view, p, col, ago, 'h1');
-const ids = (list) => list.map((i) => i.card.id).join(',');
+const of = (col, view = TWO, p = quire) => B.cards(p, col, view.now);
+const ids = (list) => list.map((c) => c.id).join(',');
 
 // ── 1 · the four columns ────────────────────────────────────────────────────
 
@@ -123,61 +123,24 @@ const ids = (list) => list.map((i) => i.card.id).join(',');
   );
 }
 
-// ── 2 · the mark on a card, and the machine under it ────────────────────────
+// ── 2 · a worker that failed overnight ──────────────────────────────────────
 
 {
-  const by = Object.fromEntries(of('in_progress').map((i) => [i.card.id, i]));
-  const mark = (id) => ({ ...by[id].mark, params: undefined });
+  const failed = of('in_progress').find((c) => c.id === 'q2');
   checks.push(
-    ['every state the board draws is a mark of its own, in its own tone',
-      eq(mark('q1'), { mark: '?', key: 'bdAsking', tone: 'amber', params: undefined })
-      && eq(mark('m1'), { mark: '■', key: 'bdStuck', tone: 'red', params: undefined })
-      && eq(mark('q2'), { mark: '×', key: 'bdFailed', tone: 'red', params: undefined })
-      && eq(mark('q3'), { mark: '●', key: 'bdRunning', tone: 'run', params: undefined })
-      && eq(mark('q4'), { mark: '✓', key: 'bdReviewed', tone: 'run', params: undefined })
-      && eq(mark('q5'), { mark: '○', key: 'bdYours', tone: 'ink2', params: undefined })],
-    ['…and a card nobody has picked up has none rather than a chip saying so',
-      of('queued')[0].mark === null && of('ice_box')[0].mark === null],
-    ['a card says which computer it runs on, and only where that is a question',
-      by.q3.machine.name === 'studio' && by.m1.machine.name === 'mini'
-      && by.q5.machine === null
-      && of('in_progress', ONE, alone).every((i) => i.machine === null)],
-    ['…and the one on the machine that has gone quiet says when it was last heard from',
-      by.m1.machine.seen === NOW - QUIET && by.q3.machine.seen === null],
-    ['the column says which machines it is spread over',
-      eq(B.spread(quire, of('in_progress').map((i) => i.card)),
-            [{ name: 'studio', n: 6 }, { name: 'mini', n: 1 }])
-      && eq(B.spread(alone, of('in_progress', ONE, alone).map((i) => i.card)), [])],
-  );
-}
-
-// ── 3 · a worker that failed overnight ──────────────────────────────────────
-
-{
-  const failed = of('in_progress').find((i) => i.card.id === 'q2');
-  checks.push(
-    ['a worker that failed overnight leaves its card where it was, marked with how long',
-      failed.card.column === 'in_progress'
-      && eq(failed.mark, { mark: '×', key: 'bdFailed', params: { d: '9h' }, tone: 'red' })],
+    ['a worker that failed overnight leaves its card where it was',
+      failed.column === 'in_progress'],
     ['…and in no other column, because nothing but a person moves a card',
-      ['ice_box', 'queued', 'done'].every((col) => !of(col).some((i) => i.card.id === 'q2'))],
+      ['ice_box', 'queued', 'done'].every((col) => !of(col).some((c) => c.id === 'q2'))],
   );
 }
 
-// ── 4 · Done ────────────────────────────────────────────────────────────────
+// ── 3 · Done ────────────────────────────────────────────────────────────────
 
 {
   checks.push(
     ['Done draws the last month, newest first, and not the card finished in March',
       ids(of('done')) === 'd1' && B.DONE_WINDOW_S === 30 * DAY],
-    ['…and says how many there are in all rather than pretending to hold them',
-      eq(B.foot(quire, 'done', NOW), { key: 'bdDoneNote', params: { n: 48 } })
-      && eq(B.foot({ ...quire, cards: quire.cards.filter((c) => c.column !== 'done') }, 'done', NOW),
-            { key: 'bdDoneNone', params: { n: 48 } })],
-    ['an empty column says so, and an empty Done with nothing behind it too',
-      eq(B.foot({ ...quire, cards: [], counts: {} }, 'queued', NOW), { key: 'bdNothing' })
-      && eq(B.foot({ ...quire, cards: [], counts: {} }, 'done', NOW), { key: 'bdNothing' })
-      && B.foot(quire, 'in_progress', NOW) === null],
   );
 }
 
@@ -233,12 +196,6 @@ const hosts = (list, doors) => ({
   checks.push(['a product\u2019s Board face is the company board on that product, pressed or by its old address, and no web view',
     eq(pressed, ['/board?host=h1&project=quire']) && !linked.includes('data-webview')
     && eq(R.nav.replaced(), ['/board?host=h1&project=quire&col=queued'])]);
-
-  // Plane is no longer opened from there, and still works where it is.
-  const { PlaneBoard } = require(path.join(root, 'src/components/plane.tsx'));
-  checks.push(['the merged product still carries the Plane page of whichever machine has one, and its page still draws',
-    M.project(M.merge([MINI, PLANED], NOW), 'quire').plane === PLANE && M.project(M.merge([STUDIO], NOW), 'quire').plane === ''
-    && R.render('dark', h(PlaneBoard, { url: PLANE })).includes(`data-webview="${PLANE}"`)]);
 }
 
 // ── 6 · the company board ───────────────────────────────────────────────────

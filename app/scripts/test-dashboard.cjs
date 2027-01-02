@@ -25,8 +25,7 @@
  *  `render-divan.cjs`, in both themes, because "the counters match V1" is a
  *  claim about what comes out.
  *
- *  Run: node scripts/test-dashboard.cjs  (also folded into test-ustabasi.cjs, so
- *  one command covers everything.)
+ *  Run: node scripts/test-dashboard.cjs
  */
 const fs = require('fs');
 const path = require('path');
@@ -180,8 +179,6 @@ const MIXED = [
     ['a quota nobody has ever measured is absent rather than 0%',
       D.systemLine(view([studio({ quota: quota({ unknown: true }) })])).quota === null
       && D.systemLine(view([studio({ quota: null })])).quota === null],
-    ['the line is amber for a silent machine and red for no quota, and plain otherwise',
-      D.systemTone(quiet) === 'amber' && D.systemTone(out) === 'red' && D.systemTone(healthy) === null],
   );
 }
 
@@ -245,32 +242,18 @@ const MIXED = [
   );
 }
 
-// ── 2 · the counters ────────────────────────────────────────────────────────
+// ── 2 · totals across a quiet machine ───────────────────────────────────────
 
 {
-  const busy = D.counters(BUSY);
-  const stale = D.counters(STALE);
-  const spent = view([studio({ quota: quota({ spent: true, left: 0, resets_at: NOW + 4 * HOUR }) })]);
   const noGit = view([paired('h1', 'studio', { reachable: true, at: NOW,
     snapshot: snapshot('studio', { projects: [project('Pebble')], quota: quota({ left: 0.5 }) }) })]);
   checks.push(
-    ['the first three counters are the frame’s own, in its order',
-      eq(busy.slice(0, 3).map((c) => c.key), ['cNeedsYou', 'cStuck', 'cRunning'])],
-    ['…counted, not guessed: two things need a person, one of them fell over',
-      busy[0].value === 2 && busy[1].value === 1 && busy[2].value === 1],
-    ['the fourth is what was finished today, out of git',
-      busy[3].key === 'cDoneToday' && busy[3].value === 3],
-    ['…and becomes the agents nobody can vouch for the moment a machine goes quiet',
-      stale[3].key === 'cUnknown' && stale[3].value === 2 && stale[3].tone === 'amber' && stale[3].ring === true],
-    ['…or the agents the quota stopped, when that is what happened',
-      D.counters(spent)[3].key === 'cPaused' && D.counters(spent)[3].value === 1
-      && D.counters(spent)[3].tone === 'red'],
     ['a machine that has gone quiet does not take its questions with it',
       STALE.totals.needsYou === BUSY.totals.needsYou],
     ['…but it does take what its agents were doing: they are unknown, not running',
       STALE.totals.running === 1 && STALE.totals.unknown === 2],
-    ['with nothing to count and nothing wrong there are three tiles, not a fourth reading zero',
-      D.counters(noGit).length === 3 && noGit.totals.doneToday === null],
+    ['with no git activity measured, doneToday is null rather than zero',
+      noGit.totals.doneToday === null],
   );
 }
 
@@ -443,32 +426,15 @@ const MIXED = [
         snapshot: snapshot('old', { projects: [project('Quire', { repos: ['/r/quire'] })] }) })])
         .projects[0].activity === null],
     ['the other figure is the board’s: what is running or waiting on it',
-      quire.running === 2 && quire.waiting === 1
-      && eq(D.marks(quire), [{ mark: 'stuck', n: 1 }, { mark: 'running', n: 1 }])],
-
-    // The corner, worst first.
-    ['a product whose agent was turned down says so, in red and with its mark',
-      eq(D.chip(quire, NOW, ago), { mark: '■', key: 'pcStuck', params: { n: 1 }, tone: 'red' })],
-    ['one that is nobody’s but yours is amber', D.chip(of('Hush'), NOW, ago).key === 'pcYours'],
-    ['one on a machine that has gone quiet says how old it is, whatever it was running',
-      D.chip(kanji, NOW, ago).key === 'pcStale' && D.chip(kanji, NOW, ago).mark === '◌'
-      && D.chip(kanji, NOW, ago).params.d === ago(QUIET)],
-    ['one that is simply running says how many', D.chip(of('Quire'), ago).tone === 'red'
-      && D.chip({ ...quire, cards: [], waiting: 0, running: 2 }, NOW, ago).key === 'pcRunning'],
-    ['and one nobody has touched in three weeks is quiet, with the weeks in its line',
-      D.chip(walk, NOW, ago).key === 'pcQuiet' && D.dormant(walk, NOW)
-      && eq(D.line(walk, NOW), { key: 'plDormant', params: { d: 23 } })],
+      quire.running === 2 && quire.waiting === 1],
+    ['one nobody has touched in three weeks is dormant, with the weeks in its line',
+      D.dormant(walk, NOW) && eq(D.line(walk, NOW), { key: 'plDormant', params: { d: 23 } })],
     ['a product with no repository is never called dormant: not knowing is not knowing nothing happened',
       !D.dormant(pebble, NOW) && D.line(pebble, NOW).key === 'plIdle'],
     ['a product at work says where its agents are',
       eq(D.line(quire, NOW), { key: 'plRunning', params: { on: 'studio', n: 2 } })],
     ['…and one on a quiet machine says the state of them is a memory',
       D.line(kanji, NOW).key === 'plUnknown'],
-    ['one whose agents the quota stopped says so, and when they pick up again',
-      (() => {
-        const c = D.chip({ ...quire, cards: [], waiting: 0, running: 3, paused: 3 }, NOW, ago);
-        return c.key === 'pcPaused' && c.mark === '⏸' && c.tone === 'red' && c.params.n === 3;
-      })()],
     ['a card off a quiet machine says when that machine last answered',
       eq(D.freshness(kanji, NOW), { key: 'pfLastSeen', params: { time: D.freshClock(kanji.lastSeen, NOW) } })],
     ['…one whose agents the quota stopped says when they pick up again',
@@ -482,28 +448,6 @@ const MIXED = [
       D.freshness({ ...kanji, lastSeen: null }) === null],
     ['the line worth reading on a card is the worst card’s own',
       D.latest(quire.cards) === 'Coder stuck on Safari login' && D.latest(walk.cards) === ''],
-  );
-}
-
-// ── 4b · the calm morning is a judgement, not an absence ──────────────────
-
-{
-  const still = view([studio({ quota: quota({ left: 0.6 }) })]);
-  const out = view([studio({ quota: quota({ spent: true, left: 0, resets_at: NOW + 4 * HOUR }) })]);
-  const easy = view([paired('h1', 'studio', { reachable: true, at: NOW, snapshot: snapshot('studio', {
-    quota: quota({ left: 0.6 }), projects: [project('Quire', { running: 1, repos: ['/r/quire'] })],
-    cards: [card('c3', { project: 'Quire-id', status: 'running', title: 'Bulk CSV invite' })],
-    agents: [agent('c3', { project: 'Quire-id', projectName: 'Quire' })],
-    activity: { '/r/quire': { at: NOW - HOUR, week: 14, today: 14 } } }) })]);
-  checks.push(
-    ['nothing needing anybody is the calm state', D.calm(easy) === true],
-    ['…and something needing somebody is not', D.calm(still) === false],
-    ['"all clear" is not said over agents nobody can vouch for', D.calm(STALE) === false],
-    ['…nor over a fleet that ran out of quota an hour ago', D.calm(out) === false],
-    ['…nor over work that stopped mid-task on one machine while another still has room',
-      D.calm(view(MIXED)) === false && view(MIXED).quota.spent === false],
-    ['…nor by a phone that is not paired with anything, which has its own words',
-      D.calm(view([])) === false],
   );
 }
 
@@ -708,6 +652,7 @@ for (const scheme of ['dark', 'light']) {
   const parts = src('src/components/dashboard.tsx');
   const judgement = src('src/dashboard.ts');
   const shellParts = src('src/components/shell.tsx');
+  const projectJudgement = src('src/project.ts');
   const panelAgreement = fs.readFileSync(path.join(root, '..', 'web', 'scripts', 'test-overview.mjs'), 'utf8');
   checks.push(
     ['the Dashboard is built out of the design system and nothing else',
@@ -735,7 +680,7 @@ for (const scheme of ['dark', 'light']) {
   const orphans = exported.filter((name) => {
     // …or the line over every page (`components/shell`), or the panel, which
     // holds itself to this module's answers (`web/scripts/test-overview.mjs`).
-    if ([screen, parts, shellParts, panelAgreement].some((f) => new RegExp(`\\b${name}\\b`).test(f))) return false;
+    if ([screen, parts, shellParts, projectJudgement, panelAgreement].some((f) => new RegExp(`\\b${name}\\b`).test(f))) return false;
     // …or something else in here calls it, which is more than its own definition.
     return (judgement.match(new RegExp(`\\b${name}\\s*\\(`, 'g')) ?? []).length <= 1;
   });

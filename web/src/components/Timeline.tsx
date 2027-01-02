@@ -290,6 +290,7 @@ function AgentNote({ item, hostKey }: { item: Extract<Item, { kind: 'user' }>; h
   const [open, setOpen] = useState(false);
   const detail = `agent-note-${useId()}`;
   const name = item.from!.name;
+  const label = tl('anNote', { name });
   return (
     <div
       data-agent-note={item.from!.chat}
@@ -300,7 +301,7 @@ function AgentNote({ item, hostKey }: { item: Extract<Item, { kind: 'user' }>; h
     >
       <button
         type="button" className="dv-hit" onClick={() => setOpen((o) => !o)}
-        aria-expanded={open} aria-controls={detail} title={`Note from ${name}`}
+        aria-expanded={open} aria-controls={detail} title={label}
         style={{
           display: 'flex', alignItems: 'center', gap: 8, width: '100%', minHeight: 36,
           padding: '0 12px', background: 'transparent', border: 'none', cursor: 'pointer',
@@ -311,12 +312,12 @@ function AgentNote({ item, hostKey }: { item: Extract<Item, { kind: 'user' }>; h
         <span data-agent-note-title style={{
           flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
           color: C.text,
-        }}>Note from {name}</span>
-        {item.queued && <span style={{ ...mono, flexShrink: 0, fontSize: 11, color: C.mute }}>queued</span>}
+        }}>{label}</span>
+        {item.queued && <span style={{ ...mono, flexShrink: 0, fontSize: 11, color: C.mute }}>{tl('timelineQueued')}</span>}
         <Icon path={open ? P.chevronDown : P.chevronRight} size={12} color={C.faint} />
       </button>
       {open && (
-        <div id={detail} role="region" aria-label={`Note from ${name}`} style={{
+        <div id={detail} role="region" aria-label={label} style={{
           borderTop: `1px solid ${C.border}`, padding: '10px 12px 12px',
           fontSize: 14, lineHeight: '21px', whiteSpace: 'pre-wrap', color: C.text,
         }}>

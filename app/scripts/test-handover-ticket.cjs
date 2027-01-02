@@ -1,7 +1,7 @@
 /** The phone's ticket page and Waiting on you (HANDOVER §4.4, §4.6), one check
  *  per criterion of ustabasi #126.
  *
- *  Run: node scripts/test-handover-ticket.cjs  (also folded into test-ustabasi.cjs.)
+ *  Run: node scripts/test-handover-ticket.cjs
  */
 const fs = require('fs');
 const path = require('path');
@@ -156,7 +156,7 @@ const ready = (async () => {
       checks.push(['phone: Live shows the run’s latest steps as a mono time and a sentence, and a new page of the run appears on the poll without a reload',
         first.includes('Reading the payment handler first.') && !first.includes('Wrote the checkout route.')
         && moved.includes('Wrote the checkout route.') && times.length >= 1
-        && /setInterval\(ask, live \? RUN_POLL_MS : DIVAN_POLL_MS\)/.test(src('src/queue.ts'))]);
+        && /useFocusPoll\(ask, live \? RUN_POLL_MS : DIVAN_POLL_MS/.test(src('src/queue.ts'))]);
     }
 
     // 4 · the agent face, and the side column's controls

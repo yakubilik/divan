@@ -15,7 +15,7 @@ import { Asking, useAskingRoom } from './components/Asking';
 import { DraftHead } from './components/DraftHead';
 import { Palette, type Command } from './components/Palette';
 import { FieldSheet, accountName, type Field } from './components/FieldSheet';
-import { ApprovalModal, isGone, type Pending } from './components/ApprovalModal';
+import { ApprovalModal, isGone, useApprovalQueue } from './components/ApprovalModal';
 import { CallWindow } from './components/Call';
 import { ComputerPicker, Machine } from './screens/Machine';
 import { Panes } from './screens/Panes';
@@ -28,8 +28,8 @@ import { bootMeetings, useMeetings } from './lib/meeting';
 import type { WorkLayout } from './screens/Work';
 import { Composer } from './components/Composer';
 import { Onboarding } from './screens/Onboarding';
-import { useFleet, onAnyEvent, onAnyStatus, pickedKey, pokeAll, putChat } from './lib/fleet';
-import { HandoverSheet, HO_TITLE, reasonOf, where as pageAt } from './components/Handover';
+import { hostName, useFleet, onAnyEvent, onAnyStatus, pickedKey, pokeAll, putChat } from './lib/fleet';
+import { HandoverSheet, handKey, useHandovers } from './components/Handover';
 import { live, useAnswered } from './lib/first-pass';
 import { project as projectIn, useDivanView } from './lib/divan';
 import { idOf } from './lib/sessions';
@@ -55,28 +55,6 @@ import { draftChoices, draftKey, useDrafts } from './lib/drafts';
 import type { BoardItem, Chat } from './lib/protocol';
 
 interface Selection { hostKey: string; chatId: string }
-
-/** A handover open in a chat, on one computer (App's `hands`). */
-interface Hand { hostKey: string; id: string; chatId: string; reason: string; place: string }
-
-/** Handovers already seen in their chat or dismissed from the sheet, kept as
- *  `${hostKey}/${id}` so a closed or visited one does not pop up over another
- *  page or after a reload. */
-const HANDOVER_SEEN_KEY = 'rac.handover.seen';
-const HANDOVER_SEEN_MAX = 50;
-const handKey = (hostKey: string, id: string) => `${hostKey}/${id}`;
-
-function loadSeenHands(): Set<string> {
-  try {
-    const raw = localStorage.getItem(HANDOVER_SEEN_KEY);
-    const list = raw ? JSON.parse(raw) : null;
-    return new Set(Array.isArray(list) ? list.filter((k): k is string => typeof k === 'string').slice(-HANDOVER_SEEN_MAX) : []);
-  } catch { return new Set(); }
-}
-
-function saveSeenHands(seen: Set<string>): void {
-  try { localStorage.setItem(HANDOVER_SEEN_KEY, JSON.stringify([...seen].slice(-HANDOVER_SEEN_MAX))); } catch { /* private mode */ }
-}
 
 export function App() {
   // A language pack arriving for the first time re-renders the panel in it.
@@ -139,9 +117,6 @@ export function App() {
   const [sending, setSending] = useState(false);
   const [liveTokens, setLiveTokens] = useState<number | null>(null);
   const [liveContext, setLiveContext] = useState<number | null>(null);
-  const [pending, setPending] = useState<Pending[]>([]);
-  // Closed by hand: the chat still shows it, the dialog does not raise it again.
-  const dismissed = useRef(new Set<string>());
   // Terminal mode opens a chat over the wall rather than leaving it: the point
   // of the wall is that you can answer one thing and still be looking at the
   // other eleven. It is the same selection the chat screen uses, so everything
@@ -431,8 +406,6 @@ export function App() {
     fleet.setFocus(hostKey);
   }, []);
 
-  // …and the other direction: the browser hands an entry back, and the panel
-  // is drawn where that entry says. Never a push, or Back would be a loop.
   const cardKeyRef = useRef(cardKey);
   cardKeyRef.current = cardKey;
 
@@ -701,167 +674,9 @@ export function App() {
   // …and it belongs to the chat it was measured in.
   useEffect(() => { setLiveContext(null); }, [sel?.hostKey, sel?.chatId]);
 
-  // Approvals from every paired computer, not just the chat on screen. A
-  // destructive command sitting on a chat nobody has open is the exact thing
-  // this panel is here to catch, so the queue is filled two ways: live events,
-  // and a read of any chat the daemon already reports as waiting.
-  useEffect(() => onAnyEvent((key, ev) => {
-    if (!ev.chat_id) return;
-    if (ev.event === 'approval.request') {
-      const d: any = ev.data ?? {};
-      const slot = useFleet.getState().hosts[key];
-      setPending((q) => (
-        q.some((p) => p.requestId === d.request_id) ? q : [...q, {
-          hostKey: key, hostName: slot?.info?.name ?? slot?.cfg.name ?? key,
-          chatId: ev.chat_id!, requestId: d.request_id, tool: d.tool ?? '?',
-          input: d.input ?? {}, preview: d.preview ?? '', danger: !!d.danger,
-          reason: d.reason ?? null, ts: ev.ts,
-        }]
-      ));
-    }
-    if (ev.event === 'approval.resolved') {
-      const rid = (ev.data as any)?.request_id;
-      setPending((q) => q.filter((p) => p.requestId !== rid));
-    }
-  }), []);
-
-  // Cold start: a chat can already be waiting when the panel opens. Reading it
-  // once fills in the request the live stream never carried.
-  const waiting = useMemo(() => fleet.order.flatMap((k) =>
-    (fleet.hosts[k]?.chats ?? [])
-      .filter((c) => c.status === 'awaiting_approval')
-      .map((c) => `${k}/${c.id}`)), [fleet.hosts, fleet.order]);
-
-  const waitingLogs = useLogs(useShallow((s) => waiting.map((id) => s.logs[id])));
-  useEffect(() => {
-    const releases = waiting.map((id) => {
-      const split = id.lastIndexOf('/');
-      return useLogs.getState().retain(id.slice(0, split), id.slice(split + 1));
-    });
-    return () => { for (const release of releases) release(); };
-  }, [waiting.join('\n')]);
-
-  useEffect(() => {
-    for (let i = 0; i < waiting.length; i++) {
-      const id = waiting[i];
-      const [hostKey, chatId] = [id.slice(0, id.lastIndexOf('/')), id.slice(id.lastIndexOf('/') + 1)];
-      const existing = waitingLogs[i];
-      if (!existing || pending.some((p) => p.hostKey === hostKey && p.chatId === chatId)) continue;
-      const slot = useFleet.getState().hosts[hostKey];
-      const open = existing.items.filter((it: any) => it.kind === 'approval' && it.decision == null
-        && existing.pending.includes(it.requestId) && !dismissed.current.has(it.requestId));
-      if (!open.length) continue;
-      setPending((q) => {
-        const add = open
-          .filter((it: any) => !q.some((p) => p.requestId === it.requestId))
-          .map((it: any) => ({
-            hostKey, hostName: slot?.info?.name ?? slot?.cfg.name ?? hostKey, chatId,
-            requestId: it.requestId, tool: it.tool, input: it.input, preview: it.preview,
-            danger: it.danger, reason: it.reason, ts: it.ts,
-          }));
-        return add.length ? [...q, ...add] : q;
-      });
-    }
-  }, [waiting, waitingLogs, pending]);
-
-  const blocking = pending.find((p) => p.danger) ?? null;
-
-  // Handovers from every paired computer (captcha.py): an agent's browser
-  // waiting on the person's hands in a chat nobody has open used to time out
-  // unseen. The phone is pushed one that is never muted; here it comes up
-  // over the screen as a dangerous approval does, unless its chat is the one
-  // being read (its card is right there), and a hidden tab gets a browser
-  // notification. A computer that comes online is asked what is open, so a
-  // panel opened late still sees one.
-  const [hands, setHands] = useState<Hand[]>([]);
-  const [seenHands, setSeenHands] = useState(loadSeenHands);
-  const seenHandsRef = useRef(seenHands);
-  seenHandsRef.current = seenHands;
-  const readingRef = useRef(reading);
-  readingRef.current = reading;
-  const openRef = useRef(open);
-  openRef.current = open;
-  const updateSeenHands = useCallback((fn: (cur: Set<string>) => Set<string>) => {
-    setSeenHands((cur) => {
-      const next = fn(cur);
-      if (next === cur) return cur;
-      seenHandsRef.current = next;
-      saveSeenHands(next);
-      return next;
-    });
-  }, []);
-  const seeHands = useCallback((keys: string[]) => {
-    if (!keys.length) return;
-    updateSeenHands((cur) => {
-      let next: Set<string> | null = null;
-      for (const k of keys) {
-        if (!cur.has(k)) {
-          next ??= new Set(cur);
-          next.add(k);
-        }
-      }
-      return next ?? cur;
-    });
-  }, [updateSeenHands]);
-  useEffect(() => {
-    if (!reading) return;
-    seeHands(hands
-      .filter((h) => h.hostKey === reading.hostKey && h.chatId === reading.chatId)
-      .map((h) => handKey(h.hostKey, h.id)));
-  }, [hands, reading?.hostKey, reading?.chatId, seeHands]);
-  useEffect(() => {
-    let alive = true;
-    const hand = (hostKey: string, d: any): Hand => ({
-      hostKey, id: String(d.id), chatId: String(d.chat_id), reason: d.reason ?? 'captcha', place: pageAt(d.url),
-    });
-    const ask = (key: string) => {
-      const before = new Set([...seenHandsRef.current].filter((k) => k.slice(0, k.lastIndexOf('/')) === key));
-      useFleet.getState().call<{ handovers?: any[] }>(key, 'handover.list', {}).then((r) => {
-        if (!alive || !Array.isArray(r?.handovers)) return;
-        const open = r.handovers.filter((h) => h?.id && h.chat_id && h.state === 'open');
-        const openKeys = new Set(open.map((h) => handKey(key, String(h.id))));
-        const onScreen = open
-          .filter((h) => readingRef.current?.hostKey === key && readingRef.current?.chatId === String(h.chat_id))
-          .map((h) => handKey(key, String(h.id)));
-        updateSeenHands((cur) => {
-          let changed = false;
-          const next = new Set<string>();
-          for (const k of cur) {
-            if (before.has(k) && !openKeys.has(k)) { changed = true; continue; }
-            next.add(k);
-          }
-          for (const k of onScreen) {
-            if (!next.has(k)) { next.add(k); changed = true; }
-          }
-          return changed ? next : cur;
-        });
-        setHands((q) => [...q.filter((h) => h.hostKey !== key), ...open.map((h) => hand(key, h))]);
-      }).catch(() => { /* a computer from before handovers */ });
-    };
-    const offEvents = onAnyEvent((key, ev) => {
-      const d: any = ev.data;
-      if (ev.event !== 'captcha' || !d?.id || !d.chat_id) return;
-      const id = String(d.id), chatId = String(d.chat_id);
-      if (d.what !== 'open') { setHands((q) => q.filter((h) => !(h.hostKey === key && h.id === id))); return; }
-      if (readingRef.current?.hostKey === key && readingRef.current?.chatId === chatId) {
-        seeHands([handKey(key, id)]);
-      }
-      setHands((q) => (q.some((h) => h.hostKey === key && h.id === id) ? q : [...q, hand(key, d)]));
-      if (document.hidden && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-        const shown = new Notification(t(HO_TITLE[reasonOf(d.reason)]), { body: pageAt(d.url), tag: `handover-${id}` });
-        shown.onclick = () => { window.focus(); openRef.current(key, chatId); shown.close(); };
-      }
-    });
-    for (const key of useFleet.getState().order) {
-      if (useFleet.getState().hosts[key]?.status === 'online') ask(key);
-    }
-    const offStatus = onAnyStatus((key, status) => {
-      if (status === 'online') ask(key);
-    });
-    return () => { alive = false; offEvents(); offStatus(); };
-  }, [seeHands, updateSeenHands]);
-  const handing = blocking ? null : hands.find((h) => !seenHands.has(handKey(h.hostKey, h.id))
-    && !(reading && reading.hostKey === h.hostKey && reading.chatId === h.chatId)) ?? null;
+  const approvals = useApprovalQueue();
+  const blocking = approvals.blocking;
+  const { handing, seeHand } = useHandovers(reading, open, !!blocking);
 
   // Escape closes the chat held over terminal mode — but only when it is the
   // topmost thing. A field sheet or an approval opened from inside it gets the
@@ -1062,7 +877,7 @@ export function App() {
       // the one list of everywhere you can go, so it says the same thing the
       // shell does and in the same order.
       { id: 'dashboard', label: PLACE_LABEL.dashboard, hint: t('appEveryProduct'), run: () => goView(PLACE_VIEW.dashboard) },
-      { id: 'chat', label: PLACE_LABEL.chat, hint: slot?.info?.name, run: () => goView(PLACE_VIEW.chat) },
+      { id: 'chat', label: PLACE_LABEL.chat, hint: slot ? hostName(slot) : undefined, run: () => goView(PLACE_VIEW.chat) },
       { id: 'machine', label: PLACE_LABEL.machine, hint: t('appTheComputers'), run: () => goView(PLACE_VIEW.machine) },
       // The line's own button: Settings, which is a tab of the Machine place.
       { id: 'settings-line', label: t('settings'), shortcut: '⌘,', hint: t('appTheButtonOnThe'), run: () => goView('settings') },
@@ -1092,7 +907,7 @@ export function App() {
       list.push({
         id: 'all-hosts',
         label: fleet.allHosts ? t('appShowOneComputer') : t('appShowEveryComputer'),
-        hint: fleet.allHosts ? (slot?.info?.name ?? undefined) : t('nPaired', { n: fleet.order.length }),
+        hint: fleet.allHosts ? (slot ? hostName(slot) : undefined) : t('nPaired', { n: fleet.order.length }),
         run: () => { fleet.setAllHosts(!fleet.allHosts); goView(PLACE_VIEW.chat); },
       });
     }
@@ -1377,7 +1192,7 @@ export function App() {
               <span style={{
                 ...mono, flex: 1, minWidth: 0, fontSize: 12.5, color: T.ink3,
                 whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-              }}>{slot?.info?.name ?? slot?.cfg.name ?? sel.hostKey}</span>
+              }}>{slot ? hostName(slot) : sel.hostKey}</span>
               <Button
                 small face="outline" icon={P.external} label={t('machineOpen')}
                 title={t('appOpenInTheChat')}
@@ -1406,14 +1221,14 @@ export function App() {
       {/* A voice call, over every page; an approval it cannot take by voice
           opens its chat, and the dialog again if it was put away. */}
       <CallWindow onOpenChat={(hostKey, chatId, requestId) => {
-        if (requestId) dismissed.current.delete(requestId);
+        if (requestId) approvals.undismiss(requestId);
         open(hostKey, chatId);
       }} />
 
       {blocking && (
         <ApprovalModal
           pending={blocking}
-          queued={pending.length}
+          queued={approvals.pending.length}
           chat={fleet.hosts[blocking.hostKey]?.chats.find((c) => c.id === blocking.chatId) ?? null}
           onRespond={async (d, response) => {
             try {
@@ -1421,25 +1236,22 @@ export function App() {
             } catch (e) {
               if (!isGone(e)) throw e;
             }
-            setPending((q) => q.filter((p) => p.requestId !== blocking.requestId));
+            approvals.resolve(blocking.requestId);
           }}
           onOpenChat={() => open(blocking.hostKey, blocking.chatId)}
-          onClose={() => {
-            dismissed.current.add(blocking.requestId);
-            setPending((q) => q.filter((p) => p.requestId !== blocking.requestId));
-          }}
+          onClose={() => approvals.dismiss(blocking.requestId)}
         />
       )}
 
       {handing && (
         <HandoverSheet key={handKey(handing.hostKey, handing.id)} hostKey={handing.hostKey} id={handing.id} reason={handing.reason}
           subtitle={[fleet.hosts[handing.hostKey]?.chats.find((c) => c.id === handing.chatId)?.title, handing.place,
-                     fleet.hosts[handing.hostKey]?.info?.name].filter(Boolean).join(' · ')}
+                     fleet.hosts[handing.hostKey] ? hostName(fleet.hosts[handing.hostKey]) : undefined].filter(Boolean).join(' · ')}
           onOpenChat={() => {
-            seeHands([handKey(handing.hostKey, handing.id)]);
+            seeHand(handing.hostKey, handing.id);
             open(handing.hostKey, handing.chatId);
           }}
-          onClose={() => seeHands([handKey(handing.hostKey, handing.id)])} />
+          onClose={() => seeHand(handing.hostKey, handing.id)} />
       )}
 
       {field && chat && sel && (
@@ -1495,7 +1307,7 @@ function UrlPairingModal({ cfg, onConfirm, onCancel }: {
 }
 
 const COLUMN_WORD: Record<string, string> = {
-  get ice_box() { return t('overviewIceBox'); }, get queued() { return t('overviewQueued'); }, get in_progress() { return t('overviewInProgress'); }, get done() { return t('loginDone'); },
+  get ice_box() { return t('overviewIceBox'); }, get queued() { return t('overviewQueued'); }, get in_progress() { return t('overviewInProgress'); }, get review() { return t('boardInReview'); }, get done() { return t('loginDone'); },
 };
 
 /** A place, as the words the way back to it says: `Waiting on you`,
@@ -1508,7 +1320,7 @@ function placeName(p: Place, view: ReturnType<typeof useDivanView>): string {
   }
   const name = projectIn(view, p.project)?.name ?? p.project;
   if (p.card) return name;
-  if (p.tab === 'board') return `${name} · Board`;
+  if (p.tab === 'board') return `${name} · ${t('wordBoard')}`;
   return name;
 }
 

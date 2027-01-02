@@ -14,7 +14,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { interrupt, respond, send, updateChat, upload } from '../lib/actions';
-import { useFleet } from '../lib/fleet';
+import { hostName, useFleet } from '../lib/fleet';
 import { clock } from '../lib/format';
 import {
   FIELDS, FIELD_LABEL, fieldChip, fieldRows, fieldValue, type Field, type FieldRow, type FieldSource,
@@ -22,7 +22,7 @@ import {
 import { RADIUS, SHADOW, T, type Tone } from '../lib/theme';
 import { inView, type Place, type Told } from '../lib/tell';
 import { emptyLog, logKey, useLogs } from '../lib/timeline';
-import { ExecutorBadge, HeadGlyph, Panel, PanelHead } from '../ui/divan';
+import { ExecutorBadge, HeadButton, Panel, PanelHead } from '../ui/divan';
 import { mono } from '../ui/kit';
 import { ChatComposer } from './ChatComposer';
 import { ModelGroups } from './ModelGroups';
@@ -117,7 +117,7 @@ export function ChatPanel({ told, place, onPlace, big, onBig, onMinimise, onClos
   }, [log.items.length, log.busy, shown]);
 
   const { badge, tone } = doing(chat?.status ?? null, log.busy);
-  const machine = slot?.info?.name ?? slot?.cfg.name ?? told.host;
+  const machine = slot ? hostName(slot) : told.host;
   const stamp = chat?.updated_at ?? told.at;
   const busy = log.busy || chat?.status === 'running';
 
@@ -278,7 +278,7 @@ export function ChatPanel({ told, place, onPlace, big, onBig, onMinimise, onClos
           <PanelHead
             lead={<ExecutorBadge executor="divan" />}
             extra={!!onBig && (
-              <HeadGlyph
+              <HeadButton
                 label={big ? '⤡' : '⤢'}
                 title={fill
                   ? (big ? t('chatPaneRestoreTheLayout') : t('chatPaneFillThePanesScreen'))

@@ -15,21 +15,14 @@
  *  took in `app/src/shell.ts`, for the same reason and with the same names.
  *
  *  What is in here is everything about that shell with one right answer: which
- *  place a screen belongs to, what the Machine list is made of, what the project
- *  bar says, and how a chosen project is written into the address. No React, no
+ *  place a screen belongs to and what the Machine list is made of. No React, no
  *  store, no palette — so `scripts/test-shell.mjs` can hold the shell to it
  *  without a browser.
  */
-import type { DivanView, MergedProject } from './divan';
-import { stuck } from './divan';
-import type { State } from './theme';
 import { t as tl } from './i18n';
 
 /** The three. */
 export type Place = 'dashboard' | 'chat' | 'machine';
-
-/** Left to right, and the order the top bar draws them in (Web14 W6). */
-export const PLACES: Place[] = ['dashboard', 'chat', 'machine'];
 
 /** Every screen the panel can be showing. The first two are places in their own
  *  right; the rest are the pages of the third one, and each of them is a screen
@@ -55,14 +48,7 @@ export type View =
   // the pages at Settings' foot
   | 'passwords';
 
-/** What each place is drawn with. The frames use Lucide's `layout-grid`,
- *  `message-circle` and `server`; these are the three paths out of the panel's
- *  own icon vocabulary (`ui/kit.tsx`) that draw the same things. */
-export const PLACE_ICON: Record<Place, string> = {
-  dashboard: 'grid', chat: 'chat', machine: 'server',
-};
-
-/** …and the name beside it, which is the frames' own word for each. */
+/** The name for each place. */
 export const PLACE_LABEL: Record<Place, string> = {
   get dashboard() { return tl('shellDashboard'); }, get chat() { return tl('chatMenu'); }, get machine() { return tl('shellMachine'); },
 };
@@ -151,12 +137,6 @@ export const MACHINE_ASIDE: MachineAside[] = [
   { view: 'passwords', under: 'settings', get label() { return tl('shellPasswords'); } },
 ];
 
-/** Which row of the drawer is filled while a page is on screen: its own, or —
- *  for a page one level deeper — the row it was opened from. */
-export function machineRow(view: View): View {
-  return MACHINE_ASIDE.find((a) => a.view === view)?.under ?? view;
-}
-
 /** Where a place is entered: the page it opens on. The Machine place opens on
  *  the first row of its list, the way Web15 W12 draws it. */
 export const PLACE_VIEW: Record<Place, View> = {
@@ -169,30 +149,6 @@ export function placeOf(view: View): Place {
   if (view === 'overview' || view === 'board' || view === 'office' || view === 'meetings') return 'dashboard';
   if (view === 'chats' || view === 'panes') return 'chat';
   return 'machine';
-}
-
-/** Every screen the panel had before Divan, under the name the old sidebar gave
- *  it. Written down so that a check can hold the new shell to it: three places
- *  and one list have to reach all eight, or something was dropped in the move. */
-export const OLD_PANEL: { view: View; was: string }[] = [
-  { view: 'chats', get was() { return tl('chats'); } },
-  { view: 'terminal', get was() { return tl('shellTerminal'); } },
-  { view: 'screen', get was() { return tl('shellScreen'); } },
-  { view: 'fleet', get was() { return tl('shellPanel'); } },
-  { view: 'projects', get was() { return tl('shellProjects'); } },
-  // The two the drawer took the names of: the frames' Admin and Settings are
-  // pages of rows, and what the old panel called Admin and Settings — the pull
-  // and the restart, every default a new chat takes — is a page under each.
-  { view: 'update', get was() { return tl('shellAdmin'); } },
-  { view: 'preferences', get was() { return tl('settings'); } },
-];
-
-/** …and whether the shell can get to one: it is a place's own page, or a row of
- *  the Machine list. */
-export function reachable(view: View): boolean {
-  return PLACES.some((p) => PLACE_VIEW[p] === view)
-    || MACHINE_ROWS.some((r) => r.view === view)
-    || MACHINE_ASIDE.some((a) => a.view === view);
 }
 
 // ── the two lights the old sidebar carried ──────────────────────────────────
@@ -219,83 +175,6 @@ export function updateWaiting(update: {
   behind: number; web?: { npm?: boolean; stale?: boolean | null } | null;
 } | null | undefined): boolean {
   return !!update && (update.behind > 0 || (!!update.web?.npm && update.web?.stale !== false));
-}
-
-// ── the project bar ─────────────────────────────────────────────────────────
-
-/** One chip in the bar across the top of the Dashboard (Web12 W1): a product, or
- *  the "All" that stands for every one of them. `key` is the key the merge
- *  folded the product under, and null on the All chip. */
-export interface Chip {
-  key: string | null;
-  label: string;
-  /** The 7 pt dot in front of the name. */
-  state: State;
-  selected: boolean;
-}
-
-
-/** How a product's chip is coloured. Red where an agent stopped or was turned
- *  down, amber where something is waiting for a person, grey where the numbers
- *  are stale, green while work is running. The order is the order the question
- *  is asked in, worst first — the same one the merge sorts the list by. */
-export function projectState(p: MergedProject): State {
-  if (p.cards.some(stuck) || p.stuck > 0) return 'stuck';
-  if (p.waiting > 0) return 'asking';
-  if (p.stale) return 'quiet';
-  if (p.running > 0) return 'running';
-  return 'quiet';
-}
-
-/** …and how the All chip is. It is amber the moment anything needs a person —
- *  the frame draws it amber beside two red products, because "two of these need
- *  you" is what the chip is for, not "one of them fell over". */
-export function allState(view: DivanView): State {
-  if (view.totals.needsYou > 0) return 'asking';
-  if (view.totals.running > 0) return 'running';
-  return 'quiet';
-}
-
-/** The bar itself: All, then every product, in the order the merge put them in.
- *  `selected` is the key of the product being read, or null for all of them. A
- *  key that is no longer in the view — a product on a machine that has been
- *  unpaired — leaves the All chip selected rather than nothing. */
-export function chips(view: DivanView, selected: string | null,
-                      allLabel: string = tl('shellAll')): Chip[] {
-  const known = selected != null && view.projects.some((p) => p.key === selected);
-  return [
-    { key: null, label: allLabel, state: allState(view), selected: !known },
-    ...view.projects.map((p) => ({
-      key: p.key, label: p.name, state: projectState(p), selected: p.key === selected,
-    })),
-  ];
-}
-
-// ── the chosen product, in the address ──────────────────────────────────────
-
-/** Which product is being read lives in the address and not in a `useState`,
- *  the way the phone puts it in the route's parameters: it survives a redraw and
- *  a reload, and a scoped page can be sent to somebody. */
-export const PROJECT_PARAM = 'project';
-
-/** …read back out of it. An empty value is "all of them", which is what the
- *  parameter says rather than being absent, because "no product" has to be
- *  sayable. */
-export function projectFromSearch(search: string): string | null {
-  const q = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search);
-  const key = (q.get(PROJECT_PARAM) || '').trim();
-  return key || null;
-}
-
-/** …and written into it, leaving every other parameter exactly as it was: the
- *  panel puts the chat a popped-out window is holding in there too, and
- *  choosing a product must not close it. */
-export function searchWithProject(search: string, key: string | null): string {
-  const q = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search);
-  if (key) q.set(PROJECT_PARAM, key);
-  else q.delete(PROJECT_PARAM);
-  const out = q.toString();
-  return out ? `?${out}` : '';
 }
 
 // ── the three tabs (HANDOVER §4.9) ──────────────────────────────────────────

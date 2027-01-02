@@ -244,9 +244,8 @@ function UstabasiWall({ hostKey: focus, header, open: asked = null, onOpen }: {
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<Status | 'all'>('all');
-  const [own, setOwn] = useState<number | null>(asked);
-  const openId = onOpen ? asked : own;
-  const setOpenId = onOpen ?? setOwn;
+  const openId = asked;
+  const setOpenId = (id: number | null) => onOpen?.(id);
   const [now, setNow] = useState(Date.now() / 1000);
   const loading = useRef(false);
   const mounted = useRef(true);

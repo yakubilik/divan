@@ -19,8 +19,7 @@
  *  style you can read, so that "every colour a new screen uses comes from the
  *  table" is answered by what came out rather than by what was written.
  *
- *  Run: node scripts/test-divan.cjs  (also folded into test-ustabasi.cjs, so
- *  one command covers both.)
+ *  Run: node scripts/test-divan.cjs
  */
 const { transform } = require('sucrase');
 const fs = require('fs');
@@ -135,9 +134,9 @@ checks.push(['the accent is the design’s red, in both themes',
 
 // 4 · the marks ─────────────────────────────────────────────────────────────
 checks.push(['a monogram is the neutral surface for every name, and the ramp is gone',
-  ['dark', 'light'].every((sch) => ['Quire', 'Hush', '', 'babysee'].every((n, i) => {
+  ['dark', 'light'].every((sch) => ['Quire', 'Hush', '', 'babysee'].every((n) => {
     const t = K.tokensFor(sch);
-    return K.monogram(t, n) === t.s2 && K.monogram(t, n, i) === t.s2;
+    return K.monogram(t, n) === t.s2;
   })) && !/MONOGRAM/.test(src('src/tokens.ts'))]);
 checks.push(['the seven executors of Mobile11 S14 are all there',
   eq(keys(K.EXECUTORS), ['analyst', 'coder', 'divan', 'research', 'seo', 'unassigned', 'you'])]);
@@ -170,8 +169,8 @@ checks.push(['a tone answers with both a colour and the wash behind it',
   })]);
 
 // 6 · the parts, and the one room they can all be seen in ───────────────────
-const PARTS = ['Card', 'ListRow', 'Pill', 'TabBar', 'ColumnTabs', 'Segments', 'FaceTabs',
-               'StatusDot', 'ExecutorBadge', 'Counter', 'SectionHeader', 'EmptyState', 'Sheet'];
+const PARTS = ['Card', 'ListRow', 'Pill', 'Segments',
+               'StatusDot', 'ExecutorBadge', 'SectionHeader', 'EmptyState', 'Sheet'];
 const divan = src('src/components/divan.tsx');
 const gallery = src('app/divan-gallery.tsx');
 for (const part of PARTS) {
@@ -187,7 +186,7 @@ checks.push(['every part reads the tokens rather than being handed a colour',
 checks.push(['the parts sit on the design’s own corners, not on numbers of their own',
   /borderRadius: RADIUS\./.test(divan) && K.RADIUS.card === 16 && K.RADIUS.pill === 999]);
 checks.push(['…and on its own heights',
-  /SIZE\.tabBar/.test(divan) && K.SIZE.tabBar === 84 && K.SIZE.columnTab === 46 && K.SIZE.pill === 34]);
+  /SIZE\.pill/.test(divan) && K.SIZE.pill === 34]);
 
 // The gallery is a room for a design review, not a screen of the app.
 checks.push(['the gallery is reachable in a development build and nowhere else',
@@ -301,21 +300,11 @@ const SPECIMENS = {
   Pill: () => h(R.parts.Pill, { label: 'Follow Stripe', face: 'amber' }),
   PillOutline: () => h(R.parts.Pill, { label: 'Keep 3', face: 'outline' }),
   Button: () => h(R.parts.Button, { label: 'New ticket', icon: 'add', tall: true }),
-  TabBar: () => h(R.parts.TabBar, { value: 'dashboard', onChange() {},
-    tabs: [{ key: 'dashboard', label: 'Dashboard', icon: 'grid_view', badge: 2 },
-           { key: 'chat', label: 'Chat', icon: 'chat_bubble' },
-           { key: 'machine', label: 'Machine', icon: 'dns' }] }),
-  ColumnTabs: () => h(R.parts.ColumnTabs, { value: 'progress', dragging: true, target: 'queued',
-    columns: [{ key: 'icebox', label: 'Ice Box', count: 11 }, { key: 'queued', label: 'Queued', count: 4 },
-              { key: 'progress', label: 'In Progress', count: 3 }, { key: 'done', label: 'Done', count: 48 }] }),
   StatusDot: () => h(R.parts.StatusDot, { state: 'stuck' }),
-  StateMark: () => h(R.parts.StateMark, { state: 'asking' }),
   ExecutorBadge: () => h(R.parts.ExecutorBadge, { executor: 'coder' }),
   ExecutorPending: () => h(R.parts.ExecutorBadge, { executor: 'unassigned' }),
   ExecutorYou: () => h(R.parts.ExecutorBadge, { executor: 'you' }),
-  Monogram: () => h(R.parts.Monogram, { name: 'Quire', index: 0 }),
-  CounterHot: () => h(R.parts.Counter, { value: 2, label: 'Needs you', tone: 'amber' }),
-  CounterZero: () => h(R.parts.Counter, { value: 0, label: 'Needs you', tone: 'amber' }),
+  Monogram: () => h(R.parts.Monogram, { name: 'Quire' }),
   SectionHeader: () => h(R.parts.SectionHeader, { title: 'Needs you', count: 2 }),
   SectionMark: () => h(R.parts.SectionHeader, { kind: 'mark', tone: 'red', title: '\u25a0 stuck', count: 1 }),
   EmptyState: () => h(R.parts.EmptyState, { title: 'A new board.', body: 'Write the first ticket.', foot: 'Nothing starts until you move one.' }),
@@ -366,24 +355,6 @@ checks.push(['a card that is asking wears the amber ring rather than the hairlin
   styleOf('dark:Card').borderColor === K.DARK.amberRing]);
 checks.push(['the running rule across a card is green, and as wide as the work is done',
   anyStyle('dark:CardLifted', (s) => s.backgroundColor === K.DARK.run && s.width === '38%' && s.height === 2)]);
-checks.push(['the tab bar stands 84 high over a hairline, as Mobile1 V1 draws it',
-  styleOf('dark:TabBar').height === K.SIZE.tabBar && styleOf('dark:TabBar').borderTopColor === K.DARK.line]);
-checks.push(['…and the selected tab\u2019s glyph sits in a 60\u00d732 well of the second surface',
-  anyStyle('dark:TabBar', (s) => s.width === 60 && s.height === 32 && s.backgroundColor === K.DARK.s2)]);
-checks.push(['…and the badge over it is amber, ringed in the page colour',
-  anyStyle('dark:TabBar', (s) => s.backgroundColor === K.DARK.amber && s.borderColor === K.DARK.bg)]);
-checks.push(['a column tab is 46 high on the design\u2019s own corner',
-  anyStyle('dark:ColumnTabs', (s) => s.height === K.SIZE.columnTab && s.borderRadius === K.RADIUS.tab)]);
-checks.push(['the tab a card is being dropped on turns green, and only that one',
-  R.styles(drawn['dark:ColumnTabs']).filter((s) => s.backgroundColor === K.DARK.runBg && s.borderColor === K.DARK.run).length === 1]);
-checks.push(['…while the others show they would take it',
-  R.styles(drawn['dark:ColumnTabs']).filter((s) => s.borderStyle === 'dashed').length === 2]);
-checks.push(['a counter that has something to say is tinted and coloured',
-  styleOf('dark:CounterHot').backgroundColor === K.DARK.amberBg
-  && anyStyle('dark:CounterHot', (s) => s.color === K.DARK.amber)]);
-checks.push(['…and one at zero drops both, which is the whole of the calm screen',
-  styleOf('dark:CounterZero').backgroundColor === K.DARK.s1
-  && !anyStyle('dark:CounterZero', (s) => s.color === K.DARK.amber)]);
 checks.push(['a pill stands 34 high, filled or outlined',
   styleOf('dark:Pill').height === K.SIZE.pill && styleOf('dark:PillOutline').height === K.SIZE.pill
   && styleOf('dark:PillOutline').backgroundColor === 'transparent']);
@@ -417,7 +388,6 @@ const OLD_PARTS = (tok) => ({
   ButtonOutline: () => h(R.ui.Button, { title: 'Later', kind: 'outline', onPress() {} }),
   SmallButton: () => h(R.ui.SmallButton, { title: 'Update now', onPress() {} }),
   Segmented: () => h(R.ui.Segmented, { options: ['a', 'b'], value: 'a', onChange() {} }),
-  Tabs: () => h(R.ui.Tabs, { value: 0, onChange() {}, labels: ['Chats', 'Agents'] }),
   Toggle: () => h(R.ui.Toggle, { value: true, onChange() {} }),
   ToggleOff: () => h(R.ui.Toggle, { value: false, onChange() {} }),
   Radio: () => h(R.ui.Radio, { on: true }),
