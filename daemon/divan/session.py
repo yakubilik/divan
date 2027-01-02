@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager, nullcontext
 from typing import Awaitable, Callable
 
 from . import workers
-from .accounts import DEFAULT_ID, USAGE_LIMIT_RE
+from .accounts import DEFAULT_ID, NET_LOST_RE, USAGE_LIMIT_RE
 from .config import Config
 from .db import DB, new_id
 from .errors import Err
@@ -129,11 +129,8 @@ LIMIT_MOVES_MAX = 3
 # A turn the tool gave up on because it could not reach its API waits for the
 # connection and carries on (`_past_network_loss`). 14 Dec 2026 20:47-00:08
 # this Mac lost its internet and every running turn ended in "API Error: Can't
-# reach the API server (ENOTFOUND)", to be picked up again by hand.
-NET_LOST_RE = re.compile(
-    r"ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ECONNRESET|ECONNREFUSED|ETIMEDOUT"
-    r"|can't reach the API server|connection error|network issue|error sending request"
-    r"|stream disconnected|getaddrinfo|could not resolve host|fetch failed", re.I)
+# reach the API server (ENOTFOUND)", to be picked up again by hand. What it
+# says then is `accounts.NET_LOST_RE`.
 # Where the connection is looked for: a DNS lookup and a TCP handshake, nothing sent.
 NET_PROBE = ("api.anthropic.com", 443)
 NET_POLL_S = 15.0

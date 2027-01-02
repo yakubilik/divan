@@ -19,11 +19,12 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+from ..accounts import USAGE_LIMIT_RE
 from ..errors import Err
 from ..security import asked, destructive_reason, prints_secret, redact
 from .. import held, hermes, legacy, tools, structured_approval, widgets
 from .. import attachments as attachmod
-from .base import Provider, ProviderConfig, TurnResult
+from .base import QUOTA_HOLD_S, Provider, ProviderConfig, TurnResult
 from .settings import model_effort
 from .strength import version
 
@@ -45,6 +46,19 @@ def _auth_failed(error) -> bool:
         return True
     return isinstance(info, dict) and any(
         isinstance(v, dict) and v.get("httpStatusCode") == 401 for v in info.values())
+
+
+def _usage_limited(error) -> bool:
+    """Whether Codex refused for the plan's usage limit."""
+    if isinstance(error, BaseException):
+        return bool(getattr(error, "usage_limited", False)) or (
+            error.__cause__ is not None and _usage_limited(error.__cause__))
+    if not isinstance(error, dict):
+        return False
+    if error.get("codexErrorInfo") == "usageLimitExceeded":
+        return True
+    data = error.get("data")
+    return isinstance(data, dict) and _usage_limited(data)
 
 
 async def _review_turn(argv: list[str], cwd: str, env: dict[str, str], fork: dict,
@@ -127,6 +141,12 @@ class CodexError(RuntimeError):
     def __init__(self, error: dict):
         super().__init__(error.get("message") or "Codex request failed")
         self.auth_failed = _auth_failed(error)
+        self.usage_limited = _usage_limited(error)
+
+
+# Codex's rate-limit windows by their length in minutes, as the windows Divan
+# knows; one of another length is named by its place in the report.
+CODEX_WINDOWS = {300: "five_hour", 10080: "seven_day"}
 
 EFFORTS = ["low", "medium", "high", "xhigh"]
 # perm_mode -> (approvalPolicy, sandbox)
@@ -281,6 +301,10 @@ class CodexProvider(Provider):
         self._turn_result: dict | None = None
         self._turn_error: str | None = None
         self._turn_auth_failed = False
+        self._turn_usage_limited = False
+        # The windows of Codex's last rate-limit report (`_note_rate_limits`),
+        # for when a turn is refused for the plan's usage.
+        self._rate_windows: dict[str, dict] = {}
         self._usage: dict | None = None
         self._session_allow_cmds = False
         # per-turn streaming state
@@ -657,19 +681,54 @@ class CodexProvider(Provider):
             await self._item(p.get("item") or {}, started=False)
         elif method == "thread/tokenUsage/updated":
             self._usage = p.get("tokenUsage") or p
+        elif method == "account/rateLimits/updated":
+            self._note_rate_limits(p.get("rateLimits"))
         elif method == "error":
             err = (p.get("error") or {}).get("message")
             if err and not p.get("willRetry"):
                 self._turn_error = err
                 self._turn_auth_failed = _auth_failed(p.get("error"))
+                self._turn_usage_limited = _usage_limited(p.get("error"))
         elif method == "turn/completed":
             turn = p.get("turn") or {}
             self._turn_result = turn
             if turn.get("status") == "failed" and turn.get("error"):
                 self._turn_error = turn["error"].get("message") or self._turn_error
                 self._turn_auth_failed = self._turn_auth_failed or _auth_failed(turn["error"])
+                self._turn_usage_limited = self._turn_usage_limited or _usage_limited(turn["error"])
             if self._turn_done:
                 self._turn_done.set()
+
+    def _note_rate_limits(self, snapshot) -> None:
+        """Keep the windows of a rate-limit report: the plan's own limit, not
+        one a model has of its own (another `limitId`). Reports are sparse, so
+        a window one leaves out keeps what was known of it."""
+        if not isinstance(snapshot, dict) or snapshot.get("limitId") not in (None, "codex"):
+            return
+        for place, fallback in (("primary", "five_hour"), ("secondary", "seven_day")):
+            w = snapshot.get(place)
+            if not isinstance(w, dict) or not isinstance(w.get("usedPercent"), (int, float)):
+                continue
+            name = CODEX_WINDOWS.get(w.get("windowDurationMins"), fallback)
+            resets = w.get("resetsAt")
+            self._rate_windows[name] = {
+                "window": name, "utilization": max(0.0, min(1.0, float(w["usedPercent"]) / 100)),
+                "resets_at": float(resets) if isinstance(resets, (int, float)) else None}
+
+    async def _spent(self, message: str) -> str:
+        """File this sign-in's plan as spent, so the pool moves its chats off it
+        and leaves it until it comes back, and say so in the words the session
+        hands a turn to the pool by (LIMIT_BLIP_RE). What comes back when is
+        the windows Codex last reported at their end, each with its own reset;
+        where it reported none, the five-hour window for QUOTA_HOLD_S."""
+        now = time.time()
+        rows = [dict(w, status="rejected") for w in self._rate_windows.values()
+                if w["utilization"] >= 1.0 and (w["resets_at"] or 0) > now]
+        if not rows:
+            rows = [{"window": "five_hour", "status": "rejected", "utilization": 1.0,
+                     "resets_at": now + QUOTA_HOLD_S}]
+        await self.emit("limits", {**rows[0], "windows": rows}, False)
+        return message if USAGE_LIMIT_RE.search(message) else f"Codex usage limit reached: {message}"
 
     async def _item(self, item: dict, started: bool) -> None:
         t = item.get("type")
@@ -738,13 +797,16 @@ class CodexProvider(Provider):
     async def run(self, prompt: str, attachments: list[dict] | None = None) -> TurnResult:
         started = time.monotonic()
         self._usage = None
-        self._turn_auth_failed = False
+        self._turn_auth_failed = self._turn_usage_limited = False
         try:
             await self._ensure()
         except Exception as exc:
             await self.close()
+            message = f"codex could not start: {exc}"
+            if _usage_limited(exc):
+                message = await self._spent(message)
             return TurnResult(self._thread_id, None, None, None, None, True,
-                              self._error_detail(f"codex could not start: {exc}"), auth_failed=_auth_failed(exc))
+                              self._error_detail(message), auth_failed=_auth_failed(exc))
 
         self._segment, self._seg_text, self._streamed = 0, [], 0
         self._started_items = set()
@@ -779,8 +841,11 @@ class CodexProvider(Provider):
             self._turn_id = (r or {}).get("turn", {}).get("id")
         except Exception as exc:
             await self.close()
+            message = f"turn/start failed: {exc}"
+            if _usage_limited(exc):
+                message = await self._spent(message)
             return TurnResult(self._thread_id, None, None, None, None, True,
-                              self._error_detail(f"turn/start failed: {exc}"), auth_failed=_auth_failed(exc))
+                              self._error_detail(message), auth_failed=_auth_failed(exc))
 
         return await self._finish_turn(started)
 
@@ -823,13 +888,16 @@ class CodexProvider(Provider):
         turn = self._turn_result or {}
         status = turn.get("status")
         is_err = status == "failed" or (self._turn_error is not None and status != "completed")
+        message = self._turn_error or "Codex turn failed"
+        if is_err and self._turn_usage_limited:
+            message = await self._spent(message)
         usage = None
         if self._usage:
             last = self._usage.get("last") or {}
             usage = {"input_tokens": last.get("inputTokens"), "output_tokens": last.get("outputTokens"),
                      "total_tokens": last.get("totalTokens")}
         return TurnResult(session_id=self._thread_id, cost_usd=None, usage=usage, duration_ms=dur,
-                          num_turns=None, is_error=is_err, error=self._error_detail(self._turn_error or "Codex turn failed") if is_err else None,
+                          num_turns=None, is_error=is_err, error=self._error_detail(message) if is_err else None,
                           stop_reason=status, auth_failed=is_err and self._turn_auth_failed)
 
     async def interrupt(self) -> None:

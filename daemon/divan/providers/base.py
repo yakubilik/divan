@@ -114,6 +114,13 @@ AUTH_FAILED_MARKERS = ("failed to authenticate", "oauth session expired",
                        "can't use your claude subscription")
 
 
+# A refusal for the plan's usage that says nothing of when it ends is held as
+# the sign-in's five-hour window being spent for this long: the pool moves the
+# chats on it and leaves it until then, and a reading with real figures, where
+# the tool gives one, goes over it.
+QUOTA_HOLD_S = 3600
+
+
 # The languages a person's message can be told apart in, each by the letters
 # only it uses and by common words of it typed without those letters. Two
 # words, or one letter, decide; anything else is English or unknown, and both
