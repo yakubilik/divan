@@ -931,3 +931,152 @@ def test_failed_switch_with_cancel_pending_rolls_back(env, repos, monkeypatch):
     assert staged and not staged[0].exists()
     assert u._environment_lock is None
     assert not u.state["busy"]
+
+
+def test_non_main_branch_and_detached_head_are_not_fast_forwarded(env, repos, monkeypatch):
+    py = _fake_sdk_python(env.bin, env.log)
+    _commit_dep(repos.other, "a2")
+    u, restarts, asked = _refreshing(repos, py, monkeypatch, "2.0")
+
+    for checkout, expected_blocker in (
+        (["checkout", "-q", "--detach", repos.start], "detached HEAD"),
+        (["checkout", "-q", "-b", "my-fix", repos.start], "on branch my-fix, not main"),
+    ):
+        _git(repos.work, *checkout)
+        asyncio.run(u.tick())
+        assert expected_blocker in u.blockers()
+        assert _git(repos.work, "rev-parse", "HEAD") == repos.start
+        assert asked == [] and restarts == []
+        res = asyncio.run(u.apply(force=True))
+        assert not res["ok"]
+        assert _git(repos.work, "rev-parse", "HEAD") == repos.start
+
+
+def test_background_apply_survives_caller_disconnect_and_check_answers_while_busy(
+    env, repos, monkeypatch
+):
+    py = _fake_python(env.bin, env.log, pip=True)
+    (repos.other / "note.txt").write_text("v2\n")
+    target = _commit_dep(repos.other, "a")
+    restarts: list[int] = []
+    u = _updater(repos.work, py, [])
+    u.request_restart = lambda: restarts.append(1)
+
+    in_build = asyncio.Event()
+    finish_build = asyncio.Event()
+    monkeypatch.setattr(upd, "panel_needs_build", lambda _panel: True)
+
+    async def fake_build_panel(_root):
+        in_build.set()
+        await finish_build.wait()
+        return True, target[:7]
+
+    monkeypatch.setattr(upd, "build_panel", fake_build_panel)
+
+    async def go():
+        caller = asyncio.create_task(u.apply_in_background())
+        await in_build.wait()
+        # A status refresh while the update runs returns busy at once.
+        status = await asyncio.wait_for(u.check(), timeout=0.2)
+        assert status["busy"] is True
+        # Disconnecting the client cancels only the caller, not the daemon's update task.
+        caller.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+        assert u._apply_task is not None and not u._apply_task.done()
+        finish_build.set()
+        res = await u._apply_task
+        assert res["ok"] and res["restarting"]
+
+    asyncio.run(go())
+    assert _git(repos.work, "rev-parse", "HEAD") == target
+    assert restarts == [1]
+
+
+def test_abandoned_restart_knows_it_runs_old_code_and_restarts_when_free(env, repos):
+    py = _fake_python(env.bin, env.log, pip=True)
+    (repos.other / "note.txt").write_text("v2\n")
+    target = _commit_dep(repos.other, "a")
+    idle = [True]
+    restarts: list[int] = []
+    u = _updater(repos.work, py, [])
+    u.is_idle = lambda: idle[0]
+    u.request_restart = lambda: restarts.append(1)
+
+    res = asyncio.run(u.apply())
+    assert res["ok"] and restarts == [1]
+    assert u.state["running"]["sha"] == repos.start
+    assert u.state["local"]["sha"] == target
+    assert u.state["restart_pending"] is True
+
+    # Simulate a turn that outlasted the drain: the daemon is still running old code.
+    idle[0] = False
+    asyncio.run(u.tick())
+    assert restarts == [1]
+    assert u.state["restart_pending"] is True
+    assert "restart pending" in u.blockers()
+    assert "already up to date" not in u.blockers()
+
+    # Once the turn finishes, the next pass restarts onto the new commit.
+    idle[0] = True
+    asyncio.run(u.tick())
+    assert restarts == [1, 1]
+
+
+def test_failed_panel_build_is_held_per_commit_and_does_not_block_sdk_refresh(
+    env, repos, monkeypatch
+):
+    py = _fake_sdk_python(env.bin, env.log)
+    u, restarts, asked = _refreshing(repos, py, monkeypatch, "2.0")
+    prior_update = {"at": 123.0, "from": "0000000", "to": repos.start[:7], "pulled": True,
+                    "web": True, "error": None, "upgraded": []}
+    u.state["last_update"] = prior_update
+    builds: list[int] = []
+    monkeypatch.setattr(upd, "panel_needs_build", lambda _panel: True)
+
+    async def broken_panel(_root):
+        builds.append(1)
+        return False, "Node is too old for vite"
+
+    monkeypatch.setattr(upd, "build_panel", broken_panel)
+    try:
+        asyncio.run(u.tick())
+        assert len(builds) == 1
+        assert u.state["last_update"] == prior_update
+        assert u.web_failed and u.web_failed["sha"] == repos.start
+        # Next pass holds the broken panel build and proceeds to the daily SDK refresh.
+        asyncio.run(u.tick())
+        assert len(builds) == 1
+        assert asked == ["claude-agent-sdk"]
+        assert restarts == [1]
+    finally:
+        _release_lock(u)
+
+
+def test_windows_busy_venv_defers_junction_switch_until_process_exit(tmp_path, monkeypatch):
+    active = tmp_path / ".venv"
+    (active / "Scripts").mkdir(parents=True)
+    (active / "pyvenv.cfg").write_text("home = dummy\n")
+    py = active / "Scripts" / "python.exe"
+    py.write_bytes(b"MZ")
+    staged = tmp_path / ".venv-update-win"
+    shutil.copytree(active, staged)
+
+    u = _updater(tmp_path, py, [])
+    spawned: list[list[str]] = []
+
+    def locked_rename(self, dst):
+        if self == active:
+            raise PermissionError(13, "Access is denied")
+        return os.replace(self, dst)
+
+    monkeypatch.setattr(upd.Updater, "_is_windows", staticmethod(lambda: True))
+    monkeypatch.setattr(Path, "rename", locked_rename)
+    monkeypatch.setattr(upd.subprocess, "Popen", lambda cmd, **kw: spawned.append(list(cmd)))
+
+    u._activate_environment(staged)
+    marker = tmp_path / ".venv-switch.json"
+    assert marker.is_file()
+    data = json.loads(marker.read_text())
+    assert (data["pid"], data["active"], data["staged"]) == (os.getpid(), str(active), str(staged))
+    assert len(spawned) == 1 and spawned[0][0] == "powershell.exe"

@@ -53,8 +53,9 @@ daemon/divan/webui/
 app/IDENTITY.local.md
 app/identity.local.json
 
-# scratch: web panel build backups
+# scratch: web panel build backups and in-flight staging folders
 daemon/divan/webui.bak-*/
+daemon/divan/webui.build-*/
 
 # the Divan drawings. They live in a working copy on the machine they were
 # made on and stay there: they are private and this repository is public. The

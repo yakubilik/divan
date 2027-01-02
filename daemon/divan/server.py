@@ -2489,8 +2489,7 @@ class Server:
     async def h_update_apply(self, dev: Device, d: dict) -> dict:
         """Move onto origin/main now. Answers before the restart lands, because
         after it there is no connection left to answer on."""
-        await self.updater.check()
-        return await self.updater.apply(force=bool(d.get("force")))
+        return await self.updater.apply_in_background(force=bool(d.get("force")))
 
     async def broadcast(self, event: dict) -> None:
         if event.get("event") == "limits":

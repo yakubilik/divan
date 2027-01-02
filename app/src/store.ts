@@ -1655,13 +1655,17 @@ export const useStore = create<State>((set, get) => {
 
     applyUpdate: async () => {
       try {
-        const r = await client.call<{ ok: boolean; error?: string }>('update.apply', {});
+        const r = await client.call<{ ok: boolean; error?: string }>('update.apply', {}, 45 * 60 * 1000);
         // A successful apply ends with the daemon exiting, so there is no
         // point re-reading status here — the socket is about to drop and the
         // reconnect brings back the new commit by itself.
         if (!r.ok) await get().checkUpdate(true);
         return r;
       } catch (e: any) {
+        try {
+          const st = await client.call<UpdateStatus>('update.status', { refresh: false });
+          set({ updateStatus: st });
+        } catch { /* socket closed or older daemon */ }
         return { ok: false, error: String(e?.message ?? e) };
       }
     },

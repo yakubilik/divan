@@ -101,3 +101,49 @@ def test_a_file_that_cannot_be_copied_does_not_hold_the_update(build, monkeypatc
         raise OSError("no space left on device")
     monkeypatch.setattr(upd.shutil, "copy2", full)
     assert build("glow-2.js") == {"glow-2.js"}
+
+
+def test_interrupted_panel_build_cleans_staging_and_is_gitignored(tmp_path, monkeypatch):
+    import subprocess
+    repo_root = Path(upd.__file__).resolve().parents[2]
+    ignored = subprocess.run(
+        ["git", "check-ignore", "-q", "daemon/divan/webui.build-12345/index.html"],
+        cwd=repo_root,
+    )
+    assert ignored.returncode == 0
+
+    root, bin_dir = tmp_path / "repo", tmp_path / "bin"
+    (root / "web").mkdir(parents=True)
+    (root / "web" / "package.json").write_text("{}")
+    bin_dir.mkdir()
+    panel_parent = tmp_path / "divan_pkg"
+    panel_parent.mkdir()
+    monkeypatch.setattr(upd, "PANEL_DIR", panel_parent / "webui")
+    stale = panel_parent / "webui.build-old"
+    stale.mkdir()
+    (stale / "leftover.txt").write_text("stale")
+
+    started = tmp_path / "started"
+    npm = bin_dir / "npm"
+    npm.write_text(
+        "#!/bin/sh\n"
+        '[ "$1" = run ] || exit 0\n'
+        'mkdir -p "$5"\n'
+        'echo partial > "$5/partial.txt"\n'
+        f'touch "{started}"\n'
+        "sleep 10\n"
+    )
+    npm.chmod(0o755)
+    monkeypatch.setattr(upd.shutil, "which", lambda name: str(npm) if name == "npm" else None)
+
+    async def go():
+        task = asyncio.create_task(upd.build_panel(root))
+        while not started.exists():
+            await asyncio.sleep(0.02)
+        assert not stale.exists()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(go())
+    assert not list(panel_parent.glob("webui.build-*"))

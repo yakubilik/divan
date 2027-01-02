@@ -107,7 +107,24 @@ elseif (Test-Path "C:\Program Files\Tailscale\tailscale.exe") { $Tailscale = "C:
 else { $Tailscale = $null; Warn "Tailscale not found - the phone can only reach this PC over Tailscale" }
 
 # --- venv + package ---------------------------------------------------------
+$Logs = Join-Path $env:DIVAN_HOME "logs"
+New-Item -ItemType Directory -Force -Path $Logs | Out-Null
+$Launcher = Join-Path $env:DIVAN_HOME "start.ps1"
+$Suffix = (& $SysPy.Source -c "import hashlib, os, pathlib; b = (pathlib.Path(os.environ['USERPROFILE']).expanduser().resolve() / '.divan'); t = pathlib.Path(os.environ['DIVAN_HOME']).expanduser().resolve(); print('' if t == b else hashlib.sha256(str(t).encode('utf-8')).hexdigest()[:8])" | Out-String).Trim()
+$TaskName = if ($Suffix) { "divan-$Suffix" } else { "divan" }
+
+# Stop a daemon/supervisor from a previous install of this DIVAN_HOME before touching .venv.
+$prevSups = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+  Where-Object { $_.ProcessId -ne $PID -and $_.Name -match '^powershell' -and $_.CommandLine -like "*$Launcher*" })
+foreach ($sup in $prevSups) {
+  Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+    Where-Object { $_.ParentProcessId -eq $sup.ProcessId } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+  Stop-Process -Id $sup.ProcessId -Force -ErrorAction SilentlyContinue
+}
+
 $Venv = Join-Path $Dir ".venv"
+$Seed = Join-Path $Dir ".venv-initial"
 $Py = Join-Path $Venv "Scripts\python.exe"
 $venvOk = $false
 if (Test-Path $Py) {
@@ -117,11 +134,28 @@ if (Test-Path $Py) {
 if (-not $venvOk) {
   if (Test-Path $Venv) {
     Say "recreating venv at $Venv (requires Python 3.11 or newer)"
-    Remove-Item -Recurse -Force $Venv
+    $item = Get-Item -LiteralPath $Venv -Force -ErrorAction SilentlyContinue
+    if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      cmd /c rmdir "$Venv" | Out-Null
+    } else {
+      Remove-Item -Recurse -Force $Venv
+    }
   } else {
     Say "creating venv at $Venv"
   }
-  & $SysPy.Source -m venv $Venv
+  if (Test-Path $Seed) { Remove-Item -Recurse -Force $Seed }
+  & $SysPy.Source -m venv $Seed
+  cmd /c mklink /J "$Venv" "$Seed" | Out-Null
+} else {
+  # Turn an existing plain .venv folder into a junction so future dependency
+  # updates can repoint .venv while the running process holds handles in the target.
+  $item = Get-Item -LiteralPath $Venv -Force -ErrorAction SilentlyContinue
+  if ($item -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    if (-not (Test-Path $Seed)) {
+      Move-Item -Force -Path $Venv -Destination $Seed
+      cmd /c mklink /J "$Venv" "$Seed" | Out-Null
+    }
+  }
 }
 Say "installing the daemon"
 & $Py -m pip install --quiet --upgrade pip | Out-Host
@@ -131,21 +165,6 @@ Say "installing the daemon"
 Quiet { & $Py -c "import divan" } | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "install finished but 'import divan' fails" }
 
-$Logs = Join-Path $env:DIVAN_HOME "logs"
-New-Item -ItemType Directory -Force -Path $Logs | Out-Null
-$Launcher = Join-Path $env:DIVAN_HOME "start.ps1"
-$Suffix = (& $Py -c "import hashlib, os, pathlib; b = (pathlib.Path(os.environ['USERPROFILE']).expanduser().resolve() / '.divan'); t = pathlib.Path(os.environ['DIVAN_HOME']).expanduser().resolve(); print('' if t == b else hashlib.sha256(str(t).encode('utf-8')).hexdigest()[:8])" | Out-String).Trim()
-$TaskName = if ($Suffix) { "divan-$Suffix" } else { "divan" }
-
-# Stop a daemon/supervisor from a previous install of this DIVAN_HOME so new settings take effect.
-$prevSups = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-  Where-Object { $_.ProcessId -ne $PID -and $_.Name -match '^powershell' -and $_.CommandLine -like "*$Launcher*" })
-foreach ($sup in $prevSups) {
-  Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-    Where-Object { $_.ParentProcessId -eq $sup.ProcessId } |
-    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-  Stop-Process -Id $sup.ProcessId -Force -ErrorAction SilentlyContinue
-}
 if ((Get-PortListeners $Port).Count -gt 0 -and -not (Test-ListenerOwned $Port)) {
   if ($Tailscale) { Quiet { & $Tailscale serve "--tcp=$Port" off } | Out-Null }
   throw "Port $Port is held by another local user. Set DIVAN_PORT to a free port and re-run."
@@ -250,6 +269,18 @@ if ((Get-PortListeners).Count -gt 0 -and -not (ListenerOwned)) {
   WarnLog "port `$Port is held by another local user; keeping tailscale serve off"
 }
 while (`$true) {
+  `$PendingSwitch = Join-Path `$Dir ".venv-switch.json"
+  if (Test-Path `$PendingSwitch) {
+    try {
+      `$sw = Get-Content `$PendingSwitch -Raw | ConvertFrom-Json
+      if ((Test-Path `$sw.staged) -and (Test-Path `$sw.active)) {
+        Move-Item -Force -Path `$sw.active -Destination `$sw.previous
+        cmd /c mklink /J "`$(`$sw.active)" "`$(`$sw.staged)" | Out-Null
+        if (-not (Test-Path `$sw.active)) { Move-Item -Force -Path `$sw.previous -Destination `$sw.active }
+      }
+    } catch {}
+    Remove-Item -Force `$PendingSwitch -ErrorAction SilentlyContinue
+  }
   if ((Get-PortListeners).Count -gt 0 -and -not (ListenerOwned)) {
     Stop-Serve
     WarnLog "port `$Port is held by another local user; retrying in 10s"

@@ -350,6 +350,9 @@ async def build_panel(root: Path) -> tuple[bool, str]:
         except Exception as exc:
             return 1, str(exc)[:300]
 
+    for stale in PANEL_DIR.parent.glob("webui.build-*"):
+        shutil.rmtree(stale, ignore_errors=True)
+
     # `ci` when there is a lockfile: it installs the versions that were tested
     # rather than the newest ones that satisfy the ranges, which is the whole
     # reason the lockfile is committed.
@@ -358,44 +361,44 @@ async def build_panel(root: Path) -> tuple[bool, str]:
     if rc != 0:
         return False, f"npm {verb}: {out[-300:]}"
 
-    tmp = PANEL_DIR.parent / f"webui.build-{int(time.time())}"
+    tmp = PANEL_DIR.parent / f"webui.build-{int(time.time())}-{os.getpid()}"
     shutil.rmtree(tmp, ignore_errors=True)
-    # `--emptyOutDir` because the target sits outside the vite root, where vite
-    # refuses to clear a directory without being told to.
-    rc, out = await run("run", "build", "--", "--outDir", str(tmp), "--emptyOutDir")
-    if rc != 0 or not (tmp / "index.html").exists():
-        shutil.rmtree(tmp, ignore_errors=True)
-        return False, f"vite build: {out[-300:] or 'produced no index.html'}"
-
-    # vite writes this too, and normally gets there first. Written again here
-    # so the stamp does not depend on the checkout's vite config having the
-    # plugin — an unstamped bundle reads as "cannot be placed", which would
-    # make this computer rebuild on every pass forever.
-    head = (await revision(root)).get("sha")
-    now = time.time()
     try:
-        (tmp / STAMP).write_text(
-            json.dumps({"sha": head, "built_at": now, "kept": _keep_assets(tmp, now)}, indent=1),
-            encoding="utf-8")
-    except Exception as exc:
-        shutil.rmtree(tmp, ignore_errors=True)
-        return False, f"could not stamp the build: {exc}"
+        # `--emptyOutDir` because the target sits outside the vite root, where vite
+        # refuses to clear a directory without being told to.
+        rc, out = await run("run", "build", "--", "--outDir", str(tmp), "--emptyOutDir")
+        if rc != 0 or not (tmp / "index.html").exists():
+            return False, f"vite build: {out[-300:] or 'produced no index.html'}"
 
-    # The swap. Two renames on the same filesystem, old one first, so there is
-    # no instant where the served path is a half-written directory.
-    old = PANEL_DIR.parent / f"webui.bak-{int(time.time())}"
-    try:
-        if PANEL_DIR.exists():
-            PANEL_DIR.rename(old)
-        tmp.rename(PANEL_DIR)
-    except Exception as exc:
-        if old.exists() and not PANEL_DIR.exists():
-            old.rename(PANEL_DIR)
+        # vite writes this too, and normally gets there first. Written again here
+        # so the stamp does not depend on the checkout's vite config having the
+        # plugin — an unstamped bundle reads as "cannot be placed", which would
+        # make this computer rebuild on every pass forever.
+        head = (await revision(root)).get("sha")
+        now = time.time()
+        try:
+            (tmp / STAMP).write_text(
+                json.dumps({"sha": head, "built_at": now, "kept": _keep_assets(tmp, now)}, indent=1),
+                encoding="utf-8")
+        except Exception as exc:
+            return False, f"could not stamp the build: {exc}"
+
+        # The swap. Two renames on the same filesystem, old one first, so there is
+        # no instant where the served path is a half-written directory.
+        old = PANEL_DIR.parent / f"webui.bak-{int(time.time())}"
+        try:
+            if PANEL_DIR.exists():
+                PANEL_DIR.rename(old)
+            tmp.rename(PANEL_DIR)
+        except Exception as exc:
+            if old.exists() and not PANEL_DIR.exists():
+                old.rename(PANEL_DIR)
+            return False, f"could not swap the panel in: {exc}"
+        shutil.rmtree(old, ignore_errors=True)
+        log.info("panel rebuilt at %s", (head or "")[:8])
+        return True, (head or "")[:7]
+    finally:
         shutil.rmtree(tmp, ignore_errors=True)
-        return False, f"could not swap the panel in: {exc}"
-    shutil.rmtree(old, ignore_errors=True)
-    log.info("panel rebuilt at %s", (head or "")[:8])
-    return True, (head or "")[:7]
 
 
 # ── what to call this ──────────────────────────────────────────────────────
@@ -468,7 +471,8 @@ class Updater:
             "repo": self.root is not None,
             "auto": bool(getattr(cfg, "auto_update", True)),
             "behind": 0, "ahead": 0, "checked_at": None,
-            "busy": False, "error": None, "local": None, "remote": None,
+            "busy": False, "error": None, "local": None, "running": None, "remote": None,
+            "restart_pending": False,
             # The bundle in the browser, which moves on its own schedule.
             "web": {"built": False, "stale": None, "npm": False,
                     "sha": None, "built_at": None, "reason": None},
@@ -488,11 +492,41 @@ class Updater:
         # A successful environment switch owns this lock until process exit.
         # Draining can be cancelled; a second update must wait for a restart.
         self._environment_lock: int | None = None
+        # The commit and root this process started on, so a checkout that has
+        # moved ahead of the running process knows it still owes a restart.
+        self._boot_root: Path | None = None
+        self._running_local: dict | None = None
+        self._restart_owed: bool = False
+        self._apply_task: asyncio.Task | None = None
         # The origin/main commit whose install or import check failed, and why.
         # Retrying it every interval would only fail the same way and roll back
         # again, for ever, so the loop holds until origin/main moves or a
         # person asks for the update.
         self.failed: dict | None = None
+        # And the commit whose browser panel build failed, held the same way so
+        # the loop neither runs `npm ci` every pass nor skips daily SDK checks.
+        self.web_failed: dict | None = None
+
+    def _note_running(self, local: dict | None) -> None:
+        if (self.root is not None and self._boot_root != self.root
+                and isinstance(local, dict) and local.get("repo")):
+            self._boot_root = self.root
+            self._running_local = dict(local)
+            self.state["running"] = self._running_local
+
+    def _sync_restart_pending(self, local: dict | None = None) -> bool:
+        local = local if isinstance(local, dict) else (self.state.get("local") or {})
+        running_sha = (self._running_local or {}).get("sha")
+        disk_moved = bool(running_sha and local.get("sha") and local.get("sha") != running_sha)
+        env_moved = self._environment_lock is not None
+        if not env_moved and self.python == sys.executable:
+            try:
+                env_moved = self._active_environment().resolve() != self._runtime_environment
+            except Exception:
+                pass
+        pending = bool(self._restart_owed or disk_moved or env_moved)
+        self.state["restart_pending"] = pending
+        return pending
 
     # ── reading the world ──────────────────────────────────────────────────
     async def check(self) -> dict:
@@ -500,13 +534,20 @@ class Updater:
         if self.root is None:
             self.state["error"] = "not a git checkout"
             return self.state
+        if self.state.get("busy") or self._lock.locked():
+            return self.state
         async with self._lock:
             # Read locally first. Where this computer stands, and what it is
             # serving, are true whether or not the remote can be reached — and
             # an offline laptop is exactly where someone wants to see them.
             self.state["local"] = local = await revision(self.root)
-            self.state["web"] = await panel_state(self.root, local.get("sha"))
+            self._note_running(local)
+            self.state["web"] = web = await panel_state(self.root, local.get("sha"))
+            if self.web_failed and (self.web_failed.get("sha") != local.get("sha")
+                                    or not panel_needs_build(web)):
+                self.web_failed = None
             self.state["release"] = await release(self.root)
+            self._sync_restart_pending(local)
             # `--tags` as well, because releases are tags and the panel shows
             # both: one fetch answers "which commit" and "which version".
             rc, out = await _git(self.root, "fetch", "--quiet", "--tags", "origin", "main")
@@ -540,6 +581,8 @@ class Updater:
                     self.failed = None
             if self.failed:
                 self.state["error"] = self._held_reason()
+            elif self.web_failed:
+                self.state["error"] = self._web_held_reason()
             self.state["behind"] = behind
             self.state["ahead"] = ahead
             self.state["checked_at"] = time.time()
@@ -551,8 +594,13 @@ class Updater:
         if self.root is None:
             out.append("not a git checkout")
             return out
+        branch = (self.state.get("local") or {}).get("branch")
+        if branch and branch != "main":
+            out.append("detached HEAD" if branch == "HEAD" else f"on branch {branch}, not main")
         if self.state.get("behind", 0) <= 0 and not panel_needs_build(self.state.get("web") or {}):
-            out.append("already up to date")
+            out.append("restart pending" if self._sync_restart_pending() else "already up to date")
+        elif self._sync_restart_pending():
+            out.append("restart pending")
         if (self.state.get("local") or {}).get("dirty"):
             out.append("uncommitted changes")
         if self.state.get("ahead", 0) > 0:
@@ -568,6 +616,11 @@ class Updater:
         return (f"held on {f.get('commit')}: {f.get('error')} — not retried until "
                 "origin/main moves or someone asks for the update")
 
+    def _web_held_reason(self) -> str:
+        f = self.web_failed or {}
+        return (f"panel build failed at {f.get('commit')}: {f.get('error')} — not retried until "
+                "HEAD moves or someone asks for the update")
+
     async def _fail_commit(self, after: dict, error: str) -> dict:
         """Remember a candidate that cannot run here, without activating it.
 
@@ -578,6 +631,15 @@ class Updater:
                        "error": error, "at": time.time()}
         self.state["error"] = self._held_reason()
         return {"ok": False, "error": error}
+
+    async def apply_in_background(self, force: bool = False) -> dict:
+        """Run `apply` in a daemon-owned task so a disconnecting client socket
+        cannot cancel the update after `HEAD` has moved."""
+        if self._apply_task is None or self._apply_task.done():
+            if not self.state.get("busy") and not self._lock.locked():
+                await self.check()
+            self._apply_task = asyncio.create_task(self.apply(force=force))
+        return await asyncio.shield(self._apply_task)
 
     # ── changing the world ─────────────────────────────────────────────────
     async def apply(self, force: bool = False, pins: tuple[str, ...] = ()) -> dict:
@@ -603,8 +665,13 @@ class Updater:
             await self.check()
 
         local = self.state.get("local") or await revision(self.root)
+        self._note_running(local)
         behind = self.state.get("behind", 0)
         web_todo = panel_needs_build(self.state.get("web") or {})
+        if local.get("branch") != "main":
+            where = "detached HEAD" if local.get("branch") == "HEAD" else f"branch {local.get('branch') or '?'}"
+            return {"ok": False, "passing": True,
+                    "error": f"this checkout is on {where} — refusing to move off it"}
         if local.get("dirty"):
             return {"ok": False, "passing": True,
                     "error": "uncommitted changes — refusing to touch this checkout"}
@@ -619,8 +686,15 @@ class Updater:
 
         async with self._lock:
             self.state["busy"] = True
+            asked_restart = False
             try:
                 local_now = await revision(self.root)
+                self._note_running(local_now)
+                if local_now.get("branch") != "main":
+                    where = ("detached HEAD" if local_now.get("branch") == "HEAD"
+                             else f"branch {local_now.get('branch') or '?'}")
+                    return {"ok": False, "passing": True,
+                            "error": f"this checkout is on {where} — refusing to move off it"}
                 if local_now.get("dirty"):
                     return {"ok": False, "passing": True,
                             "error": "uncommitted changes — refusing to touch this checkout"}
@@ -647,6 +721,8 @@ class Updater:
                     result = await self._advance(local_now, target, pins)
                     if not result["ok"]:
                         return result
+                    self._restart_owed = True
+                    self.state["restart_pending"] = True
                     if pulled and self.failed:
                         self.failed = None
                         self.state["error"] = None
@@ -658,21 +734,35 @@ class Updater:
                 panel = await panel_state(self.root, after.get("sha"))
                 web: dict = {"rebuilt": False, "error": None}
                 restart = pulled or bool(pins)
-                if panel_needs_build(panel):
+                if not pins and panel_needs_build(panel):
                     # Nothing is mounted at "/" when the daemon started without
                     # a panel, so building one is not enough to serve it.
                     unserved = not panel.get("built")
                     ok, detail = await build_panel(self.root)
                     web = {"rebuilt": ok, "commit": detail if ok else None,
                            "error": None if ok else detail}
-                    if ok and unserved:
-                        restart = True
+                    if ok:
+                        self.web_failed = None
+                        if self.state.get("error") and "panel build failed" in str(self.state.get("error")):
+                            self.state["error"] = None
+                        if unserved:
+                            restart = True
+                            self._restart_owed = True
+                            self.state["restart_pending"] = True
+                    else:
+                        self.web_failed = {"sha": after.get("sha"), "commit": after.get("commit"),
+                                           "error": detail, "at": time.time()}
 
                 self.state["local"] = after
                 self.state["behind"] = 0
                 self.state["web"] = await panel_state(self.root, after.get("sha"))
                 self.state["release"] = rel = await release(self.root)
-                if not pulled and not pins and not web["rebuilt"] and not web["error"]:
+                self._sync_restart_pending(after)
+                if not pulled and not pins and not web["rebuilt"]:
+                    if web["error"]:
+                        self.state["error"] = self._web_held_reason()
+                        return {"ok": False, "error": f"the panel did not rebuild: {web['error']}",
+                                "revision": after, "pulled": False, "web": web, "restarting": False}
                     return {"ok": False, "error": "already up to date"}
 
                 # A panel that would not build is not a reason to undo a daemon
@@ -684,6 +774,7 @@ class Updater:
                 if web["error"]:
                     error = (f"the daemon updated, but the panel did not rebuild: {web['error']}"
                              if pulled else f"the panel did not rebuild: {web['error']}")
+                    self.state["error"] = self._web_held_reason()
 
                 # Written before the restart is asked for, and before the
                 # announcement: the next process to run is the one that will
@@ -708,11 +799,14 @@ class Updater:
                     # Everything past this point runs on the old code, so there
                     # is nothing left worth doing here. The supervisor restarts
                     # us.
+                    asked_restart = True
                     self.request_restart()
                 return {"ok": error is None, "error": error, "revision": after,
                         "pulled": pulled, "web": web, "restarting": restart}
             finally:
                 self.state["busy"] = False
+                if self._restart_owed and not asked_restart and self.is_idle():
+                    self.request_restart()
 
     async def _deps_changed(self, before: str | None, after: str | None) -> bool:
         if not before or not after or before == after:
@@ -833,6 +927,10 @@ class Updater:
         return active
 
     @staticmethod
+    def _is_windows() -> bool:
+        return os.name == "nt"
+
+    @staticmethod
     def _environment_link(path: Path) -> bool:
         # Path.is_junction is only available from Python 3.12 onward.
         try:
@@ -894,7 +992,7 @@ class Updater:
     def _stable_entrypoints(staged: Path, current: Path, active: Path) -> None:
         # Dependency scripts may be copied without being reinstalled. Their
         # shebangs and activation scripts must not name a prunable generation.
-        scripts = staged / ("Scripts" if os.name == "nt" else "bin")
+        scripts = staged / ("Scripts" if Updater._is_windows() else "bin")
         if Updater._environment_link(scripts):
             raise RuntimeError("cannot update linked environment scripts")
         for script in scripts.iterdir():
@@ -939,9 +1037,15 @@ class Updater:
                 previous.unlink(missing_ok=True)
         else:
             # A uniquely named rollback copy cannot overwrite an existing backup.
-            active.rename(previous)
             try:
-                if os.name == "nt":
+                active.rename(previous)
+            except PermissionError:
+                if not self._is_windows() or self._environment_link(active):
+                    raise
+                self._defer_windows_environment_switch(active, previous, staged)
+                return
+            try:
+                if self._is_windows():
                     subprocess.run(["cmd", "/c", "mklink", "/J", str(active), str(staged)],
                                    check=True, capture_output=True, timeout=10)
                 else:
@@ -962,6 +1066,40 @@ class Updater:
             # Activation already succeeded. The next update retries cleanup
             # before copying, so a filesystem error cannot grow the backlog.
             log.warning("could not prune the retired environment", exc_info=True)
+
+    @staticmethod
+    def _defer_windows_environment_switch(active: Path, previous: Path, staged: Path) -> None:
+        """Hand off replacing an unlinked `.venv` directory on Windows until
+        this process exits and releases its open executable handles."""
+        marker = active.parent / ".venv-switch.json"
+        marker.write_text(json.dumps({
+            "pid": os.getpid(), "active": str(active),
+            "previous": str(previous), "staged": str(staged),
+        }), encoding="utf-8")
+        ps_marker = str(marker).replace("'", "''")
+        script = (
+            f"$m = '{ps_marker}'; "
+            f"Wait-Process -Id {os.getpid()} -ErrorAction SilentlyContinue; "
+            "if (-not (Test-Path $m)) { exit 0 }; "
+            "$sw = Get-Content $m -Raw | ConvertFrom-Json; "
+            "if ((Test-Path $sw.staged) -and (Test-Path $sw.active)) { "
+            "  Move-Item -Force -Path $sw.active -Destination $sw.previous; "
+            "  cmd /c mklink /J \"$($sw.active)\" \"$($sw.staged)\" | Out-Null; "
+            "  if (-not (Test-Path $sw.active)) { Move-Item -Force -Path $sw.previous -Destination $sw.active } "
+            "}; "
+            "Remove-Item -Force $m -ErrorAction SilentlyContinue"
+        )
+        flags = (getattr(subprocess, "DETACHED_PROCESS", 0)
+                 | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+        subprocess.Popen(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+             "-WindowStyle", "Hidden", "-Command", script],
+            cwd=str(active.parent),
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=flags,
+        )
+        # Keep the running flag accurate so `_advance` requests the restart.
+        return
 
     async def _advance(self, before: dict, target: str,
                        pins: tuple[str, ...] = ()) -> dict:
@@ -1096,6 +1234,7 @@ class Updater:
         # Read where we are straight away, so the phone can show a commit
         # rather than a blank the moment it connects.
         self.state["local"] = await revision(self.root)
+        self._note_running(self.state["local"])
         self.state["web"] = await panel_state(self.root, self.state["local"].get("sha"))
         self.state["release"] = await release(self.root)
         interval = max(120, int(getattr(self.cfg, "update_interval_s", 900)))
@@ -1110,36 +1249,60 @@ class Updater:
                 raise
             except Exception as exc:
                 log.warning("updater: %s", exc)
-            await asyncio.sleep(interval)
+            slept = 0.0
+            while slept < interval:
+                step = min(5.0, interval - slept) if self._sync_restart_pending() else (interval - slept)
+                await asyncio.sleep(step)
+                slept += step
+                if self._sync_restart_pending() and self.is_idle():
+                    self.request_restart()
 
     async def tick(self) -> None:
         """One pass of the loop: look, say what there is, apply it if allowed."""
         await self.check()
         behind = self.state.get("behind", 0)
+        local = self.state.get("local") or {}
         web_todo = panel_needs_build(self.state.get("web") or {})
+        web_held = bool(self.web_failed and self.web_failed.get("sha") == local.get("sha"))
+        auto_web_todo = web_todo and not web_held
+        restart_owed = self._sync_restart_pending(local)
         blocked: list[str] = []
-        if self.state["auto"] and (behind > 0 or web_todo):
-            blocked = self.blockers()
+        if self.state["auto"] and (behind > 0 or auto_web_todo):
+            blocked = [b for b in self.blockers() if b != "restart pending"]
+            if self._environment_lock is not None and behind > 0:
+                blocked.append("restart pending")
             if self.failed:
                 blocked.append(f"the update to {self.failed.get('commit')} failed; "
                                "waiting for a newer commit")
         self.held(blocked)
-        if behind > 0 or web_todo:
+        if behind > 0 or auto_web_todo:
             await self.announce({"event": "update.available", **self.state})
             if self.state["auto"]:
                 if blocked:
                     log.info("update available (%d behind%s) but held: %s",
-                             behind, ", panel stale" if web_todo else "",
+                             behind, ", panel stale" if auto_web_todo else "",
                              ", ".join(blocked))
+                    if restart_owed and self.is_idle():
+                        self.request_restart()
                 else:
                     log.info("update available (%d behind%s) — applying",
-                             behind, ", panel stale" if web_todo else "")
+                             behind, ", panel stale" if auto_web_todo else "")
                     res = await self.apply()
                     if not res.get("ok"):
                         log.warning("update failed: %s", res.get("error"))
-        elif (self.state["auto"] and self.root is not None and self.is_idle()
-              and not (self.state.get("local") or {}).get("dirty") and not self.state.get("ahead")):
+        elif (
+            self.state["auto"]
+            and self.root is not None
+            and self.is_idle()
+            and local.get("branch") == "main"
+            and not local.get("dirty")
+            and not self.state.get("ahead")
+        ):
+            if restart_owed:
+                self.request_restart()
             await self.refresh()
+        elif restart_owed and self.is_idle():
+            self.request_restart()
 
     def _refresh_stamp(self) -> Path | None:
         """The file whose age says when REFRESHED were last looked at: beside

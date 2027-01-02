@@ -67,6 +67,7 @@ function daemonVerdict(st: UpdateStatus | null, slot: HostSlot): Verdict {
   }
   if (st.ahead > 0) return { tone: 'amber', text: t('updateUnpushedCommitHeld', { ahead: st.ahead, v1: st.ahead === 1 ? '' : 's' }) };
   if (st.behind > 0) return { tone: 'amber', text: t('updateCommitBehindOriginMain', { behind: st.behind, v1: st.behind === 1 ? '' : 's' }) };
+  if (st.restart_pending) return { tone: 'amber', text: t('updateHeld') };
   return { tone: 'run', text: t('updateOnOriginMain') };
 }
 
@@ -278,7 +279,7 @@ function HostCard({ hostKey, slot }: { hostKey: string; slot: HostSlot }) {
     (b) => b !== 'already up to date' && b !== 'uncommitted changes' && b !== 'unpushed commits',
   );
   const held = (st?.blockers ?? []).some((b) => b !== 'already up to date' && !isRetryableHold(b));
-  const current = !!st && st.repo && st.behind <= 0 && web?.stale === false;
+  const current = !!st && st.repo && st.behind <= 0 && web?.stale === false && !st.restart_pending;
   const busy = applying || !!st?.busy;
   const version = versionLabel(st?.release ?? slot.info?.release, slot.info?.daemon_version);
 
@@ -317,7 +318,7 @@ function HostCard({ hostKey, slot }: { hostKey: string; slot: HostSlot }) {
 
       <Row
         icon={P.cpu} title={t('daemon')} meta={dv.text} tone={dv.tone}
-        note={detail(version, local?.commit, local?.branch, local?.subject)}
+        note={detail(version, (st?.running ?? local)?.commit, local?.branch, (st?.running ?? local)?.subject)}
       />
 
       <Row

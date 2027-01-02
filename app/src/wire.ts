@@ -157,6 +157,8 @@ export interface UpdateStatus {
   error?: string | null;
   checked_at?: number | null;
   local?: Revision | null;
+  running?: Revision | null;
+  restart_pending?: boolean;
   remote?: { commit?: string; committed_at?: string; subject?: string } | null;
   web?: PanelBuild | null;
   release?: Release | null;
