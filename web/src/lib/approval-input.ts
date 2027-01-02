@@ -1,6 +1,6 @@
 import { t } from './i18n';
 export type ApprovalResponse = { content: Record<string, unknown> | null } | { answers: Record<string, { answers: string[] }> };
-export type Field = { id: string; label: string; description?: string; type: string; required: boolean; secret?: boolean; freeText?: boolean; choices?: { value: any; label: string }[] };
+export type Field = { id: string; label: string; description?: string; type: string; required: boolean; secret?: boolean; allowOther?: boolean; choices?: { value: any; label: string }[] };
 export function structuredInput(input: any): boolean {
   return input?.kind === 'mcp_elicitation' || input?.kind === 'user_input';
 }
@@ -12,7 +12,7 @@ export function approvalFields(input: any): Field[] | null {
   if (input?.kind === 'user_input') {
     if (!Array.isArray(input.questions) || !input.questions.length) return null;
     return input.questions.map((q: any) => ({ id: q.id, label: q.question, description: q.header, type: 'answer', required: true,
-      secret: !!q.isSecret, freeText: !q.options?.length || !!q.isOther, choices: q.options?.map((o: any) => ({ value: o.label, label: `${o.label}${o.description ? ` — ${o.description}` : ''}` })) }));
+      secret: !!q.isSecret, allowOther: !!q.isOther, choices: q.options?.map((o: any) => ({ value: o.label, label: `${o.label}${o.description ? ` — ${o.description}` : ''}` })) }));
   }
   const s = input?.requestedSchema;
   if (input?.mode !== 'form' || !s || s.type !== 'object' || !s.properties || s.oneOf || s.anyOf || s.allOf || s.$ref) return null;

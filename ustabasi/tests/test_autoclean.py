@@ -281,6 +281,18 @@ class UnmergedWorkIsLeftAloneTest(AutoCleanCase):
         self.assert_kept(tid, wt, "failed, unmerged")
         self.assertGreater(self.ahead(branch), 0)
 
+    def test_a_done_ticket_with_work_outside_commits_keeps_its_worktree(self):
+        """A branch that is all in the base says nothing of the files no commit holds."""
+        tid, wt, branch = self.blocked_unmerged()
+        self.git("checkout", "--", "feature.txt")
+        self.assertEqual(self.git("-c", "user.email=t@x", "-c", "user.name=t", "merge", "--no-ff",
+                                  "--no-edit", branch).returncode, 0)
+        (wt / "notes.md").write_text("written in the worktree, never added\n")
+        self.set_row(tid, status="done")
+        self.cli("tick")
+        self.assert_kept(tid, wt, "done, a file outside commits")
+        self.assertTrue((wt / "notes.md").exists())
+
     def test_a_done_ticket_that_was_never_merged_keeps_its_worktree(self):
         """No merge right on the ticket: it is `done` and its commits are only on the branch.
         `done` alone is not the condition — done *and in the base* is."""
@@ -295,6 +307,29 @@ class UnmergedWorkIsLeftAloneTest(AutoCleanCase):
         self.assert_kept(tid, Path(row["worktree"]), "done, unmerged")
         done = [n for n in self.notifications(tid) if n["kind"] == "done"][-1]["text"]
         self.assertIn(row["worktree"], done, "the message still says where the unmerged work is")
+
+    def test_uncommitted_new_file_is_listed_for_verifier_blocks_landing_and_keeps_worktree(self):
+        tid = self.ticket()
+        env = {**self.env, "FAKE_WORKER_MODE": "untracked_file"}
+        head = self.run_until(tid, ENDED, env=env)
+        self.assertIn("[blocked", head, self.events(tid))
+        row = self.ticket_row(tid)
+        wt = Path(row["worktree"])
+        verifier_prompt = (self.state / "runs" / f"{tid}-r1-verifier.prompt").read_text()
+        self.assertIn("UNTRACKED FILES IN WORKTREE", verifier_prompt)
+        self.assertIn("?? new_module.py", verifier_prompt)
+        self.assertIn("worktree has uncommitted changes", row["escalation"] or "")
+        self.assertFalse((self.repo / "feature.txt").exists(), "branch merged while leaving new_module.py behind")
+        for _ in range(3):
+            self.cli("tick", env=env)
+        self.assert_kept(tid, wt, "untracked file in worktree")
+        self.assertEqual((wt / "new_module.py").read_text(), "VALUE = 1\n")
+        # Even if a row is marked done after a manual merge, auto_clean_reason keeps a dirty worktree.
+        self.git("-c", "user.email=t@x", "-c", "user.name=t", "merge", "--no-ff", "--no-edit", row["branch"])
+        self.set_row(tid, status="done")
+        self.assertEqual(supervisor.auto_clean_reason(self.ticket_row(tid)), "worktree has uncommitted changes")
+        self.cli("tick")
+        self.assertTrue((wt / "new_module.py").exists(), "untracked file was deleted with the worktree")
 
 
 if __name__ == "__main__":

@@ -60,6 +60,7 @@ with until its session is started again.
 | The queue's notifications and the questions it asks | `NOTIFY` in `ustabasi/ustabasi/words.py` | `<lang>/ustabasi/notify.json` |
 | The queue's notes on a ticket and a board card (a step's note, the line under a ticket) | `EVENTS` in `ustabasi/ustabasi/words.py` | `<lang>/ustabasi/events.json` |
 | The queue's comments on a Plane item | `SAID` in `daemon/divan/plane_sync.py` | `<lang>/daemon/plane.json`, in the daemon's `language` |
+| House style local examples and turn reminder | `daemon/divan/house_style.md` (`preamble.style_block`, `preamble.style_reminder`) | `<lang>/daemon/style.json` (`prompt`, `reminder`) |
 
 A queue push is the ticket's title and the words for what happened (`PUSH_LINE`);
 a title too long for the banner is shortened, never those words, so a phone
@@ -91,7 +92,7 @@ nobody but the owner able to write them:
 
 ```sh
 cd ~/.divan/lang/tr
-for f in app/i18n.json web/i18n.json daemon/server.json ustabasi/notify.json ustabasi/push.json ustabasi/events.json; do
+for f in app/i18n.json web/i18n.json daemon/server.json daemon/style.json ustabasi/notify.json ustabasi/push.json ustabasi/events.json; do
   install -m 0644 "$f" "/Users/Shared/divan/lang/tr/$f"
 done
 ```

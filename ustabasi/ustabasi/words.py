@@ -99,17 +99,21 @@ NOTIFY = {
                   "carries on). {used} needs {fix}; the queue tries it again every {minutes} minutes.",
     "auth_paused": "🔑 account {used} was signed out (OAuth expired) and no other account is free. The queue "
                    "is paused until {until}, then tries again; {used} needs {fix}.",
+    "auth_pinned": "🔑 account {used} was signed out (OAuth expired). This ticket is pinned to it, so its "
+                   "{stage} waits for it; the other tickets carry on. {used} needs {fix}.",
     # a usage limit
     "limit_five_hour": "five-hour limit",
     "limit_weekly": "weekly limit",
     "limit_unknown": "limit",
-    "limit_wait": "⏸ {what} on account {used} until {until}; that is under half an hour, so the queue waits "
-                  "instead of switching accounts ({stage} carries on in the same session).",
+    "limit_wait": "⏸ {what} on account {used} until {until}; that is under half an hour, so {stage} waits "
+                  "for it instead of switching accounts and carries on in the same session.",
     "limit_moved": "the queue moved to {next} ({stage} carries on, no answer needed).",
     "limit_moved_gemini": "no Claude account is free, so the queue moved to Gemini ({next}): {stage} carries on "
                           "there{session} and goes back to Claude when an account is free, no answer needed.",
     "limit_from_session": " from the Claude session",
     "limit_switched": "⏭ {what} on account {used} (until {until}); {moved}",
+    "limit_pinned": "⏸ {what} on account {used} (until {until}). This ticket is pinned to it, so its {stage} "
+                    "waits for it; the other tickets carry on (no answer needed).",
     "limit_own_model": "⏸ {what} on Gemini account {used} (until {until}). Its {stage} runs on {model}, so "
                        "this ticket waits for a Gemini account; the other tickets carry on (no answer needed).",
     "limit_all": "⏸ Every account is limited ({used}: {what}). The queue is paused until {until} ({stage} "
@@ -237,6 +241,7 @@ EVENTS = {
     "limit_wait": "account {used} {what} until {until}; waiting it out",
     "limit_switch": "account {used} {what} until {until}; switching to {next}",
     "limit_own": "account {used} {what} until {until}; {stage} runs on {model}, so it waits for a Gemini account",
+    "limit_pinned": "account {used} {what} until {until}; the ticket is pinned to it and waits for it",
     "limit_all": "all accounts limited ({what} on {used}), queue paused until {until}",
     "deadline": "deadline passed, still not done",
     "reminder": "{n}/{total}, unanswered for {waiting}",

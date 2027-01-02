@@ -55,7 +55,7 @@ export function ProjectHead({ project: p, now, compact }: {
       </section>
     );
   }
-  const meta = metaLine(p);
+  const meta = metaLine(p, now);
   return (
     <section className="dv-phead">
       <span className="dv-mono" aria-hidden="true">{p.name.charAt(0).toUpperCase()}</span>

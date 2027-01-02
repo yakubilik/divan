@@ -79,6 +79,13 @@ def _cut(text: str | None, n: int) -> str:
     return text[:n] + f" … [cut, {len(text) - n} more characters]"
 
 
+def _cut_head(text: str | None, n: int) -> str:
+    text = secrets.mask(text or "")
+    if len(text) <= n:
+        return text
+    return f"[cut, {len(text) - n} earlier characters] … " + text[-n:]
+
+
 def _sanitize(value, limit: int | None = None):
     """Keep queue objects structured while masking every string at the boundary."""
     if isinstance(value, str):
@@ -121,7 +128,8 @@ def _summary(r: sqlite3.Row) -> dict:
         "title": secrets.mask(r["title"] or ""),
         "project": r["project_name"],
         "agent": r["provider"],
-        "running": r["status"] == "running",
+        "running": r["status"] in ("running", "awaiting_approval"),
+        "awaiting_approval": r["status"] == "awaiting_approval",
         "archived": bool(r["archived"]),
         "folder": r["cwd"],
         "task": _cut(r["task"], MAX_PREVIEW) or None,
@@ -163,7 +171,7 @@ def list_chats(query: str = "", limit: int = 15, running_only: bool = False,
         where.append("(c.title LIKE ? OR c.task LIKE ? OR c.done LIKE ? OR p.name LIKE ?)")
         args += [f"%{word}%"] * 4
     if running_only:
-        where.append("c.status = 'running'")
+        where.append("c.status IN ('running', 'awaiting_approval')")
     if not include_archived:
         where.append("c.archived = 0")
     sql = ("SELECT c.*, p.name AS project_name FROM chats c "
@@ -207,21 +215,33 @@ def chat_result(chat_id: str) -> dict:
             "OR " + _CARD + ") AND seq > ? ORDER BY seq",
             (r["id"], f'%"mcp__{widgets.SERVER}__%', since)).fetchall()
         ended = conn.execute(
-            "SELECT type, ts FROM events WHERE chat_id = ? AND type IN ('turn.done', 'turn.error') "
+            "SELECT type, payload, ts FROM events WHERE chat_id = ? AND type IN ('turn.done', 'turn.error') "
             "AND seq > ? ORDER BY seq DESC LIMIT 1", (r["id"], since)).fetchone()
     answer = "\n\n".join(t for t in (_text(a["payload"]) for a in answers) if t)
-    if r["status"] == "running":
+    stop_reason = ""
+    if ended is not None and ended["type"] == "turn.done":
+        try:
+            stop_reason = str((json.loads(ended["payload"]) or {}).get("stop_reason") or "")
+        except (ValueError, AttributeError):
+            stop_reason = ""
+    if r["status"] == "awaiting_approval":
+        state = "waiting for the user's approval"
+    elif r["status"] == "running":
         state = "still working"
     elif ended is None:
         state = "no finished answer since the last message"
+    elif ended["type"] == "turn.error":
+        state = "failed"
+    elif stop_reason == "interrupted":
+        state = "stopped"
     else:
-        state = "failed" if ended["type"] == "turn.error" else "finished"
+        state = "finished"
     return {
         "chat": _summary(r),
         "state": state,
         "asked": _cut(_text(asked["payload"]), MAX_PREVIEW) if asked else None,
         "asked_at": _when(asked["ts"]) if asked else None,
-        "answer": _cut(answer, MAX_MESSAGE * 2) or None,
+        "answer": _cut_head(answer, MAX_MESSAGE * 2) or None,
         "answered_at": _when(ended["ts"]) if ended else None,
     }
 
@@ -287,6 +307,16 @@ def build(public_url: str | None = None, provider=None) -> MCPServer:
     server = MCPServer(name="divan", title="Divan", instructions=INSTRUCTIONS, version="0.1", **kw)
     if public_url:
         server.custom_route("/login", methods=["GET", "POST"], include_in_schema=False)(provider.login_page)
+        base_http_app = server.streamable_http_app
+
+        def streamable_http_app(*args, **kwargs):
+            app = base_http_app(*args, **kwargs)
+            for route in app.routes:
+                if getattr(route, "path", None) == "/authorize":
+                    route.app = provider.wrap_authorize(route.app)
+            return app
+
+        server.streamable_http_app = streamable_http_app
     ro = {"annotations": {"readOnlyHint": True}} if _accepts_annotations(server) else {}
 
     @server.tool(description="List the chats on this computer, newest first. "
@@ -300,7 +330,7 @@ def build(public_url: str | None = None, provider=None) -> MCPServer:
         return read_chat(chat_id, last)
 
     @server.tool(description="What a chat's newest turn ended with: still working, "
-                 "finished or failed, and the agent's answer.", **ro)
+                 "waiting for the user's approval, stopped, finished or failed, and the agent's answer.", **ro)
     def divan_chat_result(chat_id: str) -> dict:
         return chat_result(chat_id)
 

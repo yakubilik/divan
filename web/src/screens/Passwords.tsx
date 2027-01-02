@@ -299,9 +299,21 @@ function ItemView({ call, item, onEdit, onGone, onClose }: {
     if (await reveal()) { setShown(true); setSaid(null); }
   };
   const copy = async (what: 'username' | 'password') => {
-    const text = what === 'username' ? item.username : (await reveal())?.password;
-    if (text == null) return;
-    const copied = await (what === 'password' ? copyForAMinute : copyText)(text);
+    if (what === 'username') {
+      const copied = await copyText(item.username);
+      setSaid(copied ? { text: t('copied') } : { text: t('shareChiCouldNotCopy'), bad: true });
+      return;
+    }
+    if (secret) {
+      const copied = await copyForAMinute(secret.password);
+      setSaid(copied ? { text: t('copied') } : { text: t('shareChiCouldNotCopy'), bad: true });
+      return;
+    }
+    const copied = await copyForAMinute(reveal().then((got) => {
+      if (!got) throw null;
+      return got.password;
+    })).catch(() => null);
+    if (copied == null) return;
     setSaid(copied ? { text: t('copied') } : { text: t('shareChiCouldNotCopy'), bad: true });
   };
   // The notes are read to be shown in the form; where they cannot be, the

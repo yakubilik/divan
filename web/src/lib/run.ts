@@ -27,6 +27,24 @@ import { attach, silence, trim, turns, type RunSilence, type Turn } from './tran
  *  thinking writes nothing for ten seconds at a time. */
 export const RUN_POLL_MS = 2500;
 
+/** Once a run is read to its end, keep checking slowly so a newly started run
+ *  on a queued or answered ticket appears without reopening the page. */
+export const RUN_IDLE_POLL_MS = 10000;
+
+export interface RunTicket {
+  status?: string;
+  stage?: string;
+  round?: number;
+  started_at?: number | null;
+  round_started_at?: number | null;
+}
+
+/** What the queue says of a ticket that changes when a run of it may begin or
+ *  end: its status, its stage, its round and when it last started. */
+export function runKey(t: RunTicket | null | undefined): string {
+  return t ? [t.status ?? '', t.stage ?? '', t.round ?? '', t.started_at ?? '', t.round_started_at ?? ''].join('|') : '';
+}
+
 export interface RunRead {
   turns: Turn[];
   /** The pictures this run left — the finished state of whatever screen it
@@ -52,9 +70,12 @@ const EMPTY: RunRead = {
   turns: [], shots: [], live: false, loading: false, silence: null, jumped: false, stamps: {},
 };
 
-export function useRun(hostKey: string | null, ticketId: number | null): RunRead {
+export function useRun(hostKey: string | null, ticketId: number | null, ticket?: RunTicket | null): RunRead {
   const status = useFleet((s) => (hostKey ? s.hosts[hostKey]?.status : null));
   const online = status === 'online';
+  const moved = runKey(ticket);
+  const movedNow = useRef(moved);
+  movedNow.current = moved;
 
   const [list, setList] = useState<Turn[]>([]);
   const [shots, setShots] = useState<RunRead['shots']>([]);
@@ -71,6 +92,8 @@ export function useRun(hostKey: string | null, ticketId: number | null): RunRead
    *  drops turns off the front of a long read. */
   const numbered = useRef(0);
   const over = useRef(false);
+  const lastAt = useRef(0);
+  const runName = useRef<string | null>(null);
   const busy = useRef(false);
   const opened = useRef(false);
   const generation = useRef(0);
@@ -83,6 +106,8 @@ export function useRun(hostKey: string | null, ticketId: number | null): RunRead
     cursor.current = null;
     numbered.current = 0;
     over.current = false;
+    lastAt.current = 0;
+    runName.current = null;
     opened.current = false;
     setLive(false);
     setQuiet(null);
@@ -96,9 +121,12 @@ export function useRun(hostKey: string | null, ticketId: number | null): RunRead
 
   const poll = useCallback(async () => {
     if (!online || !hostKey || ticketId == null) return;
-    if (busy.current || over.current || !Number.isFinite(ticketId)) return;
+    if (busy.current || !Number.isFinite(ticketId)) return;
+    if (over.current && Date.now() - lastAt.current < RUN_IDLE_POLL_MS) return;
     busy.current = true;
+    lastAt.current = Date.now();
     const mine = generation.current;
+    const asked = movedNow.current;
     try {
       const page = await readRun(hostKey, ticketId, cursor.current);
       if (mine !== generation.current) return;
@@ -118,11 +146,11 @@ export function useRun(hostKey: string | null, ticketId: number | null): RunRead
       const seen = opened.current && !fresh && more.length
         ? Object.fromEntries(more.map((t) => [t.id, Date.now() / 1000])) : null;
       setStamps((had) => (fresh ? {} : seen ? { ...had, ...seen } : had));
-      if (fresh && opened.current) setJumped(true);
+      const another = !!page.run && page.run !== runName.current;
+      if (page.run) runName.current = page.run;
+      if (fresh && opened.current) setJumped(!another);
       opened.current = true;
-      // Nothing is going to be appended to a run that has ended, and the file
-      // has been read to its end.
-      if (!page.live && page.caught_up) over.current = true;
+      over.current = !page.live && !!page.caught_up && movedNow.current === asked;
     } catch (e: any) {
       if (mine !== generation.current) return;
       // A poll that failed against a run already on screen changes nothing: the
@@ -138,6 +166,13 @@ export function useRun(hostKey: string | null, ticketId: number | null): RunRead
       }
     }
   }, [online, hostKey, ticketId]);
+
+  // The ticket moved on since the log was read to its end: a run may have
+  // begun, so ask again at once rather than waiting out the idle interval.
+  useEffect(() => {
+    over.current = false;
+    if (ticketId != null) void poll();
+  }, [moved, poll, ticketId]);
 
   useEffect(() => {
     if (ticketId == null) return;

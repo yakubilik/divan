@@ -1,6 +1,7 @@
 """Plane's labels decide who does a work item; In Progress starts the queue."""
 import asyncio
 import json
+import subprocess
 import os
 from pathlib import Path
 import sqlite3
@@ -441,6 +442,8 @@ def queue_adapter(tmp_path, monkeypatch):
 
     state = tmp_path / "queue-state"
     config = tmp_path / "queue-config.json"
+    # the folder the tickets are filed for: the queue files a ticket only for a git repository
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     config.write_text(json.dumps({"artifact_language": "en", "nudge": False}))
     bindir = tmp_path / "queue-bin"
     bindir.mkdir()
@@ -504,6 +507,7 @@ def test_legacy_cli_refuses_keyed_filing_but_keeps_unkeyed_calls_compatible(tmp_
     legacy.write_text(f"#!{sys.executable}\n" + '''
 import argparse
 import json
+import subprocess
 from pathlib import Path
 import sys
 p = argparse.ArgumentParser()
@@ -587,3 +591,55 @@ def test_the_queues_lines_follow_the_daemons_language(tmp_path, monkeypatch):
     # A line the pack lacks, or words it wrongly, stays English.
     assert sync._said("done", n=7) == "Ticket #7 is done."
     assert sync._said("cancelled", n=7) == "Ticket #7 was cancelled."
+
+
+def test_state_changes_are_picked_up_without_restart(tmp_path, monkeypatch):
+    plane = FakePlane()
+    live_states = [{"id": "s-todo", "name": "Todo", "group": "unstarted"},
+                   {"id": "s-prog", "name": "In Progress", "group": "started"}]
+    monkeypatch.setattr(sys.modules[__name__], "STATES", live_states)
+    statuses = {}
+    plane.put("first", labels=["l-bot"])
+    sync, filed = make(tmp_path, plane, status=statuses)
+    asyncio.run(sync.run_once())
+    # Seed state cache with the original state set.
+    plane.put("first", state="s-prog", labels=["l-bot"])
+    asyncio.run(sync.run_once())
+    assert len(filed) == 1
+    # Replace In Progress with a recreated state id without restarting PlaneSync.
+    live_states[:] = [{"id": "s-todo", "name": "Todo", "group": "unstarted"},
+                      {"id": "s-prog-2", "name": "In Progress", "group": "started"}]
+    plane.put("second", state="s-prog-2", labels=["l-bot"])
+    asyncio.run(sync.run_once())
+    assert [s["title"] for s in filed] == ["item first", "item second"]
+    # Ticket finishes while Done state is missing, then Done is created in Plane.
+    statuses[901] = "done"
+    asyncio.run(sync.run_once())
+    assert "first" in sync.state["filed"]
+    live_states.append({"id": "s-done-new", "name": "Done", "group": "completed"})
+    asyncio.run(sync.run_once())
+    assert "first" not in sync.state["filed"]
+    assert plane.items["first"]["state"] == "s-done-new"
+
+
+@pytest.mark.parametrize("code", [404, 410])
+def test_deleted_rejected_queue_item_leaves_pending(tmp_path, code):
+    plane = FakePlane()
+    plane.put("bad", labels=["l-bot"])
+    sync, filed = make(tmp_path, plane)
+    asyncio.run(sync.run_once())
+
+    async def reject_all(spec):
+        raise ValueError("Invalid ticket")
+
+    sync._add = reject_all
+    plane.put("bad", state="s-prog", labels=["l-bot"])
+    asyncio.run(sync.run_once())
+    assert [i["id"] for i in sync.state["pending"][PID]["items"]] == ["bad"]
+    assert sync.state["pending"][PID]["items"][0]["queue_retry"] is True
+    del plane.items["bad"]
+    plane.failures.append(("GET", "projects/p1/issues/bad/comments/", code))
+    asyncio.run(sync.run_once())
+    assert PID not in sync.state["pending"]
+    assert sync.state["seen"][PID] != ""
+    assert not filed

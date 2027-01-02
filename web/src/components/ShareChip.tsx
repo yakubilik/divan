@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState } from 'react';
 import { useFleet } from '../lib/fleet';
-import { copyText } from '../lib/clipboard';
+import { copyForAMinute } from '../lib/clipboard';
 import { C, R } from '../lib/theme';
 import { t } from '../lib/i18n';
 
@@ -35,15 +35,22 @@ export function ShareChip({ service, label }: { service: string; label?: string 
   const [now, setNow] = useState(() => Date.now() / 1000);
   const [state, setState] = useState<State>('idle');
   const [gone, setGone] = useState(false);
+  const [held, setHeld] = useState<string | null>(null);
   const expired = !where || gone || now >= until;
 
   // Grey on time, with the chat open and nobody touching it.
   useEffect(() => {
-    if (expired) return;
+    if (expired) { setHeld(null); return; }
     const ms = Math.min((until - Date.now() / 1000) * 1000 + 250, 2 ** 31 - 1);
     const h = window.setTimeout(() => setNow(Date.now() / 1000), Math.max(ms, 0));
     return () => window.clearTimeout(h);
   }, [until, expired, now]);
+
+  useEffect(() => {
+    if (!held) return;
+    const h = window.setTimeout(() => setHeld(null), 60_000);
+    return () => window.clearTimeout(h);
+  }, [held]);
 
   useEffect(() => {
     if (state !== 'copied' && state !== 'failed') return;
@@ -53,12 +60,25 @@ export function ShareChip({ service, label }: { service: string; label?: string 
 
   const onClick = async () => {
     if (!where || expired || state === 'busy') return;
+    if (held) {
+      const ok = await copyForAMinute(held);
+      if (ok) setHeld(null);
+      setState(ok ? 'copied' : 'failed');
+      return;
+    }
+    let fetched = '';
+    const valuePromise = useFleet.getState().call<{ value?: string }>(where.hostKey, 'secret.copy', {
+      chat_id: where.chatId, service,
+    }).then((r) => {
+      fetched = String(r?.value ?? '');
+      return fetched;
+    });
+    const writing = copyForAMinute(valuePromise);
     setState('busy');
     try {
-      const r = await useFleet.getState().call<{ value?: string }>(where.hostKey, 'secret.copy', {
-        chat_id: where.chatId, service,
-      });
-      setState(await copyText(String(r?.value ?? '')) ? 'copied' : 'failed');
+      const ok = await writing;
+      if (!ok && fetched) setHeld(fetched);
+      setState(ok ? 'copied' : 'failed');
     } catch (e: any) {
       if (e?.code === 'secret_expired' || e?.code === 'secret_not_shared' || e?.code === 'secret_gone') setGone(true);
       setState('failed');
@@ -66,8 +86,8 @@ export function ShareChip({ service, label }: { service: string; label?: string 
   };
 
   const text = !where ? `🔒 ${name}`
-    : expired ? `🔒 ${name} · expired`
-      : state === 'copied' ? '✓ copied'
+    : expired ? `🔒 ${name} · ${t('shareChiExpired')}`
+      : state === 'copied' ? `✓ ${t('chatDetaCopied')}`
         : state === 'failed' ? t('shareChiCouldNotCopy')
           : state === 'busy' ? `🔑 ${name} …` : `🔑 ${name}`;
   return (

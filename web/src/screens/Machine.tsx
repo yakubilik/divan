@@ -11,7 +11,7 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { MACHINE_TABS, machineTab, updateWaiting, type View } from '../lib/shell';
-import { useFleet } from '../lib/fleet';
+import { hostName, removeWords, removedWords, useFleet } from '../lib/fleet';
 import { signIns, signInsWanting, quotaVerdict, useThresholds } from '../lib/machine';
 import { useDivanStore, type DivanView } from '../lib/divan';
 import { sources } from '../lib/account-display';
@@ -29,7 +29,9 @@ import { Preferences } from './Preferences';
 import { Passwords } from './Passwords';
 import { Card, Row, SectionHeader } from '../ui/divan';
 import { Icon, P } from '../ui/kit';
+import { CallButton } from '../components/Call';
 import { t as tl } from '../lib/i18n';
+import { useDismiss } from '../lib/use-dismiss';
 
 export interface MachineProps {
   view: View;
@@ -49,19 +51,6 @@ export interface MachineProps {
   /** The ticket open on the queue's wall: a chat's card link, or a tile. */
   ticket?: number | null;
   onTicket?: (id: number | null) => void;
-}
-
-/** The note under the title of the column: Web15 W12's `One machine is
- *  unreachable.` — the one sentence this place says about the fleet as a whole,
- *  and nothing when there is nothing wrong with it. */
-export function machineNote(fleet: DivanView): string {
-  const out = fleet.hosts.filter((h) => !h.reachable);
-  if (!fleet.hosts.length) return tl('machinesNoComputerIsPaired');
-  if (!out.length) {
-    return tl('machineComputerAllReachable', { length: fleet.hosts.length, v1: fleet.hosts.length === 1 ? '' : 's' });
-  }
-  if (out.length === 1) return tl('machineCannotBeReached', { machine: out[0].machine });
-  return tl('machineOfComputersCannotBe', { length: out.length, length2: fleet.hosts.length });
 }
 
 /** The pages that stand in this place's own page column, which carries their
@@ -111,24 +100,11 @@ export function Machine(props: MachineProps) {
   }, [online, refreshAccounts]);
 
   // Outside click and Escape close the title computer picker.
-  useEffect(() => {
-    if (!pickerOpen) return;
-    const close = () => { setPickerOpen(false); setConfirming(null); };
-    const away = (e: MouseEvent) => {
-      if (pickerBox.current && !pickerBox.current.contains(e.target as Node)) close();
-    };
-    const esc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { close(); pickerBtn.current?.focus(); }
-    };
-    document.addEventListener('mousedown', away);
-    document.addEventListener('click', away);
-    window.addEventListener('keydown', esc);
-    return () => {
-      document.removeEventListener('mousedown', away);
-      document.removeEventListener('click', away);
-      window.removeEventListener('keydown', esc);
-    };
-  }, [pickerOpen]);
+  useDismiss(pickerOpen, () => { setPickerOpen(false); setConfirming(null); }, {
+    ref: pickerBox,
+    click: true,
+    restoreFocus: () => pickerBtn.current,
+  });
 
   const paired = order.length > 0 || fleet.hosts.length > 0;
   const keys = [...order];
@@ -140,8 +116,7 @@ export function Machine(props: MachineProps) {
     const h = fleet.hosts.find((x) => x.key === key) ?? null;
     const reported = !!h && (!h.missing || h.error != null || !slot);
     const name = (h && !h.missing ? h.machine?.replace(/\.local$/, '') : null)
-      || slot?.info?.name?.replace(/\.local$/, '')
-      || slot?.cfg.name
+      || (slot ? hostName(slot) : null)
       || h?.machine?.replace(/\.local$/, '')
       || h?.name
       || key;
@@ -158,7 +133,7 @@ export function Machine(props: MachineProps) {
     (n, k) => n + (hosts[k]?.chats.filter((c) => c.status === 'awaiting_approval').length ?? 0), 0);
   const update = order.some((k) => updateWaiting(hosts[k]?.info?.update));
   const expiring = signInsWanting(
-    signIns(sources(hosts, order), fleet.now, () => '', () => ''));
+    signIns(sources(hosts, held ? [held] : []), fleet.now, () => '', () => ''));
   const quota = quotaVerdict(fleet.quota, thresholds);
   const thin = quota.state === 'warn' || quota.state === 'stop' || quota.state === 'spent';
 
@@ -185,7 +160,7 @@ export function Machine(props: MachineProps) {
     setRemoval(tl('removingHost'));
     try {
       const result = await removeHost(key);
-      setRemoval(tl(result === 'revoked' ? 'removeHostRevoked' : result === 'local' ? 'removeHostLocal' : 'removeHostDirectoryDone'));
+      setRemoval(removedWords(result));
     } catch {
       setRemoval(tl('removeHostFailed'));
     } finally {
@@ -251,8 +226,7 @@ export function Machine(props: MachineProps) {
                         selected={m.key === held}
                         confirming={confirming === m.key}
                         removing={removing !== null}
-                        confirmNote={tl(hosts[m.key]?.cfg.via ? 'removeHostDirectory'
-                          : hosts[m.key]?.status === 'online' ? 'removeHostOnline' : 'removeHostOffline')}
+                        confirmNote={removeWords(hosts[m.key])}
                         onPick={() => pick(m.key)}
                         onRetry={() => {
                           setConfirming(null);
@@ -265,6 +239,8 @@ export function Machine(props: MachineProps) {
                 )}
               </div>
             )}
+
+            {held && <CallButton hostKey={held} />}
 
             <button
               type="button"
@@ -321,7 +297,7 @@ export function ComputerPicker() {
   const { hosts, order, focus, setFocus } = useFleet();
   const held = (focus && hosts[focus]) ? focus : order[0] ?? null;
   if (!order.length) return null;
-  const name = (k: string) => hosts[k]?.info?.name?.replace(/\.local$/, '') || hosts[k]?.cfg.name || k;
+  const name = (k: string) => (hosts[k] ? hostName(hosts[k]) : k);
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
       <span className="dv-meta">{tl('machineComputer')}</span>
@@ -382,8 +358,8 @@ function Page(props: MachineProps & { only: string | null }) {
   if (view === 'terminal') {
     return (
       <Terminal onPeek={onPeek} onNewChat={onNewChat} ticket={props.ticket}
-        source={props.onSub ? (props.sub ?? 'shell') as TerminalView : undefined}
-        onSource={props.onSub && ((s) => props.onSub!(s === 'shell' ? null : s))}
+        source={(props.sub ?? 'shell') as TerminalView}
+        onSource={(s) => props.onSub?.(s === 'shell' ? null : s)}
         onTicket={props.onTicket} />
     );
   }
@@ -407,20 +383,10 @@ function Page(props: MachineProps & { only: string | null }) {
   if (view === 'projects') return <Projects onNewChatIn={onNewChatIn} onOpenChat={onOpenChat} />;
   if (view === 'update') return <Update />;
   if (view === 'preferences') {
-    return props.onSub
-      ? <Preferences section={props.sub} onScreen={screen}
-          onSection={(s) => props.onSub!(s === 'general' ? null : s)} />
-      : <Preferences onScreen={screen} />;
+    return <Preferences section={props.sub} now={fleet.now} onScreen={screen}
+      onSection={(s) => props.onSub?.(s === 'general' ? null : s)} />;
   }
-  if (view === 'accounts' || view === 'machines') {
-    return (
-      <>
-        <FleetSummary view={fleet} onView={onView} />
-        <Preferences only={['accounts']} now={fleet.now} />
-      </>
-    );
-  }
-  // Fallback for any view that has drifted: the first tab's page.
+  // view === 'accounts' || view === 'machines', or any view that has drifted: the first tab's page.
   return (
     <>
       <FleetSummary view={fleet} onView={onView} />

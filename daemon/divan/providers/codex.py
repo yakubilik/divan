@@ -22,6 +22,7 @@ from typing import Any
 from ..errors import Err
 from ..security import asked, destructive_reason, prints_secret, redact
 from .. import held, hermes, legacy, tools, structured_approval, widgets
+from .. import attachments as attachmod
 from .base import Provider, ProviderConfig, TurnResult
 from .settings import model_effort
 from .strength import version
@@ -403,7 +404,7 @@ class CodexProvider(Provider):
 
     def _developer_instructions(self) -> str:
         bypass = BYPASS_LINE if self.cfg.perm_mode == "bypass" else None
-        return "\n\n".join(p for p in (self.cfg.preamble, bypass, self.cfg.agent_prompt) if p)
+        return "\n\n".join(p for p in (self.cfg.preamble, bypass, self.cfg.agent_prompt, self.cfg.style) if p)
 
     async def _ensure(self) -> None:
         if self._proc is not None and self._proc.returncode is None:
@@ -692,7 +693,7 @@ class CodexProvider(Provider):
                 code = item.get("exitCode")
                 out = item.get("aggregatedOutput") or ""
                 status = item.get("status")
-                await self.emit("tool.result", {"id": iid, "output": redact(out)[:4000],
+                await self.emit("tool.result", {"id": iid, "output": redact(out, keep=4000),
                                                 "is_error": bool(status in ("failed", "declined") or (code not in (None, 0)))}, True)
             return
         if t == "fileChange":
@@ -728,7 +729,7 @@ class CodexProvider(Provider):
                 # by the daemon before; its result is this one's to add.
                 if iid in self._started_items or self._carried:
                     res = item.get("result") or item.get("contentItems") or item.get("action") or ""
-                    await self.emit("tool.result", {"id": iid, "output": redact(json.dumps(res, ensure_ascii=False))[:4000] if not isinstance(res, str) else redact(res)[:4000],
+                    await self.emit("tool.result", {"id": iid, "output": redact(json.dumps(res, ensure_ascii=False), keep=4000) if not isinstance(res, str) else redact(res, keep=4000),
                                                     "is_error": item.get("status") == "failed" or item.get("error") is not None}, True)
             return
         # userMessage, reasoning, plan, contextCompaction … ignored
@@ -761,6 +762,9 @@ class CodexProvider(Provider):
                 raise ValueError("An attachment is no longer available.")
             if a.get("kind") == "image":
                 inputs.append({"type": "localImage", "path": str(path)})
+                if attachmod.original_note(a):
+                    inputs.append({"type": "text", "text_elements": [],
+                                   "text": f"Attachment [image]: {path} ({attachmod.original_note(a)})"})
             else:
                 text = f"Attachment [{a.get('kind') or 'file'}]: {path}"
                 if a.get("transcript"):

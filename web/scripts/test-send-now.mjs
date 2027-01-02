@@ -129,7 +129,9 @@ try {
   root = createRoot(document.getElementById('root'));
 
   const wire = spawnSync(findPython(), ['-c', WIRE_PY], {
-    encoding: 'utf8', timeout: 20000,
+    // It imports the daemon: up to a minute on a loaded Mac, and the app's
+    // fixtures give it three (app/scripts/ws-live-kit.cjs, DAEMON_START_MS).
+    encoding: 'utf8', timeout: 180000,
     env: { ...process.env, PYTHONPATH: join(repo, 'daemon') },
   });
   assert.equal(wire.status, 0, wire.stderr || String(wire.error));

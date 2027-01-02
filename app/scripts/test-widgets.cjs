@@ -56,7 +56,16 @@ const MINIMAL = {
   translation_display_v0: [{ source_text: 'Hello', translated_text: 'Bonjour' }, 'Bonjour'],
 };
 const names = Object.keys(MINIMAL);
-check('every widget the server offers has a card', names.length === 13 && names.every((n) => W.widgetName(P + n) === n));
+// The daemon's own list of the cards it offers, read off its `TOOLS` table.
+const served = (() => {
+  const py = fs.readFileSync(path.join(root, '..', 'daemon', 'divan', 'widgets.py'), 'utf8');
+  const start = py.indexOf('TOOLS: dict');
+  return [...py.slice(start, py.indexOf('\n}\n', start)).matchAll(/^    "(\w+)": \(/gm)].map((m) => m[1]);
+})();
+check('every widget the server offers has a card',
+  served.length > 0 && JSON.stringify([...names].sort()) === JSON.stringify([...served].sort())
+  && names.every((n) => W.widgetName(P + n) === n),
+  `server: ${served.join(' ')}\n     cards: ${names.join(' ')}`);
 
 for (const [name, [input, word]] of Object.entries(MINIMAL)) {
   check(`${name}: drawable from its minimal input`, W.widgetOf(P + name, input, true) === name);
@@ -184,6 +193,9 @@ check('a quiz is also its flashcards', JSON.stringify(W.flashcards({ questions: 
 check('a place with no link opens a maps search', W.mapsUrl({ name: 'Kordon', address: 'Izmir' }) === 'https://maps.apple.com/?q=Kordon%2C%20Izmir');
 check('a local picture goes through the file route, a bare name nowhere',
   W.imageSource('/Users/x/a.png', (p) => `F${p}`) === 'F/Users/x/a.png' && W.imageSource('a.png', () => 'F') === null);
+check('a remote picture source is omitted by default and returned only once requested',
+  W.imageSource('https://pics.example.org/a.png', () => 'F') === null
+  && W.imageSource('https://pics.example.org/a.png', () => 'F', true) === 'https://pics.example.org/a.png');
 const axis = W.axisOf([3, 17]);
 check('the value axis holds every value from zero', axis.min === 0 && axis.max >= 17 && axis.ticks[0] === 0);
 const many = { type: 'line', labels: Array.from({ length: 500 }, (_, k) => `d${k}`), series: [{ values: Array.from({ length: 500 }, (_, k) => k) }] };
@@ -269,6 +281,39 @@ check('a pie keeps its biggest slices and sums the rest', pie.labels.length === 
   check('…and the list shows it, paused where the clock says', label() === 'Resume the timer, 2:55 left', label());
   console.error = q1; console.warn = q2;
   Date.now = realNow;
+}
+
+// ── remote pictures stay held until asked for, across image, link and recipe cards
+{
+  R.words.real();
+  const TRp = require('react-test-renderer');
+  const [q1, q2] = [console.error, console.warn]; console.error = console.warn = () => {};
+  const said = (n) => n.children.map((x) => (typeof x === 'string' ? x : said(x))).join('');
+  const uris = (tree) => tree.root.findAll((n) => n.props && n.props.source && typeof n.props.source.uri === 'string')
+    .map((n) => n.props.source.uri);
+  const held = (tree, host) => tree.root.findAll((n) => n.props && n.props.testID === `picture-held-${host}`);
+  const askBtn = (tree, host) => tree.root.findAll((n) => typeof n.props.onPress === 'function'
+    && typeof n.type !== 'string' && said(n).includes(`Show pictures from ${host}`))[0];
+
+  for (const [tool, host, url, input] of [
+    ['image_display_v0', 'img.example.org', 'https://img.example.org/fjord.jpg',
+      { images: [{ src: 'https://img.example.org/fjord.jpg', caption: 'Fjord' }] }],
+    ['link_preview_display_v0', 'cdn.example.com', 'https://cdn.example.com/thumb.png',
+      { links: [{ url: 'https://news.example.com/story', title: 'Story', image: 'https://cdn.example.com/thumb.png' }] }],
+    ['recipe_display_v0', 'chef.example.org', 'https://chef.example.org/soup.jpg',
+      { title: 'Soup', images: ['https://chef.example.org/soup.jpg'], ingredients: [{ name: 'water' }], steps: [{ text: 'Boil.' }] }],
+  ]) {
+    let tree;
+    R.React.act(() => { tree = TRp.create(h(Widget, { tool: P + tool, input, shown: true })); });
+    check(`${tool}: remote picture waits behind a host placeholder`,
+      !uris(tree).includes(url) && held(tree, host).length > 0 && !!askBtn(tree, host),
+      JSON.stringify(uris(tree)));
+    R.React.act(() => { askBtn(tree, host).props.onPress(); });
+    check(`${tool}: remote picture loads once asked for`,
+      uris(tree).includes(url) && held(tree, host).length === 0,
+      JSON.stringify(uris(tree)));
+  }
+  console.error = q1; console.warn = q2;
 }
 
 // ── in the person's language ────────────────────────────────────────────────

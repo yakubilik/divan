@@ -1,19 +1,33 @@
 #!/bin/sh
-# Refuse a push whose commit fails the public-repo scan (scripts/audit.py): a secret, a
+# Refuse a push whose commits fail the public-repo scan (scripts/audit.py): a secret, a
 # personal path, or Turkish in a tracked file. CI runs the same scan, but by then the commit
 # is public and main is red for everyone who pushes after it (26 Nov 2026: five hours).
 #
-# Installed by `git config core.hooksPath scripts/hooks`. The scan reads the pushed commit,
-# not the working tree, so an uncommitted edit neither blocks nor sneaks through.
+# Installed by `git config core.hooksPath scripts/hooks`. The scan reads commits, not the
+# working tree, so an uncommitted edit neither blocks nor sneaks through: every file of the
+# pushed tip, and every file each other commit of the push wrote, as it wrote it. A push
+# publishes all of those commits, so a line added in one and taken out in the next is public
+# all the same. The commits of a push are the ones no remote-tracking branch has yet, less
+# what the remote says it already holds.
 z=0000000000000000000000000000000000000000
 py=$(command -v python3 || echo /usr/bin/python3)
 status=0
 while read -r local_ref local_sha remote_ref remote_sha; do
   [ "$local_sha" = "$z" ] && continue            # a branch being deleted carries no files
-  if ! out=$("$py" scripts/audit.py --rev "$local_sha" 2>&1); then
+  known=""
+  if [ "$remote_sha" != "$z" ] && git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+    known="^$remote_sha"
+  fi
+  # shellcheck disable=SC2086  # $known is one word or none
+  new=$(git rev-list "$local_sha" --not --remotes $known) || new=""
+  # shellcheck disable=SC2086  # commit ids, one word each
+  if ! out=$("$py" scripts/audit.py --rev "$local_sha" ${new:+--introduced $new} 2>&1); then
     printf '%s\n' "$out" | grep -E '^   \[|finding' >&2
     printf 'pre-push: %s (%s) fails scripts/audit.py; fix the lines above, commit, push again.\n' \
       "$local_ref" "$(git rev-parse --short "$local_sha")" >&2
+    case "$out" in *'[commit '*)
+      printf 'pre-push: a commit before the tip holds them: rewrite that commit (git rebase -i), not only the tip.\n' >&2 ;;
+    esac
     status=1
   fi
 done

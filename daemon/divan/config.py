@@ -5,12 +5,14 @@ pairing QR. Nothing here is logged.
 """
 from __future__ import annotations
 
+import copy
 import os
 import re
 import hashlib
 import ipaddress
 import logging
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -88,12 +90,34 @@ UPLOAD_DIR = CONFIG_DIR / "uploads"
 SCRATCH_DIR = CONFIG_DIR / "scratch"
 
 
+def private_home() -> None:
+    """The home, made if missing, and this user's alone (0700) however it was
+    made: it holds every chat. `mkdir(mode=...)` does not change a folder that
+    is already there, and the installer or the first log line may have made
+    this one with the umask's mode."""
+    CONFIG_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    owner_only(CONFIG_DIR, 0o700)
+
+
+def owner_only(path: Path, mode: int) -> None:
+    """Give `path` `mode` when it lets anybody but its owner in. A path this
+    user does not own is left as it is, and so is one on a system without
+    such modes."""
+    try:
+        if os.stat(path).st_mode & 0o077:
+            os.chmod(path, mode)
+    except OSError:
+        pass
+
+
 def private_tmp() -> Path:
     """A temp folder only this daemon's user can enter, for the CLIs it asks
     one short question in an empty folder. Not the shared temp folder: a CLI
     reads settings and MCP files from the folders above the one it runs in."""
+    private_home()
     d = CONFIG_DIR / "tmp"
     d.mkdir(mode=0o700, parents=True, exist_ok=True)
+    owner_only(d, 0o700)
     return d
 
 
@@ -120,6 +144,17 @@ LANGUAGES = {"en": "English", "tr": "Turkish", "de": "German", "fr": "French", "
              "ja": "Japanese", "zh": "Chinese", "ko": "Korean"}
 
 
+def make_home(home: Path | None = None) -> Path:
+    """The data home (`CONFIG_DIR`, or `home`), made private (0700) when it is
+    made. It keeps the chats' database, the logs and the keys' pointers; a
+    folder made inside it first (`logs`, with `parents=True`) would bring it
+    into being with the umask's mode instead, and a later mkdir with a mode
+    does not change a folder that is already there."""
+    home = CONFIG_DIR if home is None else home
+    home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return home
+
+
 def language_name(code: str | None) -> str:
     """"tr" -> "Turkish"; empty for no language set."""
     code = (code or "").strip()
@@ -144,7 +179,7 @@ def _writing():
     the whole read-and-write; a reader needs none, as the file is only ever
     replaced whole.
     """
-    CONFIG_DIR.mkdir(mode=0o700, exist_ok=True)
+    make_home()
     fd = os.open(CONFIG_DIR / "config.lock", os.O_RDWR | os.O_CREAT, 0o600)
     try:
         if sys.platform == "win32":
@@ -522,6 +557,7 @@ class Config:
         cfg.voice = raw.get("voice") is not False
         cfg.talk_engine = raw.get("talk_engine") if isinstance(raw.get("talk_engine"), str) else ""
         cfg.talk = cls._talk_on(raw)
+        cfg._talk_file = cls._talk_said(raw)
         for key in ("talk_voice_tr", "talk_voice_en"):
             if isinstance(raw.get(key), str) and raw[key]:
                 setattr(cfg, key, raw[key])
@@ -540,10 +576,13 @@ class Config:
         # The port of a second daemon on the same machine, beside DIVAN_HOME.
         if os.environ.get("DIVAN_PORT"):
             cfg.port = int(os.environ["DIVAN_PORT"])
+        # What a later save compares with, to tell this process's changes from
+        # the file's (`_merged`).
+        cfg._synced = copy.deepcopy(cfg._data())
         return cfg
 
     def save(self) -> None:
-        CONFIG_DIR.mkdir(mode=0o700, exist_ok=True)
+        make_home()
         LOG_DIR.mkdir(exist_ok=True)
         with _writing():
             self._save()
@@ -567,7 +606,7 @@ class Config:
         With no file yet there is nothing to write over, and this process's
         own picture becomes the file, as `save()` would make it.
         """
-        CONFIG_DIR.mkdir(mode=0o700, exist_ok=True)
+        make_home()
         LOG_DIR.mkdir(exist_ok=True)
         with _writing():
             try:
@@ -577,7 +616,30 @@ class Config:
             if change(fresh):
                 fresh._save()
 
+    def _unreadable(self) -> bool:
+        """Whether config.toml is there but is not TOML, said once per state of
+        the file. Every step of a save reads the file back to keep what was
+        written in it by hand, and cannot from a file it cannot read: writing
+        this process's copy over it would put every line back as it was before
+        the edit, the ones typed right with the one typed wrong. So a save waits
+        until the file reads again, and this process keeps its settings."""
+        try:
+            tomllib.loads(CONFIG_PATH.read_text())
+        except FileNotFoundError:
+            return False
+        except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
+            seen = _mtime(CONFIG_PATH)
+            if seen != getattr(self, "_unreadable_seen", None):
+                self._unreadable_seen = seen
+                log.error("config.toml cannot be read (%s); it is left as it is, and nothing is written "
+                          "to it until it can", exc)
+            return True
+        self._unreadable_seen = None
+        return False
+
     def _save(self) -> None:
+        if self._unreadable():
+            return
         # The tunnel's settings are only ever written by hand, so the file is
         # right and this process's copy may be stale. Written back unread, a
         # push token arriving would undo an edit nobody had asked the tunnel
@@ -590,6 +652,71 @@ class Config:
         # saves every few seconds, and each save wrote its old device list back,
         # so a peer pairing link was dead before the other computer could use it.
         self.reload_devices()
+        own = self._data()
+        data = self._merged(own)
+        # A temporary file of this write's own, made 0600: one fixed name
+        # shared by every process was a file another writer could replace or
+        # remove under this one.
+        fd, tmp = tempfile.mkstemp(dir=CONFIG_DIR, prefix="config.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w") as f:
+                f.write(tomli_w.dumps(data))
+            os.replace(tmp, CONFIG_PATH)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+        self._devices_mtime = _mtime(CONFIG_PATH)
+        self._disk_ids = set(self.devices)
+        self._hand_seen = self._hand_values()
+        # Only once the file has it: a write that failed (a full disk) leaves
+        # this process's changes to be written by the next save.
+        self._synced = copy.deepcopy(own)
+
+    #: Written from this process's own picture, whatever the file says: the
+    #: devices are folded in by `reload_devices` before every save.
+    _OWN_KEYS = ("devices", "revoked_tokens")
+
+    def _merged(self, data: dict) -> dict:
+        """What a save writes: for each setting, this process's value where
+        this process changed it since it last read or wrote the file, or where
+        the file has no line for it; the file's as it is now everywhere else,
+        a line added or changed by hand included. A process that changed
+        nothing of a setting has no business writing over it, however long
+        ago it read the file."""
+        base = getattr(self, "_synced", None)
+        if base is None:
+            return data
+        try:
+            raw = tomllib.loads(CONFIG_PATH.read_text())
+        except (OSError, ValueError):
+            return data
+        missing = object()
+        out: dict = {}
+        for key in dict.fromkeys([*data, *raw]):
+            if key in self._OWN_KEYS:
+                if key in data:
+                    out[key] = data[key]
+                continue
+            ours, was = data.get(key, missing), base.get(key, missing)
+            value = ours if ours != was or key not in raw else raw[key]
+            if value is not missing:
+                out[key] = value
+        # `talk` says what the rest of the file would not: worked out again
+        # from the engine and the voice switch as they are written, and the
+        # old `voice_call` switch is folded into it.
+        out.pop("voice_call", None)
+        talk = self._talk_written(out.get("talk_engine"), out.get("voice"), self._talk_said(raw))
+        if talk is None:
+            out.pop("talk", None)
+        else:
+            out["talk"] = talk
+        return out
+
+    def _data(self) -> dict:
+        """This process's picture of config.toml."""
         # What the file says of the door, not what the environment opened.
         link, link_port, link_relay, link_tunnel = getattr(self, "_link_file", None) or (
             self.link, self.link_port, self.link_relay, self.link_tunnel)
@@ -625,7 +752,10 @@ class Config:
             "remote_control": self.remote_control,
             "terminal": self.terminal,
             "voice": self.voice,
-            "talk": self.talk,
+            # What the file said, not what it works out to (`_talk_on`): a
+            # `talk = false` written for a file that named no engine, or while
+            # voice was off, would keep calls off after either changed.
+            **({"talk": talk} if (talk := self._talk_written()) is not None else {}),
             "talk_engine": self.talk_engine,
             "talk_voice_tr": self.talk_voice_tr,
             "talk_voice_en": self.talk_voice_en,
@@ -670,23 +800,7 @@ class Config:
         # would make the one a person appends by hand a duplicate table.
         if self.executor:
             data["executor"] = self.executor
-        # A temporary file of this write's own, made 0600: one fixed name
-        # shared by every process was a file another writer could replace or
-        # remove under this one.
-        fd, tmp = tempfile.mkstemp(dir=CONFIG_DIR, prefix="config.", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w") as f:
-                f.write(tomli_w.dumps(data))
-            os.replace(tmp, CONFIG_PATH)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
-        self._devices_mtime = _mtime(CONFIG_PATH)
-        self._disk_ids = set(self.devices)
-        self._hand_seen = self._hand_values()
+        return data
 
     def plane_url(self, slug: str) -> str:
         """Where a product's board opens: its Plane project's work items, the
@@ -808,6 +922,29 @@ class Config:
         self._disk_ids = set(raw)
         return True
 
+    _UNSAID = object()
+
+    def _talk_written(self, engine: object = _UNSAID, voice: object = _UNSAID,
+                      said: object = _UNSAID) -> bool | None:
+        """The `talk` line a save writes: the file's own (none when it had
+        none), unless that, read back with the engine and voice switch that
+        are written beside it, would not give this process's value: then
+        that value."""
+        if said is self._UNSAID:
+            said = getattr(self, "_talk_file", None)
+        would = self._talk_on({
+            "talk": said,
+            "talk_engine": self.talk_engine if engine is self._UNSAID else engine,
+            "voice": self.voice if voice is self._UNSAID else voice,
+        })
+        return said if would == self.talk else self.talk
+
+    @staticmethod
+    def _talk_said(raw: dict) -> bool | None:
+        """`talk` as the file has it: true, false, or None for no such line."""
+        said = raw.get("talk")
+        return said if isinstance(said, bool) else None
+
     @staticmethod
     def _talk_on(raw: dict) -> bool:
         """Calls are on when the file asks for them and nothing older says no."""
@@ -835,6 +972,8 @@ class Config:
         # or wrote it is a hand edit; one changed in memory (a test, a future
         # setting in the app) still wins.
         seen = getattr(self, "_hand_seen", {})
+        # `talk` as the file says it now (`_talk_written`).
+        self._talk_file = self._talk_said(raw)
         for key in self._hand_values():
             if key in raw:
                 on = (raw[key] is not False if key == "voice" else
@@ -1027,6 +1166,8 @@ class Config:
             if remember:
                 self.revoked_tokens = [*self.revoked_tokens, gone.token_hash][-REVOKED_MAX:]
             self.save()
+            from . import link
+            link.drop_codes(by=device_id)
             return True
         return False
 
@@ -1122,22 +1263,45 @@ class Config:
         one above the door."""
         return self.resolve_link_port() + 1
 
-    def resolve_bind(self) -> list[str]:
+    def binds_now(self) -> tuple[list[str], list[str]]:
+        """The addresses `bind` names as they are now, and the `auto` and `lan`
+        entries that have none yet but may have one later: a daemon that
+        starts with the computer can be up before Tailscale or the Wi-Fi is
+        (`cmd_serve` listens there once they are). `auto` waits only where
+        Tailscale is installed: without it there is nothing to wait for.
+        Each address is looked up once, which for Tailscale's takes a command."""
+        looked: dict[str, str | None] = {}
         out: list[str] = []
+        waiting: list[str] = []
         for b in self.bind:
-            if b == "auto":
-                ip = tailscale_ip()
-                if ip:
-                    out.append(ip)
-            elif b == "lan":
-                ip = lan_ip()
-                if ip:
-                    out.append(ip)
+            if b in ("auto", "lan"):
+                if b not in looked:
+                    looked[b] = tailscale_ip() if b == "auto" else lan_ip()
+                if looked[b]:
+                    out.append(looked[b])
+                elif b not in waiting and (b == "lan" or tailscale_installed()):
+                    waiting.append(b)
             else:
                 out.append(b)
         # dedupe, keep order
         seen: set[str] = set()
-        return [x for x in out if not (x in seen or seen.add(x))]
+        return [x for x in out if not (x in seen or seen.add(x))], waiting
+
+    def resolve_bind(self) -> list[str]:
+        return self.binds_now()[0]
+
+
+def tailscale_installed() -> bool:
+    """Whether this computer has Tailscale at all: its command, or its app."""
+    if shutil.which("tailscale"):
+        return True
+    if sys.platform == "darwin":
+        places = ["/Applications/Tailscale.app", "/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale"]
+    elif sys.platform == "win32":
+        places = [r"C:\Program Files\Tailscale\tailscale.exe", r"C:\Program Files (x86)\Tailscale\tailscale.exe"]
+    else:
+        places = ["/usr/bin/tailscale", "/usr/sbin/tailscale", "/usr/local/bin/tailscale", "/sys/class/net/tailscale0"]
+    return any(os.path.exists(p) for p in places)
 
 
 def tailscale_ip() -> str | None:

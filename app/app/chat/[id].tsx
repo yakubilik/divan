@@ -18,8 +18,11 @@ import { LiveWaveform } from '../../src/components/live-waveform';
 import { VoiceGlow } from '../../src/components/voice-glow';
 import { SendButton } from '../../src/components/send-button';
 import { Icon, SmallButton, Spinner, Text, TextInput } from '../../src/components/ui';
-import { alert, measure, openMenu, prompt, replaceMenu, type MenuItem } from '../../src/components/overlay';
+import { alert, measure, openMenu } from '../../src/components/overlay';
+import { useChatMenu } from '../../src/use-chat-menu';
 import { PlusMenu, type PlusAction } from '../../src/components/plus-menu';
+import { SecretSheet } from '../../src/components/secret-sheet';
+import { formatSecretMessage, matchSecretPrefix, parseSecretCommand, secretCommandLabel, secretCommands } from '../../src/secret-input';
 import { GalleryProvider } from '../../src/components/media';
 import { isPhoto } from '../../src/media-size';
 import { CardBoundary, Widget } from '../../src/components/widget';
@@ -109,7 +112,6 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   const [held, setHeld] = useState(false);
   const linkGen = useStore((s) => s.linkGen);
   const catalog = useStore((s) => s.catalog);
-  const groups = useStore((s) => s.groups);
   const accounts = useStore((s) => s.accounts);
   const accountsLoaded = useStore((s) => s.accountsLoaded);
   const hostInfo = useStore((s) => s.hostInfo);
@@ -123,11 +125,10 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   // Selector-less `useStore()` would subscribe this screen to every store write,
   // so a *different* chat streaming in the background re-rendered this one on
   // every token. Take just the actions; their identities never change.
-  const { openChat, peekChat, holdChat, frontChat, loadEarlier, send, retrySend, discardSend, interrupt, respond, uploadAttachment, updateChat, deleteChat, createGroup, settleLive, loadAccounts } =
+  const { openChat, peekChat, holdChat, frontChat, loadEarlier, send, retrySend, discardSend, interrupt, respond, uploadAttachment, settleLive, loadAccounts } =
     useStore(useShallow((s) => ({
       openChat: s.openChat, peekChat: s.peekChat, holdChat: s.holdChat, frontChat: s.frontChat, loadEarlier: s.loadEarlier, send: s.send, retrySend: s.retrySend, discardSend: s.discardSend, interrupt: s.interrupt, respond: s.respond,
-      uploadAttachment: s.uploadAttachment, updateChat: s.updateChat, deleteChat: s.deleteChat,
-      createGroup: s.createGroup, settleLive: s.settleLive, loadAccounts: s.loadAccounts,
+      uploadAttachment: s.uploadAttachment, settleLive: s.settleLive, loadAccounts: s.loadAccounts,
     })));
   const [text, setText] = useState('');
   // Elapsed is measured from the user message that opened the turn, not from
@@ -154,6 +155,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   // (null when they are all back in), and whether they are going out.
   const [plusAt, setPlusAt] = useState<{ x: number; y: number } | null>(null);
   const [plusOpen, setPlusOpen] = useState(false);
+  const [secretBox, setSecretBox] = useState<{ label: string; fromSlash: boolean } | null>(null);
   const [boxSize, setBoxSize] = useState({ width: 0, height: 0 });
   const scheme = useScheme();
   const plusRef = useRef<View>(null);
@@ -346,6 +348,11 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   }, [id]);
 
   const items = useMemo(() => buildTimeline(events || []), [events]);
+  // Later messages have receipts too, but cannot skip the recording to reach the agent.
+  const firstVoice = useMemo(() => {
+    const note = items.find((i) => i.kind === 'user' && i.data.queued && i.data.attachments?.some((a: Attachment) => a.transcribing));
+    return note ? Number(note.key.slice(1)) : Infinity;
+  }, [items]);
   // How each options card was answered, from the conversation and the outbox.
   const answers = useMemo(() => chatOptionAnswers(items, outgoing, events), [items, outgoing, events]);
   const typed = useTypewriter(live?.text ?? '', live ? live.segment : null);
@@ -444,8 +451,10 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
 
   // ── sending ────────────────────────────────────────────────────────────
   async function sendNow(t: string, atts: Attachment[]) {
-    const voice = atts.find((a) => a.kind === 'audio');
+    const voice = atts.find((a) => a.transcribing) ?? atts.find((a) => a.kind === 'audio');
     const body = t || voice?.transcript || (voice ? T('voiceMessage') : T('lookAtFile'));
+    // Let the words replace only our placeholder, never a typed caption.
+    if (voice?.transcribing) atts = atts.map((a) => a === voice ? { ...a, use_transcript: !t } : a);
     // Into the outbox, which delivers it whenever the computer can be reached:
     // a connection that is coming back is not a reason to say anything. Only
     // a phone paired with no computer at all gets here with an error.
@@ -492,11 +501,30 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
     });
   }
   useEffect(() => () => sendWatch.current?.stop(), []);
+  const secretCmds = secretCommands(T('secretSlashAliases'));
+  const openSecret = (label = '', fromSlash = false) => {
+    if (fromSlash) clearComposer();
+    setSecretBox({ label, fromSlash });
+  };
+  async function sendSecret(placeholder: string, label: string) {
+    const draft = secretBox?.fromSlash ? '' : box.current.text;
+    const atts = box.current.pending;
+    const body = formatSecretMessage(placeholder, label, draft);
+    clearComposer(); setPending([]);
+    spokenTo.current = true;
+    await sendNow(body, atts);
+  }
   async function onSend() {
     // A voice note kept from a failed upload goes with this message.
     if (voice) { await sendVoice(voice); return; }
     const t = text.trim();
     if (!t && pending.length === 0) return;
+    const slash = parseSecretCommand(t, secretCmds);
+    if (slash) {
+      if (!online) { alert(T('noConnection'), T('secretOffline')); return; }
+      openSecret(slash.label, true);
+      return;
+    }
     const atts = pending;
     clearComposer(); setPending([]);
     spokenTo.current = true;
@@ -554,6 +582,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
     { key: 'camera', label: T('camera'), icon: 'photo_camera', run: takePhoto },
     { key: 'video', label: T('video'), icon: 'videocam', run: pickVideo },
     { key: 'file', label: T('file'), icon: 'draft', run: pickFile },
+    { key: 'secret', label: T('secret'), icon: 'lock', run: () => openSecret('', false) },
   ];
 
   // ── voice ──────────────────────────────────────────────────────────────
@@ -588,7 +617,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
     setUploading((n) => n + 1);
     let up: Attachment;
     try {
-      up = await uploadAttachment(id!, note.uri, `voice-${Date.now()}.m4a`);
+      up = await uploadAttachment(id!, note.uri, `voice-${Date.now()}.m4a`, true);
     } catch (e: any) {
       setVoice(note);
       putBack(t, atts);
@@ -627,50 +656,20 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   const openModelSheet = () => go(() => router.push({ pathname: '/model-sheet', params: { id } }));
 
   // ── chat menu ──────────────────────────────────────────────────────────
-  const err = (e: any) => alert(T('error'), e?.message ?? String(e));
-  function moveItems(): MenuItem[] {
-    if (!chat) return [];
-    const newGroup = () => prompt({
-      title: T('newGroupTitle'), placeholder: T('groupName'), confirm: T('create'), cancel: T('cancel'),
-      submit: async (n) => { if (!n.trim()) return T('groupNameEmpty'); const g = await createGroup(n.trim()); await updateChat(chat.id, { group_id: g.id } as any); },
-    });
-    return [
-      { kind: 'back', label: T('moveToGroup'), onPress: () => replaceMenu(menuItems()) },
-      ...groups.map((g) => ({ label: g.name, checked: g.id === chat.group_id, onPress: () => void updateChat(chat.id, { group_id: g.id } as any).catch(err) })),
-      { kind: 'divider' as const },
-      { label: T('noGroup'), onPress: () => void updateChat(chat.id, { group_id: null, project_id: '' }).catch(err) },
-      { label: T('newGroupAction'), icon: 'add', onPress: newGroup },
-    ];
-  }
-  function menuItems(): MenuItem[] {
-    if (!chat) return [];
-    return [
-      { label: T('rename'), icon: 'edit', onPress: () => prompt({
-          title: T('renameChat'), value: chat.title, placeholder: T('chatName'), confirm: T('save'), cancel: T('cancel'),
-          submit: async (t) => { if (t.trim()) await updateChat(chat.id, { title: t.trim().slice(0, 60) } as any); },
-        }) },
-      { label: T('moveToGroup'), icon: 'folder_open', submenu: true, onPress: () => replaceMenu(moveItems()) },
-      { label: chat.pinned ? T('unpin') : T('pin'), icon: chat.pinned ? 'keep_off' : 'keep', onPress: () => void updateChat(chat.id, { pinned: chat.pinned ? 0 : 1 } as any).catch(err) },
-      { label: chat.archived ? T('unarchive') : T('archiveAction'), icon: chat.archived ? 'unarchive' : 'inventory_2', onPress: () => {
-          updateChat(chat.id, { archived: chat.archived ? 0 : 1 } as any)
-            .then(() => { if (!chat.archived) { showToast(T('archived')); setTimeout(() => { if (router.canGoBack()) router.back(); else router.replace(PLACE_ROUTE.chat); }, 400); } })
-            .catch(err);
-        } },
-      { label: T('chatSettingsItem'), icon: 'tune', onPress: () => go(() => router.push({ pathname: '/chat-settings', params: { id } })) },
+  const leaveChat = () => { if (router.canGoBack()) router.back(); else router.replace(PLACE_ROUTE.chat); };
+  const { chatItems, err } = useChatMenu({
+    onArchived: () => { showToast(T('archived')); setTimeout(leaveChat, 400); },
+    onDeleted: leaveChat,
+    extra: () => [
       { kind: 'divider' },
-      { label: T('deleteChat'), icon: 'delete', danger: true, onPress: () => alert(T('deleteChat'), T('deleteChatBody'), [
-          { text: T('cancel'), style: 'cancel' },
-          { text: T('delete'), style: 'destructive', onPress: () => {
-              if (router.canGoBack()) router.back(); else router.replace(PLACE_ROUTE.chat);
-              deleteChat(chat.id).catch(err);
-            } }]) },
-    ];
-  }
+      { label: T('chatSettingsItem'), icon: 'tune', onPress: () => go(() => router.push({ pathname: '/chat-settings', params: { id } })) },
+    ],
+  });
   async function chatMenu() {
     if (!chat) return;
     const anchor = await measure(moreRef);
     setDim(1);
-    openMenu({ anchor, align: 'right', width: 236, items: menuItems(), onClose: () => setDim(0) });
+    openMenu({ anchor, align: 'right', width: 236, items: chatItems(chat), onClose: () => setDim(0) });
   }
 
   const online = conn === 'online';
@@ -710,13 +709,18 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
 
   // HANDOVER §4.8: the cards this conversation filed.
   const view = useDivanView();
-  const cardsNow = useRef(view.cards);
-  cardsNow.current = view.cards;
-  const openTicket = (n: number) => go(() => router.push(ticketRoute(cardsNow.current, n)));
+  const hostId = host?.id ?? null;
+  const hostCards = useMemo(() => {
+    const all = [...view.cards, ...(view.unfiled ?? [])];
+    return hostId ? all.filter((c) => c.host === hostId) : all;
+  }, [view.cards, view.unfiled, hostId]);
+  const cardsNow = useRef(hostCards);
+  cardsNow.current = hostCards;
+  const openTicket = (n: number) => go(() => router.push(ticketRoute(cardsNow.current, n, hostId)));
   // A ticket filed with no board card says its own status in the queue, so the
   // queue is asked while this chat has filed anything — once for the screen.
   const filesTickets = useMemo(() => (events ?? []).some((e: any) =>
-    e.event === 'tool.result' && !e.data?.is_error && !!filedBy(e.data?.output)), [events]);
+    e.event === 'tool.result' && !e.data?.is_error && filedBy(e.data?.output).length > 0), [events]);
   const queue = useQueueWhile(filesTickets);
   const queueNow = useRef(queue);
   queueNow.current = queue;
@@ -725,11 +729,11 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   const queueWords = useMemo(() => (queue?.tickets ?? []).map((t) => `${t.id}:${t.status}:${t.round}`).join(','), [queue]);
   // …and the same for a board card a ticket has: its column and its agent's
   // status (the ring and pill), its title and its latest detail (the dropdown).
-  const boardWords = useMemo(() => cardWords(view.cards), [view.cards]);
+  const boardWords = useMemo(() => cardWords(hostCards), [hostCards]);
   const links = (results: any[]) => {
-    const rows = results.map((r) => (r && !r.is_error ? filedBy(r.output) : null))
+    const rows = results.flatMap((r) => (r && !r.is_error ? filedBy(r.output) : []))
       // A folded run can file the same ticket twice: one card for it.
-      .filter((f, i, all): f is NonNullable<typeof f> => !!f && all.findIndex((x) => x?.id === f.id) === i)
+      .filter((f, i, all) => all.findIndex((x) => x.id === f.id) === i)
       .map((f, i) => {
         const card = cardsNow.current.find((c) => c.ustabasi_id === f.id);
         return (
@@ -761,7 +765,8 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
       case 'user': {
         const seq = item.key.startsWith('u') ? Number(item.key.slice(1)) : NaN;
         return <UserBubble text={item.data.text} attachments={item.data.attachments} queued={item.data.queued} held={item.data.held} onTicket={openTicket}
-          onSendNow={item.data.queued && !item.data.held && Number.isInteger(seq) && seq > 0 ? () => sendQueuedNow(seq) : undefined}
+          deliveryState={item.data.delivery_state}
+          onSendNow={item.data.queued && !item.data.held && Number.isInteger(seq) && seq > 0 && seq < firstVoice ? () => sendQueuedNow(seq) : undefined}
           from={item.data.from_chat ? String(item.data.from_name ?? '') : undefined}
           out={item.data.out} onOut={item.data.client_id ? () => onOutboxTap(item.data.client_id, item.data.error) : undefined} />;
       }
@@ -782,7 +787,8 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
         <View style={{ gap: 8 }}>
           {widgetOf(item.data.tool, item.data.input, !!item.result && !item.result.is_error) ? (
             <CardBoundary fallback={<ToolCard id={item.data.id} tool={item.data.tool} input={item.data.input} result={item.result} />}>
-              <Widget tool={item.data.tool} input={item.data.input} shown answer={answers.get(item.data.id)}
+              <Widget id={`${hostId ?? ''}:${id ?? ''}:${item.data.id ?? ''}`}
+                tool={item.data.tool} input={item.data.input} shown answer={answers.get(item.data.id)}
                 onSend={async (t) => {
                   try { await send(id!, t, []); }
                   catch (e: any) { alert(T('notSent'), e?.message || T('error')); throw e; }
@@ -819,7 +825,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
                               from={accountLabel(item.data.from)} window={fullest(item.data.from)} reason={item.data.reason} />;
       default: return null;
     }
-  }, [id, respond, sendQueuedNow, T, accounts, limits, turnStart, progress, queueWords, boardWords, answers]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [id, respond, sendQueuedNow, firstVoice, T, accounts, limits, turnStart, progress, queueWords, boardWords, answers]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const composerBottom = kbVisible ? 8 : Math.max(insets.bottom - 4, 10);
 
@@ -955,6 +961,22 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
 
       {/* Composer */}
       <View style={{ paddingHorizontal: 10, paddingBottom: composerBottom, gap: 8 }}>
+        {!recording && !dictation.active && online && matchSecretPrefix(text, secretCmds) && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`${T('secretSlash')} ${T('secretSlashHint')}`}
+            onPress={() => openSecret(secretCommandLabel(text, secretCmds), true)}
+            style={{
+              alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 8,
+              backgroundColor: c.card, borderWidth: 1, borderColor: c.lineStrong,
+              borderRadius: 14, paddingHorizontal: 12, paddingVertical: 8,
+            }}
+          >
+            <Icon name="lock" size={16} color={c.muted} />
+            <Text mono style={{ fontSize: 13, fontWeight: '600' }}>{T('secretSlash')}</Text>
+            <Text style={{ fontSize: 13, color: c.text2 }}>{T('secretSlashHint')}</Text>
+          </Pressable>
+        )}
         {(pending.length > 0 || uploading > 0 || !!voice) && (
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center', paddingHorizontal: 4, paddingTop: 6 }}>
             {/* A picture waiting to be sent is shown as the picture. The name of
@@ -1112,6 +1134,14 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
             onPick={(a) => { setPlusOpen(false); void a.run(); }} />
         )}
       </View>
+
+      {secretBox && (
+        <SecretSheet
+          initialLabel={secretBox.label}
+          onClose={() => setSecretBox(null)}
+          onSend={sendSecret}
+        />
+      )}
 
       {/* What is about to happen if the finger lets go. Drawn over everything
           and touchable by nothing: a drag in flight belongs to the system. */}

@@ -9,7 +9,7 @@
 const os = require('os');
 const path = require('path');
 const { R } = require('./render-chat.cjs');
-const machine = require('./test-handover-machine.cjs');
+const machine = require('./machine-stand.cjs');
 const { photograph } = require('./shot-dashboard.cjs');
 const { STUDIO } = require('./test-chat-list.cjs');
 
@@ -18,7 +18,6 @@ const out = path.resolve(process.argv[2] || path.join(os.tmpdir(), 'chat-list.pn
 const scheme = process.argv[3] === 'light' ? 'light' : 'dark';
 
 (async () => {
-  await machine.ready;
   R.words.real();
   const Chats = require(path.join(root, 'app/chat/index.tsx')).default;
   machine.stand();

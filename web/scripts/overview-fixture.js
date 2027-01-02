@@ -237,5 +237,17 @@ export function boards(NOW) {
       machine: 'laptop', os: 'Darwin', daemon_version: '0.9.0', at: NOW,
       projects: [], cards: [], agents: [], quota: null, activity: {}, queue: {},
     } }],
+    /** A ticket in a folder no product owns stops on a question (`unfiled`). */
+    unfiled: [{ key: 'studio', name: 'studio', snap: {
+      machine: 'studio', os: 'Darwin', daemon_version: '0.9.0', at: NOW,
+      projects: [project({ running: 0, waiting: 0, counts: {}, updated_at: t(60) })],
+      cards: [],
+      unfiled: [card({ id: 'u1', project_id: 'p-unfiled', repo: '/w/stray-tool',
+                       title: 'Domain cutover', ustabasi_id: 99, agent_status: 'asking',
+                       agent_status_at: t(900),
+                       agent_detail: 'Keep example.dev, or move to example.org?' })],
+      agents: [], quota: quota(), activity: { '/w/quire': { at: t(1800), week: 3, today: 1 } },
+      queue: { available: true, last_tick: t(20), paused_until: null },
+    } }],
   };
 }

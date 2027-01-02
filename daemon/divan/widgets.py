@@ -18,7 +18,7 @@ It is attached to every chat, on Claude Code and on Codex
 (`Provider.attach_agent`), and nobody is asked before one is called: drawing
 a card touches nothing.
 
-    python -m divan.widgets      # MCP over stdio
+    python -P -m divan.widgets   # MCP over stdio
 
 The protocol is spoken here with the standard library rather than through the
 `mcp` package: that package comes in only with the Claude SDK, at whichever

@@ -24,8 +24,10 @@ import isolate  # noqa: E402,F401  (before ustabasi: fake xcrun, throwaway state
 from ustabasi import notify  # noqa: E402
 
 
-def _stub_package(tmp: Path, *, token: str | None, warn: str | None, record: Path) -> Path:
-    """A `divan` just real enough: a device registry and an async send_push."""
+def _stub_package(tmp: Path, *, token: str | None, warn: str | None, record: Path,
+                  took: int | None = None) -> Path:
+    """A `divan` just real enough: a device registry and an async send_push,
+    which says how many phones took it (`took`) as the daemon's does."""
     pkg = tmp / "divan"
     pkg.mkdir()
     (pkg / "__init__.py").write_text("")
@@ -51,6 +53,7 @@ async def send_push(tokens, title, body, data=None):
     warn = {warn!r}
     if warn:
         log.warning(warn)
+    return {took!r}
 ''')
     return tmp
 
@@ -61,10 +64,11 @@ class RacPushTest(unittest.TestCase):
         self.record = self.tmp / "sent.json"
 
     def run_push(self, payload: str, *, token: str | None = "ExponentPushToken[abc]",
-                 warn: str | None = None, importable: bool = True):
+                 warn: str | None = None, took: int | None = None, importable: bool = True):
         env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
         if importable:
-            env["PYTHONPATH"] = str(_stub_package(self.tmp, token=token, warn=warn, record=self.record))
+            env["PYTHONPATH"] = str(_stub_package(self.tmp, token=token, warn=warn, record=self.record,
+                                                  took=took))
         else:
             env["PYTHONPATH"] = str(self.tmp / "empty")
         return subprocess.run([sys.executable, str(SCRIPT)], input=payload, text=True,
@@ -101,6 +105,19 @@ class RacPushTest(unittest.TestCase):
         self.assertEqual(r.returncode, 5, r.stderr)
         self.assertNotIn(r.returncode, notify.PUSH_ABSENT)
         self.assertIn("400 bad token", r.stdout + r.stderr)
+
+    def test_a_push_one_phone_took_is_delivered_though_another_was_refused(self):
+        # Two phones paired, the app removed from one: Expo takes the push for
+        # the other and refuses this one's token.
+        r = self.run_push('{"title": "t", "body": "b"}', took=1,
+                          warn="expo push not delivered: DeviceNotRegistered")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("DeviceNotRegistered", r.stderr)
+        # Refused for every phone: not delivered.
+        self.tmp = Path(tempfile.mkdtemp(prefix="ustabasi-racpush-"))
+        r = self.run_push('{"title": "t", "body": "b"}', took=0,
+                          warn="expo push not delivered: DeviceNotRegistered")
+        self.assertEqual(r.returncode, 5, r.stderr)
 
     def test_a_broken_payload_is_our_bug_not_an_absence(self):
         r = self.run_push("not json at all")

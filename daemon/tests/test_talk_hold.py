@@ -348,6 +348,12 @@ def test_the_model_is_sent_the_merged_turn_as_one_message_and_not_the_half_befor
         await call._event({"ev": "retract", "n": 5})     # the caller went on inside the hold
         await call._event(_heard(WHOLE, 9, merges=5))
         await _written(lambda c: any(m["role"] == "assistant" and "Rome" in m["content"] for m in c))
+        # The fake CLI saves the conversation as it prints its answer, so the call may
+        # still be reading that answer when the file shows it: it is waited for too.
+        for _ in range(500):
+            if any(o["op"] == "reply" and o.get("done") and "Rome" in o.get("text", "") for o in engine.ops):
+                break
+            await asyncio.sleep(0.02)
         rewinds = call.talker.rewinds
         await call.talker.close()
         return before, json.loads(dump.read_text()), engine, rewinds
@@ -518,3 +524,79 @@ def test_the_engine_is_told_the_owners_hold_when_the_call_opens(tmp_path, monkey
             await call.start()
     asyncio.run(go())
     assert opened[0]["hold_ms"] == 1300
+
+
+def test_muting_right_after_speaking_or_during_a_hold_still_plays_the_answer(vad, monkeypatch):
+    monkeypatch.setattr(engine_mod, "QUIET_GAP_S", 0.05)
+
+    async def wait_for(pred, limit: float = 2.5) -> None:
+        deadline = time.monotonic() + limit
+        while time.monotonic() < deadline:
+            if pred():
+                return
+            await asyncio.sleep(0.03)
+
+    async def go():
+        phone = Phone(stt=_Stt("What chats are running?"), turn_p=0.98)
+        phone2 = Phone(stt=_Stt("   "), turn_p=0.98)
+        try:
+            # The caller speaks and taps Mute right after the last word: no silent frames follow.
+            await phone.sound(0.6, True)
+            await wait_for(lambda: phone.first("audio") != -1)
+            assert len(phone.events("heard")) == 1
+            assert len(phone.events("settled")) == 1
+            assert phone.first("audio") != -1, "the answer plays while the caller stays muted"
+
+            # Muting while an answer is held on a brief noise burst releases the hold instead of freezing it.
+            phone2.line.speaking = {"utt": 4, "text": "Two chats are running.", "until": time.monotonic() + 30}
+            await phone2.sound(0.3, True)
+            assert phone2.line.held is True and not phone2.line.gate.is_set()
+            await wait_for(lambda: bool(phone2.events("resume")))
+            assert phone2.line.held is False and phone2.line.gate.is_set()
+            assert phone2.events("resume"), "the held answer resumes once wall-clock silence follows"
+        finally:
+            phone.line.close()
+            phone2.line.close()
+
+    asyncio.run(go())
+
+
+def test_unspoken_and_retracted_utterances_emit_no_caption_and_leave_no_speaking_window(tmp_path, vad):
+    async def go():
+        phone = Phone()
+        await phone.sound(0.8, True)
+        await phone.sound(0.4, False)
+        await phone.sound(0.8, True)
+        await phone.sound(2.0, False)
+        await asyncio.sleep(0.05)
+        phone.line.close()
+        unspoken = [ev for ev in phone.events("utt_end") if not ev.get("spoke")]
+        assert unspoken and all(ev["text"] == "" for ev in unspoken)
+
+        # Nor does an utterance whose synthesis produced no audio leave phantom captions or a 30 s speaking deadline.
+        events: list[dict] = []
+        e = engine_mod.Engine(0)
+        line = engine_mod.Line(e, lambda d: events.append(json.loads(d[5:])) if d[4] == wire.J else None,
+                               {"call": "t", "lang": "en", "codec": "pcm16"})
+        line.say("Silent voice.", "en")
+        await asyncio.sleep(0.05)
+        assert line._is_speaking() is False
+        ends = [ev for ev in events if ev.get("ev") == "utt_end"]
+        assert len(ends) == 1 and ends[0]["text"] == "" and ends[0]["spoke"] is False
+        line.close()
+
+        # And TalkCall sends no Divan caption or transcript entry for that unspoken utt_end.
+        call, server, _ = _call(tmp_path)
+        call.said = []
+        told: list[dict] = []
+
+        async def tell(t, **data):
+            told.append({"t": t, **data})
+            if t == "caption" and (data.get("final") or data.get("dropped")):
+                call.said.append(data)
+
+        call.tell = tell
+        await call._event(ends[0])
+        assert not [m for m in told if m["t"] == "caption"] and call.said == []
+
+    asyncio.run(go())

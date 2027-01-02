@@ -41,7 +41,7 @@ from .supervisor import supervisor
 from .updater import Updater
 from .config import CONFIG_DIR, Config, DB_PATH, SEEN_ADDRS_MAX, UPLOAD_DIR, Device, chat_scratch
 from .db import DB
-from . import agent_memory, askpass, hermes, secret_share, secret_values, vault as vaultmod, vault_lock
+from . import agent_memory, askpass, hermes, secret_share, secret_values, secrets, utf8, vault as vaultmod, vault_lock
 from .talk.service import TalkService, can_run as talk_can_run
 from . import lang as langmod
 from . import brand as brandmod
@@ -75,7 +75,7 @@ from . import naming
 from . import divan as divanmod
 from . import golive as golivemod
 from . import boarddoor
-from .session import (NEW_CHAT_TITLE, PROVIDER_FIELDS, PROVIDERS, TITLE_MAX, TITLE_SEP, SessionManager,
+from .session import (MAX_QUEUED, NEW_CHAT_TITLE, PROVIDER_FIELDS, PROVIDERS, TITLE_MAX, TITLE_SEP, SessionManager,
                       approval_gone, handoff_note, plain,
                       with_project)
 from .providers.claude_models import live_models as claude_live_models
@@ -181,6 +181,20 @@ SIGNIN_WARN_DAYS = (3, 1)
 SIGNIN_TOLD_KEY = "signin_end_push:"
 #: meta: true while the phones were told no Claude account is signed in.
 CLAUDE_OUT_KEY = "claude_signed_out_told"
+
+# An update that could not be applied for hours (27 Dec 2026: three merges nobody
+# pushed held every update for 65 hours, in a log line only). Pack key
+# `update_push`. The other keys are `Updater.blockers()`'s own words, so that a
+# pack can say them in its language.
+UPDATE_PUSH_TEXT = {
+    "en": {"held": "Divan has not been able to update itself for {hours} hours: {why}.",
+           "uncommitted changes": "uncommitted changes", "unpushed commits": "unpushed commits",
+           "a turn is running": "a turn is running"},
+}
+#: How long an update waits before the phones hear of it.
+UPDATE_HELD_S = 6 * 3600
+#: meta: {"since": when the update began to wait, "told": whether the phones were}.
+UPDATE_HELD_KEY = "update_held"
 
 # The Turkish texts come from the language pack (tr/daemon/server.json).
 _TR = langmod.load("tr", "daemon/server")
@@ -479,6 +493,10 @@ def account_operation(handler):
     return serialized
 
 
+def _pending_voice(files) -> bool:
+    return any(isinstance(a, dict) and a.get("transcribing") is True for a in files or ())
+
+
 class Server:
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -527,6 +545,7 @@ class Server:
         self._recovery: asyncio.Task | None = None
         self._recovery_chats: dict[str, asyncio.Task] = {}
         self._send_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        self._voicing: dict[str, asyncio.Task] = {}
         self.accounts: dict[str, acct.Account] = {}
         self._notice_state: dict | None = None
         #: The newest queue notification the follower has gone past (`follow_tickets`).
@@ -574,6 +593,7 @@ class Server:
             request_restart=lambda: self.begin_restart("update"),
             record=lambda entry: self.db.meta_set("last_update", entry),
             last_update=self.db.meta_get("last_update"),
+            held=self._update_held,
         )
         self._load_accounts()
         # The other computers this one speaks for, and their credentials:
@@ -592,6 +612,7 @@ class Server:
         #: about, not `link` in the file, which a restart may not have acted on.
         self.link_door = None
         self.link_carrier = None
+        self.stopping = False
         self.plane_key = plane_gw.load_key(CONFIG_DIR / "plane-gate.key")
         # What a tunnel sign-in's browser token is derived from (`tunnel_pair`).
         self.pair_key = plane_gw.load_key(CONFIG_DIR / "tunnel-pair.key")
@@ -624,6 +645,8 @@ class Server:
         self._uploads = asyncio.Semaphore(UPLOAD_SLOTS)
         self._upload_admission = asyncio.Semaphore(UPLOAD_SLOTS + UPLOAD_WAITERS)
         self.app.post("/upload")(self.upload_request)
+        self._note_lock = asyncio.Lock()
+        self.app.post("/voice-note")(self.voice_note)
         # Dictation, which is an upload with nothing to upload: see `dictate`.
         self.app.post("/dictate")(self.dictate)
         self.app.post("/dictate/warm")(self.dictate_warm)
@@ -1258,29 +1281,43 @@ class Server:
     # A Claude permission mode, as the nearest Codex one that allows no more.
     CODEX_PERM = {"ask": "suggest", "plan": "suggest", "accept-edits": "auto-edit",
                   "bypass": "bypass"}
+    # A Codex permission mode, back to the Claude/Gemini name.
+    CLAUDE_PERM = {"suggest": "ask", "auto-edit": "accept-edits", "bypass": "bypass"}
     # Anything in the log that says the model already answered or acted here.
     SPOKEN = ("turn.done", "message.assistant", "tool.use")
+    # Other tools a spent or signed-out chat can move to, in order.
+    # A spoken chat skips Codex, which does not take a transcript handoff.
+    FALLBACK_TOOLS = {
+        ("claude", False): ("codex", "gemini"),
+        ("claude", True): ("gemini",),
+        ("gemini", False): ("claude", "codex"),
+        ("gemini", True): ("claude",),
+        ("codex", False): ("claude", "gemini"),
+        ("codex", True): ("claude", "gemini"),
+    }
 
     async def _pool_other_tool(self, chat: dict, plan, *, signed_out: bool = False):
-        """`plan`, or another tool for a Claude chat whose every sign-in is
-        spent for longer than the person waits on one (`wait_under_s`), or
+        """`plan`, or another tool for a chat whose current tool's sign-ins are
+        all spent for longer than the person waits on one (`wait_under_s`), or
         with no reset in sight: moving to another tool is for good.
 
-        A chat that has never run opens on Codex (Yakup, 4 Dec 2026). It has
-        no conversation a move could lose; waiting hours for a reset is what
+        A Claude chat that has never run opens on Codex (Yakup, 4 Dec 2026). It
+        has no conversation a move could lose; waiting hours for a reset is what
         lost the 3 Dec posts. "Never run" is read off the log, not off
         `turn.done` alone: a first turn that ended in an error, or was taken
         off its sign-in mid-way, has a conversation all the same.
 
         One that has a conversation, or finds no Codex, carries on on Gemini
-        (owner, 7 Dec 2026), told to read the chat's Claude transcript first
-        (`handoff_note`), so nothing it did or read is lost.
+        (owner, 7 Dec 2026), told to read the chat's transcript first
+        (`handoff_note`), so nothing it did or read is lost. Spent or signed-out
+        Gemini and Codex chats move to Claude or the remaining tool the same way.
 
         A chat of an agent goes only to a tool whose sign-in finds that agent,
         or it would quietly stop being it; Hermes, which every sign-in finds,
         goes on Gemini like any other chat (Yakup, 22 Dec 2026: a person's
-        Hermes waited a day for Claude while Gemini was free). Only
-        a subscription is moved to, never a key that bills per call (Yakup,
+        Hermes waited a day for Claude while Gemini was free), and the daemon's
+        own memory digest attaches its prompt and memory tool on every provider.
+        Only a subscription is moved to, never a key that bills per call (Yakup,
         5 Dec 2026). And only off a sign-in recorded as spent: a refusal that
         nothing on record backs ("usage limit" text and no window behind it)
         stops where it is, as it did before. A confirmed missing sign-in can
@@ -1291,22 +1328,31 @@ class Server:
             return plan
         provider = chat.get("provider") or "claude"
         current = chat.get("account_id") or acct.DEFAULT_ID + "-" + provider
-        if provider != "claude" or (not signed_out and not self.pool.state(current, provider).blocked):
+        if not signed_out and not self.pool.state(current, provider).blocked:
             return plan
         agent_id = chat.get("agent_id")
         if agent_id == agents.CREATOR_ID:
             return plan
-        spoken = self.db.tail_events(chat["id"], self.SPOKEN, 1)
-        for tool in ("gemini",) if spoken else ("codex", "gemini"):
+        spoken = bool(self.db.tail_events(chat["id"], self.SPOKEN, 1))
+        for tool in Server.FALLBACK_TOOLS.get((provider, spoken), ()):
             aid = await self._pool_next(tool, set())
             if not aid:
                 continue
-            if agent_id and not agents.find(agent_id, self.accounts[aid].home, chat.get("cwd")):
+            if agent_id and agent_id != agent_memory.DIGEST_ID \
+                    and not agents.find(agent_id, self.accounts[aid].home, chat.get("cwd")):
                 continue
+            perm = Server.CLAUDE_PERM.get(chat.get("perm_mode"), chat.get("perm_mode"))
+            if tool == "claude":
+                from .providers import claude as claudemod
+                cat = claudemod.ClaudeProvider.catalog()
+                return {"account_id": aid, "provider": "claude", "model": cat["models"][0]["id"],
+                        "effort": chat.get("effort") if chat.get("effort") in claudemod.EFFORTS else None,
+                        "handoff": self._handoff_note(chat),
+                        "perm_mode": perm if perm in claudemod.PERM_MODES else "ask"}
             if tool == "gemini":
                 return {"account_id": aid, "provider": "gemini", "model": geminimod._default_model(),
                         "effort": None, "handoff": self._handoff_note(chat),
-                        "perm_mode": chat.get("perm_mode") if chat.get("perm_mode") in geminimod.PERM_MODES else "ask"}
+                        "perm_mode": perm if perm in geminimod.PERM_MODES else "ask"}
             from .providers import codex
             return {"account_id": aid, "provider": "codex", "model": codex._default_model(),
                     "effort": chat.get("effort") if chat.get("effort") in codex.EFFORTS else None,
@@ -1366,7 +1412,7 @@ class Server:
             return None
         copy = chat_scratch(chat["id"]) / f"handoff-gemini-{chat['id']}.md"
         try:
-            copy.write_text("\n\n".join(lines) + "\n", encoding="utf-8")
+            copy.write_text("\n\n".join(lines) + "\n", encoding="utf-8", errors="replace")
         except OSError as exc:
             log.warning("chat %s: could not write its transcript: %s", chat["id"], exc)
             return None
@@ -2292,6 +2338,10 @@ class Server:
             except KeyError:
                 continue                      # the chat was deleted meanwhile
             for message in plan["messages"]:
+                if message[2] is not None and _pending_voice(message[1]):
+                    # The rest of this chat follows the recording in ledger order.
+                    self._start_voice(cid, message[2])
+                    break
                 try:
                     await sess.resume([message])
                 except Err as exc:
@@ -2446,10 +2496,9 @@ class Server:
                 # enforce the old turn without redrawing the new account.
                 return
         # Nothing a client is sent holds the value of a keychain item the daemon knows.
-        msg = json.dumps({"type": "event", "event": event["event"], "chat_id": event.get("chat_id"),
+        msg = utf8.dumps({"type": "event", "event": event["event"], "chat_id": event.get("chat_id"),
                           "seq": event.get("seq"), "data": secret_values.scrub_obj(event.get("data")),
-                          "ts": event.get("ts")},
-                         ensure_ascii=False, default=str)
+                          "ts": event.get("ts")}, default=str)
         if (event.get("event") == "turn.done" and event.get("chat_id")
                 and "num_turns" in (event.get("data") or {})):
             # A turn the tool ran worked on this sign-in (a stopped or
@@ -2513,7 +2562,9 @@ class Server:
                      else str(payload.get("type")))
         if scrub:
             payload = secret_values.scrub_obj(payload)
-        self._enqueue(ws, json.dumps(payload, ensure_ascii=False, default=str), urgent, label)
+        # Written the way UTF-8 can hold it: half of a surrogate pair in a stored
+        # value goes out escaped rather than failing the writer and the socket.
+        self._enqueue(ws, utf8.dumps(payload, default=str), urgent, label)
 
     def _mark_dropped(self, ws: WebSocket, why: str) -> None:
         c = self.conns.get(ws)
@@ -2562,6 +2613,8 @@ class Server:
                 gone += 1
         # A call has a socket of its own, in neither list.
         gone += await self.talk.close_revoked()
+        if self.link_door is not None and hasattr(self.link_door, "close_revoked"):
+            gone += self.link_door.close_revoked()
         return gone
 
     async def _shut_revoked(self, ws: WebSocket, dev: Device) -> None:
@@ -2780,6 +2833,32 @@ class Server:
         elif told and not out:
             self.db.meta_set(CLAUDE_OUT_KEY, False)
 
+    def _update_held(self, why: list[str]) -> None:
+        """What keeps an update waiting, at every pass of the updater's loop
+        (empty: nothing). One push per wait, `UPDATE_HELD_S` after it began;
+        kept in meta, so a restart neither starts the clock again nor repeats it."""
+        held = self.db.meta_get(UPDATE_HELD_KEY) or {}
+        if not why:
+            if held:
+                self.db.meta_set(UPDATE_HELD_KEY, {})
+            return
+        now = time.time()
+        if not held:
+            self.db.meta_set(UPDATE_HELD_KEY, {"since": now, "told": False})
+        elif not held["told"] and now - held["since"] >= UPDATE_HELD_S:
+            self.db.meta_set(UPDATE_HELD_KEY, {**held, "told": True})
+            task = asyncio.create_task(self._update_push(why, int((now - held["since"]) // 3600)))
+            self._alerts.add(task)
+            task.add_done_callback(self._alerts.discard)
+
+    async def _update_push(self, why: list[str], hours: int) -> None:
+        for d in self._phones():
+            words = push_words(UPDATE_PUSH_TEXT, "update_push", d.lang)
+            text = words["held"].format(hours=hours, why=", ".join(words.get(w, w) for w in why))
+            await send_push([d.push_token], self.cfg.host_name, text, {
+                "kind": "update_held", "device_id": d.id, "host_name": self.cfg.host_name,
+            })
+
     def link_paired(self, new: Device) -> None:
         """Tell the phones already paired that another one just was (link.py),
         and every screen, so that a panel showing a pairing code can say it
@@ -2807,7 +2886,8 @@ class Server:
         chat whose agent runs `divan pair --link`."""
         if self.link_door is None:
             raise Err("link_off", "the link door is not open on this computer")
-        text, _ = await asyncio.to_thread(linkmod.phone_pairing, self.cfg, "iPhone", self.link_carrier is not None)
+        text, _ = await asyncio.to_thread(linkmod.phone_pairing, self.cfg, "iPhone",
+                                          self.link_carrier is not None, by=dev.id)
         log.info("pair.phone: a pairing code for %s (%s)", dev.name, dev.id)
         return {"link": text, "expires_at": int(time.time()) + linkmod.PAIR_TTL_S,
                 "expires_in": linkmod.PAIR_TTL_S, "svg": await asyncio.to_thread(linkmod.qr_svg, text),
@@ -2895,7 +2975,8 @@ class Server:
                 file, chat_id = form.get("file"), form.get("chat_id", "")
                 if not isinstance(file, StarletteUploadFile) or not isinstance(chat_id, str):
                     raise HTTPException(422, "expected file and optional chat_id")
-                out = await self._save_upload(file, chat_id, authorization, cf_connecting_ip)
+                out = await self._save_upload(file, chat_id, authorization, cf_connecting_ip,
+                                              voice=request.query_params.get("voice") == "1")
             except MultiPartException as exc:
                 raise HTTPException(400, exc.message)
             finally:
@@ -2905,12 +2986,65 @@ class Server:
                     for spool in parser._files_to_close_on_error:
                         spool.close()
                 await workers.thread(close_spools)
-        return await self._transcribe_upload(out)
+        # A recorded voice note is about to be sent. Its chat owns the
+        # decoding, so even the waveform cannot hold up the upload receipt.
+        return out if out.get("transcribing") else await self._transcribe_upload(out)
 
     async def upload(self, file: UploadFile = File(...), chat_id: str = Form(""), authorization: str = Header(default=""),
                      cf_connecting_ip: str | None = Header(default=None)) -> dict:
         out = await Server._save_upload(self, file, chat_id, authorization, cf_connecting_ip)
         return await Server._transcribe_upload(self, out)
+
+    async def voice_note(self, request: Request, authorization: str = Header(default=""),
+                         cf_connecting_ip: str | None = Header(default=None)) -> dict:
+        """A recording made outside the app (the iPhone's Action button): a new
+        chat with Hermes opens on it. One request, because the app that would
+        make the chat and send the message is not running. `id` names the
+        recording: a phone that lost the answer sends it again, and gets the
+        chat the first one opened."""
+        dev = self._device(authorization, cf_connecting_ip)
+        q = request.query_params
+        note = q.get("id", "")
+        if not re.fullmatch(r"[A-Za-z0-9-]{8,64}", note):
+            raise HTTPException(422, "expected the recording's id")
+        async with self._note_lock:
+            if chat_id := self.db.chat_of_client(note):
+                return {"chat_id": chat_id}
+            up = await self.upload_request(request, authorization, cf_connecting_ip)
+            path, chat = Path(up["path"]), None
+            try:
+                if not up.get("transcribing"):
+                    raise HTTPException(422, "expected a recording, with voice=1")
+                chat = await self._open_note_chat(dev, {k: q[k] for k in self.NOTE_CHAT if q.get(k)})
+                mine = UPLOAD_DIR / chat["id"] / path.name
+                await workers.run(lambda: (mine.parent.mkdir(parents=True, exist_ok=True), path.rename(mine)))
+                path = mine
+                await self.h_chat_send(dev, {
+                    "chat_id": chat["id"], "client_id": note, "text": "Voice message", "via": "shortcut",
+                    "attachments": [{**up, "path": str(mine), "url": f"/files?path={mine}", "use_transcript": True}]})
+            except BaseException as exc:
+                # The phone still has the recording and sends it again.
+                if chat:
+                    await self.h_chat_delete(None, {"chat_id": chat["id"]})
+                await workers.run(path.unlink, True)
+                if isinstance(exc, Err):
+                    raise HTTPException(409, str(exc)) from None
+                raise
+        return {"chat_id": chat["id"]}
+
+    #: What the phone may say about the chat a voice note opens: its own
+    #: remembered choices for a new one.
+    NOTE_CHAT = ("provider", "model", "effort", "account_id")
+
+    async def _open_note_chat(self, dev: Device, spec: dict) -> dict:
+        """With Hermes where the computer has it. A choice the phone remembers
+        and the computer no longer offers costs the choice, not the message."""
+        for d in ({**spec, "agent_id": self.NOTICE_AGENT}, {"agent_id": self.NOTICE_AGENT}, spec):
+            try:
+                return await self.h_chat_create(dev, d)
+            except Err as exc:
+                log.warning("voice note chat with %s: %s", sorted(d), exc)
+        return await self.h_chat_create(dev, {})
 
     async def _transcribe_upload(self, out: dict) -> dict:
         try:
@@ -2924,7 +3058,7 @@ class Server:
             raise
 
     async def _save_upload(self, file: UploadFile, chat_id: str, authorization: str,
-                           cf_connecting_ip: str | None) -> dict:
+                           cf_connecting_ip: str | None, *, voice: bool = False) -> dict:
         self._device(authorization, cf_connecting_ip)
         safe_chat = "".join(c for c in (chat_id or "misc") if c.isalnum())[:32] or "misc"
         # The name arrives percent-encoded. Without decoding it the `%` was then
@@ -2939,7 +3073,7 @@ class Server:
             target_dir = UPLOAD_DIR / safe_chat
             target_dir.mkdir(parents=True, exist_ok=True)
             head = file.file.read(UPLOAD_CHUNK)
-            found = sniff(head[:64])
+            found = sniff(head[:64], ext)
             kind, real_ext = found or (KINDS.get(ext, "file"), ext)
             suffix = real_ext if found and KINDS.get(ext) != kind else ext
             # Exclusive creation also covers concurrent uploads of the same name.
@@ -2956,12 +3090,20 @@ class Server:
                     if size > UPLOAD_MAX:
                         raise HTTPException(413, "file too large")
                     out.write(chunk)
+            original = None
             if kind == "image":
-                target = normalize_image(target)
-                created.append(target)
+                shown = normalize_image(target)
+                if shown != target:
+                    created.append(shown)
+                    original, target = target, shown
             result = {"path": str(target), "name": target.name, "size": target.stat().st_size, "kind": kind,
                       "url": f"/files?path={target}"}
-            if kind == "audio":
+            if original is not None:
+                # The file as it was sent, beside the copy the model reads.
+                result["original"] = str(original)
+            if kind == "audio" and voice:
+                result["transcribing"] = True
+            elif kind == "audio":
                 shape = peaks(target)
                 if shape:
                     result["peaks"] = shape
@@ -3201,7 +3343,7 @@ class Server:
         doc = await self._meeting_answer(asyncio.to_thread, self.meetings.document, id)
         if doc[kind] is None:
             raise HTTPException(status_code=404, detail="this meeting has no list of decisions")
-        data = await asyncio.to_thread(self._meeting_pdf_bytes, doc, kind)
+        data = await self._meeting_answer(asyncio.to_thread, self._meeting_pdf_bytes, doc, kind)
         return Response(content=data, media_type="application/pdf", headers={"Cache-Control": "no-store"})
 
     @staticmethod
@@ -3638,7 +3780,7 @@ class Server:
                     "handover_id": c.id, "reason": c.reason, "state": c.outcome or "cancelled"}))
         if what != "open":
             return
-        where = (c.title or _bare_url(c.url) or "browser")[:80]
+        where = (captchamod.site(c.url) or "browser")[:80]
         for d in self._phones():
             if c.reason == "captcha":
                 text = push_words(CAPTCHA_PUSH_TEXT, "captcha_push", d.lang)
@@ -3675,7 +3817,7 @@ class Server:
         except captchamod.CaptchaError as exc:
             raise self._captcha_err(exc)
         if d.get("wait"):
-            return await self.captchas.wait(c.id)
+            return await self.captchas.wait(c.id, cancel_on_drop=lambda: not getattr(self, "stopping", False))
         return c.public()
 
     async def h_captcha_list(self, dev: Device, d: dict) -> dict:
@@ -3697,7 +3839,7 @@ class Server:
     async def h_captcha_input(self, dev: Device, d: dict) -> dict:
         try:
             await self.captchas.input(str(d.get("id") or ""), list(d.get("actions") or []),
-                                      d.get("frame"))
+                                      d.get("frame"), d.get("host"))
         except captchamod.CaptchaError as exc:
             raise self._captcha_err(exc)
         return {"ok": True}
@@ -3834,7 +3976,7 @@ class Server:
         from .plane_sync import labels
         local = (LocalBoard(upstream, self.plane_key, ancestors, session_for=plane_gw.stored_session,
                               labels=labels(self.cfg.plane), via=plane_gw.via_of(self.cfg.plane),
-                              holder_of=self.plane_holder)
+                              holder_of=self.plane_holder, door_of=self.board_door)
                  if upstream.startswith(("http://", "https://")) else None)
         return Boards(self, local, ancestors)
 
@@ -3844,6 +3986,40 @@ class Server:
         device is no longer paired. A pass outlived a revoke by twelve hours."""
         if not self._still_paired(device_id):
             return None
+        self.cfg.refresh_tunnel()
+        return self.cfg.person_of(device_id) or ""
+
+    def board_door(self, device_id: str, via: str | None, email: str | None) -> str | None:
+        """Whose a board ticket or pass is, if its device and current tunnel rules still admit it."""
+        if not device_id:
+            return None
+        self.cfg.reload_devices()
+        self.cfg.refresh_tunnel()
+        dev = self.cfg.devices.get(device_id)
+        if dev is None:
+            return None
+        if via is None:
+            if dev.tunnel:
+                return None
+        else:
+            if not dev.tunnel:
+                return None
+            if self.tunnel_lock.locked_until(self.cfg.tunnel_key(via)) is not None:
+                return None
+            listed = self.cfg.tunnel_allows(via)
+            want = self.cfg.tunnel_access()
+            if want is None:
+                if not listed:
+                    return None
+            else:
+                doors, emails = want
+                if email is None or not any(a and TunnelAccess.TEAM.fullmatch(t) for t, a in doors):
+                    return None
+                signs_in = bool(emails) and all(t and a for t, a in doors)
+                if not listed and not signs_in:
+                    return None
+                if emails and email not in emails:
+                    return None
         return self.cfg.person_of(device_id) or ""
 
     async def plane_pass(self, request: Request, authorization: str = Header(default=""),
@@ -3853,12 +4029,14 @@ class Server:
         for a pass of its own host, bound to this device). Only a device
         through the whole door gets one."""
         dev = self._device(authorization, cf_connecting_ip)
+        self.cfg.refresh_tunnel()
         person = self.cfg.person_of(dev.id) or ""
         upstream = str(self.cfg.plane.get("url") or "").strip().rstrip("/")
         if not upstream:
             return {"base": "", "upstream": "", "forward": False}
+        email = ACCESS_EMAIL.get() if cf_connecting_ip else None
         return {"base": self._plane_base(request, cf_connecting_ip), "upstream": upstream,
-                "ticket": plane_gw.ticket(self.plane_key, person, dev.id),
+                "ticket": plane_gw.ticket(self.plane_key, person, dev.id, email=email),
                 "forward": upstream.startswith(("http://", "https://"))}
 
     def _plane_base(self, request: Request, cf_connecting_ip: str | None) -> str:
@@ -4564,13 +4742,25 @@ class Server:
                 if remote.get("forward") is not True:
                     return JSONResponse({"base": "", "upstream": remote.get("upstream", ""),
                                          "forward": False}, headers={"Cache-Control": "no-store"})
-                from .peer_plane import ticket
-                return JSONResponse({
-                    "base": self._plane_base(request, request.headers.get("cf-connecting-ip")),
+                import secrets as _secrets
+                from .peer_plane import ticket, ticket_cookie
+                cf_ip = request.headers.get("cf-connecting-ip")
+                base = self._plane_base(request, cf_ip)
+                nonce = _secrets.token_hex(16)
+                email = ACCESS_EMAIL.get() if cf_ip else None
+                out = JSONResponse({
+                    "base": base,
                     "upstream": remote.get("upstream", ""),
                     "forward": True,
-                    "ticket": ticket(self, peer.id, dev.id), "ticket_param": "divan_peer_pass",
+                    "ticket": ticket(self, peer.id, dev.id, email=email, nonce=nonce),
+                    "ticket_param": "divan_peer_pass",
                 }, headers={"Cache-Control": "no-store"})
+                dom = (plane_gw.shared_domain(request.url.hostname or "", urlsplit(base).hostname or "")
+                       if cf_ip and base else "")
+                out.set_cookie(ticket_cookie(peer.id), nonce, max_age=plane_gw.TICKET_TTL_S,
+                               path="/", domain=dom or None, httponly=True, samesite="lax",
+                               secure=bool(cf_ip) or request.url.scheme == "https")
+                return out
             finally:
                 await r.aclose()
                 await client.aclose()
@@ -4717,7 +4907,9 @@ class Server:
             while True:
                 raw = await ws.receive_text()
                 try:
-                    req = json.loads(raw)
+                    # Half of a surrogate pair (`"\\ud83d"`) is no text anything
+                    # here can store or send: it is U+FFFD from here on.
+                    req = utf8.loads(raw)
                 except json.JSONDecodeError:
                     continue
                 # Valid JSON is not yet a request: a list, a number or a `type`
@@ -4803,6 +4995,28 @@ class Server:
                            scrub=typ not in UNSCRUBBED_TYPES)
 
     # ── handlers ───────────────────────────────────────────────────────────
+    async def h_secret_put(self, dev: Device, d: dict) -> dict:
+        """Keep a secret typed into the masked composer box directly in the
+        login keychain and return only its placeholder. Never logged, never an
+        event; registered in `secret_values` at once so anything that later
+        prints it is blanked."""
+        value = d.get("value")
+        if not isinstance(value, str) or not value:
+            raise Err("empty_secret", "secret value is empty")
+        kind = str(d.get("kind") or "password")
+        if kind not in ("password", "secret"):
+            kind = "password"
+        service = secrets.service_for(kind, value)
+        kc = getattr(self, "secret_keychain", None) or secrets.default_keychain()
+        try:
+            await asyncio.to_thread(kc.store, service, value)
+        except secrets.KeychainError as exc:
+            raise Err("keychain_refused", str(exc)) from None
+        secret_values.watch(service)
+        secret_values.set_value(service, value)
+        log.info("secret %s stored from %s", service, dev.name)
+        return {"service": service, "placeholder": secrets.placeholder(kind, service, True, value)}
+
     async def h_secret_copy(self, dev: Device, d: dict) -> dict:
         """The value of a key an agent shared in this chat (`secret_share.py`),
         for the phone's clipboard. Answered on this socket only: never logged,
@@ -4990,6 +5204,8 @@ class Server:
         if d.get("lang") in DEVICE_LANGS:
             dev.lang = d["lang"]
         self.cfg.save()
+        if ws is not None:
+            await self._replay_account_logins(dev, ws)
         await self.learn_transcription()
         return {"host": await self.host_info_async(), "catalog": await self.catalog_async(),
                 "device": {"id": dev.id, "name": dev.name, "push_approval": dev.push_approval,
@@ -5492,6 +5708,86 @@ class Server:
     # within seconds or minutes; anything older is found in the delivery ledger.
     SENT_KEEP = 2000
 
+    @staticmethod
+    def _voice_path(cid: str, a: dict) -> Path:
+        # A chat.send attachment is client input. Only decode a direct upload
+        # for this chat, never a path elsewhere on the computer.
+        try:
+            path = Path(a["path"])
+            root = UPLOAD_DIR.resolve()
+            if (a.get("kind") == "audio" and cid.isalnum() and path.parent == UPLOAD_DIR / cid
+                    and not path.is_symlink() and path.resolve(strict=True).parent == root / cid
+                    and path.is_file() and KINDS.get(path.suffix.lower()) == "audio"):
+                return path
+        except (KeyError, OSError, TypeError, ValueError, RuntimeError):
+            pass
+        raise Err("delivery_failed", "This recording is unavailable. Attach it again and resend.")
+
+    def _start_voice(self, cid: str, seq: int) -> None:
+        if cid in self._voicing:
+            return
+        task = self._voicing[cid] = asyncio.create_task(self._deliver_voice(cid, seq))
+        self._dispatches.add(task)
+        task.add_done_callback(self._dispatches.discard)
+
+    async def _transcribe_note(self, cid: str, text: str, files: list[dict]) -> str:
+        for a in files:
+            if a.pop("transcribing", False) is not True:
+                continue
+            path = await workers.run(self._voice_path, cid, a)
+            use_text = a.pop("use_transcript", False) is True
+            a.pop("transcript", None)
+            shape = await workers.run(peaks, path)
+            if shape:
+                a["peaks"] = shape
+            heard = await transcribe(path)
+            if heard and heard.get("text"):
+                words = await self.sessions.get(cid)._capture_secrets(heard["text"])
+                a["transcript"] = words
+                if use_text:
+                    text = words
+        return text
+
+    async def _deliver_voice(self, cid: str, seq: int) -> None:
+        """One reader per chat. The ledger, not the socket or the recording
+        screen, owns this note and anything sent while it is being decoded."""
+        try:
+            while True:
+                # Check for another arrival under the admission lock. Never
+                # hold it across decoding: the next send gets its own receipt.
+                async with self._send_locks.setdefault(cid, asyncio.Lock()):
+                    rows = self.db.deliveries(cid, ("pending",) if self.draining else ("pending", "held"))
+                    msg = next((row for row in rows if row["seq"] >= seq), None)
+                    if msg is None:
+                        return
+                    seq = msg["seq"] + 1
+                try:
+                    text, files = msg["text"], msg["attachments"]
+                    if _pending_voice(files):
+                        if msg["state"] == "held":
+                            await self.sessions.get(cid)._broadcast_delivery(self.db.delivery_state(msg["seq"], "pending"))
+                        text = await self._transcribe_note(cid, text, files)
+                        event = self.db.finish_voice(cid, msg["seq"], text, files)
+                        if event is None:
+                            continue
+                        await self.sessions.get(cid)._broadcast_delivery(event)
+                        await self._route_first(cid, text, msg["seq"])
+                    await self.sessions.get(cid).release(text, files, msg["seq"], steer=True)
+                except Exception as exc:
+                    if self.db.get_chat(cid) is None:
+                        return
+                    failure = self.db.delivery_state(msg["seq"], "failed")
+                    if failure:
+                        sess = self.sessions.get(cid)
+                        await sess._broadcast_delivery(failure)
+                        # This failure does not finish another turn already in progress.
+                        await sess._broadcast_delivery(self.db.append_event(cid, "turn.error", {
+                            "message": f"This message could not start: {exc}"}))
+                    log.warning("could not deliver message %s in %s: %s", msg["seq"], cid, exc)
+        finally:
+            if self._voicing.get(cid) is asyncio.current_task():
+                self._voicing.pop(cid)
+
     async def h_chat_send(self, dev: Device, d: dict, ws: WebSocket | None = None) -> dict:
         text = str(d.get("text") or "").strip()
         if not text:
@@ -5505,6 +5801,7 @@ class Server:
         elif _scripted(getattr(self, "conns", {}), ws) and (self.db.get_chat(chat_id) or {}).get("background"):
             sender = {**(sender or {}), "quiet": True}
         client_id = str(d.get("client_id") or "")[:100] or None
+        voicing = getattr(self, "_voicing", {})
         key = (chat_id, client_id)
         answer = None
         if client_id:
@@ -5534,6 +5831,8 @@ class Server:
                 conn = getattr(self, "conns", {}).get(ws) if ws is not None else None
                 if dev is None or sender is not None:
                     via = None
+                elif d.get("via") == "shortcut":
+                    via = "shortcut"            # `voice_note`
                 elif conn is not None and conn.surface is not None:
                     via = conn.surface or None
                 elif getattr(dev, "name", "") == "cli":
@@ -5546,20 +5845,33 @@ class Server:
                 if existing:
                     if existing["state"] == "failed":
                         raise Err("delivery_failed", "This message could not start. Send it again to retry.")
-                    if existing["state"] in ("pending", "running", "held") and not self.draining:
+                    if (existing["state"] in ("pending", "running", "held") and not self.draining
+                            and chat_id not in voicing):
                         older = [(m["text"], m.get("attachments") or [], m["seq"])
                                  for m in self.db.deliveries(chat_id, ("pending", "held", "running"))
                                  if m["seq"] < existing["seq"]]
                         if older:
                             await self._resume_plans([{"chat_id": chat_id, "messages": older}])
-                        await self.sessions.get(chat_id).release(existing["text"], existing.get("attachments") or [], existing["seq"])
+                        if _pending_voice(existing.get("attachments")):
+                            self._start_voice(chat_id, existing["seq"])
+                        elif chat_id not in voicing:
+                            await self.sessions.get(chat_id).release(existing["text"], existing.get("attachments") or [], existing["seq"])
                     ack = {"accepted": True, "queued": bool(existing.get("queued")), "client_id": client_id}
                     if existing.get("held"):
                         ack["held"] = True
                     if existing.get("ack"):
                         ack = json.loads(existing["ack"])
                 else:
-                    await self._route_first(chat_id, text)
+                    files = d.get("attachments")
+                    voice = _pending_voice(files)
+                    if voice:
+                        for a in files:
+                            if not isinstance(a, dict):
+                                raise Err("delivery_failed", "Invalid recording attachment.")
+                            if a.get("transcribing") is True:
+                                await workers.run(self._voice_path, chat_id, a)
+                    else:
+                        await self._route_first(chat_id, text)
                     if self.draining:
                         ack = await self._hold(self.sessions.get(chat_id), chat_id, text, d.get("attachments"), client_id, phone, sender, via)
                     else:
@@ -5567,14 +5879,22 @@ class Server:
                         # preparation must not block or revive on a fresh send.
                         older = [(m["text"], m.get("attachments") or [], m["seq"])
                                  for m in self.db.deliveries(chat_id, ("pending", "held", "running"))]
-                        if older:
+                        if older and chat_id not in voicing:
                             await self._resume_plans([{"chat_id": chat_id, "messages": older}])
                         if dev is not None and (prev := self.db.get_chat(chat_id)) and \
                                 (prev.get("done_at") or 0) > (prev.get("seen_at") or 0):
                             self.db.mark_chat(chat_id, seen_at=time.time())
-                        queued = await self.sessions.get(chat_id).send(text, d.get("attachments"), client_id=client_id,
-                                              silent=bool(d.get("silent")) and not client_id and sender is None,
-                                              phone=phone, sender=sender, via=via)
+                        session = self.sessions.get(chat_id)
+                        if voice or chat_id in voicing:
+                            if len(self.db.deliveries(chat_id, ("pending",))) >= MAX_QUEUED:
+                                raise Err("busy", "too many queued messages")
+                            receipt = await session.defer(text, files, client_id, phone, sender, via)
+                            self._start_voice(chat_id, receipt["seq"])
+                            queued = True
+                        else:
+                            queued = await session.send(text, files, client_id=client_id,
+                                                        silent=bool(d.get("silent")) and not client_id and sender is None,
+                                                        phone=phone, sender=sender, via=via)
                         ack = {"accepted": True, "queued": queued,
                                **({"client_id": client_id} if client_id else {})}
             if answer is not None:
@@ -5619,7 +5939,7 @@ class Server:
     #: the general one the phone opens chats with.
     ROUTE_FROM = {None, "", "hermes"}
 
-    async def _route_first(self, chat_id: str, text: str) -> None:
+    async def _route_first(self, chat_id: str, text: str, seq: int | None = None) -> None:
         """Hand a new chat to the agent its first message is about.
 
         A chat opened with the general agent (or none) whose first line is,
@@ -5633,7 +5953,7 @@ class Server:
             return
         if (chat.get("agent_id") or "").split(":", 1)[-1] not in self.ROUTE_FROM:
             return
-        if self.db.tail_events(chat_id, ("message.user",), limit=1):
+        if self.db.first_message(chat_id) != seq:
             return
         home = self._account(chat.get("account_id"), chat["provider"]).home
         to = await asyncio.to_thread(agents.route, text, home, chat.get("cwd"))
@@ -5658,6 +5978,10 @@ class Server:
         failed = set()
         for m in self.db.deliveries():
             if m["chat_id"] in failed:
+                continue
+            if _pending_voice(m.get("attachments")):
+                self._start_voice(m["chat_id"], m["seq"])
+            if m["chat_id"] in getattr(self, "_voicing", {}):
                 continue
             try:
                 sess = self.sessions.get(m["chat_id"])
@@ -5693,12 +6017,17 @@ class Server:
         return {"chat": chat}
 
     async def h_chat_interrupt(self, dev: Device, d: dict) -> dict:
-        s = self.sessions.peek(d["chat_id"])
+        cid = d["chat_id"]
+        s = self.sessions.peek(cid)
         if s:
             await s.interrupt()
+            # A cancelled recording cannot hold the next send behind its decoder.
+            # A new receipt may already have arrived while the provider stopped.
+            if cid in getattr(self, "_voicing", {}) and not self.db.deliveries(cid, ("pending", "held")):
+                self._voicing.pop(cid).cancel()
         # Stop always works: a chat still drawn working with no turn behind
         # it is put back to idle now, not at the reaper's next round.
-        await self.sessions.settle(d["chat_id"])
+        await self.sessions.settle(cid)
         return {}
 
     async def h_chat_send_now(self, dev: Device, d: dict) -> dict:
@@ -5808,10 +6137,20 @@ class Server:
         if len(live) >= acct.MAX_LOGINS:
             raise Err("too_many_logins", "too many sign-ins are already in progress")
 
+        state: dict[str, Any] = {
+            "device_id": getattr(dev, "id", None), "ws": ws, "prompt": None, "done": None,
+            "done_at": 0.0, "replayed_done": False,
+        }
+
         async def emit(kind: str, payload: dict) -> None:
-            # Only the phone that asked; never written to the event table.
-            await self.send_to(ws, {"type": "event", "event": kind, "chat_id": None,
-                                    "seq": None, "data": payload, "ts": time.time()})
+            # Only the device that asked; never written to the event table.
+            if kind == "account.login.prompt":
+                state["prompt"] = payload
+            elif kind == "account.login.done":
+                state["done"] = payload
+                state["done_at"] = time.time()
+            await self.send_to(state["ws"], {"type": "event", "event": kind, "chat_id": None,
+                                             "seq": None, "data": payload, "ts": time.time()})
 
         email = str(d.get("email") or "").strip()[:200]
         method = str(d.get("method") or "").strip() or acct.default_method(a.provider)
@@ -5848,6 +6187,7 @@ class Server:
 
         s = acct.LoginSession(a, emit, email=email, method=method, api_key=key,
                               captchas=self.captchas, install=install, keep_key=keep_key)
+        s._login_state = state  # type: ignore[attr-defined]
         self.logins[a.id] = s
         await s.start()
         return {"started": True, "provider": a.provider, "needs_code": s.needs_code}
@@ -5867,12 +6207,40 @@ class Server:
         return a, ok, why
 
     @account_operation
-    async def h_account_login_submit(self, dev: Device, d: dict) -> dict:
+    async def h_account_login_submit(self, dev: Device, d: dict, ws: WebSocket | None = None) -> dict:
         s = self.logins.get(d.get("account_id", ""))
         if s is None or s.done:
             raise Err("no_pending_login", "no sign-in is waiting for a code")
+        state = getattr(s, "_login_state", None)
+        if ws is not None and state and state.get("device_id") == getattr(dev, "id", None):
+            state["ws"] = ws
         await s.submit_code(str(d.get("code") or ""))
         return {}
+
+    async def _replay_account_logins(self, dev: Device, ws: WebSocket) -> None:
+        dev_id = getattr(dev, "id", None)
+        logins = getattr(self, "logins", None)
+        if not dev_id or not logins:
+            return
+        now = time.time()
+        for s in list(logins.values()):
+            state = getattr(s, "_login_state", None)
+            if not state or state.get("device_id") != dev_id:
+                continue
+            old_ws = state.get("ws")
+            state["ws"] = ws
+            if old_ws is ws:
+                continue
+            if state.get("done") is not None:
+                if not state.get("replayed_done") and now - float(state.get("done_at") or 0) < 900:
+                    state["replayed_done"] = True
+                    await self.send_to(ws, {"type": "event", "event": "account.login.done",
+                                            "chat_id": None, "seq": None,
+                                            "data": state["done"], "ts": now})
+            elif not s.done and state.get("prompt") is not None:
+                await self.send_to(ws, {"type": "event", "event": "account.login.prompt",
+                                        "chat_id": None, "seq": None,
+                                        "data": state["prompt"], "ts": now})
 
     @account_operation
     async def h_account_login_cancel(self, dev: Device, d: dict) -> dict:
@@ -6809,7 +7177,7 @@ class Server:
         card = self.db.divan.get_card(str(d.get("item_id") or ""), agent=True)
         # An item of a product this caller may not know of is no item: said
         # before `may`, so the two refusals cannot tell a hidden one from none.
-        if card is None or not divanmod.sees(actor, self.db.divan.get_project(card["project_id"])):
+        if card is None or not divanmod.sees(actor, self.db.divan.get_project(card["project_id"]), card):
             raise Err("no_such_item", "no such item")
         if not divanmod.may(actor, action, card):
             raise Err("not_allowed", f"you may not {action} this item")
@@ -7534,6 +7902,8 @@ class Server:
             "default_lang": self.cfg.default_lang if self.cfg.default_lang in DEVICE_LANGS else None,
             "active_sessions": self.sessions.active_count(),
             "connected_devices": len(self.clients),
+            "total_chats": (totals := self.db.chat_totals() if hasattr(getattr(self, "db", None), "chat_totals") else (0, 0.0))[0],
+            "total_cost_usd": totals[1],
             "lan": list(self.lan_addrs),
             "versions": self._versions, "roots": self.cfg.allowed_roots,
             # Where a new chat opens when nothing more specific was chosen —
@@ -8490,16 +8860,36 @@ class ResidentHost(residentsmod.Host):
         self._rechecked: dict[str, float] = {}
 
     def can_run(self, resident: dict) -> bool:
-        # Any sign-in of the tool will do: a chat moves off one that is signed
-        # out (`_live_account`), so only having none at all stops a run.
+        # Any sign-in of the tool will do, or another tool's subscription when
+        # the pool is on and can carry this resident (`_pool_other_tool`).
         if self.s.cfg.demo:
             return True
         provider = resident.get("provider") or "claude"
-        return any(a.provider == provider and a.logged_in for a in self.s.accounts.values())
+        if any(a.provider == provider and a.logged_in for a in self.s.accounts.values()):
+            return True
+        pool = getattr(self.s, "pool", None)
+        if pool is None or not pool.settings.enabled:
+            return False
+        agent_id = resident.get("agent_id")
+        if agent_id == agents.CREATOR_ID:
+            return False
+        need_agent = bool(agent_id and not _agentless(agent_id) and agent_id != agent_memory.DIGEST_ID)
+        cwd = resident.get("cwd")
+        return any(
+            a.provider in ("claude", "codex", "gemini") and a.provider != provider
+            and a.logged_in and pool.allows_fallback(a.id)
+            and (not need_agent or agents.find(agent_id, a.home, cwd))
+            for a in self.s.accounts.values()
+        )
 
     async def recheck(self, providers: set[str]) -> None:
         now = time.time()
-        for provider in providers:
+        wanted = set(providers)
+        pool = getattr(self.s, "pool", None)
+        if pool is not None and pool.settings.enabled:
+            wanted.update(p for p in ("claude", "codex", "gemini")
+                          if any(a.provider == p for a in self.s.accounts.values()))
+        for provider in wanted:
             if now - self._rechecked.get(provider, 0.0) >= self.RECHECK_S:
                 self._rechecked[provider] = now
                 await self.s._first_signed_in(provider, set())

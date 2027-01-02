@@ -46,6 +46,7 @@ import { idOf } from '../lib/sessions';
 import type { DivanView, MergedCard, MergedProject } from '../lib/divan';
 import { EmptyState } from '../ui/divan';
 import { Sessions } from '../components/Sessions';
+import { isProductChat } from '../lib/chat-list';
 import { useFleet } from '../lib/fleet';
 import { today } from '../lib/today';
 import { PlaneBoard } from './Plane';
@@ -113,7 +114,7 @@ export function Overview({
   const day = useMemo(() => {
     if (!project) return [];
     const mine = Object.keys(project.ids).flatMap((k) => (hosts[k]?.chats ?? [])
-      .filter((c) => !!project.ids[k] && c.project_id === project.ids[k]));
+      .filter((c) => !!project.ids[k] && isProductChat(c, project.ids[k])));
     return today(mine, view.now);
   }, [project, hosts, view.now]);
   // The page inside a product that has a head of its own. A key that is
@@ -154,7 +155,8 @@ export function Overview({
       <div style={{ flex: 1, minWidth: 0, overflowY: 'auto' }}>
         <div className="dv-page">
           <Ticket
-            card={open} project={project} index={view.projects.indexOf(project)} now={view.now}
+            key={idOf(open)}
+            card={open} project={project} now={view.now}
             onProject={() => { onCard?.(null); onTab?.('overview'); }}
           />
           {/* No Composer here: a ticket's page talks to that ticket, through
@@ -192,7 +194,7 @@ export function Overview({
         )}
         {board && (
           <>
-            <PlaneBoard url={project.plane} />
+            <PlaneBoard url={project.plane} hostKey={project.planeHost ?? project.hosts[0] ?? Object.keys(project.ids)[0] ?? null} />
             {!!projectComposer && <div style={{ marginTop: 32 }}>{projectComposer}</div>}
           </>
         )}

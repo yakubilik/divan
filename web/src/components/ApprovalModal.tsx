@@ -1,6 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { ApprovalForm } from './ApprovalForm';
 import { structuredInput, type ApprovalResponse } from '../lib/approval-input';
+import { hostName, onAnyEvent, useFleet } from '../lib/fleet';
+import { useLogs } from '../lib/timeline';
 import { C, R } from '../lib/theme';
 import { Btn, Dot, Icon, P, mono } from '../ui/kit';
 import { Modal } from './Modal';
@@ -29,6 +32,91 @@ export interface Pending {
 const GONE = ['no_pending_approval', 'approval_expired', 'approval_dropped',
   'approval_cancelled', 'approval_answered'];
 export const isGone = (e: any): boolean => GONE.includes(e?.code);
+
+/** Approvals from every paired computer, not only the chat on screen: filled
+ *  from live events and from a cold-start read of any chat already waiting. */
+export function useApprovalQueue() {
+  const { hosts, order } = useFleet(useShallow((s) => ({ hosts: s.hosts, order: s.order })));
+  const [pending, setPending] = useState<Pending[]>([]);
+  // Closed by hand: the chat still shows it, the dialog does not raise it again.
+  const dismissed = useRef(new Set<string>());
+
+  useEffect(() => onAnyEvent((key, ev) => {
+    if (!ev.chat_id) return;
+    if (ev.event === 'approval.request') {
+      const d: any = ev.data ?? {};
+      const slot = useFleet.getState().hosts[key];
+      setPending((q) => (
+        q.some((p) => p.requestId === d.request_id) ? q : [...q, {
+          hostKey: key, hostName: slot ? hostName(slot) : key,
+          chatId: ev.chat_id!, requestId: d.request_id, tool: d.tool ?? '?',
+          input: d.input ?? {}, preview: d.preview ?? '', danger: !!d.danger,
+          reason: d.reason ?? null, ts: ev.ts,
+        }]
+      ));
+    }
+    if (ev.event === 'approval.resolved') {
+      const rid = (ev.data as any)?.request_id;
+      setPending((q) => q.filter((p) => p.requestId !== rid));
+    }
+  }), []);
+
+  const waiting = useMemo(() => order.flatMap((k) =>
+    (hosts[k]?.chats ?? [])
+      .filter((c) => c.status === 'awaiting_approval')
+      .map((c) => `${k}/${c.id}`)), [hosts, order]);
+
+  const waitingLogs = useLogs(useShallow((s) => waiting.map((id) => s.logs[id])));
+  useEffect(() => {
+    const releases = waiting.map((id) => {
+      const split = id.lastIndexOf('/');
+      return useLogs.getState().retain(id.slice(0, split), id.slice(split + 1));
+    });
+    return () => { for (const release of releases) release(); };
+  }, [waiting.join('\n')]);
+
+  useEffect(() => {
+    for (let i = 0; i < waiting.length; i++) {
+      const id = waiting[i];
+      const [hostKey, chatId] = [id.slice(0, id.lastIndexOf('/')), id.slice(id.lastIndexOf('/') + 1)];
+      const existing = waitingLogs[i];
+      if (!existing || pending.some((p) => p.hostKey === hostKey && p.chatId === chatId)) continue;
+      const slot = useFleet.getState().hosts[hostKey];
+      const open = existing.items.filter((it: any) => it.kind === 'approval' && it.decision == null
+        && existing.pending.includes(it.requestId) && !dismissed.current.has(it.requestId));
+      if (!open.length) continue;
+      setPending((q) => {
+        const add = open
+          .filter((it: any) => !q.some((p) => p.requestId === it.requestId))
+          .map((it: any) => ({
+            hostKey, hostName: slot ? hostName(slot) : hostKey, chatId,
+            requestId: it.requestId, tool: it.tool, input: it.input, preview: it.preview,
+            danger: it.danger, reason: it.reason, ts: it.ts,
+          }));
+        return add.length ? [...q, ...add] : q;
+      });
+    }
+  }, [waiting, waitingLogs, pending]);
+
+  const resolve = useCallback((requestId: string) => {
+    setPending((q) => q.filter((p) => p.requestId !== requestId));
+  }, []);
+  const dismiss = useCallback((requestId: string) => {
+    dismissed.current.add(requestId);
+    setPending((q) => q.filter((p) => p.requestId !== requestId));
+  }, []);
+  const undismiss = useCallback((requestId: string) => {
+    dismissed.current.delete(requestId);
+  }, []);
+
+  return {
+    pending,
+    blocking: pending.find((p) => p.danger) ?? null,
+    resolve,
+    dismiss,
+    undismiss,
+  };
+}
 
 function Line({ label, value, right }: { label: string; value: string; right?: string }) {
   return (

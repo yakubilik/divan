@@ -7,7 +7,9 @@
  *  a ticket with runs behind the card at `/p/quire/c/k1`, and `window.__runEnds()`
  *  ends the run that is going. `'states'` is the busy computer with an agent
  *  living on it in every state the roster draws, and a product with one agent
- *  running that the daemon counted but sent no row for. Every request a screen makes of the computer is
+ *  running that the daemon counted but sent no row for; its first chat's last
+ *  turn finished with its figures, and a fourth chat's finished with none.
+ *  Every request a screen makes of the computer is
  *  answered here and recorded on `window.__asked`.
  *
  *  The company board (`board-fixture.js`) is the admin's, with `'member'`
@@ -74,7 +76,8 @@ const studioSlot = bare
   ? { ...base, chats: [], groups: [], limits: {} }
   : { ...base, chats: [chat({ project_id: 'p-quire', updated_at: at - 60 }),
                       chat({ id: 'c2', title: 'Safari login', status: 'running', updated_at: at - 120 }),
-                      chat({ id: 'c3', title: 'Invoice PDF', status: 'awaiting_approval', updated_at: at - 180 })] };
+                      chat({ id: 'c3', title: 'Invoice PDF', status: 'awaiting_approval', updated_at: at - 180 }),
+                      ...(fixture === 'states' ? [chat({ id: 'c4', title: 'Release notes', updated_at: at - 240 })] : [])] };
 /** One resident in each state a roster line can be in (`'states'` only). */
 const PRESENCE = ['paused', 'needs_you', 'thinking', 'working', 'failed', 'news', 'resting', 'idle'];
 const FACES = ['Ada Mellow', 'Bora Finch', 'Cem Lark', 'Deniz Wren', 'Ece Robin', 'Fuat Heron', 'Gaye Swift', 'Halil Crane'];
@@ -221,9 +224,22 @@ useDivanStore.setState({
     mini: bare ? silent(null, 'connection refused') : silent(answered(mini() as any, at - 3 * 3600), 'connection refused'),
   },
 });
+const log = (list: any[]) => ({ items: list, seq: list.length, busy: false, pending: [], loading: false, error: null, truncated: false });
+/** `'states'`: a turn that ended and reported what it used, and one that
+ *  ended without a figure, which is what a chat's tile says each with. */
+const finished = () => [...items().filter((it) => it.kind !== 'error' && it.kind !== 'turn'),
+  { kind: 'turn', id: 'i9', ts: at - 90, costUsd: 0.41, durationMs: 41000, numTurns: 3, stopReason: null,
+    usage: { input_tokens: 800, output_tokens: 1240 } }];
+const unfigured = () => [
+  { kind: 'user', id: 'n1', ts: at - 260, text: 'Write the release notes.', attachments: [], queued: false },
+  { kind: 'assistant', id: 'n2', ts: at - 250, segment: 0, text: 'They are in NOTES.md.', done: true },
+  { kind: 'turn', id: 'n3', ts: at - 240, costUsd: null, durationMs: null, usage: {}, numTurns: 1, stopReason: null },
+];
 if (!bare) {
   useLogs.setState({
-    logs: { 'studio/c1': { items: items(), seq: 8, busy: false, pending: [], loading: false, error: null, truncated: false } } as any,
+    logs: (fixture === 'states'
+      ? { 'studio/c1': log(finished()), 'studio/c4': log(unfigured()) }
+      : { 'studio/c1': { ...log(items()), seq: 8 } }) as any,
   });
 }
 

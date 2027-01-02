@@ -22,7 +22,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { onAnyEvent, useFleet } from '../lib/fleet';
+import { onAnyEvent, onAnyStatus, useFleet } from '../lib/fleet';
 import { capPoints, inputQueue, swipeToScroll, typedActions, type CapPoint } from '../lib/captcha';
 import type { Item } from '../lib/timeline';
 import { errText, t, type Key } from '../lib/i18n';
@@ -49,6 +49,134 @@ export function where(url?: string): string {
     if ((u.protocol === 'https:' || u.protocol === 'http:') && u.hostname) return u.hostname;
   } catch { /* not an address */ }
   return t('wordUnknown');
+}
+
+/** A handover open in a chat, on one computer. */
+export interface Hand { hostKey: string; id: string; chatId: string; reason: string; place: string }
+
+/** Handovers already seen in their chat or dismissed from the sheet, kept as
+ *  `${hostKey}/${id}` so a closed or visited one does not pop up over another
+ *  page or after a reload. */
+const HANDOVER_SEEN_KEY = 'rac.handover.seen';
+const HANDOVER_SEEN_MAX = 50;
+export const handKey = (hostKey: string, id: string) => `${hostKey}/${id}`;
+
+function loadSeenHands(): Set<string> {
+  try {
+    const raw = localStorage.getItem(HANDOVER_SEEN_KEY);
+    const list = raw ? JSON.parse(raw) : null;
+    return new Set(Array.isArray(list) ? list.filter((k): k is string => typeof k === 'string').slice(-HANDOVER_SEEN_MAX) : []);
+  } catch { return new Set(); }
+}
+
+function saveSeenHands(seen: Set<string>): void {
+  try { localStorage.setItem(HANDOVER_SEEN_KEY, JSON.stringify([...seen].slice(-HANDOVER_SEEN_MAX))); } catch { /* private mode */ }
+}
+
+/** Handovers across every paired computer: shown over the screen unless their
+ *  chat is the one being read or a dangerous approval is blocking, with a
+ *  browser notification when the tab is hidden. */
+export function useHandovers(
+  reading: { hostKey: string; chatId: string } | null,
+  onOpenChat: (hostKey: string, chatId: string) => void,
+  blocked: boolean,
+) {
+  const [hands, setHands] = useState<Hand[]>([]);
+  const [seenHands, setSeenHands] = useState(loadSeenHands);
+  const seenHandsRef = useRef(seenHands);
+  seenHandsRef.current = seenHands;
+  const readingRef = useRef(reading);
+  readingRef.current = reading;
+  const openRef = useRef(onOpenChat);
+  openRef.current = onOpenChat;
+
+  const updateSeenHands = useCallback((fn: (cur: Set<string>) => Set<string>) => {
+    setSeenHands((cur) => {
+      const next = fn(cur);
+      if (next === cur) return cur;
+      seenHandsRef.current = next;
+      saveSeenHands(next);
+      return next;
+    });
+  }, []);
+
+  const seeHands = useCallback((keys: string[]) => {
+    if (!keys.length) return;
+    updateSeenHands((cur) => {
+      let next: Set<string> | null = null;
+      for (const k of keys) {
+        if (!cur.has(k)) {
+          next ??= new Set(cur);
+          next.add(k);
+        }
+      }
+      return next ?? cur;
+    });
+  }, [updateSeenHands]);
+
+  useEffect(() => {
+    if (!reading) return;
+    seeHands(hands
+      .filter((h) => h.hostKey === reading.hostKey && h.chatId === reading.chatId)
+      .map((h) => handKey(h.hostKey, h.id)));
+  }, [hands, reading?.hostKey, reading?.chatId, seeHands]);
+
+  useEffect(() => {
+    let alive = true;
+    const hand = (hostKey: string, d: any): Hand => ({
+      hostKey, id: String(d.id), chatId: String(d.chat_id), reason: d.reason ?? 'captcha', place: where(d.url),
+    });
+    const ask = (key: string) => {
+      const before = new Set([...seenHandsRef.current].filter((k) => k.slice(0, k.lastIndexOf('/')) === key));
+      useFleet.getState().call<{ handovers?: any[] }>(key, 'handover.list', {}).then((r) => {
+        if (!alive || !Array.isArray(r?.handovers)) return;
+        const open = r.handovers.filter((h) => h?.id && h.chat_id && h.state === 'open');
+        const openKeys = new Set(open.map((h) => handKey(key, String(h.id))));
+        const onScreen = open
+          .filter((h) => readingRef.current?.hostKey === key && readingRef.current?.chatId === String(h.chat_id))
+          .map((h) => handKey(key, String(h.id)));
+        updateSeenHands((cur) => {
+          let changed = false;
+          const next = new Set<string>();
+          for (const k of cur) {
+            if (before.has(k) && !openKeys.has(k)) { changed = true; continue; }
+            next.add(k);
+          }
+          for (const k of onScreen) {
+            if (!next.has(k)) { next.add(k); changed = true; }
+          }
+          return changed ? next : cur;
+        });
+        setHands((q) => [...q.filter((h) => h.hostKey !== key), ...open.map((h) => hand(key, h))]);
+      }).catch(() => { /* a computer from before handovers */ });
+    };
+    const offEvents = onAnyEvent((key, ev) => {
+      const d: any = ev.data;
+      if (ev.event !== 'captcha' || !d?.id || !d.chat_id) return;
+      const id = String(d.id), chatId = String(d.chat_id);
+      if (d.what !== 'open') { setHands((q) => q.filter((h) => !(h.hostKey === key && h.id === id))); return; }
+      if (readingRef.current?.hostKey === key && readingRef.current?.chatId === chatId) {
+        seeHands([handKey(key, id)]);
+      }
+      setHands((q) => (q.some((h) => h.hostKey === key && h.id === id) ? q : [...q, hand(key, d)]));
+      if (document.hidden && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        const shown = new Notification(t(HO_TITLE[reasonOf(d.reason)]), { body: where(d.url), tag: `handover-${id}` });
+        shown.onclick = () => { window.focus(); openRef.current(key, chatId); shown.close(); };
+      }
+    });
+    for (const key of useFleet.getState().order) {
+      if (useFleet.getState().hosts[key]?.status === 'online') ask(key);
+    }
+    const offStatus = onAnyStatus((key, status) => {
+      if (status === 'online') ask(key);
+    });
+    return () => { alive = false; offEvents(); offStatus(); };
+  }, [seeHands, updateSeenHands]);
+
+  const handing = blocked ? null : hands.find((h) => !seenHands.has(handKey(h.hostKey, h.id))
+    && !(reading && reading.hostKey === h.hostKey && reading.chatId === h.chatId)) ?? null;
+
+  return { handing, seeHand: (hostKey: string, id: string) => seeHands([handKey(hostKey, id)]) };
 }
 
 interface Frame {

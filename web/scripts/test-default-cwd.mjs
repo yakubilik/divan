@@ -24,8 +24,10 @@
  *       once, where nobody chose one there, and the phone then opens in it.
  *
  *  Needs the daemon's Python (PY, else daemon/.venv312, else
- *  ~/projects/divan/daemon/.venv312, else python3). Without one the run says
- *  SKIP; `--require-daemon` makes that a failure.
+ *  ~/projects/divan/daemon/.venv312, else python3). With no interpreter, or
+ *  one the peer says lacks the daemon's dependencies, the run says SKIP;
+ *  `--require-daemon` makes that a failure. A peer that starts and then
+ *  exits before it is up is a daemon that does not start: always a failure.
  */
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -97,6 +99,9 @@ function python() {
     join(homedir(), 'projects/divan/daemon/.venv312/bin/python')];
   return cands.find((c) => c && existsSync(c)) ?? 'python3';
 }
+/** The peer's first line, or why there is none: `skip` is an interpreter that
+ *  cannot run the daemon (none at all, or one without its dependencies), and
+ *  a rejection is a peer that started and died. */
 function startPeer() {
   return new Promise((ok, no) => {
     const proc = spawn(python(), [join(repo, 'daemon/scripts/default_cwd_peer.py')], { stdio: ['pipe', 'pipe', 'pipe'] });
@@ -107,8 +112,10 @@ function startPeer() {
       if (line) ok({ ...JSON.parse(line), proc });
     });
     proc.stderr.on('data', (d) => { err += d; });
-    proc.on('error', no);
-    proc.on('exit', (code) => no(new Error(`default_cwd_peer exited ${code}: ${err.slice(-800)}`)));
+    proc.on('error', (e) => ok({ skip: `no ${python()} to run it (${e.code ?? e.message})` }));
+    // `close`, not `exit`: the streams are read to the end first, so a skip line
+    // printed just before the exit is not taken for a crash.
+    proc.on('close', (code) => no(new Error(`default_cwd_peer exited ${code}: ${err.slice(-800)}`)));
   });
 }
 
@@ -116,7 +123,11 @@ let peer;
 try {
   peer = await startPeer();
 } catch (e) {
-  const msg = `default folder, two clients: SKIP, no daemon to drive (${String(e.message).slice(0, 200)})`;
+  console.error(`✗ default folder, two clients: the daemon did not start (${String(e.message).slice(0, 1200)})`);
+  process.exit(1);
+}
+if (peer.skip) {
+  const msg = `default folder, two clients: SKIP, no daemon to drive (${String(peer.skip).slice(0, 200)})`;
   if (process.argv.includes('--require-daemon')) { console.error(`✗ ${msg}`); process.exit(1); }
   console.log(msg);
   process.exit(0);

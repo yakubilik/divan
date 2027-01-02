@@ -107,9 +107,8 @@ export const ON_COLOUR = '#FFFFFF';
 // ── the marks a project and an executor are drawn with ───────────────────────
 
 /** A project's monogram ground. Monograms are colourless — the letter on the
- *  second surface — because projects are told apart by name, not by colour.
- *  `index` is still taken so that a caller holding a list need not change. */
-export function monogram(t: Tokens, _name: string, _index?: number | null): string {
+ *  second surface — because projects are told apart by name, not by colour. */
+export function monogram(t: Tokens, _name: string): string {
   return t.s2;
 }
 

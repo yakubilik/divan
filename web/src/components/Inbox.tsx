@@ -7,12 +7,13 @@
  *  the ticket. Opening the list is also where the browser is asked whether
  *  the panel may raise notifications of its own: a permission asked for on
  *  page load is a permission refused. */
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { KIND_WORD, isNew, unread, useInbox, type Notice } from '../lib/inbox';
-import { T, SHADOW } from '../lib/theme';
+import { T } from '../lib/theme';
 import { P, mono } from '../ui/kit';
 import { uptime } from '../lib/format';
 import { t } from '../lib/i18n';
+import { TopPopover } from './TopPopover';
 
 const KIND_TONE: Record<string, string> = { done: T.run, blocked: T.amber, failed: T.red };
 
@@ -21,41 +22,11 @@ export function InboxBell({ onOpen }: { onOpen: (n: Notice) => void }) {
   const seen = useInbox((s) => s.seen);
   const markSeen = useInbox((s) => s.markSeen);
   const [open, setOpen] = useState(false);
-  const [, setTick] = useState(0);
   // What had been seen before this opening: the rows newer than it are the
   // ones marked, for as long as the list stays open. Opening marks them seen,
   // so the next opening shows them plain.
   const [was, setWas] = useState<Record<string, number>>(seen);
-  const box = useRef<HTMLDivElement>(null);
   const count = unread(items, seen);
-
-  useEffect(() => {
-    if (!open) return;
-    const away = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) setOpen(false); };
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
-    const fit = () => setTick((n) => n + 1);
-    window.addEventListener('mousedown', away);
-    window.addEventListener('keydown', esc);
-    window.addEventListener('resize', fit);
-    return () => {
-      window.removeEventListener('mousedown', away);
-      window.removeEventListener('keydown', esc);
-      window.removeEventListener('resize', fit);
-    };
-  }, [open]);
-
-  const panelPos = (): React.CSSProperties => {
-    const r = box.current?.getBoundingClientRect();
-    if (!r || !r.width || typeof window === 'undefined' || !window.innerWidth) {
-      return { position: 'absolute', right: 0, top: 'calc(100% + 8px)', width: 440, maxWidth: 'calc(100vw - 24px)', maxHeight: '70vh' };
-    }
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const width = Math.min(440, Math.max(0, vw - 24));
-    const left = Math.max(12, Math.min(r.right - width, vw - width - 12));
-    const top = Math.max(12, Math.min(r.bottom + 8, vh - 12));
-    return { position: 'fixed', left, top, width, maxHeight: Math.max(0, Math.min(Math.round(vh * 0.7), vh - top - 12)) };
-  };
 
   const toggle = () => {
     const next = !open;
@@ -71,31 +42,32 @@ export function InboxBell({ onOpen }: { onOpen: (n: Notice) => void }) {
   const now = Date.now() / 1000;
 
   return (
-    <div ref={box} style={{ position: 'relative', flex: 'none' }}>
-      {/* Drawn like the line's place buttons: an icon, the word (folded away
-          on a narrow window), and the count with an amber dot when it has one. */}
-      <button type="button" className="dv-btn dv-btn--ghost dv-hit" data-inbox=""
-        aria-expanded={open} aria-label={count ? t('inboxInboxNew', { count }) : t('inboxInbox')}
-        title={count ? t('inboxNewFromTheQueue', { count }) : t('inboxWhatTheQueueSent')}
-        onClick={toggle}>
-        {/* The count is a badge on the bell, not words after it: the bell is
-            the same width with or without one, so its arriving moves nothing
-            else on the line. */}
-        <span className="dv-badged">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d={P.bell} /></svg>
-          {!!count && <span className="dv-badge" aria-hidden="true">{count > 99 ? '99+' : count}</span>}
-        </span>
-        <span className="sys-word">{t('inboxInbox')}</span>
-      </button>
-      {open && (
-        <div role="dialog" aria-label={t('inboxInbox')} style={{
-          ...panelPos(), zIndex: 40,
-          overflowY: 'auto', borderRadius: 14, background: T.s1,
-          boxShadow: SHADOW.drawer, padding: 6, boxSizing: 'border-box',
-        }}>
-          {!items.length && (
-            <div style={{ padding: 16, fontSize: 13, color: T.ink3 }}>{t('inboxNothingFromTheQueue')}</div>
-          )}
+    <TopPopover
+      open={open}
+      onClose={() => setOpen(false)}
+      width={440}
+      label={t('inboxInbox')}
+      button={(
+        /* Drawn like the line's place buttons: an icon, the word (folded away
+           on a narrow window), and the count with an amber dot when it has one. */
+        <button type="button" className="dv-btn dv-btn--ghost dv-hit" data-inbox=""
+          aria-expanded={open} aria-label={count ? t('inboxInboxNew', { count }) : t('inboxInbox')}
+          title={count ? t('inboxNewFromTheQueue', { count }) : t('inboxWhatTheQueueSent')}
+          onClick={toggle}>
+          {/* The count is a badge on the bell, not words after it: the bell is
+              the same width with or without one, so its arriving moves nothing
+              else on the line. */}
+          <span className="dv-badged">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d={P.bell} /></svg>
+            {!!count && <span className="dv-badge" aria-hidden="true">{count > 99 ? '99+' : count}</span>}
+          </span>
+          <span className="sys-word">{t('inboxInbox')}</span>
+        </button>
+      )}
+    >
+      {!items.length && (
+        <div style={{ padding: 16, fontSize: 13, color: T.ink3 }}>{t('inboxNothingFromTheQueue')}</div>
+      )}
           {items.map((n, i) => {
             const fresh = isNew(n, was);
             const tone = KIND_TONE[n.kind] ?? T.ink2;
@@ -154,8 +126,6 @@ export function InboxBell({ onOpen }: { onOpen: (n: Notice) => void }) {
               </button>
             );
           })}
-        </div>
-      )}
-    </div>
+    </TopPopover>
   );
 }

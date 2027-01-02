@@ -170,7 +170,9 @@ the code:
    sends one push; the same occurrence never delivers twice, across a restart
    too.
 3. A failed run is recorded as `failed` and says so once per failure streak;
-   ten failures in a row switch the routine off with one last message.
+   ten failures in a row switch the routine off with one last message. A
+   one-off that fails says so at once and is tried again twice, and giving
+   up is said too.
 4. After downtime, a missed occurrence inside the grace window fires once;
    outside it, it is skipped with one `skipped` row, never replayed N times.
 5. No check runs inside quiet hours; a `task` routine (one the owner asked for

@@ -32,6 +32,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -239,10 +240,50 @@ def classify_reply(text: str) -> tuple[str, str]:
     return "bad", ""
 
 
+#: The site configuration `divan-people install` writes on a computer set up
+#: for several people (ops/people); `DIVAN_PEOPLE_CONF` names another, as for
+#: the site's own tools.
+SITE_CONF = Path("/etc/divan-people/site.conf")
+
+
+def _site_browser() -> str | None:
+    """On a computer set up for several people, the browser the site gives
+    them (`CHROME` in its configuration): a wrapper that keeps a browser's
+    DevTools port in this user's own firewalled span. "" when the computer is
+    set up so but names none that can be trusted; None when it is not."""
+    env = os.environ.get("DIVAN_PEOPLE_CONF", "").strip()
+    conf = Path(env) if env and os.getuid() != 0 else SITE_CONF
+    try:
+        if conf == SITE_CONF:
+            # Root's alone, like the site's own tools read it.
+            for p in (conf.parent, conf):
+                st = os.lstat(p)
+                if st.st_uid != 0 or st.st_mode & 0o022 or stat.S_ISLNK(st.st_mode):
+                    return ""
+        text = conf.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return ""
+    m = re.search(r"^CHROME='(/[^']*)'$", text, re.M)
+    return m.group(1) if m else ""
+
+
 def find_browser() -> str | None:
-    """A Chromium-family browser to drive, or None."""
+    """A Chromium-family browser to drive, or None.
+
+    The sign-in browser runs with a DevTools port, which any local process may
+    open. On a computer set up for several people only the site's wrapper is
+    used, which keeps that port where nobody else can reach it; without it,
+    no browser, and the sign-in goes by the phone as it would anyway."""
     env = os.environ.get("DIVAN_BROWSER")
     cands = [env] if env else []
+    site = _site_browser()
+    if site is not None:
+        for c in [*cands, site]:
+            if c and os.path.isfile(c) and os.access(c, os.X_OK):
+                return c
+        return None
     cands += ["/opt/browsers/chrome-bin"]
     if sys.platform == "darwin":
         for app in ("Google Chrome", "Google Chrome for Testing", "Chromium", "Microsoft Edge", "Brave Browser"):

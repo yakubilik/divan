@@ -135,7 +135,7 @@ function RecentRow({ board, item }: { board: BoardSnapshot; item: BoardItem }) {
   );
 }
 
-export function Summary({ board, live, project, onOpen, onComplete, onKind, onOpenItem, onMeeting }: PlanProps & {
+export function Summary({ board, project, onOpen, onComplete, onKind, onOpenItem, onMeeting }: Omit<PlanProps, 'live'> & {
   onComplete: (s: BoardSprint) => void;
   /** The backlog, showing only that kind. */
   onKind: (kind: BoardKind) => void;
@@ -155,7 +155,6 @@ export function Summary({ board, live, project, onOpen, onComplete, onKind, onOp
   const kinds = KINDS.map((k) => [k, items.filter((i) => kindOf(i) === k).length] as const).filter(([, n]) => n > 0);
   const people = new Map(board.people.map((p) => [p.key, p.name]));
   const n = tally(inSprint);
-  void live;
   return (
     <div className="dv-cb-summary" onClick={opener(onOpen)}>
       <div className="col">

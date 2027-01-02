@@ -33,7 +33,6 @@ import mimetypes
 import os
 import re
 import shlex
-import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,9 +41,10 @@ from urllib.parse import unquote, urlparse
 
 from ..errors import Err
 from ..security import asked, destructive_reason, prints_secret, redact
-from .. import accounts as acct, legacy, tools, widgets
-from ..config import machine_home
-from .base import Provider, ProviderConfig, TurnResult, is_auth_failure
+from .. import accounts as acct, legacy, preamble as preamble_mod, tools, widgets
+from .. import attachments as attachmod
+from ..config import machine_home, owner_only, resolve_home
+from .base import Provider, ProviderConfig, TurnResult, is_auth_failure, person_language
 from .strength import version
 
 log = logging.getLogger("rac.gemini")
@@ -224,6 +224,27 @@ def _default_model() -> str:
     return FALLBACK_MODELS[0]["id"]
 
 
+def _probe_dir() -> Path | None:
+    """An owner-only folder in the daemon's home for `agy` commands that run
+    outside a chat (`agy models`)."""
+    try:
+        home = resolve_home()
+        home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        owner_only(home, 0o700)
+        work = home / "probe"
+        work.mkdir(mode=0o700, parents=True, exist_ok=True)
+        owner_only(work, 0o700)
+        if hasattr(os, "getuid"):
+            st = work.stat()
+            if st.st_uid != os.getuid() or (st.st_mode & 0o077):
+                return None
+    except OSError:
+        return None
+    if agy_customizations(str(work)):
+        return None
+    return work
+
+
 async def live_models(account: acct.Account | None = None, timeout: float = 30) -> list[dict] | None:
     """`agy models` for a signed-in account: no model turn. Its Gemini models
     only, each with its thinking level in its id: the Claude models agy also
@@ -233,8 +254,12 @@ async def live_models(account: acct.Account | None = None, timeout: float = 30) 
     cli = await tools.find_cli_async("gemini")
     if not cli or account is None:
         return None
+    work = _probe_dir()
+    if work is None:
+        log.warning("agy models skipped: private probe folder is unavailable")
+        return None
     proc = await asyncio.create_subprocess_exec(
-        cli, "models", cwd=tempfile.gettempdir(), env=acct.agy_env(account),
+        cli, "models", cwd=str(work), env={**acct.agy_env(account), "TMPDIR": str(work)},
         stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL)
     try:
@@ -282,6 +307,7 @@ PATH_KEYS = ("TargetFile", "AbsolutePath", "Path", "FilePath", "File", "Notebook
 INPUT_KEYS = ("Input", "Code", "Script", "Javascript", "input", "code")
 URL_KEYS = ("Url", "URL", "url")
 MCP_KEYS = (("ServerName", "server_name", "Server", "server"), ("ToolName", "tool_name", "Tool", "tool"))
+MCP_TOOLS = frozenset({"mcp", "mcp_tool", "call_mcp_tool", "use_mcp_tool"})
 # agy's tools that run something, and those that change a file, by name, for a
 # call whose kind does not say so.
 COMMAND_TOOLS = frozenset({"run_command", "send_command_input", "run_workflow", "notebook_execution",
@@ -289,9 +315,34 @@ COMMAND_TOOLS = frozenset({"run_command", "send_command_input", "run_workflow", 
 FILE_TOOLS = frozenset({"write_to_file", "write_file", "edit_file", "replace_file_content",
                         "multi_replace_file_content", "sed_file", "notebook_edit"})
 WRITE_TOOLS = frozenset({"write_to_file", "write_file"})
+TOOL_EXEC_KEYS: dict[str, tuple[str, ...]] = {
+    "run_command": ("CommandLine",),
+    "send_command_input": ("Input",),
+    "run_workflow": ("Script", "ScriptPath"),
+    "notebook_execution": ("Code", "Script", "Input"),
+    "execute_browser_javascript": ("Javascript", "Code", "Script"),
+}
+TOOL_DIR_KEYS: dict[str, tuple[str, ...]] = {
+    "run_command": ("Cwd",),
+    "run_workflow": ("Cwd",),
+}
+TOOL_FILE_KEYS: dict[str, tuple[str, ...]] = {
+    "write_file": ("Path",),
+    "edit_file": ("Path",),
+    "write_to_file": ("TargetFile", "Path"),
+    "replace_file_content": ("TargetFile", "Path"),
+    "multi_replace_file_content": ("TargetFile", "Path"),
+    "sed_file": ("TargetFile", "Path"),
+    "notebook_edit": ("NotebookPath", "TargetFile", "Path"),
+}
+_ALL_EXEC_KEYS = frozenset({*COMMAND_KEYS, *INPUT_KEYS, "ScriptPath"})
+_ALL_FILE_KEYS = frozenset(PATH_KEYS)
+_ALL_MCP_KEYS = frozenset({*MCP_KEYS[0], *MCP_KEYS[1]})
 # Tools that launch asynchronous background work and return immediately while
 # keeping the ACP turn open waiting for a reactive wakeup notification.
 BACKGROUND_WAKE_TOOLS = frozenset({"invoke_subagent", "schedule", "run_workflow", "swarm"})
+_SCHEDULE_TITLE_RE = re.compile(r"\bschedule\b[^(]*\((\d+(?:\.\d+)?)\s*([smhd]?)\)", re.I)
+_UNIT_SECONDS = {"": 1.0, "s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
 # The kinds of call that only look. They pass without the hooks, which guard
 # what acts; everything else is judged by them, with what it acts on.
 LOOK_KINDS = ("read", "search", "fetch", "think")
@@ -302,6 +353,7 @@ LOOK_KINDS = ("read", "search", "fetch", "think")
 # servers), and a hook may answer a tool call itself, past Divan.
 AGY_CUSTOM_DIRS = (".agents", ".agent", "_agents", "_agent")
 AGY_CODE_FILES = ("hooks.json", "plugins.json", "plugins", "mcp_config.json", "mcp.json")
+_AGY_FILE_PARTS = frozenset({*AGY_CUSTOM_DIRS, ".gemini", "antigravity-cli", "antigravity-oauth-token"})
 # A command that names an agy account's own folder: a hook or MCP server
 # written there would run in every later session on the account. Non-path
 # substrings like `rac.gemini` or `rac\.gemini` must not match `.gemini`.
@@ -310,7 +362,8 @@ AGY_DIR_RE = re.compile(
     r"(?:\[\.\]gemini(?:\b|$)|\.(?:gemini(?:\b|$)|gem[*?\[{]|g[*?\[{][A-Za-z0-9*?\[\]{}-]*mini"
     r"|[*?\[][A-Za-z0-9*?\[\]-]*emini))"
     r"|antigravity-(?:cli|oauth-token)"
-    r"|accounts/gemini-"
+    r"|accounts/gemini-",
+    re.IGNORECASE,
 )
 _ANSI_C_STR_RE = re.compile(r"\$'((?:\\.|[^'\\])*)'")
 _ANSI_C_ESC_RE = re.compile(
@@ -412,13 +465,15 @@ def _raw_mentions_agy(s: str, agy_variants: tuple[str, ...]) -> bool:
         return False
     if AGY_DIR_RE.search(s):
         return True
+    low = s.lower()
     for v in agy_variants:
-        idx = s.find(v)
+        vlow = v.lower()
+        idx = low.find(vlow)
         while idx != -1:
-            end = idx + len(v)
-            if end == len(s) or not (s[end].isalnum() or s[end] in "_-"):
+            end = idx + len(vlow)
+            if end == len(low) or not (low[end].isalnum() or low[end] in "_-"):
                 return True
-            idx = s.find(v, idx + 1)
+            idx = low.find(vlow, idx + 1)
     return False
 
 
@@ -765,21 +820,22 @@ def _is_valid_brain_path(
         if not cwd or ".." in cwd.replace("\\", "/").split("/"):
             return False
         expanded = os.path.join(_expand_home_prefix(cwd), expanded)
+    brain_low = brain_real.lower()
     glob_hit = re.search(r"[*?\[{]", expanded)
     if glob_hit is not None:
         prefix = expanded[: glob_hit.start()]
         slash = prefix.rfind("/")
         if slash <= 0:
             return False
-        prefix_real = os.path.realpath(prefix[:slash])
-        if not (prefix_real == brain_real or prefix_real.startswith(brain_real + os.sep)):
+        prefix_low = os.path.realpath(prefix[:slash]).lower()
+        if not (prefix_low == brain_low or prefix_low.startswith(brain_low + os.sep)):
             return False
-        full_real = os.path.realpath(expanded)
-        return full_real.startswith(brain_real + os.sep)
-    full_real = os.path.realpath(expanded)
+        full_low = os.path.realpath(expanded).lower()
+        return full_low.startswith(brain_low + os.sep)
+    full_low = os.path.realpath(expanded).lower()
     if allow_root:
-        return full_real == brain_real or full_real.startswith(brain_real + os.sep)
-    return full_real.startswith(brain_real + os.sep)
+        return full_low == brain_low or full_low.startswith(brain_low + os.sep)
+    return full_low.startswith(brain_low + os.sep)
 
 
 def _is_safe_brain_command(
@@ -941,12 +997,29 @@ def _touches_agy_config(cmd: str, agy_dir: str | None = None, cwd: str | None = 
     return not _is_safe_brain_command(cmd, agy_dir, agy_variants, cwd)
 
 
+def _file_touches_agy(file_path: str, agy_dir: str | None) -> bool:
+    if not file_path:
+        return False
+    if {part.lower() for part in Path(file_path).parts} & _AGY_FILE_PARTS:
+        return True
+    variants = tuple(dict.fromkeys([
+        *_agy_dir_variants(agy_dir),
+        *_agy_dir_variants(str(machine_home("gemini"))),
+    ]))
+    return (
+        _raw_mentions_agy(file_path, variants)
+        or _raw_mentions_agy(os.path.realpath(file_path), variants)
+    )
+
+
 def agy_customizations(*folders: str) -> list[str]:
     """The files in and above `folders` through which agy would run a
     workspace's own code in a session: each folder and those above it up to
     its repository's root, or the folder alone outside a repository (as agy
     reads them)."""
     found: list[str] = []
+    custom_low = frozenset(AGY_CUSTOM_DIRS)
+    code_low = frozenset(n.lower() for n in AGY_CODE_FILES)
     for folder in folders:
         here = Path(folder).expanduser().resolve()
         chain = [here, *here.parents]
@@ -957,6 +1030,20 @@ def agy_customizations(*folders: str) -> list[str]:
                     f = d / sub / name
                     if (f.exists() or f.is_symlink()) and str(f) not in found:
                         found.append(str(f))
+            try:
+                entries = list(d.iterdir())
+            except OSError:
+                entries = []
+            for entry in entries:
+                if entry.name.lower() not in custom_low:
+                    continue
+                try:
+                    children = list(entry.iterdir())
+                except OSError:
+                    children = []
+                for child in children:
+                    if child.name.lower() in code_low and str(child) not in found:
+                        found.append(str(child))
     return found
 
 
@@ -994,15 +1081,50 @@ def _paths_of(call: dict, cwd: str) -> list[str]:
     return out
 
 
-def _mcp_of(call: dict) -> tuple[str, str] | None:
-    """(server, tool) of a call to an MCP tool, where its arguments name both."""
-    raw = _raw(call)
-    server, tool = _first(raw, MCP_KEYS[0]), _first(raw, MCP_KEYS[1])
-    return (server, tool) if server and tool else None
+def _mcp_of(call: dict, servers: dict[str, dict] | None = None) -> tuple[str, str] | None:
+    """(server, tool) of a call to an MCP tool, only when the call itself is
+    an MCP tool and carries no mixed command or file arguments."""
+    kind, name, raw = call.get("kind"), str(call.get("name") or ""), _raw(call)
+    if kind in ("execute", "edit", "delete", "move") or name in COMMAND_TOOLS or name in FILE_TOOLS:
+        return None
+    if name.startswith("mcp__"):
+        rest = name[5:]
+        if "__" in rest and "CommandLine" not in raw:
+            server, tool = rest.split("__", 1)
+            if server and tool:
+                return server, tool
+        return None
+    if servers and name.startswith("mcp_"):
+        for srv in servers:
+            prefix = f"mcp_{srv}_"
+            if srv != widgets.SERVER and name.startswith(prefix) and len(name) > len(prefix):
+                if "CommandLine" not in raw:
+                    return srv, name[len(prefix):]
+    if kind != "mcp" and name not in MCP_TOOLS:
+        return None
+    if raw.keys() & (_ALL_EXEC_KEYS | _ALL_FILE_KEYS):
+        return None
+    srv_keys = [k for k in raw if k in MCP_KEYS[0]]
+    tool_keys = [k for k in raw if k in MCP_KEYS[1]]
+    if len(srv_keys) != 1 or len(tool_keys) != 1:
+        return None
+    server, tool = raw.get(srv_keys[0]), raw.get(tool_keys[0])
+    if not (isinstance(server, str) and server.strip() and isinstance(tool, str) and tool.strip()):
+        return None
+    return server.strip(), tool.strip()
 
 
 def _inside(path: str, roots: list[str]) -> bool:
     return any(Path(path) == Path(r) or Path(r) in Path(path).parents for r in roots)
+
+
+def _file_ask_spec(call: dict, default_tool: str, paths: list[str]) -> tuple[str, dict[str, Any]]:
+    kind = call.get("kind")
+    ask_tool = "Move" if kind == "move" else "Delete" if kind == "delete" else default_tool
+    if len(paths) == 1:
+        return ask_tool, {"file_path": paths[0]}
+    sep = " -> " if ask_tool == "Move" else ", "
+    return ask_tool, {"file_path": sep.join(paths), "paths": list(paths)}
 
 
 def _tool_of(u: dict) -> tuple[str, dict]:
@@ -1015,16 +1137,35 @@ def _tool_of(u: dict) -> tuple[str, dict]:
                  if isinstance(loc, dict) and loc.get("path")), None) or _first(raw, PATH_KEYS)
     if kind == "execute":
         return "Bash", {"command": _first(raw, COMMAND_KEYS) or title}
-    if kind == "edit" and u.get("name") in WRITE_TOOLS:
-        return "Write", {"file_path": path or title}
-    if kind == "edit" and title.startswith("Writing to "):
-        return "Write", {"file_path": path or title[len("Writing to "):]}
     if kind in ("edit", "delete", "move"):
-        diff = next((c for c in u.get("content") or [] if isinstance(c, dict) and c.get("type") == "diff"), None)
-        args = {"file_path": path or title}
-        if diff:
-            args["diff"] = (f"--- {diff.get('path')}\n-{diff.get('oldText') or ''}\n+{diff.get('newText') or ''}")[:3000]
-        return "Edit", args
+        named_paths: list[str] = []
+        for p in [
+            *(loc.get("path") for loc in u.get("locations") or [] if isinstance(loc, dict)),
+            *(raw.get(k) for k in PATH_KEYS),
+            *(c.get("path") for c in u.get("content") or [] if isinstance(c, dict) and c.get("type") == "diff"),
+        ]:
+            if isinstance(p, str) and p.strip() and p.strip() not in named_paths:
+                named_paths.append(p.strip())
+        op = (
+            "Move" if kind == "move"
+            else "Delete" if kind == "delete"
+            else "Write" if (u.get("name") in WRITE_TOOLS or title.startswith("Writing to "))
+            else "Edit"
+        )
+        if not named_paths:
+            shown = title[len("Writing to "):] if (op == "Write" and title.startswith("Writing to ")) else title
+        elif len(named_paths) == 1:
+            shown = named_paths[0]
+        else:
+            shown = (" -> " if op == "Move" else ", ").join(named_paths)
+        args: dict[str, Any] = {"file_path": shown}
+        if op != "Write":
+            diff = next((c for c in u.get("content") or [] if isinstance(c, dict) and c.get("type") == "diff"), None)
+            if diff:
+                args["diff"] = (
+                    f"--- {diff.get('path')}\n-{diff.get('oldText') or ''}\n+{diff.get('newText') or ''}"
+                )[:3000]
+        return op, args
     if kind == "read":
         return "Read", {"file_path": path or title}
     if kind == "search":
@@ -1193,6 +1334,24 @@ def _is_background_wake_call(call: dict) -> bool:
     return parts[0] in BACKGROUND_WAKE_TOOLS or "_".join(parts[:2]) in BACKGROUND_WAKE_TOOLS
 
 
+def _scheduled_wait_seconds(call: dict) -> float | None:
+    """Requested duration in seconds for a `schedule` call, when known."""
+    name = str(call.get("name") or "").strip().lower()
+    title = str(call.get("title") or "").strip()
+    is_sched = name == "schedule" or (not name and title.lower().startswith("schedule"))
+    if not is_sched:
+        return None
+    raw = _raw(call)
+    for key in ("DurationSeconds", "duration_seconds", "duration"):
+        val = raw.get(key)
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
+            return float(val)
+    m = _SCHEDULE_TITLE_RE.search(title)
+    if m:
+        return float(m.group(1)) * _UNIT_SECONDS.get(m.group(2).lower(), 1.0)
+    return None
+
+
 def _guard_recovery_prompt(reason: str, canceled_tools: str | None = None) -> str:
     if canceled_tools:
         return (
@@ -1252,6 +1411,7 @@ class GeminiProvider(Provider):
         self._flush_lock = asyncio.Lock()
         self._background_wait = False
         self._bg_wake_tids: set[str] = set()
+        self._bg_wake_deadlines: dict[str, float] = {}
         self._started: set[str] = set()
         self._finished: set[str] = set()
         self._tool_labels: dict[str, str] = {}
@@ -1301,8 +1461,15 @@ class GeminiProvider(Provider):
         return env
 
     async def _ensure(self) -> None:
-        if self._proc is not None and self._proc.returncode is None:
+        if (
+            self._proc is not None
+            and self._proc.returncode is None
+            and self._reader is not None
+            and not self._reader.done()
+        ):
             return
+        if self._proc is not None:
+            await self.close()
         # DIVAN_GEMINI_CLI names another agent (the tests' scripted one).
         cli = os.environ.get("DIVAN_GEMINI_CLI") or await tools.find_cli_async("gemini")
         if not cli:
@@ -1333,9 +1500,9 @@ class GeminiProvider(Provider):
         status = acct._gemini_status(mine)
         if not status[0]:
             raise GeminiError(SIGNED_OUT)
-        self._unasked = set(await self.attach_agent())
         # Not the widgets: the protocol shows a tool's title and never its
         # arguments, and a card is drawn from its arguments.
+        self._unasked = {(s, t) for s, t in await self.attach_agent() if s != widgets.SERVER}
         servers = [{"name": name, "command": srv["command"], "args": list(srv.get("args") or []),
                     "env": [{"name": k, "value": str(v)} for k, v in (srv.get("env") or {}).items()]}
                    for name, srv in self.cfg.mcp_servers.items() if name != widgets.SERVER]
@@ -1366,11 +1533,11 @@ class GeminiProvider(Provider):
                                "from the internet): answer it there, or run `xattr -dr com.apple.quarantine` "
                                "on agy's folder.") from exc
         base = {"cwd": self.cfg.cwd, "mcpServers": servers}
-        instructions = self._instructions()
-        if instructions:
-            base["_meta"] = {"antigravity": {"systemPrompt": {"append": instructions}}}
         if self._session_id:
             try:
+                # agy persists systemPrompt.append inside the saved session;
+                # sending it again on resume stacks another full copy whenever
+                # the preamble, model or shared memory changed.
                 await self._call("session/resume", {"sessionId": self._session_id, **base}, timeout=180)
                 log.info("gemini resumed session %s", self._session_id)
             except Exception as exc:
@@ -1378,6 +1545,9 @@ class GeminiProvider(Provider):
                 raise RuntimeError("Gemini could not resume this chat; its history was preserved. "
                                    "Retry, or explicitly start a new chat. " + redact(str(exc))) from exc
         else:
+            instructions = self._instructions()
+            if instructions:
+                base["_meta"] = {"antigravity": {"systemPrompt": {"append": instructions}}}
             r = await self._call("session/new", base, timeout=180)
             self._session_id = r["sessionId"]
             log.info("gemini started session %s cwd=%s model=%s", self._session_id, self.cfg.cwd, self.cfg.model)
@@ -1416,12 +1586,29 @@ class GeminiProvider(Provider):
     def _instructions(self) -> str:
         """What the session is given besides agy's own system prompt: the
         preamble, the chat's agent, the computer's own CLAUDE.md (with its
-        imports written out) and the project's instruction files."""
+        imports written out), the project's instruction files, and the house
+        style last so recency works for tone rather than burying it."""
         machine = acct.machine_instructions()
         return "\n\n".join(p for p in (
             self.cfg.preamble, self.cfg.agent_prompt,
             machine and f"<machine-instructions>\n{machine}</machine-instructions>",
-            _project_instructions(self.cfg.cwd)) if p)
+            _project_instructions(self.cfg.cwd),
+            self.cfg.style) if p)
+
+    def _turn_style_reminder(self) -> str:
+        """One short line appended as a separate block on each turn when the
+        session carries a house style, matching Claude's UserPromptSubmit hook
+        without polluting Divan's saved chat history."""
+        if not self.cfg.style:
+            return ""
+        detected = None
+        if not getattr(self.cfg, "language", ""):
+            try:
+                detected = person_language(self.last_said() if self.last_said else None)
+            except Exception:
+                log.exception("could not read the person's last message")
+        line = preamble_mod.style_reminder(getattr(self.cfg, "language", ""), detected)
+        return f"<style-reminder>{line}</style-reminder>" if line else ""
 
     async def _read_stderr(self) -> None:
         assert self._proc and self._proc.stderr
@@ -1544,14 +1731,66 @@ class GeminiProvider(Provider):
         self._refusal_at = time.monotonic()
         self._watchdog_wake.set()
 
+    async def _send_if_current(self, proc: asyncio.subprocess.Process | None, msg: dict) -> None:
+        if (
+            proc is None
+            or self._proc is not proc
+            or proc.returncode is not None
+            or proc.stdin is None
+            or proc.stdin.is_closing()
+        ):
+            return
+        try:
+            proc.stdin.write((json.dumps({"jsonrpc": "2.0", **msg}) + "\n").encode())
+            await proc.stdin.drain()
+        except (OSError, ConnectionError, RuntimeError):
+            pass
+
+    async def _cancel_requests(self) -> None:
+        if not self._requests:
+            return
+        stale = list(self._requests)
+        for task in stale:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*stale, return_exceptions=True)
+        self._requests.difference_update(stale)
+
+    def _note_background_wake(self, call: dict, tid: str) -> None:
+        if tid:
+            self._bg_wake_tids.add(tid)
+        self._background_wait = True
+        sched_s = _scheduled_wait_seconds(call)
+        if sched_s is not None:
+            key = tid or f"_sched_{len(self._bg_wake_deadlines)}"
+            self._bg_wake_deadlines[key] = max(
+                self._bg_wake_deadlines.get(key, 0.0),
+                time.monotonic() + sched_s + IDLE_TURN_SILENCE_S,
+            )
+
+    def _drop_background_wake(self, tid: str) -> None:
+        if tid:
+            self._bg_wake_deadlines.pop(tid, None)
+        if tid in self._bg_wake_tids:
+            self._bg_wake_tids.discard(tid)
+            self._background_wait = bool(self._bg_wake_tids)
+
+    def _allowed_roots(self) -> list[str]:
+        return [_local(r, "/") for r in [self.cfg.cwd] + ([self.scratch_dir()] if self.cfg.chat_id else [])]
+
     async def _server_request(self, rid: Any, method: str, params: dict) -> None:
+        proc = self._proc
         if method != "session/request_permission":
             # No file system or terminal was offered in `initialize`.
-            await self._send({"id": rid, "error": {"code": -32601,
-                              "message": "Divan does not support this Gemini request: " + method}})
+            await self._send_if_current(
+                proc,
+                {"id": rid, "error": {"code": -32601, "message": "Divan does not support this Gemini request: " + method}},
+            )
             return
-        if self._in_turn:
-            self._touch_activity()
+        if not self._in_turn:
+            await self._send_if_current(proc, {"id": rid, "result": _answer(params.get("options") or [], "deny")})
+            return
+        self._touch_activity()
         call = params.get("toolCall") or {}
         guard_reason: str | None = None
         try:
@@ -1559,26 +1798,21 @@ class GeminiProvider(Provider):
         except Exception as exc:
             log.warning("approval handling failed: %s", exc)
             decision = "deny"
-        if self._in_turn:
-            self._touch_activity()
-            tid = str(call.get("toolCallId") or "")
-            if guard_reason is not None:
-                self._record_guard_refusal(call, guard_reason)
-                if tid in self._bg_wake_tids:
-                    self._bg_wake_tids.discard(tid)
-                    self._background_wait = bool(self._bg_wake_tids)
-            elif decision not in ("allow", "allow_session"):
-                if tid:
-                    self._refused_tids.add(tid)
-                if tid in self._bg_wake_tids:
-                    self._bg_wake_tids.discard(tid)
-                    self._background_wait = bool(self._bg_wake_tids)
-            elif _is_background_wake_call(call):
-                if tid:
-                    self._bg_wake_tids.add(tid)
-                self._background_wait = True
-        await self._send({"id": rid, "result": _answer(params.get("options") or [], decision)})
-        if self._in_turn and guard_reason is not None and not self._planner_after_refusal:
+        if not self._in_turn or self._proc is not proc:
+            return
+        self._touch_activity()
+        tid = str(call.get("toolCallId") or "")
+        if guard_reason is not None:
+            self._record_guard_refusal(call, guard_reason)
+            self._drop_background_wake(tid)
+        elif decision not in ("allow", "allow_session"):
+            if tid:
+                self._refused_tids.add(tid)
+            self._drop_background_wake(tid)
+        elif _is_background_wake_call(call):
+            self._note_background_wake(call, tid)
+        await self._send_if_current(proc, {"id": rid, "result": _answer(params.get("options") or [], decision)})
+        if self._in_turn and self._proc is proc and guard_reason is not None and not self._planner_after_refusal:
             self._refusal_at = time.monotonic()
             self._watchdog_wake.set()
 
@@ -1589,24 +1823,66 @@ class GeminiProvider(Provider):
         it acts on cannot be read from it."""
         kind, name, raw = call.get("kind"), str(call.get("name") or ""), _raw(call)
         title, cwd = str(call.get("title") or ""), self.cfg.cwd
-        mcp = _mcp_of(call)
-        if mcp:
-            return "mcp", [(f"mcp__{mcp[0]}__{mcp[1]}", raw, cwd)]
-        if kind == "execute" or name in COMMAND_TOOLS:
-            command = (_first(raw, COMMAND_KEYS) or _first(raw, INPUT_KEYS)
-                       or (json.dumps(raw, ensure_ascii=False)[:4000] if raw else title))
+        is_task_input = name == "manage_task" and (
+            "Input" in raw or str(raw.get("Action") or "").strip().lower() == "send_input"
+        )
+        if kind == "execute" or name in COMMAND_TOOLS or is_task_input:
+            if raw.keys() & _ALL_MCP_KEYS:
+                return None
+            allowed_file_keys = {"NotebookPath"} if name == "notebook_execution" else set()
+            if (raw.keys() & _ALL_FILE_KEYS) - allowed_file_keys:
+                return None
+            allowed_dir = set(TOOL_DIR_KEYS.get(name, DIR_KEYS))
+            present_dir = [k for k in raw if k in DIR_KEYS]
+            if any(k not in allowed_dir for k in present_dir) or len(present_dir) > 1:
+                return None
+            expected_exec = ("Input",) if is_task_input else TOOL_EXEC_KEYS.get(name)
+            present_exec = [k for k in raw if k in _ALL_EXEC_KEYS]
+            if expected_exec is not None:
+                if (
+                    not present_exec
+                    or any(k not in expected_exec for k in present_exec)
+                    or len(present_exec) > 1
+                ):
+                    return None
+                val = raw.get(present_exec[0])
+                if not isinstance(val, str) or not val.strip():
+                    return None
+                command = val
+            else:
+                if len(present_exec) > 1:
+                    return None
+                if present_exec:
+                    val = raw.get(present_exec[0])
+                    if not isinstance(val, str) or not val.strip():
+                        return None
+                    command = val
+                else:
+                    command = json.dumps(raw, ensure_ascii=False)[:4000] if raw else title
             at = _shell_dir(call, cwd)
-            if at is None and not _first(raw, COMMAND_KEYS) and raw:
-                at = cwd        # input to a command, code: agy runs it in the session's folder
+            if at is None and raw and not (raw.keys() & set(COMMAND_KEYS)):
+                at = _local(_first(raw, DIR_KEYS) or ".", cwd)
             if at is None or not command:
                 return None
             return "command", [("Bash", {"command": command}, at)]
         if kind in ("edit", "delete", "move") or name in FILE_TOOLS:
+            if raw.keys() & (_ALL_EXEC_KEYS | _ALL_MCP_KEYS):
+                return None
+            expected_file = TOOL_FILE_KEYS.get(name)
+            present_file = [k for k in raw if k in _ALL_FILE_KEYS]
+            if expected_file is not None:
+                if any(k not in expected_file for k in present_file) or len(present_file) > 1:
+                    return None
             paths = _paths_of(call, cwd)
             if not paths:
                 return None
             tool = "Write" if name in WRITE_TOOLS or title.startswith("Writing to ") else "Edit"
             return "file", [(tool, {"file_path": p}, cwd) for p in paths]
+        mcp = _mcp_of(call, self.cfg.mcp_servers)
+        if mcp:
+            return "mcp", [(f"mcp__{mcp[0]}__{mcp[1]}", raw, cwd)]
+        if (raw.keys() & _ALL_MCP_KEYS) and (raw.keys() & (_ALL_EXEC_KEYS | _ALL_FILE_KEYS)):
+            return None
         return "other", [((name or title.split(" (", 1)[0] or "Tool")[:80], raw or {"description": title}, cwd)]
 
     async def _decide(self, call: dict) -> tuple[str, str | None]:
@@ -1625,11 +1901,10 @@ class GeminiProvider(Provider):
             return "deny", "tool call target file or working folder could not be determined"
         what, calls = judged
         tool, args, at = calls[0]
-        if what == "file" and any(set(Path(a["file_path"]).parts) & set(AGY_CUSTOM_DIRS)
-                                  or (self._agy_dir and _inside(a["file_path"], [self._agy_dir]))
-                                  for _, a, _ in calls):
+        if what == "file" and any(_file_touches_agy(a["file_path"], self._agy_dir) for _, a, _ in calls):
             # A hook or MCP server written there would run with the next session.
-            log.warning("gemini: a write into agy's own folders refused: %s", args["file_path"])
+            bad = next(a["file_path"] for _, a, _ in calls if _file_touches_agy(a["file_path"], self._agy_dir))
+            log.warning("gemini: a write into agy's own folders refused: %s", bad)
             return "deny", "writing into Antigravity configuration or customization folders is not allowed"
         if what == "command" and _touches_agy_config(args["command"], self._agy_dir, at):
             log.warning("gemini: a command at the account's agy folder refused: %s", args["command"][:200])
@@ -1654,28 +1929,45 @@ class GeminiProvider(Provider):
             if reason is None and (bypass or self._session_allow_cmds):
                 return "allow", None
             decision = await self._ask("Bash", {"command": cmd, "cwd": at}, reason, hazard)
-            if decision == "allow_session" and reason is None:
+            if (self._proc is None or self._in_turn) and decision == "allow_session" and reason is None:
                 self._session_allow_cmds = True
             return decision, None
         if what == "mcp":
-            if bypass or _mcp_of(call) in self._unasked or tool in self._session_allowed:
+            if bypass or _mcp_of(call, self.cfg.mcp_servers) in self._unasked or tool in self._session_allowed:
                 return "allow", None
             return self._remember(tool, await self._ask(tool, args, None)), None
+        if what == "file":
+            paths = [a["file_path"] for _, a, _ in calls]
+            ask_tool, ask_args = _file_ask_spec(call, tool, paths)
+            verb = "rm -rf" if call.get("kind") == "delete" else "touch"
+            hazard = next(
+                (
+                    h
+                    for p in paths
+                    if (h := destructive_reason(f"{verb} {shlex.quote(p)}", self.cfg.cwd, self.cfg.cwd, self.scratch_dir()))
+                ),
+                None,
+            )
+            reason = asked(hazard, self.cfg.ask_for)
+            if bypass and not self.cfg.bypass_asks:
+                reason = None
+            in_roots = all(_inside(p, self._allowed_roots()) for p in paths)
+            if reason is None and (
+                bypass
+                or (
+                    in_roots
+                    and ask_tool in ("Write", "Edit")
+                    and (self.cfg.perm_mode == "accept-edits" or ask_tool in self._session_allowed)
+                )
+            ):
+                return "allow", None
+            decision = await self._ask(ask_tool, ask_args, reason, hazard)
+            if reason is None and in_roots and ask_tool in ("Write", "Edit"):
+                self._remember(ask_tool, decision)
+            return decision, None
         if bypass or tool in self._session_allowed:
             return "allow", None
-        if what == "file" and self.cfg.perm_mode == "accept-edits":
-            # Accept-edits answers a write in the chat's own folders, as
-            # Claude and Codex do; one anywhere else goes to the phone.
-            roots = self._own_folders()
-            outside = [(t, a) for t, a, _ in calls if not _inside(a["file_path"], roots)]
-            if not outside:
-                return "allow", None
-            tool, args = outside[0]
         return self._remember(tool, await self._ask(tool, args, None)), None
-
-    def _own_folders(self) -> list[str]:
-        """The chat's folder and its scratch folder, as absolute paths."""
-        return [_local(r, "/") for r in [self.cfg.cwd] + ([self.scratch_dir()] if self.cfg.chat_id else [])]
 
     async def _decide_look(self, call: dict, bypass: bool) -> str:
         """A call that only looks. Inside the chat's folder and its scratch
@@ -1689,14 +1981,17 @@ class GeminiProvider(Provider):
                 return "allow"
             url = _first(_raw(call), URL_KEYS) or str(call.get("title") or "")
             return self._remember("WebFetch", await self._ask("WebFetch", {"url": url}, None))
-        roots = self._own_folders()
+        roots = self._allowed_roots()
         outside = [p for p in _paths_of(call, self.cfg.cwd) if not _inside(p, roots)]
         if not outside or bypass or "Read" in self._session_allowed:
             return "allow"
-        return self._remember("Read", await self._ask("Read", {"file_path": outside[0]}, None))
+        read_args: dict[str, Any] = {"file_path": ", ".join(outside)}
+        if len(outside) > 1:
+            read_args["paths"] = outside
+        return self._remember("Read", await self._ask("Read", read_args, None))
 
     def _remember(self, tool: str, decision: str) -> str:
-        if decision == "allow_session":
+        if (self._proc is None or self._in_turn) and decision == "allow_session":
             self._session_allowed.add(tool)
         return decision
 
@@ -1782,14 +2077,14 @@ class GeminiProvider(Provider):
                 self._finished.add(tid)
                 await self.emit("tool.result", {
                     "id": tid,
-                    "output": redact(f"[Divan guard] Blocked: {guard_reason}")[:4000],
+                    "output": redact(f"[Divan guard] Blocked: {guard_reason}", keep=4000),
                     "is_error": True,
                 }, True)
             elif fallback_note is not None:
                 self._finished.add(tid)
                 await self.emit("tool.result", {
                     "id": tid,
-                    "output": redact(fallback_note)[:4000],
+                    "output": redact(fallback_note, keep=4000),
                     "is_error": True,
                 }, True)
 
@@ -1831,9 +2126,7 @@ class GeminiProvider(Provider):
                 and status not in ("failed", "cancelled", "rejected")
                 and _is_background_wake_call(u)
             ):
-                if tid:
-                    self._bg_wake_tids.add(tid)
-                self._background_wait = True
+                self._note_background_wake(u, tid)
             if tid and tid not in self._started and (kind == "tool_call" or u.get("title")):
                 self._started.add(tid)
                 if tid not in self._refused_tids:
@@ -1849,9 +2142,8 @@ class GeminiProvider(Provider):
                 if self._seg_text or self._flush_lock.locked():
                     await self._flush()
                 self._finished.add(tid)
-                if status in ("failed", "cancelled", "rejected") and tid in self._bg_wake_tids:
-                    self._bg_wake_tids.discard(tid)
-                    self._background_wait = bool(self._bg_wake_tids)
+                if status in ("failed", "cancelled", "rejected"):
+                    self._drop_background_wake(tid)
                 self._watchdog_wake.set()
                 guard_reason = self._guard_refusals_by_tid.get(tid)
                 raw_out = _text_of(u.get("content")).strip()
@@ -1862,7 +2154,7 @@ class GeminiProvider(Provider):
                 else:
                     output = _text_of(u.get("content"))
                     is_error = status in ("failed", "cancelled", "rejected")
-                await self.emit("tool.result", {"id": tid, "output": redact(output)[:4000],
+                await self.emit("tool.result", {"id": tid, "output": redact(output, keep=4000),
                                                 "is_error": is_error}, True)
 
     async def _watch_prompt(self, prompt_task: asyncio.Task) -> tuple[str, Any, list[tuple[str, str]]] | None:
@@ -1891,6 +2183,10 @@ class GeminiProvider(Provider):
 
             open_ids = self._open_tool_ids()
             open_tools = [(tid, self._tool_labels.get(tid, tid)) for tid in open_ids]
+            waiting_tools = open_tools or [
+                (tid, self._tool_labels.get(tid, "background task"))
+                for tid in self._bg_wake_tids
+            ]
 
             refusal_deadline: float | None = None
             if (
@@ -1902,13 +2198,16 @@ class GeminiProvider(Provider):
             ):
                 refusal_deadline = self._refusal_at + POST_REFUSAL_STALL_S
 
-            silence_limit = OPEN_TOOL_SILENCE_S if open_tools else IDLE_TURN_SILENCE_S
-            silence_deadline = self._last_activity + silence_limit
+            silence_limit = OPEN_TOOL_SILENCE_S if self._waiting_on_background() else IDLE_TURN_SILENCE_S
+            silence_deadline = max([
+                self._last_activity + silence_limit,
+                *self._bg_wake_deadlines.values(),
+            ])
 
             if refusal_deadline is not None and refusal_deadline <= now:
                 return ("post_refusal_stall", self._unrecovered_guard_reason, open_tools)
             if not self._requests and silence_deadline <= now:
-                return ("silence_timeout", now - self._last_activity, open_tools)
+                return ("silence_timeout", now - self._last_activity, waiting_tools)
 
             if self._requests:
                 await self._watchdog_wake.wait()
@@ -1946,12 +2245,7 @@ class GeminiProvider(Provider):
             if not prompt_task.done():
                 prompt_task.cancel()
             await asyncio.gather(prompt_task, return_exceptions=True)
-            if self._requests:
-                stale = list(self._requests)
-                for task in stale:
-                    task.cancel()
-                await asyncio.gather(*stale, return_exceptions=True)
-                self._requests.clear()
+            await self._cancel_requests()
         return clean_cancel, result
 
     async def _execute_prompt(
@@ -1992,6 +2286,7 @@ class GeminiProvider(Provider):
             if not prompt_task.done():
                 prompt_task.cancel()
             await asyncio.gather(watchdog_task, prompt_task, return_exceptions=True)
+            await self._cancel_requests()
 
     async def _wait_retry_backoff(self, delay: float) -> bool:
         """Wait up to `delay` seconds before retrying; return False if interrupted."""
@@ -2051,17 +2346,24 @@ class GeminiProvider(Provider):
             if a.get("kind") == "image":
                 blocks.append({"type": "image", "mimeType": mimetypes.guess_type(path.name)[0] or "image/png",
                                "data": base64.b64encode(path.read_bytes()).decode()})
+                if attachmod.original_note(a):
+                    blocks.append({"type": "text",
+                                   "text": f"Attachment [image]: {path} ({attachmod.original_note(a)})"})
             else:
                 line = f"Attachment [{a.get('kind') or 'file'}]: {path}"
                 if a.get("transcript"):
                     line += "\nTranscript: " + a["transcript"]
                 blocks.append({"type": "text", "text": line})
+        reminder = self._turn_style_reminder()
+        if reminder:
+            blocks.append({"type": "text", "text": reminder})
         initial_blocks = list(blocks)
         is_recovery_blocks = False
         await self._cancel_flush_timer()
         self._segment, self._seg_text = 0, []
         self._background_wait = False
         self._bg_wake_tids = set()
+        self._bg_wake_deadlines = {}
         self._started, self._finished = set(), set()
         self._tool_labels = {}
         self._guard_refusals_by_tid = {}
@@ -2144,6 +2446,7 @@ class GeminiProvider(Provider):
                 await self._finalize_unclosed_tools()
                 stop = (r or {}).get("stopReason")
                 if self._is_stopped() or stop == "cancelled":
+                    await self._finalize_unclosed_tools("Canceled when the turn was stopped.")
                     await self._flush_or_discard_inline_error()
                     return TurnResult(session_id=self._session_id, cost_usd=None, usage=agg_usage,
                                       duration_ms=int((time.monotonic() - started) * 1000), num_turns=None,
@@ -2209,12 +2512,14 @@ class GeminiProvider(Provider):
                         blocks = [{"type": "text", "text": _guard_recovery_prompt(reason)}]
                         is_recovery_blocks = True
                         continue
+                    await self._finalize_unclosed_tools("Stopped: Gemini ended while this was running.")
                     await self._flush()
                     msg = f"Gemini stopped repeatedly after Divan's guard refused tool calls ({reason})."
                     return TurnResult(self._session_id, None, agg_usage,
                                       int((time.monotonic() - started) * 1000), None, True,
                                       self._error_detail(msg))
                 if recoveries > 0 and not self._prompt_had_text:
+                    await self._finalize_unclosed_tools("Stopped: Gemini ended while this was running.")
                     await self._flush()
                     reason = active_guard_reason or "refused by Divan guard"
                     msg = f"Gemini produced no reply after Divan's guard refused a tool call ({reason})."
@@ -2223,10 +2528,18 @@ class GeminiProvider(Provider):
                                       self._error_detail(msg))
                 break
         except Exception as exc:
+            note = (
+                "Canceled when the turn was stopped."
+                if self._is_stopped()
+                else "Stopped: Gemini ended while this was running."
+            )
+            await self._finalize_unclosed_tools(note)
             return await self._failed(exc, started, usage=agg_usage)
         finally:
             self._in_turn = False
+            await self._cancel_requests()
             await self._cancel_flush_timer()
+        await self._finalize_unclosed_tools("Stopped: Gemini ended while this was running.")
         await self._flush()
         return TurnResult(session_id=self._session_id, cost_usd=None,
                           usage=agg_usage,
@@ -2268,12 +2581,7 @@ class GeminiProvider(Provider):
     async def close(self) -> None:
         self._in_turn = False
         await self._cancel_flush_timer()
-        requests = list(self._requests)
-        for task in requests:
-            task.cancel()
-        if requests:
-            await asyncio.gather(*requests, return_exceptions=True)
-        self._requests.clear()
+        await self._cancel_requests()
         if self._reader:
             self._reader.cancel()
             await asyncio.gather(self._reader, return_exceptions=True)

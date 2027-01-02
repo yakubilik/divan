@@ -29,13 +29,9 @@
  *  goes out on mount finds no socket and is left to fail, which is itself one of
  *  the states the panel has to survive.
  */
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-
-const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const out = join(web, '.test-build', 'drive');
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { build, page as mountPage, web } from './mount-panel.mjs';
 
 let failures = 0;
 function ok(name, cond, detail) {
@@ -45,76 +41,8 @@ function ok(name, cond, detail) {
 }
 function group(name) { console.log(`── ${name}`); }
 
-// ── build ───────────────────────────────────────────────────────────────────
-
-rmSync(out, { recursive: true, force: true });
-mkdirSync(out, { recursive: true });
-execFileSync(join(web, 'node_modules', '.bin', 'tsc'), [
-  'src/App.tsx', 'src/vite-env.d.ts',
-  '--outDir', '.test-build/drive', '--rootDir', '.',
-  '--target', 'ES2022', '--module', 'ESNext', '--moduleResolution', 'bundler',
-  '--jsx', 'react-jsx', '--strict', '--skipLibCheck',
-], { cwd: web, stdio: 'inherit' });
-
-for (const f of readdirSync(out, { recursive: true, withFileTypes: true })) {
-  if (!f.name.endsWith('.js')) continue;
-  const path = join(f.parentPath ?? f.path, f.name);
-  writeFileSync(path, readFileSync(path, 'utf8')
-    .replace(/(from\s+['"])(\.[^'"]*?)(['"])/g, (m, a, spec, z) => (
-      spec.endsWith('.js') ? m : `${a}${spec}.js${z}`
-    )));
-}
-
-// A picture is a URL to the bundler; to node it is a module that says which.
-mkdirSync(join(out, 'src', 'assets'), { recursive: true });
-for (const f of readdirSync(join(web, 'src', 'assets'))) {
-  if (f.endsWith('.png')) writeFileSync(join(out, 'src', 'assets', `${f}.js`), `export default ${JSON.stringify(`/assets/${f}`)};\n`);
-}
-
-// ── a document ──────────────────────────────────────────────────────────────
-
-const { JSDOM } = await import('jsdom');
-const dom = new JSDOM('<!doctype html><html><head></head><body><div id="root"></div></body></html>', {
-  url: 'http://127.0.0.1:5177/panel',
-  pretendToBeVisual: true,
-});
-const w = dom.window;
-
-// Everything the panel and the renderer read off a browser is this window's.
-// Copied wholesale rather than a name at a time, because what React reaches for
-// is React's business and a missing constructor is an error three stacks deep.
-for (const name of Object.getOwnPropertyNames(w)) {
-  if (name in globalThis) continue;
-  try { globalThis[name] = w[name]; } catch { /* a getter that refuses: not ours */ }
-}
-for (const name of ['window', 'document', 'location', 'history', 'localStorage',
-                    'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame',
-                    'Node', 'Element', 'HTMLElement', 'Event', 'KeyboardEvent', 'MouseEvent']) {
-  try { globalThis[name] = w[name]; } catch { /* as above */ }
-}
-try {
-  Object.defineProperty(globalThis, 'navigator', { value: w.navigator, configurable: true });
-} catch { /* node's own is good enough */ }
-globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-
-// The two things a browser has and jsdom does not, both of which a screen here
-// asks for on mount. Neither is a stand-in for behaviour — nothing below waits
-// on a resize or a frame — they are the shapes the API has, so that a screen
-// that uses one is drawn rather than skipped.
-if (!globalThis.ResizeObserver) {
-  globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
-  w.ResizeObserver = globalThis.ResizeObserver;
-}
-// …and the third: jsdom has no layout, so nothing can be scrolled into view. The
-// palette asks for it on every keystroke, and a missing method would take the
-// process down rather than fail a check.
-if (!w.Element.prototype.scrollIntoView) {
-  w.Element.prototype.scrollIntoView = function scrollIntoView() {};
-}
-if (!globalThis.IntersectionObserver) {
-  globalThis.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} };
-  w.IntersectionObserver = globalThis.IntersectionObserver;
-}
+const { out } = build('drive');
+const { dom, w } = await mountPage('http://127.0.0.1:5177/panel');
 
 // A screen that asks an unreachable computer something rejects, and a rejection
 // nobody catches takes the whole process down on Node's default. They are
@@ -958,7 +886,7 @@ group('the board is Plane, one press away');
   // The computer serves Plane through its own gateway, and says where.
   const realFetch = globalThis.fetch;
   const passes = [];
-  let gate = { base: 'http://100.1.2.3:8791', upstream: 'http://thinkpad:8090' };
+  let gate = { base: 'http://127.0.0.1:8766', upstream: 'http://thinkpad:8090' };
   globalThis.fetch = w.fetch = async (url, init) => {
     if (String(url).endsWith('/plane/pass')) {
       passes.push({ url: String(url), auth: init?.headers?.Authorization });
@@ -975,7 +903,7 @@ group('the board is Plane, one press away');
   // browser from serving it out of its cache.
   const framed = () => (frame()?.getAttribute('src') ?? '').replace(/[?&]divan=[0-9a-z]+$/, '');
   ok('the Board tab of a product is Plane itself, in the page, through the computer',
-    framed() === 'http://100.1.2.3:8791/skola/projects/p1/issues/'
+    framed() === 'http://127.0.0.1:8766/skola/projects/p1/issues/'
     && /[?&]divan=[0-9a-z]+$/.test(frame()?.getAttribute('src') ?? '')
     && !doc.querySelector('section.dv-col'), frame()?.getAttribute('src') ?? text().slice(0, 200));
   ok('…asked for with the device token', passes.length >= 1 && /^Bearer /.test(passes[0].auth ?? ''),
@@ -2784,6 +2712,9 @@ group('Chat and Machine (HANDOVER §4.8, §4.9), and where a branch link leads')
   if (stop) await click(stop);
   const stopped = sent('chat.interrupt', (d) => d.chat_id === 'c1');
   await act(async () => { feed(15, 'turn.done', {}); });
+  // An approval card's answers are pressed once it has been on screen a moment.
+  const { APPROVAL_SETTLE_MS } = await load('src/components/Timeline.js');
+  await act(() => new Promise((r) => setTimeout(r, APPROVAL_SETTLE_MS + 50)));
   await click(find('Allow'));
   const allowed = sent('approval.respond', (d) => d.request_id === 'r9' && d.decision === 'allow');
   const dictate = labelledBtn('Dictate');

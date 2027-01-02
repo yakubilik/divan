@@ -45,6 +45,7 @@ Role comes from USTABASI_ROLE (set by the supervisor). Behaviour knobs via env:
                        the card's TestFlight criterion, whoever wrote the note
   FAKE_TRIAGE_FIX    = the verify_cmd triage puts on the card in the fix_* modes
   FAKE_VERIFIER_MODE = ok | fail | verbose_fail | advisory_only | pass_with_defect
+                       | pass_with_unmet (a `pass` over an unmet criterion, round 1 only)
                        | skip_once | skip_always                             (default ok)
                        skip_*: pass, but with no finding for the card's last done criterion;
                        skip_once covers it once the prompt names the skipped criteria
@@ -182,11 +183,11 @@ if role == "worker":
             {"type": "tool_use", "id": "toolu_hung_1", "name": "Bash", "input": {"command": cmd_text}},
         ]}})
         child_code = (
-            "import os, subprocess, time\n"
+            "import json, os, subprocess, time\n"
             "lines = [str(os.getpid())]\n"
-            "b = os.environ.get('FAKE_HUNG_BROWSER_BIN')\n"
+            "b = os.environ.get('FAKE_HUNG_BROWSER')\n"
             "if b:\n"
-            "    bp = subprocess.Popen([b, '300'])\n"
+            "    bp = subprocess.Popen([*json.loads(b), '300'])\n"
             "    lines.append(str(bp.pid))\n"
             "pf = os.environ.get('FAKE_HUNG_PIDFILE')\n"
             "if pf:\n"
@@ -571,12 +572,44 @@ if role == "worker":
                 "assumptions": [], "tests_run": ["none"], "blocked_on": [],
                 "commits": [f"feat: fake feature turn {turn}"]})
         sys.exit(0)
+    if mode == "untracked_file":
+        emit({"type": "system", "subtype": "init"})
+        with open("feature.txt", "w") as f:
+            f.write("import new_module\n")
+        with open("test_feature.txt", "w") as f:
+            f.write("test ok\n")
+        subprocess.run(["git", "add", "feature.txt", "test_feature.txt"], check=True)
+        subprocess.run(["git", "-c", "user.email=fake@x", "-c", "user.name=fake",
+                        "commit", "-qm", "feat: call new_module"], check=False)
+        with open("new_module.py", "w") as f:
+            f.write("VALUE = 1\n")
+        result({"status": "done", "summary": "Added feature and helper module", "assumptions": [],
+                "tests_run": ["test -f feature.txt"], "blocked_on": [],
+                "commits": ["feat: call new_module"]})
+        sys.exit(0)
+    if mode == "latin1_file":
+        emit({"type": "system", "subtype": "init"})
+        with open("legacy.txt", "wb") as f:
+            f.write(b"caf\xe9\n")
+        with open("feature.txt", "w") as f:
+            f.write("feature v1\n")
+        with open("test_feature.txt", "w") as f:
+            f.write("test ok\n")
+        subprocess.run(["git", "add", "-A"], check=True)
+        subprocess.run(["git", "-c", "user.email=fake@x", "-c", "user.name=fake",
+                        "commit", "-qm", "feat: legacy latin1 text"], check=False)
+        result({"status": "done", "summary": "Updated legacy file", "assumptions": [],
+                "tests_run": ["test -f feature.txt"], "blocked_on": [],
+                "commits": ["feat: legacy latin1 text"]})
+        sys.exit(0)
     emit({"type": "system", "subtype": "init"})
     # per-ticket knobs, read off the card's goal so two tickets in one pass can differ:
     # FAKE_FILE=<path> writes that file (and its test, so round 1 passes) instead of
-    # feature.txt; FAKE_HOLD=<path> commits, then does not report until that file exists
+    # feature.txt; FAKE_HOLD=<path> commits, then does not report until that file exists;
+    # FAKE_LOOSE=<path> writes that file after the commit and never adds it
     own_file = re.search(r"FAKE_FILE=(\S+)", prompt)
     hold = re.search(r"FAKE_HOLD=(\S+)", prompt)
+    loose = re.search(r"FAKE_LOOSE=(\S+)", prompt)
     if own_file:
         os.makedirs(os.path.dirname(own_file.group(1)) or ".", exist_ok=True)
         with open(own_file.group(1), "w") as f:
@@ -586,6 +619,9 @@ if role == "worker":
         subprocess.run(["git", "add", "-A"], check=True)
         subprocess.run(["git", "-c", "user.email=fake@x", "-c", "user.name=fake", "commit", "-qm",
                         f"feat: {own_file.group(1)}"], check=False)
+        if loose:
+            with open(loose.group(1), "w") as f:
+                f.write("imported by the feature, never added\n")
         until = time.time() + 300           # a test that died must not leave this behind
         while hold and not os.path.exists(hold.group(1)) and time.time() < until:
             time.sleep(0.2)
@@ -804,6 +840,14 @@ if role == "verifier":
                 "missing_tests": [],
                 "defects": ["feature.txt:1 - an empty upload overwrites the saved file"] if first else [],
                 "summary": "criteria met"})
+        sys.exit(0)
+    if os.environ.get("FAKE_VERIFIER_MODE") == "pass_with_unmet":
+        first = "YOUR VERDICT LAST ROUND" not in prompt
+        result({"verdict": "pass",
+                "findings": covering([{"criterion": "feature.txt exists", "status": "met", "detail": "present"},
+                                      {"criterion": "has a test", "status": "unmet" if first else "met",
+                                       "detail": "no test reads feature.txt" if first else "test_feature.txt"}]),
+                "missing_tests": [], "defects": [], "summary": "criteria met"})
         sys.exit(0)
     if os.environ.get("FAKE_VERIFIER_MODE") == "advisory_only":
         # every criterion met, no defect, and a `fail` carried by nothing but a test the

@@ -1,6 +1,6 @@
 /** The phone's Dashboard and its Composer (HANDOVER §4.1, §5), pressed.
  *
- *  Run: node scripts/test-composer.cjs  (also folded into test-ustabasi.cjs.)
+ *  Run: node scripts/test-composer.cjs
  */
 const path = require('path');
 const R = require('./render-divan.cjs');

@@ -68,6 +68,15 @@ export function onPacks(fn: () => void): () => void {
   return () => { listeners.delete(fn); };
 }
 
+/** Forget every stored language pack. */
+export function clearPacks(): void {
+  if (!Object.keys(packs).length) return;
+  packs = {};
+  try { localStorage.removeItem(KEY); } catch { /* private mode: this tab only */ }
+  version++;
+  for (const l of listeners) l();
+}
+
 /** Tests: forget every pack, or install some. */
 export function resetPacks(next: Record<string, Record<string, Pack>> = {}): void {
   packs = next;

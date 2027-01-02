@@ -1,7 +1,7 @@
 /** The fastest screen in the product, checked without a phone (Mobile8 S9): a
  *  card filed from a title alone, no agent face asked for, and the board it
  *  lands on carrying it before any machine has answered.
- *  Run: node scripts/test-new-ticket.cjs  (also folded into test-ustabasi.cjs.)
+ *  Run: node scripts/test-new-ticket.cjs
  */
 const Module = require('module');
 const path = require('path');

@@ -28,13 +28,11 @@
  *  rendered in both themes, with nothing thrown and no colour of its own.
  */
 import { createRequire } from 'node:module';
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { build, web } from './mount-panel.mjs';
 
-const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const out = join(web, '.test-build', 'overview');
 const src = (p) => readFileSync(join(web, p), 'utf8');
 /** …and the phone's own files, which this check reads for the two lines its
  *  screen composes rather than its judgements. */
@@ -49,14 +47,7 @@ function ok(name, cond, detail) {
 function group(name) { console.log(`── ${name}`); }
 const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-// ── build ───────────────────────────────────────────────────────────────────
-// Both clients, into one tree: the panel's screens and the phone's judgements,
-// with the repository root as the root so that the two sit side by side and can
-// be handed the same board.
-
-rmSync(out, { recursive: true, force: true });
-mkdirSync(out, { recursive: true });
-execFileSync(join(web, 'node_modules', '.bin', 'tsc'), [
+const { out, load } = build('overview', [
   'web/src/App.tsx', 'web/src/lib/divan.ts', 'web/src/lib/overview.ts', 'web/src/lib/sessions.ts',
   'web/src/lib/project.ts', 'web/src/lib/ticket.ts',
   'web/src/screens/Overview.tsx', 'web/src/screens/Project.tsx',
@@ -65,26 +56,7 @@ execFileSync(join(web, 'node_modules', '.bin', 'tsc'), [
   'web/src/lib/transcript.ts', 'app/src/transcript.ts', 'web/src/lib/ustabasi.ts',
   'app/src/divan.ts', 'app/src/dashboard.ts', 'app/src/project.ts', 'app/src/waiting.ts',
   'app/src/i18n.ts',
-  '--outDir', out, '--rootDir', '.',
-  '--target', 'ES2022', '--module', 'ESNext', '--moduleResolution', 'bundler',
-  '--jsx', 'react-jsx', '--strict', '--skipLibCheck',
-], { cwd: resolve(web, '..'), stdio: 'inherit' });
-
-for (const f of readdirSync(out, { recursive: true, withFileTypes: true })) {
-  if (!f.name.endsWith('.js')) continue;
-  const path = join(f.parentPath ?? f.path, f.name);
-  writeFileSync(path, readFileSync(path, 'utf8')
-    .replace(/(from\s+['"])(\.[^'"]*?)(['"])/g, (m, a, spec, z) => (
-      spec.endsWith('.js') ? m : `${a}${spec}.js${z}`
-    )));
-}
-
-// A picture is a URL to the bundler; to node it is a module that says which.
-// The model pickers draw each tool's icon (components/ModelGroups.tsx).
-mkdirSync(join(out, 'web', 'src', 'assets'), { recursive: true });
-for (const f of readdirSync(join(web, 'src', 'assets'))) {
-  if (f.endsWith('.png')) writeFileSync(join(out, 'web', 'src', 'assets', `${f}.js`), `export default ${JSON.stringify(`/assets/${f}`)};\n`);
-}
+], { cwd: resolve(web, '..') });
 
 // ── a browser, as far as a static render needs one ──────────────────────────
 
@@ -107,8 +79,6 @@ globalThis.window = {
 };
 globalThis.matchMedia = globalThis.window.matchMedia;
 globalThis.location = globalThis.window.location;
-
-const load = (p) => import(pathToFileURL(join(out, p)).href);
 
 const K = await load('web/src/lib/theme.js');
 const D = await load('web/src/lib/divan.js');
@@ -214,13 +184,6 @@ group('the panel and the phone say the same thing about the same board');
     moved: p.activity.at == null ? t('pfNeverMoved')
       : t('pfMoved', { d: ago(Math.max(0, now - p.activity.at)) }),
   } : null);
-  const phoneAgentLine = (r, now) => {
-    const detail = (r.agent.detail || '').trim();
-    const when = r.agent.unknown
-      ? t('pfLastSeen', { time: PH.clock(r.agent.since_contact) })
-      : r.agent.since == null ? '' : ago(Math.max(0, now - r.agent.since));
-    return [r.agent.title, detail || when].filter(Boolean).join(' · ');
-  };
 
   // The phone still draws a Working now row and a tile's line; the panel's
   // Dashboard folded both into its project cards (`lib/progress.ts`), so only
@@ -250,13 +213,6 @@ group('the panel and the phone say the same thing about the same board');
 
     note('the totals', mine.totals, theirs.totals);
     note('what the fleet has left', mine.quota, theirs.quota);
-    note('the four counters',
-      OV.counters(mine),
-      PH.counters(theirs).map((c) => ({
-        label: t(c.key), value: c.value,
-        ...(c.tone ? { tone: c.tone } : {}), ...(c.ring ? { ring: c.ring } : {}),
-      })));
-    note('whether the morning is calm', OV.calm(mine), PH.calm(theirs));
     note('the products, and their order',
       mine.projects.map((p) => p.key), theirs.projects.map((p) => p.key));
 
@@ -270,14 +226,8 @@ group('the panel and the phone say the same thing about the same board');
          p.paused, p.pausedUntil, p.activity, p.stale, p.lastSeen],
         [q.name, q.kind, q.machines, q.repos, q.counts, q.running, q.waiting, q.unknown,
          q.paused, q.pausedUntil, q.activity, q.stale, q.lastSeen]);
-      note(`${card} · its corner`, OV.chip(p, mine.now, ago),
-        (() => { const c = PH.chip(q, theirs.now, ago);
-                 return { mark: c.mark, text: t(c.key, c.params), tone: c.tone }; })());
-      note(`${card} · the line under its name`, OV.line(p, mine.now), said(PH.line(q, theirs.now)));
       note(`${card} · how fresh it is`, OV.freshness(p), said(PH.freshness(q)));
       note(`${card} · what git says`, OV.figure(p, mine.now, ago), phoneFigure(q, theirs.now));
-      note(`${card} · the board's own marks`, OV.cardMarks(p), PH.marks(q));
-      note(`${card} · the worst card's line`, OV.latest(p.cards), PH.latest(q.cards));
       note(`${card} · whether it is dormant`, OV.dormant(p, mine.now), PH.dormant(q, theirs.now));
       // The faces of a product, which the merge folds across machines: the
       // counts add up, and the summary of the machine that has a source behind
@@ -293,21 +243,15 @@ group('the panel and the phone say the same thing about the same board');
         [PP.blank(q), PP.blank(q) ? said(PP.blankBody()) : null]);
     }
 
-    const rows = OV.agentRows(mine);
-    const theirRows = PH.agentRows(theirs);
-    note('who is at work',
-      rows.map((r) => [r.mark, r.tone, r.who, r.index, OV.agentLine(r, mine.now, ago)]),
-      theirRows.map((r) => [r.mark, r.tone, t(r.who), r.index, phoneAgentLine(r, theirs.now)]));
     note('the clock a card prints', OV.clock(mine.totals.asOf), PH.clock(theirs.totals.asOf));
   }
-  ok('every figure and every sentence on the counters, the cards and the roster agrees',
+  ok('every figure and every sentence on the merged projects agrees',
     differ.length === 0, differ.slice(0, 8).join('\n    '));
   // …and the comparison reached something: a check that compared two empty
   // lists would pass for the wrong reason.
   const busy = view('busy');
   ok('…and it was a board with something on it',
-    busy.projects.length === 2 && busy.agents.length === 2 && busy.cards.length === 5
-    && OV.counters(busy).length === 4,
+    busy.projects.length === 2 && busy.agents.length === 2 && busy.cards.length === 5,
     `${busy.projects.length} products · ${busy.agents.length} agents · ${busy.cards.length} cards`);
   // …including the faces of a product that is on two machines, which is what
   // the branch comparison above is about: three from the studio and one only
@@ -319,33 +263,18 @@ group('the panel and the phone say the same thing about the same board');
     && faces[0].cards.in_progress === 2 && faces[0].open === 3
     && faces.find((b) => b.kind === 'API').open === 1,
     faces.map((b) => `${b.kind}:${b.open}`).join(' '));
-  ok('…including the three counters that only a fleet in trouble has',
-    OV.counters(view('busy')).some((c) => c.label === 'Paused')
-    && OV.counters(view('quiet')).some((c) => c.label === 'Unknown' && c.ring)
-    && OV.counters(view('calm')).some((c) => c.label === 'Done today' && c.value === 9),
-    OV.counters(view('busy')).map((c) => `${c.label} ${c.value}`).join(' · '));
-  ok('…and a fourth counter nobody could measure is three counters',
-    OV.counters(view('fresh')).length === 3
-    && view('fresh').totals.doneToday === null);
+  ok('…and a board with no repository measured leaves doneToday null',
+    view('fresh').totals.doneToday === null);
 
-  // The corner of a product whose only open card is a person's own: nothing on
-  // it is stuck, asking or running, so the three states a card's line is usually
-  // read off are all empty and the fourth clause of `latest` is the only one
-  // that answers. A panel that stopped at the third would leave that corner
-  // blank while the phone named the card — one rule, two spellings, and the
-  // spelling that is wrong is on the screen nobody is holding up against the
-  // other one.
-  const hush = view('busy').projects.find((p) => p.key === 'hush');
-  const theirs = phone('busy').projects.find((p) => p.key === 'hush');
+  const hush = phone('busy').projects.find((p) => p.key === 'hush');
   ok('a product waiting only on you still says what it is waiting on',
     hush.cards.length === 1
     && !hush.cards.some((c) => D.stuck(c) || c.agent_status === 'asking'
       || c.agent_status === 'running')
-    && OV.latest(hush.cards) === 'App Review reply'
-    && OV.latest(hush.cards) === PH.latest(theirs.cards),
-    `${JSON.stringify(OV.latest(hush.cards))} vs ${JSON.stringify(PH.latest(theirs.cards))}`);
+    && PH.latest(hush.cards) === 'App Review reply',
+    JSON.stringify(PH.latest(hush.cards)));
   ok('…and a run of cards with nothing said on any of them says nothing',
-    OV.latest([]) === '' && OV.latest(view('calm').projects[0].cards) === '');
+    PH.latest([]) === '' && PH.latest(phone('calm').projects[0].cards) === '');
 
   // The one place the two lists are allowed to differ, and why: the holding
   // place for unclaimed work is not a product, and the panel drops it.
@@ -398,14 +327,15 @@ group('the Dashboard: greeting, Composer, Needs you, Projects, Working now');
       === view('busy').cards.filter((c) => S.kindOf(c)).length);
   ok('every product is a badge that is a link to its own page',
     view('busy').projects.every((p) => busy.includes(`href="/p/${encodeURIComponent(p.key)}"`)));
+  const busyView = view('busy');
   ok('there is no Running row: every agent at work is a ticket line on its own product’s card',
-    !busy.includes('running-now') && OV.agentRows(view('busy')).length > 0
-    && OV.agentRows(view('busy')).every((r) => {
-      const at = busy.indexOf(`data-project-card="${r.agent.projectKey}"`);
+    !busy.includes('running-now') && busyView.agents.length > 0
+    && busyView.agents.every((a) => {
+      const at = busy.indexOf(`data-project-card="${a.projectKey}"`);
       const next = busy.indexOf('data-project-card=', at + 1);
       const own = busy.slice(at, next < 0 ? undefined : next);
-      return at >= 0 && own.includes(`data-ticket-link="${r.agent.card_id}" href="/p/${encodeURIComponent(r.agent.projectKey)}/c/`)
-        || own.includes(`href="/p/${encodeURIComponent(r.agent.projectKey)}/c/${encodeURIComponent(r.agent.card_id)}" data-ticket-link="${r.agent.card_id}"`);
+      return at >= 0 && own.includes(`data-ticket-link="${a.card_id}" href="/p/${encodeURIComponent(a.projectKey)}/c/`)
+        || own.includes(`href="/p/${encodeURIComponent(a.projectKey)}/c/${encodeURIComponent(a.card_id)}" data-ticket-link="${a.card_id}"`);
     }));
   K.setThemeChoice('dark');
   const dark = page('busy');
@@ -685,15 +615,6 @@ group('a sentence in the bar starts a chat on the page it was typed on');
       { host: 'studio', cwd: null, project: 'Skola' }));
   ok('…and an unscoped page is the computer in focus and nothing said about it',
     eq(TL.whereFor(null, fleetOf(), 'studio'), { host: 'studio', cwd: null, project: null }));
-  ok('the bar says which product the chat will be about, and not how that is done',
-    TL.whereNote(TL.whereFor(babysee, fleetOf({
-      projects: [{ path: '/Users/x/projects/babysee', name: 'babysee', is_git: true }],
-    }), 'studio')) === 'babysee');
-  ok('…which it says the same way for a product with no repository to open in',
-    TL.whereNote(TL.whereFor({ name: 'Skola', repos: [], hosts: ['studio'] },
-      fleetOf(), 'studio')) === 'Skola');
-  ok('…and says nothing at all where there is no product',
-    TL.whereNote(TL.whereFor(null, fleetOf(), 'studio')) === null);
   // A chat that could not open in the product is told which product it is
   // about, because the agent cannot see the chat's own title.
   ok('a product with no repository is said out loud in the first message instead',
@@ -909,28 +830,13 @@ group('the panel reads a run exactly as the phone does');
   ok('…and a long run is kept to its end rather than all of it',
     RUN.trim(new Array(RUN.MAX_TURNS + 30).fill(0).map((_, i) => ({ kind: 'say', id: `r${i}`, text: 'x' })))
       .length === RUN.MAX_TURNS);
-
-  // Where the log goes in the page: between what was said before the run began
-  // and what has been said since, which is where it happened.
-  const msgs = [{ id: 'a', ts: 100, from: 'you', text: 'do it' },
-                { id: 'b', ts: 300, from: 'worker', text: 'done' },
-                { id: 'c', ts: 50, from: 'worker', text: 'asking', tail: true }];
-  const split = U.around(msgs, 200);
-  ok('the run is drawn where it happened: after what was said before it',
-    eq(split.before.map((m) => m.id), ['a']) && eq(split.after.map((m) => m.id), ['b', 'c']));
-  ok('…and a ticket that has never run reads exactly as it did before there was a log',
-    eq(U.around(msgs, null).before.map((m) => m.id), ['a', 'b', 'c'])
-    && U.around(msgs, null).after.length === 0);
 }
 
 // ── 4 · the calm morning ───────────────────────────────────────────────────
 
 group('a morning where nothing needs anybody is a designed state');
 {
-  const quiet = view('calm');
-  ok('it is calm when nothing needs a person and nothing is being kept from them',
-    OV.calm(quiet) === true);
-  ok('…and the line says so in words rather than in zeroes',
+  ok('the line says so in words rather than in zeroes',
     page('calm').includes('nothing needs you') && page('calm').includes('nothing is stuck'));
   ok('…and the Needs you section is not drawn at all', !page('calm').includes('Needs you'));
   ok('…and a board with nothing on it is an empty state rather than an all-clear',

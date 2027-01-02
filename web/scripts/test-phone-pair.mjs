@@ -17,44 +17,14 @@
  *  waits ten minutes.
  */
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { JSDOM } from 'jsdom';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { build, page, web } from './mount-panel.mjs';
 
-const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const out = join(web, '.test-build', 'phone-pair');
-rmSync(out, { recursive: true, force: true });
-mkdirSync(out, { recursive: true });
-execFileSync(join(web, 'node_modules/.bin/tsc'), [
+const { out, load } = build('phone-pair', [
   'src/components/PhonePair.tsx', 'src/components/Timeline.tsx', 'src/lib/timeline.ts', 'src/vite-env.d.ts',
-  '--outDir', out, '--rootDir', '.', '--target', 'ES2022', '--module', 'ESNext',
-  '--moduleResolution', 'bundler', '--jsx', 'react-jsx', '--strict', '--skipLibCheck',
-], { cwd: web, stdio: 'inherit' });
-for (const f of readdirSync(out, { recursive: true, withFileTypes: true })) {
-  if (!f.name.endsWith('.js')) continue;
-  const path = join(f.parentPath ?? f.path, f.name);
-  writeFileSync(path, readFileSync(path, 'utf8').replace(/(from\s+['"])(\.[^'"]*?)(['"])/g,
-    (m, a, spec, z) => (spec.endsWith('.js') ? m : `${a}${spec}.js${z}`)));
-}
-mkdirSync(join(out, 'src', 'assets'), { recursive: true });
-for (const f of readdirSync(join(web, 'src', 'assets'))) {
-  if (f.endsWith('.png')) writeFileSync(join(out, 'src', 'assets', `${f}.js`), `export default ${JSON.stringify(`/assets/${f}`)};\n`);
-}
-
-const dom = new JSDOM('<div id="root"></div>', { url: 'http://127.0.0.1:5177/', pretendToBeVisual: true });
-for (const name of Object.getOwnPropertyNames(dom.window)) {
-  if (name in globalThis) continue;
-  try { globalThis[name] = dom.window[name]; } catch { /* not ours */ }
-}
-for (const name of ['window', 'document', 'location', 'history', 'localStorage', 'sessionStorage',
-                    'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame']) {
-  try { globalThis[name] = dom.window[name]; } catch { /* as above */ }
-}
-try { Object.defineProperty(globalThis, 'navigator', { value: dom.window.navigator, configurable: true }); } catch { /* fine */ }
-globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-const load = (p) => import(pathToFileURL(join(out, p)).href);
+]);
+const { dom } = await page('http://127.0.0.1:5177/', '<div id="root"></div>');
 const { createElement: h, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
 const { PhonePairDialog, RENEW_EARLY_S, RETRY_S, RETRY_MAX_S, DONE_MS } = await load('src/components/PhonePair.js');

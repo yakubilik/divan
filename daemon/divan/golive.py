@@ -125,6 +125,7 @@ def parse(out: str) -> dict:
             "what_and_why": _text(r.get("what_and_why"), 20000),
             "preview_note": _text(r.get("preview_note"), 2000),
             "state": state, "note": _text(r.get("note"), MAX_NOTE), "ticket": ticket,
+            "commit": r["commit"] if isinstance(r.get("commit"), str) and re.match(r"^[0-9a-f]{40,64}$", r["commit"]) else "",
             "digest": r["digest"] if isinstance(r.get("digest"), str) and DIGEST_RE.match(r["digest"]) else "",
         })
     return {"projects": projects, "requests": requests,
@@ -335,7 +336,9 @@ class GoLive:
             raise ValueError("a digest is 64 hex digits")
         args = ["requests", decision, ref] + (["--note", note] if note else [])
         seen = digest or (self.requests.get(ref) or {}).get("digest", "")
-        if decision == "approve" and seen:
+        if decision == "approve":
+            if not seen:
+                raise Refused(f"read {ref} first before approving it")
             args += ["--digest", seen]
         async with self._deciding:
             return await self._run(args, DECIDE_TIMEOUT_S)
@@ -353,6 +356,7 @@ class GoLive:
                 "title": (r or {}).get("title") or card["title"],
                 "what_and_why": (r or {}).get("what_and_why", ""),
                 "preview_note": (r or {}).get("preview_note", ""),
+                "commit": (r or {}).get("commit", ""),
                 "digest": (r or {}).get("digest", ""),
                 "state": r["state"] if r else rec.get("state"),
                 "note": r["note"] if r else (rec.get("note") or ""),

@@ -64,6 +64,10 @@ person_rules() {
     echo "pass out quick on lo0 proto tcp from any to any port $p user $uid flags S/SA no state" >> "$out"
     echo "pass in quick on lo0 proto tcp from any to any port $p user $uid flags S/SA no state" >> "$in"
     echo "block return in quick on lo0 proto tcp from any to any port $p flags S/SA" >> "$in"
+    echo "pass in quick inet  proto tcp from any to 100.64.0.0/10        port $p user $uid flags S/SA no state" >> "$in"
+    echo "pass in quick inet6 proto tcp from any to fd7a:115c:a1e0::/48  port $p user $uid flags S/SA no state" >> "$in"
+    echo "block return in quick inet  proto tcp from any to 100.64.0.0/10        port $p flags S/SA" >> "$in"
+    echo "block return in quick inet6 proto tcp from any to fd7a:115c:a1e0::/48  port $p flags S/SA" >> "$in"
   done
   echo "pass in quick on lo0 proto tcp from any to any port $lo:$hi user $uid flags S/SA no state" >> "$in"
   echo "block return in quick on lo0 proto tcp from any to any port $lo:$hi flags S/SA" >> "$in"
@@ -82,13 +86,23 @@ RULE
 admin_rules() {
   cat <<RULE
 pass in quick on lo0 proto tcp from any to any port $GUARD_PORTS user $ADMIN_UID flags S/SA no state
+pass in quick on lo0 proto tcp from any to any port $DEVTOOLS_PORTS user $ADMIN_UID flags S/SA no state
 pass in quick on lo0 proto tcp from any to any port $BROWSER_PORTS user $ADMIN_UID flags S/SA no state
 block return in quick on lo0 proto tcp from any to any port $GUARD_PORTS flags S/SA
+block return in quick on lo0 proto tcp from any to any port $DEVTOOLS_PORTS flags S/SA
 block return in quick on lo0 proto tcp from any to any port $BROWSER_PORTS flags S/SA
+pass in quick inet  proto tcp from any to 100.64.0.0/10        port $GUARD_PORTS user $ADMIN_UID flags S/SA no state
+pass in quick inet6 proto tcp from any to fd7a:115c:a1e0::/48  port $GUARD_PORTS user $ADMIN_UID flags S/SA no state
+block return in quick inet  proto tcp from any to 100.64.0.0/10        port $GUARD_PORTS flags S/SA
+block return in quick inet6 proto tcp from any to fd7a:115c:a1e0::/48  port $GUARD_PORTS flags S/SA
 RULE
   if [ -n "$LINK_PORTS" ]; then
     echo "pass in quick on lo0 proto tcp from any to any port $LINK_PORTS user $ADMIN_UID flags S/SA no state"
     echo "block return in quick on lo0 proto tcp from any to any port $LINK_PORTS flags S/SA"
+    echo "pass in quick inet  proto tcp from any to 100.64.0.0/10        port $LINK_PORTS user $ADMIN_UID flags S/SA no state"
+    echo "pass in quick inet6 proto tcp from any to fd7a:115c:a1e0::/48  port $LINK_PORTS user $ADMIN_UID flags S/SA no state"
+    echo "block return in quick inet  proto tcp from any to 100.64.0.0/10        port $LINK_PORTS flags S/SA"
+    echo "block return in quick inet6 proto tcp from any to fd7a:115c:a1e0::/48  port $LINK_PORTS flags S/SA"
   fi
 }
 

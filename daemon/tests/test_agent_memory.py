@@ -1038,3 +1038,36 @@ def test_the_daemon_arms_the_digest_and_tells_only_of_a_failure(install, monkeyp
     # turned off, or no install: no digest
     srv.cfg.memory_digest = "off"
     assert srv.arm_digest() is None and not srv.db.residents.routines(agent_memory.DIGEST_ID)
+
+
+def test_digest_and_routines_can_run_on_a_fallback_tool_when_claude_is_signed_out(install, monkeypatch):
+    from divan import accounts as acct, pool as poolmod
+    from divan.server import ResidentHost
+
+    tmp = install
+    srv, _, _ = _server(tmp, monkeypatch)
+    srv.accounts = {
+        "default-claude": acct.Account(id="default-claude", provider="claude", label="Claude",
+                                       home=None, logged_in=False),
+        "gm": acct.Account(id="gm", provider="gemini", label="Gemini",
+                           home=str(tmp / "gm"), logged_in=True),
+    }
+    srv.pool = poolmod.Pool(poolmod.Settings.from_dict({"enabled": True}),
+                            lambda: srv.accounts, lambda _: [])
+    host = ResidentHost(srv)
+
+    assert host.can_run({"agent_id": agent_memory.DIGEST_ID, "provider": "claude", "cwd": str(tmp)})
+    assert host.can_run({"agent_id": "chat:abc", "provider": "claude", "cwd": str(tmp)})
+    assert not host.can_run({"agent_id": "builtin:agent-creator", "provider": "claude", "cwd": str(tmp)})
+
+    # A metered key on the other tool never qualifies as an automatic fallback.
+    srv.accounts["gm"] = acct.Account(id="gm", provider="gemini", label="Gemini",
+                                      home=str(tmp / "gm"), logged_in=True, api_key="sk-test")
+    assert not host.can_run({"agent_id": agent_memory.DIGEST_ID, "provider": "claude", "cwd": str(tmp)})
+
+    # With the pool turned off, a Claude routine still waits for Claude.
+    srv.accounts["gm"] = acct.Account(id="gm", provider="gemini", label="Gemini",
+                                      home=str(tmp / "gm"), logged_in=True)
+    srv.pool = poolmod.Pool(poolmod.Settings.from_dict({"enabled": False}),
+                            lambda: srv.accounts, lambda _: [])
+    assert not host.can_run({"agent_id": agent_memory.DIGEST_ID, "provider": "claude", "cwd": str(tmp)})

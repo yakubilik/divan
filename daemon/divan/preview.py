@@ -55,7 +55,7 @@ TICKET_TTL_S = 600
 COOKIE_TTL_S = 12 * 3600
 COOKIE = "divan_preview"
 #: The query parameter a link carries its ticket in.
-TICKET_PARAM = "t"
+TICKET_PARAM = "divan_ticket"
 
 #: RFC 7230 6.1, plus the two a proxy must never pass on either way.
 HOP_BY_HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization",

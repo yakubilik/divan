@@ -14,8 +14,10 @@
  *  off the newest snapshot of the queue, so it follows the card as it moves.
  */
 import { useEffect, useRef, useState } from 'react';
+import { useViewport } from './Asking';
 import { useCornerMoved } from '../lib/corner';
 import { ticketNote } from '../lib/actions';
+import { draftText, ticketDraft, unsent, useDrafts } from '../lib/drafts';
 import { clock } from '../lib/overview';
 import { RADIUS, SIZE, STATE_MARK, T } from '../lib/theme';
 import { conversation, VOICE } from '../lib/ustabasi';
@@ -31,21 +33,6 @@ const GAP = 8;
 /** Narrower than this and the window takes the width of the screen. */
 const NARROW = 640;
 
-/** The size of the browser, followed. */
-function useViewport() {
-  const read = () => ({
-    width: typeof window === 'undefined' ? 1440 : window.innerWidth,
-    height: typeof window === 'undefined' ? 900 : window.innerHeight,
-  });
-  const [size, setSize] = useState(read);
-  useEffect(() => {
-    const on = () => setSize(read());
-    window.addEventListener('resize', on);
-    return () => window.removeEventListener('resize', on);
-  }, []);
-  return size;
-}
-
 export function WorkChat({ f, machine, onClose, onSent }: {
   f: Flight;
   /** The computer's own name, which is where an answer goes back to. */
@@ -58,15 +45,17 @@ export function WorkChat({ f, machine, onClose, onSent }: {
   const talk = talkOf(f);
   const vp = useViewport();
   useCornerMoved();
-  const [text, setText] = useState('');
+  // The box is the ticket's draft: another card pressed is another
+  // conversation with its own, and coming back finds this one as it was.
+  // What was sent, and an answer still on its way, belong to this window,
+  // which is one per ticket (the board keys it by the card).
+  const key = ticketDraft(f.host, t.id);
+  const text = useDrafts((d) => draftText(d, key));
+  const setText = (next: string | ((was: string) => string)) => useDrafts.getState().setText(key, next);
   const [sent, setSent] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const end = useRef<HTMLDivElement | null>(null);
-
-  // Another card pressed is another conversation: nothing typed or sent here
-  // belongs to it.
-  useEffect(() => { setText(''); setSent([]); setError(null); }, [f.key]);
 
   const msgs = conversation(t);
   const noted = new Set((t.notes || []).map((n) => (n.text || '').trim()));
@@ -78,14 +67,17 @@ export function WorkChat({ f, machine, onClose, onSent }: {
     if (body) body.scrollTop = body.scrollHeight;
   }, [f.key, msgs.length, mine.length]);
 
-  const answer = async (words: string) => {
+  /** `typed` is what was in the box when it went; a pill sends words of its
+   *  own and leaves the box as it is. */
+  const answer = async (words: string, typed?: string) => {
     if (busy) return;
     setBusy(true);
     setError(null);
     try {
       await ticketNote(f.host, t.id, words);
       setSent((was) => [...was, words]);
-      setText('');
+      // What was typed while it was on its way is the next answer.
+      if (typed != null) setText((was) => unsent(was, typed));
       onSent?.(f.host);
     } catch (e: any) {
       setError(e?.message ?? tl('chatPaneThatDidNotReach'));
@@ -119,12 +111,12 @@ export function WorkChat({ f, machine, onClose, onSent }: {
             hostKey={f.host}
             placeholder={busy ? tl('askingSending') : tl('askingReplyTo', { who: talk.who })} value={text}
             onChange={setText}
-            onSend={() => { const words = text.trim(); if (words) void answer(words); }}
+            onSend={() => { const words = text.trim(); if (words) void answer(words, text); }}
           />
         )}
       >
         {msgs.map((m) => (
-          <Line key={m.id} from={m.from} at={m.ts} text={m.text} asking={!!m.tail && !!talk.question} />
+          <Line key={m.id} from={m.from} at={m.ts} text={m.text} more={m.more} asking={!!m.tail && !!talk.question} />
         ))}
         {!!talk.answers.length && !mine.length && (
           <div data-work-answers="" style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
@@ -147,8 +139,11 @@ export function WorkChat({ f, machine, onClose, onSent }: {
 }
 
 /** One thing said: who, when, and the words. The question a ticket is stopped
- *  on is marked so it can be found. */
-function Line({ from, at, text, asking }: { from: keyof typeof VOICE; at: number; text: string; asking: boolean }) {
+ *  on is marked so it can be found. A long report opens on its first lines,
+ *  with the rest under them, shut. */
+function Line({ from, at, text, more, asking }: {
+  from: keyof typeof VOICE; at: number; text: string; more?: string; asking: boolean;
+}) {
   const you = from === 'you';
   return (
     <div data-work-line={from} data-work-question={asking ? '' : undefined} style={{
@@ -162,6 +157,14 @@ function Line({ from, at, text, asking }: { from: keyof typeof VOICE; at: number
         background: you ? T.s2 : 'transparent', borderRadius: RADIUS.quote, padding: you ? '7px 10px' : 0,
         fontSize: 13.5, lineHeight: 1.45, overflowWrap: 'anywhere', whiteSpace: 'pre-wrap',
       }}>{text}</div>
+      {!!more && (
+        <details data-work-more="">
+          <summary style={{ ...mono, fontSize: 11, color: T.ink3, cursor: 'pointer' }}>{tl('modelsMore')}</summary>
+          <div style={{
+            marginTop: 4, fontSize: 13.5, lineHeight: 1.45, overflowWrap: 'anywhere', whiteSpace: 'pre-wrap',
+          }}>{more}</div>
+        </details>
+      )}
     </div>
   );
 }

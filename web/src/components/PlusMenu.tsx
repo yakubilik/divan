@@ -19,9 +19,10 @@
  *  the droplets travel in a layer laid over it that takes no room and no
  *  presses of its own — only the buttons in it do.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { Liquid } from 'liquid-gooey';
 import { t } from '../lib/i18n';
+import { useDismiss } from '../lib/use-dismiss';
 import { C, outline } from '../lib/theme';
 import { Icon, P } from '../ui/kit';
 
@@ -31,12 +32,13 @@ import { Icon, P } from '../ui/kit';
  *  room to that side, and a whole message list above. */
 const FAN = [
   { key: 'file', x: 0, y: -1.75 },
-  { key: 'photo', x: 1.3, y: -1.45 },
+  { key: 'photo', x: 1.25, y: -1.65 },
+  { key: 'secret', x: 2.45, y: -1.35 },
 ] as const;
 
 /** The layer the droplets travel in, in discs: wide and tall enough for the
  *  farthest one, which is what the goo filter is cut to. */
-const REACH = { w: 2.45, h: 2.85 };
+const REACH = { w: 3.6, h: 2.85 };
 
 /** The demo's timing: out with an overshoot, so the droplets bounce off the
  *  +, and back without one, quicker. */
@@ -66,7 +68,7 @@ function StillItem({ x = 0, y = 0, className, style, children }: ItemProps) {
   );
 }
 
-export function PlusMenu({ press, glyph, onAttach, onPhoto }: {
+export function PlusMenu({ press, glyph, onAttach, onPhoto, onSecret }: {
   /** A disc's size as CSS: the same one the box's other discs are. */
   press: string;
   /** The + glyph's size; the droplets' are a little smaller. */
@@ -75,6 +77,8 @@ export function PlusMenu({ press, glyph, onAttach, onPhoto }: {
   onAttach: () => void;
   /** Opens the box's picker for pictures. */
   onPhoto: () => void;
+  /** Opens the masked secret dialog. */
+  onSecret?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [pour] = useState(pours);
@@ -99,27 +103,10 @@ export function PlusMenu({ press, glyph, onAttach, onPhoto }: {
     go();
   };
 
-  useEffect(() => {
-    if (!open) return;
-    const away = (e: MouseEvent) => {
-      if (slot.current && !slot.current.contains(e.target as Node)) setOpen(false);
-    };
-    // Caught before anything else hears it: the Esc that puts the menu away
-    // is not also the one that discards a dictation or shrinks a pane.
-    const esc = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopPropagation();
-      setOpen(false);
-      plus.current?.focus();
-    };
-    window.addEventListener('mousedown', away);
-    window.addEventListener('keydown', esc, true);
-    return () => {
-      window.removeEventListener('mousedown', away);
-      window.removeEventListener('keydown', esc, true);
-    };
-  }, [open]);
+  useDismiss(open, () => setOpen(false), {
+    ref: slot,
+    restoreFocus: () => plus.current,
+  });
 
   const disc: React.CSSProperties = {
     width: press, height: press, borderRadius: '50%', padding: 0, margin: 0,
@@ -129,6 +116,7 @@ export function PlusMenu({ press, glyph, onAttach, onPhoto }: {
   const items = [
     { ...FAN[0], label: t('chatCompAttachFile'), icon: P.clip, go: onAttach },
     { ...FAN[1], label: t('chatCompPhoto'), icon: P.image, go: onPhoto },
+    ...(onSecret ? [{ ...FAN[2], label: t('chatCompSecret'), icon: P.key, go: onSecret }] : []),
   ];
   const here = { position: 'absolute', left: 0, bottom: 0 } as const;
   return (

@@ -200,7 +200,21 @@ async def main() -> None:
     back = await stranger.echo(port, with_cert=True)
     check(back == b"" and not reached, "a certificate somebody else signed fails the handshake", f"{back!r} {reached!r}")
 
+    minted_by_phone = link.mint_code("Second phone", by=answer["device_id"])
+    open_r, open_w = await asyncio.open_connection("127.0.0.1", port, ssl=phone.context(True))
+    await asyncio.sleep(0.1)
     cfg.revoke(answer["device_id"])
+    cut = door.close_revoked()
+    try:
+        leftover = await asyncio.wait_for(open_r.read(16), 2)
+    except (ssl.SSLError, ConnectionError, OSError):
+        leftover = b""
+    open_w.close()
+    check(cut >= 1 and leftover == b"", "revoking a device cuts its open door connections at once",
+          f"cut={cut} leftover={leftover!r}")
+    after_revoke, _ = await Phone().pair(port, minted_by_phone)
+    check(after_revoke == {"ok": False, "error": "bad_code"},
+          "revoking a device invalidates unused pairing codes it minted", str(after_revoke))
     reached.clear()
     back = await phone.echo(port, with_cert=True)
     check(back == b"" and not reached, "a removed device's certificate no longer opens the door", f"{back!r} {reached!r}")

@@ -186,10 +186,15 @@ state directory stays; delete it to remove every ticket, run log and worktree.
 `sh ustabasi/scripts/test.sh` runs every module in `ustabasi/tests/` in its own process, six
 at a time (`USTABASI_TEST_JOBS`). Nothing in it spends a token or reaches a phone:
 `tests/fakebin/` stands in for `claude`, `gh`, `npm`, `xcrun`, `launchctl` and the notify
-paths, and `tests/isolate.py` gives every module a throwaway state directory and config.
+paths, and `tests/isolate.py` gives every module a throwaway state directory and config;
+the script gives them a Divan home (`DIVAN_HOME`) of their own.
 `tests/test_fresh_clone.py` is the whole loop from a fresh copy of the folder in an empty
-home. CI runs the suite on macOS, and on Linux as a job that reports without failing the
-build until it has been seen green there.
+home. CI runs the suite on Linux on every push, as a required job. `sh scripts/check.sh`
+runs it as its `ustabasi` part when the change can reach it: anything under `ustabasi/`, the
+check itself, a daemon module the queue loads or reads, or this page, as
+`scripts/ustabasi-affected.sh` lists them. Otherwise that part's closing line says
+`skipped`; `sh scripts/check.sh ustabasi` runs it whatever changed, and so does a run the
+queue's local CI starts in place of GitHub.
 
 ## For the machine that ran it before the move
 
@@ -203,8 +208,9 @@ it is a separate step, done by its owner, and it is reversible:
 2. Carry the settings that used to be defaults into your `config.json`: `claude_accounts`
    (and `divan_accounts_py` if accounts are looked up through Divan's labels),
    `owner_language`, `owner_only_words`, `notify_cmd`, `divan_push_cmd` (the push into Divan, under its new name), `worktree_links`,
-   `default_verify_cmd`, `fresh_round_after_failure`, `deliveries` (with `DIVAN_DEVICE` for
-   `bin/deliver-divan.sh`), `disk_cleaner_cmd`, `disk_docker_prune` / `disk_docker_pushed`.
+   `default_verify_cmd`, `fresh_round_after_failure`, `deliveries` (with `DIVAN_DEVICE=<id>` in the
+   `cmd` and `install_cmd` of `bin/deliver-divan.sh`, through `/usr/bin/env`, as
+   `config.example.json` shows), `disk_cleaner_cmd`, `disk_docker_prune` / `disk_docker_pushed`.
    The queue's own messages are English now.
 
    **Do this before step 3, not after.** Three of these were defaults in the old copy and

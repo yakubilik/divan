@@ -61,45 +61,7 @@ export function HeadAction({ label, onPress }: { label: string; onPress: () => v
   );
 }
 
-// ── 2 · the quota over the machines ─────────────────────────────────────────
-
-/** S15's top block: `background:s1; border-radius:14px; padding:12px 14px;
- *  gap:8` — what is left of the plan, a 6 pt track, and a mono line under it.
- *
- *  Quota belongs to the account rather than to any one computer, which is why
- *  it sits over the cards instead of in one. It is drawn only when something
- *  measured it. */
-export function QuotaCard({ title, says, left, tone, foot, style }: {
-  title: string;
-  /** `64% left`, `none left`. */
-  says: string;
-  /** How much of the track is filled, 0 to 1. */
-  left: number;
-  tone: Tone;
-  /** `resets 04:00 · in 4h 44m`, where a window said when. */
-  foot?: string | null;
-  style?: StyleProp<ViewStyle>;
-}) {
-  const t = useTokens();
-  const col = toneColours(t, tone);
-  return (
-    <Card ring="none" inset={false} radius={RADIUS.tile} style={style}>
-      <View style={{ padding: 12, paddingHorizontal: 14, gap: 8 }}>
-        <View style={{ flexDirection: 'row', alignItems: 'baseline' }}>
-          <Text style={{ fontSize: 14, fontWeight: '600' }}>{title}</Text>
-          <Text mono numberOfLines={1}
-            style={{ marginLeft: 'auto', fontSize: 12, fontWeight: '500', color: col.fg }}>{says}</Text>
-        </View>
-        <View style={{ height: 6, borderRadius: 3, backgroundColor: t.line2, overflow: 'hidden' }}>
-          <View style={{ width: `${Math.max(0, Math.min(1, left)) * 100}%`, height: 6, backgroundColor: col.fg }} />
-        </View>
-        {!!foot && <Text mono numberOfLines={1} style={{ fontSize: 11, color: t.ink3 }}>{foot}</Text>}
-      </View>
-    </Card>
-  );
-}
-
-// ── 3 · one computer ────────────────────────────────────────────────────────
+// ── 2 · one computer ────────────────────────────────────────────────────────
 
 /** S15's card: a 32 pt well with a monitor in it, the machine's own name in
  *  mono over what sort of thing it is, a dot and a word at the far end saying

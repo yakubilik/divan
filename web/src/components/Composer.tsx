@@ -35,6 +35,8 @@ import { SendButton } from './SendButton';
 import { VoiceGlow, WAVE_BAND, Waveform, waveMode } from './Voice';
 import { ModelMenu } from './ModelGroups';
 import { t } from '../lib/i18n';
+import { useDismiss } from '../lib/use-dismiss';
+import { FilePreview, useFileDrop } from '../lib/use-file-drop';
 
 const HIDDEN: React.CSSProperties = {
   position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)',
@@ -72,10 +74,6 @@ export function Composer({ view, onAsk, inputRef, lock = null }: ComposerProps) 
   const files = useDrafts((s) => draftAttached(s, key)) as SendFile[];
   const setFiles = (next: SendFile[] | ((was: SendFile[]) => SendFile[])) => useDrafts.getState().setAttached(key, next);
   const submitting = useRef(false);
-  const [dragging, setDragging] = useState(false);
-  // dragenter/dragleave also fire crossing between children, so the highlight
-  // follows a depth count rather than the first leave it sees.
-  const depth = useRef(0);
   const picker = useRef<HTMLInputElement>(null);
   const own = useRef<HTMLTextAreaElement>(null);
   const field = inputRef ?? own;
@@ -144,16 +142,9 @@ export function Composer({ view, onAsk, inputRef, lock = null }: ComposerProps) 
   }, [target, account, provider, to?.status]);
 
   // A menu closes on a press anywhere else, and on Escape.
-  useEffect(() => {
-    if (!menu) return;
-    const away = (e: MouseEvent) => {
-      if (!(e.target as HTMLElement | null)?.closest?.('[data-menu-root]')) setMenu(null);
-    };
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenu(null); };
-    document.addEventListener('mousedown', away);
-    document.addEventListener('keydown', esc);
-    return () => { document.removeEventListener('mousedown', away); document.removeEventListener('keydown', esc); };
-  }, [menu]);
+  useDismiss(!!menu, () => setMenu(null), {
+    inside: (el) => !!el.closest?.('[data-menu-root]'),
+  });
 
   // The agent a chat opens with when the chip is left alone: the one chosen
   // in Settings › New chat defaults, Hermes where none was.
@@ -177,15 +168,7 @@ export function Composer({ view, onAsk, inputRef, lock = null }: ComposerProps) 
     setFiles((was) => appendAttachments(was, Array.from(list)));
     if (said?.error) setSaid(null);
   };
-
-  // A screenshot on the clipboard is a file, not text. A rich copy carries
-  // both, and there the text is what was meant.
-  const onPaste = (e: React.ClipboardEvent) => {
-    const pasted = e.clipboardData?.files;
-    if (!pasted?.length || e.clipboardData.getData('text/plain').trim()) return;
-    e.preventDefault();
-    addFiles(pasted);
-  };
+  const { dragging, onPaste, dropProps } = useFileDrop(addFiles);
 
   const send = async () => {
     if (choiceError) return;
@@ -253,25 +236,12 @@ export function Composer({ view, onAsk, inputRef, lock = null }: ComposerProps) 
       // raised so the pickers' menus still open over what follows the box.
       style={{ position: 'relative', isolation: 'isolate', zIndex: 1 }}
       data-dragging={dragging ? 'true' : undefined}
-      onDragEnter={(e) => {
-        if (!e.dataTransfer?.types.includes('Files')) return;
-        depth.current += 1;
-        setDragging(true);
-      }}
-      onDragOver={(e) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); }}
-      onDragLeave={() => { depth.current = Math.max(0, depth.current - 1); if (!depth.current) setDragging(false); }}
-      onDrop={(e) => {
-        if (!e.dataTransfer?.types.includes('Files')) return;
-        e.preventDefault();
-        depth.current = 0;
-        setDragging(false);
-        if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files);
-      }}>
+      {...dropProps}>
       {files.length > 0 && (
         <ul className="dv-attached" aria-label={t('composerAttachedFiles')}>
           {files.map((f, i) => (
             <li key={`${f.name}-${f.lastModified}-${i}`}>
-              {!('missingFile' in f) && f.type.startsWith('image/') ? <Thumb file={f} /> : <span className="name">{f.name}</span>}
+              {!('missingFile' in f) && f.type.startsWith('image/') ? <FilePreview file={f} alt={f.name} /> : <span className="name">{f.name}</span>}
               <button type="button" className="dv-icon-btn dv-hit" aria-label={t('composerRemove', { name: f.name })}
                 onClick={() => setFiles((was) => was.filter((_, at) => at !== i))}>{CROSS}</button>
             </li>
@@ -358,18 +328,6 @@ export function Composer({ view, onAsk, inputRef, lock = null }: ComposerProps) 
       <VoiceGlow on={wave === 'live'} radius={28} scale={1.4} />
     </section>
   );
-}
-
-/** A picture waiting to be sent, drawn from the file itself: nothing has been
- *  uploaded yet, so there is no address on the computer to show it from. */
-function Thumb({ file }: { file: File }) {
-  const [src, setSrc] = useState('');
-  useEffect(() => {
-    const url = URL.createObjectURL(file);
-    setSrc(url);
-    return () => URL.revokeObjectURL(url);
-  }, [file]);
-  return src ? <img src={src} alt={file.name} /> : null;
 }
 
 /** One of the four: `Agent Hermes ⌄`, quiet while it is the default, in ink with

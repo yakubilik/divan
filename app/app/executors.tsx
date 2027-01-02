@@ -38,7 +38,7 @@ export default function Executors() {
   const total = groups.reduce((n, g) => n + g.rows.length, 0);
 
   return (
-    <Shell place="machine" badge={view.totals.needsYou}>
+    <Shell place="machine">
       <ScrollView contentContainerStyle={{ flexGrow: 1, paddingTop: 8, paddingHorizontal: 20,
                                            paddingBottom: 24 }}>
         <BackRow label={T('mSettings')} onPress={() => (router.canGoBack() ? router.back() : router.replace('/settings'))} />

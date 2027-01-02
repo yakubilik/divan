@@ -120,9 +120,8 @@ export const deleteTicket = (key: string, id: number, force = false) =>
  *  refuses leaves the card where it was put and says why. The board never
  *  springs back under a cursor, so a screen reports the line and keeps the
  *  card. */
-export const moveCard = (key: string, cardId: string, column: string, position?: number) =>
-  call<{ card: DivanCard; error: string | null }>(key, 'divan.card.move',
-    { card_id: cardId, column, ...(position != null ? { position } : {}) });
+export const moveCard = (key: string, cardId: string, column: string) =>
+  call<{ card: DivanCard; error: string | null }>(key, 'divan.card.move', { card_id: cardId, column });
 
 /** One card with **both faces**, and the live half where a ticket was filed for
  *  it. The board's cards carry the human face only — this is the one request
@@ -130,15 +129,6 @@ export const moveCard = (key: string, cardId: string, column: string, position?:
  *  everywhere else. */
 export const cardGet = (key: string, cardId: string) =>
   call<DivanCardGet>(key, 'divan.card.get', { card_id: cardId });
-
-/** A card written down in one go: a title, the sentences under it, and the
- *  column it lands in. Everything else is the daemon's default — `ice_box`,
- *  `engineering`, this computer, the product's first repository — because a card
- *  written mid-thought is a line and not a form. The executor and the brief are
- *  filled in later or never. */
-export const createCard = (key: string, data: {
-  project_id: string; title: string; summary?: string; branch?: string; column?: string;
-}) => call<DivanCard>(key, 'divan.card.create', data);
 
 /** A card's faces, rewritten. Only what is sent is touched, and nothing the
  *  mirror owns can be written from here — the column has `moveCard`, the
@@ -229,9 +219,6 @@ export const commentOpenItem = (
   key: string, projectId: string, itemId: string, comment: string, who = 'you',
 ) => openItems(key, projectId, { item_id: itemId, comment, who });
 
-export const removeOpenItem = (key: string, projectId: string, itemId: string) =>
-  openItems(key, projectId, { item_id: itemId, remove: true });
-
 /** Somebody is looking at the chat: its light goes out on every screen. */
 export const markSeen = (key: string, chatId: string) =>
   call(key, 'chat.seen', { chat_id: chatId });
@@ -268,7 +255,7 @@ export const deleteChat = async (key: string, chatId: string) => {
  *  there all along and nobody asked for it again. */
 export const installTool = (key: string, provider: Provider, force = false) =>
   call<{ provider: string; version: string | null; already?: boolean; ok?: boolean }>(
-    key, 'tool.install', { provider, ...(force ? { force: true } : {}) });
+    key, 'tool.install', { provider, ...(force ? { force: true } : {}) }, 16 * 60_000);
 
 /** The account pool: what it is set to, and where every sign-in stands under
  *  it. The pool is what moves a chat onto another sign-in when the one it is on
@@ -283,10 +270,6 @@ export const poolSet = (key: string, patch: Record<string, any>) =>
 /** What a restart would cost right now, asked before anybody presses it rather
  *  than reported after. */
 export const daemonStatus = (key: string) => call<DaemonStatus>(key, 'daemon.status', {});
-
-/** Unpair this browser from that computer — the token this panel holds stops
- *  working, and nothing else's does. */
-export const revokeSelf = (key: string) => call<{ ok: boolean }>(key, 'device.revoke_self', {});
 
 export const createGroup = (key: string, name: string) => call(key, 'group.create', { name });
 export const renameGroup = (key: string, group_id: string, name: string) =>
@@ -310,6 +293,39 @@ function stillWelcome(cfg: HostConfig): void {
   if (r) throw new Error(refusalText(r).long);
 }
 
+function httpOriginUrl(raw: unknown): URL | null {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  try {
+    const u = new URL(raw.trim());
+    return u.protocol === 'http:' || u.protocol === 'https:' ? u : null;
+  } catch { return null; }
+}
+
+function bareHost(h: string): string {
+  return h.trim().replace(/^\[|\]$/g, '').toLowerCase();
+}
+
+function sharedDomain(a: string, b: string): boolean {
+  const ha = bareHost(a), hb = bareHost(b);
+  if (!ha || !hb || ha.includes(':') || hb.includes(':')
+      || /^\d+(?:\.\d+)*$/.test(ha) || /^\d+(?:\.\d+)*$/.test(hb)) return false;
+  const la = ha.split('.'), lb = hb.split('.');
+  let common = 0;
+  for (let i = 1; i <= la.length && i <= lb.length; i++) {
+    if (la[la.length - i] !== lb[lb.length - i]) break;
+    common++;
+  }
+  return common >= 2;
+}
+
+function validPlaneBase(raw: unknown, host: string): string {
+  const u = httpOriginUrl(raw);
+  if (!u) return '';
+  const target = bareHost(u.hostname), asked = bareHost(host);
+  if (target !== asked && !sharedDomain(asked, target)) return '';
+  return String(raw).trim().replace(/\/+$/, '');
+}
+
 /** The board (Plane) for one computer: where its gateway answers for this
  *  page, and the ticket the frame carries there to be let in. `base` empty is
  *  a computer with no way to show it here; `upstream` is Plane's own address,
@@ -318,14 +334,17 @@ export async function planePass(key: string): Promise<{ base: string; upstream: 
   const { cfg } = slot(key);
   stillWelcome(cfg);
   const r = await fetch(`${base(cfg)}/plane/pass`, {
-    headers: { Authorization: `Bearer ${cfg.token}` }, credentials: 'include',
+    headers: { Authorization: `Bearer ${cfg.token}` },
   });
   if (!r.ok) throw new Error(cfg.via && r.status === 404
     ? t('planeGatewayUnavailable') : t('actionsTheBoardDidNot', { status: r.status }));
   const gate = await r.json();
+  const checkedBase = validPlaneBase(gate?.base, cfg.host);
+  const checkedUpstream = httpOriginUrl(gate?.upstream) ? String(gate.upstream).trim().replace(/\/+$/, '') : '';
+  const clean = { ...gate, base: checkedBase, upstream: checkedUpstream };
   // Older direct passes work locally, but do not prove a gateway can forward
   // a peer's board. Never embed a private peer address on that assumption.
-  return cfg.via && gate.forward !== true ? { ...gate, forward: false } : gate;
+  return cfg.via && clean.forward !== true ? { ...clean, forward: false } : clean;
 }
 
 /** Uploads go over plain HTTP, not the socket: the daemon shrinks images and

@@ -22,42 +22,15 @@ import { readdirSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 
 const SUITES = {
-  // Everything that runs without a browser; the -ui files are `test:ui`.
-  web: { match: /^test-.*\.mjs$/, except: /-ui\.mjs$/ },
+  // Everything that runs without a browser; the -ui files are `test:ui`. As for
+  // the app: a daemon fixture that cannot start fails the file instead of skipping.
+  web: { match: /^test-.*\.mjs$/, except: /-ui\.mjs$/, args: ['--require-daemon'] },
   'web-ui': { match: /^test-.*-ui\.mjs$/ },
   app: {
     match: /^test-.*\.cjs$/,
     // These use isolated loopback peers and dummy providers, not a signed-in
     // daemon. Missing Python must fail the suite rather than skip the sockets.
     args: ['--require-daemon'],
-    // Not run on their own: each is a module `test-ustabasi.cjs` requires and
-    // folds into its own run (look for `require('./test-…')` there), so running
-    // it again here would only repeat it. A file `test-ustabasi.cjs` stops folding in
-    // leaves this list and is run on its own.
-    skip: [
-      'test-board.cjs',
-      'test-card.cjs',
-      'test-composer.cjs',
-      'test-dashboard.cjs',
-      'test-divan-merge.cjs',
-      'test-divan-screens.cjs',
-      'test-divan.cjs',
-      'test-every-screen.cjs',
-      'test-fresh-chat.cjs',
-      'test-handover-machine.cjs',
-      'test-handover-project.cjs',
-      'test-handover-ticket.cjs',
-      'test-machine-switch.cjs',
-      'test-machine.cjs',
-      'test-new-ticket.cjs',
-      'test-notice.cjs',
-      'test-phone-actions.cjs',
-      'test-project.cjs',
-      'test-shell.cjs',
-      'test-voicenote.cjs',
-      'test-waiting.cjs',
-      'test-ws.cjs',
-    ],
   },
 };
 

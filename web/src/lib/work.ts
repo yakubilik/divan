@@ -54,6 +54,8 @@ const DAY = 86400;
 export interface QueueSnap {
   available: boolean;
   tickets: Ticket[];
+  /** Total finished (`done` or `cancelled`) tickets before trimming. */
+  closed_total?: number;
   queue?: {
     last_tick?: number | null; paused_until?: number | null;
     /** Since when the disk gate has held every start; null while it is open. */
@@ -101,7 +103,63 @@ export interface FlightGroup { key: string; title: string; rows: Flight[] }
 /** The columns this page reads that the queue keeps and an older daemon may
  *  not send. Read when they are there; the last event says the same thing
  *  when they are not. */
-type Extra = { held?: boolean; depends_on?: number | null; wake_at?: number | null; lane?: string | null };
+type Extra = {
+  held?: boolean;
+  depends_on?: number | null;
+  depends_status?: string | null;
+  wake_at?: number | null;
+  lane?: string | null;
+};
+
+/** The first clock time the queue wrote (`HH:MM` or `DD.MM HH:MM`). */
+function untilText(msg: string | undefined): string | undefined {
+  return /(?:^|[^\d.:])((?:\d{2}\.\d{2} )?\d{1,2}:\d{2})(?!\d)/.exec(msg || '')?.[1];
+}
+
+/** When a clock time written in an event expires, anchored on the event's
+ *  timestamp; null when no clock time was found. */
+function untilStamp(u: string | undefined, eventTs: number | undefined, now: number): number | null {
+  if (!u) return null;
+  const base = eventTs || now;
+  const m = /^(?:(\d{2})\.(\d{2}) )?(\d{1,2}):(\d{2})$/.exec(u);
+  if (!m) return null;
+  const d = new Date(base * 1000);
+  const hh = Number(m[3]), mm = Number(m[4]);
+  if (m[1] && m[2]) {
+    d.setMonth(Number(m[2]) - 1, Number(m[1]));
+    d.setHours(hh, mm, 0, 0);
+    if (d.getTime() / 1000 < base - 30 * DAY) d.setFullYear(d.getFullYear() + 1);
+    return d.getTime() / 1000;
+  }
+  d.setHours(hh, mm, 0, 0);
+  if (d.getTime() / 1000 < base - 60) d.setDate(d.getDate() + 1);
+  return d.getTime() / 1000;
+}
+
+function limitHolds(ev: Ticket['last_event'] | undefined, now: number): boolean {
+  if (ev?.kind !== 'limit') return false;
+  if (/;\s*switching to\b/i.test(ev.msg || '')) return false;
+  const at = untilStamp(untilText(ev.msg), ev.ts, now);
+  return at == null ? true : at > now;
+}
+
+function waitingEventHolds(ev: Ticket['last_event'] | undefined, now: number): boolean {
+  if (ev?.kind !== 'waiting') return false;
+  const at = untilStamp(untilText(ev.msg), ev.ts, now);
+  return at == null ? true : at > now;
+}
+
+function dependencyHolds(x: Ticket & Extra, snap: QueueSnap): boolean {
+  if (!x.depends_on) return false;
+  if (x.depends_status !== undefined && x.depends_status !== null) {
+    return x.depends_status !== 'done';
+  }
+  const dep = snap.tickets.find((o) => o.id === x.depends_on);
+  if (dep) return dep.status !== 'done';
+  const closedSent = snap.tickets.filter((o) => o.status === 'done' || o.status === 'cancelled').length;
+  const trimmed = snap.closed_total != null ? snap.closed_total > closedSent : closedSent >= 30;
+  return !trimmed;
+}
 
 /** Why a queued ticket is not starting, in a word or two — or null when it is
  *  only waiting for a free slot.
@@ -114,15 +172,24 @@ type Extra = { held?: boolean; depends_on?: number | null; wake_at?: number | nu
 export function parked(t: Ticket, snap: QueueSnap, now: number): string | null {
   if (t.status !== 'queued') return null;
   const x = t as Ticket & Extra;
-  const kind = t.last_event?.kind;
+  const ev = t.last_event;
   if (x.held) return tl('workHeld');
-  if ((x.wake_at && x.wake_at > now) || kind === 'waiting') return tl('workWorkerWaiting');
-  if (kind === 'limit' || (snap.queue?.paused_until && snap.queue.paused_until > now)) return tl('inboxUsageLimit');
-  if (x.depends_on) {
-    const dep = snap.tickets.find((o) => o.id === x.depends_on);
-    if (!dep || dep.status !== 'done') return tl('workWaitsFor', { v1: x.depends_on });
-  } else if (kind === 'depends') {
-    const n = /#(\d+)/.exec(t.last_event?.msg || '')?.[1];
+  // a limit that reopens soon holds only the ticket whose session is on that account, by its
+  // wake_at: that is the limit's clock, not a worker that asked to wait
+  if (x.wake_at !== undefined) {
+    if (x.wake_at && x.wake_at > now) {
+      return ev?.kind === 'limit' ? tl('inboxUsageLimit') : tl('workWorkerWaiting');
+    }
+  } else if (waitingEventHolds(ev, now)) {
+    return tl('workWorkerWaiting');
+  }
+  if ((snap.queue?.paused_until && snap.queue.paused_until > now) || limitHolds(ev, now)) {
+    return tl('inboxUsageLimit');
+  }
+  if (x.depends_on !== undefined) {
+    if (dependencyHolds(x, snap)) return tl('workWaitsFor', { v1: x.depends_on });
+  } else if (ev?.kind === 'depends' && !/->\s*none\b/i.test(ev.msg || '')) {
+    const n = /#(\d+)/.exec(ev.msg || '')?.[1];
     return n ? tl('workWaitsFor2', { n }) : tl('workWaitsForAnotherTicket');
   }
   return null;
@@ -139,19 +206,20 @@ export function startBlock(t: Ticket, snap: QueueSnap, now: number): string | nu
   if (t.status !== 'queued') return null;
   const x = t as Ticket & Extra;
   const ev = t.last_event;
-  // The first clock time the queue wrote, with its date when it is not today's. Read without the
-  // word before it, since the queue words these lines in the owner's language (ustabasi/words.py).
-  const until = (msg: string | undefined) => /(?:^|[^\d.:])((?:\d{2}\.\d{2} )?\d{1,2}:\d{2})(?!\d)/.exec(msg || '')?.[1];
   if (x.held) return tl('workHeld');
-  if (x.wake_at && x.wake_at > now) return tl('workTheWorkerAskedTo', { hm: hm(x.wake_at) });
-  if (ev?.kind === 'waiting') {
-    const u = until(ev.msg);
+  if (x.wake_at !== undefined) {
+    if (x.wake_at && x.wake_at > now) {
+      return ev?.kind === 'limit'
+        ? tl('workUsageLimitUntil', { hm: hm(x.wake_at) })
+        : tl('workTheWorkerAskedTo', { hm: hm(x.wake_at) });
+    }
+  } else if (waitingEventHolds(ev, now)) {
+    const u = untilText(ev?.msg);
     return u ? tl('workTheWorkerAskedTo2', { u }) : tl('workTheWorkerAskedTo3');
   }
-  if (x.depends_on) {
-    const dep = snap.tickets.find((o) => o.id === x.depends_on);
-    if (!dep || dep.status !== 'done') return tl('workWaitsFor', { v1: x.depends_on });
-  } else if (ev?.kind === 'depends') {
+  if (x.depends_on !== undefined) {
+    if (dependencyHolds(x, snap)) return tl('workWaitsFor', { v1: x.depends_on });
+  } else if (ev?.kind === 'depends' && !/->\s*none\b/i.test(ev.msg || '')) {
     const n = /#(\d+)/.exec(ev.msg || '')?.[1];
     return n ? tl('workWaitsFor2', { n }) : tl('workWaitsForAnotherTicket');
   }
@@ -161,8 +229,8 @@ export function startBlock(t: Ticket, snap: QueueSnap, now: number): string | nu
   }
   const paused = snap.queue?.paused_until;
   if (paused && paused > now) return tl('workUsageLimitUntil', { hm: hm(paused) });
-  if (ev?.kind === 'limit') {
-    const u = until(ev.msg);
+  if (limitHolds(ev, now)) {
+    const u = untilText(ev?.msg);
     return u ? tl('workUsageLimitUntil2', { u }) : tl('inboxUsageLimit');
   }
   if (snap.queue?.disk_low_since) return tl('workTheDiskIsNearly');
@@ -361,10 +429,44 @@ export function talkOf(f: Flight): Talk {
   return { who: tl('overviewCoder'), says, tone, question: asked, answers: asked ? answers(asked) : [] };
 }
 
+/** How many finished (`done` or `cancelled`) tickets to ask a computer for so
+ *  the chosen days and search have the history they cover. */
+export function closedLimitFor(range: string | null, searching = false, now = Date.now() / 1000): number {
+  if (searching) return 1000;
+  if (range === 'today') return 100;
+  const two = range ? /^(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})$/.exec(range) : null;
+  if (two) {
+    const span = spanOf(range, now);
+    const daysBehind = Math.max(1, Math.ceil((now - span.from) / DAY));
+    return Math.min(1000, Math.max(200, daysBehind * 15));
+  }
+  const n = Number(/^(\d+)d$/.exec(range || '')?.[1] || 7);
+  return n > 7 ? Math.min(1000, Math.max(500, n * 15)) : 200;
+}
+
+/** How many older finished (`done` or `cancelled`) tickets were trimmed out of
+ *  `snaps` that could still belong in `span` (or match an active search). */
+export function missingClosed(
+  snaps: (QueueSnap | null | undefined)[],
+  span: Span,
+  searching = false,
+): number {
+  let missing = 0;
+  for (const snap of snaps) {
+    if (!snap?.available || snap.closed_total == null) continue;
+    const closed = (snap.tickets || []).filter((t) => t.status === 'done' || t.status === 'cancelled');
+    const omitted = Math.max(0, snap.closed_total - closed.length);
+    if (!omitted) continue;
+    const oldest = closed.length ? Math.min(...closed.map(finishedAt)) : Infinity;
+    if (searching || oldest >= span.from) missing += omitted;
+  }
+  return missing;
+}
+
 /** The head line, in words: `3 running · 1 needs you · 2 waiting · 2 queued ·
  *  5 done and 1 failed in the last 7 days`. A count of nothing is left out; with nothing
  *  at all it is empty. */
-export function headLine(rows: Flight[], range: string | null = null): string {
+export function headLine(rows: Flight[], range: string | null = null, omitted = 0): string {
   const n = (p: Phase) => rows.filter((f) => f.phase === p).length;
   const said: string[] = [];
   if (n('running')) said.push(tl('nRunning', { n: n('running') }));
@@ -379,12 +481,14 @@ export function headLine(rows: Flight[], range: string | null = null): string {
     const list = ends.length === 1 ? ends[0] : tl('listAnd', { list: ends.slice(0, -1).join(', '), last: ends[ends.length - 1] });
     said.push(tl('endedInRange', { list, range: rangeWords(range) }));
   }
+  if (omitted > 0) said.push(tl('workOlderFinishedNotLoaded', { n: omitted }));
   return said.join(' · ');
 }
 
 /** The page with nothing on it, in one sentence. */
-export function nothing(range: string | null = null): string {
-  return tl('workNothingMovedAndNothing', { rangeWords: rangeWords(range) });
+export function nothing(range: string | null = null, omitted = 0): string {
+  const base = tl('workNothingMovedAndNothing', { rangeWords: rangeWords(range) });
+  return omitted > 0 ? `${base} (${tl('workOlderFinishedNotLoaded', { n: omitted })})` : base;
 }
 
 // ── the date picker ─────────────────────────────────────────────────────────

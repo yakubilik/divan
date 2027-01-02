@@ -26,7 +26,7 @@ const fs = require('fs');
 const Module = require('module');
 const path = require('path');
 const { R } = require('./render-chat.cjs');
-const machine = require('./test-handover-machine.cjs');
+const machine = require('./machine-stand.cjs');
 
 const root = path.join(__dirname, '..');
 const WEB = path.join(root, '..', 'web');
@@ -215,7 +215,6 @@ function drawn(titles) {
 
 const checks = [];
 const ready = (async () => {
-  await machine.ready;
   R.words.real();
   try {
     // ── 1 · New chat: the pen makes a fresh chat and opens it ───────────────
@@ -329,6 +328,21 @@ const ready = (async () => {
       lists.every((l) => eq(l.phone, l.web)) && eq(soloPhone, soloWeb)
       && eq(lists[0].phone, ['Rename', 'Pin', 'Archive', 'Delete chat', 'Move to group…', 'Give to Bedriyan'])
       && lists[1].phone[1] === 'Unpin' && lists[2].phone[2] === 'Unarchive']);
+
+    // An open chat's menu carries the same shared entries (plus Chat settings) and marks Daily first.
+    await reset();
+    stand();
+    R.render('light', h(require(path.join(root, 'app/chat/[id].tsx')).Conversation, { id: 'a3' }));
+    R.menus.reset();
+    replaced = null;
+    R.presses().find((p) => p.label === 'Chat')?.press();
+    await flush();
+    const openItems = R.menus.last()?.items ?? [];
+    pick(openItems, 'Move to group…')?.onPress();
+    const openMove = (replaced ?? []).filter((i) => i.kind !== 'back');
+    checks.push([`menu: an open chat offers the shared entries with Chat settings (${words(openItems).join(' / ')}) and Daily first in Move to group`,
+      eq(words(openItems), ['Rename', 'Unpin', 'Archive', 'Delete chat', 'Move to group…', 'Give to Bedriyan', 'Chat settings'])
+      && openMove[0]?.label === 'Daily' && openMove[0]?.checked === true]);
 
     // The same request with the same params, action by action.
     const flows = [

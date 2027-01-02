@@ -18,7 +18,7 @@
  */
 const path = require('path');
 const { R } = require('./render-chat.cjs');
-const machine = require('./test-handover-machine.cjs');
+const machine = require('./machine-stand.cjs');
 const { useStore } = require('../src/store');
 
 const root = path.join(__dirname, '..');
@@ -78,7 +78,6 @@ const pressable = (tree, test) => tree.root.findAll((n) => typeof n.props.onPres
 
 const checks = [];
 const ready = (async () => {
-  await machine.ready;
   R.words.real();
   let tree;
   try {

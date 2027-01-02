@@ -10,12 +10,11 @@
  *  pages in all of them; the drag a threshold refuses is `test-drive.mjs`.
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { build, web } from './mount-panel.mjs';
 
-const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const out = join(web, '.test-build', 'machine');
 const src = (p) => readFileSync(join(web, p), 'utf8');
 
 let failures = 0;
@@ -27,31 +26,9 @@ function ok(name, cond, detail) {
 function group(name) { console.log(`── ${name}`); }
 const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-// ── build ───────────────────────────────────────────────────────────────────
-
-rmSync(out, { recursive: true, force: true });
-mkdirSync(out, { recursive: true });
-execFileSync(join(web, 'node_modules', '.bin', 'tsc'), [
+const { out, load } = build('machine', [
   'src/lib/machine.ts', 'src/lib/drafts.ts', 'src/lib/fields.ts', 'src/screens/Machine.tsx', 'src/vite-env.d.ts',
-  '--outDir', out, '--rootDir', '.',
-  '--target', 'ES2022', '--module', 'ESNext', '--moduleResolution', 'bundler',
-  '--jsx', 'react-jsx', '--strict', '--skipLibCheck',
-], { cwd: web, stdio: 'inherit' });
-
-for (const f of readdirSync(out, { recursive: true, withFileTypes: true })) {
-  if (!f.name.endsWith('.js')) continue;
-  const path = join(f.parentPath ?? f.path, f.name);
-  writeFileSync(path, readFileSync(path, 'utf8')
-    .replace(/(from\s+['"])(\.[^'"]*?)(['"])/g, (m, a, spec, z) => (
-      spec.endsWith('.js') ? m : `${a}${spec}.js${z}`
-    )));
-}
-
-// A picture is a URL to the bundler; to node it is a module that says which.
-mkdirSync(join(out, 'src', 'assets'), { recursive: true });
-for (const f of readdirSync(join(web, 'src', 'assets'))) {
-  if (f.endsWith('.png')) writeFileSync(join(out, 'src', 'assets', `${f}.js`), `export default ${JSON.stringify(`/assets/${f}`)};\n`);
-}
+]);
 
 // ── a browser, as far as a static render needs one ──────────────────────────
 
@@ -76,7 +53,6 @@ globalThis.window = {
 globalThis.matchMedia = globalThis.window.matchMedia;
 globalThis.location = globalThis.window.location;
 
-const load = (p) => import(pathToFileURL(join(out, p)).href);
 const K = await load('src/lib/theme.js');
 const D = await load('src/lib/divan.js');
 const M = await load('src/lib/machine.js');
@@ -84,7 +60,7 @@ const F = await load('src/lib/fields.js');
 const { useFleet } = await load('src/lib/fleet.js');
 const shell = await load('src/lib/shell.js');
 const MachineUI = await load('src/screens/Machine.js');
-const MachinesScreen = await load('src/screens/Machines.js');
+const MachinesUI = await load('src/screens/Machines.js');
 const { createElement: h } = await import('react');
 const { renderToStaticMarkup } = await import('react-dom/server');
 const fixture = await import(pathToFileURL(join(web, 'scripts', 'divan-fixture.js')).href);
@@ -263,14 +239,23 @@ group('with nothing paired, one computer, unreachable focused computer, and old 
     oldViews.every((v) => words(page(v).body).trim().length > 20),
     oldViews.filter((v) => words(page(v).body).trim().length <= 20).join(', '));
 
-  seed(paired);
-  const standaloneMachines = renderToStaticMarkup(h(MachinesScreen.Machines, {
-    view: view('unreachable'), onView() {}, onFocus() {},
+  const pickerRow = renderToStaticMarkup(h(MachinesUI.PickerRow, {
+    machine: { key: 'mini', name: 'mini', reachable: false, never: false, seen: 'last seen 10m ago' },
+    selected: false, confirming: false, removing: false, confirmNote: '',
+    onPick() {}, onRetry() {}, onRemove() {},
   }));
-  ok('Machines pieces: unreachable computer says unreachable in red, offers Try again and Remove, and warns stale',
-    /dv-status--stuck dv-said"[^>]*><i[^>]*><\/i>unreachable/.test(standaloneMachines)
-    && has(standaloneMachines, 'unreachable', 'last seen', 'Try again', 'Remove', 'What it last reported may be stale.'),
-    words(standaloneMachines).slice(0, 240));
+  ok('PickerRow: unreachable computer says unreachable, shows last seen, and offers Try again and Remove',
+    has(pickerRow, 'mini', 'unreachable', 'last seen 10m ago', 'Try again', 'Remove'),
+    words(pickerRow).slice(0, 240));
+
+  const talkHost = {
+    hosts: { studio: { ...fakeHost(), info: { ...fakeHost().info, talk: true } } },
+    order: ['studio'], focus: 'studio', ready: true,
+  };
+  const talkPage = page('machines', 'fresh', talkHost);
+  ok('Machine header draws the general call button when the focused computer takes calls',
+    talkPage.drawer.includes('data-call-button="general"') && has(talkPage.drawer, 'Call'),
+    words(talkPage.drawer).slice(0, 240));
 }
 
 // ── 2 · a sign-in that is about to stop working ────────────────────────────

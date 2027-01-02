@@ -18,6 +18,7 @@
  *  from the outbox) is kept, and the words go after it. */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, Image } from 'react-native';
+import { useFocusEffect } from 'expo-router';
 import { useSharedValue } from 'react-native-reanimated';
 import { dictationAvailable, endDictation, onTalk, setDictationCues, setTalkUrl, startTalk, stopTalk, type TalkEvent } from '../modules/talk';
 import { dictatedText, NOTHING_DICTATED, REVEAL_MS, revealPace, revealStep, withWords, type Dictated } from './dictation';
@@ -226,7 +227,8 @@ export function useDictation(o: DictationOptions) {
   const abandon = useRef<(hangUp: boolean) => void>(() => {});
   abandon.current = (hangUp: boolean) => {
     if (line.current !== null) {
-      if (hangUp) void stopTalk(line.current); else endDictation(line.current);
+      if (hangUp) void stopTalk(line.current);
+      else { setPhase('finishing'); endDictation(line.current); }
     } else if (waiting.current !== null) {
       attempt.current++;
       waiting.current = null;
@@ -242,6 +244,9 @@ export function useDictation(o: DictationOptions) {
   // question is asked inside the start, so on a first dictation the line
   // must survive it. Coming back from the background asks for the
   // computer's address again.
+  useFocusEffect(useCallback(() => () => {
+    abandon.current(false);
+  }, []));
   useEffect(() => {
     let away = false;
     const app = AppState.addEventListener('change', (s) => {

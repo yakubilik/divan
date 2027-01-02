@@ -27,6 +27,12 @@ export class RenderCache<T> {
     return entry.value;
   }
   has(source: string) { return this.get(source) !== undefined; }
+  delete(source: string) {
+    const key = cacheKey(source), old = this.entries.get(key);
+    if (!old) return;
+    this.entries.delete(key);
+    this.dispose?.(old.value);
+  }
   set(source: string, value: T, ttl = Infinity) {
     const key = cacheKey(source), old = this.entries.get(key);
     this.entries.delete(key);
@@ -51,6 +57,12 @@ export const mediaSizes = new RenderCache<{ w: number; h: number }>();
 // The component supplies deletion for files it generated, without requiring
 // the native filesystem when the store or these cache rules are tested.
 export const mediaPosters = new RenderCache<{ uri: string | null; dispose?: () => void }>((p) => p.dispose?.());
+const clearListeners = new Set<() => void>();
+export function onClearRenderCaches(fn: () => void): () => void {
+  clearListeners.add(fn);
+  return () => { clearListeners.delete(fn); };
+}
 export function clearRenderCaches() {
   for (const cache of [diagramSizes, diagramFailures, mediaSizes, mediaPosters]) cache.clear();
+  for (const fn of clearListeners) fn();
 }

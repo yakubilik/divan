@@ -16,8 +16,11 @@
 $ErrorActionPreference = "Stop"
 $Dir = Split-Path -Parent $MyInvocation.MyCommand.Path
 if (-not $env:DIVAN_HOME) { $env:DIVAN_HOME = Join-Path $env:USERPROFILE ".divan" }
-$Port = if ($env:DIVAN_PORT) { $env:DIVAN_PORT } else { "8790" }
-$TaskName = "divan"
+$ExplicitPort = [bool]$env:DIVAN_PORT
+$Port = if ($ExplicitPort) { $env:DIVAN_PORT } else { "8790" }
+if ($Port -notmatch '^\d+$' -or [int]$Port -lt 1 -or [int]$Port -gt 65535) {
+  throw "DIVAN_PORT '$Port' is not a valid TCP port (1-65535)."
+}
 $RunKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 
 function Say($m) { Write-Host "-> $m" -ForegroundColor Cyan }
@@ -26,12 +29,37 @@ function Warn($m) { Write-Host "!  $m" -ForegroundColor Yellow }
 # "Stop", Windows PowerShell 5.1 would otherwise turn any stderr line into a terminating error.
 function Quiet([scriptblock]$sb) { $ErrorActionPreference = "Continue"; & $sb 2>&1 }
 
+function Get-PortListeners([string]$LocalPort) {
+  @(Get-NetTCPConnection -LocalPort ([int]$LocalPort) -State Listen -ErrorAction SilentlyContinue |
+    Where-Object { $_.LocalAddress -in @("127.0.0.1", "0.0.0.0", "::1", "::") })
+}
+
+function Test-ListenerOwned([string]$LocalPort, [int]$ExpectedPid = 0) {
+  $conns = Get-PortListeners $LocalPort
+  if ($conns.Count -eq 0) { return $false }
+  foreach ($c in $conns) {
+    if ($ExpectedPid -gt 0) {
+      if ($c.OwningProcess -ne $ExpectedPid) { return $false }
+    } else {
+      $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $($c.OwningProcess)" -ErrorAction SilentlyContinue
+      if (-not $proc) { return $false }
+      $owner = Invoke-CimMethod -InputObject $proc -MethodName GetOwner -ErrorAction SilentlyContinue
+      if (-not $owner -or $owner.User -ne $env:USERNAME) { return $false }
+    }
+  }
+  return $true
+}
+
 # --- prerequisites ----------------------------------------------------------
-$py = Get-Command python -ErrorAction SilentlyContinue
-if (-not $py) { $py = Get-Command python3 -ErrorAction SilentlyContinue }
-if (-not $py) { throw "python not found. Install Python 3.11-3.13 from python.org and re-run." }
-$ver = (Quiet { & $py.Source -c "import sys; print('%d.%d' % sys.version_info[:2])" } | Out-String).Trim()
-if ($ver -notmatch '^\d+\.\d+$') { throw "'$($py.Source)' is not a working Python (Microsoft Store alias?). Install Python 3.11-3.13 from python.org." }
+$SysPy = Get-Command python -ErrorAction SilentlyContinue
+if (-not $SysPy) { $SysPy = Get-Command python3 -ErrorAction SilentlyContinue }
+if (-not $SysPy) { throw "python not found. Install Python 3.11-3.13 from python.org and re-run." }
+$ver = (Quiet { & $SysPy.Source -c "import sys; print('%d.%d' % sys.version_info[:2])" } | Out-String).Trim()
+if ($ver -notmatch '^\d+\.\d+$') { throw "'$($SysPy.Source)' is not a working Python (Microsoft Store alias?). Install Python 3.11-3.13 from python.org." }
+$pyOk = (Quiet { & $SysPy.Source -c "import sys; print(int(sys.version_info >= (3, 11)))" } | Out-String).Trim()
+if ($LASTEXITCODE -ne 0 -or $pyOk -ne "1") {
+  throw "Python 3.11 or newer is required (found $ver). Install Python 3.11-3.13 from python.org and re-run."
+}
 if ($ver -notmatch '^3\.(11|12|13)$') { Warn "python $ver - 3.11-3.13 is what this is tested on" }
 
 function Ask($q) {                       # $env:DIVAN_YES = "1" answers yes
@@ -81,9 +109,19 @@ else { $Tailscale = $null; Warn "Tailscale not found - the phone can only reach 
 # --- venv + package ---------------------------------------------------------
 $Venv = Join-Path $Dir ".venv"
 $Py = Join-Path $Venv "Scripts\python.exe"
-if (-not (Test-Path $Py)) {
-  Say "creating venv at $Venv"
-  & $py.Source -m venv $Venv
+$venvOk = $false
+if (Test-Path $Py) {
+  $vOk = (Quiet { & $Py -c "import sys; print(int(sys.version_info >= (3, 11)))" } | Out-String).Trim()
+  $venvOk = ($LASTEXITCODE -eq 0 -and $vOk -eq "1")
+}
+if (-not $venvOk) {
+  if (Test-Path $Venv) {
+    Say "recreating venv at $Venv (requires Python 3.11 or newer)"
+    Remove-Item -Recurse -Force $Venv
+  } else {
+    Say "creating venv at $Venv"
+  }
+  & $SysPy.Source -m venv $Venv
 }
 Say "installing the daemon"
 & $Py -m pip install --quiet --upgrade pip | Out-Host
@@ -92,6 +130,26 @@ Say "installing the daemon"
 # launcher that AppLocker-managed PCs refuse to run.
 Quiet { & $Py -c "import divan" } | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "install finished but 'import divan' fails" }
+
+$Logs = Join-Path $env:DIVAN_HOME "logs"
+New-Item -ItemType Directory -Force -Path $Logs | Out-Null
+$Launcher = Join-Path $env:DIVAN_HOME "start.ps1"
+$Suffix = (& $Py -c "import hashlib, os, pathlib; b = (pathlib.Path(os.environ['USERPROFILE']).expanduser().resolve() / '.divan'); t = pathlib.Path(os.environ['DIVAN_HOME']).expanduser().resolve(); print('' if t == b else hashlib.sha256(str(t).encode('utf-8')).hexdigest()[:8])" | Out-String).Trim()
+$TaskName = if ($Suffix) { "divan-$Suffix" } else { "divan" }
+
+# Stop a daemon/supervisor from a previous install of this DIVAN_HOME so new settings take effect.
+$prevSups = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+  Where-Object { $_.ProcessId -ne $PID -and $_.Name -match '^powershell' -and $_.CommandLine -like "*$Launcher*" })
+foreach ($sup in $prevSups) {
+  Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+    Where-Object { $_.ParentProcessId -eq $sup.ProcessId } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+  Stop-Process -Id $sup.ProcessId -Force -ErrorAction SilentlyContinue
+}
+if ((Get-PortListeners $Port).Count -gt 0 -and -not (Test-ListenerOwned $Port)) {
+  if ($Tailscale) { Quiet { & $Tailscale serve "--tcp=$Port" off } | Out-Null }
+  throw "Port $Port is held by another local user. Set DIVAN_PORT to a free port and re-run."
+}
 
 # Claude Code login is per-machine; the SDK ships its own CLI so PATH does not matter.
 $ClaudeCli = (& $Py -c "import claude_agent_sdk, pathlib; p = pathlib.Path(claude_agent_sdk.__file__).parent / '_bundled' / 'claude.exe'; print(p if p.is_file() else '')" | Out-String).Trim()
@@ -105,20 +163,24 @@ if ($ClaudeCli) {
 if (-not (Get-Command codex -ErrorAction SilentlyContinue)) { Warn "'codex' not on PATH - Codex chats will fail until it is" }
 
 # --- reachability from the phone --------------------------------------------
-# Preferred: tailscaled owns <tailscale-ip>:$Port and forwards to the daemon on loopback.
-# Needs no firewall change and no admin. The daemon then binds 127.0.0.1 only.
+# Preferred: tailscaled owns <tailscale-ip>:$Port and forwards to the daemon on loopback
+# while this user's daemon holds the port. Needs no firewall change and no admin.
 $BindArgs = @()
 $Reach = ""
+$ServeTs = ""
 if ($Tailscale) {
   Quiet { & $Tailscale serve --bg --tcp $Port "tcp://127.0.0.1:$Port" } | Out-Null
-  if ($LASTEXITCODE -eq 0) {
+  $serveOk = ($LASTEXITCODE -eq 0)
+  Quiet { & $Tailscale serve "--tcp=$Port" off } | Out-Null
+  if ($serveOk) {
+    $ServeTs = $Tailscale
     $BindArgs = @("--bind", "127.0.0.1")
     $Reach = "tailscale serve -> 127.0.0.1:$Port"
-    Say "tailscale serve forwards port $Port to the daemon (no firewall rule needed)"
+    Say "tailscale serve available for port $Port (enabled by supervisor once the daemon listens)"
   } else { Warn "tailscale serve failed - falling back to a firewall rule" }
 }
 if (-not $Reach) {
-  $RuleName = "divan (Tailscale only)"
+  $RuleName = if ($Suffix) { "divan-$Suffix (Tailscale only)" } else { "divan (Tailscale only)" }
   try {
     Remove-NetFirewallRule -DisplayName $RuleName -ErrorAction SilentlyContinue
     New-NetFirewallRule -DisplayName $RuleName -Direction Inbound -Action Allow `
@@ -133,29 +195,89 @@ if (-not $Reach) {
 }
 
 # --- supervisor script ------------------------------------------------------
-$Logs = Join-Path $env:DIVAN_HOME "logs"
-New-Item -ItemType Directory -Force -Path $Logs | Out-Null
-$Launcher = Join-Path $env:DIVAN_HOME "start.ps1"
 $BindLine = ""
 if ($BindArgs.Count -gt 0) { $BindLine = ', "' + ($BindArgs -join '", "') + '"' }
+$PortEnvLine = if ($ExplicitPort) { "`$env:DIVAN_PORT = `"$Port`"" } else { "" }
 $launcherBody = @"
 # divan supervisor - written by install.ps1, runs hidden at logon.
-# Starts the daemon and restarts it if it exits; quits if another instance is already healthy.
-`$Py   = "$Py"
-`$Dir  = "$Dir"
-`$Port = "$Port"
-`$Logs = "$Logs"
+# Starts the daemon, forwards tailscale serve only while this user's process holds the port,
+# and restarts it if it exits; quits if another instance of this user's daemon is already healthy.
+`$Py        = "$Py"
+`$Dir       = "$Dir"
+`$Port      = "$Port"
+`$Logs      = "$Logs"
+`$Tailscale = "$ServeTs"
 `$env:DIVAN_HOME = "$($env:DIVAN_HOME)"
+$PortEnvLine
 `$env:PYTHONUTF8 = "1"
 `$DaemonArgs = @("-m", "divan", "serve"$BindLine)
-function Healthy { try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 "http://127.0.0.1:`$Port/health" | Out-Null; `$true } catch { `$false } }
-if (Healthy) { exit 0 }
 # Cmdlets only (no .NET method calls): corporate PCs run PowerShell in ConstrainedLanguage mode.
+function Quiet([scriptblock]`$sb) { `$ErrorActionPreference = "Continue"; & `$sb 2>&1 }
+function WarnLog([string]`$msg) {
+  Write-Warning `$msg
+  `$stamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
+  Add-Content -Path (Join-Path `$Logs "serve.err.log") -Value "`$stamp ! `$msg" -ErrorAction SilentlyContinue
+}
+function Stop-Serve {
+  if (`$Tailscale) { Quiet { & `$Tailscale serve "--tcp=`$Port" off } | Out-Null }
+}
+function Get-PortListeners {
+  @(Get-NetTCPConnection -LocalPort ([int]`$Port) -State Listen -ErrorAction SilentlyContinue |
+    Where-Object { `$_.LocalAddress -in @("127.0.0.1", "0.0.0.0", "::1", "::") })
+}
+function ListenerOwned([int]`$ExpectedPid = 0) {
+  `$conns = Get-PortListeners
+  if (`$conns.Count -eq 0) { return `$false }
+  foreach (`$c in `$conns) {
+    if (`$ExpectedPid -gt 0) {
+      if (`$c.OwningProcess -ne `$ExpectedPid) { return `$false }
+    } else {
+      `$proc = Get-CimInstance Win32_Process -Filter "ProcessId = `$(`$c.OwningProcess)" -ErrorAction SilentlyContinue
+      if (-not `$proc) { return `$false }
+      `$owner = Invoke-CimMethod -InputObject `$proc -MethodName GetOwner -ErrorAction SilentlyContinue
+      if (-not `$owner -or `$owner.User -ne `$env:USERNAME) { return `$false }
+    }
+  }
+  return `$true
+}
+function Healthy([int]`$ExpectedPid = 0) {
+  if (-not (ListenerOwned `$ExpectedPid)) { return `$false }
+  try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 "http://127.0.0.1:`$Port/health" | Out-Null; `$true } catch { `$false }
+}
+if (Healthy) { exit 0 }
+Stop-Serve
+if ((Get-PortListeners).Count -gt 0 -and -not (ListenerOwned)) {
+  WarnLog "port `$Port is held by another local user; keeping tailscale serve off"
+}
 while (`$true) {
-  Start-Process -FilePath `$Py -ArgumentList `$DaemonArgs -WorkingDirectory `$Dir -WindowStyle Hidden -Wait ``
+  if ((Get-PortListeners).Count -gt 0 -and -not (ListenerOwned)) {
+    Stop-Serve
+    WarnLog "port `$Port is held by another local user; retrying in 10s"
+    Start-Sleep -Seconds 10
+    continue
+  }
+  `$proc = Start-Process -FilePath `$Py -ArgumentList `$DaemonArgs -WorkingDirectory `$Dir -WindowStyle Hidden -PassThru ``
     -RedirectStandardOutput (Join-Path `$Logs "serve.out.log") -RedirectStandardError (Join-Path `$Logs "serve.err.log")
+  `$served = `$false
+  try {
+    while (Get-Process -Id `$proc.Id -ErrorAction SilentlyContinue) {
+      if (-not `$served -and (Healthy `$proc.Id)) {
+        if (`$Tailscale) {
+          Quiet { & `$Tailscale serve --bg --tcp `$Port "tcp://127.0.0.1:`$Port" } | Out-Null
+        }
+        `$served = `$true
+        break
+      }
+      Start-Sleep -Milliseconds 500
+    }
+    if (Get-Process -Id `$proc.Id -ErrorAction SilentlyContinue) {
+      Wait-Process -Id `$proc.Id -ErrorAction SilentlyContinue
+    }
+  } finally {
+    Stop-Serve
+  }
   Start-Sleep -Seconds 5
-  if (Healthy) { exit 0 }   # someone else took over
+  if (Healthy) { exit 0 }
 }
 "@
 $launcherBody | Set-Content -Path $Launcher -Encoding UTF8
@@ -181,17 +303,16 @@ try {
 }
 Say "autostart registered: $registered"
 
-# Stop a daemon/supervisor from a previous install so the new bind settings take effect, then start.
-Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-  Where-Object { $_.ProcessId -ne $PID -and $_.Name -match '^(python|powershell)' -and $_.CommandLine -match 'divan serve|\\\.divan\\start\.ps1' } |
-  ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Start-Process -FilePath $LaunchCmd -ArgumentList $LaunchArgs -WindowStyle Hidden
 
 # --- first pairing ----------------------------------------------------------
 $up = $false
 for ($i = 0; $i -lt 30; $i++) {
-  try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 1 "http://127.0.0.1:$Port/health" | Out-Null; $up = $true; break }
-  catch { Start-Sleep -Seconds 1 }
+  if (Test-ListenerOwned $Port) {
+    try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 1 "http://127.0.0.1:$Port/health" | Out-Null; $up = $true; break }
+    catch {}
+  }
+  Start-Sleep -Seconds 1
 }
 if (-not $up) { Warn "daemon did not answer on 127.0.0.1:$Port - see $Logs\serve.err.log" }
 Write-Host ""

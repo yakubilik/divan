@@ -66,7 +66,6 @@ export default function NewTicket({ opening = '', sentences = '' }: {
   const project = opens(view, one(params.project));
   // Where it goes, in the address too: Ice Box unless somebody chose.
   const into: Landing = LANDINGS.find((l) => l === one(params.into)) ?? 'ice_box';
-  const index = project ? view.projects.findIndex((p) => p.key === project.key) : -1;
   const to = writer(view, project);
 
   const [title, setTitle] = React.useState(opening);
@@ -105,7 +104,7 @@ export default function NewTicket({ opening = '', sentences = '' }: {
   return (
     <View style={{ flex: 1, backgroundColor: t.bg, paddingTop: insets.top }}>
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
-        <ComposeBar cancel={T('cancel')} project={project?.name} index={index < 0 ? null : index}
+        <ComposeBar cancel={T('cancel')} project={project?.name}
           open={picking} onCancel={leave}
           onProject={view.projects.length > 1 ? () => setPicking((was) => !was) : undefined} />
         {picking && (

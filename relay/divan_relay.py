@@ -85,7 +85,12 @@ PER_HOST_MAX = 128
 PER_SOURCE_HOST_MAX = 16
 #: Connections of every kind from one source (a v6 source is its /64).
 PER_ADDR_MAX = 128
+#: Phones waiting for their daemon to send ACCEPT: across the relay, on one
+#: daemon, and from one source. When the global table is full, the oldest call
+#: of whichever daemon or source holds the most places makes way.
 PARKED_MAX = 256
+PARKED_PER_HOST = 32
+PARKED_PER_SOURCE = 16
 #: Connections that have not yet said what they are, at once: from everybody,
 #: and from one source. Past either, the one that has been silent longest
 #: makes way, so that a crowd of silent sockets cannot keep out a daemon
@@ -252,6 +257,10 @@ async def splice(a_reader: asyncio.StreamReader, a_writer: asyncio.StreamWriter,
         await asyncio.gather(*ways, return_exceptions=True)
 
 
+class _Evicted(Exception):
+    pass
+
+
 class Host:
     def __init__(self, fp: str, writer: asyncio.StreamWriter):
         self.fp = fp
@@ -271,10 +280,9 @@ class Relay:
         #: in something else); the command line always sets it.
         self.name = name
         self.hosts: dict[str, Host] = {}
-        #: Phones waiting for their daemon: id -> the future the daemon's
-        #: second connection is handed over through, and the event that says
-        #: the phone's side is finished with it.
-        self.parked: dict[str, tuple[asyncio.Future, asyncio.Event]] = {}
+        #: Phones waiting for their daemon: id -> (future, done event, daemon
+        #: fingerprint, caller source), oldest first.
+        self.parked: dict[str, tuple[asyncio.Future, asyncio.Event, str, str]] = {}
         self.by_addr: dict[str, int] = {}
         #: Connections that have not said what they are, oldest first.
         self.fresh: dict[int, tuple[str, asyncio.BaseTransport]] = {}
@@ -399,6 +407,30 @@ class Relay:
                 del self.hosts[fp]
                 log.info("daemon %s… gone (%d here)", fp[:8], len(self.hosts))
 
+    def _parked_for_host(self, fp: str) -> int:
+        return sum(1 for _, _, hfp, _ in self.parked.values() if hfp == fp)
+
+    def _parked_for_source(self, addr: str) -> int:
+        return sum(1 for _, _, _, src in self.parked.values() if src == addr)
+
+    def _evict_busiest_parked(self) -> None:
+        if not self.parked:
+            return
+        by_host: dict[str, int] = {}
+        by_source: dict[str, int] = {}
+        for _, _, hfp, src in self.parked.values():
+            by_host[hfp] = by_host.get(hfp, 0) + 1
+            by_source[src] = by_source.get(src, 0) + 1
+        top_host = max(by_host, key=by_host.__getitem__)
+        top_source = max(by_source, key=by_source.__getitem__)
+        choose_host = by_host[top_host] >= by_source[top_source]
+        for old_cid, (fetched, _, hfp, src) in self.parked.items():
+            if (hfp == top_host) if choose_host else (src == top_source):
+                self.parked.pop(old_cid, None)
+                if not fetched.done():
+                    fetched.set_exception(_Evicted())
+                return
+
     # ── a phone calling ─────────────────────────────────────────────────────
     async def _phone(self, head: bytes, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
                      addr: str, known, deadline: float) -> None:
@@ -408,15 +440,20 @@ class Relay:
         async with asyncio.timeout_at(deadline):
             hello = await reader.readexactly(size)
         host = self.hosts.get(pin_of(server_name(hello)) or "")
-        if host is None or host.open >= PER_HOST_MAX or len(self.parked) >= PARKED_MAX \
-                or host.by_source.get(addr, 0) >= PER_SOURCE_HOST_MAX:
+        if host is None or host.open >= PER_HOST_MAX \
+                or host.by_source.get(addr, 0) >= PER_SOURCE_HOST_MAX \
+                or self._parked_for_host(host.fp) >= PARKED_PER_HOST \
+                or self._parked_for_source(addr) >= PARKED_PER_SOURCE:
             await send(writer, ALERT_UNKNOWN_NAME)
             return
+        while len(self.parked) >= PARKED_MAX:
+            self._evict_busiest_parked()
         known()
         cid = secrets.token_hex(16)
         fetched: asyncio.Future = asyncio.get_running_loop().create_future()
+        fetched.add_done_callback(lambda f: None if f.cancelled() else f.exception())
         done = asyncio.Event()
-        self.parked[cid] = (fetched, done)
+        self.parked[cid] = (fetched, done, host.fp, addr)
         host.open += 1
         host.by_source[addr] = host.by_source.get(addr, 0) + 1
         d_writer = None
@@ -436,6 +473,8 @@ class Relay:
             d_reader, d_writer = await asyncio.wait_for(fetched, HELLO_S)
             await send(d_writer, head + hello)
             await splice(reader, writer, d_reader, d_writer, self.idle)
+        except _Evicted:
+            await send(writer, ALERT_UNKNOWN_NAME)
         finally:
             self.parked.pop(cid, None)
             # Whatever happened, the daemon's side is let go of first: it only
@@ -456,7 +495,7 @@ class Relay:
         if parked is None or parked[0].done():
             return
         known()
-        fetched, done = parked
+        fetched, done, _, _ = parked
         # The phone's side does the carrying; this side only has to keep its
         # socket open until that is over.
         fetched.set_result((reader, writer))

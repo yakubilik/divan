@@ -15,10 +15,12 @@
  *  administrative fact this panel can actually answer, and each row's button
  *  opens the page that does that job.
  */
+import { useEffect, useState } from 'react';
 import { cost } from '../lib/format';
 import { adminLines, signIns, signInsWanting, type AdminSource } from '../lib/machine';
 import { sources } from '../lib/account-display';
-import { useFleet } from '../lib/fleet';
+import { hostName, useFleet } from '../lib/fleet';
+import type { HostInfo } from '../lib/protocol';
 import { updateWaiting, type View } from '../lib/shell';
 import { T } from '../lib/theme';
 import { Button, Card, EmptyState, Row, SectionHeader, Tag } from '../ui/divan';
@@ -29,9 +31,30 @@ export function Admin({ now, onView }: { now: number; onView: (view: View, part?
   const hosts = useFleet((s) => s.hosts);
   const order = useFleet((s) => s.order);
   const focus = useFleet((s) => s.focus);
-  const slot = (focus && hosts[focus]) || (order.length ? hosts[order[0]] : null);
+  const call = useFleet((s) => s.call);
+  const key = (focus && hosts[focus]) ? focus : (order.length ? order[0] : null);
+  const slot = key ? hosts[key] : null;
+  const loadedChats = slot?.chats.length ?? 0;
+  const loadedSpend = slot?.chats.reduce((n, c) => n + (c.total_cost_usd || 0), 0) ?? 0;
+  const [freshTotals, setFreshTotals] = useState<{ key: string; chats: number; spend: number } | null>(null);
 
-  if (!slot) {
+  useEffect(() => {
+    if (!key || slot?.status !== 'online' || typeof call !== 'function') return;
+    let alive = true;
+    call<HostInfo>(key, 'host.info', {})
+      .then((info) => {
+        if (!alive) return;
+        if (typeof info?.total_chats === 'number' && typeof info?.total_cost_usd === 'number') {
+          setFreshTotals({ key, chats: info.total_chats, spend: info.total_cost_usd });
+        } else {
+          setFreshTotals(null);
+        }
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [key, slot?.status, loadedChats, loadedSpend, call]);
+
+  if (!slot || !key) {
     return (
       <EmptyState
         title={t('adminNothingToAdministerYet')}
@@ -44,11 +67,16 @@ export function Admin({ now, onView }: { now: number; onView: (view: View, part?
   // Nothing on this page asks for `account.list` — the place around it does,
   // on the way in (`screens/Machine.tsx`) — so an empty list here is a computer
   // that has not answered yet, and this row says that rather than `0`.
-  const list = sources(hosts, order);
+  const list = sources(hosts, [key]);
   const rows = signIns(list, now, () => '', () => '');
   const read = list.some((s) => s.accounts.length > 0);
+  const totals = freshTotals?.key === key
+    ? freshTotals
+    : (typeof slot.info?.total_chats === 'number' && typeof slot.info?.total_cost_usd === 'number'
+      ? { chats: slot.info.total_chats, spend: slot.info.total_cost_usd }
+      : null);
   const source: AdminSource = {
-    machine: slot.info?.name || slot.cfg.name,
+    machine: hostName(slot),
     online: slot.status === 'online',
     behind: slot.info?.update?.behind ?? 0,
     webStale: slot.info?.update?.web?.stale === true,
@@ -57,8 +85,9 @@ export function Admin({ now, onView }: { now: number; onView: (view: View, part?
     roots: slot.info?.roots?.length ?? 0,
     signIns: read ? rows.length : null,
     wantingSignIns: signInsWanting(rows),
-    chats: slot.chats.length,
-    spend: slot.chats.reduce((n, c) => n + (c.total_cost_usd || 0), 0),
+    chats: totals ? totals.chats : loadedChats,
+    spend: totals ? totals.spend : loadedSpend,
+    partial: !totals && !!slot.archiveMore,
     folders: slot.projects.length,
   };
 

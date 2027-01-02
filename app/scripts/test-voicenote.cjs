@@ -2,7 +2,7 @@
  *  on the waveform seeks where it lands, the speed chip goes round and is
  *  remembered, the time says where it is, and the waveform is drawn whether or
  *  not the daemon measured the sound.
- *  Run: node scripts/test-voicenote.cjs  (also folded into test-ustabasi.cjs.)
+ *  Run: node scripts/test-voicenote.cjs
  */
 const Module = require('module');
 const path = require('path');

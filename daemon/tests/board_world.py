@@ -48,7 +48,11 @@ conn = sqlite3.connect({db!r})
 args, now = sys.argv[1:], time.time()
 if args[:2] == ["add", "--json"]:
     spec = json.loads(sys.stdin.read())
-    title, repo, base, card = spec["title"], spec["repo"], spec.get("base_branch") or "main", spec["card"]
+    title, repo, base, card = spec["title"], spec["repo"], spec.get("base_branch") or "main", dict(spec["card"])
+    if spec.get("from_branch"):
+        card["from_branch"] = spec["from_branch"]
+    if spec.get("from_commit"):
+        card["from_commit"] = spec["from_commit"]
 elif args[:1] == ["add"]:
     flags, done, i = {{}}, [], 1
     while i < len(args):
@@ -60,6 +64,21 @@ elif args[:1] == ["add"]:
     title, repo, base = flags["--title"], flags["--repo"], flags.get("--base") or "main"
     card = {{"goal": flags.get("--goal", ""), "summary": flags.get("--summary", ""),
              "done_criteria": done}}
+    if flags.get("--from"):
+        card["from_branch"] = flags["--from"]
+    if flags.get("--from-commit"):
+        card["from_commit"] = flags["--from-commit"]
+elif args[:1] == ["cancel"]:
+    tid = int(args[1])
+    row = conn.execute("SELECT status FROM tickets WHERE id=?", (tid,)).fetchone()
+    if row is None:
+        sys.exit("no such ticket")
+    if row[0] == "done":
+        sys.exit("#%d is already done" % tid)
+    conn.execute("UPDATE tickets SET status='cancelled', finished_at=?, updated_at=? WHERE id=?", (now, now, tid))
+    conn.commit()
+    print("#%d cancelled" % tid)
+    sys.exit(0)
 elif args[:1] == ["note"]:
     tid = int(args[1])
     row = conn.execute("SELECT notes FROM tickets WHERE id=?", (tid,)).fetchone()
@@ -158,9 +177,10 @@ class World:
     def filed(self, tid: int) -> tuple[str, str]:
         """What the queue was handed: a ticket's title and the branch it starts from."""
         conn = sqlite3.connect(self.queue_db)
-        row = conn.execute("SELECT title, base_branch FROM tickets WHERE id=?", (tid,)).fetchone()
+        row = conn.execute("SELECT title, base_branch, card FROM tickets WHERE id=?", (tid,)).fetchone()
         conn.close()
-        return row
+        start = (json.loads(row[2] or "{}").get("from_branch") or row[1]) if row else ""
+        return (row[0], start) if row else ("", "")
 
     def notes(self, tid: int) -> list[str]:
         conn = sqlite3.connect(self.queue_db)
