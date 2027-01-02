@@ -4,10 +4,9 @@ import * as LocalAuthentication from 'expo-local-authentication';
 import { useCallback, useSyncExternalStore } from 'react';
 import { callOnce, client, httpBase, type ConnStatus } from './ws';
 import { addressOf, onSuspendLinks, reach, ready as reachable, sameComputer, unreach, callHost } from './reach';
-import { IMPORT_TIMEOUT_MS } from './signin-cleanup';
 import { activeLang, langVersionNow, onLang, setComputerLang, setLangPref, t as tt, type Key, type LangPref } from './i18n';
 import { dismissChatNotifications } from './push';
-import type { AccountSharing, Agent, AgentLooks, BoardItem, Catalog, Chat, CliAccount, DivanCard, DivanColumn, DivanExecutor, LimitWindow, LimitsEvent, PoolAccount, PoolSettings, UpdateStatus, Provider, Defaults, Group, HostConfig, HostInfo, LoginDone, LoginPrompt, Project, RacEvent, QueueNotice, Resident, RunPage, TicketReport, ToolStatus, UstabasiSnapshot } from './protocol';
+import type { AccountSharing, Agent, AgentLooks, BoardItem, Catalog, Chat, CliAccount, DivanCard, DivanColumn, DivanExecutor, LimitWindow, PoolAccount, PoolSettings, UpdateStatus, Provider, Defaults, Group, HostConfig, HostInfo, LoginDone, LoginPrompt, Project, RacEvent, QueueNotice, Resident, RunPage, TicketReport, ToolStatus, UstabasiSnapshot } from './protocol';
 import { oldHost } from './tickets';
 import { DIVAN_TIMEOUT_MS, type HostDivan } from './divan';
 import type { Doors, HostBoard, OpenBoardItem } from './board';
@@ -24,6 +23,7 @@ import { brandVersion, setBrand, type BrandAnswer } from './brand';
 import { BACK_PAGE, CATCH_UP_PAGES, FIRST_PAGE, KEEP, MEMORY_CHATS, WINDOW, LEGACY_TAIL, prepend, snapshot } from './history';
 import { ACTIVE_KEY, createHostDisk, DEFAULTS_KEY, DOORS_KEY, history, HOSTS_KEY, loadJSON, PREFS_KEY } from './store-disk';
 import { createBoardActions } from './store-boards';
+import { createAccountActions } from './store-accounts';
 
 /** How a chat row draws the agent it runs as. */
 /** `image` (a data URI) is the agent's own picture, drawn in place of its glyph. */
@@ -35,12 +35,6 @@ export interface LiveText { segment: number; text: string; final?: boolean }
 export interface TurnProgress { output_tokens: number; open_tools: number }
 /** How long until a linked computer's local port is asked for again. */
 const REDIAL_MS = 5000;
-/** How often the account of a sign-in is read while its own events cannot
- *  reach this phone (`watchLogin`). */
-export const LOGIN_WATCH_MS = 4000;
-/** Longer than the computer gives an installer (`tools.py INSTALL_TIMEOUT`):
- *  its answer comes only once the installation is over. */
-export const INSTALL_WAIT_MS = 16 * 60_000;
 export interface StoredHost extends HostConfig {
   id: string; historyDenied?: boolean;
   /** The local-network address the LAN shortcut was turned on for. The
@@ -457,13 +451,6 @@ function historyLife(id: string): object {
 }
 /** chat id -> the chat.get already in the air for it. */
 const inFlightOpen = new Map<string, Promise<void>>();
-/** host id -> the `account.list` already in the air for it, and when one last
- *  came back. Every picker asks again as it opens, and overlapping asks each
- *  ran every tool's CLI once more (8 Dec 2026). */
-const accountsInFlight = new Map<string, Promise<void>>();
-const accountsReadAt = new Map<string, number>();
-/** How long a picker opening takes the last answer as it is. */
-export const ACCOUNTS_RECENT_MS = 5000;
 /** Chats on screen from this phone's own copy that the computer has not yet
  *  been asked about: how far behind the copy is, is not known. */
 const fromCopy = new Set<string>();
@@ -627,7 +614,7 @@ export const useStore = create<State>((set, get) => {
       if (active && !active.link && hello.device?.id) rememberDevice?.(active.token, hello.device.id);
       if (host) learnDoor(host, hello.host);
       // A sign-in that began on an earlier socket is read off its account.
-      if (signingIn && signingIn.link !== get().linkGen && (get().loginBusy || get().loginSubmitting)) watchLogin();
+      resumeLoginWatch();
       // Turkish is the one other language the phone speaks; its words are the
       // computer's (lang.ts). A daemon from before lang.get just says no.
       client.call<{ packs: Record<string, Pack> }>('lang.get', { lang: 'tr' })
@@ -712,41 +699,6 @@ export const useStore = create<State>((set, get) => {
         if (st === 'stopping') setTimeout(() => client.poke('restart'), 1500);
         return;
       }
-      // The computer asked the service and a sign-in's plan moved.
-      case 'limits.changed': {
-        const accounts = (ev.data as { accounts?: Record<string, LimitWindow[]> } | null)?.accounts;
-        if (accounts) set({ limits: accounts });
-        return;
-      }
-      // What is left of the plan, straight from the tool. Kept per account so a
-      // second subscription's numbers never show up under the first.
-      case 'limits': {
-        const chat = ev.chat_id ? get().chats[ev.chat_id] : null;
-        const key = ev.data?.account_id || chat?.account_id || `default-${chat?.provider ?? 'claude'}`;
-        const at = Date.now() / 1000;
-        // `windows` is the whole plan; the fields beside it describe only the
-        // window the tool singled out. Take the list when it is there, and fall
-        // back to the single window for a computer that has not been updated.
-        const { windows, windows_complete: whole, ...headline } = (ev.data ?? {}) as LimitsEvent;
-        const complete = !!whole && !!windows?.length;
-        const incoming: LimitWindow[] = (windows?.length ? windows : [headline as LimitWindow])
-          .filter((w) => w && w.window)
-          .map((w) => ({ ...w, at }));
-        if (incoming.length === 0) return;
-        // A complete report replaces; anything else adds. Merging a complete
-        // one left windows the plan had stopped having pinned at the last
-        // number the tool ever gave them — a spent overage allowance drew a
-        // full ring for as long as the app stayed open.
-        const fresh = new Set(incoming.map((w) => w.window));
-        const rest = complete
-          ? []
-          : (get().limits[key] ?? []).filter((w) => !fresh.has(w.window));
-        set({ limits: { ...get().limits, [key]: [...rest, ...incoming] } });
-        return;
-      }
-      case 'pool.updated':
-        set({ pool: ev.data.settings ?? null, poolAccounts: ev.data.accounts ?? [] });
-        return;
       case 'update.available': set({ updateStatus: { ...(get().updateStatus ?? {} as UpdateStatus), ...ev.data } }); return;
       case 'update.applied': return;   // the socket is about to drop; the reconnect tells the truth
       case 'agent.activity': {
@@ -756,15 +708,6 @@ export const useStore = create<State>((set, get) => {
           tools: ev.data.tools ?? 0, tool: ev.data.tool, text: ev.data.text } } });
         return;
       }
-      case 'account.login.prompt':
-        // A mail sign-in asks again when a code did not work: the box comes
-        // back. One that only adds a captcha is not asking.
-        // When its browser gives up, the page comes instead, and is not waited on.
-        set((ev.data?.mail && !ev.data?.finishing && !ev.data?.captcha_id) || (s.loginPrompt?.mail && !ev.data?.mail)
-          ? { loginPrompt: ev.data, loginSubmitting: false } : { loginPrompt: ev.data });
-        return;
-      case 'account.login.done': endLoginWatch(); set({ loginDone: ev.data, loginPrompt: null, loginBusy: false, loginSubmitting: false }); return;
-      case 'tool.install.output': set({ installLog: (s.installLog + ev.data.line).slice(-4000) }); return;
       case 'groups.changed': set({ groups: ev.data.groups }); saveListSoon(); return;
       case 'chats.changed': { const chats: Record<string, Chat> = {}; for (const c of ev.data.chats as Chat[]) chats[c.id] = c; set({ chats }); saveListSoon(); return; }
       case 'chat.created':
@@ -785,6 +728,7 @@ export const useStore = create<State>((set, get) => {
       // A routine added, run or finished, or an agent made or taken off.
       case 'routines.changed': void get().loadResidents(); return;
     }
+    if (handleAccountEvent(ev)) return;
     if (!cid) return;
     // The timeline's own copy of a message the outbox sent: its waiting
     // bubble is done, whether or not this chat's events are kept here.
@@ -1077,47 +1021,6 @@ export const useStore = create<State>((set, get) => {
   let redial: ReturnType<typeof setTimeout> | null = null;
   let switchTurn = 0;
 
-  /** The sign-in open on this phone: its account, the socket it began on
-   *  (`linkGen`), and how that account stood when it began. */
-  let signingIn: { account: string; host: string | null; link: number; wasIn: boolean; detail: string } | null = null;
-  let loginWatch: ReturnType<typeof setTimeout> | null = null;
-  function endLoginWatch() {
-    signingIn = null;
-    if (loginWatch) clearTimeout(loginWatch);
-    loginWatch = null;
-  }
-
-  /** The computer sends a sign-in's prompts and its result to the socket that
-   *  started it. Once that socket is replaced — the app went to the background
-   *  for the sign-in page, or the connection dropped — nothing of it arrives
-   *  here any more, though the sign-in goes on and may finish. So its account
-   *  is read instead, on a slow clock, while the sign-in is open on this screen:
-   *  signed in now, where it was not (or as somebody else) when it began, is
-   *  the sign-in done. */
-  function watchLogin() {
-    if (loginWatch || !signingIn) return;
-    const step = async () => {
-      loginWatch = null;
-      const w = signingIn;
-      const st = get();
-      if (!w || !(st.loginBusy || st.loginSubmitting) || st.activeHostId !== w.host || st.conn !== 'online') return;
-      try {
-        const r = await client.call<{ accounts: CliAccount[]; sharing?: AccountSharing | null }>('account.list', {});
-        if (signingIn !== w || get().activeHostId !== w.host) return;
-        const a = r.accounts?.find((x) => x.id === w.account);
-        if (a?.logged_in && (!w.wasIn || a.detail !== w.detail)) {
-          endLoginWatch();
-          set({ accounts: r.accounts, accountSharing: r.sharing ?? null, accountsLoaded: true, loginPrompt: null,
-                loginDone: { account_id: a.id, ok: true, detail: a.detail, error: null, retryable: false },
-                loginBusy: false, loginSubmitting: false });
-          return;
-        }
-      } catch { /* the next look, or the next socket */ }
-      if (signingIn === w && !loginWatch) loginWatch = setTimeout(() => void step(), LOGIN_WATCH_MS);
-    };
-    void step();
-  }
-
   /** The stored computers have been read (`init`). */
   function loaded(): Promise<void> {
     if (get().ready) return Promise.resolve();
@@ -1237,12 +1140,14 @@ export const useStore = create<State>((set, get) => {
     set, get, client, onHost, isActive,
     saveDoors: (boardDoors) => { void SecureStore.setItemAsync(DOORS_KEY, JSON.stringify(boardDoors)).catch(() => {}); },
   });
+  const { endLoginWatch, resumeLoginWatch, handleEvent: handleAccountEvent, actions: accountActions } =
+    createAccountActions({ set, get, client });
 
   return {
     ...NO_COMPUTER,
     ...boardActions,
+    ...accountActions,
     ready: false, hosts: [], activeHostId: null, host: null, conn: 'idle', linkGen: 0, switching: false,
-    tools: [], npmAvailable: true, brewAvailable: true, installLog: '',
     defaults: DEFAULTS, defaultsByHost: {}, prefs: PREFS, locked: false, authAvailable: false, pushToken: null,
     chats: {}, groups: [], people: NOBODY, agentMarks: {}, projectMarks: {}, showArchived: false, archiveMore: false, archiveLoading: false, events: {}, live: {}, progress: {}, thinking: {}, busy: {}, loadedChats: {}, truncated: {}, earlier: {},
 
@@ -1806,22 +1711,6 @@ export const useStore = create<State>((set, get) => {
       return r.agents ?? [];
     },
 
-    loadPool: async () => {
-      try {
-        const r = await client.call<{ settings: PoolSettings; accounts: PoolAccount[] }>('pool.get', {});
-        set({ pool: r.settings ?? null, poolAccounts: r.accounts ?? [] });
-      } catch {
-        // A computer that predates the pool answers "unknown request". Nothing
-        // is broken; there is simply nothing to show.
-        set({ pool: null, poolAccounts: [] });
-      }
-    },
-
-    setPool: async (patch) => {
-      const r = await client.call<{ settings: PoolSettings; accounts: PoolAccount[] }>('pool.set', patch);
-      set({ pool: r.settings ?? null, poolAccounts: r.accounts ?? [] });
-    },
-
     loadResidents: async () => {
       if (rosterInFlight) { rosterQueued = true; return rosterInFlight; }
       clearRosterRetry();
@@ -1883,127 +1772,6 @@ export const useStore = create<State>((set, get) => {
     },
 
     agentCall: (type, data) => client.call(type, data),
-
-    loadAccounts: (opts) => {
-      const host = get().activeHostId ?? '';
-      if (opts?.recent && get().accountsLoaded
-          && Date.now() - (accountsReadAt.get(host) ?? 0) < ACCOUNTS_RECENT_MS) return Promise.resolve();
-      const going = accountsInFlight.get(host);
-      if (going) return going;
-      const run = (async () => {
-        try {
-          const r = await client.call('account.list', {});
-          accountsReadAt.set(host, Date.now());
-          set({ accounts: r.accounts, accountSharing: r.sharing ?? null, accountsLoaded: true });
-        } finally {
-          accountsInFlight.delete(host);
-        }
-      })();
-      accountsInFlight.set(host, run);
-      return run;
-    },
-
-    importSignIn: async (accountId, credentials) => {
-      // The blob is a bearer credential: it is passed straight through and
-      // never kept in the store or on disk. The computer answers once it has
-      // proved the sign-in with a turn of the tool, which it gives 90 seconds:
-      // the phone waits longer than that.
-      const r = await client.call<CliAccount & { verified: boolean; verify_error: string | null }>(
-        'account.import', { account_id: accountId, credentials }, IMPORT_TIMEOUT_MS);
-      // The import result owns transfer progress; a list refresh cannot undo it.
-      void get().loadAccounts().catch(() => {});
-      return r;
-    },
-
-    createAccount: async (provider, label) => {
-      const a = await client.call<CliAccount>('account.create', { provider, label });
-      // Show it straight away; asking every account whether it is signed in
-      // means shelling out to the tools, and that is not worth waiting for.
-      set({ accounts: [...get().accounts, a] });
-      void get().loadAccounts().catch(() => {});
-      return a;
-    },
-
-    startLogin: async (accountId, opts) => {
-      endLoginWatch();
-      const before = get().accounts.find((a) => a.id === accountId);
-      signingIn = { account: accountId, host: get().activeHostId, link: get().linkGen,
-                    wasIn: !!before?.logged_in, detail: before?.detail ?? '' };
-      set({ loginPrompt: null, loginDone: null, loginBusy: true, loginSubmitting: false });
-      try {
-        return await client.call('account.login', {
-          account_id: accountId, email: opts?.email ?? null,
-          method: opts?.method ?? null, api_key: opts?.api_key ?? null });
-      } catch (e) {
-        endLoginWatch();
-        set({ loginBusy: false });
-        throw e;
-      }
-    },
-
-    submitLoginCode: async (accountId, code) => {
-      set({ loginSubmitting: true });
-      try {
-        await client.call('account.login.submit', { account_id: accountId, code });
-      } catch (e) {
-        set({ loginSubmitting: false });
-        throw e;
-      }
-    },
-
-    cancelLogin: async (accountId) => {
-      if (signingIn?.account === accountId) endLoginWatch();
-      await client.call('account.login.cancel', { account_id: accountId }).catch(() => {});
-      set({ loginPrompt: null, loginDone: null, loginBusy: false, loginSubmitting: false });
-    },
-
-    renameAccount: async (accountId, label) => {
-      await client.call('account.rename', { account_id: accountId, label });
-      await get().loadAccounts();
-    },
-
-    logoutAccount: async (accountId) => {
-      await client.call('account.logout', { account_id: accountId });
-      clearRenderCaches();
-      await get().loadAccounts();
-      await get().refresh().catch(() => {});
-    },
-
-    deleteAccount: async (accountId) => {
-      await client.call('account.delete', { account_id: accountId });
-      clearRenderCaches();
-      await get().loadAccounts();
-      await get().refresh().catch(() => {});
-    },
-
-    shareAccount: async (accountId) => {
-      const r = await client.call<{ failed?: Record<string, string> }>('account.share', { account_id: accountId });
-      await get().loadAccounts().catch(() => {});
-      return r?.failed ?? {};
-    },
-
-    unshareAccount: async (accountId) => {
-      const r = await client.call<{ failed?: Record<string, string> }>('account.unshare', { account_id: accountId });
-      await get().loadAccounts().catch(() => {});
-      return r?.failed ?? {};
-    },
-
-    loadTools: async () => {
-      const r = await client.call('tool.status', {});
-      set({ tools: r.tools, npmAvailable: r.npm, brewAvailable: r.brew ?? true });
-    },
-
-    installTool: async (provider) => {
-      set({ installLog: '' });
-      try {
-        await client.call('tool.install', { provider }, INSTALL_WAIT_MS);
-      } finally {
-        // Installed, failed or cut off: what is on the computer now is read
-        // either way, so the list does not go on saying what it said before.
-        await get().loadTools().catch(() => {});
-        await get().loadAccounts().catch(() => {});
-      }
-    },
 
     createGroup: async (name) => {
       const g = await client.call<Group>('group.create', { name });

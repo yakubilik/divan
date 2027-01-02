@@ -11,7 +11,8 @@ Secure.getItemAsync = async (k) => keys.get(k) ?? null;
 Secure.setItemAsync = async (k, v) => { keys.set(k, v); };
 Secure.deleteItemAsync = async (k) => { keys.delete(k); };
 delete require.cache[require.resolve('../src/store.ts')];
-const { useStore, LOGIN_WATCH_MS } = require('../src/store.ts');
+const { useStore } = require('../src/store.ts');
+const { LOGIN_WATCH_MS } = require('../src/store-accounts.ts');
 const { client } = require('../src/ws.ts');
 
 const answers = {};
