@@ -1519,7 +1519,7 @@ function AccountsSection({ hostKey, slot, tools, now = Date.now() / 1000 }: {
         <Modal onClose={() => setMore(null)} width={560}>
           <ModalHead title={t('prefsAccountPool')} onClose={() => setMore(null)} />
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: '16px 20px 20px', overflowY: 'auto' }}>
-            <Pool key={`${hostKey}:${slot.status}:${slot.lastOnline ?? 0}`} hostKey={hostKey} slot={slot} />
+            <Pool hostKey={hostKey} slot={slot} />
           </div>
         </Modal>
       )}

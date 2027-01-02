@@ -31,15 +31,15 @@ export function hostAddr(cfg: HostConfig): { host: string; port: number } {
 
 /** What a computer is called on screen: the name it gives itself, without the
  *  `.local` a Mac's hostname ends in, else the name it was paired under. */
-export function hostName(slot: { cfg: HostConfig; info?: HostInfo | null }): string {
-  return slot.info?.name?.replace(/\.local$/, '') || slot.cfg.name;
+export function hostName(slot: { cfg?: Pick<HostConfig, 'name'>; info?: HostInfo | null }): string {
+  return slot.info?.name?.replace(/\.local$/, '') || slot.cfg?.name || '';
 }
 
 export type RemoveOutcome = 'revoked' | 'local' | 'directory';
 
 /** What removing a paired computer will do, said before it is confirmed. */
-export function removeWords(slot: Pick<HostSlot, 'cfg' | 'status'> | null | undefined): string {
-  return t(slot?.cfg.via ? 'removeHostDirectory'
+export function removeWords(slot: { cfg?: Pick<HostConfig, 'via'>; status?: ConnStatus } | null | undefined): string {
+  return t(slot?.cfg?.via ? 'removeHostDirectory'
     : slot?.status === 'online' ? 'removeHostOnline' : 'removeHostOffline');
 }
 

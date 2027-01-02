@@ -33,6 +33,15 @@ function backAt(at: number, now = Date.now()): string {
  */
 export function Pool({ hostKey, slot }: {
   hostKey: string;
+  slot: ReturnType<typeof useFleet.getState>['hosts'][string] | undefined;
+}) {
+  if (!slot) return null;
+  return <HostPool key={`${hostKey}:${slot.status}:${slot.lastOnline ?? 0}`}
+    hostKey={hostKey} slot={slot} />;
+}
+
+function HostPool({ hostKey, slot }: {
+  hostKey: string;
   slot: ReturnType<typeof useFleet.getState>['hosts'][string];
 }) {
   const [view, setView] = useState<PoolView | null>(null);

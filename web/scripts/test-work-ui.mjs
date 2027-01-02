@@ -46,7 +46,11 @@ function contrast(a, b) {
   return (x + 0.05) / (y + 0.05);
 }
 
-const b = await launch('work-ui', { harness: 'scripts/work-harness.tsx', bare: true });
+const b = await launch('work-ui', {
+  harness: 'scripts/work-harness.tsx',
+  bare: true,
+  style: 'html,body,#root{height:100%;margin:0}body{overflow:hidden}',
+});
 const { page } = b;
 try {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -57,7 +61,7 @@ try {
     return { x: r.left + Math.min(40, r.width / 2), y: r.top + Math.min(24, r.height / 2), cx: r.left + r.width / 2, top: r.top }; })()`);
   const open = async (width, height, mobile, query = '') => {
     await page('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 2 : 1, mobile });
-    await page('Emulation.setTouchEmulationEnabled', { enabled: mobile, maxTouchPoints: mobile ? 5 : 0 });
+    await page('Emulation.setTouchEmulationEnabled', mobile ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
     await page('Page.navigate', { url: `${b.origin}/${query}` });
     // Drawn when the cards are, not after a fixed wait: a busy machine takes longer.
     for (let i = 0; i < 150; i++) {
@@ -128,7 +132,7 @@ try {
   await mouse(259, 'running');
   ok('Needs you → In progress: refused, no call', (await writes()) === '["cancel 260","restart 31","priority 261 0"]'
     && /^#259 is waiting on you/.test((await said(259)) || ''), await said(259));
-  ok('…and the press that was a drag opened nothing: no page, no chat', (await run('location.href')).endsWith('harness.html')
+  ok('…and the press that was a drag opened nothing: no page, no chat', (await run('location.href')) === `${b.origin}/`
     && !(await run(`!!document.querySelector('[data-work-chat]')`)));
 
   console.log('── a card pressed opens its chat over the board; its heading opens its page');
