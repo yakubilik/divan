@@ -13,19 +13,19 @@ def write_atomic(path: Path, data: str | bytes, *, mode: int = 0o600,
         path.parent.mkdir(parents=True, exist_ok=True)
     else:
         path.parent.mkdir(mode=dir_mode, parents=True, exist_ok=True)
-    raw = data.encode("utf-8") if isinstance(data, str) else data
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    fd, raw_tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    os.close(fd)
+    tmp = Path(raw_tmp)
     try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(raw)
+        if isinstance(data, str):
+            tmp.write_text(data, encoding="utf-8", newline="")
+        else:
+            tmp.write_bytes(data)
         try:
             os.chmod(tmp, mode)
         except OSError:
             pass
-        os.replace(tmp, path)
+        tmp.replace(path)
     except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
+        tmp.unlink(missing_ok=True)
         raise
